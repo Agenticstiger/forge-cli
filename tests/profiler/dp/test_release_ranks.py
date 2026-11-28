@@ -7,14 +7,15 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import random
 from fractions import Fraction
-from typing import Any, List
+from typing import Any, List, Tuple
 
 import pytest
 
-from fluid_build.profiler import document
+from fluid_build.profiler import _stats, document, sources
 from fluid_build.profiler.dp import record as record_module
-from fluid_build.profiler.dp import release
+from fluid_build.profiler.dp import release, selection
 from fluid_build.profiler.dp.release import ReleaseRefused
 from tests.profiler._fake_backend import FakeBackend
 from tests.profiler.dp import _rank_run as ranked
@@ -330,6 +331,92 @@ def test_both_methods_run_and_the_reader_accepts_the_release(method):
         assert len(drawn.selected) == 3 and all(len(each) == 2 for each in drawn.selected)
     for clique in body.get("cliques", []):
         assert clique["definition"] in ("cliqueMarginal/1", "cliqueMarginal/2")
+
+
+WIDE = tuple(f"w{i:02d}" for i in range(17))
+
+
+def _wide_plan(backend: FakeBackend) -> release.ReleasePlan:
+    """The orders with 17 more required columns of three levels, which all join an MST selection."""
+    found = ranked.contract()
+    schema = found["exposes"][0]["contract"]["schema"]
+    schema.extend({"name": name, "type": "enum('x','y','z')", "required": True} for name in WIDE)
+    base = ranked.request(backend, ranks=())
+    table = base.tables[0]
+    added = tuple(
+        _stats.RequestColumn(name, "category", (), ("levelHistogram/1",)) for name in WIDE
+    )
+    changed = dataclasses.replace(table, columns=(*table.columns, *added), clique_columns=WIDE)
+    return release.plan_release(
+        found,
+        dataclasses.replace(base, tables=(changed,)),
+        backend,
+        unit="orders",
+        rho=release.parse_rho("1"),
+        clique_method="mst",
+    )
+
+
+def _wide_draw(
+    monkeypatch: Any, backend: FakeBackend, plan: release.ReleasePlan
+) -> Tuple[List[Tuple[Fraction, Fraction]], release.Release]:
+    """Draw the wide release; also return each query's allotment and its loss, by OpenDP's map."""
+    import opendp.prelude as dp
+
+    spent: List[Tuple[Fraction, Fraction]] = []
+    run_query = dp.Context.__call__
+
+    def counted(context: Any, query: Any) -> Any:
+        spent.append((Fraction(context.d_mids[0]), Fraction(query.map(context.d_in))))
+        return run_query(context, query)
+
+    monkeypatch.setattr(dp.Context, "__call__", counted)
+    orders = data.orders()
+    rng = random.Random(5)
+    values = dict(ranked.columns(orders).values)
+    values.update({name: [rng.choice("xyz") for _ in orders] for name in WIDE})
+    read = sources.SourceColumns(description="rows", row_count=len(orders), values=values)
+    encoded = release.encode_rows(plan, read, backend)
+    return spent, release.draw(plan, encoded, run.SEED, backend, cliques=None)
+
+
+def test_a_wide_mst_release_spends_at_most_its_selection_share_and_states_it(monkeypatch):
+    """17 columns: OpenDP 0.16.0's own MST refuses its selection step at every share there."""
+    need("opendp")
+    need("mbi")
+    need("polars")
+    backend = FakeBackend()
+    plan = _wide_plan(backend)
+    share = release.selection_share(plan)
+    assert share == F(1, 10) and [each.name for each in plan.eligible] == list(WIDE)
+
+    spent, drawn = _wide_draw(monkeypatch, backend, plan)
+
+    [(allotted, loss)] = spent  # one OpenDP query: the one-way marginals and MST together
+    assert loss <= allotted <= share
+    assert drawn.selection_rho == share and len(drawn.selected) == len(WIDE) - 1
+    body = drawn.document["tables"]["orders"]
+    assert body["cliqueSelection"]["selection"] == {"privacyLoss": {"rho": "0.1"}}
+    stated = release.build_record(plan, drawn, run.SEED, request_bytes=b"r", contract_digest=None)
+    assert stated.selection is not None and stated.selection["rho"] == "0.1"
+    assert stated.privacy_loss == {"rho": "1"}
+    parts = dict(_read(drawn).parts)
+    assert Fraction(parts["profile.tables.orders.cliqueSelection.selection"].loss.rho) == share
+    assert sum(Fraction(each.loss.rho) for each in parts.values()) <= plan.rho
+
+
+def test_a_selection_step_that_never_fits_refuses_the_release_cleanly(monkeypatch):
+    """With no step down left, the release stops with the selection's own refusal."""
+    need("opendp")
+    need("mbi")
+    need("polars")
+    monkeypatch.setattr(selection, "_MOST_STEPS_DOWN", 0)
+    backend = FakeBackend()
+    plan = _wide_plan(backend)
+    with pytest.raises(ReleaseRefused) as info:
+        _wide_draw(monkeypatch, backend, plan)
+    assert info.value.event == "profile_release_selection_failed"
+    assert str(info.value) == "choosing the cliques failed (OpenDPException)"
 
 
 def test_only_the_columns_cliqueColumns_names_join_a_selection():

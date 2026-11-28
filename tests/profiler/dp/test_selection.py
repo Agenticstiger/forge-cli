@@ -385,10 +385,40 @@ def _is_spanning_tree(columns, chosen):
     return reached == set(columns)
 
 
+def _fits(monkeypatch):
+    """Record each fit of MST's selection step: its share, the budgets tried and the loss."""
+    fits = []
+    fit = selection._fit_to_share
+
+    def recording(make, d_in, share):
+        tried = []
+
+        def tracked(budget):
+            tried.append(budget)
+            return make(budget)
+
+        fitted = fit(tracked, d_in, share)
+        fits.append((Fraction(float(share)), tuple(tried), Fraction(float(fitted.map(d_in)))))
+        return fitted
+
+    monkeypatch.setattr(selection, "_fit_to_share", recording)
+    return fits
+
+
+def _wide(width, seed, count=60):
+    rng = random.Random(seed)
+    columns = tuple(f"c{i:02d}" for i in range(width))
+    levels = {name: ("x", "y", "z") for name in columns}
+    rows = [tuple(rng.choice(levels[name]) for name in columns) for _ in range(count)]
+    weights = {pair: 1 for pair in itertools.combinations(columns, 2)}
+    return rows, columns, levels, weights
+
+
 @pytest.mark.parametrize(
     "width, rho",
     [
         (15, F(1, 10)),
+        (15, F(30557, 10**7)),
         (15, F(1, 40)),
         (15, F(1, 1000)),
         (17, F(1, 10)),
@@ -396,25 +426,39 @@ def _is_spanning_tree(columns, chosen):
         (17, F(1, 4)),
     ],
 )
-def test_mst_chooses_a_spanning_tree_on_a_wide_table(width, rho):
+def test_mst_chooses_a_spanning_tree_on_a_wide_table(monkeypatch, width, rho):
     """OpenDP 0.16.0's own MST refuses its selection step at each of these widths and shares.
 
     It splits the step's share over the step's rounds, and the rounds' composed loss is rounded
     up past the share ("insufficient budget for query"). At 17 columns it does so at every share.
+    The fitted step's loss, by OpenDP's own privacy map, is at most the share MST gives the step:
+    a tenth of the half of ``rho`` the one-way marginals leave.
     """
     need("opendp")
     need("mbi")
     need("polars")
-    rng = random.Random(20261128 + width)
-    columns = tuple(f"c{i:02d}" for i in range(width))
-    levels = {name: ("x", "y", "z") for name in columns}
-    rows = [tuple(rng.choice(levels[name]) for name in columns) for _ in range(60)]
-    weights = {pair: 1 for pair in itertools.combinations(columns, 2)}
+    rows, columns, levels, weights = _wide(width, 20261128 + width)
+    fits = _fits(monkeypatch)
 
     chosen = select_cliques(rows, columns, levels, weights, rho, 1, method="mst")
 
     assert _is_spanning_tree(columns, chosen)
     assert list(chosen) == sorted(chosen, key=lambda c: [columns.index(n) for n in c])
+    [(share, tried, loss)] = fits
+    assert loss <= share <= rho / 20
+    assert len(tried) > 1  # OpenDP's own budget for the step does not fit
+    assert all(Fraction(float(budget)) <= share for budget in tried)
+
+
+def test_the_selection_budget_does_not_depend_on_the_records(monkeypatch):
+    """Two tables of the same shape fit the step on the same budgets: only public values count."""
+    need("opendp")
+    need("mbi")
+    need("polars")
+    fits = _fits(monkeypatch)
+    for seed, count in ((1, 40), (2, 90)):
+        select_cliques(*_wide(17, seed, count), F(1, 10), 1, method="mst")
+    assert len(fits) == 2 and fits[0] == fits[1]
 
 
 def test_mst_chooses_the_pairs_that_depend_on_each_other_over_a_skewed_column():
@@ -551,6 +595,36 @@ def test_a_selection_budget_that_never_fits_is_refused():
     with pytest.raises(ValueError, match="no budget within"):
         selection._fit_to_share(make, 1.0, 1.0)
     assert len(tried) == selection._MOST_STEPS_DOWN + 1
+
+
+#: SHA-256 of the source of the OpenDP 0.16.0 functions _mst_class follows and calls. The helpers
+#: those call are held to the release by the version gate alone.
+ADAPTED_SOURCES = {
+    "MST.make_marginals": "20c6992fd9522c066dc7445539b753c1ec79b128ba0437a16988a9026e3904ec",
+    "_make_mst_select": "5d239be4d40b93b9bf350098ac5d8b2c18f1e779626335ce8fa896759cd7bfd5",
+}
+
+
+def test_the_opendp_code_the_fitted_mst_follows_is_the_code_it_was_adapted_from():
+    need("opendp")
+    need("mbi")
+    import hashlib
+    import inspect
+
+    from opendp.extras.mbi import MST
+    from opendp.extras.mbi._mst import _make_mst_select
+
+    found = {
+        function.__qualname__: hashlib.sha256(
+            inspect.getsource(function).encode("utf-8")
+        ).hexdigest()
+        for function in (MST.make_marginals, _make_mst_select)
+    }
+    assert found == ADAPTED_SOURCES, (
+        "OpenDP's MST.make_marginals or _make_mst_select changed: re-adapt _mst_class in "
+        "fluid_build/profiler/dp/selection.py, or drop it if the release carries "
+        "opendp/opendp#3132"
+    )
 
 
 def test_the_fitted_mst_is_opendps_mst_with_its_own_selection_step():
