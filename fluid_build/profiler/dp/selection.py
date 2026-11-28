@@ -10,14 +10,15 @@ selection share of the release's budget. OpenDP's own noisy measurements are not
 which cliques it chose, and that choice is part of the release. The released counts are measured
 again, with the seeded sampler of this package.
 
-MST runs through :func:`_mst_class`, OpenDP 0.16.0's MST with one change: the budget of its
-selection step is fitted to that step's share. OpenDP 0.16.0 gives each of the step's rounds an
-equal part of the share, and the loss it then composes for those rounds is rounded up, so on six
-or more columns it can exceed the share and OpenDP refuses its own query (opendp/opendp#2789,
-fixed after 0.16.0 by opendp/opendp#3132). MST is also asked to measure every column's one-way
-marginal first (``oneway="all"``, half the selection share). Without them it scores each pair
-against a model of independent uniform columns, so the most skewed column is paired with nearly
-every other one and the tree comes out as a star around it.
+On OpenDP 0.16.0, the release ``[privacy]`` pins, MST runs through :func:`_mst_class`, OpenDP's MST
+with one change: the budget of its selection step is fitted to that step's share. OpenDP 0.16.0
+gives each of the step's rounds an equal part of the share, and the loss it then composes for those
+rounds is rounded up, so on six or more columns it can exceed the share and OpenDP refuses its own
+query (opendp/opendp#2789, fixed after 0.16.0 by opendp/opendp#3132). Another OpenDP release runs
+its own MST. MST is also asked to measure every column's one-way marginal first (``oneway="all"``,
+half the selection share). Without them it scores each pair against a model of independent uniform
+columns, so the most skewed column is paired with nearly every other one and the tree comes out as
+a star around it.
 
 A column that is a number or a timestamp takes part as a categorical column whose levels are its
 bins' indices: the release maps each value to its bin before OpenDP sees it, because OpenDP's
@@ -84,6 +85,12 @@ METHODS = ("aim", "mst")
 #: The most floats by which the budget of MST's selection step is lowered to fit that step's
 #: share. The widest selection, 32 columns and so 31 rounds, has needed fewer than 20.
 _MOST_STEPS_DOWN = 1024
+
+#: The OpenDP release whose MST :func:`_mst_class` adapts, the one :data:`OPENDP_REQUIREMENT`
+#: pins. MST runs through :func:`_mst_class` only when OpenDP reports this version (its
+#: ``__version__``), and through OpenDP's own MST otherwise. When the pin moves, revisit :func:`_mst_class`; drop it once the
+#: pinned release carries opendp/opendp#3132.
+_MST_ADAPTED_FROM = "0.16.0"
 
 Clique = Tuple[str, ...]
 
@@ -203,8 +210,10 @@ def _fit_to_share(make: Callable[[float], Any], d_in: Any, share: float) -> Any:
     raise ValueError(f"no budget within {_MOST_STEPS_DOWN} floats of the share fits it")
 
 
-# :func:`_mst_class` adapts ``MST.make_marginals`` of OpenDP 0.16.0,
-# python/src/opendp/extras/mbi/_mst/__init__.py. OpenDP is distributed under the MIT license:
+# :func:`_mst_class` adapts ``MST.make_marginals`` of OpenDP v0.16.0
+# (python/src/opendp/extras/mbi/_mst/__init__.py at tag v0.16.0). Its selection step is built
+# differently, on a budget fitted to the step's share; opendp/opendp#3132 fixes the same step
+# upstream after v0.16.0. OpenDP is distributed under the MIT license:
 #
 #   Copyright (c) 2021-2025 President and Fellows of Harvard College
 #
@@ -331,9 +340,9 @@ def select_cliques(
     """Run AIM (or MST, with ``method="mst"``) and return the cliques of two or more columns it measured.
 
     MST measures a tree of pairs and ignores ``weights`` and ``max_cells``; the cells of the
-    cliques it leads to are checked by :func:`release_structure`. It runs through
-    :func:`_mst_class` and measures every column's one-way marginal first, with half of ``rho``,
-    so that it picks the pairs that depend on each other most.
+    cliques it leads to are checked by :func:`release_structure`. On OpenDP 0.16.0 it runs
+    through :func:`_mst_class`. It measures every column's one-way marginal first, with half of
+    ``rho``, so that it picks the pairs that depend on each other most.
 
     ``rows`` holds one tuple of strings per record, one value per column, each one of that
     column's ``levels`` (public, so OpenDP's delta is 0). ``weights`` gives an integer weight to
@@ -397,7 +406,9 @@ def select_cliques(
             rounds=min(16 * len(names), MOST_SELECTION_ROUNDS),
         )
     else:
-        algorithm = _mst_class()(oneway="all")
+        adapted = getattr(dp, "__version__", None) == _MST_ADAPTED_FROM
+        mst = _mst_class() if adapted else dp.mbi.MST
+        algorithm = mst(oneway="all")
     context = dp.Context.compositor(
         data=frame.lazy(),
         privacy_unit=dp.unit_of(contributions=contributions),

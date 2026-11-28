@@ -446,24 +446,49 @@ def test_mst_chooses_the_pairs_that_depend_on_each_other_over_a_skewed_column():
     assert ("c", "d") in chosen
 
 
-def _recorded_algorithms(monkeypatch, seen):
-    """Fake packages that stop at the algorithm, with MST's class recording its arguments too."""
+def _recorded_algorithms(monkeypatch, seen, opendp="0.16.0"):
+    """Fake packages that stop at the algorithm; both MSTs record their arguments too."""
     dp, pl, mbi = _fake_packages(seen)
 
-    def mst(**arguments):
-        seen.update(arguments, algorithm="mst")
-        raise _Stop
+    def recorder(name):
+        def build(**arguments):
+            seen.update(arguments, algorithm=name)
+            raise _Stop
 
+        return build
+
+    dp.mbi.MST = recorder("opendp's mst")
+    if opendp is not None:
+        dp.__version__ = opendp
     monkeypatch.setattr(selection, "_import_selection_packages", lambda: (dp, pl, mbi))
-    monkeypatch.setattr(selection, "_mst_class", lambda: mst)
+    monkeypatch.setattr(selection, "_mst_class", lambda: recorder("fitted mst"))
 
 
-def test_mst_measures_every_columns_one_way_marginal(monkeypatch):
+@pytest.mark.parametrize(
+    "opendp, algorithm",
+    [
+        ("0.16.0", "fitted mst"),
+        ("0.16.1", "opendp's mst"),
+        ("0.17.0", "opendp's mst"),
+        ("0.16.0-nightly.20261122.1", "opendp's mst"),
+        (None, "opendp's mst"),
+    ],
+)
+def test_mst_measures_every_columns_one_way_marginal(monkeypatch, opendp, algorithm):
+    """On OpenDP 0.16.0 through the fitted MST, on any other release through OpenDP's own."""
     seen = {}
-    _recorded_algorithms(monkeypatch, seen)
+    _recorded_algorithms(monkeypatch, seen, opendp=opendp)
     with pytest.raises(_Stop):
         _call(method="mst")
-    assert seen == {"oneway": "all", "algorithm": "mst"}
+    assert seen == {"oneway": "all", "algorithm": algorithm}
+
+
+def test_the_opendp_pin_is_the_release_the_fitted_mst_adapts():
+    assert OPENDP_REQUIREMENT == f"opendp[mbi]=={selection._MST_ADAPTED_FROM}", (
+        "the opendp[mbi] pin moved: revisit _mst_class in fluid_build/profiler/dp/selection.py, "
+        "which adapts OpenDP 0.16.0's MST, and drop it once the pinned release carries "
+        "opendp/opendp#3132"
+    )
 
 
 def test_aim_keeps_its_one_way_rule(monkeypatch):

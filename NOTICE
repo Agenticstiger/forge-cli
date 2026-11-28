@@ -38,11 +38,11 @@ Only the exact sampling part is ported, with the randomness drawn from a seeded
 source and explicit checks in place of assertions.
 
 The MST clique selection of a private profile release (fluid_build/profiler/dp/selection.py,
-_mst_class) adapts MST.make_marginals of OpenDP 0.16.0
-(python/src/opendp/extras/mbi/_mst/__init__.py), under the MIT License: Copyright (c)
-2021-2025 President and Fellows of Harvard College. The permission notice is kept with the code.
-Only the selection step is built differently, on the largest budget whose composed loss fits
-the step's share.
+_mst_class) adapts MST.make_marginals of OpenDP v0.16.0
+(python/src/opendp/extras/mbi/_mst/__init__.py at tag v0.16.0), under the MIT License: Copyright
+(c) 2021-2025 President and Fellows of Harvard College. The permission notice is kept with the
+code. Only the selection step is built differently, on the largest budget whose composed loss
+fits the step's share.
 
 The consumer-query checker and its locked child process (fluid_build/profiler/consumer_queries/:
 _allow.py, _bounds.py, _order.py, check.py, _child.py, runner.py) are adapted from
