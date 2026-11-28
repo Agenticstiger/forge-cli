@@ -600,8 +600,8 @@ def test_a_selection_budget_that_never_fits_is_refused():
 #: SHA-256 of the source of the OpenDP 0.16.0 functions _mst_class follows and calls. The helpers
 #: those call are held to the release by the version gate alone.
 ADAPTED_SOURCES = {
-    "MST.make_marginals": "20c6992fd9522c066dc7445539b753c1ec79b128ba0437a16988a9026e3904ec",
-    "_make_mst_select": "5d239be4d40b93b9bf350098ac5d8b2c18f1e779626335ce8fa896759cd7bfd5",
+    "MST.make_marginals": "20c6992fd9522c066dc7445539b753c1ec79b128ba0437a16988a9026e3904ec",  # pragma: allowlist secret
+    "_make_mst_select": "5d239be4d40b93b9bf350098ac5d8b2c18f1e779626335ce8fa896759cd7bfd5",  # pragma: allowlist secret
 }
 
 
