@@ -365,3 +365,134 @@ def test_aim_chooses_a_column_that_copies_another():
     sizes = [len(levels[c]) for c in columns]
     structure = release_structure(columns, sizes, chosen)
     assert any({"a", "b"} <= set(clique) for clique in structure)
+
+
+# ---- MST: the budget of its selection step -----------------------------------------------------
+
+
+def _is_spanning_tree(columns, chosen):
+    """True when *chosen* is ``len(columns) - 1`` pairs that join every column."""
+    if len(chosen) != len(columns) - 1 or any(len(clique) != 2 for clique in chosen):
+        return False
+    reached = {columns[0]}
+    grew = True
+    while grew:
+        grew = False
+        for a, b in chosen:
+            if (a in reached) != (b in reached):
+                reached |= {a, b}
+                grew = True
+    return reached == set(columns)
+
+
+@pytest.mark.parametrize(
+    "width, rho",
+    [
+        (15, F(1, 10)),
+        (15, F(1, 40)),
+        (15, F(1, 1000)),
+        (17, F(1, 10)),
+        (17, F(3, 1000)),
+        (17, F(1, 4)),
+    ],
+)
+def test_mst_chooses_a_spanning_tree_on_a_wide_table(width, rho):
+    """OpenDP 0.16.0's own MST refuses its selection step at each of these widths and shares.
+
+    It splits the step's share over the step's rounds, and the rounds' composed loss is rounded
+    up past the share ("insufficient budget for query"). At 17 columns it does so at every share.
+    """
+    need("opendp")
+    need("mbi")
+    need("polars")
+    rng = random.Random(20261128 + width)
+    columns = tuple(f"c{i:02d}" for i in range(width))
+    levels = {name: ("x", "y", "z") for name in columns}
+    rows = [tuple(rng.choice(levels[name]) for name in columns) for _ in range(60)]
+    weights = {pair: 1 for pair in itertools.combinations(columns, 2)}
+
+    chosen = select_cliques(rows, columns, levels, weights, rho, 1, method="mst")
+
+    assert _is_spanning_tree(columns, chosen)
+    assert list(chosen) == sorted(chosen, key=lambda c: [columns.index(n) for n in c])
+
+
+def _composed(rounds):
+    """A selection step as MST builds one: ``rounds`` rounds of ``prior(budget / rounds)``."""
+    dp = need("opendp.prelude")
+    dp.enable_features("contrib")
+    domain = dp.vector_domain(dp.atom_domain(T=float, nan=False))
+    metric = dp.linf_distance(T=float, monotonic=False)
+    tried = []
+
+    def make(budget):
+        tried.append(budget)
+        part = math.nextafter(budget / rounds, -math.inf)
+        return dp.c.make_adaptive_composition(
+            domain, metric, dp.zero_concentrated_divergence(), d_in=1.0, d_mids=[part] * rounds
+        )
+
+    return make, tried
+
+
+@pytest.mark.parametrize("share", [0.009999999999999992, 0.0003055699999999997, 0.1, 1e-9])
+def test_the_selection_budget_is_the_largest_whose_composed_loss_fits_the_share(share):
+    make, tried = _composed(16)
+    assert make(share).map(1.0) > share  # the rounding the fit is for
+    tried.clear()
+
+    fitted = selection._fit_to_share(make, 1.0, share)
+
+    steps = list(tried)
+    budget = steps[-1]
+    assert fitted.map(1.0) <= share
+    assert budget < share
+    assert steps == sorted(steps, reverse=True) and len(steps) <= 32
+    assert make(math.nextafter(budget, math.inf)).map(1.0) > share
+
+
+def test_a_selection_budget_that_fits_is_kept():
+    make, tried = _composed(1)
+    fitted = selection._fit_to_share(make, 1.0, 0.1)
+    assert tried == [0.1]
+    assert fitted.map(1.0) <= 0.1
+
+
+def test_a_selection_budget_that_never_fits_is_refused():
+    tried = []
+
+    def make(budget):
+        tried.append(budget)
+        return SimpleNamespace(map=lambda d_in: 2.0)
+
+    with pytest.raises(ValueError, match="no budget within"):
+        selection._fit_to_share(make, 1.0, 1.0)
+    assert len(tried) == selection._MOST_STEPS_DOWN + 1
+
+
+def test_the_fitted_mst_is_opendps_mst_with_its_own_selection_step():
+    """The adapted ``make_marginals`` leans on OpenDP 0.16.0's private selection step."""
+    need("opendp")
+    need("mbi")
+    import inspect
+
+    import opendp.prelude as dp
+    from opendp.extras.mbi._mst import _make_mst_select
+
+    def parameters_of(function):
+        return [(p.name, p.kind) for p in inspect.signature(function).parameters.values()]
+
+    fitted = selection._mst_class()
+    assert fitted is selection._mst_class()
+    assert issubclass(fitted, dp.mbi.MST)
+    assert parameters_of(fitted.make_marginals) == parameters_of(dp.mbi.MST.make_marginals)
+    assert list(inspect.signature(_make_mst_select).parameters) == [
+        "input_domain",
+        "input_metric",
+        "output_measure",
+        "d_in",
+        "d_out",
+        "edges",
+        "model",
+        "num_selections",
+    ]
