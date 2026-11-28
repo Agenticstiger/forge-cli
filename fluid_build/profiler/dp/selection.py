@@ -14,7 +14,10 @@ MST runs through :func:`_mst_class`, OpenDP 0.16.0's MST with one change: the bu
 selection step is fitted to that step's share. OpenDP 0.16.0 gives each of the step's rounds an
 equal part of the share, and the loss it then composes for those rounds is rounded up, so on six
 or more columns it can exceed the share and OpenDP refuses its own query (opendp/opendp#2789,
-fixed after 0.16.0 by opendp/opendp#3132).
+fixed after 0.16.0 by opendp/opendp#3132). MST is also asked to measure every column's one-way
+marginal first (``oneway="all"``, half the selection share). Without them it scores each pair
+against a model of independent uniform columns, so the most skewed column is paired with nearly
+every other one and the tree comes out as a star around it.
 
 A column that is a number or a timestamp takes part as a categorical column whose levels are its
 bins' indices: the release maps each value to its bin before OpenDP sees it, because OpenDP's
@@ -329,7 +332,8 @@ def select_cliques(
 
     MST measures a tree of pairs and ignores ``weights`` and ``max_cells``; the cells of the
     cliques it leads to are checked by :func:`release_structure`. It runs through
-    :func:`_mst_class`.
+    :func:`_mst_class` and measures every column's one-way marginal first, with half of ``rho``,
+    so that it picks the pairs that depend on each other most.
 
     ``rows`` holds one tuple of strings per record, one value per column, each one of that
     column's ``levels`` (public, so OpenDP's delta is 0). ``weights`` gives an integer weight to
@@ -393,7 +397,7 @@ def select_cliques(
             rounds=min(16 * len(names), MOST_SELECTION_ROUNDS),
         )
     else:
-        algorithm = _mst_class()(oneway="unkeyed")
+        algorithm = _mst_class()(oneway="all")
     context = dp.Context.compositor(
         data=frame.lazy(),
         privacy_unit=dp.unit_of(contributions=contributions),

@@ -367,7 +367,7 @@ def test_aim_chooses_a_column_that_copies_another():
     assert any({"a", "b"} <= set(clique) for clique in structure)
 
 
-# ---- MST: the budget of its selection step -----------------------------------------------------
+# ---- MST: the budget of its selection step, and its one-way marginals --------------------------
 
 
 def _is_spanning_tree(columns, chosen):
@@ -415,6 +415,64 @@ def test_mst_chooses_a_spanning_tree_on_a_wide_table(width, rho):
 
     assert _is_spanning_tree(columns, chosen)
     assert list(chosen) == sorted(chosen, key=lambda c: [columns.index(n) for n in c])
+
+
+def test_mst_chooses_the_pairs_that_depend_on_each_other_over_a_skewed_column():
+    """``b`` copies ``a`` and ``d`` copies ``c``; ``s`` is skewed and independent of them all.
+
+    Scored against independent uniform columns, every pair with ``s`` looks worse represented than
+    ``("a", "b")``, so MST without one-way marginals joins every column to ``s``. Scored against
+    the columns' own measured distributions, only the copies stand out.
+    """
+    need("opendp")
+    need("mbi")
+    need("polars")
+    rng = random.Random(20261128)
+    columns = ("a", "b", "c", "d", "s")
+    three = ("x", "y", "z")
+    skewed = tuple(f"s{i}" for i in range(10))
+    levels = {"a": three, "b": three, "c": three, "d": three, "s": skewed}
+    rows = []
+    for _ in range(4000):
+        a, c = rng.choice(three), rng.choice(three)
+        s = "s0" if rng.random() < 0.995 else rng.choice(skewed[1:])
+        rows.append((a, a, c, c, s))
+    weights = {pair: 1 for pair in itertools.combinations(columns, 2)}
+
+    chosen = select_cliques(rows, columns, levels, weights, F(1), 1, method="mst")
+
+    assert _is_spanning_tree(columns, chosen)
+    assert ("a", "b") in chosen
+    assert ("c", "d") in chosen
+
+
+def _recorded_algorithms(monkeypatch, seen):
+    """Fake packages that stop at the algorithm, with MST's class recording its arguments too."""
+    dp, pl, mbi = _fake_packages(seen)
+
+    def mst(**arguments):
+        seen.update(arguments, algorithm="mst")
+        raise _Stop
+
+    monkeypatch.setattr(selection, "_import_selection_packages", lambda: (dp, pl, mbi))
+    monkeypatch.setattr(selection, "_mst_class", lambda: mst)
+
+
+def test_mst_measures_every_columns_one_way_marginal(monkeypatch):
+    seen = {}
+    _recorded_algorithms(monkeypatch, seen)
+    with pytest.raises(_Stop):
+        _call(method="mst")
+    assert seen == {"oneway": "all", "algorithm": "mst"}
+
+
+def test_aim_keeps_its_one_way_rule(monkeypatch):
+    seen = {}
+    _recorded_algorithms(monkeypatch, seen)
+    with pytest.raises(_Stop):
+        _call()
+    assert seen["oneway"] == "unkeyed"
+    assert "algorithm" not in seen
 
 
 def _composed(rounds):
