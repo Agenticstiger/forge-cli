@@ -10,6 +10,16 @@ selection share of the release's budget. OpenDP's own noisy measurements are not
 which cliques it chose, and that choice is part of the release. The released counts are measured
 again, with the seeded sampler of this package.
 
+On OpenDP 0.16.0, the release ``[privacy]`` pins, MST runs through :func:`_mst_class`, OpenDP's MST
+with one change: the budget of its selection step is fitted to that step's share. OpenDP 0.16.0
+gives each of the step's rounds an equal part of the share, and the loss it then composes for those
+rounds is rounded up, so on six or more columns it can exceed the share and OpenDP refuses its own
+query (opendp/opendp#2789, fixed after 0.16.0 by opendp/opendp#3132). Another OpenDP release runs
+its own MST. MST is also asked to measure every column's one-way marginal first (``oneway="all"``,
+half the selection share). Without them it scores each pair against a model of independent uniform
+columns, so the most skewed column is paired with nearly every other one and the tree comes out as
+a star around it.
+
 A column that is a number or a timestamp takes part as a categorical column whose levels are its
 bins' indices: the release maps each value to its bin before OpenDP sees it, because OpenDP's
 cuts are open on the left and FLUX's bins are closed on the left (clique-selection-for-profilers,
@@ -28,11 +38,12 @@ the ``[privacy]`` extra; without them :class:`SelectionUnavailable` says what to
 
 from __future__ import annotations
 
+import functools
 import itertools
 import math
 import sys
 from fractions import Fraction
-from typing import Any, Dict, Mapping, Sequence, Tuple
+from typing import Any, Callable, Dict, Mapping, Sequence, Tuple
 
 __all__ = [
     "MBI_REQUIREMENT",
@@ -70,6 +81,16 @@ PRIVACY_INSTALL_COMMAND = "pip install 'data-product-forge[privacy]'"
 
 #: The methods ``--clique-method`` names, the first being the default.
 METHODS = ("aim", "mst")
+
+#: The most floats by which the budget of MST's selection step is lowered to fit that step's
+#: share. The widest selection, 32 columns and so 31 rounds, has needed fewer than 20.
+_MOST_STEPS_DOWN = 1024
+
+#: The OpenDP release whose MST :func:`_mst_class` adapts, the one :data:`OPENDP_REQUIREMENT`
+#: pins. MST runs through :func:`_mst_class` only when OpenDP reports this version (its
+#: ``__version__``), and through OpenDP's own MST otherwise. When the pin moves, revisit :func:`_mst_class`; drop it once the
+#: pinned release carries opendp/opendp#3132.
+_MST_ADAPTED_FROM = "0.16.0"
 
 Clique = Tuple[str, ...]
 
@@ -170,6 +191,141 @@ def _pair_weights(
     return found
 
 
+def _fit_to_share(make: Callable[[float], Any], d_in: Any, share: float) -> Any:
+    """``make(budget)`` for the largest float budget not above ``share`` whose loss fits ``share``.
+
+    ``make`` builds an OpenDP measurement from a budget, and its loss must not fall as the budget
+    rises. The loss is the measurement's own privacy map at ``d_in``, the number OpenDP's
+    compositor compares with ``share`` when the measurement is run. The budget starts at
+    ``share`` and is lowered one float at a time, at most :data:`_MOST_STEPS_DOWN`
+    times; :class:`ValueError` when no budget fits by then.
+    """
+    share = float(share)
+    budget = share
+    for _ in range(_MOST_STEPS_DOWN + 1):
+        measurement = make(budget)
+        if measurement.map(d_in) <= share:
+            return measurement
+        budget = math.nextafter(budget, 0.0)
+    raise ValueError(f"no budget within {_MOST_STEPS_DOWN} floats of the share fits it")
+
+
+# :func:`_mst_class` adapts ``MST.make_marginals`` of OpenDP v0.16.0
+# (python/src/opendp/extras/mbi/_mst/__init__.py at tag v0.16.0). Its selection step is built
+# differently, on a budget fitted to the step's share; opendp/opendp#3132 fixes the same step
+# upstream after v0.16.0. OpenDP is distributed under the MIT license:
+#
+#   Copyright (c) 2021-2025 President and Fellows of Harvard College
+#
+#   Permission is hereby granted, free of charge, to any person obtaining a copy of this
+#   software and associated documentation files (the "Software"), to deal in the Software
+#   without restriction, including without limitation the rights to use, copy, modify, merge,
+#   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+#   to whom the Software is furnished to do so, subject to the following conditions:
+#
+#   The above copyright notice and this permission notice shall be included in all copies or
+#   substantial portions of the Software.
+#
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+#   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+#   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+#   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+#   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+#   DEALINGS IN THE SOFTWARE.
+@functools.lru_cache(maxsize=1)
+def _mst_class() -> Any:
+    """OpenDP 0.16.0's MST, with the budget of its selection step fitted to that step's share.
+
+    ``make_marginals`` is OpenDP's own, step for step: the stable pairwise marginals, then an
+    adaptive composition of a selection step and a measuring step, then the model fitted to the
+    measurements. Only the selection step is built through :func:`_fit_to_share`. OpenDP builds it
+    on the step's share and gives each of its rounds ``prior(share / rounds)``; the rounds'
+    composed loss is rounded up and can exceed the share, and the composition then refuses the
+    step. Here the budget the step is built on is lowered until its composed loss fits. Every
+    share is still enforced by OpenDP's compositors, so the selection never spends more than
+    its share of the release's budget. The measuring step keeps 0.16.0's ``binary_search_chain``,
+    whose measurement already fits its share; opendp/opendp#3132 changes that search upstream too.
+    """
+    from mbi import MarkovRandomField
+    from opendp._internal import _new_pure_function
+    from opendp.combinators import then_adaptive_composition
+    from opendp.extras.mbi import MST, _mst, _utilities
+    from opendp.mod import binary_search_chain
+
+    # OpenDP's MST and its private helpers, held as Any like every other OpenDP object here.
+    opendp_mst: Any = MST
+    private: Any = _mst
+    helpers: Any = _utilities
+
+    class FittedMST(opendp_mst):  # type: ignore[misc]
+        def make_marginals(
+            self: Any,
+            input_domain: Any,
+            input_metric: Any,
+            output_measure: Any,
+            d_in: Any,
+            d_out: float,
+            *,
+            marginals: Any,
+            model: Any,
+        ) -> Any:
+            if not isinstance(model, MarkovRandomField):
+                raise ValueError("model must be a MarkovRandomField")
+
+            d_measure = d_out * self.measure_split
+            d_select = helpers.prior(helpers.prior(d_out - d_measure))
+            lp_metric = helpers.get_associated_metric(output_measure)
+            edges = list(itertools.combinations(input_domain.columns, 2))
+            t_marginals = helpers.make_stable_marginals(
+                input_domain, input_metric, lp_metric, edges
+            )
+            d_marginals = t_marginals.map(d_in)
+
+            def selection_step(budget: float) -> Any:
+                return private._make_mst_select(
+                    *t_marginals.output_space,
+                    output_measure,
+                    d_in=d_marginals,
+                    d_out=budget,
+                    edges=edges,
+                    model=model,
+                    num_selections=self.num_selections,
+                )
+
+            def function(qbl: Any) -> Any:
+                selected_cliques = qbl(_fit_to_share(selection_step, d_marginals, d_select))
+                m_measure = binary_search_chain(
+                    lambda s: helpers.make_noise_marginals(
+                        *t_marginals.output_space,
+                        output_measure,
+                        selected_cliques,
+                        scale=s,
+                    ),
+                    d_in=d_marginals,
+                    d_out=d_measure,
+                    T=float,
+                )
+                all_marginals = marginals.add(*qbl(m_measure))
+                new_model = self.estimator(
+                    model.domain,
+                    all_marginals.flatten(),
+                    potentials=model.potentials,
+                )
+                return all_marginals, new_model
+
+            return (
+                t_marginals
+                >> then_adaptive_composition(
+                    output_measure=output_measure,
+                    d_in=d_marginals,
+                    d_mids=[d_select, d_measure],
+                )
+                >> _new_pure_function(function)
+            )
+
+    return FittedMST
+
+
 def select_cliques(
     rows: Sequence[Tuple[str, ...]],
     columns: Sequence[str],
@@ -184,7 +340,9 @@ def select_cliques(
     """Run AIM (or MST, with ``method="mst"``) and return the cliques of two or more columns it measured.
 
     MST measures a tree of pairs and ignores ``weights`` and ``max_cells``; the cells of the
-    cliques it leads to are checked by :func:`release_structure`.
+    cliques it leads to are checked by :func:`release_structure`. On OpenDP 0.16.0 it runs
+    through :func:`_mst_class`. It measures every column's one-way marginal first, with half of
+    ``rho``, so that it picks the pairs that depend on each other most.
 
     ``rows`` holds one tuple of strings per record, one value per column, each one of that
     column's ``levels`` (public, so OpenDP's delta is 0). ``weights`` gives an integer weight to
@@ -248,7 +406,9 @@ def select_cliques(
             rounds=min(16 * len(names), MOST_SELECTION_ROUNDS),
         )
     else:
-        algorithm = dp.mbi.MST(oneway="unkeyed")
+        adapted = getattr(dp, "__version__", None) == _MST_ADAPTED_FROM
+        mst = _mst_class() if adapted else dp.mbi.MST
+        algorithm = mst(oneway="all")
     context = dp.Context.compositor(
         data=frame.lazy(),
         privacy_unit=dp.unit_of(contributions=contributions),

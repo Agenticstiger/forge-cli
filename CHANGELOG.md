@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fluid profile --clique-method mst` chooses its cliques on any number of columns.** OpenDP
+  0.16.0's MST gives each round of its selection step an equal part of that step's share, and the
+  loss it composes for the rounds is rounded up. From six columns on that loss can exceed the
+  share, and OpenDP then refuses its own query. At 17 columns it does so at every share, and
+  releases of UCI Adult (15 columns) and Bank Marketing (17 columns) at `--rho 1` stopped with
+  `profile_release_selection_failed`. The selection step is now built on the largest budget whose
+  composed loss fits its share, which opendp/opendp#3132 also does upstream after 0.16.0. The
+  selection still spends at most its share, a tenth of `--rho`, and the profile and the release
+  record state the same share.
+
+- **MST picks the pairs of columns that depend on each other.** It measured no one-way marginals,
+  so it scored each pair against independent uniform columns. The most skewed column was then
+  paired with nearly every other one, and the cliques carried little of the joint structure. MST
+  now measures every column's one-way marginal first, with half of the selection share. On UCI
+  Adult (14 binned columns, `--rho 1`), rows that `fluxsim` drew from a release have a mean total
+  variation distance over all pairs of columns of 0.041 across five releases, against 0.087
+  before, about what independent columns give. AIM, the default, is unchanged, and so is a
+  release re-derived from its record, which holds its cliques.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security
