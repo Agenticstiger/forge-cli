@@ -1,0 +1,222 @@
+{
+ "format": "realism-references/1",
+ "tables": {
+  "garden": {
+   "dataSha256": {
+    "holdout": "2222222222222222222222222222222222222222222222222222222222222222",
+    "train": "1111111111111111111111111111111111111111111111111111111111111111"
+   },
+   "methods": {
+    "tool-a": {
+     "finished": true,
+     "params": {
+      "rho": "0.25"
+     },
+     "seeds": {
+      "0": {
+       "cpuSeconds": 12.5,
+       "loadAverage": {
+        "after": [
+         1.2,
+         1.1,
+         1.0
+        ],
+        "before": [
+         1.0,
+         1.0,
+         1.0
+        ]
+       },
+       "rows": 200,
+       "scores": {
+        "profile": {
+         "cramerv_gap": 0.041,
+         "mi_gap": 0.0137,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0492,
+         "tvd2_p90": 0.082,
+         "tvd3_mean": 0.0861
+        },
+        "sdmetrics": {
+         "cramerv_gap": 0.041,
+         "mi_gap": 0.0137,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0492,
+         "tvd2_p90": 0.082,
+         "tvd3_mean": 0.0861
+        }
+       },
+       "tstrAuc": 0.81,
+       "wallSeconds": 13.0
+      },
+      "1": {
+       "cpuSeconds": 13.5,
+       "loadAverage": {
+        "after": [
+         1.2,
+         1.1,
+         1.0
+        ],
+        "before": [
+         1.0,
+         1.0,
+         1.0
+        ]
+       },
+       "rows": 200,
+       "scores": {
+        "profile": {
+         "cramerv_gap": 0.043,
+         "mi_gap": 0.0143,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0516,
+         "tvd2_p90": 0.086,
+         "tvd3_mean": 0.0903
+        },
+        "sdmetrics": {
+         "cramerv_gap": 0.043,
+         "mi_gap": 0.0143,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0516,
+         "tvd2_p90": 0.086,
+         "tvd3_mean": 0.0903
+        }
+       },
+       "tstrAuc": 0.81,
+       "wallSeconds": 14.0
+      },
+      "2": {
+       "cpuSeconds": 14.5,
+       "loadAverage": {
+        "after": [
+         1.2,
+         1.1,
+         1.0
+        ],
+        "before": [
+         1.0,
+         1.0,
+         1.0
+        ]
+       },
+       "rows": 200,
+       "scores": {
+        "profile": {
+         "cramerv_gap": 0.04,
+         "mi_gap": 0.0133,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.048,
+         "tvd2_p90": 0.08,
+         "tvd3_mean": 0.084
+        },
+        "sdmetrics": {
+         "cramerv_gap": 0.04,
+         "mi_gap": 0.0133,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.048,
+         "tvd2_p90": 0.08,
+         "tvd3_mean": 0.084
+        }
+       },
+       "tstrAuc": 0.81,
+       "wallSeconds": 15.0
+      },
+      "3": {
+       "cpuSeconds": 15.5,
+       "loadAverage": {
+        "after": [
+         1.2,
+         1.1,
+         1.0
+        ],
+        "before": [
+         1.0,
+         1.0,
+         1.0
+        ]
+       },
+       "rows": 200,
+       "scores": {
+        "profile": {
+         "cramerv_gap": 0.044,
+         "mi_gap": 0.0147,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0528,
+         "tvd2_p90": 0.088,
+         "tvd3_mean": 0.0924
+        },
+        "sdmetrics": {
+         "cramerv_gap": 0.044,
+         "mi_gap": 0.0147,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0528,
+         "tvd2_p90": 0.088,
+         "tvd3_mean": 0.0924
+        }
+       },
+       "tstrAuc": 0.81,
+       "wallSeconds": 16.0
+      },
+      "4": {
+       "cpuSeconds": 16.5,
+       "loadAverage": {
+        "after": [
+         1.2,
+         1.1,
+         1.0
+        ],
+        "before": [
+         1.0,
+         1.0,
+         1.0
+        ]
+       },
+       "rows": 200,
+       "scores": {
+        "profile": {
+         "cramerv_gap": 0.042,
+         "mi_gap": 0.014,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0504,
+         "tvd2_p90": 0.084,
+         "tvd3_mean": 0.0882
+        },
+        "sdmetrics": {
+         "cramerv_gap": 0.042,
+         "mi_gap": 0.014,
+         "tvd1": 0.01,
+         "tvd2_mean": 0.0504,
+         "tvd2_p90": 0.084,
+         "tvd3_mean": 0.0882
+        }
+       },
+       "tstrAuc": 0.81,
+       "wallSeconds": 17.0
+      }
+     },
+     "threads": {
+      "OMP_NUM_THREADS": "1"
+     },
+     "tool": {
+      "licence": "MIT",
+      "name": "tool-a",
+      "version": "1.0.0"
+     }
+    },
+    "tool-b": {
+     "finished": false,
+     "params": {},
+     "seeds": {},
+     "threads": {
+      "OMP_NUM_THREADS": "1"
+     },
+     "tool": {
+      "licence": "Apache-2.0",
+      "name": "tool-b",
+      "version": "2.0.0"
+     }
+    }
+   }
+  }
+ }
+}

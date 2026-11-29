@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:forge-cli:benchmarks:realism:results:1",
+  "title": "Realism results and reference rows",
+  "description": "realism-results/1 is what python -m benchmarks.realism run writes; realism-references/1 holds rows another tool produced, scored by the same scorer (python -m benchmarks.realism score). The scorecard reads both.",
+  "type": "object",
+  "required": ["format", "tables"],
+  "properties": {
+    "format": {"enum": ["realism-results/1", "realism-references/1"]},
+    "role": {"enum": ["development", "sealed"]},
+    "complete": {"type": "boolean"},
+    "tables": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,39}$"},
+      "additionalProperties": {"$ref": "#/$defs/table"}
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"format": {"const": "realism-results/1"}}},
+      "then": {"required": ["role", "complete", "manifestSha256", "environment", "seeds"]}
+    }
+  ],
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "scores": {
+      "type": "object",
+      "required": ["tvd1", "tvd2_mean", "tvd2_p90", "tvd3_mean", "cramerv_gap", "mi_gap"],
+      "additionalProperties": {"type": "number", "minimum": 0}
+    },
+    "run": {
+      "type": "object",
+      "required": ["rows", "scores"],
+      "properties": {
+        "rows": {"type": "integer", "minimum": 1},
+        "scores": {
+          "type": "object",
+          "required": ["profile", "sdmetrics"],
+          "properties": {"profile": {"$ref": "#/$defs/scores"}, "sdmetrics": {"$ref": "#/$defs/scores"}}
+        },
+        "tstrAuc": {"type": "number", "minimum": 0, "maximum": 1},
+        "rho": {"type": "string"},
+        "stages": {"type": "object"},
+        "bundle": {"type": "object"},
+        "runs": {"type": "object"},
+        "wallSeconds": {"type": "number", "minimum": 0},
+        "cpuSeconds": {"type": "number", "minimum": 0}
+      }
+    },
+    "method": {
+      "type": "object",
+      "required": ["seeds"],
+      "properties": {
+        "tool": {
+          "type": "object",
+          "required": ["name", "version", "licence"],
+          "properties": {"name": {"type": "string"}, "version": {"type": "string"}, "licence": {"type": "string"}}
+        },
+        "params": {"type": "object"},
+        "threads": {"type": "object", "additionalProperties": {"type": "string"}},
+        "finished": {"type": "boolean"},
+        "seeds": {
+          "type": "object",
+          "propertyNames": {"pattern": "^-?[0-9]{1,19}$"},
+          "additionalProperties": {"$ref": "#/$defs/run"}
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": ["dataSha256", "methods"],
+      "properties": {
+        "dataSha256": {
+          "type": "object",
+          "required": ["train", "holdout"],
+          "properties": {"train": {"$ref": "#/$defs/sha256"}, "holdout": {"$ref": "#/$defs/sha256"}}
+        },
+        "methods": {"type": "object", "additionalProperties": {"$ref": "#/$defs/method"}},
+        "exact": {"type": "object"},
+        "rows": {"type": "object"},
+        "archiveSha256": {"$ref": "#/$defs/sha256"},
+        "credit": {"type": "object"},
+        "sealedRun": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,507 @@
+{
+  "format": "realism-manifest/1",
+  "role": "development",
+  "tables": [
+    {
+      "name": "adult",
+      "credit": {
+        "title": "Adult",
+        "creators": [
+          "B. Becker",
+          "R. Kohavi"
+        ],
+        "year": 1996,
+        "publisher": "UCI Machine Learning Repository",
+        "doi": "10.24432/C5XW20",
+        "licence": "CC BY 4.0",
+        "licenceUrl": "https://creativecommons.org/licenses/by/4.0/"
+      },
+      "archive": {
+        "url": "https://archive.ics.uci.edu/static/public/2/adult.zip",
+        "sha256": "7537312dd56c2b98035880805ce99e68183a30ee468aa5329d6df0fbb3cc21bb",
+        "maxBytes": 2000000
+      },
+      "files": {
+        "train": {
+          "path": [
+            "adult.data"
+          ],
+          "sha256": "5b00264637dbfec36bdeaab5676b0b309ff9eb788d63554ca0a249491c86603d",
+          "maxBytes": 8000000,
+          "format": "csv",
+          "delimiter": ",",
+          "header": false
+        },
+        "test": {
+          "path": [
+            "adult.test"
+          ],
+          "sha256": "a2a9044bc167a35b2361efbabec64e89d69ce82d9790d2980119aac5fd7e9c05",
+          "maxBytes": 4000000,
+          "format": "csv",
+          "delimiter": ",",
+          "header": false,
+          "skipLines": 1
+        }
+      },
+      "split": {
+        "kind": "files",
+        "profile": "train",
+        "holdout": "test"
+      },
+      "categoryValues": {
+        "?": "Unknown",
+        "<=50K": "le50K",
+        ">50K": "gt50K",
+        "<=50K.": "le50K",
+        ">50K.": "gt50K"
+      },
+      "columns": [
+        {
+          "name": "age",
+          "source": 0,
+          "kind": "number",
+          "range": [
+            17,
+            90
+          ]
+        },
+        {
+          "name": "workclass",
+          "source": 1,
+          "kind": "category",
+          "levels": [
+            "Federal-gov",
+            "Local-gov",
+            "Never-worked",
+            "Private",
+            "Self-emp-inc",
+            "Self-emp-not-inc",
+            "State-gov",
+            "Unknown",
+            "Without-pay"
+          ]
+        },
+        {
+          "name": "fnlwgt",
+          "source": 2,
+          "kind": "number",
+          "range": [
+            10000,
+            1500000
+          ]
+        },
+        {
+          "name": "education",
+          "source": 3,
+          "kind": "category",
+          "levels": [
+            "10th",
+            "11th",
+            "12th",
+            "1st-4th",
+            "5th-6th",
+            "7th-8th",
+            "9th",
+            "Assoc-acdm",
+            "Assoc-voc",
+            "Bachelors",
+            "Doctorate",
+            "HS-grad",
+            "Masters",
+            "Preschool",
+            "Prof-school",
+            "Some-college"
+          ]
+        },
+        {
+          "name": "education_num",
+          "source": 4,
+          "kind": "number",
+          "range": [
+            1,
+            16
+          ]
+        },
+        {
+          "name": "marital_status",
+          "source": 5,
+          "kind": "category",
+          "levels": [
+            "Divorced",
+            "Married-AF-spouse",
+            "Married-civ-spouse",
+            "Married-spouse-absent",
+            "Never-married",
+            "Separated",
+            "Widowed"
+          ]
+        },
+        {
+          "name": "occupation",
+          "source": 6,
+          "kind": "category",
+          "levels": [
+            "Adm-clerical",
+            "Armed-Forces",
+            "Craft-repair",
+            "Exec-managerial",
+            "Farming-fishing",
+            "Handlers-cleaners",
+            "Machine-op-inspct",
+            "Other-service",
+            "Priv-house-serv",
+            "Prof-specialty",
+            "Protective-serv",
+            "Sales",
+            "Tech-support",
+            "Transport-moving",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "relationship",
+          "source": 7,
+          "kind": "category",
+          "levels": [
+            "Husband",
+            "Not-in-family",
+            "Other-relative",
+            "Own-child",
+            "Unmarried",
+            "Wife"
+          ]
+        },
+        {
+          "name": "race",
+          "source": 8,
+          "kind": "category",
+          "levels": [
+            "Amer-Indian-Eskimo",
+            "Asian-Pac-Islander",
+            "Black",
+            "Other",
+            "White"
+          ]
+        },
+        {
+          "name": "sex",
+          "source": 9,
+          "kind": "category",
+          "levels": [
+            "Female",
+            "Male"
+          ]
+        },
+        {
+          "name": "capital_gain",
+          "source": 10,
+          "kind": "number",
+          "range": [
+            0,
+            100000
+          ]
+        },
+        {
+          "name": "capital_loss",
+          "source": 11,
+          "kind": "number",
+          "range": [
+            0,
+            4500
+          ]
+        },
+        {
+          "name": "hours_per_week",
+          "source": 12,
+          "kind": "number",
+          "range": [
+            1,
+            99
+          ]
+        },
+        {
+          "name": "native_country",
+          "source": 13,
+          "kind": "category",
+          "levels": [
+            "Cambodia",
+            "Canada",
+            "China",
+            "Columbia",
+            "Cuba",
+            "Dominican-Republic",
+            "Ecuador",
+            "El-Salvador",
+            "England",
+            "France",
+            "Germany",
+            "Greece",
+            "Guatemala",
+            "Haiti",
+            "Holand-Netherlands",
+            "Honduras",
+            "Hong",
+            "Hungary",
+            "India",
+            "Iran",
+            "Ireland",
+            "Italy",
+            "Jamaica",
+            "Japan",
+            "Laos",
+            "Mexico",
+            "Nicaragua",
+            "Outlying-US_Guam-USVI-etc",
+            "Peru",
+            "Philippines",
+            "Poland",
+            "Portugal",
+            "Puerto-Rico",
+            "Scotland",
+            "South",
+            "Taiwan",
+            "Thailand",
+            "Trinadad_Tobago",
+            "United-States",
+            "Unknown",
+            "Vietnam",
+            "Yugoslavia"
+          ]
+        },
+        {
+          "name": "income",
+          "source": 14,
+          "kind": "category",
+          "levels": [
+            "gt50K",
+            "le50K"
+          ]
+        }
+      ],
+      "target": "income"
+    },
+    {
+      "name": "bank",
+      "credit": {
+        "title": "Bank Marketing",
+        "creators": [
+          "S. Moro",
+          "P. Rita",
+          "P. Cortez"
+        ],
+        "year": 2014,
+        "publisher": "UCI Machine Learning Repository",
+        "doi": "10.24432/C5K306",
+        "licence": "CC BY 4.0",
+        "licenceUrl": "https://creativecommons.org/licenses/by/4.0/"
+      },
+      "archive": {
+        "url": "https://archive.ics.uci.edu/static/public/222/bank+marketing.zip",
+        "sha256": "e0bf5f5de5b846e2f18e9d90606637267d46dfa260e0f17bb12e605db5efbeb4",
+        "maxBytes": 2000000
+      },
+      "files": {
+        "full": {
+          "path": [
+            "bank.zip",
+            "bank-full.csv"
+          ],
+          "sha256": "d1513ec63b385506f7cfce9f2c5caa9fe99e7ba4e8c3fa264b3aaf0f849ed32d",
+          "maxBytes": 8000000,
+          "format": "csv",
+          "delimiter": ";",
+          "header": true
+        }
+      },
+      "split": {
+        "kind": "shuffle",
+        "file": "full",
+        "seed": 20261128,
+        "profileShare": 0.7
+      },
+      "columns": [
+        {
+          "name": "age",
+          "source": "age",
+          "kind": "number",
+          "range": [
+            18,
+            100
+          ]
+        },
+        {
+          "name": "job",
+          "source": "job",
+          "kind": "category",
+          "levels": [
+            "admin",
+            "blue-collar",
+            "entrepreneur",
+            "housemaid",
+            "management",
+            "retired",
+            "self-employed",
+            "services",
+            "student",
+            "technician",
+            "unemployed",
+            "unknown"
+          ]
+        },
+        {
+          "name": "marital",
+          "source": "marital",
+          "kind": "category",
+          "levels": [
+            "divorced",
+            "married",
+            "single"
+          ]
+        },
+        {
+          "name": "education",
+          "source": "education",
+          "kind": "category",
+          "levels": [
+            "primary",
+            "secondary",
+            "tertiary",
+            "unknown"
+          ]
+        },
+        {
+          "name": "default",
+          "source": "default",
+          "kind": "category",
+          "levels": [
+            "no",
+            "yes"
+          ]
+        },
+        {
+          "name": "balance",
+          "source": "balance",
+          "kind": "number",
+          "range": [
+            -10000,
+            110000
+          ]
+        },
+        {
+          "name": "housing",
+          "source": "housing",
+          "kind": "category",
+          "levels": [
+            "no",
+            "yes"
+          ]
+        },
+        {
+          "name": "loan",
+          "source": "loan",
+          "kind": "category",
+          "levels": [
+            "no",
+            "yes"
+          ]
+        },
+        {
+          "name": "contact",
+          "source": "contact",
+          "kind": "category",
+          "levels": [
+            "cellular",
+            "telephone",
+            "unknown"
+          ]
+        },
+        {
+          "name": "day",
+          "source": "day",
+          "kind": "number",
+          "range": [
+            1,
+            31
+          ]
+        },
+        {
+          "name": "month",
+          "source": "month",
+          "kind": "category",
+          "levels": [
+            "apr",
+            "aug",
+            "dec",
+            "feb",
+            "jan",
+            "jul",
+            "jun",
+            "mar",
+            "may",
+            "nov",
+            "oct",
+            "sep"
+          ]
+        },
+        {
+          "name": "duration",
+          "source": "duration",
+          "kind": "number",
+          "range": [
+            0,
+            5000
+          ]
+        },
+        {
+          "name": "campaign",
+          "source": "campaign",
+          "kind": "number",
+          "range": [
+            1,
+            70
+          ]
+        },
+        {
+          "name": "pdays",
+          "source": "pdays",
+          "kind": "number",
+          "range": [
+            -1,
+            900
+          ]
+        },
+        {
+          "name": "previous",
+          "source": "previous",
+          "kind": "number",
+          "range": [
+            0,
+            300
+          ]
+        },
+        {
+          "name": "poutcome",
+          "source": "poutcome",
+          "kind": "category",
+          "levels": [
+            "failure",
+            "other",
+            "success",
+            "unknown"
+          ]
+        },
+        {
+          "name": "y",
+          "source": "y",
+          "kind": "category",
+          "levels": [
+            "no",
+            "yes"
+          ]
+        }
+      ],
+      "target": "y"
+    }
+  ]
+}

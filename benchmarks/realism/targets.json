@@ -1,0 +1,188 @@
+{
+  "format": "realism-targets/1",
+  "rule": {
+    "minSeeds": 5,
+    "level": 0.95,
+    "interval": "percentile bootstrap over seeds, expanded for few seeds (Hesterberg 2015)",
+    "replicates": 20000,
+    "bootstrapSeed": 20261129,
+    "metBy": "the interval's bound: the upper bound for a '<=' line, the lower bound for a '>=' line",
+    "budgets": "A stage or bundle line is a budget or a cap, read on the largest value over at least minSeeds seeds, with no interval. A digests line compares the runs of each seed run at every --jobs value it names, and needs one such seed.",
+    "sealedRunBudget": 10,
+    "sealedReportStep": 0.01
+  },
+  "baseline": {
+    "commit": "d1444bcbbf9724e376f4498f1ed85e802f09d9ba",
+    "date": "2026-11-29",
+    "engine": "flux-sim-engine 0.14.0",
+    "seeds": "42-46",
+    "margin": "the interval's bound plus 10%, rounded up to the next 0.005",
+    "applies": "A development line that checks a change keeps what this commit already does is set from this commit's interval over five seeds plus the margin, and records its bound. A line that measures an improvement keeps the value it was first stated at."
+  },
+  "milestones": {
+    "private-release-runs": {
+      "description": "A release under differential privacy goes through init and run at full size, and its cliques carry the joint structure.",
+      "lines": [
+        {
+          "id": "sealed-aim-closure",
+          "role": "sealed",
+          "tables": "sealed",
+          "kind": "closure",
+          "method": "flux-aim",
+          "rho": "1",
+          "score": "cramerv_gap",
+          "binning": "profile",
+          "low": "independent",
+          "floor": "holdout",
+          "op": ">=",
+          "threshold": 0.40,
+          "note": "AIM cliques at rho 1 close at least 40% of the Cramer's V gap between independent columns and held-out real rows, on each sealed table."
+        },
+        {
+          "id": "mst-tvd2",
+          "role": "development",
+          "tables": ["adult"],
+          "kind": "mean",
+          "method": "flux-mst",
+          "rho": "1",
+          "score": "tvd2_mean",
+          "binning": "profile",
+          "op": "<=",
+          "threshold": 0.040,
+          "baseline": {"adult": 0.034879},
+          "note": "MST's pairs carry joint structure. Set from the baseline: upper bound 0.0349 at the baseline commit, against 0.0734 for independent columns."
+        },
+        {
+          "id": "aim-init-cpu",
+          "role": "development",
+          "tables": ["adult"],
+          "kind": "stage",
+          "method": "flux-aim",
+          "rho": "1",
+          "stage": "init",
+          "measure": "cpuSeconds",
+          "aggregate": "max",
+          "op": "<=",
+          "threshold": 60,
+          "note": "fluxsim init of an AIM release, CPU seconds of the init process, the slowest seed. A budget, not a baseline: CPU seconds measured on one machine would make the line a constant of that machine (the slowest seed took 17.2 s on Adult and 18.1 s on Bank at the baseline commit)."
+        },
+        {
+          "id": "aim-bundle-size",
+          "role": "development",
+          "tables": ["adult"],
+          "kind": "bundle",
+          "method": "flux-aim",
+          "rho": "1",
+          "measure": "largestFileBytes",
+          "aggregate": "max",
+          "op": "<=",
+          "threshold": 4194304,
+          "note": "Every bundle file under 4 MiB, the engine's cap on one bundle file. The cap itself, not a baseline (the largest file was 1.98 MB on Adult and 2.17 MB on Bank at the baseline commit)."
+        },
+        {
+          "id": "aim-vgap",
+          "role": "development",
+          "tables": {"adult": 0.030, "bank": 0.040},
+          "baseline": {"adult": 0.026743, "bank": 0.03539},
+          "kind": "mean",
+          "method": "flux-aim",
+          "rho": "1",
+          "score": "cramerv_gap",
+          "binning": "profile",
+          "op": "<=",
+          "note": "Cramer's V gap of an AIM release at rho 1, with the one-way marginals of unkeyed columns. Set from the baseline."
+        },
+        {
+          "id": "aim-jobs-digests",
+          "role": "development",
+          "tables": ["adult", "bank"],
+          "kind": "digests",
+          "method": "flux-aim",
+          "jobs": [1, 4],
+          "note": "The same run and output digests at --jobs 1 and --jobs 4."
+        },
+        {
+          "id": "accuracy-records",
+          "role": "development",
+          "kind": "accuracy",
+          "note": "Every record of the engine's accuracy program passes, known defects aside."
+        }
+      ]
+    },
+    "clique-account": {
+      "description": "Noisy cliques beside the exact per-column statistics, under one account that covers the cliques only.",
+      "lines": [
+        {
+          "id": "sealed-cliques-closure",
+          "role": "sealed",
+          "tables": "sealed",
+          "kind": "closure",
+          "method": "flux-exact-cliques",
+          "rho": "0.25",
+          "score": "cramerv_gap",
+          "binning": "profile",
+          "low": "independent",
+          "floor": "holdout",
+          "op": ">=",
+          "threshold": 0.50,
+          "note": "Noisy cliques at rho 0.25 close at least 50% of the Cramer's V gap on each sealed table."
+        },
+        {
+          "id": "cliques-vgap",
+          "role": "development",
+          "tables": {"adult": 0.040, "bank": 0.032},
+          "kind": "mean",
+          "method": "flux-exact-cliques",
+          "rho": "0.25",
+          "score": "cramerv_gap",
+          "binning": "profile",
+          "op": "<="
+        },
+        {
+          "id": "cliques-tvd3",
+          "role": "development",
+          "tables": {"adult": 0.065, "bank": 0.045},
+          "kind": "mean",
+          "method": "flux-exact-cliques",
+          "rho": "0.25",
+          "score": "tvd3_mean",
+          "binning": "profile",
+          "op": "<="
+        },
+        {
+          "id": "exact-profile-unchanged",
+          "role": "development",
+          "kind": "profileDigest",
+          "tables": {
+            "adult": "219d3616dc3e5d13446d6ad0c1d2048dd09a44af682888ee1580f97f692068ee",
+            "bank": "98ee3ed234cbd28b066b3bd79a57e902e5647c7ceffb905cdfd13276baf68685"
+          },
+          "note": "A profile written without the new flags is the same document as before (RFC 8785 form, the producer field left out)."
+        },
+        {
+          "id": "disclosure-oracle",
+          "role": "development",
+          "kind": "oracle",
+          "note": "Every test of the disclosure oracle passes, none skipped."
+        },
+        {
+          "id": "ledger-clique-account",
+          "role": "development",
+          "kind": "attested",
+          "note": "The engine's ledger prints the clique account apart from the full-cover entries, and its full-cover total equals the manifest's. Checked by hand from the engine's own tests."
+        },
+        {
+          "id": "mst-same-rho",
+          "role": "development",
+          "tables": ["adult", "bank"],
+          "kind": "compare",
+          "method": "flux-exact-cliques",
+          "against": "pgm-mst-rho0.25",
+          "scores": ["cramerv_gap", "tvd3_mean"],
+          "binning": "profile",
+          "note": "Reported, not gated: the cliques profile also publishes exact per-column statistics that MST pays for out of its budget."
+        }
+      ]
+    }
+  }
+}

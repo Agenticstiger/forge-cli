@@ -1,0 +1,24 @@
+{
+  "format": "realism-methods/1",
+  "methods": {
+    "flux-exact": {
+      "profile": [],
+      "note": "the exact profile fluid profile writes for the engine's request"
+    },
+    "flux-aim": {
+      "profile": ["--privacy-unit", "{table}", "--rho", "{rho}", "--clique-method", "aim", "--release-record", "{record}"],
+      "rho": "1",
+      "note": "a release under zero-concentrated differential privacy, cliques chosen by AIM"
+    },
+    "flux-mst": {
+      "profile": ["--privacy-unit", "{table}", "--rho", "{rho}", "--clique-method", "mst", "--release-record", "{record}"],
+      "rho": "1",
+      "note": "a release under zero-concentrated differential privacy, cliques chosen by MST"
+    },
+    "flux-exact-cliques": {
+      "profile": null,
+      "rho": "0.25",
+      "note": "noisy cliques beside the exact per-column statistics; its flags come with that release mode"
+    }
+  }
+}

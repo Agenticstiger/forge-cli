@@ -1133,6 +1133,7 @@ markers = [
     "emulated: Stage-1 keyless integration tests backed by in-process emulators (moto, fakesnow); run on every PR via ci.yml",
     "emulated_heavy: Stage-2 Docker-based emulated integration tests (bigquery-emulator, LocalStack); admin-gated via integration-emulated-heavy.yml",
     "live_postgres: Opt-in tests that require a real Postgres reachable on localhost:55432/tpch (see tests/fixtures/sandboxes/from-source-postgres/); skipped when the sandbox is unreachable",
+    "benchmark: The realism benchmark end to end: fetches its public tables and runs fluid profile and the engine (skipped unless FLUID_FLUXSIM names a fluxsim executable)",
 ]
 
 [tool.coverage.run]
