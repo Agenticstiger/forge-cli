@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -533,7 +533,7 @@ def test_the_committed_targets_name_both_milestones_and_only_known_kinds():
 
 
 def test_a_sealed_run_refuses_a_work_directory_inside_a_checkout(tmp_path, monkeypatch):
-    doc = json.loads(open(os.path.join(os.path.dirname(cli.__file__), "datasets.json")).read())
+    doc = json.loads((Path(cli.__file__).parent / "datasets.json").read_text(encoding="utf-8"))
     doc["role"] = "sealed"
     sealed = tmp_path / "sealed.json"
     sealed.write_text(json.dumps(doc))
@@ -558,13 +558,15 @@ def test_a_sealed_run_refuses_a_work_directory_inside_a_checkout(tmp_path, monke
         )
 
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "references.json")
+FIXTURE = Path(__file__).parent / "fixtures" / "references.json"
 
 
 def test_the_reference_fixture_and_a_results_file_match_the_schema():
     jsonschema = pytest.importorskip("jsonschema")
     schema = json.loads((scorecard.HERE / "realism" / "results.schema.json").read_text())
-    jsonschema.Draft202012Validator(schema).validate(json.loads(open(FIXTURE).read()))
+    jsonschema.Draft202012Validator(schema).validate(
+        json.loads(FIXTURE.read_text(encoding="utf-8"))
+    )
     results = _results()
     results.update(manifestSha256="0" * 64, environment={}, seeds=[42, 43, 44, 45, 46])
     jsonschema.Draft202012Validator(schema).validate(results)

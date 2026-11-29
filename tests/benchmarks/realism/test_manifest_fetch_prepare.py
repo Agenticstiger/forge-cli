@@ -185,7 +185,7 @@ def test_fetch_keeps_the_archive_only_when_its_digest_matches(tmp_path):
     assert fetch.fetch(table, tmp_path / "cache", client=_refuse) == path
     # a damaged copy is fetched again
     path.write_bytes(b"damaged")
-    assert fetch.fetch(table, tmp_path / "cache", client=lambda: _Client()).read_bytes() == ARCHIVE
+    assert fetch.fetch(table, tmp_path / "cache", client=_Client).read_bytes() == ARCHIVE
 
 
 @pytest.mark.parametrize(
@@ -360,7 +360,7 @@ def test_a_files_split_and_a_sealed_role(tmp_path):
     t["target"] = "light"
     loaded = manifest.load(_write(tmp_path, doc))
     assert loaded.sealed
-    table, (train, holdout) = _prepared(tmp_path, doc)
+    _, (train, holdout) = _prepared(tmp_path, doc)
     assert len(train) == 4 and holdout == [["north", 5, "sun"], ["south", 90, "shade"]]
 
 
