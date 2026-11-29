@@ -109,6 +109,19 @@ targets' budget, over every table the log or the results name, and reports its b
 step, after the reusable holdout (Dwork et al., Science, 2015)
 and the Ladder leaderboard (Blum and Hardt, ICML 2015).
 
+## Limits
+
+- The run budget counts the runs one sealed log records. A run against a new log path starts the count
+  again, so keep one log per gate table for good; the scorecard decides only on files that log lists.
+- The scorecard accepts the results file of any one logged run. Choosing among runs is what the budget
+  accounts for: each run spends one of the table's runs, whether or not its file is used.
+- Lines checked by hand (`attested`) or only reported (`compare`) are shown on the scorecard but sit
+  outside its verdict.
+- At 20,000 replicates, the interval of five seeds rests on about 19 replicates in each tail. The bound
+  is the same on every machine, but coarse; `replicates` in `targets.json` can be raised.
+- A sealed bound is printed rounded to the report step with a tolerance of 1e-9, so a bound a hair below
+  the threshold can print as the threshold. The verdict is decided on the unrounded bound.
+
 ## Tests
 
 The unit tests in `tests/benchmarks/realism/` mock every fetch. The end-to-end test carries the

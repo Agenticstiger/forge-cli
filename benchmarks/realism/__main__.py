@@ -17,6 +17,9 @@ directory or output inside a git checkout. A sealed run appends two lines per ta
 that table, and the digests of the manifest and archive) and ``scored`` once the results file is
 written (the same number, the digests of the data and of the results file), so a scorecard can
 tell how often a sealed table was read, even when a run stopped. A sealed run prints no scores.
+The log is held under an exclusive lock while a run number is taken and its line appended, and
+a run whose number would pass the targets file's ``sealedRunBudget`` (``--targets``) is refused
+before any table is read.
 
 The results file is rewritten after each table with ``"complete": false`` and ends with
 ``"complete": true``; the scorecard reads only a complete file.
@@ -95,11 +98,27 @@ def _prepare(table: manifest.TableSpec, cache: Path, work: Path) -> prepare.Prep
     return prepare.write(table, train, holdout, work / table.name / "data")
 
 
+TARGETS = Path(__file__).resolve().parent / "targets.json"
+
+
+def _run_budget(path: Path) -> int:
+    """The number of runs a gate table may have, from the targets file's rule."""
+    try:
+        return int(json.loads(path.read_text(encoding="utf-8"))["rule"]["sealedRunBudget"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"{path}: no sealed run budget ({error})") from None
+
+
 def _sealed_runs(log_path: Path) -> List[Dict[str, Any]]:
     if not log_path.exists():
         return []
+    return _parse_log(log_path.read_text(encoding="utf-8"), log_path.name)
+
+
+def _parse_log(text: str, name: str) -> List[Dict[str, Any]]:
+    log_path = Path(name)
     entries = []
-    for number, line in enumerate(log_path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         if line.strip():
             try:
                 entry = json.loads(line)
@@ -117,12 +136,45 @@ def _next_run(entries: Sequence[Dict[str, Any]], table: str) -> int:
     return 1 + max(runs, default=0)
 
 
-def _append_log(log_path: Path, record: Dict[str, Any]) -> None:
+def _locked_log(log_path: Path, update: Any) -> Any:
+    """Run ``update(entries, append)`` with the log held under an exclusive lock, so reading the
+    next run number and appending its line happen as one step for every process."""
+    import fcntl
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    descriptor = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(descriptor, "ab") as handle:
-        handle.write(line)
+    descriptor = os.open(log_path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(descriptor, "a+b") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        handle.seek(0)
+        entries = _parse_log(handle.read().decode("utf-8"), log_path.name)
+
+        def append(record: Dict[str, Any]) -> None:
+            handle.write((json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        return update(entries, append)
+
+
+def _append_log(log_path: Path, record: Dict[str, Any]) -> None:
+    _locked_log(log_path, lambda entries, append: append(record))
+
+
+def _start_sealed_run(log_path: Path, record: Dict[str, Any], budget: int) -> int:
+    """Log the ``started`` line of the table's next run and return its number, or refuse when
+    that number would pass the budget; nothing of the table has been read at that point."""
+
+    def update(entries: Sequence[Dict[str, Any]], append: Any) -> int:
+        number = _next_run(entries, record["table"])
+        if number > budget:
+            raise SystemExit(
+                f"{record['table']}: run {number} would pass the sealed run budget of {budget}; "
+                "nothing was read"
+            )
+        append(dict(record, run=number))
+        return number
+
+    return _locked_log(log_path, update)
 
 
 def _now() -> str:
@@ -215,20 +267,28 @@ def cmd_run(args: argparse.Namespace) -> int:
     }
     log_path = Path(args.sealed_log) if loaded.sealed else None
     numbers: Dict[str, int] = {}
+    if log_path is not None:
+        budget = _run_budget(Path(args.targets))
+        logged = _sealed_runs(log_path)
+        for name in names:
+            if _next_run(logged, name) > budget:
+                raise SystemExit(
+                    f"{name}: run {_next_run(logged, name)} would pass the sealed run budget of "
+                    f"{budget}; nothing was read"
+                )
     for name in names:
         table_spec = loaded.table(name)
         if log_path is not None:
-            numbers[name] = _next_run(_sealed_runs(log_path), name)
-            _append_log(
+            numbers[name] = _start_sealed_run(
                 log_path,
                 {
                     "event": "started",
                     "table": name,
-                    "run": numbers[name],
                     "at": _now(),
                     "manifestSha256": loaded.sha256,
                     "archiveSha256": table_spec.archive_sha256,
                 },
+                budget,
             )
         prepared = _prepare(table_spec, cache, work)
         if not loaded.sealed:
@@ -357,6 +417,11 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--fluxsim")
     r.add_argument("--stage-timeout", type=float, default=7200.0)
     r.add_argument("--sealed-log")
+    r.add_argument(
+        "--targets",
+        default=str(TARGETS),
+        help="the targets file whose sealed run budget a gate run is held to",
+    )
     r.set_defaults(run=cmd_run)
     s = sub.add_parser(
         "score", help="score a CSV of synthetic rows into a realism-references/1 file"

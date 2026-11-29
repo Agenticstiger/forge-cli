@@ -614,7 +614,7 @@ def test_a_stage_or_bundle_line_needs_the_minimum_seeds(tmp_path):
 
 
 def test_a_stage_line_reads_the_largest_seed_and_nothing_else(tmp_path):
-    with pytest.raises(scorecard.InputError, match="largest seed only"):
+    with pytest.raises(scorecard.InputError, match="worst seed"):
         _card(tmp_path, [dict(STAGE, aggregate="mean")], _results())
 
 
@@ -631,3 +631,53 @@ def test_a_sealed_file_and_log_entry_without_data_digests_do_not_match(tmp_path)
     doc["tables"]["adult"]["dataSha256"] = {}
     card = _card(tmp_path, [CLOSURE], doc, log=_sealed_log(tmp_path, doc))
     assert "not the one" in card["lines"][0]["reason"]
+
+
+def test_a_stage_value_that_is_not_finite_gives_no_verdict_wherever_it_falls(tmp_path):
+    doc = _results()
+    doc["tables"]["adult"]["methods"]["flux-aim"]["seeds"]["44"]["stages"]["init"]["cpuSeconds"] = (
+        float("nan")
+    )
+    (line,) = _card(tmp_path, [STAGE], doc)["lines"]
+    assert line["verdict"] == "no verdict" and line["reason"] == "a value is not finite"
+
+
+def test_a_greater_or_equal_stage_line_reads_its_smallest_seed(tmp_path):
+    doc = _results()
+    doc["tables"]["adult"]["methods"]["flux-aim"]["seeds"]["44"]["stages"]["init"][
+        "cpuSeconds"
+    ] = 3.0
+    floor = dict(STAGE, op=">=", threshold=5)
+    floor.pop("aggregate")
+    (line,) = _card(tmp_path, [floor], doc)["lines"]
+    assert line["verdict"] == "not met" and line["observed"] == 3.0
+    with pytest.raises(scorecard.InputError, match="worst seed"):
+        _card(tmp_path, [dict(floor, aggregate="max")], doc)
+
+
+def test_a_digests_line_refuses_runs_without_digests(tmp_path):
+    digests = {
+        "id": "d",
+        "tables": ["adult"],
+        "kind": "digests",
+        "method": "flux-aim",
+        "jobs": [1, 4],
+    }
+    for empty in ({}, {"runDigest": "", "outputDigests": {}}, {"runDigest": "sha256:a"}):
+        doc = _results()
+        for run in doc["tables"]["adult"]["methods"]["flux-aim"]["seeds"].values():
+            run["runs"] = {"1": dict(empty), "4": dict(empty)}
+        (line,) = _card(tmp_path, [digests], doc)["lines"]
+        assert line["verdict"] == "no verdict", empty
+        assert "no run or output digests" in line["reason"]
+
+
+def test_a_sealed_reason_carries_no_count_drawn_from_the_rows(tmp_path):
+    doc = _results(role="sealed")
+    doc["tables"]["adult"]["sealedRun"] = 1
+    independent = doc["tables"]["adult"]["methods"]["independent"]["seeds"]
+    for run in independent.values():
+        run["scores"]["profile"]["cramerv_gap"] = 0.006
+    (line,) = _card(tmp_path, [CLOSURE], doc, log=_sealed_log(tmp_path, doc))["lines"]
+    assert line["verdict"] == "no verdict"
+    assert line["reason"] == "the gap between independent and held-out vanishes"

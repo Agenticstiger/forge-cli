@@ -391,3 +391,61 @@ def test_a_files_split_parses_only_the_files_it_names(tmp_path):
 def test_a_source_by_name_without_a_header_is_a_refusal_not_an_assertion():
     with pytest.raises(prepare.PrepareError, match="a source by name needs a header"):
         prepare._position("height", None, 3, "t")
+
+
+def test_a_gate_run_past_its_budget_is_refused_before_anything_is_read(tmp_path, monkeypatch):
+    loaded, path = _manifest(tmp_path, role="sealed")
+    _offline(monkeypatch, tmp_path)
+
+    def read(*args, **kwargs):
+        raise AssertionError("the gate table was read")
+
+    monkeypatch.setattr(cli, "_prepare", read)
+    monkeypatch.setattr(pipeline, "run_table", read)
+    log = tmp_path / "log" / "runs.jsonl"
+    log.parent.mkdir()
+    log.write_text(
+        "".join(
+            json.dumps({"event": "started", "table": "garden", "run": n}) + "\n"
+            for n in range(1, 11)
+        )
+    )
+    before = log.read_bytes()
+    out = tmp_path / "eleventh.json"
+    with pytest.raises(SystemExit, match="run 11 would pass the sealed run budget of 10"):
+        cli.main(_argv(tmp_path, path, out, "--sealed-log", str(log), "--methods", "holdout"))
+    assert log.read_bytes() == before and not out.exists()
+    # the budget comes from the targets file given
+    targets = tmp_path / "targets.json"
+    targets.write_text(json.dumps({"rule": {"sealedRunBudget": 2}}))
+    log.write_text(json.dumps({"event": "scored", "table": "garden", "run": 2}) + "\n")
+    with pytest.raises(SystemExit, match="budget of 2"):
+        cli.main(_argv(tmp_path, path, out, "--sealed-log", str(log), "--targets", str(targets)))
+
+
+def test_concurrent_gate_runs_take_distinct_run_numbers(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    real = cli._next_run
+
+    def slow(entries, table):
+        number = real(entries, table)
+        time.sleep(0.05)
+        return number
+
+    monkeypatch.setattr(cli, "_next_run", slow)
+    log = tmp_path / "runs.jsonl"
+    taken = []
+
+    def start():
+        taken.append(cli._start_sealed_run(log, {"event": "started", "table": "garden"}, 10))
+
+    threads = [threading.Thread(target=start) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(taken) == [1, 2, 3, 4, 5, 6]
+    runs = [json.loads(line)["run"] for line in log.read_text().splitlines()]
+    assert sorted(runs) == [1, 2, 3, 4, 5, 6]

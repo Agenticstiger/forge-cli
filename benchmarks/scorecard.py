@@ -455,8 +455,12 @@ class Lines:
             return {
                 **out,
                 "verdict": "no verdict",
-                "reason": "the gap between independent and held-out vanishes in "
-                f"{invalid} of {int(self.rule['replicates'])} replicates",
+                "reason": "the gap between independent and held-out vanishes"
+                + (
+                    ""
+                    if role == "sealed"
+                    else f" in {invalid} of {int(self.rule['replicates'])} replicates"
+                ),
             }
         return self._verdict(out, found, line["op"], float(threshold), role)
 
@@ -503,11 +507,15 @@ class Lines:
         for _, run in sorted(method["seeds"].items()):
             holder = run["stages"][line["stage"]] if line["kind"] == "stage" else run["bundle"]
             values.append(float(holder[line["measure"]]))
-        if line.get("aggregate", "max") != "max":
+        worst = "max" if line["op"] == "<=" else "min"
+        if line.get("aggregate", worst) != worst:
             raise InputError(
-                f"line {line['id']}: a stage or bundle line reads the largest seed only"
+                f"line {line['id']}: a {line['op']!r} stage or bundle line reads its worst seed "
+                f"({worst})"
             )
-        value = max(values)
+        if not all(math.isfinite(value) for value in values):
+            return {**out, "verdict": "no verdict", "reason": "a value is not finite"}
+        value = max(values) if worst == "max" else min(values)
         ok = value <= float(threshold) if line["op"] == "<=" else value >= float(threshold)
         return {
             **out,
@@ -535,6 +543,22 @@ class Lines:
                 "verdict": "no verdict",
                 "reason": f"no run was made at --jobs {', '.join(jobs)}",
             }
+        for run in checked:
+            for j in jobs:
+                digests = run["runs"][j]
+                outputs = digests.get("outputDigests") if isinstance(digests, dict) else None
+                if not (
+                    isinstance(digests, dict)
+                    and digests.get("runDigest")
+                    and isinstance(outputs, dict)
+                    and outputs
+                    and all(outputs.values())
+                ):
+                    return {
+                        **out,
+                        "verdict": "no verdict",
+                        "reason": f"a run at --jobs {j} carries no run or output digests",
+                    }
         same = all(
             len({json.dumps(run["runs"][j], sort_keys=True) for j in jobs}) == 1 for run in checked
         )
