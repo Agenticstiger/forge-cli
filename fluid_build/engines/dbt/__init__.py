@@ -197,14 +197,37 @@ class DbtEngine(TransformationEngine):
         contract: Dict[str, Any],
         build: Dict[str, Any],
     ) -> List[ValidationIssue]:
+        from fluid_build.util.dbt_engine import dbt_engine_adapter, is_dbt_engine
+
+        from . import _types as _types
+
         issues: List[ValidationIssue] = []
 
         engine = get_build_engine(build)
-        if engine and engine not in ("dbt", "dbt-bigquery", "dbt-duckdb"):
+        if engine and not is_dbt_engine(engine):
             issues.append(
                 ValidationIssue(
                     message=f"Engine '{engine}' is not a dbt variant",
                     severity=Severity.ERROR,
+                    field="builds[].engine",
+                )
+            )
+        conflict = _types.engine_platform_conflict(build, contract)
+        if conflict:
+            issues.append(
+                ValidationIssue(message=conflict, severity=Severity.ERROR, field="builds[].engine")
+            )
+        named = dbt_engine_adapter(engine)
+        if named and named not in _types.PROFILE_ADAPTERS:
+            target = _types.adapter_for_build(build, contract)
+            issues.append(
+                ValidationIssue(
+                    message=(
+                        f"forge writes no profiles.yml target for '{engine}': the generated "
+                        f"profiles.yml targets {target}. Replace its outputs with a "
+                        f"'{named}' target before dbt runs."
+                    ),
+                    severity=Severity.WARNING,
                     field="builds[].engine",
                 )
             )

@@ -281,14 +281,6 @@ def build_selectors(build: Dict[str, Any]) -> List[str]:
     return selectors
 
 
-#: PyPI distributions whose dbt plugin goes by another name. dbt lists a plugin
-#: under its import package, ``dbt/adapters/<name>/`` (dbt-core
-#: ``version.py::_get_adapter_plugin_names``), and that is the profile's
-#: ``type:``. ``dbt-athena-community`` wraps ``dbt-athena``, whose package is
-#: ``athena``.
-_ADAPTER_PLUGIN_NAMES = {"athena-community": "athena"}
-
-
 #: The adapter each ``execution.runtime.platform`` gets a profile for
 #: (``profiles.py``), for an engine that names no adapter (``dbt``, ``dbt-core``).
 _PLATFORM_ADAPTERS = {
@@ -311,12 +303,14 @@ _PLATFORM_ADAPTERS = {
 
 def _infer_dbt_adapter(build: Dict[str, Any]) -> Optional[str]:
     """The dbt plugin name a build needs (``athena`` for ``dbt-athena-community``)."""
-    engine = str(build.get("engine") or "").strip().lower()
-    # ``dbt-core`` names dbt itself, not an adapter: its platform says which.
-    if engine.startswith("dbt-") and len(engine) > 4 and engine != "dbt-core":
-        name = engine[4:]
-        # An import package spells a distribution's ``-`` as ``_``.
-        return _ADAPTER_PLUGIN_NAMES.get(name, name.replace("-", "_"))
+    from fluid_build.util.dbt_engine import dbt_engine_adapter
+
+    # dbt lists a plugin under its import package, ``dbt/adapters/<name>/``, and
+    # that is the profile's ``type:``; ``dbt-core`` names dbt itself, so its
+    # platform says which. The generator reads the same rule.
+    named = dbt_engine_adapter(build.get("engine"))
+    if named:
+        return named
 
     execution = build.get("execution")
     runtime = execution.get("runtime") if isinstance(execution, dict) else None

@@ -46,6 +46,7 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fluid_build.util.column_type import param_number, split_param_list, split_type_params
+from fluid_build.util.dbt_engine import dbt_engine_adapter
 
 # The pre-existing generic mapping — must stay byte-for-byte identical to the
 # historical ``models._sql_type`` table (skeleton-cast behavior is pinned).
@@ -730,23 +731,70 @@ def build_platform(build: Mapping[str, Any], contract: Optional[Mapping[str, Any
     return str(platform or "local").lower()
 
 
+#: The adapter each platform gets a ``profiles.yml`` target for, the same dispatch as
+#: ``profiles.py::_profile_for_platform``. Any other platform gets DuckDB.
+_PLATFORM_ADAPTERS: Dict[str, str] = {
+    "gcp": "bigquery",
+    "bigquery": "bigquery",
+    "snowflake": "snowflake",
+    "aws": "redshift",
+    "redshift": "redshift",
+    "databricks": "databricks",
+    "local": "duckdb",
+    "duckdb": "duckdb",
+}
+
+#: The adapters ``profiles.py`` writes a target for.
+PROFILE_ADAPTERS = frozenset(_PLATFORM_ADAPTERS.values())
+
+
+def _binding_platform(contract: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The platform of the contract's first ``exposes[].binding`` that names one: where
+    the build's output lands. ``execution.runtime.platform`` is not it: that names where
+    the build runs (``local`` for a dbt run against a cloud warehouse)."""
+    for expose in (contract or {}).get("exposes", []) or []:
+        binding = expose.get("binding") if isinstance(expose, Mapping) else None
+        if isinstance(binding, Mapping) and binding.get("platform"):
+            return str(binding["platform"]).strip().lower()
+    return None
+
+
+def engine_platform_conflict(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+) -> Optional[str]:
+    """Why a build's ``dbt-<adapter>`` engine disagrees with where its output lands.
+
+    Only an adapter forge writes a profile for, against a binding platform forge knows
+    the adapter of, is judged: anything else cannot be told apart from a deliberate
+    choice.
+    """
+    adapter = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
+    platform = _binding_platform(contract)
+    if adapter not in PROFILE_ADAPTERS or platform not in _PLATFORM_ADAPTERS:
+        return None
+    if adapter == "duckdb":
+        return None  # DuckDB writes files wherever the binding puts them (S3, GCS, disk)
+    expected = _PLATFORM_ADAPTERS[platform]
+    if adapter == expected:
+        return None
+    return (
+        f"Engine 'dbt-{adapter}' runs dbt on {adapter}, but the build's output lands on "
+        f"platform '{platform}' (exposes[].binding.platform). Set builds[].engine to "
+        f"'dbt-{expected}' or 'dbt', or change the binding."
+    )
+
+
 def adapter_for_build(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> str:
     """Resolve the dbt profile adapter for a contract build.
 
-    Reads the platform with :func:`build_platform` and the same dispatch as
-    ``profiles.py::_profile_for_platform``, so the contract ``data_type``
+    The adapter a ``dbt-<adapter>`` engine names when ``profiles.py`` writes a target
+    for it, else the platform read with :func:`build_platform` through the same
+    dispatch as ``profiles.py::_profile_for_platform``, so the contract ``data_type``
     always matches the adapter the generated ``profiles.yml`` targets.
     """
-    platform = build_platform(build, contract)
-
-    if platform in ("gcp", "bigquery"):
-        return "bigquery"
-    if platform == "snowflake":
-        return "snowflake"
-    if platform in ("aws", "redshift"):
-        return "redshift"
-    if platform == "databricks":
-        return "databricks"
-    return "duckdb"
+    named = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
+    if named in PROFILE_ADAPTERS:
+        return named
+    return _PLATFORM_ADAPTERS.get(build_platform(build, contract), "duckdb")

@@ -28,6 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, about what independent columns give. AIM, the default, is unchanged, and so is a
   release re-derived from its record, which holds its cliques.
 
+- **`fluid generate transformation` generates every `dbt-<adapter>` engine.** It knew only
+  `dbt-bigquery` and `dbt-duckdb` and refused `dbt-databricks`, `dbt-snowflake`, `dbt-glue` and
+  the rest with `engine_not_found`, although the schema accepts them and `fluid apply` runs them.
+  The adapter the engine names is now the generated `profiles.yml` target and sets the column
+  types, as the dbt runner already read it. An engine whose adapter disagrees with the platform
+  the build lands on (`dbt-snowflake` on a Databricks binding) is refused with the engine to use
+  instead, and an adapter forge writes no profile for (`dbt-glue`) generates with a warning that
+  names the target to replace.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security
