@@ -124,17 +124,6 @@ def test_an_engine_that_matches_its_platform_validates(engine: str, platform: st
         assert _profile_type(contract) == engine[len("dbt-") :]
 
 
-def test_an_engine_on_another_warehouse_than_its_binding_warns() -> None:
-    contract = _contract("dbt-snowflake", "databricks")
-    issues = get_engine("dbt").validate(contract, contract["builds"][0])
-    assert [i for i in issues if i.severity is Severity.ERROR] == []
-    warnings = [str(i) for i in issues if i.severity is Severity.WARNING]
-    assert len(warnings) == 1
-    assert "dbt-snowflake" in warnings[0] and "databricks" in warnings[0]
-    assert "dbt-databricks" in warnings[0]
-    assert _profile_type(contract) == "snowflake"
-
-
 @pytest.mark.parametrize(
     ("engine", "platforms"),
     [
@@ -176,13 +165,24 @@ def test_the_runtime_platform_names_where_dbt_runs_not_a_conflict(
     assert _profile_type(contract) == engine[len("dbt-") :]
 
 
-def test_an_adapter_without_a_forge_profile_warns() -> None:
-    contract = _contract("dbt-glue", "aws")
+@pytest.mark.parametrize(
+    ("engine", "platform", "named", "profile_type"),
+    [
+        # another warehouse than the binding's: the warning names the engine to check
+        ("dbt-snowflake", "databricks", "dbt-databricks", "snowflake"),
+        # an adapter forge writes no profile for: the warning names the target to replace
+        ("dbt-glue", "aws", "redshift", "redshift"),
+    ],
+)
+def test_one_warning_and_no_error(
+    engine: str, platform: str, named: str, profile_type: str
+) -> None:
+    contract = _contract(engine, platform)
     issues = get_engine("dbt").validate(contract, contract["builds"][0])
     assert [i for i in issues if i.severity is Severity.ERROR] == []
     warnings = [str(i) for i in issues if i.severity is Severity.WARNING]
-    assert any("dbt-glue" in w and "redshift" in w for w in warnings)
-    assert _profile_type(contract) == "redshift"
+    assert len(warnings) == 1 and engine in warnings[0] and named in warnings[0]
+    assert _profile_type(contract) == profile_type
 
 
 def _run_generate(tmp_path: Path, contract: Dict[str, Any]) -> subprocess.CompletedProcess:
