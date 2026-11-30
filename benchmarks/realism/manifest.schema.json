@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:forge-cli:benchmarks:realism:manifest:1",
+  "title": "Realism benchmark manifest",
+  "description": "The tables a realism run fetches, verifies and prepares. A development manifest is committed; a sealed one is held outside every checkout and given by path. Format realism-manifest/1.",
+  "type": "object",
+  "required": ["format", "role", "tables"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "realism-manifest/1"},
+    "role": {
+      "description": "development: tables anyone may tune on. sealed: gate tables, scored only by the run that holds the manifest, each run logged.",
+      "enum": ["development", "sealed"]
+    },
+    "tables": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {"$ref": "#/$defs/table"}
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "bytes": {"type": "integer", "minimum": 1, "maximum": 4294967296},
+    "level": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "member": {
+      "description": "One name inside an archive: no separator, no leading dot or dash, and plain spaces only between other characters.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_](?:[A-Za-z0-9._+ -]{0,126}[A-Za-z0-9._+-])?$"
+    },
+    "source": {
+      "description": "A field of the raw file: its position from 0, or its header name.",
+      "oneOf": [
+        {"type": "integer", "minimum": 0, "maximum": 9999},
+        {"type": "string", "minLength": 1, "maxLength": 128}
+      ]
+    },
+    "table": {
+      "type": "object",
+      "required": ["name", "credit", "archive", "files", "split", "columns", "target"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "credit": {
+          "description": "What the licence asks a user to credit.",
+          "type": "object",
+          "required": ["title", "creators", "year", "publisher", "doi", "licence", "licenceUrl"],
+          "additionalProperties": false,
+          "properties": {
+            "title": {"type": "string", "minLength": 1, "maxLength": 200},
+            "creators": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
+            "year": {"type": "integer", "minimum": 1900, "maximum": 2100},
+            "publisher": {"type": "string", "minLength": 1, "maxLength": 200},
+            "doi": {"type": "string", "pattern": "^10\\.[0-9]{4,9}/[A-Za-z0-9._;()/:-]+$"},
+            "licence": {"type": "string", "minLength": 1, "maxLength": 40},
+            "licenceUrl": {"type": "string", "pattern": "^https://"}
+          }
+        },
+        "archive": {
+          "type": "object",
+          "required": ["url", "sha256", "maxBytes"],
+          "additionalProperties": false,
+          "properties": {
+            "url": {"type": "string", "pattern": "^https://[^\\s]+$", "maxLength": 2000},
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "maxBytes": {"$ref": "#/$defs/bytes"}
+          }
+        },
+        "files": {
+          "description": "The members read from the archive, by a short name the split refers to.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"$ref": "#/$defs/file"}
+        },
+        "split": {
+          "oneOf": [
+            {
+              "description": "Two files: one profiled, one held out.",
+              "type": "object",
+              "required": ["kind", "profile", "holdout"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {"const": "files"},
+                "profile": {"$ref": "#/$defs/name"},
+                "holdout": {"$ref": "#/$defs/name"}
+              }
+            },
+            {
+              "description": "One file, its row positions shuffled by Python's random.Random(seed); the first floor(rows * profileShare) are profiled, the rest held out, each kept in file order.",
+              "type": "object",
+              "required": ["kind", "file", "seed", "profileShare"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {"const": "shuffle"},
+                "file": {"$ref": "#/$defs/name"},
+                "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+                "profileShare": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}
+              }
+            }
+          ]
+        },
+        "categoryValues": {
+          "description": "Raw value to level, for every category column, after the raw value is stripped.",
+          "type": "object",
+          "maxProperties": 200,
+          "additionalProperties": {"$ref": "#/$defs/level"}
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 200,
+          "items": {"$ref": "#/$defs/column"}
+        },
+        "target": {"$ref": "#/$defs/name"}
+      }
+    },
+    "file": {
+      "type": "object",
+      "required": ["path", "sha256", "maxBytes", "format"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "The member's name, then a name inside it for each nested archive.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {"$ref": "#/$defs/member"}
+        },
+        "sha256": {"description": "The digest of the member's bytes as the archive stores them.", "$ref": "#/$defs/sha256"},
+        "maxBytes": {"description": "The most bytes the member may hold, after any gzip layer.", "$ref": "#/$defs/bytes"},
+        "format": {"enum": ["csv", "csv.gz", "xls"]},
+        "gunzippedSha256": {"description": "csv.gz only: the digest after the gzip layer.", "$ref": "#/$defs/sha256"},
+        "encoding": {"enum": ["utf-8", "latin-1"]},
+        "delimiter": {"enum": [",", ";", "\t", " "]},
+        "header": {"type": "boolean"},
+        "skipLines": {"type": "integer", "minimum": 0, "maximum": 100},
+        "sheet": {"type": "integer", "minimum": 0, "maximum": 100},
+        "headerRow": {"description": "xls: the row, from 0, that names the fields.", "type": "integer", "minimum": 0, "maximum": 100}
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": ["name", "source", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "source": {
+          "oneOf": [
+            {"$ref": "#/$defs/source"},
+            {
+              "description": "A one-hot group folded into one category: exactly one field of the group holds 1 in each row, and the column takes the level at that field's position.",
+              "type": "object",
+              "required": ["oneHot"],
+              "additionalProperties": false,
+              "properties": {
+                "oneHot": {"type": "array", "minItems": 2, "maxItems": 500, "items": {"$ref": "#/$defs/source"}}
+              }
+            }
+          ]
+        },
+        "kind": {"enum": ["category", "number"]},
+        "levels": {
+          "description": "category: the declared levels; without it, the levels the rows hold, sorted. A one-hot column needs one level per field.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/level"}
+        },
+        "values": {
+          "description": "category: raw value to level for this column, ahead of categoryValues.",
+          "type": "object",
+          "maxProperties": 1000,
+          "additionalProperties": {"$ref": "#/$defs/level"}
+        },
+        "range": {
+          "description": "number: the declared range, both ends included; every value is an integer inside it.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "integer", "minimum": -1000000000000, "maximum": 1000000000000}
+        }
+      }
+    }
+  }
+}
