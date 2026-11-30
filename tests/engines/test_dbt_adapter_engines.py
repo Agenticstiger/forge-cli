@@ -207,3 +207,13 @@ def test_generate_transformation_refuses_a_conflicting_engine(tmp_path: Path) ->
     assert result.returncode != 0
     assert "engine_validation_failed" in result.stdout + result.stderr
     assert not list((tmp_path / "out").rglob("profiles.yml"))
+
+
+@pytest.mark.parametrize(
+    "engine",
+    ["dbt-databricks", "DBT-Snowflake", " dbt-glue ", "dbt-athena-community", "dbt-sql-server"],
+)
+def test_the_runner_reads_the_engine_adapter_the_same_way(engine: str) -> None:
+    from fluid_build.build_runners.dbt.runner import _infer_dbt_adapter
+
+    assert _infer_dbt_adapter({"engine": engine}) == _types.dbt_engine_adapter(engine)

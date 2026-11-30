@@ -731,9 +731,12 @@ def build_platform(build: Mapping[str, Any], contract: Optional[Mapping[str, Any
     return str(platform or "local").lower()
 
 
-#: The adapter each platform gets a ``profiles.yml`` target for, the same dispatch as
-#: ``profiles.py::_profile_for_platform``. Any other platform gets DuckDB.
-_PLATFORM_ADAPTERS: Dict[str, str] = {
+#: The adapter each platform gets a ``profiles.yml`` target for from ``fluid generate``,
+#: the same dispatch as ``profiles.py::_profile_for_platform``. Any other platform gets
+#: DuckDB. Not the dbt runner's ``build_runners/dbt/runner.py::_PROFILE_TARGET_ADAPTERS``, which
+#: also names the adapters of platforms the runner builds a profile for and this
+#: generator does not (postgres, spark, athena, glue).
+_PROFILE_TARGET_ADAPTERS: Dict[str, str] = {
     "gcp": "bigquery",
     "bigquery": "bigquery",
     "snowflake": "snowflake",
@@ -745,7 +748,7 @@ _PLATFORM_ADAPTERS: Dict[str, str] = {
 }
 
 #: The adapters ``profiles.py`` writes a target for.
-PROFILE_ADAPTERS = frozenset(_PLATFORM_ADAPTERS.values())
+PROFILE_TARGET_ADAPTERS = frozenset(_PROFILE_TARGET_ADAPTERS.values())
 
 
 def _binding_platform(contract: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -770,11 +773,11 @@ def engine_platform_conflict(
     """
     adapter = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
     platform = _binding_platform(contract)
-    if adapter not in PROFILE_ADAPTERS or platform not in _PLATFORM_ADAPTERS:
+    if adapter not in PROFILE_TARGET_ADAPTERS or platform not in _PROFILE_TARGET_ADAPTERS:
         return None
     if adapter == "duckdb":
         return None  # DuckDB writes files wherever the binding puts them (S3, GCS, disk)
-    expected = _PLATFORM_ADAPTERS[platform]
+    expected = _PROFILE_TARGET_ADAPTERS[platform]
     if adapter == expected:
         return None
     return (
@@ -782,6 +785,31 @@ def engine_platform_conflict(
         f"platform '{platform}' (exposes[].binding.platform). Set builds[].engine to "
         f"'dbt-{expected}' or 'dbt', or change the binding."
     )
+
+
+def engine_issues(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+) -> List[Tuple[bool, str]]:
+    """What the dbt engine says about a ``dbt-<adapter>`` engine, as ``(is_error, message)``:
+    an engine that disagrees with its binding (:func:`engine_platform_conflict`), and an
+    adapter ``fluid generate`` writes no profile target for, which still generates."""
+    issues: List[Tuple[bool, str]] = []
+    conflict = engine_platform_conflict(build, contract)
+    if conflict:
+        issues.append((True, conflict))
+    engine = build.get("engine") if isinstance(build, Mapping) else None
+    named = dbt_engine_adapter(engine)
+    if named and named not in PROFILE_TARGET_ADAPTERS:
+        target = adapter_for_build(build, contract)
+        issues.append(
+            (
+                False,
+                f"forge writes no profiles.yml target for '{engine}': the generated "
+                f"profiles.yml targets {target}. Replace its outputs with a '{named}' target "
+                "before dbt runs.",
+            )
+        )
+    return issues
 
 
 def adapter_for_build(
@@ -795,6 +823,6 @@ def adapter_for_build(
     always matches the adapter the generated ``profiles.yml`` targets.
     """
     named = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
-    if named in PROFILE_ADAPTERS:
+    if named in PROFILE_TARGET_ADAPTERS:
         return named
-    return _PLATFORM_ADAPTERS.get(build_platform(build, contract), "duckdb")
+    return _PROFILE_TARGET_ADAPTERS.get(build_platform(build, contract), "duckdb")

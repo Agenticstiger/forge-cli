@@ -12,21 +12,22 @@ the one the runner builds name the same adapter. Stdlib only: the runner and
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 #: PyPI distributions whose dbt plugin goes by another name. dbt lists a plugin
 #: under its import package, ``dbt/adapters/<name>/``, and that is the profile's
 #: ``type:``. ``dbt-athena-community`` wraps ``dbt-athena``, whose package is
-#: ``athena``.
+#: ``athena``. The dbt runner holds the same entry (``build_runners/dbt/runner.py``).
 _ADAPTER_PLUGIN_NAMES = {"athena-community": "athena"}
+
+#: ``dbt``, or ``dbt-`` and whatever follows it, case-insensitive.
+_DBT_ENGINE = re.compile(r"dbt(?:-(?P<adapter>.*))?", re.IGNORECASE | re.DOTALL)
 
 
 def is_dbt_engine(engine: Any) -> bool:
     """True for ``dbt`` and any ``dbt-<adapter>`` engine."""
-    if not isinstance(engine, str):
-        return False
-    name = engine.strip().lower()
-    return name == "dbt" or name.startswith("dbt-")
+    return isinstance(engine, str) and _DBT_ENGINE.fullmatch(engine.strip()) is not None
 
 
 def dbt_engine_adapter(engine: Any) -> Optional[str]:
@@ -36,9 +37,8 @@ def dbt_engine_adapter(engine: Any) -> Optional[str]:
     says which adapter) and for an engine that is not dbt. An import package spells
     a distribution's ``-`` as ``_``.
     """
-    if not isinstance(engine, str) or not is_dbt_engine(engine):
-        return None
-    name = engine.strip().lower()[len("dbt-") :]
+    match = _DBT_ENGINE.fullmatch(engine.strip()) if isinstance(engine, str) else None
+    name = (match.group("adapter") or "").lower() if match else ""
     if not name or name == "core":
         return None
     return _ADAPTER_PLUGIN_NAMES.get(name, name.replace("-", "_"))

@@ -197,7 +197,7 @@ class DbtEngine(TransformationEngine):
         contract: Dict[str, Any],
         build: Dict[str, Any],
     ) -> List[ValidationIssue]:
-        from fluid_build.util.dbt_engine import dbt_engine_adapter, is_dbt_engine
+        from fluid_build.util.dbt_engine import is_dbt_engine
 
         from . import _types as _types
 
@@ -212,25 +212,9 @@ class DbtEngine(TransformationEngine):
                     field="builds[].engine",
                 )
             )
-        conflict = _types.engine_platform_conflict(build, contract)
-        if conflict:
-            issues.append(
-                ValidationIssue(message=conflict, severity=Severity.ERROR, field="builds[].engine")
-            )
-        named = dbt_engine_adapter(engine)
-        if named and named not in _types.PROFILE_ADAPTERS:
-            target = _types.adapter_for_build(build, contract)
-            issues.append(
-                ValidationIssue(
-                    message=(
-                        f"forge writes no profiles.yml target for '{engine}': the generated "
-                        f"profiles.yml targets {target}. Replace its outputs with a "
-                        f"'{named}' target before dbt runs."
-                    ),
-                    severity=Severity.WARNING,
-                    field="builds[].engine",
-                )
-            )
+        for is_error, message in _types.engine_issues(build, contract):
+            severity = Severity.ERROR if is_error else Severity.WARNING
+            issues.append(ValidationIssue(message, severity, field="builds[].engine"))
 
         pattern = build.get("pattern", "hybrid-reference")
         if pattern not in self.supported_patterns:
