@@ -55,6 +55,13 @@ What is checked is what the emitter's own pass says it provisions
    several mean an apply without its state created a duplicate. A job that is paused while
    its table's masks or row filter are not in place fails too, with the apply that binds them
    and starts the job as the fix.
+7. **The owner breach alert.** An expose that asks for data quality monitoring, in a contract
+   with ``metadata.owner.email``, has one SQL alert (``iac/providers/databricks_alerts.py``),
+   found by its display name in ``GET /api/2.0/alerts`` (paged). None, several, paused, or
+   emailing anyone but the owner is CRITICAL with ``fluid apply`` as the fix; an evaluation
+   state of ERROR is CRITICAL with the GRANT an admin runs (the alert's identity most likely
+   cannot read ``system.data_quality_monitoring.table_results``); TRIGGERED is the table in
+   breach. ``skip`` when no alert is expected.
 
 The client is ``databricks.sdk.WorkspaceClient`` built from ``sdk_config`` (the
 credential policy the provider and the doctor share), used only through its
@@ -69,7 +76,7 @@ from __future__ import annotations
 
 import copy
 import os
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 #: The optional-dependency extra that brings databricks-sdk.
@@ -311,6 +318,30 @@ def _jobs_named(client: Any, name: str) -> List[Dict[str, Any]]:
                 found.append(dict(job))
         token = page.get("next_page_token") or None
         if not page.get("has_more") or not token or token in seen:
+            break
+        seen.add(token)
+    return found
+
+
+def _alerts_named(client: Any, name: str) -> List[Dict[str, Any]]:
+    """Every live SQL alert whose display name is exactly ``name`` (Alerts V2 list, paged)."""
+    found: List[Dict[str, Any]] = []
+    token: Optional[str] = None
+    seen: set = set()
+    for _ in range(_MAX_PAGES):
+        query: Dict[str, Any] = {"page_size": 100}
+        if token:
+            query["page_token"] = token
+        page = _get(client, "/api/2.0/alerts", query)
+        for alert in page.get("alerts") or []:
+            if (
+                isinstance(alert, Mapping)
+                and alert.get("display_name") == name
+                and alert.get("lifecycle_state") != "DELETED"
+            ):
+                found.append(dict(alert))
+        token = page.get("next_page_token") or None
+        if not token or token in seen:
             break
         seen.add(token)
     return found
@@ -868,6 +899,133 @@ def _jobs_dimension(
     }
 
 
+def _alert_state(alert: Mapping[str, Any]) -> Tuple[str, Optional[str]]:
+    """``(evaluation state, last evaluated at)``; the API reference shows both at the top
+    level and under ``evaluation``, so both are read."""
+    evaluation = alert.get("evaluation") if isinstance(alert.get("evaluation"), Mapping) else {}
+    state = evaluation.get("state") or alert.get("state") or "UNKNOWN"
+    when = evaluation.get("last_evaluated_at") or alert.get("last_evaluated_at")
+    return str(state), (str(when) if when else None)
+
+
+def _alert_recipients(alert: Mapping[str, Any]) -> List[str]:
+    evaluation = alert.get("evaluation") if isinstance(alert.get("evaluation"), Mapping) else {}
+    notification = evaluation.get("notification") or {}
+    listed = notification.get("subscriptions") if isinstance(notification, Mapping) else []
+    return sorted(
+        str(entry.get("user_email") or f"destination {entry.get('destination_id')}")
+        for entry in listed or []
+        if isinstance(entry, Mapping)
+    )
+
+
+def _alerts_dimension(client: Any, expected: Sequence[Any]) -> Dict[str, Any]:
+    """The owner breach alert of the expose (``iac/providers/databricks_alerts.py``): there
+    exactly once, running, emailing ``metadata.owner.email`` only, and able to evaluate.
+    ``skip`` when the expose asks for no monitoring or the contract names no owner email.
+
+    An alert in breach (TRIGGERED) or running another query is a warning, ``warn``: the
+    alert works, and a breach is the data's state, not drift, so ``--strict`` does not fail
+    on it. One that has not evaluated yet is a note."""
+    from fluid_build.iac.providers.databricks_alerts import RESULTS_TABLE
+
+    if not expected:
+        return {
+            "status": "skip",
+            "message": "no owner breach alert is expected: the expose sets no SLO, or the "
+            "contract no metadata.owner.email",
+            "findings": [],
+        }
+    findings: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    warn = False
+    entries: List[Dict[str, Any]] = []
+    grant = (
+        f"an account admin grants USE CATALOG on system, USE SCHEMA on "
+        f"system.data_quality_monitoring and SELECT on {RESULTS_TABLE} to the identity the "
+        "alert runs as"
+    )
+    for alert in expected:
+        name = alert.display_name
+        hits = _alerts_named(client, name)
+        entries.append({"name": name, "found": len(hits), "ids": [h.get("id") for h in hits]})
+        if not hits:
+            findings.append(
+                {
+                    "alert": name,
+                    "message": f"no alert named {name!r}",
+                    "action": "Run fluid apply. If the alert exists, the identity running fluid "
+                    "verify cannot see it: share the alert with that identity",
+                }
+            )
+            continue
+        if len(hits) > 1:
+            ids = ", ".join(str(h.get("id")) for h in hits)
+            findings.append(
+                {
+                    "alert": name,
+                    "message": f"{len(hits)} alerts are named {name!r} (ids {ids})",
+                    "action": "Keep the one in the apply's state and delete the others",
+                }
+            )
+            continue
+        live = hits[0]
+        state, when = _alert_state(live)
+        entries[-1].update({"state": state, "last_evaluated_at": when})
+        schedule = live.get("schedule") if isinstance(live.get("schedule"), Mapping) else {}
+        if schedule.get("pause_status") == "PAUSED":
+            findings.append(
+                {
+                    "alert": name,
+                    "message": f"alert {name!r} is paused, so no one is told of a breach",
+                    "action": "Run fluid apply, which starts it again",
+                }
+            )
+        if _alert_recipients(live) != [alert.recipient]:
+            findings.append(
+                {
+                    "alert": name,
+                    "message": f"alert {name!r} does not email metadata.owner.email alone",
+                    "action": "Run fluid apply, which sets the owner as its one recipient",
+                }
+            )
+        if state == "ERROR":
+            findings.append(
+                {
+                    "alert": name,
+                    "message": f"alert {name!r} cannot evaluate its query (state ERROR), most "
+                    f"likely because its identity cannot read {RESULTS_TABLE}",
+                    "action": f"Ask an admin: {grant}",
+                }
+            )
+        elif state == "TRIGGERED":
+            warn = True
+            warnings.append(
+                f"{alert.full_name} is in breach: Databricks judged it Unhealthy"
+                + (f" (last evaluated {when})" if when else "")
+                + ", and the owner was emailed. See the table's Quality indicator in Catalog "
+                "Explorer, and fix what made it late or short"
+            )
+        elif state == "UNKNOWN":
+            warnings.append(f"alert {name!r} has not evaluated yet")
+        if str(live.get("query_text") or "").strip() != alert.query().strip():
+            warn = True
+            warnings.append(
+                f"alert {name!r} runs another query than the contract's: fluid apply resets it"
+            )
+    return {
+        "status": "fail" if findings else ("warn" if warn else "pass"),
+        "message": (
+            "; ".join(f["message"] for f in findings)
+            if findings
+            else f"{len(expected)} owner alert(s) present, one each, emailing the owner"
+        ),
+        "alerts": entries,
+        "findings": findings,
+        "warnings": warnings,
+    }
+
+
 #: How a Lakeflow pipeline's table comes to exist: plain ``fluid apply`` provisions the
 #: pipeline, and only an update creates the table.
 _CREATED_BY_PIPELINE = (
@@ -886,10 +1044,11 @@ def _severity(
     tags: Optional[Mapping[str, Any]] = None,
     enforcement: Optional[Mapping[str, Any]] = None,
     retention: Optional[Mapping[str, Any]] = None,
+    alerts: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The shared drift grading, raised to CRITICAL by a missing table, reader, job,
-    a workspace outside the declared region, a governance tag that is not there or a row
-    filter or column mask that is not bound."""
+    a workspace outside the declared region, a governance tag that is not there, a row
+    filter or column mask that is not bound, or an owner alert that would tell no one."""
     from fluid_build.cli.verify import assess_drift_severity
 
     severity = assess_drift_severity(
@@ -924,6 +1083,9 @@ def _severity(
     if (retention or {}).get("status") == "fail":
         reasons.append(retention["message"])
         actions.append(retention["fix"])
+    for finding in (alerts or {}).get("findings") or []:
+        reasons.append(finding["message"])
+        actions.append(finding["action"])
     if not reasons:
         return severity
     already = severity["level"] == "CRITICAL"
@@ -969,13 +1131,14 @@ def verify_databricks_expose(
     """
     from fluid_build.cli._common import resolve_env_templates_in_contract
     from fluid_build.iac.base import UnsupportedBindingError
-    from fluid_build.iac.providers.databricks import managed_objects
+    from fluid_build.iac.providers.databricks import managed_alerts, managed_objects
 
     try:
         # What fluid apply provisions, from the contract as apply reads it: with its
         # ``{{ env.X }}`` placeholders substituted.
         resolved = resolve_env_templates_in_contract(copy.deepcopy(dict(contract or {})))
         tables, jobs = managed_objects(resolved, os.environ)
+        owner_alerts = [a for a in managed_alerts(resolved, os.environ) if a.expose_id == expose_id]
     except UnsupportedBindingError as exc:
         return _error(f"{exc} ({exc.kind})", remediation=tuple(exc.remediation))
     except Exception as exc:  # noqa: BLE001 — the emitter's refusal is the result
@@ -1034,6 +1197,7 @@ def verify_databricks_expose(
         enforcement = _enforcement_dimension(table, live_table, client)
         retention = _retention_dimension(table, live_table)
         job_dim = _jobs_dimension(client, expose_id, contract, jobs, enforcement, target)
+        alerts = _alerts_dimension(client, owner_alerts)
     except Exception as exc:  # noqa: BLE001 — a check that could not run is an error
         return _error(
             f"Databricks check for {target} could not run: {_failure(exc)}",
@@ -1046,6 +1210,7 @@ def verify_databricks_expose(
     dimensions["governance_tags"] = tags
     dimensions["row_filter_masks"] = enforcement
     dimensions["retention"] = retention
+    dimensions["owner_alerts"] = alerts
     if job_dim is not None:
         dimensions["jobs"] = job_dim
 
@@ -1060,6 +1225,7 @@ def verify_databricks_expose(
             "governance_tags",
             "row_filter_masks",
             "retention",
+            "owner_alerts",
             "jobs",
         )
         if name in dimensions
@@ -1077,6 +1243,7 @@ def verify_databricks_expose(
             tags=tags,
             enforcement=enforcement,
             retention=retention,
+            alerts=alerts,
         ),
         "dimensions": dimensions,
         "metadata": {

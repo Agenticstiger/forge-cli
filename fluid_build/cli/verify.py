@@ -1333,6 +1333,7 @@ _FINDINGS_DIMENSIONS = (
     ("row_filter_masks", "\n   🔍 Row filter and column masks (Unity Catalog)"),
     ("retention", "\n   🔍 Retention (Delta history)"),
     ("jobs", "\n   🔍 Jobs"),
+    ("owner_alerts", "\n   🔍 Owner breach alerts (Databricks SQL alerts)"),
     ("freshness", "\n   🔍 Freshness (Iceberg snapshots)"),
 )
 
@@ -1365,6 +1366,8 @@ def _render_findings_dimensions(dimensions: Dict[str, Any]) -> None:
                     f"            Fix (run by an admin of the catalog): {finding['fix']}",
                     markup=False,
                 )
+            if finding.get("action"):
+                cprint(f"            Fix: {finding['action']}", markup=False)
         for warning in dimension.get("warnings") or []:
             cprint(f"         ⚠️  {warning}", markup=False)
 
