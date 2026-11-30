@@ -256,6 +256,8 @@ def _plan_scheduler_job(
             },
             "labels": {
                 **tags_for("gcp", contract),
+                # Kept as before: a bill line joined on it keeps matching.
+                "fluid-domain": contract.get("metadata", {}).get("domain", "unknown"),
                 "managed-by": "fluid-forge",
             },
             "service_account": properties.get("service_account"),

@@ -52,7 +52,6 @@ from fluid_build.iac import IAC_PLUGINS, runner
 from fluid_build.iac.module import LOCK_FILE_NAME, dependency_lock
 
 from ._databricks_cli import (  # noqa: F401 — plugin_cache is a fixture
-    ATTRIBUTION_TAGS,
     COLUMNS,
     PRODUCT_TAGS,
     apply_contract,
@@ -170,11 +169,7 @@ def test_a_grant_revoke_is_not_gated(workspace, fake, capfd):
 
 
 LABELS = {"data-classification": "confidential", "cost-center": "cx-001"}
-SCHEMA_TAGS = {
-    **ATTRIBUTION_TAGS,
-    "data_classification": "confidential",
-    "cost_center": "cx-001",
-}
+SCHEMA_TAGS = {"data_classification": "confidential", "cost_center": "cx-001"}
 TABLE_TAGS = {**SCHEMA_TAGS, **PRODUCT_TAGS, "sensitivity": "high"}
 
 

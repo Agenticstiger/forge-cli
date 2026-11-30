@@ -106,3 +106,36 @@ def test_the_same_key_names_appear_on_every_cloud():
     for cloud in keys.CLOUDS:
         written = {k.lower() for k in keys.canonical_tags(cloud, values)}
         assert written == set(keys.CANONICAL_KEYS), cloud
+
+
+def test_no_contract_label_replaces_a_key_on_a_native_path():
+    """A label the contract writes (root, metadata or exposure) never overrides the registry."""
+    from fluid_build.forge.core.provider_actions import ProviderActionParser
+    from fluid_build.providers.aws.plan.planner import _get_resource_tags
+    from fluid_build.providers.gcp.plan.planner import _get_resource_labels
+    from fluid_build.providers.snowflake.util.metadata import extract_snowflake_tags
+
+    spoof = {"fluid_product_id": "other.product", "fluid_product_hash": "000000000000"}
+    contract = {
+        "id": "gold.garden_plots",
+        "labels": dict(spoof),
+        "metadata": {"labels": dict(spoof), "tags": dict(spoof)},
+    }
+    exposure = {"labels": dict(spoof)}
+    real = keys.attribution_values(contract)
+
+    gcp = _get_resource_labels(contract, exposure)
+    assert gcp["fluid_product_id"] == "gold_garden_plots"
+    assert gcp["fluid_product_hash"] == real.product_hash
+
+    actions = ProviderActionParser()._extract_labels(contract, exposure, provider="gcp")
+    assert actions["fluid_product_id"] == "gold_garden_plots"
+    assert actions["fluid_product_hash"] == real.product_hash
+
+    snowflake = extract_snowflake_tags(contract, exposure)
+    assert snowflake["FLUID_PRODUCT_ID"] == "gold.garden_plots"
+    assert snowflake["FLUID_PRODUCT_HASH"] == real.product_hash
+
+    aws = _get_resource_tags(contract)
+    assert aws["fluid_product_id"] == "gold.garden_plots"
+    assert aws["fluid_product_hash"] == real.product_hash

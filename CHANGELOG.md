@@ -29,6 +29,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **What the keys add to a resource, and what they leave alone.**
+  - Snowflake gains one `snowflake_tag` per key and `snowflake_tag_association` resources on the
+    tables, views, warehouses, tasks and streams a product emits. The tags live in a schema the
+    product itself creates. A product whose schema is shared (a pooled or referenced one) gets
+    no tags, because the tag names are fixed and two products would declare one tag object.
+    Databases and schemas are never tagged: other products share them.
+  - Unity Catalog tables carry the key set (a schema or catalog does not). It takes up to three of
+    a table's 50 tags, so a contract with 47 or more `labels` that was valid is now refused.
+  - AWS allows 50 tags and GCP 64 labels on a resource. The key set and the deprecated spellings
+    take up to 7 of them, so a contract close to those limits can now exceed them.
+  - S3 objects forge uploads carry the key set without the deprecated spellings (S3 allows 10
+    tags per object). A Glue table holds the keys in its parameters and never carried the
+    spellings.
+  - A label the contract writes can no longer replace a key on the native planners.
+  - `fluid apply` writes the environment the approved plan was made for: `--env`, else its
+    bundle's, else the plan's.
 - **`fluid plan --estimate-cost` is hidden and says so.** No provider implements cost estimation,
   so the flag never produced an estimate and, when the provider could not be built, said nothing.
   It is still accepted and now prints that cost estimation is not available.

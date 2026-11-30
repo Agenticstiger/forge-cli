@@ -307,7 +307,7 @@ class SnowflakeIacPlugin:
         # are schema-scoped, so they home in the first exposure's schema.
         _emit_policies(resources, contract, cid, first_loc)
         # The cost-attribution tags go last: they name every object emitted above.
-        _emit_attribution(resources, contract, cid, first_loc)
+        _emit_attribution(resources, contract, cid)
         return resources
 
     def emit_data(
@@ -1342,11 +1342,11 @@ def _parse_policy_signature(
 
 
 #: Snowflake object type of each emitted resource that can carry a tag. A resource type
-#: missing here is not tagged: a masking policy, a grant or a function has no tag to carry.
+#: missing here is not tagged: a masking policy, a grant or a function has no tag to carry, and
+#: a database or schema is shared between products, so a tag on it would name whichever product
+#: applied last (the tables, views and tasks inside it carry the keys).
 _TAGGABLE_OBJECT_TYPES = (
     ("snowflake_warehouse", "WAREHOUSE"),
-    ("snowflake_database", "DATABASE"),
-    ("snowflake_schema", "SCHEMA"),
     ("snowflake_table", "TABLE"),
     ("snowflake_view", "VIEW"),
     ("snowflake_task", "TASK"),
@@ -1354,41 +1354,28 @@ _TAGGABLE_OBJECT_TYPES = (
 )
 
 
-def _tag_home(
-    resources: Dict[str, Any], cid: str, first_loc: Mapping[str, Any]
-) -> Optional[Tuple[Any, Any, List[str]]]:
+def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str]]]:
     """``(database, schema, depends_on)`` the attribution tags are created in.
 
-    The schema of the product's first emitted table or view, else its first emitted schema,
-    else the first exposure's own location. ``None`` when the module places nothing in a schema.
+    The first schema this module creates itself. Tags have fixed names, so a schema that
+    another product also uses (a pooled or referenced one) is never their home: two products
+    would declare the same tag object, and the second apply would fail. ``None`` when the
+    module owns no schema: such a product's objects carry no tags.
     """
-    for rtype in ("snowflake_table", "snowflake_view"):
-        for body in resources.get(rtype, {}).values():
-            if body.get("database") and body.get("schema"):
-                return body["database"], body["schema"], []
-    for key, body in resources.get("snowflake_schema", {}).items():
+    for key, body in sorted(resources.get("snowflake_schema", {}).items()):
         if body.get("database") and body.get("name"):
             return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), []
-    database, schema = first_loc.get("database"), first_loc.get("schema")
-    if database and schema:
-        return (
-            _literal_ident(database),
-            _literal_ident(schema),
-            _container_deps(resources, cid, database, schema),
-        )
     return None
 
 
-def _emit_attribution(
-    resources: Dict[str, Any], contract: Mapping[str, Any], cid: str, first_loc: Mapping[str, Any]
-) -> None:
+def _emit_attribution(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
     """The cost-attribution tags (``attribution.keys``) and their application.
 
     One ``snowflake_tag`` per key, and, per tag and object type, one
     ``snowflake_tag_association`` naming every emitted object of that type. A product that
     emits no taggable object, or no schema to hold the tags, emits none.
     """
-    home = _tag_home(resources, cid, first_loc)
+    home = _tag_home(resources)
     if home is None:
         return
     groups = [

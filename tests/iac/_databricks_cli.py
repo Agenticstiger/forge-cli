@@ -66,7 +66,7 @@ def isolate_workspace(
 #: The product's own tags ``fluid apply`` puts on the table of every :func:`make_contract`
 #: product: its id, name, layer, ``fluidVersion`` and owner team
 #: (``test_iac_databricks_metadata.py``).
-#: The cost-attribution tags of that product, on its table and its schema.
+#: The cost-attribution tags of that product, on its table (never its schema).
 ATTRIBUTION_TAGS = tags_for("databricks", {"id": "dbx.fake.orders"}, legacy=False)
 PRODUCT_TAGS = {
     **ATTRIBUTION_TAGS,

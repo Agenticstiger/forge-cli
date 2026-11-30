@@ -235,10 +235,9 @@ class TestProductTags:
             "${databricks_sql_table.tower_tickets_main_ops_tickets.id}": IDENTITY
         }
 
-    def test_the_schema_carries_the_attribution_keys_alone(self):
+    def test_the_schema_does_not(self):
         # two products may share a schema; a product's identity is its table's
-        (tags,) = _tags(_module(_contract()), "schemas").values()
-        assert tags == ATTRIBUTION
+        assert _tags(_module(_contract()), "schemas") == {}
 
     def test_absent_fields_make_no_tag(self):
         contract = _contract()
@@ -282,7 +281,7 @@ class TestProductTags:
         assert len(tags) == 50
         contract["labels"]["one_more"] = "v"
         errors, _ = dbx.validate_databricks_binding(contract)
-        # only the table is over: the schema carries the labels and the attribution keys
+        # only the table is over: the schema carries the labels alone
         assert len(errors) == 1 and "51" in errors[0] and "exposes[0] (tickets)" in errors[0]
 
     def test_imports_and_planner_name_each_by_the_providers_id(self):
@@ -421,7 +420,7 @@ class TestCertification:
         (tags,) = _tags(doc, "tables").values()
         assert tags[CERTIFICATION] == "certified" and "certification" not in tags
         (schema,) = _tags(doc, "schemas").values()
-        assert schema == {**ATTRIBUTION, "cost_center": "cx-1"}
+        assert schema == {"cost_center": "cx-1"}
 
     def test_an_expose_label_certifies_its_own_table(self):
         contract = _contract()

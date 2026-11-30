@@ -82,6 +82,16 @@ def use_environment(env: Optional[str]) -> Iterator[None]:
         _environment.reset(token)
 
 
+def set_environment(env: Optional[str]) -> None:
+    """Name the environment for the rest of the running command.
+
+    For a command that learns it late (an apply finds its bundle, or the plan's own environment,
+    after it started). Only valid inside :func:`environment_scoped`, which restores the
+    previous value when the command ends.
+    """
+    _environment.set(str(env).strip() if env and str(env).strip() else None)
+
+
 def environment_scoped(resolve: Any) -> Any:
     """A decorator for a command's ``run(args, ...)``: key sets built inside carry the
     environment ``resolve(args)`` returns (``None`` for none)."""
@@ -390,6 +400,7 @@ __all__ = [
     "missing_keys",
     "product_hash",
     "resolve_environment",
+    "set_environment",
     "snowflake_tag_name",
     "snowflake_tags",
     "snowflake_value",

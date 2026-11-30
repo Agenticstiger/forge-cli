@@ -775,7 +775,8 @@ def _get_resource_labels(
 
     # The cost-attribution key set (and the deprecated spellings GCP carried) comes from the
     # registry; the labels below add to it.
-    labels = tags_for("gcp", contract)
+    attribution = tags_for("gcp", contract)
+    labels: Dict[str, str] = {}
 
     if contract.get("name"):
         labels["fluid_contract_name"] = _sanitize_label_value(contract["name"])
@@ -850,6 +851,8 @@ def _get_resource_labels(
             if safe_tag:
                 labels[f"policy_{safe_tag}"] = "true"
 
+    # Last, so a label the contract writes (``labels:``, a policy) never replaces a key.
+    labels.update(attribution)
     return labels
 
 

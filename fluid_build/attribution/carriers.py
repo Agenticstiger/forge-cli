@@ -70,8 +70,6 @@ CARRIERS: Dict[str, Dict[str, str]] = {
     },
     "snowflake": {
         "snowflake_warehouse": FIELD_ASSOCIATION,
-        "snowflake_database": FIELD_ASSOCIATION,
-        "snowflake_schema": FIELD_ASSOCIATION,
         "snowflake_table": FIELD_ASSOCIATION,
         "snowflake_view": FIELD_ASSOCIATION,
         "snowflake_task": FIELD_ASSOCIATION,
@@ -80,8 +78,6 @@ CARRIERS: Dict[str, Dict[str, str]] = {
     "databricks": {
         "databricks_job": FIELD_TAGS,
         "databricks_pipeline": FIELD_TAGS,
-        "databricks_catalog": FIELD_ASSOCIATION,
-        "databricks_schema": FIELD_ASSOCIATION,
         "databricks_sql_table": FIELD_ASSOCIATION,
     },
 }
@@ -100,6 +96,7 @@ DEFINITION_TYPES: Dict[str, Tuple[str, ...]] = {
 _NO_TAG_API = "the service has no tagging API for it"
 _CONFIGURES = "configures a resource that carries the keys itself; it is not billed on its own"
 _FREE = "is free of charge and so never a line of the bill"
+_SHARED = "is shared between products, so a tag on it would name whichever applied last; the tables inside it carry the keys"
 
 #: cloud -> resource type -> why it cannot carry the keys.
 CANNOT_CARRY: Dict[str, Dict[str, str]] = {
@@ -143,6 +140,8 @@ CANNOT_CARRY: Dict[str, Dict[str, str]] = {
         "google_cloud_scheduler_job": "a scheduler job has no labels; the target it calls carries the keys",
     },
     "snowflake": {
+        "snowflake_database": "a database " + _SHARED,
+        "snowflake_schema": "a schema " + _SHARED,
         "snowflake_tag": "defines a tag; the tag associations carry the keys",
         "snowflake_external_volume": "storage configuration only; Snowflake cannot tag it and the bytes are billed by the cloud storage",
         "snowflake_tag_association": "applies the keys to the objects it names",
@@ -154,6 +153,8 @@ CANNOT_CARRY: Dict[str, Dict[str, str]] = {
         "snowflake_procedure_sql": _NO_TAG_API,
     },
     "databricks": {
+        "databricks_catalog": "a catalog " + _SHARED,
+        "databricks_schema": "a schema " + _SHARED,
         "databricks_entity_tag_assignment": "applies the keys to the securable it names",
         "databricks_grant": _NO_TAG_API,
         "databricks_data_quality_monitor": _NO_TAG_API,
@@ -161,6 +162,15 @@ CANNOT_CARRY: Dict[str, Dict[str, str]] = {
         "databricks_directory": _FREE,
         "databricks_genie_space": "a Genie space has no tags; its queries run on a warehouse that carries them",
         "databricks_metric_view": _FREE,
+    },
+}
+
+
+#: Carriers that hold the canonical keys only, never the deprecated spellings, and why.
+LEGACY_EXEMPT: Dict[str, Dict[str, str]] = {
+    "aws": {
+        "aws_s3_object": "S3 allows 10 tags on an object; the spellings would pass it",
+        "aws_s3_object_copy": "S3 allows 10 tags on an object; the spellings would pass it",
     },
 }
 

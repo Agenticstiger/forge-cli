@@ -206,10 +206,42 @@ def test_associations_are_grouped_per_tag_and_object_type() -> None:
     }
     assert len(seen) == len(resources["snowflake_tag_association"])
     types = {object_type for _tag, object_type in seen}
-    assert {"DATABASE", "SCHEMA", "TABLE", "VIEW", "TASK", "STREAM"} <= types
+    assert {"TABLE", "VIEW", "TASK", "STREAM"} <= types
+    assert not {"DATABASE", "SCHEMA"} & types
     for body in resources["snowflake_tag_association"].values():
         assert set(body) == {"object_identifiers", "object_type", "tag_id", "tag_value"}
         assert body["object_identifiers"] == sorted(body["object_identifiers"])
+
+
+def _pooled(contract_id: str) -> Any:
+    contract = _contract(
+        _table("orders"),
+        packaging={"mode": "shared", "pool": "sales-pool"},
+    )
+    contract["id"] = contract_id
+    return contract
+
+
+def test_a_pooled_product_emits_no_tag_object_and_no_association() -> None:
+    resources = get_iac_plugin("snowflake").emit(_pooled("sales.orders"), [])
+    assert "snowflake_schema" not in resources
+    assert "snowflake_tag" not in resources
+    assert "snowflake_tag_association" not in resources
+
+
+def test_two_pooled_products_emit_no_tag_object() -> None:
+    plugin = get_iac_plugin("snowflake")
+    for contract_id in ("sales.orders", "sales.returns"):
+        resources = plugin.emit(_pooled(contract_id), [])
+        assert "snowflake_tag" not in resources
+        assert "snowflake_tag_association" not in resources
+
+
+def test_the_database_and_the_schema_the_module_creates_are_never_tagged() -> None:
+    _contract_, resources = _emit("everything owned")
+    assert resources["snowflake_database"] and resources["snowflake_schema"]
+    for body in resources["snowflake_tag_association"].values():
+        assert body["object_type"] not in {"DATABASE", "SCHEMA"}
 
 
 def test_an_isolated_warehouse_is_tagged() -> None:

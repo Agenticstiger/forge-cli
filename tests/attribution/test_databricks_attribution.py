@@ -133,6 +133,17 @@ def test_every_emitted_type_is_classified_and_every_carrier_has_the_keys(name: s
         assert line["missing"] == [], line
 
 
+def test_catalogs_and_schemas_carry_no_attribution_key() -> None:
+    contract = _base()
+    resources = _emit(contract)
+    spelled = set(keys.tags_for("databricks", contract, legacy=False))
+    assert resources["databricks_schema"]
+    assignments = resources["databricks_entity_tag_assignment"].values()
+    on_tables = {a["tag_key"] for a in assignments if a["entity_type"] == "tables"}
+    assert spelled <= on_tables
+    assert not [a for a in assignments if a["entity_type"] in {"schemas", "catalogs"}]
+
+
 def test_a_job_carries_the_full_key_set_and_the_old_spelling() -> None:
     contract = _dbt_job()
     (job,) = _emit(contract)["databricks_job"].values()

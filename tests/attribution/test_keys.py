@@ -187,3 +187,19 @@ def test_missing_keys_names_what_a_resource_lacks():
 def test_an_unknown_cloud_is_refused():
     with pytest.raises(ValueError, match="no attribution rules"):
         keys.tags_for("azure", CONTRACT)
+
+
+def test_a_command_that_learns_its_environment_late_sets_it_and_loses_it_when_it_ends():
+    @keys.environment_from_args
+    def run(args, logger):
+        assert keys.resolve_environment() is None
+        keys.set_environment("prod")
+        inside = keys.tags_for("aws", CONTRACT)["fluid_env"]
+        keys.set_environment("  ")
+        return inside, keys.resolve_environment()
+
+    class Args:
+        env = None
+
+    assert run(Args(), None) == ("prod", None)
+    assert keys.resolve_environment() is None

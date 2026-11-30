@@ -60,8 +60,8 @@ from typing import (
 
 import yaml
 
-from ...attribution.carriers import FIELD_PARAMETERS, carrier_field
-from ...attribution.keys import KEY_DOMAIN, KEY_PRODUCT_ID, tags_for
+from ...attribution.carriers import FIELD_PARAMETERS, LEGACY_EXEMPT, carrier_field
+from ...attribution.keys import KEY_DOMAIN, KEY_PRODUCT_ID, LEGACY_SPELLINGS, tags_for
 from ...providers._iceberg_catalog import (
     FAMILY_UNKNOWN,
     binding_catalog_kind,
@@ -592,6 +592,10 @@ def _placement(resolution: PackagingResolution, exposure: Mapping[str, Any]) -> 
     )
 
 
+#: The deprecated spellings AWS tags carry (``fluid_build.attribution.keys``).
+_LEGACY_AWS_KEYS = frozenset(s.key for s in LEGACY_SPELLINGS if s.cloud == "aws")
+
+
 def _stamp_attribution(resources: Dict[str, Any], attribution: Mapping[str, str]) -> None:
     """Make every resource that can carry the cost-attribution keys carry all of them.
 
@@ -613,9 +617,18 @@ def _stamp_attribution(resources: Dict[str, Any], attribution: Mapping[str, str]
             if not isinstance(held, dict):
                 continue
             for key, value in attribution.items():
-                if field_name == FIELD_PARAMETERS and key == CONTRACT_RECORD_PARAMETER:
-                    continue
-                held[key] = value
+                if field_name == FIELD_PARAMETERS:
+                    # A Glue table never carried the deprecated spellings, and its
+                    # ``fluid_product_id`` stays the id as written (``table_made_by_forge``
+                    # matches on it), so the table's own value is never replaced.
+                    if key in _LEGACY_AWS_KEYS:
+                        continue
+                    held.setdefault(key, value)
+                else:
+                    held[key] = value
+            if resource_type in LEGACY_EXEMPT["aws"]:
+                for key in _LEGACY_AWS_KEYS:
+                    held.pop(key, None)
 
 
 def _tags_for(base: Mapping[str, str], placement: _Placement) -> Dict[str, str]:

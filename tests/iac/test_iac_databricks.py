@@ -486,10 +486,9 @@ class TestSovereigntyOnEmit:
 
 
 # ── governance tags ─────────────────────────────────────────────────────────
-#: The cost-attribution tags every table and schema of ``_contract()`` carries.
+#: The cost-attribution tags every table of ``_contract()`` carries (never its schema).
 ATTRIBUTION_TAGS = tags_for("databricks", {"id": "sales.orders", "name": "Orders"}, legacy=False)
 SCHEMA_TAGS = {
-    **ATTRIBUTION_TAGS,
     "cost_center": "cx-001",
     "data_classification": "confidential",
     "fluid_jurisdiction": "EU",
@@ -579,23 +578,19 @@ class TestGovernanceTags:
 
     def test_a_contract_without_labels_tags_only_the_table_with_the_product(self):
         doc = _module(_contract())
-        assert _tags_on(doc, "schemas") == ATTRIBUTION_TAGS
+        assert _tags_on(doc, "schemas") == {}
         assert _tags_on(doc, "tables") == PRODUCT_TAGS
         tag_imports = [
             block.id
             for block in IAC_PLUGINS["databricks"].discover_imports(_contract())
             if "tag_assignment" in block.to
         ]
-        assert sorted(tag_imports) == sorted(
-            [f"tables,main.sales.orders,{k}" for k in PRODUCT_TAGS]
-            + [f"schemas,main.sales,{k}" for k in ATTRIBUTION_TAGS]
-        )
+        assert sorted(tag_imports) == sorted(f"tables,main.sales.orders,{k}" for k in PRODUCT_TAGS)
         assert {
             a["resource_id"] for a in dbx.planned_objects(_contract()) if a["resource_type"] == TAG
         } == set(tag_imports)
         (table,), _ = dbx.managed_objects(_contract())
-        assert dict(table.tags) == PRODUCT_TAGS
-        assert dict(table.schema_tags) == ATTRIBUTION_TAGS
+        assert dict(table.tags) == PRODUCT_TAGS and table.schema_tags == ()
 
     def test_two_exposes_in_one_schema_claim_one_body_per_schema_tag(self):
         contract = _governed()
@@ -664,12 +659,12 @@ class TestGovernanceTags:
         contract = _contract()
         contract["labels"] = {f"k{i:03d}": "v" for i in range(50 - len(PRODUCT_TAGS))}
         doc = _module(contract)
+        assert len(_tags_on(doc, "schemas")) == 50 - len(PRODUCT_TAGS)
         assert len(_tags_on(doc, "tables")) == 50
-        assert len(_tags_on(doc, "schemas")) == 50 - len(PRODUCT_TAGS) + len(ATTRIBUTION_TAGS)
 
     def test_the_table_alone_over_the_cap_is_refused_once(self):
         contract = _contract()
-        contract["labels"] = {f"k{i:03d}": "v" for i in range(45)}
+        contract["labels"] = {f"k{i:03d}": "v" for i in range(48)}
         contract["exposes"][0]["labels"] = {"x1": "a", "x2": "b", "x3": "c"}
         errors, _ = dbx.validate_databricks_binding(contract)
         assert len(errors) == 1 and "exposes[0] (orders)" in errors[0]

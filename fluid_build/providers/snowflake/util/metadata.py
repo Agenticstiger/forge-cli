@@ -57,7 +57,7 @@ def extract_snowflake_tags(contract: Dict[str, Any], exposure: Dict[str, Any]) -
     # 1. Contract-level metadata
     # The cost-attribution key set (product id and hash, environment, domain) comes from the
     # registry, with the deprecated contract-id spelling it still carries.
-    tags.update(tags_for("snowflake", contract))
+    attribution = tags_for("snowflake", contract)
     if contract.get("name"):
         tags["FLUID_CONTRACT_NAME"] = sanitize_tag_value(contract["name"])
 
@@ -125,4 +125,6 @@ def extract_snowflake_tags(contract: Dict[str, Any], exposure: Dict[str, Any]) -
         if safe_tag:
             tags[f"SOVEREIGNTY_{safe_tag}"] = "true"
 
+    # Last, so a label the contract writes (``labels:``, a policy) never replaces a key.
+    tags.update(attribution)
     return tags

@@ -1515,11 +1515,17 @@ def _enforce_after_failed_apply(plugin: Any, contract: Mapping[str, Any]) -> Non
 
 
 def _applied_env(args) -> Optional[str]:
-    """The overlay env this apply is for: ``--env``, else the bundle's own."""
+    """The overlay env this apply is for: ``--env``, else the bundle's own (``--bundle``, a
+    bundle given as the contract, or the one found beside the plan)."""
     env = getattr(args, "env", None)
     if env:
         return str(env)
     bundle = getattr(args, "bundle", None)
+    if not bundle:
+        from fluid_build.forge.core.plan_digest import is_bundle_path
+
+        contract = getattr(args, "contract", None)
+        bundle = contract if contract and is_bundle_path(str(contract)) else None
     if not bundle:
         return None
     try:

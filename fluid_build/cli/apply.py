@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fluid_build._console import literal_error_text
 from fluid_build._errors import FluidUserError
-from fluid_build.attribution.keys import environment_scoped
+from fluid_build.attribution.keys import environment_scoped, set_environment
 from fluid_build.cli.console import cprint, success, warning
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 
@@ -1383,6 +1383,12 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     _verify_plan_digests(plan_data, args, logger, bundle_path=bundle_path)
     if bundle_path is not None and not getattr(args, "bundle", None):
         args.bundle = str(bundle_path)
+    # The environment the plan was made for, now the bundle is known: the keys apply writes name
+    # the one the approved plan.json names (``--env``, else the bundle's, else the plan's own).
+    plan_meta = plan_data.get("contract_metadata")
+    set_environment(
+        _applied_env_of(args) or (plan_meta.get("env") if isinstance(plan_meta, dict) else None)
+    )
     verified_plan_data = _copy.deepcopy(plan_data)
     _check_plan_mode(verified_plan_data, resolved_mode)
     return verified_plan_data

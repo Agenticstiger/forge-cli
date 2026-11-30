@@ -2376,7 +2376,6 @@ def _emit_schema_tags(
         contract,
         {},
         compiled.refusals,
-        tags_for("databricks", contract, legacy=False),
     )
     _claim_tags(
         compiled,

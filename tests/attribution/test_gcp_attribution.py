@@ -195,3 +195,18 @@ def test_without_an_environment_scope_fluid_env_is_absent_and_nothing_else_is_mi
             if rtype in CARRIERS["gcp"]:
                 assert KEY_ENV not in body["labels"], f"{rtype}.{name}"
                 assert missing_keys("gcp", body["labels"], values) == ()
+
+
+def test_a_scheduled_service_keeps_its_hyphenated_domain_label():
+    """The label a bill join may already use stays beside the registry keys."""
+    contract = _contract(
+        trigger={"type": "schedule", "cron": "0 6 * * *", "properties": {"image": "i"}}
+    )
+    services = [a for a in _schedule_actions(contract) if a.get("op") == "run.ensure_service"]
+    assert services
+    for action in services:
+        assert action["labels"]["fluid-domain"] == contract["metadata"]["domain"]
+        assert action["labels"]["managed-by"] == "fluid-forge"
+    bare = {k: v for k, v in contract.items() if k != "metadata"}
+    bare_services = [a for a in _schedule_actions(bare) if a.get("op") == "run.ensure_service"]
+    assert all(a["labels"]["fluid-domain"] == "unknown" for a in bare_services)

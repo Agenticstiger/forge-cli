@@ -266,7 +266,8 @@ class ProviderActionParser:
 
         # A GCP target carries the registry's key set; other targets keep the generic
         # contract-id label, with the domain written under the registry's key name.
-        labels = dict(tags_for("gcp", contract)) if is_gcp_target else {}
+        attribution = dict(tags_for("gcp", contract)) if is_gcp_target else {}
+        labels: Dict[str, str] = {}
 
         # Contract-level labels
         if contract.get("id") and not is_gcp_target:
@@ -327,6 +328,8 @@ class ProviderActionParser:
             if safe_tag:
                 labels[f"policy_{safe_tag}"] = "true"
 
+        # Last, so a label the contract writes never replaces a key.
+        labels.update(attribution)
         return labels
 
     def build_dependency_graph(self, actions: List[ProviderAction]) -> Dict[str, Any]:

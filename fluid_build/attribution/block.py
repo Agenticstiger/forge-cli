@@ -82,12 +82,14 @@ def _association_tags(
     return out
 
 
-def _expects_legacy(cloud: str, field: str) -> bool:
+def _expects_legacy(cloud: str, field: str, resource_type: str = "") -> bool:
     """Whether a carrier holds the deprecated spellings too.
 
     They stay where forge wrote them: tags, labels and custom tags, and Snowflake's tag
     associations. A Glue table's parameters and a Unity Catalog tag never had them.
     """
+    if resource_type in carriers.LEGACY_EXEMPT.get(cloud, {}):
+        return False
     return field in (carriers.FIELD_TAGS, carriers.FIELD_LABELS, carriers.FIELD_CUSTOM_TAGS) or (
         cloud == "snowflake"
     )
@@ -133,7 +135,7 @@ def classify_resources(
                 }
                 line["missing"] = list(
                     attr_keys.missing_keys(
-                        cloud, carried, values, legacy=_expects_legacy(cloud, field)
+                        cloud, carried, values, legacy=_expects_legacy(cloud, field, rtype)
                     )
                 )
                 if values is not None and values.product_id is None:

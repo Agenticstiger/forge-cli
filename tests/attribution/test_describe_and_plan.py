@@ -127,3 +127,22 @@ def test_bundle_and_generated_artifacts_carry_the_block(tmp_path: Path):
     jsonschema.validate(manifest["attribution"], block_schema())
     assert manifest["attribution"]["product"]["fluid_env"] == "prod"
     assert manifest["attribution"]["resources"]
+
+
+def test_apply_names_the_environment_of_its_bundle_however_the_bundle_is_given(tmp_path: Path):
+    """The keys apply writes name the environment the approved plan was made for."""
+    from fluid_build.cli import bundle as bundle_cmd
+    from fluid_build.cli._apply_opentofu_engine import _applied_env
+
+    out = tmp_path / "b.tgz"
+    args = argparse.Namespace(contract=str(AWS_EXAMPLE), env="prod", out=str(out), format="tgz")
+    assert bundle_cmd.run(args, logging.getLogger("test")) == 0
+
+    beside = argparse.Namespace(env=None, bundle=str(out), contract="plan.json")
+    positional = argparse.Namespace(env=None, bundle=None, contract=str(out))
+    flagged = argparse.Namespace(env="qa", bundle=str(out), contract=str(out))
+    neither = argparse.Namespace(env=None, bundle=None, contract="plan.json")
+    assert _applied_env(beside) == "prod"
+    assert _applied_env(positional) == "prod"
+    assert _applied_env(flagged) == "qa"
+    assert _applied_env(neither) is None
