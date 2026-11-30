@@ -1,0 +1,236 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The ``attribution`` block of ``plan.json`` and ``MANIFEST.json``.
+
+The block is what lets a reader of the bill check forge's work without running forge: the key set
+and the value each cloud was given, every billable resource with the keys it carries, and every
+resource that cannot carry them, with the reason. It is built from the same IaC emitters
+``fluid apply`` runs, so it describes what apply would create, not what a doc says it should.
+
+``attribution-1.json`` (``fluid_build/schemas``) is its JSON Schema. The block only gains fields
+within version 1.
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from importlib import resources as importlib_resources
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from fluid_build.attribution import carriers
+from fluid_build.attribution import keys as attr_keys
+
+#: The block's version, and the URL its ``$schema`` names.
+BLOCK_VERSION = "1.0"
+SCHEMA_URL = "https://agenticstiger.github.io/forge_docs/schemas/attribution-1.json"
+SCHEMA_RESOURCE = "attribution-1.json"
+
+#: The IaC plugin that emits each cloud's resources.
+_PLUGIN_OF_CLOUD = {c: c for c in attr_keys.CLOUDS}
+
+
+@lru_cache(maxsize=1)
+def block_schema() -> Dict[str, Any]:
+    """The JSON Schema of the block, as committed under ``fluid_build/schemas``."""
+    text = (
+        importlib_resources.files("fluid_build.schemas")
+        .joinpath(SCHEMA_RESOURCE)
+        .read_text(encoding="utf-8")
+    )
+    return json.loads(text)
+
+
+def _carried(body: Mapping[str, Any], field: str) -> Dict[str, str]:
+    value = body.get(field)
+    return {str(k): v for k, v in value.items()} if isinstance(value, Mapping) else {}
+
+
+def _attribution_subset(cloud: str, carried: Mapping[str, Any]) -> Dict[str, Any]:
+    """The canonical keys ``carried`` holds. The deprecated spellings are listed once, under
+    ``deprecated``, not on every line (a Glue parameter named like one holds a document)."""
+    known = {
+        attr_keys.snowflake_tag_name(k) if cloud == "snowflake" else k
+        for k in attr_keys.CANONICAL_KEYS
+    }
+    return {k: carried[k] for k in sorted(carried) if k in known}
+
+
+def _association_tags(
+    cloud: str, resources: Mapping[str, Mapping[str, Mapping[str, Any]]]
+) -> List[Tuple[str, Dict[str, str]]]:
+    """``(serialised body, {key: value})`` per association resource, for reference matching."""
+    out: List[Tuple[str, Dict[str, str]]] = []
+    tag_names: Dict[str, str] = {}
+    for tag_type in carriers.DEFINITION_TYPES.get(cloud, ()):
+        for name, body in (resources.get(tag_type) or {}).items():
+            tag_names[name] = str(body.get("name") or name)
+    for assoc_type in carriers.ASSOCIATION_TYPES.get(cloud, ()):
+        for body in (resources.get(assoc_type) or {}).values():
+            if not isinstance(body, Mapping):
+                continue
+            key = body.get("tag_key") or body.get("key")
+            if key is None:
+                tag_id = str(body.get("tag_id") or "")
+                for name, tag_name in tag_names.items():
+                    if f"snowflake_tag.{name}." in tag_id:
+                        key = tag_name
+            value = body.get("tag_value", body.get("value"))
+            if key is not None and value is not None:
+                out.append((json.dumps(body, sort_keys=True, default=str), {str(key): str(value)}))
+    return out
+
+
+def _expects_legacy(cloud: str, field: str) -> bool:
+    """Whether a carrier holds the deprecated spellings too.
+
+    They stay where forge wrote them: tags, labels and custom tags, and Snowflake's tag
+    associations. A Glue table's parameters and a Unity Catalog tag never had them.
+    """
+    return field in (carriers.FIELD_TAGS, carriers.FIELD_LABELS, carriers.FIELD_CUSTOM_TAGS) or (
+        cloud == "snowflake"
+    )
+
+
+def classify_resources(
+    cloud: str,
+    resources: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    values: Optional[attr_keys.AttributionValues] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Sort one plugin's emitted resources into carriers, non-carriers and the unclassified.
+
+    ``resources`` is ``plugin.emit(...)``: resource type to ``{name: body}``. A carrier line lists
+    the attribution keys it carries (``tags``) and the keys ``values`` names that it lacks
+    (``missing``). A
+    resource type the carrier table does not know is returned under ``unclassified``: the block
+    shows the gap and the cross-provider test fails on it.
+    """
+    associations = _association_tags(cloud, resources)
+    billable: List[Dict[str, Any]] = []
+    uncarried: List[Dict[str, Any]] = []
+    unclassified: List[Dict[str, Any]] = []
+    for rtype in sorted(resources):
+        for name in sorted(resources[rtype]):
+            body = resources[rtype][name]
+            address = f"{rtype}.{name}"
+            field = carriers.carrier_field(cloud, rtype)
+            if field is not None:
+                if field == carriers.FIELD_ASSOCIATION:
+                    ref = f"{rtype}.{name}."
+                    carried: Dict[str, Any] = {}
+                    for text, tag in associations:
+                        if ref in text:
+                            carried.update(tag)
+                else:
+                    carried = _carried(body if isinstance(body, Mapping) else {}, field)
+                line = {
+                    "provider": cloud,
+                    "type": rtype,
+                    "address": address,
+                    "carrier": field,
+                    "tags": _attribution_subset(cloud, carried),
+                }
+                line["missing"] = list(
+                    attr_keys.missing_keys(
+                        cloud, carried, values, legacy=_expects_legacy(cloud, field)
+                    )
+                )
+                if values is not None and values.product_id is None:
+                    line["reason"] = attr_keys.NO_ID_REASON
+                billable.append(line)
+                continue
+            reason = carriers.cannot_carry_reason(cloud, rtype)
+            if reason is not None:
+                uncarried.append(
+                    {"provider": cloud, "type": rtype, "address": address, "reason": reason}
+                )
+            else:
+                unclassified.append({"provider": cloud, "type": rtype, "address": address})
+    return {"billable": billable, "uncarried": uncarried, "unclassified": unclassified}
+
+
+def _emit(
+    cloud: str, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]]
+) -> Tuple[Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]], Optional[str]]:
+    """The plugin's resources for ``contract``, or ``(None, why not)``."""
+    from fluid_build.iac import get_iac_plugin
+
+    plugin = get_iac_plugin(_PLUGIN_OF_CLOUD[cloud])
+    if plugin is None:
+        return None, "the emitter is not installed"
+    try:
+        return plugin.emit(contract, list(actions)), None
+    except Exception as exc:  # noqa: BLE001 - a refusal here is reported, apply raises it
+        return None, f"the emitter refused the contract ({type(exc).__name__})"
+
+
+def build_attribution_block(
+    contract: Mapping[str, Any],
+    actions: Iterable[Mapping[str, Any]] = (),
+    env: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The ``attribution`` block for ``contract``: what each cloud's emitter would tag.
+
+    ``actions`` is the native plan, which the emitters use for the schedule resources. The result
+    is deterministic: the same contract, plan and environment give the same bytes.
+    """
+    values = attr_keys.attribution_values(contract, env)
+    action_list = list(actions)
+    clouds: Dict[str, Any] = {}
+    billable: List[Dict[str, Any]] = []
+    uncarried: List[Dict[str, Any]] = []
+    unclassified: List[Dict[str, Any]] = []
+    for cloud in attr_keys.CLOUDS:
+        emitted, problem = _emit(cloud, contract, action_list)
+        if emitted is None:
+            clouds[cloud] = {"status": "unavailable", "reason": problem}
+            continue
+        if not emitted:
+            continue
+        sorted_lines = classify_resources(cloud, emitted, values)
+        billable += sorted_lines["billable"]
+        uncarried += sorted_lines["uncarried"]
+        unclassified += sorted_lines["unclassified"]
+        clouds[cloud] = {
+            "status": "emitted",
+            "values": attr_keys.canonical_tags(cloud, values),
+            "legacy": attr_keys.legacy_tags(cloud, values),
+        }
+    block: Dict[str, Any] = {
+        "$schema": SCHEMA_URL,
+        "version": BLOCK_VERSION,
+        "keys": list(attr_keys.CANONICAL_KEYS),
+        "product": {k: v for k, v in values.as_dict().items()},
+        "deprecated": {
+            "note": attr_keys.DEPRECATION_NOTE,
+            "keptFor": attr_keys.LEGACY_KEPT_FOR,
+            "keys": {
+                cloud: [s.key for s in attr_keys.LEGACY_SPELLINGS if s.cloud == cloud]
+                for cloud in attr_keys.CLOUDS
+            },
+        },
+        "clouds": clouds,
+        "resources": billable,
+        "uncarried": uncarried,
+    }
+    if values.product_id is None:
+        block["unattributed"] = attr_keys.NO_ID_REASON
+    if unclassified:
+        block["unclassified"] = unclassified
+    return block
+
+
+def block_json(block: Mapping[str, Any]) -> str:
+    """The block as canonical JSON (sorted keys, no spaces), the form the digests cover."""
+    return json.dumps(block, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+__all__ = [
+    "BLOCK_VERSION",
+    "SCHEMA_URL",
+    "block_json",
+    "block_schema",
+    "build_attribution_block",
+    "classify_resources",
+]

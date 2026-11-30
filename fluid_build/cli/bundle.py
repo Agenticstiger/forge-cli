@@ -31,6 +31,8 @@ try:
 except Exception:  # pragma: no cover
     yaml = None
 
+from fluid_build.attribution.keys import environment_from_args
+
 from ..loader import RefResolutionError, collect_overlay_warnings
 from ..observability.tracing import traced_stage
 
@@ -384,6 +386,7 @@ def _restores_logging_state(fn):
 
 @traced_stage("bundle")
 @_restores_logging_state
+@environment_from_args
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # UX hardening pass — accept the bare ``fluid bundle`` invocation
     # when CWD has a ``contract.fluid.yaml``. Mirrors ``fluid validate``'s
@@ -559,12 +562,16 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             return 1
         dbt_projects, dbt_report = packed
         try:
+            # Function-local: the block builds from the IaC emitters, off the cold path.
+            from fluid_build.attribution.block import build_attribution_block
+
             digest = build_bundle_tgz(
                 compiled,
                 Path(out),
                 contract_id=str(contract_id_raw),
                 source=source,
                 dbt_projects=dbt_projects,
+                attribution=build_attribution_block(compiled, env=source.get("env")),
             )
         except Exception as e:
             sys.stderr.write(f"❌ Bundle tgz build failed: {e}\n")

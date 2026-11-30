@@ -27,6 +27,7 @@ _EXPECTED_KEYS = {
     "provider_engine_compatibility",
     "capabilities",
     "commands",
+    "attribution",
     "warnings",
 }
 

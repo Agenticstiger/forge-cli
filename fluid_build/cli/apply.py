@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fluid_build._console import literal_error_text
 from fluid_build._errors import FluidUserError
+from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, success, warning
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 
@@ -2420,9 +2421,17 @@ def _run_orchestrated_apply(
         return 1
 
 
+def _applied_env_of(args: argparse.Namespace) -> Optional[str]:
+    """The overlay env of this apply: ``--env``, else its bundle's own."""
+    from fluid_build.cli._apply_opentofu_engine import _applied_env
+
+    return _applied_env(args)
+
+
 @_traced_stage("apply")
 @reports_apply_run
 @_scopes_dbt_binding
+@environment_scoped(lambda args: _applied_env_of(args))
 def run(args, logger: logging.Logger) -> int:
     """
     Main execution function for the apply command

@@ -1,0 +1,129 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid describe --self`` reports the keys, ``fluid plan`` writes the block, ``--estimate-cost``
+says it is unavailable."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from fluid_build.attribution import carriers, keys
+from fluid_build.describe import self_describe
+
+pytestmark = [pytest.mark.unit]
+
+REPO = Path(__file__).resolve().parents[2]
+AWS_EXAMPLE = REPO / "examples" / "aws-s3-glue-athena" / "contract.fluid.yaml"
+
+
+def test_describe_reports_per_provider_which_types_carry_the_keys():
+    report = self_describe()["attribution"]
+    assert report["keys"] == list(keys.CANONICAL_KEYS)
+    assert set(report["providers"]) == set(keys.CLOUDS)
+    assert report["providers"]["aws"]["carries"]["aws_s3_bucket"] == "tags"
+    assert report["providers"]["gcp"]["carries"]["google_bigquery_table"] == "labels"
+    assert "reason" not in json.dumps(report["providers"]["aws"]["carries"])
+    assert report["providers"]["aws"]["cannotCarry"]["aws_s3_bucket_policy"]
+    assert report["deprecatedKeys"]["gcp"] == [
+        "fluid_contract",
+        "fluid_contract_id",
+        "fluid-contract-id",
+    ]
+    assert report["schema"].endswith("attribution-1.json")
+    json.dumps(report)  # serialisable
+
+
+def test_every_carrier_type_is_classified_once():
+    for cloud in keys.CLOUDS:
+        both = set(carriers.CARRIERS[cloud]) & set(carriers.CANNOT_CARRY.get(cloud, {}))
+        assert not both, (cloud, both)
+
+
+def _plan_args(tmp_path: Path, **extra) -> argparse.Namespace:
+    base = dict(
+        contract=str(AWS_EXAMPLE),
+        env="prod",
+        out=str(tmp_path / "plan.json"),
+        verbose=False,
+        validate_actions=False,
+        estimate_cost=False,
+        check_sovereignty=False,
+        provider=None,
+        project=None,
+        region=None,
+    )
+    base.update(extra)
+    return argparse.Namespace(**base)
+
+
+def test_plan_json_carries_the_attribution_block_under_the_plan_digest(tmp_path: Path):
+    jsonschema = pytest.importorskip("jsonschema")
+    from fluid_build.attribution.block import block_schema
+    from fluid_build.cli.plan import run
+
+    assert run(_plan_args(tmp_path), logging.getLogger("test")) == 0
+    plan = json.loads((tmp_path / "plan.json").read_text())
+    block = plan["attribution"]
+    jsonschema.validate(block, block_schema())
+    assert block["product"]["fluid_env"] == "prod"
+    assert block["resources"] and all(not r["missing"] for r in block["resources"])
+    # planDigest covers the block: changing it is a tamper.
+    from fluid_build.forge.core.plan_digest import PlanBindingError, verify_plan_binding
+
+    verify_plan_binding(plan)
+    plan["attribution"]["product"]["fluid_env"] = "dev"
+    with pytest.raises(PlanBindingError):
+        verify_plan_binding(plan)
+
+
+def test_estimate_cost_flag_is_hidden_but_accepted_and_says_it_is_unavailable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    from fluid_build.cli.plan import register, run
+
+    parser = argparse.ArgumentParser()
+    register(parser.add_subparsers())
+    help_text = parser._subparsers._group_actions[0].choices["plan"].format_help()
+    assert "--estimate-cost" not in help_text
+    ns = parser.parse_args(["plan", str(AWS_EXAMPLE), "--estimate-cost"])
+    assert ns.estimate_cost is True
+
+    assert run(_plan_args(tmp_path, estimate_cost=True), logging.getLogger("test")) == 0
+    assert "Cost estimation is not available" in capsys.readouterr().out
+    assert "cost_estimate" not in json.loads((tmp_path / "plan.json").read_text())
+
+
+def test_bundle_and_generated_artifacts_carry_the_block(tmp_path: Path):
+    """``fluid bundle`` and ``fluid generate artifacts`` both write it, with the bundle's env."""
+    import io
+    import tarfile
+
+    from fluid_build.attribution.block import block_schema
+    from fluid_build.cli import bundle as bundle_cmd
+    from fluid_build.forge.core.artifact_fanout import run_fanout
+
+    jsonschema = pytest.importorskip("jsonschema")
+    out = tmp_path / "b.tgz"
+    args = argparse.Namespace(contract=str(AWS_EXAMPLE), env="prod", out=str(out), format="tgz")
+    assert bundle_cmd.run(args, logging.getLogger("test")) == 0
+    with tarfile.open(out, "r:gz") as tar:
+        packed = json.load(io.TextIOWrapper(tar.extractfile("MANIFEST.json"), "utf-8"))
+    jsonschema.validate(packed["attribution"], block_schema())
+    assert packed["attribution"]["product"]["fluid_env"] == "prod"
+
+    manifest = run_fanout(
+        out,
+        tmp_path / "artifacts",
+        emit_raw=None,
+        manifest_path=None,
+        logger=logging.getLogger("test"),
+    )
+    jsonschema.validate(manifest["attribution"], block_schema())
+    assert manifest["attribution"]["product"]["fluid_env"] == "prod"
+    assert manifest["attribution"]["resources"]

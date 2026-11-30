@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
 # 11-stage pipeline: stage-6 → stage-7 cryptographic plan-binding. ``plan.json``
@@ -208,7 +209,9 @@ transformations, access grants, and orchestration tasks.
     p.add_argument(
         "--estimate-cost",
         action="store_true",
-        help="ask provider to estimate cost of planned actions",
+        # Hidden until a provider implements ``estimate_cost``: none does, so the flag has
+        # nothing to ask for. It stays accepted (callers pass it) and says so.
+        help=argparse.SUPPRESS,
     )
     # Three states: unset (the default check), --check-sovereignty (the provider hook
     # too, and the verdict printed) and --no-check-sovereignty (skipped, logged).
@@ -324,6 +327,7 @@ def _refuse_flags_that_need_tofu(args) -> None:
 
 
 @_traced_stage("plan")
+@environment_scoped(lambda args: _planned_env_of(args))
 def run(args, logger: logging.Logger) -> int:
     """
     Main entry point — accepts a v0.7.x contract path or pre-built
@@ -535,6 +539,14 @@ def run(args, logger: logging.Logger) -> int:
         plan_meta = plan.get("contract_metadata")
         if planned_env and isinstance(plan_meta, dict):
             plan_meta["env"] = planned_env
+        # What the cost-attribution keys are and which resources carry them, under planDigest
+        # so an approved plan.json names the keys apply will write. Function-local: the block
+        # builds from the IaC emitters, which stay off the `fluid --help` cold path.
+        from fluid_build.attribution.block import build_attribution_block
+
+        plan["attribution"] = build_attribution_block(
+            contract, plan.get("actions") or [], planned_env or getattr(args, "env", None)
+        )
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
         except FileNotFoundError as exc:
@@ -600,7 +612,9 @@ def run(args, logger: logging.Logger) -> int:
         plan_posture(contract, logger)
 
         # --- Advanced hook: cost estimation ---
-        if getattr(args, "estimate_cost", False) and hook_provider:
+        if getattr(args, "estimate_cost", False) and not hook_provider:
+            cprint("\nCost estimation is not available: the provider could not be loaded.")
+        elif getattr(args, "estimate_cost", False):
             from fluid_build.cli.hooks import run_estimate_cost
 
             actions_list = plan.get("actions", [])
@@ -624,7 +638,7 @@ def run(args, logger: logging.Logger) -> int:
                 plan = inject_digests(plan, bundle_path=bundle_path, force=True)
                 write_json_idempotent(args.out, plan)
             else:
-                cprint("\nCost estimation: not supported by this provider")
+                cprint("\nCost estimation is not available: this provider does not implement it.")
 
         # --- HTML visualization (--html flag, absorbs preview/viz-plan) ---
         html_path = getattr(args, "html_output", None)
@@ -673,6 +687,12 @@ def _plan_tofu(
             },
         )
     return plan_with_opentofu(args, logger, contract, args.out)
+
+
+def _planned_env_of(args: argparse.Namespace) -> Optional[str]:
+    """:func:`_planned_env` for a command line: its contract argument, a bundle or not."""
+    contract = getattr(args, "contract", None)
+    return _planned_env(args, Path(contract) if contract and is_bundle_path(contract) else None)
 
 
 def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optional[str]:

@@ -18,6 +18,7 @@ import os
 from typing import Any, List
 
 from fluid_build._errors import FluidUserError
+from fluid_build.attribution.keys import environment_from_args
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.iac import (
     IAC_PLUGINS,
@@ -99,6 +100,7 @@ def _run_from_generate(args, logger: logging.Logger) -> int:
     return run(args, logger)
 
 
+@environment_from_args
 def run(args, logger: logging.Logger) -> int:
     contract_path = getattr(args, "contract", None)
     if not contract_path:

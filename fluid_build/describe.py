@@ -119,6 +119,33 @@ def _command_tree(parser: argparse.ArgumentParser, _depth: int = 0) -> Dict[str,
     return {"options": options, "subcommands": subcommands}
 
 
+def _attribution_summary() -> Dict[str, Any]:
+    """The cost-attribution keys and, per provider, the resource types that carry them.
+
+    Read from the registry's own tables, so it cannot say more than the emitters do. Stdlib
+    only: ``describe`` stays on the cold path.
+    """
+    from fluid_build.attribution import carriers, keys
+    from fluid_build.attribution.block import SCHEMA_URL
+
+    return {
+        "keys": list(keys.CANONICAL_KEYS),
+        "schema": SCHEMA_URL,
+        "deprecatedKeys": {
+            cloud: [s.key for s in keys.LEGACY_SPELLINGS if s.cloud == cloud]
+            for cloud in keys.CLOUDS
+        },
+        "deprecatedKeysKeptFor": keys.LEGACY_KEPT_FOR,
+        "providers": {
+            cloud: {
+                "carries": {t: carriers.CARRIERS[cloud][t] for t in carriers.carrier_types(cloud)},
+                "cannotCarry": dict(sorted(carriers.CANNOT_CARRY.get(cloud, {}).items())),
+            }
+            for cloud in keys.CLOUDS
+        },
+    }
+
+
 def self_describe() -> Dict[str, Any]:
     """
     Return a machine-readable description of this forge-cli installation.
@@ -173,6 +200,7 @@ def self_describe() -> Dict[str, Any]:
         "templates": list(matrix.get("templates", {}).keys()),
         "provider_engine_compatibility": matrix.get("provider_engine_compatibility", {}),
         "capabilities": _detect_capabilities(),
+        "attribution": _attribution_summary(),
         "warnings": matrix.get("warnings", []),
     }
 
