@@ -113,6 +113,10 @@ _SENSITIVE_KEY_NAMES = frozenset({"key", "pwd", "sig"})
 # Of those, the ones whose value is NOT registered as a secret literal: a bare ``key`` holds an
 # identifier as often as a secret, and every later line would have that identifier masked.
 _AMBIGUOUS_KEY_NAMES = frozenset({"key", "sig"})
+# Words that name a credential only as a whole word of the key (split on every character
+# that is not a letter or a digit): ``DB_PASS``, ``db-pw`` and ``SALT``, but not ``PASSED_ROWS``,
+# ``BYPASS_CACHE`` or ``SALTY``. A short password name is still a password.
+_SENSITIVE_KEY_WORDS = frozenset({"pass", "pw", "salt"})
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
 # A JWT, JWS or JWE in compact form (RFC 7519, RFC 7515 §7.1, RFC 7516 §7.1):
 # base64url segments joined by ``.``, the first of them the protected header, a JSON
@@ -902,8 +906,10 @@ def _is_sensitive_key(key: Any) -> bool:
         return False
     # ``x-api-key`` and ``routing-key`` are read as ``x_api_key`` and ``routing_key``.
     lowered = key.lower().replace("-", "_")
-    return any(part in lowered for part in _SENSITIVE_KEY_PARTS) or (
-        _NON_ALNUM_RE.sub("", lowered) in _SENSITIVE_KEY_NAMES
+    return (
+        any(part in lowered for part in _SENSITIVE_KEY_PARTS)
+        or _NON_ALNUM_RE.sub("", lowered) in _SENSITIVE_KEY_NAMES
+        or not _SENSITIVE_KEY_WORDS.isdisjoint(_NON_ALNUM_RE.split(lowered))
     )
 
 
