@@ -99,8 +99,8 @@ def test_estimate_cost_flag_is_hidden_but_accepted_and_says_it_is_unavailable(
     assert "cost_estimate" not in json.loads((tmp_path / "plan.json").read_text())
 
 
-def test_bundle_and_generated_artifacts_carry_the_block(tmp_path: Path):
-    """``fluid bundle`` and ``fluid generate artifacts`` both write it, with the bundle's env."""
+def test_generated_artifacts_carry_the_block_with_the_bundles_environment(tmp_path: Path):
+    """``fluid generate artifacts`` writes the block; the bundle it reads carries none."""
     import io
     import tarfile
 
@@ -114,8 +114,7 @@ def test_bundle_and_generated_artifacts_carry_the_block(tmp_path: Path):
     assert bundle_cmd.run(args, logging.getLogger("test")) == 0
     with tarfile.open(out, "r:gz") as tar:
         packed = json.load(io.TextIOWrapper(tar.extractfile("MANIFEST.json"), "utf-8"))
-    jsonschema.validate(packed["attribution"], block_schema())
-    assert packed["attribution"]["product"]["fluid_env"] == "prod"
+    assert "attribution" not in packed
 
     manifest = run_fanout(
         out,
@@ -127,6 +126,8 @@ def test_bundle_and_generated_artifacts_carry_the_block(tmp_path: Path):
     jsonschema.validate(manifest["attribution"], block_schema())
     assert manifest["attribution"]["product"]["fluid_env"] == "prod"
     assert manifest["attribution"]["resources"]
+    for line in manifest["attribution"]["resources"]:
+        assert line["missing"] == [], line
 
 
 def test_apply_names_the_environment_of_its_bundle_however_the_bundle_is_given(tmp_path: Path):

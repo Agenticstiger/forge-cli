@@ -153,7 +153,9 @@ def classify_resources(
 
 
 def _emit(
-    cloud: str, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]]
+    cloud: str,
+    contract: Mapping[str, Any],
+    actions: Iterable[Mapping[str, Any]],
 ) -> Tuple[Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]], Optional[str]]:
     """The plugin's resources for ``contract``, or ``(None, why not)``."""
     from fluid_build.iac import get_iac_plugin
@@ -171,20 +173,39 @@ def build_attribution_block(
     contract: Mapping[str, Any],
     actions: Iterable[Mapping[str, Any]] = (),
     env: Optional[str] = None,
+    *,
+    source: Any = None,
+    provider: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The ``attribution`` block for ``contract``: what each cloud's emitter would tag.
 
-    ``actions`` is the native plan, which the emitters use for the schedule resources. The result
-    is deterministic: the same contract, plan and environment give the same bytes.
+    ``actions`` is the native plan, which an emitter uses for its schedule resources; only the
+    emitter of ``provider`` receives it (the others would warn about ops that are not theirs).
+    ``source`` is the contract file, bundle or plan the command was given, so a relative path in
+    the contract (a dbt repository) resolves as ``apply`` resolves it. ``env`` is the
+    environment every emitter writes. The result is deterministic: the same contract, plan and
+    environment give the same bytes.
     """
+    from fluid_build.iac.source import contract_source, source_contract_file
+
+    resolved_env = attr_keys.resolve_environment(env)
+    with attr_keys.use_environment(resolved_env), contract_source(source_contract_file(source)):
+        return _build(contract, list(actions), resolved_env, provider)
+
+
+def _build(
+    contract: Mapping[str, Any],
+    actions: List[Mapping[str, Any]],
+    env: Optional[str],
+    provider: Optional[str],
+) -> Dict[str, Any]:
     values = attr_keys.attribution_values(contract, env)
-    action_list = list(actions)
     clouds: Dict[str, Any] = {}
     billable: List[Dict[str, Any]] = []
     uncarried: List[Dict[str, Any]] = []
     unclassified: List[Dict[str, Any]] = []
     for cloud in attr_keys.CLOUDS:
-        emitted, problem = _emit(cloud, contract, action_list)
+        emitted, problem = _emit(cloud, contract, actions if cloud == provider else ())
         if emitted is None:
             clouds[cloud] = {"status": "unavailable", "reason": problem}
             continue

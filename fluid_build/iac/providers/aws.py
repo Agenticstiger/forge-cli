@@ -1545,7 +1545,7 @@ def _emit_glue(
         # recorded contract below, and the product id stays as written, which
         # ``table_made_by_forge`` matches.
         for key, value in tags_for("aws", contract).items():
-            if key not in (KEY_PRODUCT_ID, CONTRACT_RECORD_PARAMETER):
+            if key not in (KEY_PRODUCT_ID, CONTRACT_RECORD_PARAMETER, *_LEGACY_AWS_KEYS):
                 parameters[key] = value
         if version:
             parameters["fluid_version"] = str(version)

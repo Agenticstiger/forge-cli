@@ -1384,6 +1384,7 @@ def run_fanout(
         attribution = build_attribution_block(
             _load_contract(resolved_contract),
             env=env or overlay_env or _bundle_env(source_path or bundle_or_contract),
+            source=source_path or bundle_or_contract,
         )
 
     # Build MANIFEST across all emitted files (bytes from disk — matches

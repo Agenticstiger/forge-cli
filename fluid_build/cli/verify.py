@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from fluid_build.attribution.keys import command_environment, environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, success, warning
 from fluid_build.cli.console import error as console_error
 from fluid_build.observability.tracing import traced_stage as _traced_stage
@@ -1607,6 +1608,7 @@ def _nothing_verified_fails(
 
 
 @_traced_stage("verify")
+@environment_scoped(command_environment)
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     """Main verify command execution"""
 

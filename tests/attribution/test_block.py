@@ -145,37 +145,70 @@ def test_manifest_attribution_sits_outside_the_digest():
     assert "attribution" in with_block and "attribution" not in plain
 
 
-def test_bundle_carries_the_block_and_stays_byte_identical_and_valid(tmp_path: Path):
+def test_a_bundle_carries_no_block_so_its_bytes_do_not_depend_on_the_builders_environment(
+    tmp_path: Path,
+):
     contract = _contract()
     first = tmp_path / "a" / "one.tgz"
     second = tmp_path / "b" / "two.tgz"
-    block = attr_block.build_attribution_block(contract)
-    d1 = bundle.build_bundle_tgz(
-        contract, first, contract_id="gold.garden_plots", attribution=block
-    )
-    d2 = bundle.build_bundle_tgz(
-        contract, second, contract_id="gold.garden_plots", attribution=block
-    )
+    d1 = bundle.build_bundle_tgz(contract, first, contract_id="gold.garden_plots")
+    d2 = bundle.build_bundle_tgz(contract, second, contract_id="gold.garden_plots")
     assert d1 == d2
     assert first.read_bytes() == second.read_bytes()
     bundle.validate_manifest(first)
     with tarfile.open(first, "r:gz") as tar:
         manifest = json.load(io.TextIOWrapper(tar.extractfile("MANIFEST.json"), "utf-8"))
-    jsonschema.validate(manifest["attribution"], attr_block.block_schema())
-    assert manifest["digest"] == d1
+    assert "attribution" not in manifest
 
 
-def test_a_contract_with_no_id_lists_each_resource_with_the_reason():
-    contract = _contract()
-    del contract["id"]
-    block = attr_block.build_attribution_block(contract, env="prod")
-    jsonschema.validate(block, attr_block.block_schema())
-    assert block["unattributed"] == keys.NO_ID_REASON
-    assert block["product"] == {"fluid_env": "prod", "fluid_domain": "parks"}
+def test_the_block_names_the_environment_it_was_given_on_every_resource():
+    block = attr_block.build_attribution_block(_contract(), env="prod")
+    assert block["product"]["fluid_env"] == "prod"
     assert block["resources"]
     for line in block["resources"]:
-        assert line["reason"] == keys.NO_ID_REASON
-        assert not {"fluid_product_id", "fluid_product_hash"} & set(line["tags"])
-        assert {"fluid_product_id", "fluid_product_hash"} <= set(
-            k.lower() for k in line["missing"]
-        ), line
+        assert line["missing"] == [], line
+        assert line["tags"].get("fluid_env") == "prod" or line["tags"].get("FLUID_ENV") == "prod"
+
+
+def test_only_the_plans_provider_gets_the_planned_actions(monkeypatch):
+    seen = {}
+
+    class Recorder:
+        def __init__(self, name):
+            self.name = name
+
+        def emit(self, contract, actions=()):
+            seen[self.name] = list(actions)
+            return {}
+
+    from fluid_build import iac
+
+    monkeypatch.setattr(iac, "get_iac_plugin", lambda n: Recorder(n))
+    attr_block.build_attribution_block(_contract(), [{"op": "provisionDataset"}], provider="gcp")
+    assert seen == {
+        "aws": [],
+        "gcp": [{"op": "provisionDataset"}],
+        "snowflake": [],
+        "databricks": [],
+    }
+
+
+def test_the_emitters_run_in_the_commands_contract_source(monkeypatch, tmp_path: Path):
+    """A relative path in the contract resolves from the file, as apply resolves it."""
+    from fluid_build import iac
+    from fluid_build.iac.source import current_contract_source
+
+    contract_file = tmp_path / "contract.fluid.yaml"
+    contract_file.write_text("id: x\n", encoding="utf-8")
+    seen = []
+
+    class Recorder:
+        name = "aws"
+
+        def emit(self, contract, actions=()):
+            seen.append(current_contract_source())
+            return {}
+
+    monkeypatch.setattr(iac, "get_iac_plugin", lambda n: Recorder())
+    attr_block.build_attribution_block(_contract(), source=str(contract_file))
+    assert seen and all(path == contract_file for path in seen)

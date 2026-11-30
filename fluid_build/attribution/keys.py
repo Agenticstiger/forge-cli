@@ -38,6 +38,7 @@ import functools
 import hashlib
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
 #: The key set, in the order it is written.
@@ -105,6 +106,29 @@ def environment_scoped(resolve: Any) -> Any:
         return scoped
 
     return decorate
+
+
+def command_environment(args: Any) -> Optional[str]:
+    """The environment a command was given: ``--env``, else the bundle's own.
+
+    The bundle is ``--bundle``, or the contract argument when that is a bundle. ``None`` when
+    neither names one.
+    """
+    env = getattr(args, "env", None)
+    if env and str(env).strip():
+        return str(env).strip()
+    bundle = getattr(args, "bundle", None)
+    contract = getattr(args, "contract", None)
+    candidate = bundle or contract
+    if not candidate or not str(candidate).endswith((".tgz", ".tar.gz")):
+        return None
+    try:
+        from fluid_build.forge.core.bundle import read_bundle_source
+
+        source = read_bundle_source(Path(str(candidate))) or {}
+    except Exception:  # noqa: BLE001 - the environment only labels the keys, it gates nothing
+        return None
+    return str(source["env"]) if source.get("env") else None
 
 
 #: :func:`environment_scoped` for a command whose environment is its ``--env``.
@@ -391,6 +415,7 @@ __all__ = [
     "canonical_tags",
     "databricks_tags",
     "databricks_value",
+    "command_environment",
     "environment_from_args",
     "environment_scoped",
     "gcp_labels",

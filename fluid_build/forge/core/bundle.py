@@ -386,14 +386,14 @@ def build_bundle_tgz(
     contract_id: str = "",
     source: Optional[Mapping[str, Any]] = None,
     dbt_projects: Optional[Mapping[str, Mapping[str, bytes]]] = None,
-    attribution: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Full pipeline: extract fragments, serialize, write deterministic tgz.
 
     Returns the merkle root digest (``sha256:...``) — the same value
     downstream stages compare against when verifying the bundle.
-    ``source`` and ``attribution`` are recorded in ``MANIFEST.json`` (see :func:`build_manifest`;
-    the caller builds the attribution block, which this tier-0 module must not import).
+    ``source`` is recorded in ``MANIFEST.json`` (see :func:`build_manifest`). The bundle carries
+    no attribution block: its bytes and digest must not depend on the environment of the
+    machine that built it (``fluid generate artifacts`` writes the block).
     ``dbt_projects`` maps a build id to its dbt project's files (path relative
     to the project, raw bytes), packed under ``sources/dbt/<build id>/`` as they
     are (``fluid bundle`` reads them with
@@ -440,9 +440,7 @@ def build_bundle_tgz(
         if source is None
         else {key: value for key, value in source.items() if key not in PROVENANCE_KEYS}
     )
-    manifest = build_manifest(
-        files, contract_id=contract_id, source=manifest_source, attribution=attribution
-    )
+    manifest = build_manifest(files, contract_id=contract_id, source=manifest_source)
     manifest_bytes = _canonicalize_json(manifest)
     files["MANIFEST.json"] = manifest_bytes
 

@@ -23,6 +23,7 @@ from fluid_build.attribution.carriers import (
     CARRIERS,
     FIELD_PARAMETERS,
     FIELD_TAGS,
+    LEGACY_EXEMPT,
 )
 from fluid_build.attribution.keys import (
     KEY_DOMAIN,
@@ -152,14 +153,15 @@ def _resources(emitted: Mapping[str, Any]) -> Iterator[Tuple[str, str, Mapping[s
 def _assert_attributed(contract: Mapping[str, Any], emitted: Mapping[str, Any]) -> int:
     values = attribution_values(contract, env=_ENV)
     expected = tags_for("aws", contract, env=_ENV)
-    names = key_set("aws", values)
     checked = 0
     for rtype, name, body in _resources(emitted):
         if rtype in CARRIERS["aws"]:
             field = CARRIERS["aws"][rtype]
             assert field in (FIELD_TAGS, FIELD_PARAMETERS), rtype
             carried = body.get(field) or {}
-            for key in names:
+            # Glue parameters and S3 objects never carry the deprecated spellings.
+            old_spellings = field == FIELD_PARAMETERS or rtype in LEGACY_EXEMPT["aws"]
+            for key in key_set("aws", values, legacy=not old_spellings):
                 if field == FIELD_PARAMETERS and key == _RECORDED_CONTRACT:
                     assert carried.get(key) != expected[key]  # the record, never the tag
                     continue
@@ -260,3 +262,33 @@ def test_native_schedule_actions_carry_the_key_set():
     for action in tagged:
         for key in names:
             assert action["tags"][key] == expected[key], action["op"]
+
+
+def test_a_glue_table_holds_the_canonical_keys_and_never_the_old_spellings():
+    from fluid_build.attribution.keys import LEGACY_SPELLINGS
+
+    contract = {
+        "id": "gold.garden_plots",
+        "domain": "Parks",
+        "exposes": [
+            {
+                "exposeId": "plots",
+                "binding": {
+                    "platform": "aws",
+                    "format": "parquet",
+                    "location": {"database": "parks", "table": "plots", "bucket": "garden-lake"},
+                },
+                "contract": {"schema": [{"name": "plot_id", "type": "string"}]},
+            }
+        ],
+    }
+    from fluid_build.attribution.keys import use_environment
+
+    with use_environment("prod"):
+        (table,) = get_iac_plugin("aws").emit(contract, [])["aws_glue_catalog_table"].values()
+    parameters = table["parameters"]
+    assert parameters["fluid_product_id"] == "gold.garden_plots"
+    assert parameters["fluid_env"] == "prod"
+    for spelling in (s.key for s in LEGACY_SPELLINGS if s.cloud == "aws"):
+        if spelling != "fluid_contract":  # the recorded contract document, as before
+            assert spelling not in parameters

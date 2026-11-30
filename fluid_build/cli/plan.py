@@ -544,8 +544,20 @@ def run(args, logger: logging.Logger) -> int:
         # builds from the IaC emitters, which stay off the `fluid --help` cold path.
         from fluid_build.attribution.block import build_attribution_block
 
+        from .generate_iac import _resolve_provider
+
+        try:
+            attribution_provider: Optional[str] = _resolve_provider(
+                contract, getattr(args, "provider", None) or "auto"
+            )
+        except CLIError:
+            attribution_provider = None
         plan["attribution"] = build_attribution_block(
-            contract, plan.get("actions") or [], planned_env or getattr(args, "env", None)
+            contract,
+            plan.get("actions") or [],
+            planned_env or getattr(args, "env", None),
+            source=getattr(args, "contract", None),
+            provider=attribution_provider,
         )
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
