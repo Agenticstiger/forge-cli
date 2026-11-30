@@ -191,6 +191,11 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
+from ...attribution.keys import (
+    KEY_DOMAIN,
+    KEY_PRODUCT_ID,
+    tags_for,
+)
 from ...providers._sql_safety import validate_ident, validate_sql_type_param_payload
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ...util.contract import (
@@ -429,9 +434,9 @@ _MAX_COLUMN_TAGS = 1000
 #: (:func:`_product_tags`). The keys are the ones the AWS Glue parameters and the
 #: Snowflake comment use for the same facts.
 _PRODUCT_TAGS = (
-    ("fluid_product_id", "id"),
+    (KEY_PRODUCT_ID, "id"),
     ("fluid_product_name", "name"),
-    ("fluid_domain", "domain"),
+    (KEY_DOMAIN, "domain"),
     ("fluid_layer", "metadata.layer"),
     ("fluid_product_type", "metadata.productType"),
     ("fluid_product_version", "exposes[].version"),
@@ -2292,6 +2297,9 @@ def _product_tags(
             refusals.append(_too_long(where, value, key))
             continue
         tags[key] = value
+    # The registry's key set, the same one a job and a pipeline carry, so a bill line joins to
+    # the product from any of them. Not the deprecated spelling: Unity Catalog tags never had it.
+    tags.update(tags_for("databricks", contract, legacy=False))
     certification = _certification(contract, table, refusals)
     if certification is not None:
         tags[CERTIFICATION_TAG] = certification
@@ -2363,7 +2371,13 @@ def _emit_schema_tags(
     """The contract's own governance labels on the table's schema."""
     _catalog_key, schema_key, _table_key = _keys(cid, table)
     schema_name = f"{table.catalog}.{table.schema}"
-    on_schema = _uc_tags(f"schema {schema_name}", contract, {}, compiled.refusals)
+    on_schema = _uc_tags(
+        f"schema {schema_name}",
+        contract,
+        {},
+        compiled.refusals,
+        tags_for("databricks", contract, legacy=False),
+    )
     _claim_tags(
         compiled,
         f"{schema_key}_schema_tag",

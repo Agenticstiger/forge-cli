@@ -64,6 +64,7 @@ from typing import (
 )
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
+from ...attribution.keys import tags_for
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ...util.contract import builds_writing_expose, is_databricks_job_build
 from ...util.cron import unix_to_quartz
@@ -669,6 +670,8 @@ class _Build:
     product: str
     warehouse: str
     run_as_allowed: FrozenSet[str] = frozenset()
+    #: The cost-attribution tags the job carries (``attribution.keys``).
+    attribution: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -754,12 +757,19 @@ def compile_dbt_jobs(
     compiled = CompiledJobs()
     builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
     product = job_product(contract)
+    attribution_tags = tags_for("databricks", contract)
     for index, build in enumerate(contract.get("builds") or []):
         if not isinstance(build, Mapping) or not is_databricks_job_build(build):
             continue
         build_id = job_build_id(contract, build)
         item = _Build(
-            build, build_id, f"builds[{index}] ({build_id})", product, warehouse, run_as_allowed
+            build,
+            build_id,
+            f"builds[{index}] ({build_id})",
+            product,
+            warehouse,
+            run_as_allowed,
+            attribution_tags,
         )
         before = len(compiled.refusals)
         settings = _job_settings(item, compiled)
@@ -935,7 +945,7 @@ def _emit_job(
     job: Dict[str, Any] = {
         "name": item.name,
         "max_concurrent_runs": 1,
-        "tags": {PRODUCT_TAG: item.product, BUILD_TAG: item.build_id},
+        "tags": {**item.attribution, PRODUCT_TAG: item.product, BUILD_TAG: item.build_id},
         "environment": [
             {
                 "environment_key": "dbt",

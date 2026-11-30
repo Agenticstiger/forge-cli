@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from ...attribution.keys import tags_for
 from ...providers._sql_safety import validate_ident
 from ...util.contract import builds_writing_expose, is_lakeflow_build
 from ...util.dq_checks import DqCheck, read_rules
@@ -872,6 +873,7 @@ def compile_lakeflow_pipelines(
     compiled = CompiledPipelines()
     resolve = resolve or workspace_reference_resolver(contract)
     product = job_product(contract)
+    attribution_tags = tags_for("databricks", contract)
     by_expose = {table.expose_id: table for table in tables}
     published: Dict[str, str] = {}
     for index, build in enumerate(contract.get("builds") or []):
@@ -928,6 +930,7 @@ def compile_lakeflow_pipelines(
             compiled,
             product=product,
             build_id=build_id,
+            attribution_tags=attribution_tags,
             where=where,
             table=table,
             schema=schema,
@@ -945,6 +948,7 @@ def _emit(
     *,
     product: str,
     build_id: str,
+    attribution_tags: Mapping[str, str],
     where: str,
     table: Any,
     schema: TofuExpr,
@@ -998,7 +1002,7 @@ def _emit(
                 "continuous": continuous,
                 "development": False,
                 "channel": CHANNEL,
-                "tags": {PRODUCT_TAG: product, BUILD_TAG: build_id},
+                "tags": {**attribution_tags, PRODUCT_TAG: product, BUILD_TAG: build_id},
                 "library": [
                     {"file": [{"path": tofu_ref(f"databricks_workspace_file.{file_key}.path")}]}
                 ],

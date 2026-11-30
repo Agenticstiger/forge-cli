@@ -262,10 +262,14 @@ class ProviderActionParser:
             sanitized = re.sub(r"[^a-z0-9_-]", "_", str(value).lower())
             return sanitized[:63] if sanitized else ""
 
-        labels = {}
+        from ...attribution.keys import KEY_DOMAIN, tags_for
+
+        # A GCP target carries the registry's key set; other targets keep the generic
+        # contract-id label, with the domain written under the registry's key name.
+        labels = dict(tags_for("gcp", contract)) if is_gcp_target else {}
 
         # Contract-level labels
-        if contract.get("id"):
+        if contract.get("id") and not is_gcp_target:
             labels["fluid_contract_id"] = sanitize_label_value(contract["id"])
         if contract.get("name"):
             labels["fluid_contract_name"] = sanitize_label_value(contract["name"])
@@ -275,8 +279,8 @@ class ProviderActionParser:
             labels["fluid_layer"] = sanitize_label_value(metadata["layer"])
         if metadata.get("productType"):
             labels["fluid_product_type"] = sanitize_label_value(metadata["productType"])
-        if metadata.get("domain"):
-            labels["fluid_domain"] = sanitize_label_value(metadata.get("domain", ""))
+        if metadata.get("domain") and not is_gcp_target:
+            labels[KEY_DOMAIN] = sanitize_label_value(metadata.get("domain", ""))
         if metadata.get("owner", {}).get("team"):
             labels["fluid_team"] = sanitize_label_value(metadata["owner"]["team"])
 

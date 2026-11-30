@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.iac import IAC_PLUGINS, build_module
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers import databricks as dbx
@@ -79,7 +80,11 @@ def _contract() -> Dict[str, Any]:
     }
 
 
+ATTRIBUTION = tags_for(
+    "databricks", {"id": "tower.tickets", "domain": "network-operations"}, legacy=False
+)
 IDENTITY = {
+    **ATTRIBUTION,
     "fluid_product_id": "tower.tickets",
     "fluid_product_name": "Tower maintenance tickets",
     "fluid_domain": "network-operations",
@@ -230,9 +235,10 @@ class TestProductTags:
             "${databricks_sql_table.tower_tickets_main_ops_tickets.id}": IDENTITY
         }
 
-    def test_the_schema_does_not(self):
+    def test_the_schema_carries_the_attribution_keys_alone(self):
         # two products may share a schema; a product's identity is its table's
-        assert _tags(_module(_contract()), "schemas") == {}
+        (tags,) = _tags(_module(_contract()), "schemas").values()
+        assert tags == ATTRIBUTION
 
     def test_absent_fields_make_no_tag(self):
         contract = _contract()
@@ -241,7 +247,7 @@ class TestProductTags:
         del contract["exposes"][0]["version"]
         (tags,) = _tags(_module(contract), "tables").values()
         assert tags == {
-            "fluid_product_id": "tower.tickets",
+            **tags_for("databricks", {"id": "tower.tickets"}, legacy=False),
             "fluid_product_name": "Tower maintenance tickets",
             "fluid_version": "0.7.7",
         }
@@ -276,7 +282,7 @@ class TestProductTags:
         assert len(tags) == 50
         contract["labels"]["one_more"] = "v"
         errors, _ = dbx.validate_databricks_binding(contract)
-        # only the table is over: the schema carries the labels alone
+        # only the table is over: the schema carries the labels and the attribution keys
         assert len(errors) == 1 and "51" in errors[0] and "exposes[0] (tickets)" in errors[0]
 
     def test_imports_and_planner_name_each_by_the_providers_id(self):
@@ -415,7 +421,7 @@ class TestCertification:
         (tags,) = _tags(doc, "tables").values()
         assert tags[CERTIFICATION] == "certified" and "certification" not in tags
         (schema,) = _tags(doc, "schemas").values()
-        assert schema == {"cost_center": "cx-1"}
+        assert schema == {**ATTRIBUTION, "cost_center": "cx-1"}
 
     def test_an_expose_label_certifies_its_own_table(self):
         contract = _contract()

@@ -19,6 +19,7 @@ import jsonschema
 import pytest
 import yaml
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers import databricks as dbx
 from fluid_build.iac.providers.databricks_lakeflow import compile_lakeflow_pipelines
@@ -316,6 +317,7 @@ class TestModule:
         assert pipeline["catalog"] == "fluid_iactest_ldp"
         assert str(pipeline["schema"]) == f"${{databricks_schema.{schema_key}.name}}"
         assert pipeline["tags"] == {
+            **tags_for("databricks", {"id": "silver.test.capacity_v1"}),
             "fluid_product": "silver.test.capacity_v1",
             "fluid_build": "build-capacity",
         }

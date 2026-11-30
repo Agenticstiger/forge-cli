@@ -39,6 +39,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import yaml
 
+from ...attribution.keys import tags_for
 from ...observability.secret_redactor import collect_secret_values, redact_secret_text
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
@@ -305,6 +306,8 @@ class SnowflakeIacPlugin:
         # Masking / row-access policies live in `security.policies`; they
         # are schema-scoped, so they home in the first exposure's schema.
         _emit_policies(resources, contract, cid, first_loc)
+        # The cost-attribution tags go last: they name every object emitted above.
+        _emit_attribution(resources, contract, cid, first_loc)
         return resources
 
     def emit_data(
@@ -1336,6 +1339,83 @@ def _parse_policy_signature(
     if not arguments:
         arguments = [{"name": "val", "type": "VARCHAR"}]
     return arguments, return_type
+
+
+#: Snowflake object type of each emitted resource that can carry a tag. A resource type
+#: missing here is not tagged: a masking policy, a grant or a function has no tag to carry.
+_TAGGABLE_OBJECT_TYPES = (
+    ("snowflake_warehouse", "WAREHOUSE"),
+    ("snowflake_database", "DATABASE"),
+    ("snowflake_schema", "SCHEMA"),
+    ("snowflake_table", "TABLE"),
+    ("snowflake_view", "VIEW"),
+    ("snowflake_task", "TASK"),
+    ("snowflake_stream_on_table", "STREAM"),
+)
+
+
+def _tag_home(
+    resources: Dict[str, Any], cid: str, first_loc: Mapping[str, Any]
+) -> Optional[Tuple[Any, Any, List[str]]]:
+    """``(database, schema, depends_on)`` the attribution tags are created in.
+
+    The schema of the product's first emitted table or view, else its first emitted schema,
+    else the first exposure's own location. ``None`` when the module places nothing in a schema.
+    """
+    for rtype in ("snowflake_table", "snowflake_view"):
+        for body in resources.get(rtype, {}).values():
+            if body.get("database") and body.get("schema"):
+                return body["database"], body["schema"], []
+    for key, body in resources.get("snowflake_schema", {}).items():
+        if body.get("database") and body.get("name"):
+            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), []
+    database, schema = first_loc.get("database"), first_loc.get("schema")
+    if database and schema:
+        return (
+            _literal_ident(database),
+            _literal_ident(schema),
+            _container_deps(resources, cid, database, schema),
+        )
+    return None
+
+
+def _emit_attribution(
+    resources: Dict[str, Any], contract: Mapping[str, Any], cid: str, first_loc: Mapping[str, Any]
+) -> None:
+    """The cost-attribution tags (``attribution.keys``) and their application.
+
+    One ``snowflake_tag`` per key, and, per tag and object type, one
+    ``snowflake_tag_association`` naming every emitted object of that type. A product that
+    emits no taggable object, or no schema to hold the tags, emits none.
+    """
+    home = _tag_home(resources, cid, first_loc)
+    if home is None:
+        return
+    groups = [
+        (object_type, sorted(resources[rtype]), rtype)
+        for rtype, object_type in _TAGGABLE_OBJECT_TYPES
+        if resources.get(rtype)
+    ]
+    if not groups:
+        return
+    database, schema, deps = home
+    for tag_name, tag_value in sorted(tags_for("snowflake", contract).items()):
+        tag_key = safe_ident(f"{cid}_tag_{tag_name.lower()}")
+        tag_body: Dict[str, Any] = {"name": tag_name, "database": database, "schema": schema}
+        if deps:
+            tag_body["depends_on"] = list(deps)
+        resources.setdefault("snowflake_tag", {})[tag_key] = tag_body
+        for object_type, names, rtype in groups:
+            resources.setdefault("snowflake_tag_association", {})[
+                safe_ident(f"{cid}_tagged_{tag_name.lower()}_{object_type.lower()}")
+            ] = {
+                "object_identifiers": [
+                    tofu_ref(f"{rtype}.{name}.fully_qualified_name") for name in names
+                ],
+                "object_type": object_type,
+                "tag_id": tofu_ref(f"snowflake_tag.{tag_key}.fully_qualified_name"),
+                "tag_value": tag_value,
+            }
 
 
 def _emit_policies(

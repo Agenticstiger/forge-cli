@@ -771,19 +771,16 @@ def _get_resource_labels(
     Returns:
         Dictionary of labels for GCP resources
     """
-    labels = {}
+    from ....attribution.keys import tags_for
 
-    # Standard labels from contract
-    if contract.get("id"):
-        labels["fluid_contract_id"] = _sanitize_label_value(contract["id"])
+    # The cost-attribution key set (and the deprecated spellings GCP carried) comes from the
+    # registry; the labels below add to it.
+    labels = tags_for("gcp", contract)
 
     if contract.get("name"):
         labels["fluid_contract_name"] = _sanitize_label_value(contract["name"])
 
     metadata = contract.get("metadata", {})
-
-    if metadata.get("domain"):
-        labels["fluid_domain"] = _sanitize_label_value(metadata["domain"])
 
     if metadata.get("layer"):
         labels["fluid_layer"] = _sanitize_label_value(metadata["layer"])
