@@ -124,13 +124,36 @@ def test_an_engine_that_matches_its_platform_validates(engine: str, platform: st
         assert _profile_type(contract) == engine[len("dbt-") :]
 
 
-def test_an_engine_that_disagrees_with_its_platform_is_refused() -> None:
+def test_an_engine_on_another_warehouse_than_its_binding_warns() -> None:
     contract = _contract("dbt-snowflake", "databricks")
     issues = get_engine("dbt").validate(contract, contract["builds"][0])
-    errors = [str(i) for i in issues if i.severity is Severity.ERROR]
-    assert len(errors) == 1
-    assert "dbt-snowflake" in errors[0] and "databricks" in errors[0]
-    assert "dbt-databricks" in errors[0]
+    assert [i for i in issues if i.severity is Severity.ERROR] == []
+    warnings = [str(i) for i in issues if i.severity is Severity.WARNING]
+    assert len(warnings) == 1
+    assert "dbt-snowflake" in warnings[0] and "databricks" in warnings[0]
+    assert "dbt-databricks" in warnings[0]
+    assert _profile_type(contract) == "snowflake"
+
+
+@pytest.mark.parametrize(
+    ("engine", "platforms"),
+    [
+        ("dbt-snowflake", ["local", "snowflake"]),
+        ("dbt-bigquery", ["snowflake", "bigquery"]),
+        ("dbt-snowflake", ["aws"]),
+        ("dbt-databricks", ["gcp"]),
+        ("dbt-bigquery", ["local"]),
+    ],
+)
+def test_no_warning_when_a_binding_is_the_engines_or_holds_files(
+    engine: str, platforms: list
+) -> None:
+    contract = _contract(engine, platforms[0])
+    for platform in platforms[1:]:
+        extra = {**contract["exposes"][0], "exposeId": f"out_{platform}"}
+        extra["binding"] = {**extra["binding"], "platform": platform}
+        contract["exposes"].append(extra)
+    assert get_engine("dbt").validate(contract, contract["builds"][0]) == []
 
 
 @pytest.mark.parametrize(
@@ -199,11 +222,11 @@ def test_generate_transformation_runs_for_dbt_adapters(
     assert list(content.values())[0]["outputs"]["dev"]["type"] == profile_type
 
 
-def test_generate_transformation_refuses_a_conflicting_engine(tmp_path: Path) -> None:
+def test_generate_transformation_warns_on_a_conflicting_engine(tmp_path: Path) -> None:
     result = _run_generate(tmp_path, _contract("dbt-snowflake", "databricks"))
-    assert result.returncode != 0
-    assert "engine_validation_failed" in result.stdout + result.stderr
-    assert not list((tmp_path / "out").rglob("profiles.yml"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "dbt-databricks" in result.stdout + result.stderr
+    assert len(list((tmp_path / "out").rglob("profiles.yml"))) == 1
 
 
 def test_the_runner_reads_the_engine_adapter_the_same_way() -> None:

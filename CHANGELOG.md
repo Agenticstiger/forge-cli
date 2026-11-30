@@ -32,10 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dbt-bigquery` and `dbt-duckdb` and refused `dbt-databricks`, `dbt-snowflake`, `dbt-glue` and
   the rest with `engine_not_found`, although the schema accepts them and `fluid apply` runs them.
   The adapter the engine names is now the generated `profiles.yml` target and sets the column
-  types, as the dbt runner already read it. An engine whose adapter disagrees with the platform
-  the build lands on (`dbt-snowflake` on a Databricks binding) is refused with the engine to use
-  instead, and an adapter forge writes no profile for (`dbt-glue`) generates with a warning that
-  names the target to replace.
+  types, as the dbt runner already read it. An engine on another warehouse than every one the
+  contract's bindings name (`dbt-snowflake` with only a Databricks binding) generates with a
+  warning that names the engine to check, and so does an adapter forge writes no profile for
+  (`dbt-glue`), naming the target to replace.
 
 ## [0.43.1] — 2026-11-28
 

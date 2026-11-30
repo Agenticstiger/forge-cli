@@ -733,7 +733,7 @@ def build_platform(build: Mapping[str, Any], contract: Optional[Mapping[str, Any
 
 #: The adapter each platform gets a ``profiles.yml`` target for from ``fluid generate``,
 #: the same dispatch as ``profiles.py::_profile_for_platform``. Any other platform gets
-#: DuckDB. Not the dbt runner's ``build_runners/dbt/runner.py::_PROFILE_TARGET_ADAPTERS``, which
+#: DuckDB. Not the dbt runner's ``build_runners/dbt/runner.py::_PLATFORM_ADAPTERS``, which
 #: also names the adapters of platforms the runner builds a profile for and this
 #: generator does not (postgres, spark, athena, glue).
 _PROFILE_TARGET_ADAPTERS: Dict[str, str] = {
@@ -751,39 +751,45 @@ _PROFILE_TARGET_ADAPTERS: Dict[str, str] = {
 PROFILE_TARGET_ADAPTERS = frozenset(_PROFILE_TARGET_ADAPTERS.values())
 
 
-def _binding_platform(contract: Optional[Mapping[str, Any]]) -> Optional[str]:
-    """The platform of the contract's first ``exposes[].binding`` that names one: where
-    the build's output lands. ``execution.runtime.platform`` is not it: that names where
-    the build runs (``local`` for a dbt run against a cloud warehouse)."""
+#: The binding platforms that are one warehouse, so that a dbt adapter writes there or
+#: does not. ``aws``, ``gcp`` and ``local`` hold files any engine can write (S3, GCS,
+#: disk), so they say nothing about the adapter.
+_WAREHOUSE_PLATFORMS = frozenset({"bigquery", "databricks", "redshift", "snowflake"})
+
+
+def _binding_platforms(contract: Optional[Mapping[str, Any]]) -> List[str]:
+    """The platform of every ``exposes[].binding`` that names one, lower-cased: where the
+    build's outputs land. ``execution.runtime.platform`` is not one: it names where the
+    build runs (``local`` for a dbt run against a cloud warehouse)."""
+    platforms: List[str] = []
     for expose in (contract or {}).get("exposes", []) or []:
         binding = expose.get("binding") if isinstance(expose, Mapping) else None
         if isinstance(binding, Mapping) and binding.get("platform"):
-            return str(binding["platform"]).strip().lower()
-    return None
+            platforms.append(str(binding["platform"]).strip().lower())
+    return platforms
 
 
 def engine_platform_conflict(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> Optional[str]:
-    """Why a build's ``dbt-<adapter>`` engine disagrees with where its output lands.
+    """Why a build's ``dbt-<adapter>`` engine looks like it writes somewhere none of the
+    contract's bindings land, or ``None``.
 
-    Only an adapter forge writes a profile for, against a binding platform forge knows
-    the adapter of, is judged: anything else cannot be told apart from a deliberate
-    choice.
+    Judged only for a warehouse adapter forge writes a profile for, against bindings on
+    warehouse platforms, and only when none of them is the adapter's own: a contract
+    with an output on another platform, or files on S3, GCS or disk, can be deliberate.
     """
     adapter = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
-    platform = _binding_platform(contract)
-    if adapter not in PROFILE_TARGET_ADAPTERS or platform not in _PROFILE_TARGET_ADAPTERS:
+    if adapter not in _WAREHOUSE_PLATFORMS:
         return None
-    if adapter == "duckdb":
-        return None  # DuckDB writes files wherever the binding puts them (S3, GCS, disk)
-    expected = _PROFILE_TARGET_ADAPTERS[platform]
-    if adapter == expected:
+    warehouses = sorted({p for p in _binding_platforms(contract) if p in _WAREHOUSE_PLATFORMS})
+    if not warehouses or adapter in warehouses:
         return None
     return (
-        f"Engine 'dbt-{adapter}' runs dbt on {adapter}, but the build's output lands on "
-        f"platform '{platform}' (exposes[].binding.platform). Set builds[].engine to "
-        f"'dbt-{expected}' or 'dbt', or change the binding."
+        f"Engine 'dbt-{adapter}' runs dbt on {adapter}, but the contract's outputs land on "
+        f"{', '.join(warehouses)} (exposes[].binding.platform), and the generated "
+        f"profiles.yml targets {adapter}. Check builds[].engine: 'dbt-{warehouses[0]}' "
+        "writes where the binding says."
     )
 
 
@@ -791,12 +797,13 @@ def engine_issues(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> List[Tuple[bool, str]]:
     """What the dbt engine says about a ``dbt-<adapter>`` engine, as ``(is_error, message)``:
-    an engine that disagrees with its binding (:func:`engine_platform_conflict`), and an
-    adapter ``fluid generate`` writes no profile target for, which still generates."""
+    an engine that seems to disagree with its bindings (:func:`engine_platform_conflict`),
+    and an adapter ``fluid generate`` writes no profile target for. Both are warnings:
+    the project still generates."""
     issues: List[Tuple[bool, str]] = []
     conflict = engine_platform_conflict(build, contract)
     if conflict:
-        issues.append((True, conflict))
+        issues.append((False, conflict))
     engine = build.get("engine") if isinstance(build, Mapping) else None
     named = dbt_engine_adapter(engine)
     if named and named not in PROFILE_TARGET_ADAPTERS:
