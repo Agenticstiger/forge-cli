@@ -75,6 +75,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tuning and the warehouse or cluster id stay settable. A config file that is not a regular file
   (a FIFO, a terminal) or is over 1 MiB is refused instead of read.
 
+- **A PostgreSQL string literal reads back as its value with `standard_conforming_strings` off.**
+  forge wrote a plain `'...'` literal for PostgreSQL, and a server whose operator turned that
+  setting off (allowed up to PostgreSQL 18) reads a backslash there as an escape: a value ending
+  in a backslash ended the literal early, and the rest of the value was read as SQL. A value
+  holding a backslash is now an `E'...'` string with its backslashes and quotes doubled and every
+  non-ASCII character written as a `\uXXXX` code point, which reads the same on every setting
+  and in every client encoding; any other value keeps its plain literal. On a server older than
+  PostgreSQL 13 whose encoding is not UTF8, or on a SQL_ASCII server, such a value with a
+  non-ASCII character is an error.
+  This reaches the dbt `accepted_values` tests, the quality engine's patterns and value lists,
+  and data rules on PostgreSQL. Spark SQL and Databricks keep their literal.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security

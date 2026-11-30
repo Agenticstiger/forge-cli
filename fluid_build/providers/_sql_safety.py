@@ -266,6 +266,42 @@ def quote_string_literal(value: str, *, backslash_escapes: bool = True) -> str:
 # it. Both honour backslash escapes, so ``\\`` is doubled first.
 _BACKSLASH_QUOTE_DIALECTS = frozenset({"bigquery", "databricks", "spark"})
 
+# Dialects whose plain ``'...'`` literal reads ``\\`` as an escape or not depending on
+# a server setting. PostgreSQL does when an operator sets ``standard_conforming_strings``
+# off (allowed up to PostgreSQL 18), so a value holding a backslash is written as an
+# ``E'...'`` string instead, which reads escapes on every setting. psycopg 3 quotes a
+# literal the same way.
+_ESCAPE_STRING_DIALECTS = frozenset({"postgres", "postgresql"})
+
+
+def _ascii_escape_body(body: str) -> str:
+    """Write every non-ASCII character of an ``E'...'`` body as ``\\uXXXX``, or as
+    ``\\UXXXXXXXX`` above U+FFFF, so the literal is pure ASCII.
+
+    SQL text may reach a session in another encoding than it was written in (a UTF-8
+    ``.sql`` file run where ``client_encoding`` is SJIS, GBK, BIG5 or GB18030). There a
+    byte of a non-ASCII character can pair with the backslash after it, and the escape
+    meant for that backslash takes the quote instead. With no byte above 0x7f nothing
+    can pair. PostgreSQL 13 and later convert the code point to the server encoding;
+    older servers refuse one above U+007F unless the server encoding is UTF8, and a
+    SQL_ASCII server refuses it on every version.
+
+    A surrogate code point is refused: a pair would read back as the one character it
+    encodes in UTF-16, not as the value.
+    """
+    if body.isascii():
+        return body
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in body):
+        raise ValueError("Invalid SQL string literal: it holds a surrogate code point")
+    return "".join(
+        (
+            char
+            if char.isascii()
+            else (f"\\u{ord(char):04X}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08X}")
+        )
+        for char in body
+    )
+
 
 def quote_string_literal_for(dialect: str | None, value: str) -> str:
     """Quote ``value`` as a string literal of ``dialect`` that reads back as ``value``.
@@ -273,12 +309,24 @@ def quote_string_literal_for(dialect: str | None, value: str) -> str:
     :func:`quote_string_literal` for every dialect that doubles a quote, and
     ``'...\\'...'`` for the ones in :data:`_BACKSLASH_QUOTE_DIALECTS`: with
     every backslash doubled before the quotes are escaped, no value can end
-    the literal early on either.
+    the literal early on either. On PostgreSQL a value holding a backslash is
+    ``E'...'`` with backslashes and quotes doubled, so it reads back whatever
+    ``standard_conforming_strings`` says; any other value keeps ``'...'``.
+
+    Spark SQL's lexer (Databricks) pairs a backslash with the character after it
+    in both settings of ``spark.sql.parser.escapedStringLiterals``, so the lexer
+    ends no literal early there either. With that setting on, Spark skips the
+    unescaping, and a value holding a backslash or a quote reads back with its
+    escapes kept. This function does not change the SQL text that Spark reads
+    before its lexer runs.
     """
     if not isinstance(value, str):
         raise ValueError(f"Invalid SQL string literal: {value!r}")
-    if (dialect or "").strip().lower() in _BACKSLASH_QUOTE_DIALECTS:
+    key = (dialect or "").strip().lower()
+    if key in _BACKSLASH_QUOTE_DIALECTS:
         return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if key in _ESCAPE_STRING_DIALECTS and "\\" in value:
+        return "E'" + _ascii_escape_body(value.replace("\\", "\\\\").replace("'", "''")) + "'"
     return quote_string_literal(value, backslash_escapes=dialect_uses_backslash_escapes(dialect))
 
 
@@ -325,9 +373,11 @@ def quote_ansi_string_literal(value: str) -> str:
     :func:`quote_string_literal` does by default) would corrupt the *value*:
     a Windows path or a secret would silently gain extra backslashes.
 
-    Thin, greppable sibling of :func:`quote_string_literal` so a DuckDB /
-    PostgreSQL emitter declares its dialect once at the import line instead of
-    repeating ``backslash_escapes=False`` at every call site. Emitters for
+    Thin, greppable sibling of :func:`quote_string_literal` so a DuckDB emitter
+    declares its dialect once at the import line instead of repeating
+    ``backslash_escapes=False`` at every call site. SQL a PostgreSQL server reads
+    goes through :func:`quote_string_literal_for` instead: its plain literal reads
+    ``\\`` as an escape when ``standard_conforming_strings`` is off. Emitters for
     Snowflake / BigQuery / MySQL / Redshift must keep using
     :func:`quote_string_literal`.
     """
