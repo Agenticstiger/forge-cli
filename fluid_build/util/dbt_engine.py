@@ -25,9 +25,13 @@ _ADAPTER_PLUGIN_NAMES = {"athena-community": "athena"}
 _DBT_ENGINE = re.compile(r"dbt(?:-(?P<adapter>.*))?", re.IGNORECASE | re.DOTALL)
 
 
+def _match(engine: Any) -> Optional["re.Match[str]"]:
+    return _DBT_ENGINE.fullmatch(engine.strip()) if isinstance(engine, str) else None
+
+
 def is_dbt_engine(engine: Any) -> bool:
     """True for ``dbt`` and any ``dbt-<adapter>`` engine."""
-    return isinstance(engine, str) and _DBT_ENGINE.fullmatch(engine.strip()) is not None
+    return _match(engine) is not None
 
 
 def dbt_engine_adapter(engine: Any) -> Optional[str]:
@@ -37,7 +41,7 @@ def dbt_engine_adapter(engine: Any) -> Optional[str]:
     says which adapter) and for an engine that is not dbt. An import package spells
     a distribution's ``-`` as ``_``.
     """
-    match = _DBT_ENGINE.fullmatch(engine.strip()) if isinstance(engine, str) else None
+    match = _match(engine)
     name = (match.group("adapter") or "").lower() if match else ""
     if not name or name == "core":
         return None

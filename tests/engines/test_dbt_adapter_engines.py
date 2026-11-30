@@ -110,6 +110,9 @@ def test_the_engine_adapter_is_the_profile_type(engine: str) -> None:
         ("dbt-bigquery", "gcp"),
         ("dbt-redshift", "aws"),
         ("dbt-duckdb", "local"),
+        # DuckDB writes files wherever the binding puts them: S3, GCS or disk.
+        ("dbt-duckdb", "aws"),
+        ("dbt-duckdb", "gcp"),
         ("dbt", "databricks"),
     ],
 )
@@ -117,6 +120,8 @@ def test_an_engine_that_matches_its_platform_validates(engine: str, platform: st
     contract = _contract(engine, platform)
     issues = get_engine("dbt").validate(contract, contract["builds"][0])
     assert [i for i in issues if i.severity is Severity.ERROR] == []
+    if engine != "dbt":
+        assert _profile_type(contract) == engine[len("dbt-") :]
 
 
 def test_an_engine_that_disagrees_with_its_platform_is_refused() -> None:
@@ -146,14 +151,6 @@ def test_the_runtime_platform_names_where_dbt_runs_not_a_conflict(
     issues = get_engine("dbt").validate(contract, build)
     assert [i for i in issues if i.severity is Severity.ERROR] == []
     assert _profile_type(contract) == engine[len("dbt-") :]
-
-
-@pytest.mark.parametrize("platform", ["aws", "gcp"])
-def test_duckdb_writing_to_object_storage_is_not_a_conflict(platform: str) -> None:
-    contract = _contract("dbt-duckdb", platform)
-    issues = get_engine("dbt").validate(contract, contract["builds"][0])
-    assert [i for i in issues if i.severity is Severity.ERROR] == []
-    assert _profile_type(contract) == "duckdb"
 
 
 def test_an_adapter_without_a_forge_profile_warns() -> None:
@@ -209,11 +206,9 @@ def test_generate_transformation_refuses_a_conflicting_engine(tmp_path: Path) ->
     assert not list((tmp_path / "out").rglob("profiles.yml"))
 
 
-@pytest.mark.parametrize(
-    "engine",
-    ["dbt-databricks", "DBT-Snowflake", " dbt-glue ", "dbt-athena-community", "dbt-sql-server"],
-)
-def test_the_runner_reads_the_engine_adapter_the_same_way(engine: str) -> None:
+def test_the_runner_reads_the_engine_adapter_the_same_way() -> None:
     from fluid_build.build_runners.dbt.runner import _infer_dbt_adapter
 
-    assert _infer_dbt_adapter({"engine": engine}) == _types.dbt_engine_adapter(engine)
+    engines = ["dbt-databricks", "DBT-Snowflake", " dbt-glue ", "dbt-athena-community", "dbt-x-y"]
+    runner = [_infer_dbt_adapter({"engine": engine}) for engine in engines]
+    assert runner == [_types.dbt_engine_adapter(engine) for engine in engines]
