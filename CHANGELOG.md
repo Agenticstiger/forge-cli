@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Every billable resource carries one product key set, so a cloud bill joins to the product
+  that caused it.** `fluid_product_id` is the contract id exactly as written, `fluid_product_hash`
+  is the first 12 hex characters of the SHA-256 of that exact id (a valid GCP label value, and
+  unlike the label it never collides when two ids differ only by case or punctuation),
+  `fluid_env` is the environment `--env` chose (left out when a run names none) and `fluid_domain` is the contract's `domain`
+  (else `metadata.domain`; left out when it declares neither). One registry, `fluid_build/attribution/keys.py`,
+  owns the names and each cloud's value rules: AWS tags and Databricks custom tags keep the id as
+  written (values of at most 256 characters), GCP labels are lowercase `[a-z0-9_-]` of at most 63
+  characters, and Snowflake tags are the upper-case names (`FLUID_PRODUCT_ID`). The AWS, GCP,
+  Databricks and Snowflake emitters, the native planners and the OpenTofu path all call it; none
+  spells a key itself.
+- **`plan.json` and `MANIFEST.json` carry a versioned `attribution` block**
+  (`fluid_build/schemas/attribution-1.json`): the key set, each cloud's values exactly as
+  written, every billable resource (provider, type, address, the keys it carries) and every
+  resource that cannot carry them with the reason. In `plan.json` it sits under `planDigest`. In
+  `MANIFEST.json` it sits outside the merkle root, so no bundle digest moves.
+  `fluid describe --self --json` reports, per provider, which resource types carry the keys.
+
+### Changed
+
+- **`fluid plan --estimate-cost` is hidden and says so.** No provider implements cost estimation,
+  so the flag never produced an estimate and, when the provider could not be built, said nothing.
+  It is still accepted and now prints that cost estimation is not available.
+
+### Deprecated
+
+- **The contract-id keys forge wrote before the registry stay for two minor releases after the
+  release that adds the new keys:** `fluid_contract`, `fluid:contract:id`, `fluid:contract_id` (AWS),
+  `fluid_contract`, `fluid_contract_id`, `fluid-contract-id` (GCP), `FLUID_CONTRACT_ID`
+  (Snowflake) and `fluid_product` (Databricks). Use `fluid_product_id` and `fluid_product_hash`.
+
 ### Fixed
 
 - **`fluid profile --clique-method mst` chooses its cliques on any number of columns.** OpenDP
