@@ -3358,9 +3358,10 @@ def _pipeline_actions(pipelines: Sequence[LakeflowPipeline]) -> List[Dict[str, A
 def planned_objects(contract: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The objects the module manages, as plan actions, for the native planner.
 
-    ``providers/databricks`` plans through this, not a second reading of the
-    contract, so ``fluid diff`` and ``--provider databricks`` see exactly what
-    ``fluid apply`` creates. Each action names its ``resource_type`` and
+    ``DatabricksProvider.plan`` (``providers/databricks``) returns this, not a second
+    reading of the contract, so ``fluid diff`` sees exactly what ``fluid apply``
+    creates. ``fluid plan`` does not read it: on a 0.7 contract it lists the
+    contract's provider actions instead. Each action names its ``resource_type`` and
     ``resource_id`` (the shape ``cli/diff.py`` keys resources by). A contract the
     emitter refuses is refused here too: a refused table leaves no action, and
     a plan without it would be a smaller plan, not an error.
