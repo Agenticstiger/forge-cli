@@ -132,6 +132,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row filters and column masks, the dbt tests built from quality rules, the product-tag lookup,
   the `read_files` path of a load and the metric view's `TBLPROPERTIES`.
 
+- **dbt-glue refuses contract text it cannot send.** dbt-glue hands each statement to its Glue
+  session inside a Python string, where a backslash is an escape and a run of quotes ends the
+  string. A column name, accepted value, relationship, rule column or rule value, stage name or
+  stage dependency that holds a quote, a backslash, `${` or a control character is now refused
+  when a `dbt-glue` build generates, naming the field and never the value. A project generated
+  for another adapter whose profile targets glue refuses such an accepted value when dbt
+  compiles. The runner's glue profile refuses such a `schema`, `glue_database` or `location`.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security

@@ -160,15 +160,16 @@ def nest_test_arguments(entry: Any) -> Any:
     return {name: {**reserved, "arguments": arguments}}
 
 
-def accepted_values_test(values: Sequence[Any]) -> dict[str, Any]:
+def accepted_values_test(values: Sequence[Any], *, field: str = "") -> dict[str, Any]:
     """dbt built-in ``accepted_values`` with the declared value list.
 
     dbt's macro writes each value as ``'{{ value }}'`` and escapes nothing, so a value
     holding a quote (``O'Brien``) breaks the test's SQL, or adds to it. Such a list is
-    written with ``quote: false``: a value holding a quote or a backslash as the SQL string
-    literal of its text for the adapter that runs it (:func:`_adapter_literal`), every other
-    value as ``'<text>'``, the literal it is on every engine. Any other list is written as
-    before.
+    written with ``quote: false``: a value holding a quote, a backslash, ``${`` or a control
+    character as the SQL string literal of its text for the adapter that runs it
+    (:func:`_adapter_literal`), every other value as ``'<text>'``, the literal it is on
+    every engine. Any other list is written as before. ``field`` names the column in the
+    refusal dbt-glue's compile raises.
     """
     listed = list(values)
     if not any(_needs_escaping(v) for v in listed):
@@ -176,7 +177,7 @@ def accepted_values_test(values: Sequence[Any]) -> dict[str, Any]:
     return {
         "accepted_values": {
             "values": [
-                _adapter_literal(str(v)) if _needs_escaping(v) else f"'{v}'" for v in listed
+                _adapter_literal(str(v), field) if _needs_escaping(v) else f"'{v}'" for v in listed
             ],
             "quote": False,
         }
@@ -185,17 +186,20 @@ def accepted_values_test(values: Sequence[Any]) -> dict[str, Any]:
 
 def _needs_escaping(value: Any) -> bool:
     """Whether dbt's ``'{{ value }}'`` would end the string early or read an escape, or
-    hold a ``${`` that Spark (dbt-databricks, dbt-spark) substitutes before it parses."""
-    text = str(value)
-    return "'" in text or "\\" in text or "${" in text
+    hold a ``${`` that Spark (dbt-databricks, dbt-spark) substitutes before it parses, or
+    hold anything dbt-glue cannot send (:mod:`._glue_text`)."""
+    from ._glue_text import glue_unsafe
+
+    return glue_unsafe(str(value))
 
 
-def _adapter_literal(text: str) -> Any:
+def _adapter_literal(text: str, field: str = "") -> Any:
     """``text`` as a SQL string literal for the adapter dbt runs (``target.type``): each
     engine's own escaping (fluid_build/providers/_sql_safety.py), backslashes too where
-    the engine reads them; an adapter forge writes no SQL for gets the quote and the
-    backslash doubled, which no engine reads as a way out of the literal (at worst a
-    stricter test). Jinja built from literals only (fluid_build/util/dbt_jinja.py)."""
+    the engine reads them; dbt-glue's compile refuses it (:mod:`._glue_text`, naming
+    ``field``); any other adapter forge writes no SQL for gets the quote and the backslash
+    doubled, which no engine reads as a way out of the literal (at worst a stricter test).
+    Jinja built from literals only (fluid_build/util/dbt_jinja.py)."""
     from fluid_build import fluid_sql as fs
     from fluid_build.data_rules._dbt import ADAPTERS
     from fluid_build.providers._sql_safety import quote_string_literal
@@ -209,6 +213,11 @@ def _adapter_literal(text: str) -> Any:
         listed = ", ".join(jinja_literal(a) for a in adapters)
         literal = jinja_text(fs.sql_literal(dialect, text))
         out += ("{% if" if i == 0 else "{% elif") + f" target.type in [{listed}] %}}{literal}"
+    from ._glue_text import glue_refusal
+
+    where = f"an accepted value of {field}" if field else "an accepted value"
+    refuse = "{{ exceptions.raise_compiler_error(" + jinja_literal(glue_refusal(where)) + ") }}"
+    out += "{% elif target.type == 'glue' %}" + refuse
     standard = jinja_text(quote_string_literal(text, backslash_escapes=True))
     return GeneratedJinja(out + "{% else %}" + standard + "{% endif %}")
 
@@ -496,7 +505,7 @@ def constraint_tests(col: Mapping[str, Any]) -> list[Any]:
 
     values = column_enum_values(col)
     if values:
-        tests.append(accepted_values_test(values))
+        tests.append(accepted_values_test(values, field=str(col.get("name") or "")))
 
     bounds = dict(column_range(col))
     if bounds:
@@ -571,7 +580,7 @@ def forward_column_rule(rule: Mapping[str, Any], column: str) -> Any | None:
     if kind == "valid_values":
         values = valid_values(rule)
         if values:
-            return accepted_values_test(values)
+            return accepted_values_test(values, field=column)
         return sentinel_test("valid_values", column)
 
     if kind == "accuracy":

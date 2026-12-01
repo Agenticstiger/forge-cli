@@ -120,6 +120,24 @@ def _refuse_contract_host(build: Dict[str, Any], raw_resources: Any, platform: s
     )
 
 
+def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
+    """Refuse a glue ``schema``, ``glue_database`` or ``location`` dbt-glue cannot send: it
+    hands each statement, with these in it, to its Glue session inside a Python string
+    (``engines/dbt/_glue_text.py``). The message names the field, not the value."""
+    from fluid_build.engines.dbt._glue_text import FIX, RULE, WHY, glue_unsafe
+
+    for key in ("schema", "glue_database", "location"):
+        if glue_unsafe(resources.get(key)):
+            field = f"execution.runtime.resources.{key}"
+            raise DbtProfileError(
+                what=f"{field} holds {RULE}, which dbt-glue cannot send",
+                why=f"{WHY}.",
+                fix=FIX,
+                doc=doc_url(),
+                extras={"field": field},
+            )
+
+
 def _is_credential_name(name: str) -> bool:
     """Whether the variable ``name`` holds a credential, by either rule the
     codebase keeps: the redactor's (``is_sensitive_key_name``) and the dotenv
@@ -494,6 +512,7 @@ def _build_generated_dbt_profile(
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
     if platform in {"glue", "aws-glue"}:
+        _refuse_glue_text(resources)
         # dbt-glue (aws-samples). Workers / worker_type follow the canonical
         # ``sample_profiles.yml``. ``session_provisioning_timeout_in_seconds``
         # is bumped to 240 — the upstream default of 20 is too low for cold
