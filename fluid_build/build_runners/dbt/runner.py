@@ -291,6 +291,9 @@ _ADAPTER_PLUGIN_NAMES = {"athena-community": "athena"}
 
 #: The adapter each ``execution.runtime.platform`` gets a profile for
 #: (``profiles.py``), for an engine that names no adapter (``dbt``, ``dbt-core``).
+#: The project generator's table, ``engines/dbt/_types.py::_PROFILE_TARGET_ADAPTERS``,
+#: holds only the platforms ``fluid generate`` writes a profile target for; the engine
+#: name rule is the same as ``util/dbt_engine.py::dbt_engine_adapter`` (a test pins it).
 _PLATFORM_ADAPTERS = {
     "snowflake": "snowflake",
     "bigquery": "bigquery",

@@ -197,10 +197,14 @@ class DbtEngine(TransformationEngine):
         contract: Dict[str, Any],
         build: Dict[str, Any],
     ) -> List[ValidationIssue]:
+        from fluid_build.util.dbt_engine import is_dbt_engine
+
+        from . import _types as _types
+
         issues: List[ValidationIssue] = []
 
         engine = get_build_engine(build)
-        if engine and engine not in ("dbt", "dbt-bigquery", "dbt-duckdb"):
+        if engine and not is_dbt_engine(engine):
             issues.append(
                 ValidationIssue(
                     message=f"Engine '{engine}' is not a dbt variant",
@@ -208,6 +212,9 @@ class DbtEngine(TransformationEngine):
                     field="builds[].engine",
                 )
             )
+        for is_error, message in _types.engine_issues(build, contract):
+            severity = Severity.ERROR if is_error else Severity.WARNING
+            issues.append(ValidationIssue(message, severity, field="builds[].engine"))
 
         pattern = build.get("pattern", "hybrid-reference")
         if pattern not in self.supported_patterns:
