@@ -23,28 +23,36 @@ SQL warehouse ``DATABRICKS_WAREHOUSE_ID`` names. No schema field is added
   or a symbolic link.
 * ``properties.select`` / ``models`` / ``model`` and ``vars``: the job runs
   ``dbt deps``, then ``dbt build`` with the selectors the local runner uses
-  (``build_selectors``).
+  (``build_selectors``). A ``{{ env.* }}`` template in ``vars`` is refused on every
+  path: the job's settings would hold its value in clear, and the apply path leaves it
+  unrendered for that reason (``cli/_common.py::resolve_env_templates_in_contract``).
 * ``execution.trigger``: a cron becomes ``schedule {}`` in Quartz
-  (``util/cron.py::unix_to_quartz``); ``continuous`` becomes ``continuous {}``,
+  (``util/cron.py::unix_to_quartz``) with its time zone as an exact zone id (Databricks
+  reads a Java one, case-sensitive); ``continuous`` becomes ``continuous {}``,
   the Databricks trigger schema 0.7.6 named its own after (#734); ``manual``, or
   no trigger, a job nobody starts but a person or ``databricks jobs run-now``.
 * ``execution.retries``, ``notifications``, ``runtime.timeout`` and
   ``runtime.serviceAccount``: the task's retries and timeout, the job's email
-  notifications and its ``run_as``.
+  notifications and its ``run_as``. An ``initialDelay`` needs ``maxAttempts`` of 2 or
+  more. A continuous job takes no task retry policy, so its retries become
+  ``task_retry_mode: ON_FAILURE`` and Databricks keeps the count and the backoff.
 * ``exposes[].contract.dq.rules`` of each expose the build writes: one dbt test
   per check, uploaded beside the project under ``<test path>/fluid_dq/``
   (``databricks_dbt_tests.py``), which ``dbt build`` runs after the model; a
   rule no test can run is refused, and so is a Git source with rules, since no
   file can be added to a checkout.
 
-The catalog and schema dbt writes to are those of the first Databricks expose
-the build writes (``builds[].outputs``). Everything the job would accept with
-exit 0 and not honour is refused, as for tables.
+The catalog and schema dbt writes to are those of the Databricks exposes the
+build writes (``builds[].outputs``), which must share one. ``fluid validate``
+does not check a templated ref, cron or time zone: the apply path checks the
+value it renders. Everything the job would accept with exit 0 and not honour is
+refused, as for tables.
 """
 
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import re
 import shlex
@@ -62,7 +70,7 @@ from typing import (
     Set,
     Tuple,
 )
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit, urlunsplit
 
 from ...attribution.keys import tags_for
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
@@ -71,6 +79,7 @@ from ...util.cron import unix_to_quartz
 from ..base import UnsupportedBindingError
 from ..naming import TofuExpr, digest_ident, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
+from .databricks_dbt_tests import written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
 
 #: The serverless environment the dbt task runs in: client version 2 and the
@@ -183,10 +192,85 @@ def _seconds(raw: Any, where: str, refusals: List[UnsupportedBindingError]) -> O
     return None
 
 
-def _trigger(
-    execution: Mapping[str, Any], where: str, refusals: List[UnsupportedBindingError]
+@functools.lru_cache(maxsize=1)
+def _zone_ids() -> FrozenSet[str]:
+    """The IANA zone ids Databricks takes as a ``timezone_id`` (a Java zone id): exact,
+    case-sensitive names. ``Factory`` and the files ``posixrules`` and ``localtime`` are in
+    the tz database's folder but are no zone Java knows. Empty when the host has no tz
+    database to list."""
+    import zoneinfo
+
+    return frozenset(zoneinfo.available_timezones()) - {"Factory", "posixrules", "localtime"}
+
+
+def _is_zone_id(name: str) -> bool:
+    ids = _zone_ids()
+    if ids:
+        return name in ids
+    import zoneinfo
+
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
+        return False
+    return True
+
+
+def _schedule(
+    trigger: Mapping[str, Any],
+    expression: Any,
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    validating: bool,
 ) -> Tuple[str, Dict[str, Any]]:
-    """``(kind, job settings)`` for ``execution.trigger``: schedule, continuous or manual."""
+    """``("schedule", job settings)`` for a cron ``expression`` and the trigger's time zone."""
+    timezone = str(trigger.get("timezone") or "UTC")
+    if validating and ENV_PLACEHOLDER_RE.search(f"{expression} {timezone}"):
+        return "schedule", {}
+    try:
+        quartz = unix_to_quartz(str(expression)).upper()
+    except ValueError as exc:
+        refusals.append(
+            _refusal(
+                "cron",
+                f"{where} execution.trigger: {exc}.",
+                "Write a five-field cron (minute hour day-of-month month day-of-week) "
+                "or a nickname such as @daily; to run on both some dates and some "
+                "weekdays, split the build in two.",
+            )
+        )
+        return "schedule", {}
+    if not _is_zone_id(timezone):
+        refusals.append(
+            _refusal(
+                "timezone",
+                f"{where} execution.trigger.timezone {timezone!r} is not a time zone name. "
+                "Databricks reads it as a Java zone id, which is exact and case-sensitive.",
+                "Use an IANA name, spelled as the tz database does: UTC or Europe/Zurich.",
+            )
+        )
+        return "schedule", {}
+    return "schedule", {
+        "schedule": {
+            "quartz_cron_expression": quartz,
+            "timezone_id": timezone,
+            "pause_status": "UNPAUSED",
+        }
+    }
+
+
+def _trigger(
+    execution: Mapping[str, Any],
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    *,
+    validating: bool = False,
+) -> Tuple[str, Dict[str, Any]]:
+    """``(kind, job settings)`` for ``execution.trigger``: schedule, continuous or manual.
+
+    ``fluid validate`` runs before ``{{ env.* }}`` templates are resolved, so a templated
+    cron or time zone is not checked there; the emit path checks the value it resolves to.
+    """
     trigger = execution.get("trigger") or {}
     if not isinstance(trigger, Mapping):
         trigger = {}
@@ -207,40 +291,7 @@ def _trigger(
         # Databricks keeps one run going and starts the next when it ends.
         return "continuous", {"continuous": {"pause_status": "UNPAUSED"}}
     if kind in ("", "schedule") and expression:
-        try:
-            quartz = unix_to_quartz(str(expression)).upper()
-        except ValueError as exc:
-            refusals.append(
-                _refusal(
-                    "cron",
-                    f"{where} execution.trigger: {exc}.",
-                    "Write a five-field cron (minute hour day-of-month month day-of-week) "
-                    "or a nickname such as @daily; to run on both some dates and some "
-                    "weekdays, split the build in two.",
-                )
-            )
-            return "schedule", {}
-        timezone = str(trigger.get("timezone") or "UTC")
-        try:
-            import zoneinfo
-
-            zoneinfo.ZoneInfo(timezone)
-        except (ValueError, zoneinfo.ZoneInfoNotFoundError):
-            refusals.append(
-                _refusal(
-                    "timezone",
-                    f"{where} execution.trigger.timezone {timezone!r} is not a time zone name.",
-                    "Use an IANA name such as UTC or Europe/Zurich.",
-                )
-            )
-            return "schedule", {}
-        return "schedule", {
-            "schedule": {
-                "quartz_cron_expression": quartz,
-                "timezone_id": timezone,
-                "pause_status": "UNPAUSED",
-            }
-        }
+        return _schedule(trigger, expression, where, refusals, validating)
     if kind == "schedule":
         refusals.append(
             _refusal(
@@ -261,6 +312,24 @@ def _trigger(
         )
     )
     return "manual", {}
+
+
+def _delay_without_retry(
+    policy: Mapping[str, Any], attempts: Any, where: str, refusals: List[UnsupportedBindingError]
+) -> bool:
+    """Refuse an ``initialDelay`` with no second attempt; whether it did."""
+    if policy.get("initialDelay") and not (isinstance(attempts, int) and attempts >= 2):
+        refusals.append(
+            _refusal(
+                "retries",
+                f"{where} execution.retries sets initialDelay {policy['initialDelay']!r} and "
+                f"maxAttempts {attempts!r}; with no second attempt the job never retries, so "
+                "the interval would not apply.",
+                "Set maxAttempts to 2 or more (it counts the first run), or remove initialDelay.",
+            )
+        )
+        return True
+    return False
 
 
 def _retries(
@@ -284,6 +353,8 @@ def _retries(
             )
         )
     attempts = policy.get("maxAttempts")
+    if _delay_without_retry(policy, attempts, where, refusals):
+        return {}
     if isinstance(attempts, int) and attempts >= 1:
         # maxAttempts counts the first run; max_retries counts only the retries.
         settings["max_retries"] = attempts - 1
@@ -423,51 +494,32 @@ def run_as_allowlist(env: Mapping[str, str]) -> FrozenSet[str]:
     return frozenset(item.strip().lower() for item in listed if item.strip())
 
 
-def _git_source(
-    repository: str, where: str, refusals: List[UnsupportedBindingError]
-) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
-    """``(git_source, project directory in the repository)`` for a Git URL, or ``None``."""
-    parts = urlsplit(repository)
-    remedy = (
-        "Name the repository as https://<host>/<owner>/<repo>?tag=<tag> (or ?branch= / "
-        "?commit=), with &path=<dir> when the dbt project is not at its root."
-    )
-    if parts.scheme != "https" or not parts.hostname:
+def _read_git_url(
+    repository: str, where: str, remedy: str, refusals: List[UnsupportedBindingError]
+) -> Optional[Tuple[SplitResult, Optional[str]]]:
+    """``(parts, hostname)`` of a URL ``urlsplit`` can read, or ``None`` and a refusal."""
+    try:
+        parts = urlsplit(repository)
+        return parts, parts.hostname
+    except ValueError as exc:  # an unbalanced [ in the host, a bad port
         refusals.append(
             _refusal(
                 "git-url",
-                f"{where} repository {repository!r} is not an https:// Git URL; Databricks "
-                "clones a dbt project's repository over HTTPS.",
+                f"{where} repository {repository!r} is not a URL that can be read ({exc}).",
                 remedy,
             )
         )
         return None
-    if parts.username or parts.password:
-        refusals.append(
-            _refusal(
-                "git-url",
-                f"{where} repository carries a user or password in its URL, which the job "
-                "settings would store in clear.",
-                "Remove it from the URL, and give Databricks a Git credential (User Settings > "
-                "Linked accounts, or databricks_git_credential).",
-            )
-        )
-        return None
-    host = parts.hostname.lower()
-    provider = _GIT_PROVIDERS.get(host) or (
-        "azureDevOpsServices" if host.endswith(".visualstudio.com") else None
-    )
-    if provider is None:
-        refusals.append(
-            _refusal(
-                "git-host",
-                f"{where} repository is on {host}, a Git host the Databricks job emitter does not "
-                "map (github.com, gitlab.com, bitbucket.org, dev.azure.com).",
-                "Use one of those hosts, or a local project directory, which is uploaded to "
-                "the workspace.",
-            )
-        )
-        return None
+
+
+def _git_ref_and_path(
+    parts: SplitResult,
+    repository: str,
+    where: str,
+    remedy: str,
+    refusals: List[UnsupportedBindingError],
+) -> Optional[Tuple[str, str, Optional[str]]]:
+    """``(ref kind, ref, project path)`` of a repository URL's query, or ``None`` and a refusal."""
     query = parse_qs(parts.query, keep_blank_values=True)
     unknown = sorted(set(query) - set(_GIT_REFS) - {"path"})
     refs = [name for name in _GIT_REFS if name in query]
@@ -508,6 +560,71 @@ def _git_source(
             )
         )
         return None
+    return ref, value, project
+
+
+def _git_source(
+    repository: str,
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    *,
+    validating: bool = False,
+) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
+    """``(git_source, project directory in the repository)`` for a Git URL, or ``None``.
+
+    ``fluid validate`` runs before ``{{ env.* }}`` templates are resolved, so a templated
+    URL is not checked there (``({}, None)``); the emit path checks the value it resolves to.
+    """
+    if validating and ENV_PLACEHOLDER_RE.search(repository):
+        return {}, None
+    remedy = (
+        "Name the repository as https://<host>/<owner>/<repo>?tag=<tag> (or ?branch= / "
+        "?commit=), with &path=<dir> when the dbt project is not at its root."
+    )
+    read = _read_git_url(repository, where, remedy, refusals)
+    if read is None:
+        return None
+    parts, hostname = read
+    if parts.scheme != "https" or not hostname:
+        refusals.append(
+            _refusal(
+                "git-url",
+                f"{where} repository {repository!r} is not an https:// Git URL; Databricks "
+                "clones a dbt project's repository over HTTPS.",
+                remedy,
+            )
+        )
+        return None
+    if parts.username or parts.password:
+        refusals.append(
+            _refusal(
+                "git-url",
+                f"{where} repository carries a user or password in its URL, which the job "
+                "settings would store in clear.",
+                "Remove it from the URL, and give Databricks a Git credential (User Settings > "
+                "Linked accounts, or databricks_git_credential).",
+            )
+        )
+        return None
+    host = hostname.lower()
+    provider = _GIT_PROVIDERS.get(host) or (
+        "azureDevOpsServices" if host.endswith(".visualstudio.com") else None
+    )
+    if provider is None:
+        refusals.append(
+            _refusal(
+                "git-host",
+                f"{where} repository is on {host}, a Git host the Databricks job emitter does not "
+                "map (github.com, gitlab.com, bitbucket.org, dev.azure.com).",
+                "Use one of those hosts, or a local project directory, which is uploaded to "
+                "the workspace.",
+            )
+        )
+        return None
+    chosen = _git_ref_and_path(parts, repository, where, remedy, refusals)
+    if chosen is None:
+        return None
+    ref, value, project = chosen
     url = urlunsplit(("https", parts.netloc, parts.path, "", ""))
     return {"url": url, "provider": provider, ref: value}, project
 
@@ -772,8 +889,10 @@ def compile_dbt_jobs(
             attribution_tags,
         )
         before = len(compiled.refusals)
-        settings = _job_settings(item, compiled)
-        table = _target_table(item, builds, tables, compiled.refusals)
+        settings = _job_settings(item, compiled, validating=validating)
+        table = _target_table(
+            item, written_tables(item.build, builds, tables), compiled.refusals, validating
+        )
         source = _project_source(item, compiled.refusals, validating=validating)
         if source is not None:
             source = _with_tests(contract, item, builds, tables, source, compiled.refusals)
@@ -793,7 +912,7 @@ def _with_tests(
 ) -> _Source:
     """``source`` with the dbt tests the contract's DQ rules run as (``databricks_dbt_tests.py``).
     A Git checkout takes none, so its rules are refused."""
-    from .databricks_dbt_tests import compile_tests, written_tables
+    from .databricks_dbt_tests import compile_tests
 
     git = source.git is not None
     compiled = compile_tests(
@@ -823,7 +942,7 @@ def _with_tests(
     return _Source(git=source.git, directory=source.directory, files=files, tests=tests)
 
 
-def _job_settings(item: _Build, compiled: CompiledJobs) -> _Settings:
+def _job_settings(item: _Build, compiled: CompiledJobs, *, validating: bool = False) -> _Settings:
     build, where, refusals = item.build, item.where, compiled.refusals
     engine = str(build.get("engine") or "").strip().lower()
     if engine not in ("dbt", "dbt-databricks"):
@@ -837,7 +956,20 @@ def _job_settings(item: _Build, compiled: CompiledJobs) -> _Settings:
         )
     execution = build.get("execution") if isinstance(build.get("execution"), Mapping) else {}
     runtime = execution.get("runtime") if isinstance(execution.get("runtime"), Mapping) else {}
-    trigger, schedule = _trigger(execution, where, refusals)
+    trigger, schedule = _trigger(execution, where, refusals, validating=validating)
+    retries = _retries(execution, where, refusals)
+    if trigger == "continuous" and retries:
+        # A continuous job takes no task retry policy: with ON_FAILURE Databricks retries a
+        # failed task itself, with its own backoff and count (Jobs API ``task_retry_mode``,
+        # default NEVER).
+        if retries.get("max_retries"):
+            schedule = {"continuous": {**schedule["continuous"], "task_retry_mode": "ON_FAILURE"}}
+            compiled.warnings.append(
+                f"{where}: a continuous job retries a failed task with Databricks' own backoff "
+                "and count; execution.retries maxAttempts and initialDelay are not applied as "
+                "written. Remove them to accept that, or use a schedule trigger to keep them."
+            )
+        retries = {}
     run_job, run_task = _runtime(runtime, where, refusals, item.run_as_allowed)
     props = build.get("properties") if isinstance(build.get("properties"), Mapping) else {}
     if props.get("target"):
@@ -849,23 +981,36 @@ def _job_settings(item: _Build, compiled: CompiledJobs) -> _Settings:
     return _Settings(
         trigger=trigger,
         job={**schedule, **_notifications(execution, where, refusals), **run_job},
-        task={**_retries(execution, where, refusals), **run_task},
+        task={**retries, **run_task},
         commands=_commands(build, where, refusals),
     )
 
 
 def _target_table(
     item: _Build,
-    builds: Sequence[Mapping[str, Any]],
-    tables: Sequence[Any],
+    written: Sequence[Any],
     refusals: List[UnsupportedBindingError],
+    validating: bool = False,
 ):
-    """The first Databricks table the build writes; ``None`` and a refusal without one."""
-    for table in tables:
-        if any(
-            b is item.build for b in builds_writing_expose(table.exposure.get("exposeId"), builds)
-        ):
-            return table
+    """The first Databricks table the build writes; ``None`` and a refusal without one, or
+    when they are in more than one schema: the job runs dbt in one catalog and schema.
+    ``fluid validate`` does not compare a templated catalog or schema, which the apply path
+    renders first."""
+    schemas = sorted({f"{table.catalog}.{table.schema}" for table in written})
+    templated = validating and any(ENV_PLACEHOLDER_RE.search(schema) for schema in schemas)
+    if len(schemas) > 1 and not templated:
+        refusals.append(
+            _refusal(
+                "multi-schema",
+                f"{item.where} writes Databricks exposes in {', '.join(schemas)}; the job runs dbt "
+                f"in one catalog and schema ({schemas[0]} first), so the others would be built "
+                "there.",
+                "Split the build in two, one per schema, each listing its own outputs.",
+            )
+        )
+        return None
+    if written:
+        return written[0]
     refusals.append(
         _refusal(
             "no-target",
@@ -892,8 +1037,10 @@ def _project_source(
             )
         )
         return None
+    if validating and ENV_PLACEHOLDER_RE.search(repository) and "://" not in repository:
+        return _Source()  # fluid validate: what it renders to (a URL or a directory) is unknown
     if "://" in repository or repository.startswith("git@"):
-        git = _git_source(repository, item.where, refusals)
+        git = _git_source(repository, item.where, refusals, validating=validating)
         return None if git is None else _Source(git=git[0], directory=git[1])
     source = current_contract_source()
     if source is None:

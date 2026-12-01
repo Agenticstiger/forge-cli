@@ -85,6 +85,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract's bindings name (`dbt-snowflake` with only a Databricks binding) generates with a
   warning that names the engine to check, and so does an adapter forge writes no profile for
   (`dbt-glue`), naming the target to replace.
+- **A Databricks job build's `properties.vars` never carries a rendered `{{ env.* }}` value.**
+  `fluid validate` refused a template there, but `fluid generate iac`, `fluid plan` and
+  `fluid apply` rendered it first, so a variable whose name did not look like a credential
+  (`DB_PASS`, `DB_PW`, `SALT`) landed in `main.tf.json`, the OpenTofu state and the job's
+  settings in clear. Those paths now leave a job build's vars as written and refuse them the
+  way `validate` does. Variable names with the whole word `pass`, `pw` or `salt` also count as
+  credential-shaped everywhere now, in both redactors.
+- **Databricks job settings the job would not honour are refused at `fluid validate`.** A cron
+  step above Quartz's range (`*/60` minutes, `*/24` hours), a time zone that is not an exact
+  zone id (`europe/zurich` passed on macOS), `retries.initialDelay` with no second attempt, and
+  a build whose Databricks outputs sit in two schemas. A continuous job with retries now emits
+  `task_retry_mode: ON_FAILURE`, which it needs to retry at all, and says that Databricks keeps
+  the count. An unbalanced IPv6 repository URL and a time zone such as `America` are refusals
+  with a fix-it instead of "the binding check could not run". `fluid validate` no longer
+  refuses a templated Git ref, cron or time zone that the apply path renders.
 
 ## [0.43.1] — 2026-11-28
 

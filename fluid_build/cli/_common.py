@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 # ``CLIError`` and the contract loader moved to the tier-0 shared leaf
 # :mod:`fluid_build._contract_loader` so ``fluid_build.build_runners`` can load
@@ -134,7 +135,8 @@ def resolve_env_templates_in_contract(
     """
     from fluid_build.util.env_templates import render_contract
 
-    return render_contract(
+    return _render_keeping_job_vars(
+        render_contract,
         contract,
         unset=unset,
         refusal=(
@@ -148,6 +150,82 @@ def resolve_env_templates_in_contract(
         stage=stage,
         logger=logging.getLogger("fluid.cli"),
     )
+
+
+def _render_keeping_job_vars(render_contract: Any, contract: Any, **options: Any) -> Any:
+    """``render_contract(contract, **options)``, except that the ``properties.vars`` of a
+    Databricks job build stay as written.
+
+    The job's settings hold the ``dbt build --vars`` text in clear for everyone who can view
+    the job, and a variable's name does not say whether its value is a secret (``DB_PASS``).
+    So the template stays as written and the emitter refuses it on every path, as it does at
+    ``fluid validate`` (``iac/providers/databricks_jobs.py``, ``vars-template``). A local
+    dbt run renders its own vars where it runs.
+    """
+    from fluid_build.util.contract import is_databricks_job_build
+
+    def render(value: Any) -> Any:
+        return render_contract(value, **options)
+
+    held = _held_build_vars(contract)
+    if not held:
+        return render(contract)
+    rendered = render(_with_build_vars(contract, {index: {} for index in held}))
+    # Which builds run as a Databricks job is decided on the rendered contract: a templated
+    # engine or runtime.platform can make one. The others render their vars as before, at
+    # the same paths, so an unset variable is still named where it is written.
+    local = {
+        index: value
+        for index, value in held.items()
+        if not is_databricks_job_build(rendered["builds"][index])
+    }
+    if local:
+        skeleton: List[Dict[str, Any]] = [{} for _ in rendered["builds"]]
+        for index, value in local.items():
+            skeleton[index] = {"properties": {"vars": value}}
+        builds = render({"builds": skeleton})["builds"]
+        held = {**held, **{index: builds[index]["properties"]["vars"] for index in local}}
+    return _with_build_vars(rendered, copy.deepcopy(held))
+
+
+def _held_build_vars(contract: Any) -> Dict[int, Any]:
+    """``{build index: properties.vars}`` of each build that sets vars and is a Databricks
+    job build, or may become one once its templated engine or runtime.platform renders."""
+    if not isinstance(contract, Mapping) or not isinstance(contract.get("builds"), list):
+        return {}
+    held: Dict[int, Any] = {}
+    for index, build in enumerate(contract["builds"]):
+        props = build.get("properties") if isinstance(build, Mapping) else None
+        if isinstance(props, Mapping) and props.get("vars") and _may_run_as_job(build):
+            held[index] = props["vars"]
+    return held
+
+
+def _may_run_as_job(build: Mapping[str, Any]) -> bool:
+    """Whether ``build`` is a Databricks job build, or may become one once its templated
+    engine or runtime.platform renders."""
+    from fluid_build.util.contract import is_databricks_job_build
+    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
+
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    templated = any(
+        isinstance(value, str) and ENV_TEMPLATE_RE.search(value)
+        for value in (build.get("engine"), platform)
+    )
+    return templated or is_databricks_job_build(build)
+
+
+def _with_build_vars(contract: Any, held: Mapping[int, Any]) -> Any:
+    """A shallow copy of ``contract`` whose builds at ``held``'s indexes carry its vars; the
+    contract passed in is not changed."""
+    builds = list(contract["builds"])
+    for index, value in held.items():
+        build = dict(builds[index])
+        build["properties"] = {**build["properties"], "vars": value}
+        builds[index] = build
+    return {**contract, "builds": builds}
 
 
 def write_json(path: str, obj: Any) -> None:

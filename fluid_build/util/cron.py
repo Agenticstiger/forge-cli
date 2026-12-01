@@ -68,6 +68,13 @@ def _values(field: str, low: int, high: int, what: str, names: Sequence[str] = (
         span, step = match.group(1), int(match.group(2) or 1)
         if step < 1:
             raise ValueError(f"{what} field {field!r} has a step of 0")
+        if step > high:
+            # Quartz refuses an increment above the field's range (CronExpression
+            # checkIncrementRange), so the job create would fail at apply.
+            raise ValueError(
+                f"{what} field {field!r} has a step of {step}; Quartz takes a step of "
+                f"{high} at most there"
+            )
         if span == "*":
             start, end = low, high
         else:

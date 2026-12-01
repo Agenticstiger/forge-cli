@@ -202,6 +202,22 @@ def test_a_git_build_runs_its_tag_continuously_and_uploads_nothing(workspace, fa
     assert "tofu plan: +0 ~0 -0" in apply_contract(capfd, path, "--mode", "dry-run")[1]
 
 
+def test_a_continuous_job_with_retries_retries_on_failure_and_converges(workspace, fake, capfd):
+    contract = job_contract(
+        repository=f"{GIT}?tag=v1.2.0&path=transform", trigger={"type": "continuous"}
+    )
+    contract["builds"][0]["execution"]["retries"] = {"maxAttempts": 3, "initialDelay": "30s"}
+    path = write_contract(workspace, contract)
+    rc, out = run_fluid(capfd, "validate", path)
+    assert rc == 0 and "Databricks' own backoff and count" in out, out
+    rc, out = apply_contract(capfd, path)
+    assert rc == 0, out
+    settings = _only_job(fake)["settings"]
+    assert settings["continuous"] == {"pause_status": "UNPAUSED", "task_retry_mode": "ON_FAILURE"}
+    assert "max_retries" not in settings["tasks"][0]
+    assert "tofu plan: +0 ~0 -0" in apply_contract(capfd, path, "--mode", "dry-run")[1]
+
+
 def test_removing_the_job_is_not_gated_and_is_said(workspace, fake, capfd):
     rc, out = apply_contract(capfd, write_contract(workspace, job_contract()))
     assert rc == 0, out
