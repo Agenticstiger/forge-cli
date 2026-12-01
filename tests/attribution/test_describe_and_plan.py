@@ -230,3 +230,80 @@ def test_building_the_block_silences_only_its_own_context(caplog):
     messages = [r.getMessage() for r in caplog.records]
     assert "from the block build" not in messages
     assert "from another thread" in messages and "after the build" in messages
+
+
+GOLDEN = Path(__file__).parent / "golden"
+
+
+def _golden_text(block) -> str:
+    return json.dumps(block, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def _compare_to_golden(name: str, block) -> None:
+    """Byte for byte. Regenerate with ``FLUID_UPDATE_GOLDEN=1`` and review the diff."""
+    import os
+
+    path = GOLDEN / name
+    text = _golden_text(block)
+    if os.environ.get("FLUID_UPDATE_GOLDEN") == "1":
+        path.write_text(text, encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == text, (
+        f"{name} differs from the committed golden; if the change is intended, rerun with "
+        "FLUID_UPDATE_GOLDEN=1 and review the diff"
+    )
+
+
+def test_the_block_in_plan_json_matches_the_committed_golden(tmp_path: Path):
+    from fluid_build.cli.plan import run
+
+    assert run(_plan_args(tmp_path), logging.getLogger("test")) == 0
+    plan = json.loads((tmp_path / "plan.json").read_text())
+    _compare_to_golden("plan_attribution.json", plan["attribution"])
+
+
+def test_the_block_in_the_artifacts_manifest_matches_the_committed_golden(tmp_path: Path):
+    from fluid_build.cli import bundle as bundle_cmd
+    from fluid_build.forge.core.artifact_fanout import run_fanout
+
+    out = tmp_path / "b.tgz"
+    args = argparse.Namespace(contract=str(AWS_EXAMPLE), env="prod", out=str(out), format="tgz")
+    assert bundle_cmd.run(args, logging.getLogger("test")) == 0
+    manifest = run_fanout(
+        out,
+        tmp_path / "artifacts",
+        emit_raw=None,
+        manifest_path=None,
+        logger=logging.getLogger("test"),
+    )
+    _compare_to_golden("manifest_attribution.json", manifest["attribution"])
+
+
+def test_the_two_goldens_hold_the_same_block_for_the_same_contract():
+    """Plan and artifacts build the block alike; only the actions a plan passes could differ."""
+    plan = json.loads((GOLDEN / "plan_attribution.json").read_text(encoding="utf-8"))
+    manifest = json.loads((GOLDEN / "manifest_attribution.json").read_text(encoding="utf-8"))
+    assert plan == manifest
+
+
+def test_the_attribution_modules_stay_off_the_cold_path():
+    """``fluid --help`` imports no attribution module, so the registry and the block builder
+    cost nothing until a command that writes keys runs. The wider guarantee, a module ceiling
+    and the forbidden heavy SDKs, is ``tests/perf/test_startup_budget.py``."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, fluid_build.cli as c\n"
+        "c.build_parser()\n"
+        "print(','.join(sorted(m for m in sys.modules if m.startswith('fluid_build.attribution'))))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=str(REPO),
+        env={**os.environ, "PYTHONPATH": str(REPO)},
+    ).stdout.strip()
+    assert out == ""
