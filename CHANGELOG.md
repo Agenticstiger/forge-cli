@@ -127,7 +127,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both settings of `spark.sql.parser.escapedStringLiterals`. A place that takes exactly one
   literal (a `DATE '...'` literal, a `COMMENT`) refuses `${` with a fix instead. This reaches the
   quality engine's patterns and value lists, data rules, FLUID SQL expressions and dbt's
-  `accepted_values` on dbt-databricks and dbt-spark.
+  `accepted_values` on dbt-databricks and dbt-spark, and on Databricks the principal tests in
+  row filters and column masks, the dbt tests built from quality rules, the product-tag lookup,
+  the `read_files` path of a load and the metric view's `TBLPROPERTIES`.
 
 ## [0.43.1] — 2026-11-28
 

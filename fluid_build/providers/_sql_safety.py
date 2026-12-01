@@ -347,8 +347,8 @@ def quote_string_literal_for(dialect: str | None, value: str, *, single_token: b
                     "variable, setting or environment value before it reads the statement. "
                     "Write it without '${' (for example '$ {')."
                 )
-            # Every backslash run is even here, so closing the literal after the ``$`` is
-            # safe; the space keeps ``$`` and ``{`` apart in the text Spark substitutes.
+            # The quote closes the literal: the character before it is the ``$``, never
+            # an escaping backslash. The space keeps ``$`` and ``{`` apart in the text.
             body = body.replace("${", "$' '{")
         return "'" + body + "'"
     if key in _ESCAPE_STRING_DIALECTS and "\\" in value:

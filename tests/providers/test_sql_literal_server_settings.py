@@ -353,24 +353,40 @@ def test_spark_any_text_reads_back_through_spark(spark: Any, value: str, escaped
     assert rows[0][0] == _spark_read(literal, escaped=escaped)
 
 
-@pytest.mark.skipif(not _SPARK, reason="set FLUID_TEST_PYSPARK=1 with pyspark and Java installed")
-def test_spark_reads_one_literal_in_both_modes() -> None:
-    pyspark_sql = pytest.importorskip("pyspark.sql")
-    spark = (
-        pyspark_sql.SparkSession.builder.master("local[1]")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    try:
-        for mode in ("false", "true"):
-            spark.conf.set("spark.sql.parser.escapedStringLiterals", mode)
-            for value in HOSTILE:
-                literal = quote_string_literal_for("databricks", value)
-                frame = spark.sql(f"SELECT {literal} AS v")
-                rows = frame.collect()
-                assert frame.columns == ["v"] and len(rows) == 1, (mode, value)
-                # With the setting on, the text between the quotes comes back as written.
-                expected = value if mode == "false" else literal[1:-1]
-                assert rows[0][0] == expected, (mode, value)
-    finally:
-        spark.stop()
+def test_spark_reads_one_literal_in_both_modes(spark: Any) -> None:
+    # The module's one session (the ``spark`` fixture stops it once, at the end).
+    for mode in ("false", "true"):
+        spark.conf.set("spark.sql.parser.escapedStringLiterals", mode)
+        for value in HOSTILE:
+            literal = quote_string_literal_for("databricks", value)
+            frame = spark.sql(f"SELECT {literal} AS v")
+            rows = frame.collect()
+            assert frame.columns == ["v"] and len(rows) == 1, (mode, value)
+            # With the setting on, the text between the quotes comes back as written.
+            expected = value if mode == "false" else literal[1:-1]
+            assert rows[0][0] == expected, (mode, value)
+
+
+@pytest.mark.parametrize("mode", ["false", "true"])
+@pytest.mark.parametrize(
+    ("shape", "expected"),
+    [
+        # The places the joined form goes: a value list, a comparison, a function argument,
+        # COALESCE and CASE. The subject is built with concat, so no ``${`` is in the text.
+        ("{subject} IN ({lit}, 'b')", True),
+        ("SUBSTR(concat({subject}, 'z'), 1, 5) = {lit}", True),
+        ("{subject} = {lit}", True),
+        ("upper({lit})", "A${X}"),
+        ("COALESCE(NULL, {lit})", "a${x}"),
+        ("CASE WHEN true THEN {lit} END", "a${x}"),
+    ],
+)
+def test_spark_joins_the_split_literal_in_every_expression_shape(
+    spark: Any, mode: str, shape: str, expected: Any
+) -> None:
+    spark.conf.set("spark.sql.parser.escapedStringLiterals", mode)
+    literal = quote_string_literal_for("databricks", "a${x}")
+    subject = "concat('a', '$', '{x}')"
+    sql = shape.replace("{lit}", literal).replace("{subject}", subject)
+    rows = spark.sql("SELECT " + sql + " AS v").collect()  # nosec B608
+    assert [tuple(row) for row in rows] == [(expected,)]
