@@ -324,3 +324,25 @@ def test_the_runner_s_glue_profile_refuses_a_double_quote(value: str) -> None:
         build = {"execution": {"runtime": {"platform": "glue", "resources": {key: value}}}}
         with pytest.raises(profiles.DbtProfileError, match=key):
             profiles._build_generated_dbt_profile(build, {})
+
+
+def test_the_build_being_generated_counts_for_the_upstream_check(tmp_path: Any) -> None:
+    # A caller may pass the glue build without listing it in contract.builds.
+    from fluid_build.engines.dbt._glue_text import GlueTextError
+    from fluid_build.engines.dbt.sources import generate_sources
+
+    _upstream(tmp_path, {"schema": "raw", "table": ESCAPE})
+    consumer = {**_consumer("duckdb"), "builds": []}
+    glue = {"engine": "dbt", "execution": {"runtime": {"platform": "glue"}}}
+    with pytest.raises(GlueTextError):
+        generate_sources(consumer, workspace_root=tmp_path, build=glue)
+
+
+def test_an_upstream_placeholder_default_is_checked_too(tmp_path: Any) -> None:
+    # The default is what reaches the statement when the variable is unset.
+    from fluid_build.engines.dbt._glue_text import GlueTextError
+    from fluid_build.engines.dbt.sources import generate_sources
+
+    _upstream(tmp_path, {"schema": "{{ env_var('S', 'a dbt_next_query b') }}", "table": "t"})
+    with pytest.raises(GlueTextError, match="binding.location.schema"):
+        generate_sources(_consumer("glue"), workspace_root=tmp_path)

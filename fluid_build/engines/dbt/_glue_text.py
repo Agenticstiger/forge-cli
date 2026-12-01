@@ -163,12 +163,15 @@ def upstream_fields(
     index: int, location: Mapping[str, Any], cursors: Tuple[Optional[str], ...], placeholder: Any
 ) -> List[str]:
     """The fields of consume ``index``'s upstream expose a glue build cannot send: each
-    ``binding.location`` value with its environment placeholders (``placeholder``, a
-    compiled pattern) taken out, and the cursor column ``loaded_at_field`` reads."""
+    ``binding.location`` value with its environment placeholders (``placeholder``,
+    ``sources._PLACEHOLDER_RE``) reduced to their defaults, and the cursor column
+    ``loaded_at_field`` reads."""
     fields: List[str] = []
     for key in UPSTREAM_LOCATION_KEYS:
         value = location.get(key)
-        if isinstance(value, str) and glue_unsafe(placeholder.sub("", value)):
+        # A placeholder becomes ``env_var(...)``; only its default, group 6, reaches SQL.
+        text = placeholder.sub(lambda m: m.group(6) or "", value) if isinstance(value, str) else ""
+        if glue_unsafe(text):
             fields.append(f"consumes[{index}]: the upstream expose's binding.location.{key}")
     if any(glue_unsafe(cursor) for cursor in cursors):
         fields.append(f"consumes[{index}]: the upstream expose's cursor field")

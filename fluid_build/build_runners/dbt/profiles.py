@@ -131,7 +131,7 @@ def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
         if glue_unsafe(resources.get(key), profile=True):
             field = f"execution.runtime.resources.{key}"
             raise DbtProfileError(
-                what=f"{field} holds {RULE}, which dbt-glue cannot send",
+                what=f"{field} holds {RULE} or a double quote, which dbt-glue cannot send",
                 why=f"{WHY}.",
                 fix=FIX,
                 doc=doc_url(),

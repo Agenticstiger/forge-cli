@@ -175,6 +175,7 @@ def generate_sources(
     workspace_root: Optional[Path] = None,
     tests_key: Optional[str] = None,
     capabilities: Optional["DbtCapabilities"] = None,
+    build: Optional[Mapping[str, Any]] = None,
 ) -> Optional[str]:
     """Generate ``sources.yml`` content from contract consumes.
 
@@ -183,6 +184,9 @@ def generate_sources(
     ``workspace_root`` tells the walker where to start searching for upstream
     ``contract.fluid.yaml`` files. Additional roots can be supplied via the
     ``FLUID_UPSTREAM_CONTRACTS`` environment variable (colon-separated paths).
+
+    ``build`` is the build being generated: on glue (``engines/dbt/_glue_text.py``), as is
+    any build of the contract, an upstream location dbt-glue cannot send is refused.
 
     ``tests_key`` selects the YAML key source-column data tests attach
     under — ``"tests"`` (legacy, default) or ``"data_tests"`` (dbt-core
@@ -204,11 +208,11 @@ def generate_sources(
     platform = _target_platform(contract)
     metadata_capable = platform in _METADATA_FRESHNESS_PLATFORMS
 
-    from ._glue_text import contract_targets_glue, refuse, upstream_fields
+    from ._glue_text import contract_targets_glue, refuse, targets_glue, upstream_fields
 
     # An upstream contract can be another team's: on glue its location goes into a statement
     # dbt-glue hands its session as a Python string (engines/dbt/_glue_text.py).
-    glue = contract_targets_glue(contract)
+    glue = contract_targets_glue(contract) or targets_glue(build)
     glue_fields: List[str] = []
 
     # Group tables by (database_expr, schema_expr) so multi-schema lineage
