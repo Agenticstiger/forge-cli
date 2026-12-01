@@ -14,6 +14,7 @@ SDK against the in-process workspace stand-in and skips without it.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import sys
 from typing import Any, Dict, List, Mapping, Optional
@@ -64,6 +65,8 @@ PRODUCT_TAGS = {
     "fluid_layer": "Gold",
     "fluid_version": "0.7.6",
     "fluid_owner_team": "data-platform",
+    # The registry's key set (fluid_build/attribution/keys.py), the same one every provider writes.
+    "fluid_product_hash": hashlib.sha256(b"dbx.fake.orders").hexdigest()[:12],
 }
 TABLE_COMMENT = "Databricks verify test contract"
 LIVE_COLUMNS = [
@@ -650,7 +653,7 @@ def test_every_expected_tag_on_the_table_and_its_schema_passes(workspace):
 
     assert result["status"] == "match" and result["severity"]["level"] == "SUCCESS"
     tags = result["dimensions"]["governance_tags"]
-    assert tags["status"] == "pass" and "10 tag(s) and 1 comment(s)" in tags["message"]
+    assert tags["status"] == "pass" and "11 tag(s) and 1 comment(s)" in tags["message"]
     asked = [path for _m, path, _q in workspace.calls if "entity-tag-assignments" in path]
     assert asked == [
         "/api/2.1/unity-catalog/entity-tag-assignments/schemas/main.sales/tags",
@@ -701,8 +704,8 @@ def test_the_tag_list_is_read_across_every_page_an_empty_one_with_a_token_includ
         for _m, path, q in workspace.calls
         if path.endswith(f"/tables/{TABLE}/tags")
     ]
-    # an empty first page, then one page per tag: the 3 governance and 5 product tags
-    assert tokens == [None, *(str(page) for page in range(1, 9))]
+    # an empty first page, then one page per tag: the 3 governance tags and the product's own
+    assert tokens == [None, *(str(page) for page in range(1, 4 + len(PRODUCT_TAGS)))]
 
 
 def test_a_tag_list_that_never_ends_is_an_error_not_a_pass(workspace):
@@ -729,6 +732,7 @@ def test_nothing_to_tag_or_comment_skips_and_asks_nothing(workspace, monkeypatch
     from fluid_build.iac.providers import databricks as dbx
 
     monkeypatch.setattr(dbx, "_PRODUCT_TAGS", ())
+    monkeypatch.setattr(dbx, "tags_for", lambda *args, **kwargs: {})
     contract = copy.deepcopy(CONTRACT)
     del contract["description"]
 
@@ -757,7 +761,7 @@ def test_fluid_verify_passes_the_products_own_tags_without_labels(
 ):
     code, out = _run_verify(tmp_path, monkeypatch, capfd, workspace, "--strict")
 
-    assert "all 5 tag(s) and 1 comment(s) are on the table" in out and code == 0
+    assert "all 6 tag(s) and 1 comment(s) are on the table" in out and code == 0
 
 
 # ── Comments and column tags ────────────────────────────────────────────
@@ -790,7 +794,7 @@ def test_the_comments_and_column_tags_the_contract_sets_pass(workspace):
     tags = result["dimensions"]["governance_tags"]
     assert result["status"] == "match", tags
     assert tags["message"] == (
-        "all 7 tag(s) and 2 comment(s) are on the table, its schema and its columns"
+        "all 8 tag(s) and 2 comment(s) are on the table, its schema and its columns"
     )
     asked = [path for _m, path, _q in workspace.calls if "entity-tag-assignments" in path]
     assert asked == [

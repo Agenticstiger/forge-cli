@@ -15,6 +15,7 @@ within version 1.
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from importlib import resources as importlib_resources
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -163,10 +164,16 @@ def _emit(
     plugin = get_iac_plugin(_PLUGIN_OF_CLOUD[cloud])
     if plugin is None:
         return None, "the emitter is not installed"
+    # The emitters warn about plan ops they do not translate; ``fluid apply`` says so when it
+    # runs them, so building the block must not repeat that on every ``fluid plan``.
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
     try:
         return plugin.emit(contract, list(actions)), None
     except Exception as exc:  # noqa: BLE001 - a refusal here is reported, apply raises it
         return None, f"the emitter refused the contract ({type(exc).__name__})"
+    finally:
+        logging.disable(previous)
 
 
 def build_attribution_block(

@@ -167,6 +167,7 @@ class TestNonGlueIcebergCatalog:
 #: first metadata Glue writes for a new table (``_add_iceberg_metadata``), which leaves
 #: ``table_type`` to Glue, and the product id forge writes on every table it makes.
 _ATTRIBUTION = tags_for("aws", {"id": "analytics.lake"})
+_PARAMETERS = tags_for("aws", {"id": "analytics.lake"}, legacy=False)
 _TAGS = {"managed_by": "fluid", **_ATTRIBUTION}
 ABSENT_CATALOG_GOLDEN: Dict[str, Any] = {
     "aws_glue_catalog_database": {
@@ -183,7 +184,7 @@ ABSENT_CATALOG_GOLDEN: Dict[str, Any] = {
             "parameters": {
                 "classification": "iceberg",
                 "managed_by": "fluid",
-                **{k: v for k, v in _ATTRIBUTION.items() if k != "fluid_contract"},
+                **_PARAMETERS,
             },
             "storage_descriptor": {
                 "columns": [{"name": "order_id", "type": "string"}, {"name": "qty", "type": "int"}],
