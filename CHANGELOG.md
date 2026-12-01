@@ -52,6 +52,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a fix-it instead of "the binding check could not run". `fluid validate` no longer
   refuses a templated Git ref, cron or time zone that the apply path renders.
 
+### Security
+
+- **Databricks credentials: a host with a password in it is refused, and doctor no longer stops on
+  bad input.** A `DATABRICKS_HOST` with a user name and password in the URL was kept as the
+  workspace and printed by `fluid doctor`; it is now refused (`databricks-host-userinfo`) without showing its value, and
+  so is a profile host of that shape. A host that is not a URL (`databricks-host-invalid`), a
+  `DATABRICKS_CONFIG_FILE` under a home directory that does not exist (`databricks-config-path`),
+  and a config file that cannot be read or is a directory (`databricks-profile-unreadable`, which
+  was reported as a missing profile) each get their own refusal with a fix, where `fluid doctor`
+  stopped with an error before. Messages scrub every secret databricks-sdk marks sensitive (the
+  Azure client secret, Google credentials and metadata service URL too, from the environment or
+  the profile), and so does `fluid diff`'s state check. A project `.env` may set
+  `DATABRICKS_CONFIG_PROFILE` only next to a token of its own, as for `DATABRICKS_HOST`, and its
+  `DATABRICKS_AUTH_TYPE` may only be `pat`, next to its own host or the operator's, since any
+  other type signs in with the operator's own login. It may not set `DATABRICKS_CLI_PATH` (the
+  program the `databricks-cli` auth type runs), `AZURE_CONFIG_DIR` or `AZURE_EXTENSION_*` (where
+  the az CLI loads extensions), any `ARM_*` variable, or any other databricks-sdk setting or alias
+  that picks the identity, where a token
+  comes from, an endpoint, a file, or header debug output (`DATABRICKS_METADATA_SERVICE_URL`,
+  `DATABRICKS_TOKEN_AUDIENCE`, `DATABRICKS_AZURE_RESOURCE_ID`, `DATABRICKS_CLIENT_ID`, ...);
+  tuning and the warehouse or cluster id stay settable. A config file that is not a regular file
+  (a FIFO, a terminal) or is over 1 MiB is refused instead of read.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security

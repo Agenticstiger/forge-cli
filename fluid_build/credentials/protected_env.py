@@ -472,6 +472,43 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_OPENTOFU_VERSION",
         "FLUID_EXTRA_PIP_SPECS",
         "DBT_EXECUTABLE",
+        # the program databricks-sdk and the Databricks Terraform provider run for
+        # the databricks-cli auth type (``databricks auth token``)
+        "DATABRICKS_CLI_PATH",
+        # the az CLI's config directory: it loads extensions from <dir>/cliextensions
+        "AZURE_CONFIG_DIR",
+        # ── databricks-sdk settings that pick the identity, where a token comes from,
+        #    an endpoint, a file, or turn on header debug output. Each name of
+        #    ``databricks.sdk.config.Config.attributes()`` is classified, and
+        #    tests/iac/test_iac_databricks_auth_inputs.py fails on a new one.
+        #    Host, profile, config file, token, client secret, password and auth type
+        #    are the Databricks endpoint group's (paired); ARM_* is a prefix below.
+        "DATABRICKS_ACCOUNT_ID",
+        "DATABRICKS_WORKSPACE_ID",
+        "DATABRICKS_GROUP_ID",
+        "DATABRICKS_CLOUD",
+        "DATABRICKS_DISCOVERY_URL",
+        "DATABRICKS_METADATA_SERVICE_URL",
+        "DATABRICKS_TOKEN_AUDIENCE",
+        "DATABRICKS_OIDC_TOKEN",
+        "DATABRICKS_OIDC_TOKEN_ENV",
+        "DATABRICKS_OIDC_TOKEN_FILEPATH",
+        # its alias, read when DATABRICKS_OIDC_TOKEN_FILEPATH is unset
+        "DATABRICKS_OIDC_TOKEN_FILE",
+        "DATABRICKS_USERNAME",
+        "DATABRICKS_CLIENT_ID",
+        "DATABRICKS_GOOGLE_SERVICE_ACCOUNT",
+        "DATABRICKS_AZURE_RESOURCE_ID",
+        "DATABRICKS_DEBUG_HEADERS",
+        # read by databricks-sdk outside its Config: Azure DevOps OIDC
+        # (oidc_token_supplier.py), model serving's token directory and host
+        # (credentials_provider.py), GitHub Actions' OIDC request token
+        "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI",
+        "SYSTEM_ACCESSTOKEN",
+        "SERVING_CREDENTIALS_DIR",
+        "DATABRICKS_MODEL_SERVING_HOST_URL",
+        "DB_MODEL_SERVING_HOST_URL",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
         "DBT_DOCKER_IMAGE",
         "DBT_BOOTSTRAP_IMAGE",
         "DBT_ADAPTER_PACKAGE",
@@ -586,6 +623,14 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
 #: Every name starting with one of these is protected.
 PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     "FLUID_OVERLAY_",
+    # Azure identity for the Databricks SDKs and the azurerm/databricks providers
+    # (ARM_CLIENT_ID, ARM_CLIENT_SECRET, ARM_TENANT_ID, ARM_USE_MSI, ARM_ENVIRONMENT):
+    # which identity signs in, and to which cloud
+    "ARM_",
+    # the az CLI's [extension] settings, which az reads from AZURE_EXTENSION_<KEY>
+    # (AZURE_EXTENSION_DIR, AZURE_EXTENSION_DEV_SOURCES): where it loads extension
+    # code from, run by the azure-cli auth type (``az account get-access-token``)
+    "AZURE_EXTENSION_",
     # the secret-reference policy (FLUID_SECRET_SCHEMES, _PREFIXES, _STAGES):
     # which stores, locators and stages a contract's references may resolve
     # from, decided by the operator, never by the project (secrets/policy.py)
@@ -970,7 +1015,11 @@ class EndpointGroup:
     credential of theirs, whatever its value (the project file's own value
     of it excepted only when it is one of ``project_authenticators``), and a
     project file may give one only one of those values next to an endpoint of
-    its own (:func:`refused_project_authenticators`).
+    its own (:func:`refused_project_authenticators`). With
+    ``authenticators_alone`` that holds next to the operator's endpoint too:
+    the setting alone would switch the operator's host from the credential
+    they set to another login of theirs (Databricks' azure-cli runs the az
+    CLI).
 
     ``blank_reads_project`` are the credentials of ``paired_by`` that the
     readers which also see a project endpoint behind a blank variable read
@@ -1001,6 +1050,7 @@ class EndpointGroup:
     switches: Tuple[str, ...] = ()
     authenticators: Tuple[str, ...] = ()
     project_authenticators: Tuple[str, ...] = ()
+    authenticators_alone: bool = False
     blank_reads_project: Tuple[str, ...] = ()
     connection_strings: Tuple[str, ...] = ()
     connection_string_passwords: Tuple[str, ...] = ()
@@ -1417,6 +1467,9 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
             "DATABRICKS_SERVER_HOSTNAME",
             # databricks-sdk reads host and token from this file's profile
             "DATABRICKS_CONFIG_FILE",
+            # which profile's credential goes to the host
+            # (iac/providers/databricks_auth.py)
+            "DATABRICKS_CONFIG_PROFILE",
         ),
         credentials=(
             "DATABRICKS_TOKEN",
@@ -1433,6 +1486,15 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
             "else the keyring); databricks-sdk, which also reads ~/.databrickscfg"
         ),
         paired_by=(("DATABRICKS_TOKEN",),),
+        # how the run signs in. Every other value (azure-cli, databricks-cli,
+        # github-oidc, metadata-service, ...) signs in with the operator's own
+        # login or workload identity, which a project host must not get, and
+        # databricks_auth then blanks the project's token
+        authenticators=("DATABRICKS_AUTH_TYPE",),
+        project_authenticators=("pat",),
+        # next to the operator's host as well: azure-cli or databricks-cli would
+        # replace the operator's token with their az or CLI login and run that CLI
+        authenticators_alone=True,
     ),
     EndpointGroup(
         service="Databricks model serving",
@@ -2055,14 +2117,18 @@ def refused_project_authenticators(
     as there. While an endpoint of a group with ``authenticators`` comes from
     the project files, a project value of one of them other than the group's
     ``project_authenticators`` would sign in to the host the project chose
-    with the operator's identity or material. Returns each such name, as the
+    with the operator's identity or material; for a group with
+    ``authenticators_alone`` such a value is refused whichever host is in
+    effect. Returns each such name, as the
     project file spells it, with its group. Names compare in any case: the
     pydantic-settings readers (the dlt bridge's ``SnowflakeCredentials``) do.
     """
     operator_values = {k.strip().upper(): v for k, v in operator.items()}
     refused: Dict[str, EndpointGroup] = {}
     for group in ENDPOINT_CREDENTIAL_GROUPS:
-        if not group.authenticators or not any(
+        if not group.authenticators:
+            continue
+        if not group.authenticators_alone and not any(
             _project_endpoint_in_effect(group, key, value, operator_values)
             for key, value in project.items()
         ):
