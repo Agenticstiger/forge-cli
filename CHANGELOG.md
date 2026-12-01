@@ -15,8 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unlike the label it never collides when two ids differ only by case or punctuation),
   `fluid_env` is the environment `--env` chose (left out when a run names none) and `fluid_domain` is the contract's `domain`
   (else `metadata.domain`; left out when it declares neither). One registry, `fluid_build/attribution/keys.py`,
-  owns the names and each cloud's value rules: AWS tags and Databricks custom tags keep the id as
-  written (values of at most 256 characters), GCP labels are lowercase `[a-z0-9_-]` of at most 63
+  owns the names and each cloud's value rules: AWS tags and Unity Catalog tags keep the id as
+  written (values of at most 256 characters), a Databricks job's or pipeline's tags drop spaces and `/`
+  (each becomes `_`, as the compute tags of every cloud they land on accept), GCP labels are lowercase `[a-z0-9_-]` of at most 63
   characters, and Snowflake tags are the upper-case names (`FLUID_PRODUCT_ID`). The AWS, GCP,
   Databricks and Snowflake emitters, the native planners and the OpenTofu path all call it; none
   spells a key itself.
@@ -44,7 +45,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     spellings.
   - A label the contract writes can no longer replace a key on the native planners.
   - `fluid apply` writes the environment the approved plan was made for: `--env`, else its
-    bundle's, else the plan's.
+    bundle's, else the plan's. **Behaviour change:** `fluid apply` now refuses an `--env` that
+    differs from the one the plan names (`apply_env_differs_from_plan`), because the plan digest
+    covers it. When the plan names no environment, `--env` still selects the overlay but apply
+    writes no `fluid_env` key and prints one line saying so, so the keys match the reviewed plan.
+  - The labels on `plan.json` actions follow the registry for every target (hash and environment
+    included, lower-case keys, the target cloud's value rules). The generic `fluid_contract_id` and
+    `fluid_domain` labels of non-GCP targets are gone from `actions[].labels`.
+  - The scheduled GCP service's `fluid-domain` label now follows GCP's label rule and honours a
+    top-level `domain`.
+  - `fluid plan` warns, naming the product, when billable resources will carry no keys (a
+    Snowflake product on a shared schema).
+  - `fluid describe --self --json` marks an option hidden from `--help` as `"hidden": true` with
+    empty help text, instead of argparse's internal sentinel.
 - **`fluid plan --estimate-cost` is hidden and says so.** No provider implements cost estimation,
   so the flag never produced an estimate and, when the provider could not be built, said nothing.
   It is still accepted and now prints that cost estimation is not available.

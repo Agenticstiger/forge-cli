@@ -63,7 +63,7 @@
       "additionalProperties": true
     },
     "deprecated": {
-      "description": "The key spellings forge wrote before the registry, still written on the cloud that carried each, until removedIn.",
+      "description": "The key spellings forge wrote before the registry, still written on the cloud that carried each, for the period `keptFor` names.",
       "type": "object",
       "required": [
         "note",
