@@ -449,6 +449,15 @@ class TestWorkspaceRefusals:
         _project(tmp_path, {"models/a.sql": "a", "models/b.sql": "b"})  # 3 with dbt_project.yml
         _refused(_contract("./dbt"), "project-size", tmp_path)
 
+    def test_without_rules_a_project_too_big_is_pointed_at_a_git_source(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", 2)
+        _project(tmp_path, {"models/a.sql": "a", "models/b.sql": "b"})
+        compiled = _compile(_contract("./dbt"), tmp_path)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "Use a GIT source for a project this size." in text
+
     def test_a_project_over_the_byte_cap_is_refused(self, tmp_path, monkeypatch):
         monkeypatch.setattr(jobs, "MAX_PROJECT_BYTES", 30)
         _project(tmp_path, {"models/a.sql": "a" * 20, "models/b.sql": "b" * 20})

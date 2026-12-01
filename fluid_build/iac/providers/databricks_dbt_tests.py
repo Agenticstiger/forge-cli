@@ -111,6 +111,14 @@ def written_tables(build: Mapping[str, Any], builds: Sequence[Any], tables: Sequ
     ]
 
 
+def runs_rules(contract: Mapping[str, Any], tables: Sequence[Any]) -> bool:
+    """Whether the build that writes ``tables`` runs contract rules as dbt tests: then a Git
+    source is refused for it (:func:`compile_tests`), since no file can be added to a
+    checkout."""
+    exposures = [table.exposure for table in tables]
+    return bool(has_rules(exposures) or _invariant_rules(contract, exposures))
+
+
 def compile_tests(
     contract: Mapping[str, Any],
     build: Mapping[str, Any],
@@ -129,7 +137,7 @@ def compile_tests(
     out = CompiledTests()
     exposures = [table.exposure for table in tables]
     invariants = _invariant_rules(contract, exposures)
-    if not has_rules(exposures) and not invariants:
+    if not has_rules(exposures) and not invariants:  # as runs_rules
         return out
     rules = read_rules(contract, exposures)
     out.refusals.extend(_invariant_refusals(invariants, tables, where))
@@ -582,7 +590,13 @@ def _model(
                 f"{where} writes expose {table.expose_id!r} with model {model!r}, but the "
                 f"build's selection ({' '.join(selectors)!r}) leaves the model out, so dbt "
                 "would never run the tests of its contract rules.",
-                f"Select the model: properties.select: [{model!r}] (or properties.model).",
+                (
+                    f"Add {model!r} to properties.select, or drop properties.select."
+                    if named
+                    else f"Set properties.model to {model!r} (a hybrid-reference build "
+                    f"requires it), and add {model!r} to properties.select or drop "
+                    "properties.select."
+                ),
             )
         )
         return None

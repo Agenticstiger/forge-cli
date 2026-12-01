@@ -270,6 +270,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   source freshness (`ERROR creating sql table model main.orders`, `SKIP relation
   main.downstream`) is no longer read as a test result, so a rule whose test shares a word with
   such a line is not given that line's status.
+- **Two Databricks dbt job refusals now name a fix that works.** A local dbt project that is too
+  big, or has a file that cannot be uploaded, was told to use a Git source even when the build
+  runs contract rules as dbt tests, which a Git source cannot take; it is now told to upload fewer
+  files, or to use a Git source and remove the rules from the tables the build writes. A project
+  that passes the upload's limit only with its rules' tests is told it fits without them, and a
+  project over the limit alone is refused once instead of twice. A selection that leaves out the
+  model whose rules run as tests now says to add the model to `properties.select` or drop it,
+  and to set `properties.model` first when it is missing (a hybrid-reference build requires it).
 
 ### Security
 

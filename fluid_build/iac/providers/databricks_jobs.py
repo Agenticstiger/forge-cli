@@ -79,7 +79,7 @@ from ...util.cron import unix_to_quartz
 from ..base import UnsupportedBindingError
 from ..naming import TofuExpr, digest_ident, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
-from .databricks_dbt_tests import written_tables
+from .databricks_dbt_tests import runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
 
 #: The serverless environment the dbt task runs in: client version 2 and the
@@ -636,14 +636,43 @@ def _git_source(
     return {"url": url, "provider": provider, ref: value}, project
 
 
+def _or_instead(rules: bool) -> str:
+    """How the fix of a local project's refusal ends: a GIT source, and when the build runs
+    contract rules as dbt tests, without those rules, since a Git checkout cannot take their
+    tests (``dq-git-source``)."""
+    if rules:
+        return (
+            "or use a GIT source and remove the contract rules from the tables this build "
+            "writes, since a GIT source cannot take their tests"
+        )
+    return "or use a GIT source"
+
+
+def _too_big(rules: bool) -> str:
+    """The fix of a project over the workspace upload's caps."""
+    if rules:
+        return (
+            "Upload fewer files (keep out what dbt does not need for this build), "
+            f"{_or_instead(True)}."
+        )
+    return "Use a GIT source for a project this size."
+
+
+#: The fix of a project within the upload's caps that passes them with its rules' tests.
+_TOO_BIG_WITH_TESTS = (
+    "Upload fewer files (keep out what dbt does not need for this build), or remove the "
+    "contract rules from the tables this build writes: the project fits without their tests."
+)
+
+
 def _project_files(
-    project: Path, where: str, refusals: List[UnsupportedBindingError]
+    project: Path, where: str, refusals: List[UnsupportedBindingError], rules: bool = False
 ) -> List[Tuple[str, bytes]]:
     """``(path relative to the project, bytes)`` for every file dbt reads, sorted.
 
     The selection is the one ``fluid bundle`` packs
     (``build_runners/dbt/project_files.py``): the files a bundle binds are the
-    files uploaded here.
+    files uploaded here. ``rules``: the build runs contract rules (:func:`_or_instead`).
     """
     from ...build_runners.dbt.project_files import (
         DbtProjectFilesError,
@@ -670,7 +699,7 @@ def _project_files(
                 "project-path",
                 f"{where} dbt_project.yml {key} names {entry!r}, {problem}; only "
                 "the directories dbt reads, inside the project, are uploaded.",
-                "Name a plain directory inside the project, or use a GIT source.",
+                f"Name a plain directory inside the project, {_or_instead(rules)}.",
             )
         )
     for name in selection.links:
@@ -679,7 +708,7 @@ def _project_files(
                 "project-link",
                 f"{where} {name} in the dbt project is a symbolic link; the upload follows no "
                 "link, so it could not reach a file outside the project.",
-                "Replace the link with the file itself, or use a GIT source.",
+                f"Replace the link with the file itself, {_or_instead(rules)}.",
             )
         )
     for name in selection.unlisted:
@@ -688,16 +717,19 @@ def _project_files(
                 "project-unreadable",
                 f"{where} {name} in the dbt project could not be listed, so its files would "
                 "not be uploaded.",
-                "Make it readable, or use a GIT source.",
+                f"Make it readable, {_or_instead(rules)}.",
             )
         )
     # A hidden file dbt would read (selection.hidden) is left out of the upload, so
     # the job's dbt does not read it either.
-    return _upload_files(selection.files, where, refusals)
+    return _upload_files(selection.files, where, refusals, rules)
 
 
 def _upload_files(
-    selected: Mapping[str, Path], where: str, refusals: List[UnsupportedBindingError]
+    selected: Mapping[str, Path],
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    rules: bool = False,
 ) -> List[Tuple[str, bytes]]:
     """The selected files' bytes, within the workspace upload's limits."""
     from ...build_runners.dbt.project_files import DbtProjectFilesError, read_project_file
@@ -712,7 +744,7 @@ def _upload_files(
                 _refusal(
                     "project-unreadable",
                     f"{where} {exc}.",
-                    "Fix the file, or use a GIT source.",
+                    f"Fix the file, {_or_instead(rules)}.",
                 )
             )
             continue
@@ -722,7 +754,7 @@ def _upload_files(
                     "file-size",
                     f"{where} {rel} is {len(data)} bytes; a workspace file holds "
                     f"{MAX_FILE_BYTES} at most here.",
-                    "Load data that size as a table, not a dbt seed; or use a GIT source.",
+                    f"Load data that size as a table, not a dbt seed; {_or_instead(rules)}.",
                 )
             )
             continue
@@ -735,7 +767,7 @@ def _upload_files(
                 f"{where} the dbt project uploads {len(files)} files, {total} bytes; the "
                 f"workspace upload takes {MAX_PROJECT_FILES} files and {MAX_PROJECT_BYTES} "
                 "bytes at most, since each is a resource in the module.",
-                "Use a GIT source for a project this size.",
+                _too_big(rules),
             )
         )
     return files
@@ -901,10 +933,11 @@ def compile_dbt_jobs(
         )
         before = len(compiled.refusals)
         settings = _job_settings(item, compiled, validating=validating)
-        table = _target_table(
-            item, written_tables(item.build, builds, tables), compiled.refusals, validating
+        written = written_tables(item.build, builds, tables)
+        table = _target_table(item, written, compiled.refusals, validating)
+        source = _project_source(
+            item, compiled.refusals, validating=validating, rules=runs_rules(contract, written)
         )
-        source = _project_source(item, compiled.refusals, validating=validating)
         if source is not None:
             source = _with_tests(contract, item, builds, tables, source, compiled.refusals)
         if len(compiled.refusals) == before and table is not None and source is not None:
@@ -939,14 +972,15 @@ def _with_tests(
     if not compiled.files:
         return source
     files = tuple(sorted((*source.files, *compiled.files)))
-    if len(files) > MAX_PROJECT_FILES:
+    # A project over the caps alone is refused once, by the upload (_upload_files).
+    if len(source.files) <= MAX_PROJECT_FILES < len(files):
         refusals.append(
             _refusal(
                 "project-size",
                 f"{item.where} the dbt project and the {len(compiled.files)} tests of its "
                 f"contract rules upload {len(files)} files; the workspace upload takes "
                 f"{MAX_PROJECT_FILES} at most, since each is a resource in the module.",
-                "Use a GIT source for a project this size.",
+                _TOO_BIG_WITH_TESTS,
             )
         )
     tests = tuple(test.name for test in compiled.tests)
@@ -1034,9 +1068,10 @@ def _target_table(
 
 
 def _project_source(
-    item: _Build, refusals: List[UnsupportedBindingError], *, validating: bool
+    item: _Build, refusals: List[UnsupportedBindingError], *, validating: bool, rules: bool = False
 ) -> Optional[_Source]:
-    """The build's ``repository`` as a Git source or the files to upload; ``None`` if refused."""
+    """The build's ``repository`` as a Git source or the files to upload; ``None`` if refused.
+    ``rules``: the build runs contract rules as dbt tests, so no fix points at a Git source."""
     repository = str(item.build.get("repository") or "").strip()
     if not repository:
         refusals.append(
@@ -1079,7 +1114,7 @@ def _project_source(
             )
         )
         return None
-    return _Source(files=tuple(_project_files(project, item.where, refusals)))
+    return _Source(files=tuple(_project_files(project, item.where, refusals, rules)))
 
 
 def _emit_job(

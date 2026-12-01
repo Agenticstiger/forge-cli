@@ -384,7 +384,101 @@ class TestRefusals:
         _project(tmp_path)
         contract = _contract()
         contract["builds"][0]["properties"] = {"select": ["other_model"]}
-        assert "leaves the model out" in self._refused(tmp_path, contract, "not-selected")
+        text = self._refused(tmp_path, contract, "not-selected")
+        assert "leaves the model out" in text
+        # properties.model is missing: a hybrid-reference build needs it, so the fix sets it.
+        assert (
+            "Set properties.model to 'orders' (a hybrid-reference build requires it), and add "
+            "'orders' to properties.select or drop properties.select." in text
+        )
+
+    def test_with_the_model_named_the_fix_only_widens_the_selection(self, tmp_path):
+        _project(tmp_path)
+        contract = _contract()
+        contract["builds"][0]["properties"] = {"model": "orders", "select": ["other_model"]}
+        text = self._refused(tmp_path, contract, "not-selected")
+        assert "Add 'orders' to properties.select, or drop properties.select." in text
+        assert "Set properties.model" not in text
+
+    @pytest.mark.parametrize(
+        "properties",
+        [
+            {"model": "orders", "select": ["other_model", "orders"]},  # first fix
+            {"model": "orders"},  # second fix: properties.model alone selects it
+        ],
+    )
+    def test_each_not_selected_fix_alone_clears_the_refusal(self, tmp_path, properties):
+        _project(tmp_path)
+        contract = _contract()
+        contract["builds"][0]["properties"] = properties
+        assert "databricks-job-dq-not-selected" not in _kinds(_compile(contract, tmp_path))
+
+    def test_a_project_too_big_once_its_tests_are_added_names_what_works(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        files = sum(1 for f in (tmp_path / "dbt").rglob("*") if f.is_file())
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", files)  # the project fits alone
+        compiled = _compile(_contract(), tmp_path)
+        assert "databricks-job-project-size" in _kinds(compiled), _kinds(compiled)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "fewer files" in text and "the project fits without their tests" in text
+        assert "GIT source" not in text
+
+    def test_removing_the_rules_alone_clears_a_project_too_big_with_its_tests(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        files = sum(1 for f in (tmp_path / "dbt").rglob("*") if f.is_file())
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", files)
+        assert "databricks-job-project-size" not in _kinds(_compile(_contract(rules=[]), tmp_path))
+
+    def test_a_project_too_big_alone_with_rules_names_what_works(self, tmp_path, monkeypatch):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", 1)
+        compiled = _compile(_contract(), tmp_path)
+        assert _kinds(compiled).count("databricks-job-project-size") == 1, _kinds(compiled)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "fewer files" in text
+        assert "use a GIT source and remove the contract rules" in text
+        assert "Use a GIT source for a project this size" not in text
+
+    def test_a_git_source_without_the_rules_clears_a_project_too_big_alone(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", 1)
+        assert "databricks-job-project-size" in _kinds(_compile(_contract(rules=[]), tmp_path))
+        compiled = _compile(_contract(GIT, rules=[]), tmp_path)
+        assert not {"databricks-job-project-size", "databricks-job-dq-git-source"} & set(
+            _kinds(compiled)
+        ), _kinds(compiled)
+
+    def test_with_rules_no_upload_fix_points_at_a_git_source(self, tmp_path, monkeypatch):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(
+            tmp_path,
+            files={
+                "models/orders.sql": "select 1 as id\n",
+                "models/sources.yml": SOURCES,
+                "models/big.sql": "x" * 5000,
+            },
+        )
+        monkeypatch.setattr(jobs, "MAX_FILE_BYTES", 4000)
+        compiled = _compile(_contract(), tmp_path)
+        assert "databricks-job-file-size" in _kinds(compiled), _kinds(compiled)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "or use a GIT source." not in text
+        assert "or use a GIT source and remove the contract rules" in text
 
     def test_a_selection_it_cannot_evaluate_is_left_to_the_runs_report(self, tmp_path):
         _project(tmp_path)
