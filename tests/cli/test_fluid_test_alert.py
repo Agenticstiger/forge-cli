@@ -438,7 +438,7 @@ def test_ensure_refuses_a_missing_or_bad_owner_before_any_call(contract):
     api = FakeApi()
     with pytest.raises(CLIError) as ei:
         ensure(api, contract=contract)
-    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_needs_owner"
+    assert ei.value.exit_code == 1 and ei.value.event == "test_results_alert_needs_owner"
     assert api.calls == []
 
 
@@ -530,6 +530,7 @@ def test_the_run_contract_without_an_owner_is_refused_after_the_results(monkeypa
     with pytest.raises(CLIError) as ei:
         fluid_test._write_results(report, {"id": PRODUCT}, "main.dq.results", None, FOLDER)
     assert written == [1] and ei.value.event == "test_results_alert_needs_owner"
+    assert ei.value.exit_code == 1
 
 
 # ------------------------------------------------------------ fix round
@@ -567,7 +568,7 @@ def test_an_overlay_that_removes_the_owner_is_refused_early(tmp_path, no_validat
     assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_needs_owner"
 
 
-BAD_IDS = [None, 5, "", "a b", "a\nb", "${x}", "-lead", "trail-", "a'b", "a/b"]
+BAD_IDS = [None, 5, "", "a b", "a\nb", "ab\n", "${x}", "-lead", "trail-", "a'b", "a/b"]
 
 
 @pytest.mark.parametrize("bad", BAD_IDS)
@@ -578,7 +579,7 @@ def test_ensure_refuses_a_bad_product_id_before_any_call(bad):
     api = FakeApi()
     with pytest.raises(CLIError) as ei:
         ensure(api, contract=contract)
-    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_product_id"
+    assert ei.value.exit_code == 1 and ei.value.event == "test_results_alert_product_id"
     assert "\n" not in repr(ei.value.context) or bad != "a\nb"
     assert api.calls == []
 
@@ -718,6 +719,57 @@ def test_the_help_says_whose_identity_the_alert_runs_as():
         a.help for a in sub.choices["test"]._actions if "--results-alert" in a.option_strings
     )
     assert "identity" in text and "trusted" in text
+
+
+def test_a_long_error_keeps_no_cut_off_prefix_of_the_address(monkeypatch):
+    long_owner = "very.long.owner.name@library.example.org"
+    contract = {"id": PRODUCT, "metadata": {"owner": {"email": long_owner}}}
+    err = RuntimeError("x" * 360 + f"{long_owner} is not a member")
+    api = FakeApi(fail={("POST", alert.ALERTS_PATH): err})
+    with pytest.raises(CLIError) as ei:
+        ensure(api, contract=contract)
+    assert "very.long.owner" not in ei.value.context["error"]
+
+
+def test_an_env_template_owner_is_resolved_for_the_early_check(tmp_path, monkeypatch):
+    path = write(tmp_path, '"{{ env.FLUID_TEST_OWNER_EMAIL }}"')
+    args = args_for(path, results_table="c.s.t", results_alert=FOLDER)
+    monkeypatch.setenv("FLUID_TEST_OWNER_EMAIL", OWNER)
+    assert fluid_test._results_options(args, path)[2] == FOLDER
+
+
+def test_an_unset_env_template_owner_is_refused_early(tmp_path, monkeypatch):
+    path = write(tmp_path, '"{{ env.FLUID_TEST_OWNER_EMAIL }}"')
+    args = args_for(path, results_table="c.s.t", results_alert=FOLDER)
+    monkeypatch.delenv("FLUID_TEST_OWNER_EMAIL", raising=False)
+    with pytest.raises(CLIError) as ei:
+        fluid_test._results_options(args, path)
+    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_needs_owner"
+
+
+def test_the_early_checks_still_exit_2():
+    with pytest.raises(CLIError) as ei:
+        alert.require_product_id({"id": "ab\n"}, FOLDER)
+    assert ei.value.exit_code == 2
+
+
+def test_examples_do_not_point_at_the_shared_folder():
+    from fluid_build import _error_catalog
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers()
+    fluid_test.register(sub)
+    tp = sub.choices["test"]
+    text = " ".join(a.help or "" for a in tp._actions if "--results-alert" in a.option_strings)
+    assert "e.g. /Workspace/Shared" not in text and "/Workspace/Shared/fluid" not in text
+    assert "/Workspace/Shared is editable by every user" in text
+    example = [ln for ln in (tp.epilog or "").splitlines() if "--results-alert" in ln]
+    assert example and "/Workspace/Shared" not in example[0].split("--results-alert")[1]
+    with pytest.raises(CLIError) as ei:
+        alert.parse_alert_folder("relative")
+    assert "/Workspace/Shared" not in ei.value.context["expected"]
+    entry = " ".join(_error_catalog._GUIDANCE["test_results_alert_invalid"][0])
+    assert "/Workspace/Shared" not in entry
 
 
 # ------------------------------------------------- the real SDK, the stand-in

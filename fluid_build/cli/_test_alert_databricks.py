@@ -65,7 +65,8 @@ def parse_alert_folder(value: Any) -> str:
             "test_results_alert_invalid",
             {
                 "results_alert": str(value),
-                "expected": "a workspace folder such as /Workspace/Shared/fluid/alerts",
+                "expected": "a workspace folder only trusted people can edit, such as "
+                "/Workspace/Users/<ci identity>/fluid alerts",
             },
         )
     return text
@@ -91,7 +92,7 @@ def require_owner(contract: Mapping[str, Any], folder: Any = None) -> str:
 
 
 #: The schema's identifier: letters, digits, ``_``, ``.`` and ``-``, not ending in ``.`` or ``-``.
-_PRODUCT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_]$|^[A-Za-z0-9_]$")
+_PRODUCT_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_]|[A-Za-z0-9_]")
 
 
 def require_product_id(contract: Mapping[str, Any], folder: Any = None) -> str:
@@ -100,7 +101,7 @@ def require_product_id(contract: Mapping[str, Any], folder: Any = None) -> str:
     The id is in the alert's name and query; an id of another shape (a control character,
     ``${...}``) must not reach either, and an id-less product would share one alert."""
     raw = contract.get("id")
-    if isinstance(raw, str) and _PRODUCT_ID_RE.match(raw):
+    if isinstance(raw, str) and _PRODUCT_ID_RE.fullmatch(raw):
         return raw
     context: Dict[str, Any] = {
         "results_alert": str(folder) if folder else None,
@@ -111,6 +112,14 @@ def require_product_id(contract: Mapping[str, Any], folder: Any = None) -> str:
     if isinstance(raw, str) and raw.isprintable() and len(raw) <= 100:
         context["id"] = raw
     raise CLIError(2, "test_results_alert_product_id", context)
+
+
+def _after_results(check: Callable[..., str], contract: Mapping[str, Any], folder: Any) -> str:
+    """``check`` as the write step runs it: the results are in, so a refusal exits 1, not 2."""
+    try:
+        return check(contract, folder)
+    except CLIError as exc:
+        raise CLIError(1, exc.event, exc.context) from None
 
 
 def display_name(product: str) -> str:
@@ -312,11 +321,11 @@ def ensure_alert(
     )
 
     folder = parse_alert_folder(folder_value)
-    recipient = require_owner(contract, folder)
-    product = require_product_id(contract, folder)
+    recipient = _after_results(require_owner, contract, folder)
+    product = _after_results(require_product_id, contract, folder)
     if product_id is not None and product_id != product:
         raise CLIError(
-            2,
+            1,
             "test_results_alert_product_id",
             {
                 "results_alert": folder,
@@ -374,7 +383,8 @@ def ensure_alert(
         raise
     except Exception as exc:  # noqa: BLE001 - every failure becomes one safe message
         # The owner's address is theirs: an error that quotes it says the field instead.
-        text = re.sub(re.escape(recipient), "metadata.owner.email", str(scrub(exc)), flags=re.I)
+        # Replaced before scrub, which cuts long text: a cut could leave part of it.
+        text = scrub(re.sub(re.escape(recipient), "metadata.owner.email", str(exc), flags=re.I))
         context = {"results_alert": where, "error": f"{type(exc).__name__}: {text}"}
         if isinstance(exc, ImportError):
             from fluid_build.providers.databricks.statements import DATABRICKS_EXTRA_INSTALL

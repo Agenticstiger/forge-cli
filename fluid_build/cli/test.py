@@ -122,7 +122,7 @@ Examples:
   fluid test contract.fluid.yaml --env databricks --output junit \
       --output-file results.xml --results-table ops.dq.fluid_test_results \
       --results-dashboard "/Workspace/Shared/fluid/Data quality" \
-      --results-alert /Workspace/Shared/fluid/alerts
+      --results-alert "/Workspace/Users/<ci identity>/fluid alerts"
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -258,11 +258,12 @@ Examples:
         metavar="WORKSPACE_FOLDER",
         help=(
             "With --results-table: keep one SQL alert per product in this workspace folder, "
-            "e.g. /Workspace/Shared/fluid/alerts. It emails metadata.owner.email when the "
+            "e.g. '/Workspace/Users/<ci identity>/fluid alerts'. It emails metadata.owner.email when the "
             "product's latest run has failed checks. Created on first use and updated when "
             "its definition changed (edits made in the workspace are replaced); an alert you "
             "paused stays paused. The owner must be a user of the workspace. The alert runs as the "
-            "identity that runs fluid test, so use a folder only trusted people can edit."
+            "identity that runs fluid test, so use a folder only trusted people can edit: "
+            "/Workspace/Shared is editable by every user."
         ),
     )
 
@@ -380,6 +381,11 @@ def _results_options(args: argparse.Namespace, contract_path: Path):
         except Exception:  # noqa: BLE001
             effective = None
         if isinstance(effective, dict):
+            from .._contract_loader import resolve_contract_env_templates
+
+            # The validator resolves {{ env.X }} the same way, so the address is the one
+            # the run sees; an unset variable stays as written and is refused here.
+            effective = resolve_contract_env_templates(effective)
             require_owner(effective, alert)
             require_product_id(effective, alert)
     return table, dashboard, alert

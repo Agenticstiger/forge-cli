@@ -1208,7 +1208,9 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     ),
     "test_results_alert_invalid": (
         [
-            "Give a workspace folder, e.g. --results-alert /Workspace/Shared/fluid/alerts",
+            "Give a workspace folder only trusted people can edit, e.g. --results-alert "
+            + "'/Workspace/Users/<ci identity>/fluid alerts' (the alert runs as the identity "
+            + "that runs fluid test)",
             "The folder must start with / and have no empty, . or .. parts",
         ],
         None,

@@ -29,6 +29,10 @@ DEFERRING_CALLERS = {
     "cli/_export_env.py": "a catalog export shows the template of a variable this machine does not hold",
     "cli/contract_validation.py": "the validation report reads the contract; fluid validate warns about the name",
     "cli/publish.py": "a catalog shows the template of a variable this machine does not hold",
+    "cli/test.py": (
+        "the --results-alert check reads the owner and id before any test runs; an unset "
+        "variable stays as written and that check refuses it"
+    ),
 }
 
 #: Modules that name the mode itself.
