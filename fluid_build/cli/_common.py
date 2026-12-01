@@ -8,7 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 # ``CLIError`` and the contract loader moved to the tier-0 shared leaf
 # :mod:`fluid_build._contract_loader` so ``fluid_build.build_runners`` can load
@@ -132,32 +132,40 @@ def resolve_env_templates_in_contract(
     ``purpose`` names where this caller's resolved contract goes, for the warning; the
     default is the OpenTofu emit path's sinks (``fluid plan`` passes its own). ``stage``
     names the command, for the error.
+    """
+    from fluid_build.util.env_templates import render_contract
 
-    **A Databricks job build's ``properties.vars`` is never rendered.** The job's settings
-    hold the ``dbt build --vars`` text in clear for everyone who can view the job, and a
-    variable's name does not say whether its value is a secret (``DB_PASS``). So the
-    template stays as written and the emitter refuses it on every path, as it does at
+    return _render_keeping_job_vars(
+        render_contract,
+        contract,
+        unset=unset,
+        refusal=(
+            "Refusing to resolve sensitive-looking env placeholder "
+            "'{{ env.%s }}' in contract body; leaving it literal. "
+            + (purpose or _APPLY_RESOLVE_PURPOSE).replace("%", "%%")
+            + " \u2014 a credential must not ride along. If this value is not a "
+            "secret, rename the variable outside the "
+            "password/secret/token/key family."
+        ),
+        stage=stage,
+        logger=logging.getLogger("fluid.cli"),
+    )
+
+
+def _render_keeping_job_vars(render_contract: Any, contract: Any, **options: Any) -> Any:
+    """``render_contract(contract, **options)``, except that the ``properties.vars`` of a
+    Databricks job build stay as written.
+
+    The job's settings hold the ``dbt build --vars`` text in clear for everyone who can view
+    the job, and a variable's name does not say whether its value is a secret (``DB_PASS``).
+    So the template stays as written and the emitter refuses it on every path, as it does at
     ``fluid validate`` (``iac/providers/databricks_jobs.py``, ``vars-template``). A local
     dbt run renders its own vars where it runs.
     """
     from fluid_build.util.contract import is_databricks_job_build
-    from fluid_build.util.env_templates import render_contract
 
     def render(value: Any) -> Any:
-        return render_contract(
-            value,
-            unset=unset,
-            refusal=(
-                "Refusing to resolve sensitive-looking env placeholder "
-                "'{{ env.%s }}' in contract body; leaving it literal. "
-                + (purpose or _APPLY_RESOLVE_PURPOSE).replace("%", "%%")
-                + " \u2014 a credential must not ride along. If this value is not a "
-                "secret, rename the variable outside the "
-                "password/secret/token/key family."
-            ),
-            stage=stage,
-            logger=logging.getLogger("fluid.cli"),
-        )
+        return render_contract(value, **options)
 
     held = _held_build_vars(contract)
     if not held:
@@ -172,7 +180,7 @@ def resolve_env_templates_in_contract(
         if not is_databricks_job_build(rendered["builds"][index])
     }
     if local:
-        skeleton = [{} for _ in rendered["builds"]]
+        skeleton: List[Dict[str, Any]] = [{} for _ in rendered["builds"]]
         for index, value in local.items():
             skeleton[index] = {"properties": {"vars": value}}
         builds = render({"builds": skeleton})["builds"]
@@ -185,26 +193,28 @@ def _held_build_vars(contract: Any) -> Dict[int, Any]:
     job build, or may become one once its templated engine or runtime.platform renders."""
     if not isinstance(contract, Mapping) or not isinstance(contract.get("builds"), list):
         return {}
+    held: Dict[int, Any] = {}
+    for index, build in enumerate(contract["builds"]):
+        props = build.get("properties") if isinstance(build, Mapping) else None
+        if isinstance(props, Mapping) and props.get("vars") and _may_run_as_job(build):
+            held[index] = props["vars"]
+    return held
+
+
+def _may_run_as_job(build: Mapping[str, Any]) -> bool:
+    """Whether ``build`` is a Databricks job build, or may become one once its templated
+    engine or runtime.platform renders."""
     from fluid_build.util.contract import is_databricks_job_build
     from fluid_build.util.env_templates import ENV_TEMPLATE_RE
 
-    held: Dict[int, Any] = {}
-    for index, build in enumerate(contract["builds"]):
-        if not isinstance(build, Mapping):
-            continue
-        props = build.get("properties")
-        if not isinstance(props, Mapping) or not props.get("vars"):
-            continue
-        execution = build.get("execution")
-        runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
-        platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
-        templated = any(
-            isinstance(value, str) and ENV_TEMPLATE_RE.search(value)
-            for value in (build.get("engine"), platform)
-        )
-        if templated or is_databricks_job_build(build):
-            held[index] = props["vars"]
-    return held
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    templated = any(
+        isinstance(value, str) and ENV_TEMPLATE_RE.search(value)
+        for value in (build.get("engine"), platform)
+    )
+    return templated or is_databricks_job_build(build)
 
 
 def _with_build_vars(contract: Any, held: Mapping[int, Any]) -> Any:

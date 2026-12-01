@@ -16,12 +16,11 @@ from pathlib import Path
 from typing import Any, Dict
 
 import pytest
-import yaml
 
 from fluid_build.cli._common import resolve_env_templates_in_contract
 from fluid_build.observability.secret_redactor import is_sensitive_key_name
 
-from ._databricks_cli import make_contract
+from ._databricks_cli import make_contract, write_contract
 from .test_iac_databricks_jobs import GIT, _compile, _contract, _kinds
 
 pytestmark = [pytest.mark.unit, pytest.mark.databricks]
@@ -60,10 +59,14 @@ def test_an_unset_variable_in_job_vars_is_the_vars_refusal_not_a_missing_variabl
     assert "databricks-job-vars-template" in _kinds(_compile(resolved))
 
 
-def test_a_local_dbt_builds_vars_still_render(monkeypatch):
+@pytest.mark.parametrize(
+    "platform", ["local", "{{ env.LIBRARY_RUNTIME }}"], ids=["written", "templated"]
+)
+def test_a_local_dbt_builds_vars_still_render(monkeypatch, platform):
+    monkeypatch.setenv("LIBRARY_RUNTIME", "local")
     monkeypatch.setenv("SHELF", "fiction")
     contract = _contract(builds__0__properties__vars={"shelf": "{{ env.SHELF }}"})
-    contract["builds"][0]["execution"] = {"runtime": {"platform": "local"}}
+    contract["builds"][0]["execution"]["runtime"]["platform"] = platform
     resolved = resolve_env_templates_in_contract(contract)
 
     assert resolved["builds"][0]["properties"]["vars"] == {"shelf": "fiction"}
@@ -97,12 +100,6 @@ def test_the_snowflake_twin_masks_the_same_names():
     assert masked["rows_passed"] == 3
 
 
-def _write(tmp_path: Path, contract: Dict[str, Any]) -> Path:
-    path = tmp_path / "contract.fluid.yaml"
-    path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
-    return path
-
-
 @pytest.mark.parametrize(
     "argv",
     [
@@ -132,7 +129,7 @@ def test_the_cli_refuses_templated_job_vars_and_never_shows_the_value(
             "execution": {"runtime": {"platform": "databricks"}},
         }
     ]
-    path, out = _write(tmp_path, contract), tmp_path / "iac"
+    path, out = Path(write_contract(tmp_path, contract)), tmp_path / "iac"
     rc = main([part.format(path=path, out=out) for part in argv])
     shown = capsys.readouterr()
 
@@ -168,16 +165,6 @@ def test_a_build_that_becomes_a_job_build_once_rendered_keeps_its_vars_templated
 
     assert SECRET not in json.dumps(resolved)
     assert "databricks-job-vars-template" in _kinds(_compile(resolved))
-
-
-def test_a_templated_platform_that_renders_local_still_renders_its_vars(monkeypatch):
-    monkeypatch.setenv("LIBRARY_RUNTIME", "local")
-    monkeypatch.setenv("SHELF", "fiction")
-    contract = _contract(builds__0__properties__vars={"shelf": "{{ env.SHELF }}"})
-    contract["builds"][0]["execution"]["runtime"]["platform"] = "{{ env.LIBRARY_RUNTIME }}"
-    resolved = resolve_env_templates_in_contract(contract)
-
-    assert resolved["builds"][0]["properties"]["vars"] == {"shelf": "fiction"}
 
 
 def test_an_unset_variable_in_a_local_builds_vars_is_still_named(monkeypatch):
