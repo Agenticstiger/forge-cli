@@ -332,7 +332,10 @@ def load_project_config(project: Path) -> Mapping[str, Any]:
     import yaml
 
     try:
-        config = yaml.safe_load((project / "dbt_project.yml").read_text(encoding="utf-8"))
+        # Opened without blocking and read only when it is a regular file: a FIFO
+        # named dbt_project.yml must not hang the read.
+        raw = read_project_file(project / "dbt_project.yml", "dbt_project.yml")
+        config = yaml.safe_load(raw.decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError, yaml.YAMLError) as exc:
         raise DbtProjectFilesError(
             f"dbt_project.yml in {project} could not be read ({type(exc).__name__}); "
@@ -341,7 +344,9 @@ def load_project_config(project: Path) -> Mapping[str, Any]:
     return config if isinstance(config, Mapping) else {}
 
 
-def read_project_files(project: Path, *, budget: int = MAX_PROJECT_BYTES) -> Dict[str, bytes]:
+def read_project_files(
+    project: Path, *, budget: int = MAX_PROJECT_BYTES, ignore_hidden: bool = False
+) -> Dict[str, bytes]:
     """The bytes of every file dbt reads in ``project``, by path relative to it, sorted.
 
     Raises :class:`DbtProjectFilesError` for a project that cannot be read as one
@@ -349,8 +354,14 @@ def read_project_files(project: Path, *, budget: int = MAX_PROJECT_BYTES) -> Dic
     written as Jinja, an output directory inside a read one, a symbolic link, a
     file dbt reads inside a hidden directory, a directory that cannot be listed, a
     file over :data:`MAX_FILE_BYTES`, or more than ``budget`` bytes in all.
+
+    ``ignore_hidden`` leaves a file dbt reads inside a hidden directory out instead of
+    refusing it: the selection a Databricks job's upload takes
+    (``iac/providers/databricks_jobs.py``), which never uploads one.
     """
     selection = select_project_files(project, load_project_config(project))
+    if ignore_hidden:
+        selection.hidden = []
     _refuse(selection)
     files: Dict[str, bytes] = {}
     total = 0
@@ -434,13 +445,14 @@ def binds_dbt_project(build: Mapping[str, Any]) -> bool:
     """True for a build whose dbt project forge reads from disk.
 
     A dbt engine (``dbt`` or ``dbt-<adapter>``), no inline SQL (such a build
-    runs on the local DuckDB engine), not a job of another platform's engine,
-    and a ``repository`` that is a path, not a Git URL: a Git source is pinned by
+    runs on the local DuckDB engine), not a job of another platform's engine
+    (but a dbt build that runs as a Databricks job always counts: its upload reads
+    the project), and a ``repository`` that is a path, not a Git URL: a Git source is pinned by
     its ref, and no file of it is on disk here. A build whose fields are not of
     the types the schema gives them binds nothing here (``fluid validate`` and
     ``fluid apply`` refuse it).
     """
-    from ...util.contract import is_externally_run_build
+    from ...util.contract import is_databricks_job_build, is_externally_run_build
     from ..base import is_dbt_build, is_embedded_sql_build
 
     if not isinstance(build, Mapping):
@@ -454,12 +466,16 @@ def binds_dbt_project(build: Mapping[str, Any]) -> bool:
         properties if properties is not None else {}, Mapping
     ):
         return False
+    if "://" in repository or repository.strip().startswith("git@"):
+        return False
     as_dict = dict(build)
+    # A Databricks job's upload reads the project on disk whatever the build's pattern
+    # or inline SQL (``iac/providers/databricks_jobs.py``), so it is bound as any is.
+    if is_databricks_job_build(as_dict):
+        return True
     if not is_dbt_build(as_dict) or is_embedded_sql_build(as_dict):
         return False
-    if is_externally_run_build(build):
-        return False
-    return not ("://" in repository or repository.strip().startswith("git@"))
+    return not is_externally_run_build(build)
 
 
 def _stat_unless_missing(path: Path) -> None:
@@ -469,6 +485,89 @@ def _stat_unless_missing(path: Path) -> None:
     except (FileNotFoundError, NotADirectoryError):
         # Nothing is there: the caller reports the project as missing.
         return
+
+
+def _read_build_project(
+    contract_path: Path,
+    build: Mapping[str, Any],
+    build_id: Any,
+    budget: int,
+    *,
+    plan: bool = False,
+) -> Dict[str, bytes]:
+    """The files dbt reads in one build's project, found where the dbt runner finds it.
+
+    The reading ``fluid bundle`` and ``fluid plan`` share: ``resolve_dbt_project_path``
+    anchored at ``contract_path``, then :func:`read_project_files` within ``budget``.
+    Raises :class:`DbtProjectFilesError` naming the build for a templated or
+    missing project and any reason a tree is refused.
+
+    ``plan=True`` is ``fluid plan`` of a contract file: the reasons end up in
+    ``plan.json`` under ``planDigest``, so they say ``fluid plan`` where the bundle
+    route says the bundle, and name no absolute path (the repository as written,
+    files relative to the project), so one contract planned in two checkouts reads alike.
+    A Databricks job build binds the selection its upload takes (hidden files left out).
+    """
+    from ...util.contract import is_databricks_job_build
+    from .runner import resolve_dbt_project_path
+
+    repository = str(build.get("repository", "./"))
+    if "{{" in repository or "{%" in repository:
+        raise DbtProjectFilesError(
+            f"build {build_id!r}: repository {repository!r} is a template, so the dbt "
+            "project it names is only known when the build runs; write the repository "
+            "literally: the project's directory, or a Git URL with its ref"
+        )
+    try:
+        project = resolve_dbt_project_path(contract_path, dict(build))
+        if project is None:
+            # From Python 3.14 ``Path.is_file`` returns False for a name the file
+            # system refuses (too long, a loop) instead of raising: look it up, so
+            # such a path reads the same on every version.
+            _stat_unless_missing(contract_path.parent / repository)
+    except (OSError, ValueError) as exc:
+        raise DbtProjectFilesError(
+            f"build {build_id!r}: repository {repository[:80]!r} is not a usable path "
+            f"({type(exc).__name__}); name the dbt project's directory"
+        ) from exc
+    if project is None:
+        if plan:
+            raise DbtProjectFilesError(
+                f"build {build_id!r}: no dbt_project.yml for repository {repository!r}, or it "
+                "resolves outside the contract's workspace. fluid plan binds the dbt project a "
+                "build runs: check it out beside the contract, or point repository at it"
+            )
+        expected = (contract_path.parent / repository).resolve()
+        raise DbtProjectFilesError(
+            f"build {build_id!r}: no dbt_project.yml at {expected} (repository "
+            f"{repository!r}), or it resolves outside the contract's workspace. The bundle "
+            "packs the dbt project a build runs: check it out beside the contract, or "
+            "point repository at it"
+        )
+    try:
+        return read_project_files(
+            project, budget=budget, ignore_hidden=plan and is_databricks_job_build(build)
+        )
+    except DbtProjectFilesError as exc:
+        reason = str(exc)
+        if plan:
+            reason = reason.replace(str(project), repository)
+        raise DbtProjectFilesError(f"build {build_id!r}: {reason}") from exc
+
+
+def unnamed_dbt_builds(contract: Mapping[str, Any]) -> List[int]:
+    """The ``builds[]`` indexes of the dbt builds whose project is bound by id and that have none.
+
+    A plan binds a project under its build's id, so a dbt build whose ``id`` is not a
+    string (the schema allows leaving it out) could not be bound."""
+    builds = contract.get("builds")
+    return [
+        index
+        for index, build in enumerate(builds if isinstance(builds, list) else [])
+        if isinstance(build, Mapping)
+        and binds_dbt_project(build)
+        and not isinstance(build.get("id"), str)
+    ]
 
 
 def collect_bundle_projects(
@@ -485,7 +584,6 @@ def collect_bundle_projects(
     and any reason :func:`read_project_files` refuses a tree.
     """
     from .._ids import IdentifierViolation, validate_identifier
-    from .runner import resolve_dbt_project_path
 
     projects: Dict[str, Dict[str, bytes]] = {}
     budget = MAX_PROJECT_BYTES
@@ -505,40 +603,63 @@ def collect_bundle_projects(
             raise DbtProjectFilesError(
                 f"builds[{index}]: two dbt builds share the id {build_id!r}; give each its own id"
             )
-        repository = str(build.get("repository", "./"))
-        if "{{" in repository or "{%" in repository:
-            raise DbtProjectFilesError(
-                f"build {build_id!r}: repository {repository!r} is a template, so the dbt "
-                "project it names is only known when the build runs; name the project's "
-                "directory literally"
-            )
-        try:
-            project = resolve_dbt_project_path(contract_path, dict(build))
-            if project is None:
-                # From Python 3.14 ``Path.is_file`` returns False for a name the file
-                # system refuses (too long, a loop) instead of raising: look it up, so
-                # such a path reads the same on every version.
-                _stat_unless_missing(contract_path.parent / repository)
-        except (OSError, ValueError) as exc:
-            raise DbtProjectFilesError(
-                f"build {build_id!r}: repository {repository[:80]!r} is not a usable path "
-                f"({type(exc).__name__}); name the dbt project's directory"
-            ) from exc
-        if project is None:
-            expected = (contract_path.parent / repository).resolve()
-            raise DbtProjectFilesError(
-                f"build {build_id!r}: no dbt_project.yml at {expected} (repository "
-                f"{repository!r}), or it resolves outside the contract's workspace. The bundle "
-                "packs the dbt project a build runs: check it out beside the contract, or "
-                "point repository at it"
-            )
-        try:
-            files = read_project_files(project, budget=budget)
-        except DbtProjectFilesError as exc:
-            raise DbtProjectFilesError(f"build {build_id!r}: {exc}") from exc
+        files = _read_build_project(contract_path, build, build_id, budget)
         budget -= sum(len(data) for data in files.values())
         projects[build_id] = files
     return projects
+
+
+def collect_plan_projects(
+    contract: Mapping[str, Any], contract_path: Path
+) -> Dict[str, Dict[str, Any]]:
+    """What ``fluid plan`` of a contract file records as ``dbtProjects``, by build id.
+
+    Each dbt build with a string id gets ``{"digest": <merkle root>, "files":
+    {path: sha256:<hex>}}``, read as ``fluid bundle`` reads it (:func:`_read_build_project`,
+    one byte budget for all the builds). A build whose project cannot be bound gets
+    ``{"unbound": <why>}`` instead (paths only, never file contents), so planning
+    never fails over a project: ``fluid apply`` refuses the plan later. A build id
+    shared by two dbt builds is unbound.
+    """
+    from ...forge.core.bundle import merkle_root
+
+    record: Dict[str, Dict[str, Any]] = {}
+    shared = set()
+    budget = MAX_PROJECT_BYTES
+    builds = contract.get("builds")
+    for build in builds if isinstance(builds, list) else []:
+        if not isinstance(build, Mapping) or not binds_dbt_project(build):
+            continue
+        build_id = build.get("id")
+        if not isinstance(build_id, str):
+            continue
+        if build_id in record:
+            shared.add(build_id)
+            continue
+        try:
+            files = _read_build_project(contract_path, build, build_id, budget, plan=True)
+        except DbtProjectFilesError as exc:
+            prefix = f"build {build_id!r}: "
+            reason = str(exc)
+            record[build_id] = {
+                "unbound": reason[len(prefix) :] if reason.startswith(prefix) else reason
+            }
+            continue
+        except (OSError, RuntimeError, ValueError) as exc:
+            # A link loop, a directory that cannot be entered: planning never fails over
+            # a project, and the reason names no path.
+            record[build_id] = {
+                "unbound": f"its dbt project could not be read ({type(exc).__name__})"
+            }
+            continue
+        budget -= sum(len(data) for data in files.values())
+        digests = file_digests(files)
+        record[build_id] = {"digest": merkle_root(digests), "files": digests}
+    for build_id in shared:
+        record[build_id] = {
+            "unbound": f"two dbt builds share the id {build_id!r}; give each its own id"
+        }
+    return dict(sorted(record.items()))
 
 
 # ---------------------------------------------------------------------------
@@ -577,16 +698,19 @@ def diff_trees(expected: Mapping[str, str], actual: Mapping[str, str]) -> TreeDi
     )
 
 
-def check_project(project: Path, expected: Mapping[str, str]) -> Optional[str]:
+def check_project(
+    project: Path, expected: Mapping[str, str], *, ignore_hidden: bool = False
+) -> Optional[str]:
     """Why ``project`` on disk is not the tree ``expected`` binds, or ``None`` when it is.
 
     ``expected`` maps each path relative to the project to its ``sha256:<hex>``
     (as a bundle MANIFEST lists it). The project is read with the same selection
     and limits ``fluid bundle`` packed it with, so a link or an oversized file
-    that appeared since is a difference too.
+    that appeared since is a difference too. ``ignore_hidden`` is the selection of a
+    Databricks job's upload, as :func:`read_project_files` has it.
     """
     try:
-        actual = file_digests(read_project_files(project))
+        actual = file_digests(read_project_files(project, ignore_hidden=ignore_hidden))
     except DbtProjectFilesError as exc:
         return str(exc)
     difference = diff_trees(expected, actual)
@@ -600,8 +724,13 @@ class BoundProject:
     build_id: str
     #: Path relative to the project to its ``sha256:<hex>``.
     files: Mapping[str, str]
-    #: The bundle that binds them, as the error names it.
+    #: The bundle that binds them, as the error names it (the plan file for ``source="plan"``).
     bundle: str
+    #: The route that bound them: ``"bundle"`` (``fluid bundle`` packed them) or ``"plan"``
+    #: (``fluid plan`` of a contract file recorded them).
+    source: str = "bundle"
+    #: Whether a hidden file dbt reads is left out of the tree (a Databricks job's upload).
+    ignore_hidden: bool = False
 
 
 _BOUND: contextvars.ContextVar[Optional[Mapping[str, BoundProject]]] = contextvars.ContextVar(
@@ -613,6 +742,12 @@ def bound_project(build_id: str) -> Optional[BoundProject]:
     """The bound files of ``build_id``'s project in the running ``fluid apply``, or ``None``."""
     bound = _BOUND.get()
     return None if bound is None else bound.get(build_id)
+
+
+def any_bound_from_plan() -> bool:
+    """Whether the running ``fluid apply`` bound its dbt projects from a plan's own record."""
+    bound = _BOUND.get()
+    return bool(bound) and all(project.source == "plan" for project in bound.values())
 
 
 def binding_active() -> bool:
@@ -641,11 +776,14 @@ __all__ = [
     "DbtProjectFilesError",
     "ProjectSelection",
     "TreeDiff",
+    "any_bound_from_plan",
     "binding_active",
     "binds_dbt_project",
     "bound_project",
     "check_project",
+    "unnamed_dbt_builds",
     "collect_bundle_projects",
+    "collect_plan_projects",
     "diff_trees",
     "file_digests",
     "load_project_config",

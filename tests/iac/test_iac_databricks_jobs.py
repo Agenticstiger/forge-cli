@@ -931,3 +931,81 @@ class TestUploadRoot:
         product, build = self._root("sales.orders").split("/")[2:4]
         for segment in (product, build):
             assert re.fullmatch(r"[A-Za-z0-9_]+_[0-9a-f]{32}", segment), segment
+
+
+# ── A bound project: the upload is the files the plan or bundle bound ───────
+class TestBoundProjectUpload:
+    FILES = {"models/m.sql": "select 1\n", "models/n.sql": "select 2\n"}
+
+    def _bound(self, tmp_path: Path, source: str = "plan"):
+        from fluid_build.build_runners.dbt.project_files import (
+            BoundProject,
+            file_digests,
+            read_project_files,
+            set_bound_projects,
+        )
+
+        root = _project(tmp_path, self.FILES)
+        files = file_digests(read_project_files(root))
+        project = BoundProject(build_id="transform", files=files, bundle="x", source=source)
+        return root, set_bound_projects({"transform": project})
+
+    def test_an_unchanged_project_adds_no_refusal(self, tmp_path):
+        from fluid_build.build_runners.dbt.project_files import reset_bound_projects
+
+        _, token = self._bound(tmp_path)
+        try:
+            compiled = _compile(_contract("./dbt"), tmp_path)
+        finally:
+            reset_bound_projects(token)
+        assert _kinds(compiled) == []
+
+    @pytest.mark.parametrize(
+        "edit, named",
+        [
+            (lambda r: (r / "models" / "m.sql").write_text("select 9", "utf-8"), "changed"),
+            (lambda r: (r / "models" / "new.sql").write_text("select 3", "utf-8"), "added"),
+            (lambda r: (r / "models" / "n.sql").unlink(), "removed"),
+        ],
+        ids=["edited", "added", "removed"],
+    )
+    @pytest.mark.parametrize("source, route", [("plan", "fluid plan"), ("bundle", "fluid bundle")])
+    def test_a_changed_project_is_refused(self, tmp_path, edit, named, source, route):
+        from fluid_build.build_runners.dbt.project_files import reset_bound_projects
+
+        root, token = self._bound(tmp_path, source)
+        edit(root)
+        try:
+            compiled = _compile(_contract("./dbt"), tmp_path)
+        finally:
+            reset_bound_projects(token)
+        assert _kinds(compiled) == ["databricks-job-project-changed"]
+        assert "databricks_job" not in compiled.resources
+        message = str(compiled.refusals[0])
+        assert f"changed since {route} bound it" in message and f"{named} models/" in message
+
+    def test_nothing_is_checked_outside_an_apply(self, tmp_path):
+        root = _project(tmp_path, self.FILES)
+        (root / "models" / "m.sql").write_text("select 9", encoding="utf-8")
+        assert _kinds(_compile(_contract("./dbt"), tmp_path)) == []
+
+
+class TestAnUnboundProjectWhileABindingIsActive:
+    def test_an_upload_nothing_binds_is_refused(self, tmp_path):
+        from fluid_build.build_runners.dbt.project_files import (
+            reset_bound_projects,
+            set_bound_projects,
+        )
+
+        _project(tmp_path)
+        token = set_bound_projects({})
+        try:
+            compiled = _compile(_contract("./dbt"), tmp_path)
+        finally:
+            reset_bound_projects(token)
+        assert _kinds(compiled) == ["databricks-job-project-unbound"]
+        assert "not bound by the plan or bundle this apply verified" in str(compiled.refusals[0])
+
+    def test_nothing_is_refused_outside_an_apply(self, tmp_path):
+        _project(tmp_path)
+        assert _kinds(_compile(_contract("./dbt"), tmp_path)) == []

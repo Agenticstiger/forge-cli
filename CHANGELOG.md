@@ -230,6 +230,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the field: set `builds[].execution.runtime.platform` to `databricks` to run it as a Databricks
   job, or to `local` to keep running it on this machine. `fluid import dbt` writes `local` on the
   build it makes for a Databricks project.
+- **`fluid plan` of a contract file binds each dbt build's project files, and `fluid apply plan.json`
+  refuses a project that is not the one planned.** The plan records the files dbt reads
+  (`dbtProjects`, under `planDigest`), as a bundle already did. Apply refuses a changed, added,
+  removed or missing project before dbt starts, naming the paths, and a plan made by an older
+  fluid for a contract with a dbt build ("re-run `fluid plan`"). A plan made where the project is
+  not is still written, with a warning, and every real apply of that plan is refused until
+  `fluid plan` runs where the project is, whatever the `--mode`, one that runs no dbt included;
+  a dry run warns instead of refusing, since it runs no dbt and the project may come after the
+  plan. The exception is a dbt build that runs as a Databricks job from a local `repository`: the
+  plan reads that project as the upload does, so a missing project, a symbolic link, an
+  unreadable file or a project over the upload's limits fails the plan (exit 1,
+  `unsupported_binding`), as apply would there. The shipped `customer360` and Snowflake
+  `billing_history` examples, which are not Databricks jobs, are planned unbound, with a warning.
+  The dbt runner and the Databricks job upload re-check the files they read.
+  A build with no `id`, a templated `repository`, a symbolic link, a file dbt reads in a hidden
+  directory (of a local dbt build), a project over the size limits, and two dbt builds sharing an
+  id are recorded unbound by `fluid plan` (for a Databricks job build from a local `repository`, a
+  symbolic link or an over-size project fails the plan instead, as above) and refused by
+  `fluid apply plan.json`, as `fluid bundle` already refused them. A plan applied from a checkout
+  at another path than the one `fluid plan` ran in is refused (`dbt-project-missing`). A dbt
+  build that runs as a Databricks job with a local repository is bound whatever its pattern
+  (`embedded-logic` or `flink_sql` included), by the plan and by the bundle, and the upload
+  refuses a project nothing bound.
 
 ### Deprecated
 

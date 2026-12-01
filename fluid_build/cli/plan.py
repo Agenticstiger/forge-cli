@@ -593,6 +593,8 @@ def run(args, logger: logging.Logger) -> int:
         untagged = untagged_warning(plan["attribution"])
         if untagged:
             logger.warning("attribution: %s", untagged)
+        if bundle_path is None:
+            _bind_dbt_projects_of_checkout(plan, contract, args.contract, logger)
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
         except FileNotFoundError as exc:
@@ -733,6 +735,49 @@ def _plan_tofu(
             },
         )
     return plan_with_opentofu(args, logger, contract, args.out)
+
+
+def _bind_dbt_projects_of_checkout(
+    plan: Dict[str, Any], contract: Dict[str, Any], contract_path: str, logger: logging.Logger
+) -> None:
+    """Record ``dbtProjects`` in a plan made from a contract file: the files each dbt build reads.
+
+    Read from the checkout where the dbt runner will find them (anchored at the
+    contract file), under ``planDigest``; ``fluid apply plan.json`` refuses a project
+    that differs. Planning never fails over a project: one that cannot be bound is
+    recorded as ``{"unbound": <why>}`` with a WARNING, and the apply refuses it. A
+    contract with no dbt build adds no key. Function-local imports keep the dbt
+    runner off the ``fluid --help`` cold path.
+    """
+    from fluid_build.build_runners.dbt.project_files import (
+        collect_plan_projects,
+        unnamed_dbt_builds,
+    )
+
+    embedded = plan.get("contract")
+    planned = embedded if isinstance(embedded, dict) else contract
+    for index in unnamed_dbt_builds(planned):
+        warn(
+            logger,
+            f"builds[{index}]: a dbt build needs an id for fluid plan to bind its project; "
+            "give it one. fluid apply of this plan will refuse it until it has one.",
+            event="plan_dbt_project_unnamed",
+            build_index=index,
+        )
+    record = collect_plan_projects(planned, Path(contract_path).resolve())
+    if not record:
+        return
+    plan["dbtProjects"] = record
+    for build_id, entry in record.items():
+        if "unbound" in entry:
+            warn(
+                logger,
+                f"fluid plan could not bind the dbt project of build {build_id!r}: "
+                f"{entry['unbound']}. fluid apply of this plan will refuse it until "
+                "fluid plan runs where the project is.",
+                event="plan_dbt_project_unbound",
+                build=build_id,
+            )
 
 
 def _report_sovereignty(
@@ -1750,6 +1795,9 @@ def _dbt_project_lines(plan: Dict[str, Any]) -> List[str]:
     lines = []
     for build_id, bound in sorted((plan.get("dbtProjects") or {}).items()):
         bound = bound if isinstance(bound, dict) else {}
+        if "unbound" in bound:
+            lines.append(f"dbt project NOT bound: {build_id} ({bound['unbound']})")
+            continue
         files = bound.get("files") or {}
         lines.append(f"dbt project bound: {build_id} ({len(files)} files, {bound.get('digest')})")
     return lines
