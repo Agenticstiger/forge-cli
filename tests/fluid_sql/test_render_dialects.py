@@ -423,8 +423,10 @@ def test_string_literal_with_a_quote_and_a_backslash_per_dialect() -> None:
     assert render(text, cols, "bigquery") == r"'it\'s a\\b'"
     assert render(text, cols, "databricks") == r"'it\'s a\\b'"
     assert render(text, cols, "snowflake") == r"'it''s a\\b'"
-    for dialect in ("duckdb", "postgres", "athena"):
+    for dialect in ("duckdb", "athena"):
         assert render(text, cols, dialect) == "'it''s a\\b'"
+    # An escape string: it reads the same whatever standard_conforming_strings says.
+    assert render(text, cols, "postgres") == r"E'it''s a\\b'"
     for dialect in fs.DIALECTS:
         assert fs.sql_literal(dialect, "x") == "'x'"
 
