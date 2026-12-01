@@ -129,6 +129,7 @@ from fluid_build.profiler.dp.release import (
     _version,
     added_units,
     agrees,
+    check_rho_ceiling,
     decimal_text,
     fit_prefix,
     left_out_reason,
@@ -656,6 +657,7 @@ def plan_follow_release(
     """
     from fluid_build.profiler import request as asked_for
 
+    check_rho_ceiling(rho)
     if clique_method not in selection.METHODS:
         raise _refuse(
             "profile_release_clique_method",

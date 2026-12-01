@@ -288,7 +288,9 @@ def test_a_seed_gives_the_same_bytes_and_another_seed_other_noise(mixed):
     assert other.canonical != first.canonical
 
 
-def test_the_noisy_value_is_the_exact_value_when_the_budget_is_large():
+def test_the_noisy_value_is_the_exact_value_when_the_budget_is_large(monkeypatch):
+    # The mechanism at a budget no release may state: lift the ceiling for this test alone.
+    monkeypatch.setattr(release, "RHO_CEILING", Fraction(10**9))
     backend = FakeBackend()
     plan = ranked.plan(rho="1000000000", joining=("status",), row_floor=200)
     rows = data.orders()
@@ -317,13 +319,13 @@ def test_both_methods_run_and_the_reader_accepts_the_release(method):
     need("opendp")
     need("mbi")
     need("polars")
-    plan = ranked.plan(method=method, rho="2")
+    plan = ranked.plan(method=method, rho="1")
     drawn = ranked.draw(plan, data.orders(), cliques=None)
     assert drawn.selected is not None
     body = drawn.document["tables"]["orders"]
     assert body["cliqueSelection"]["method"] == method
     assert body["cliqueSelection"]["producer"].startswith("https://pypi.org/project/opendp/0.16")
-    assert body["cliqueSelection"]["selection"] == {"privacyLoss": {"rho": "0.2"}}
+    assert body["cliqueSelection"]["selection"] == {"privacyLoss": {"rho": "0.1"}}
     profile = _read(drawn)
     assert sum(Fraction(each.loss.rho) for _, each in profile.parts) <= plan.rho
     if method == "mst":

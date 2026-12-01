@@ -236,19 +236,43 @@ def test_a_release_of_each_row_needs_no_bound(workspace, registry, selected, cap
     assert json.loads((workspace / "rec.json").read_text())["unit"]["mode"] == "rows"
 
 
-def test_a_rho_above_one_is_warned_of_once_and_the_release_still_runs(
+@pytest.mark.parametrize("rho", ["1.5", "1.000001", "10"])
+def test_a_rho_above_one_is_refused_before_a_record_is_read_and_writes_nothing(
+    workspace, registry, selected, capsys, rho
+):
+    (workspace / "orders.csv").unlink()  # a read would be a different refusal
+    assert main(_argv(rho=rho)) == 1
+    out = " ".join(_out(capsys).split())
+    assert "profile_release_rho_above_ceiling" in out
+    assert f"rho {rho} is above 1" in out and "--rho 1 or less" in out
+    assert not (workspace / "orders.profile.json").exists()
+    assert not (workspace / "rec.json").exists()
+    assert selected == []
+
+
+def test_a_rho_of_one_is_taken_without_a_warning(workspace, registry, selected, capsys):
+    assert main(_argv(rho="1")) == 0
+    out = _out(capsys)
+    assert "above 1" not in out and "a large privacy loss" not in out
+
+
+def test_a_record_that_states_a_rho_above_one_is_not_drawn_again(
     workspace, registry, selected, capsys
 ):
-    assert main(_argv(rho="1.5")) == 0
+    assert main(_argv()) == 0
+    (workspace / "orders.profile.json").unlink()
+    record = workspace / "rec.json"
+    stated = json.loads(record.read_text(encoding="utf-8"))
+    stated["privacyLoss"]["rho"] = "1.5"
+    record.write_text(json.dumps(stated), encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
     out = " ".join(_out(capsys).split())
-    assert out.count("rho 1.5 is above 1, a large privacy loss") == 1
-    assert "The release goes ahead." in out
-    assert (workspace / "rec.json").is_file()
-
-
-def test_a_rho_of_one_is_not_warned_of(workspace, registry, selected, capsys):
-    assert main(_argv(rho="1")) == 0
-    assert "a large privacy loss" not in _out(capsys)
+    assert "profile_release_rho_above_ceiling" in out
+    assert "the release record states rho 1.5 is above 1" in out
+    assert "make a new release at --rho 1 or less, with a new release record" in out
+    assert not (workspace / "orders.profile.json").exists()
+    assert stated["seed"] not in out
 
 
 def _ask_a_query(workspace, sql="SELECT order_id FROM orders WHERE status = 'paid'"):
@@ -381,7 +405,7 @@ def test_the_release_is_drawn_again_from_its_record_to_the_same_bytes(
 @pytest.mark.parametrize(
     "flags",
     [
-        ["--rho", "2"],
+        ["--rho", "0.5"],
         ["--privacy-unit", "customers"],
         ["--max-rows-per-unit", "2"],
         ["--max-rows-per-cell", "1"],
