@@ -76,7 +76,7 @@ from __future__ import annotations
 
 import copy
 import os
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 #: The optional-dependency extra that brings databricks-sdk.
@@ -252,13 +252,7 @@ def _catalog_privileges(client: Any, catalog: str, principal: str) -> set:
     """
     path = f"/api/2.1/unity-catalog/effective-permissions/catalog/{quote(catalog, safe='')}"
     held: set = set()
-    token: Optional[str] = None
-    seen: set = set()
-    for _ in range(_MAX_PAGES):
-        query: Dict[str, Any] = {"principal": principal}
-        if token:
-            query["page_token"] = token
-        page = _get(client, path, query)
+    for page in _pages(client, path, {"principal": principal}):
         for assignment in page.get("privilege_assignments") or []:
             if not isinstance(assignment, Mapping):
                 continue
@@ -266,11 +260,24 @@ def _catalog_privileges(client: Any, catalog: str, principal: str) -> set:
                 name = priv.get("privilege") if isinstance(priv, Mapping) else priv
                 if name:
                     held.add(str(name).upper())
-        token = page.get("next_page_token") or None
-        if not token or token in seen:
-            break
-        seen.add(token)
     return held
+
+
+def _pages(
+    client: Any, path: str, query: Mapping[str, Any], *, has_more: bool = False
+) -> Iterator[Mapping[str, Any]]:
+    """Each page of a paged list, following ``next_page_token`` until there is none, one
+    repeats, or ``_MAX_PAGES`` were read. ``has_more``: the list says ``has_more`` too (Jobs),
+    and a page without it is the last."""
+    token: Optional[str] = None
+    seen: set = set()
+    for _ in range(_MAX_PAGES):
+        page = _get(client, path, {**query, "page_token": token} if token else dict(query))
+        yield page
+        token = page.get("next_page_token") or None
+        if (has_more and not page.get("has_more")) or not token or token in seen:
+            return
+        seen.add(token)
 
 
 def _live_tags(client: Any, entity_type: str, full_name: str) -> Dict[str, str]:
@@ -305,46 +312,24 @@ def _live_tags(client: Any, entity_type: str, full_name: str) -> Dict[str, str]:
 def _jobs_named(client: Any, name: str) -> List[Dict[str, Any]]:
     """Every job whose name is exactly ``name`` (the ``name`` filter is a hint, not trusted)."""
     found: List[Dict[str, Any]] = []
-    token: Optional[str] = None
-    seen: set = set()
-    for _ in range(_MAX_PAGES):
-        query: Dict[str, Any] = {"name": name, "limit": 100}
-        if token:
-            query["page_token"] = token
-        page = _get(client, "/api/2.2/jobs/list", query)
+    for page in _pages(client, "/api/2.2/jobs/list", {"name": name, "limit": 100}, has_more=True):
         for job in page.get("jobs") or []:
             settings = job.get("settings") if isinstance(job, Mapping) else None
             if isinstance(settings, Mapping) and settings.get("name") == name:
                 found.append(dict(job))
-        token = page.get("next_page_token") or None
-        if not page.get("has_more") or not token or token in seen:
-            break
-        seen.add(token)
     return found
 
 
 def _alerts_named(client: Any, name: str) -> List[Dict[str, Any]]:
     """Every live SQL alert whose display name is exactly ``name`` (Alerts V2 list, paged)."""
-    found: List[Dict[str, Any]] = []
-    token: Optional[str] = None
-    seen: set = set()
-    for _ in range(_MAX_PAGES):
-        query: Dict[str, Any] = {"page_size": 100}
-        if token:
-            query["page_token"] = token
-        page = _get(client, "/api/2.0/alerts", query)
-        for alert in page.get("alerts") or []:
-            if (
-                isinstance(alert, Mapping)
-                and alert.get("display_name") == name
-                and alert.get("lifecycle_state") != "DELETED"
-            ):
-                found.append(dict(alert))
-        token = page.get("next_page_token") or None
-        if not token or token in seen:
-            break
-        seen.add(token)
-    return found
+    return [
+        dict(alert)
+        for page in _pages(client, "/api/2.0/alerts", {"page_size": 100})
+        for alert in page.get("alerts") or []
+        if isinstance(alert, Mapping)
+        and alert.get("display_name") == name
+        and alert.get("lifecycle_state") != "DELETED"
+    ]
 
 
 # ── Dimensions ──────────────────────────────────────────────────────────
@@ -1063,12 +1048,51 @@ def _severity(
     if missing_table:
         reasons.append(f"table {missing_table} does not exist")
         actions.append(_CREATED_BY_PIPELINE if pipeline_written else "Run fluid apply to create it")
+    _add_finding_reasons(reasons, actions, access, jobs, alerts)
+    _add_failed_dimension_reasons(reasons, actions, residency, tags, enforcement, retention)
+    if not reasons:
+        return severity
+    already = severity["level"] == "CRITICAL"
+    return {
+        "level": "CRITICAL",
+        "impact": "HIGH",
+        "symbol": "🔴",
+        "remediation": "MANUAL_INTERVENTION_REQUIRED",
+        "reason": "; ".join(([severity["reason"]] if already else []) + reasons),
+        "actions": (list(severity["actions"]) if already else []) + actions,
+    }
+
+
+def _add_finding_reasons(
+    reasons: List[str],
+    actions: List[str],
+    access: Optional[Mapping[str, Any]],
+    jobs: Optional[Mapping[str, Any]],
+    alerts: Optional[Mapping[str, Any]],
+) -> None:
+    """The reason and action of each finding of the catalog access, jobs and owner alert
+    dimensions, for :func:`_severity`."""
     for finding in (access or {}).get("findings") or []:
         reasons.append(finding["message"])
         actions.append(f"An admin of catalog {finding['catalog']} runs: {finding['fix']}")
     for finding in (jobs or {}).get("findings") or []:
         reasons.append(finding["message"])
         actions.append(finding["message"].split(": ", 1)[-1])
+    for finding in (alerts or {}).get("findings") or []:
+        reasons.append(finding["message"])
+        actions.append(finding["action"])
+
+
+def _add_failed_dimension_reasons(
+    reasons: List[str],
+    actions: List[str],
+    residency: Optional[Mapping[str, Any]],
+    tags: Optional[Mapping[str, Any]],
+    enforcement: Optional[Mapping[str, Any]],
+    retention: Optional[Mapping[str, Any]],
+) -> None:
+    """The reason and fix of each failed residency, governance tag, row filter or mask, and
+    retention dimension, for :func:`_severity`."""
     if (residency or {}).get("status") == "fail":
         reasons.append(residency["message"])
         actions.append(residency["fix"])
@@ -1083,20 +1107,6 @@ def _severity(
     if (retention or {}).get("status") == "fail":
         reasons.append(retention["message"])
         actions.append(retention["fix"])
-    for finding in (alerts or {}).get("findings") or []:
-        reasons.append(finding["message"])
-        actions.append(finding["action"])
-    if not reasons:
-        return severity
-    already = severity["level"] == "CRITICAL"
-    return {
-        "level": "CRITICAL",
-        "impact": "HIGH",
-        "symbol": "🔴",
-        "remediation": "MANUAL_INTERVENTION_REQUIRED",
-        "reason": "; ".join(([severity["reason"]] if already else []) + reasons),
-        "actions": (list(severity["actions"]) if already else []) + actions,
-    }
 
 
 def _shape_dimensions(diff: Mapping[str, Any], full_name: str) -> Dict[str, Any]:

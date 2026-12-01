@@ -1356,20 +1356,26 @@ def _render_findings_dimensions(dimensions: Dict[str, Any]) -> None:
             for warning in dimension.get("warnings") or []:
                 cprint(f"         Fix: {warning}", markup=False)
             continue
-        cprint(f"      ❌ FAIL - {dimension.get('message', '')}", markup=False)
-        if dimension.get("fix"):
-            cprint(f"         Fix: {dimension['fix']}", markup=False)
-        for finding in dimension.get("findings") or []:
-            cprint(f"         ❌ {finding.get('message', '')}", markup=False)
-            if finding.get("fix"):
-                cprint(
-                    f"            Fix (run by an admin of the catalog): {finding['fix']}",
-                    markup=False,
-                )
-            if finding.get("action"):
-                cprint(f"            Fix: {finding['action']}", markup=False)
-        for warning in dimension.get("warnings") or []:
-            cprint(f"         ⚠️  {warning}", markup=False)
+        _render_failed_dimension(dimension)
+
+
+def _render_failed_dimension(dimension: Dict[str, Any]) -> None:
+    """The FAIL view of a findings dimension: its fix, each finding with its fix or action,
+    then its warnings."""
+    cprint(f"      ❌ FAIL - {dimension.get('message', '')}", markup=False)
+    if dimension.get("fix"):
+        cprint(f"         Fix: {dimension['fix']}", markup=False)
+    for finding in dimension.get("findings") or []:
+        cprint(f"         ❌ {finding.get('message', '')}", markup=False)
+        if finding.get("fix"):
+            cprint(
+                f"            Fix (run by an admin of the catalog): {finding['fix']}",
+                markup=False,
+            )
+        if finding.get("action"):
+            cprint(f"            Fix: {finding['action']}", markup=False)
+    for warning in dimension.get("warnings") or []:
+        cprint(f"         ⚠️  {warning}", markup=False)
 
 
 #: What ``fluid apply`` provisions for a GCP-bound expose, as far as stage 9
