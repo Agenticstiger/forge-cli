@@ -158,6 +158,7 @@ CANNOT_CARRY: Dict[str, Dict[str, str]] = {
         "databricks_entity_tag_assignment": "applies the keys to the securable it names",
         "databricks_grant": _NO_TAG_API,
         "databricks_data_quality_monitor": _NO_TAG_API,
+        "databricks_alert_v2": "an alert has no tags; its hourly query runs on a warehouse that carries the keys",
         "databricks_workspace_file": _FREE,
         "databricks_directory": _FREE,
         "databricks_genie_space": "a Genie space has no tags; its queries run on a warehouse that carries them",

@@ -264,3 +264,18 @@ def test_the_block_states_the_values_jobs_and_pipelines_carry_as_well_as_the_cat
     (job,) = _emit(contract)["databricks_job"].values()
     for key, value in dbx["computeValues"].items():
         assert job["tags"][key] == value
+
+
+def test_a_data_quality_alert_is_classified_as_unable_to_carry_the_keys() -> None:
+    """The owner alert (a ``databricks_alert_v2``) has no tags: the block must say so, not
+    leave it unclassified."""
+    from fluid_build.attribution.block import build_attribution_block
+
+    contract = _base()
+    contract["metadata"]["owner"]["email"] = "curator@library.example.org"
+    contract["exposes"][0]["qos"] = {"freshnessSLO": "PT1H"}
+    resources = _emit(contract)
+    assert "databricks_alert_v2" in resources
+    block = build_attribution_block(contract, env="prod")
+    assert "unclassified" not in block
+    assert any(line["type"] == "databricks_alert_v2" for line in block["uncarried"])
