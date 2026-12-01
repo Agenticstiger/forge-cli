@@ -110,6 +110,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This reaches the dbt `accepted_values` tests, the quality engine's patterns and value lists,
   and data rules on PostgreSQL. Spark SQL and Databricks keep their literal.
 
+- **The MCP output port reads every PostgreSQL statement with standard strings.** It checks a
+  statement as standard SQL, where a backslash inside `'...'` is text, but a server or role
+  whose `standard_conforming_strings` defaults to off reads it as an escape. Each request now
+  sets it on for its own transaction. The free-form SQL check already refuses a backslash, so
+  this keeps the two readings the same for every other statement the port runs. The catalog
+  read that types a filtered caller's comparisons quotes the table name for its own engine, so
+  a name holding a backslash or a quote reads back as written.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security
