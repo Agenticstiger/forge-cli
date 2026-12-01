@@ -1712,13 +1712,19 @@ def test_generate_iac_notes_the_space_its_module_does_not_hold():
     assert PLUGIN.standalone_module_notices(without_block(site_contract())) == []
 
 
-def test_the_cli_plans_lists_diffs_and_notes_the_space(monkeypatch, tmp_path, capfd):
+def test_the_cli_plans_lists_diffs_and_notes_the_space(monkeypatch, tmp_path, capfd, request):
+    pytest.importorskip("databricks.sdk")
     from ._databricks_cli import isolate_workspace, make_contract, run_fluid, write_contract
+    from ._fake_databricks import FakeDatabricks
 
+    # fluid diff reads the expose's live table: a stand-in workspace answers that it
+    # does not exist yet, which is not drift.
+    fake = FakeDatabricks().start()
+    request.addfinalizer(fake.stop)
     isolate_workspace(
         monkeypatch,
         tmp_path,
-        host="https://adb-1.azuredatabricks.net",
+        host=fake.endpoint,
         warehouse_id="wh-0123456789abcdef",
         plugin_cache=str(tmp_path),
     )
