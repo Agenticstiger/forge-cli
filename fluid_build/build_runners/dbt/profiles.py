@@ -122,12 +122,13 @@ def _refuse_contract_host(build: Dict[str, Any], raw_resources: Any, platform: s
 
 def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
     """Refuse a glue ``schema``, ``glue_database`` or ``location`` dbt-glue cannot send: it
-    hands each statement, with these in it, to its Glue session inside a Python string
+    hands each statement, with these in it, to its Glue session inside a Python string, and
+    writes them into ``"..."`` Python strings for seeds, renames and Delta tables
     (``engines/dbt/_glue_text.py``). The message names the field, not the value."""
     from fluid_build.engines.dbt._glue_text import FIX, RULE, WHY, glue_unsafe
 
     for key in ("schema", "glue_database", "location"):
-        if glue_unsafe(resources.get(key)):
+        if glue_unsafe(resources.get(key), profile=True):
             field = f"execution.runtime.resources.{key}"
             raise DbtProfileError(
                 what=f"{field} holds {RULE}, which dbt-glue cannot send",

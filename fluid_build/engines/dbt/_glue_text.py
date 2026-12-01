@@ -6,12 +6,18 @@
 dbt-glue hands each statement to its Glue interactive session as Python source,
 ``SqlWrapper2.execute('''<sql>''', ...)`` (aws-samples/dbt-glue, ``gluedbapi/cursor.py``):
 a non-raw triple-quoted string. There a backslash is a Python escape, and a run of quotes
-can end the string before the statement does; a quote also changes the SQL, and ``${`` is Spark's variable substitution. No escaping survives
-both layers for every dbt-glue release, so text holding any of these is refused wherever
-the contract puts it into a statement for a glue target: a column name, an accepted value,
-a relationship, a rule's column or values, a stage name or the stage it depends on.
+can end the string before the statement does; a quote also changes the SQL, and ``${`` is
+Spark's variable substitution. dbt-glue also reads two words in a statement as its own
+controls: ``custom_glue_code_for_dbt_adapter`` sends the statement as Python, and
+``dbt_next_query`` splits it in two. No escaping survives both layers for every dbt-glue
+release, so text holding any of these is refused wherever the contract puts it into a
+statement for a glue target: a column name, an accepted value, a relationship, a rule's
+column or values, a stage name or the stage it depends on, and an upstream expose's
+location. A profile's ``schema`` and ``location`` also go into ``"..."`` Python strings, so
+there a double quote is refused too.
 
-Every message names the field and the rule and never the value.
+A build targets glue when its engine is ``dbt-glue`` or its runtime platform is ``glue``
+or ``aws-glue``. Every message names the field and the rule and never the value.
 """
 
 from __future__ import annotations
@@ -19,10 +25,20 @@ from __future__ import annotations
 import re
 from typing import Any, Iterator, List, Mapping, Optional, Tuple
 
-#: A quote, a backslash, ``${`` or a control character.
-_UNSAFE = re.compile(r"['\\\x00-\x1f\x7f]|\$\{")
+from fluid_build._errors import FluidUserError, doc_url
 
-RULE = "a quote, a backslash, '${' or a control character"
+#: A quote, a backslash, ``${``, a control character or one of dbt-glue's control words.
+_UNSAFE = re.compile(
+    r"['\\\x00-\x1f\x7f]|\$\{|custom_glue_code_for_dbt_adapter|dbt_next_query", re.IGNORECASE
+)
+
+#: The same, and a double quote: for the profile values dbt-glue writes into ``"..."``.
+_PROFILE_UNSAFE = re.compile(_UNSAFE.pattern + '|"', re.IGNORECASE)
+
+RULE = "a quote, a backslash, '${', a control character or a dbt-glue control word"
+
+#: The platforms whose profile is dbt-glue's (``build_runners/dbt/profiles.py``).
+GLUE_PLATFORMS = frozenset({"glue", "aws-glue"})
 
 #: Why dbt-glue cannot send it.
 WHY = "dbt-glue hands each statement to its Glue session inside a Python string"
@@ -31,9 +47,47 @@ WHY = "dbt-glue hands each statement to its Glue session inside a Python string"
 FIX = "Remove them from it, or build with another dbt adapter."
 
 
-def glue_unsafe(text: Any) -> bool:
-    """Whether dbt-glue cannot send ``text`` inside a statement."""
-    return isinstance(text, str) and _UNSAFE.search(text) is not None
+def glue_unsafe(text: Any, *, profile: bool = False) -> bool:
+    """Whether dbt-glue cannot send ``text`` inside a statement (``profile``: inside the
+    ``"..."`` Python strings it writes a profile's ``schema`` and ``location`` into)."""
+    rule = _PROFILE_UNSAFE if profile else _UNSAFE
+    return isinstance(text, str) and rule.search(text) is not None
+
+
+def targets_glue(build: Any) -> bool:
+    """Whether ``build`` runs on dbt-glue: a ``dbt-glue`` engine, or a glue runtime."""
+    from fluid_build.util.dbt_engine import dbt_engine_adapter
+
+    if not isinstance(build, Mapping):
+        return False
+    if dbt_engine_adapter(build.get("engine")) == "glue":
+        return True
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    return isinstance(platform, str) and platform.strip().lower() in GLUE_PLATFORMS
+
+
+def contract_targets_glue(contract: Any) -> bool:
+    """Whether any build of ``contract`` runs on dbt-glue."""
+    builds = contract.get("builds") if isinstance(contract, Mapping) else None
+    return isinstance(builds, list) and any(targets_glue(build) for build in builds)
+
+
+class GlueTextError(FluidUserError):
+    """Contract text a glue build cannot send."""
+
+
+def refuse(fields: List[str]) -> None:
+    """Raise :class:`GlueTextError` naming ``fields`` (never their values), if any."""
+    if fields:
+        raise GlueTextError(
+            what=f"{', '.join(fields)} holds {RULE}, which dbt-glue cannot send",
+            why=f"{WHY}.",
+            fix=FIX,
+            doc=doc_url(),
+            extras={"fields": list(fields)},
+        )
 
 
 def glue_refusal(field: str) -> str:
@@ -83,12 +137,39 @@ def _sites(
             yield f"builds[].properties.stages[{i}].dependsOn[{j}]", dependency
 
 
-def glue_text_refusals(
+def glue_text_fields(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> List[str]:
-    """One refusal per field whose text dbt-glue cannot send, each named once."""
+    """Each field whose text dbt-glue cannot send, named once."""
     fields: List[str] = []
     for field, text in _sites(build, contract):
         if glue_unsafe(text) and field not in fields:
             fields.append(field)
-    return [glue_refusal(field) for field in fields]
+    return fields
+
+
+def glue_text_refusals(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+) -> List[str]:
+    """One refusal per field whose text dbt-glue cannot send, each named once."""
+    return [glue_refusal(field) for field in glue_text_fields(build, contract)]
+
+
+#: The ``binding.location`` keys ``engines/dbt/sources.py`` writes into ``sources.yml``.
+UPSTREAM_LOCATION_KEYS = ("database", "schema", "dataset", "table", "object", "view", "path")
+
+
+def upstream_fields(
+    index: int, location: Mapping[str, Any], cursors: Tuple[Optional[str], ...], placeholder: Any
+) -> List[str]:
+    """The fields of consume ``index``'s upstream expose a glue build cannot send: each
+    ``binding.location`` value with its environment placeholders (``placeholder``, a
+    compiled pattern) taken out, and the cursor column ``loaded_at_field`` reads."""
+    fields: List[str] = []
+    for key in UPSTREAM_LOCATION_KEYS:
+        value = location.get(key)
+        if isinstance(value, str) and glue_unsafe(placeholder.sub("", value)):
+            fields.append(f"consumes[{index}]: the upstream expose's binding.location.{key}")
+    if any(glue_unsafe(cursor) for cursor in cursors):
+        fields.append(f"consumes[{index}]: the upstream expose's cursor field")
+    return fields

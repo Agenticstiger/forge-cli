@@ -52,13 +52,23 @@ def _render(value: Any, adapter: str) -> str:
 
 
 def _glue_python(sql: str) -> str:
-    """What dbt-glue's session receives: the SQL inside a non-raw ``'''`` string, read back
-    by Python. Raises when the SQL ends the string or is not a string at all."""
-    source = "'''" + sql + "'''"
-    tree = ast.parse(source, mode="eval")
-    if not isinstance(tree.body, ast.Constant) or not isinstance(tree.body.value, str):
+    """What dbt-glue's session receives for ``sql``, read back by Python, as
+    ``gluedbapi/cursor.py`` builds it: a space after a statement that ends in a quote, the
+    whole statement sent as Python when it holds ``custom_glue_code_for_dbt_adapter``, else
+    ``SqlWrapper2.execute('''<sql>''', ...)``; the session splits on ``dbt_next_query``.
+    Raises unless the call is one, its argument one string, and the statement one."""
+    text = sql + " " if sql.endswith("'") else sql
+    if "custom_glue_code_for_dbt_adapter" in text or "dbt_next_query" in text:
+        raise ValueError("dbt-glue reads a control word in the statement")
+    source = f"SqlWrapper2.execute('''{text}''', use_arrow=False, location='s3://b/')"
+    tree = ast.parse(source, mode="exec")
+    call = tree.body[0].value if len(tree.body) == 1 else None
+    if not isinstance(call, ast.Call) or len(call.args) != 1:
+        raise ValueError("the statement is not one call")
+    argument = call.args[0]
+    if not isinstance(argument, ast.Constant) or not isinstance(argument.value, str):
         raise ValueError("the statement is not one Python string")
-    return tree.body.value
+    return sql if argument.value == text else argument.value
 
 
 def _accepted_values_sql(values: List[Any], adapter: str) -> str:
@@ -225,3 +235,92 @@ def test_the_runner_s_glue_profile_keeps_plain_text() -> None:
     (profile,) = profiles._build_generated_dbt_profile(build, {}).values()
     output = profile["outputs"][profile["target"]]
     assert output["schema"] == "sales" and output["location"] == "s3://bucket/warehouse/"
+
+
+# ----------------------------------------------------------------------- every glue route
+
+
+def test_a_glue_runtime_is_a_glue_build_whatever_the_engine_says() -> None:
+    contract = _contract({"name": "sta'tus"})
+    for engine in ("dbt", "dbt-core", "dbt-spark"):
+        for platform in ("glue", "aws-glue", "Glue"):
+            build = {"engine": engine, "execution": {"runtime": {"platform": platform}}}
+            errors = [m for is_error, m in engine_issues(build, contract) if is_error]
+            assert any("schema[0].name" in m for m in errors), (engine, platform)
+
+
+@pytest.mark.parametrize("name", ["custom_glue_code_for_dbt_adapter", "a dbt_next_query b"])
+def test_dbt_glue_s_control_words_are_refused(name: str) -> None:
+    errors = _glue_errors(_contract({"name": name}))
+    assert len(errors) == 1 and "control word" in errors[0]
+
+
+def _upstream(tmp_path: Any, location: Dict[str, Any]) -> None:
+    import json
+
+    upstream = {
+        "id": "bronze.up",
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "exposes": [{"exposeId": "orders", "binding": {"location": location}}],
+    }
+    (tmp_path / "up").mkdir()
+    (tmp_path / "up" / "contract.fluid.yaml").write_text(json.dumps(upstream), encoding="utf-8")
+
+
+def _consumer(platform: str) -> Dict[str, Any]:
+    return {
+        "id": "silver.me",
+        "consumes": [{"productId": "bronze.up", "exposeId": "orders"}],
+        "exposes": [{"exposeId": "mart", "contract": {"schema": [{"name": "id"}]}}],
+        "builds": [{"engine": "dbt", "execution": {"runtime": {"platform": platform}}}],
+    }
+
+
+def test_an_upstream_location_a_glue_build_cannot_send_is_refused(tmp_path: Any) -> None:
+    # Another team's contract: its location goes into this build's statements.
+    from fluid_build.engines.dbt._glue_text import GlueTextError
+    from fluid_build.engines.dbt.sources import generate_sources
+
+    _upstream(tmp_path, {"schema": "raw", "table": ESCAPE})
+    with pytest.raises(GlueTextError) as refused:
+        generate_sources(_consumer("glue"), workspace_root=tmp_path)
+    assert "binding.location.table" in str(refused.value)
+    assert ESCAPE not in str(refused.value)
+
+
+def test_an_upstream_placeholder_still_reaches_a_glue_build(tmp_path: Any) -> None:
+    from fluid_build.engines.dbt.sources import generate_sources
+
+    _upstream(tmp_path, {"schema": "${GLUE_SCHEMA}", "table": "orders_raw"})
+    sources = generate_sources(_consumer("glue"), workspace_root=tmp_path)
+    assert sources is not None and "GLUE_SCHEMA" in sources
+
+
+def test_an_upstream_location_is_not_refused_off_glue(tmp_path: Any) -> None:
+    from fluid_build.engines.dbt.sources import generate_sources
+
+    _upstream(tmp_path, {"schema": "raw", "table": "it's"})
+    assert generate_sources(_consumer("duckdb"), workspace_root=tmp_path)
+
+
+def test_generate_dbt_tests_refuses_for_a_glue_build() -> None:
+    from fluid_build.engines.dbt._glue_text import GlueTextError
+    from fluid_build.exporters.dbt_tests import render_project_tests
+
+    contract = {
+        **_contract({"name": "sta'tus"}),
+        "builds": [{"engine": "dbt", "execution": {"runtime": {"platform": "glue"}}}],
+    }
+    with pytest.raises(GlueTextError, match=r"schema\[0\]\.name"):
+        render_project_tests(contract)
+
+
+@pytest.mark.parametrize("value", ['s3://b/x"+"y', 'sales"x'])
+def test_the_runner_s_glue_profile_refuses_a_double_quote(value: str) -> None:
+    from fluid_build.build_runners.dbt import profiles
+
+    for key in ("schema", "location"):
+        build = {"execution": {"runtime": {"platform": "glue", "resources": {key: value}}}}
+        with pytest.raises(profiles.DbtProfileError, match=key):
+            profiles._build_generated_dbt_profile(build, {})

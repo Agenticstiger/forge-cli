@@ -204,13 +204,28 @@ def generate_sources(
     platform = _target_platform(contract)
     metadata_capable = platform in _METADATA_FRESHNESS_PLATFORMS
 
+    from ._glue_text import contract_targets_glue, refuse, upstream_fields
+
+    # An upstream contract can be another team's: on glue its location goes into a statement
+    # dbt-glue hands its session as a Python string (engines/dbt/_glue_text.py).
+    glue = contract_targets_glue(contract)
+    glue_fields: List[str] = []
+
     # Group tables by (database_expr, schema_expr) so multi-schema lineage
     # lands in separate dbt source blocks.
     grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     order: List[Tuple[str, str]] = []
 
-    for port in canonical:
+    for index, port in enumerate(canonical):
         resolved, expose = _resolve_binding(port, upstream_index, platform=platform)
+        if glue and isinstance(expose, Mapping):
+            location = (expose.get("binding") or {}).get("location")
+            glue_fields += upstream_fields(
+                index,
+                location if isinstance(location, Mapping) else {},
+                (resolved.get("loaded_at_field"), resolved.get("loaded_at_field_unverified")),
+                _PLACEHOLDER_RE,
+            )
         key = (resolved["database_expr"], resolved["schema_expr"])
         if key not in grouped:
             grouped[key] = []
@@ -254,6 +269,8 @@ def generate_sources(
             # entirely so ``dbt source freshness`` doesn't error.
 
         grouped[key].append(table_entry)
+
+    refuse(glue_fields)
 
     sources_list: List[Dict[str, Any]] = []
     for idx, key in enumerate(order):

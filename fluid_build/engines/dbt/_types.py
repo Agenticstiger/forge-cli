@@ -817,9 +817,9 @@ def engine_issues(
                 "before dbt runs.",
             )
         )
-    if named == "glue":
-        from ._glue_text import glue_text_refusals
+    from ._glue_text import glue_text_refusals, targets_glue
 
+    if targets_glue(build):
         issues.extend((True, message) for message in glue_text_refusals(build, contract))
     return issues
 
