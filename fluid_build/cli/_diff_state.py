@@ -29,8 +29,9 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, List, Mapping, Optional
 
 from fluid_build.iac import drift as state_drift
 from fluid_build.iac.drift import StateDriftReport
@@ -74,10 +75,24 @@ def _error(detail: str, state: Optional[str] = None) -> StateDriftReport:
 def _safe(text: str) -> str:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    text = redact_secret_text(" ".join(str(text or "").split()))
+    text = redact_secret_text(" ".join(str(text or "").split()), extra_secrets=_cloud_secrets())
     if len(text) > _MAX_DETAIL_CHARS:
         text = "..." + text[-(_MAX_DETAIL_CHARS - 3) :]
     return text
+
+
+def _cloud_secrets() -> List[str]:
+    """Credential values a cloud's own error may echo and no pattern recognises, so a
+    detail is scrubbed of them by value: the Databricks token, client secret and the
+    other secrets of the named profile (``iac/providers/databricks_auth.py``)."""
+    if not any(name.startswith("DATABRICKS_") for name in os.environ):
+        return []
+    from fluid_build.iac.providers.databricks_auth import credential_values
+
+    try:
+        return credential_values(os.environ)
+    except Exception:  # noqa: BLE001 -- the plain redaction still applies
+        return []
 
 
 def _cli_error_text(exc: CLIError) -> str:

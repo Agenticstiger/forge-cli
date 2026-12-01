@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
@@ -102,8 +103,42 @@ def is_acceptable_host(host: str) -> bool:
     return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOOPBACK)
 
 
+def _host_problem(raw: str) -> Optional[str]:
+    """Why ``raw`` cannot be a workspace host: ``"invalid"`` when it is not a URL this
+    module can read (an unclosed IPv6 bracket, a port that is not a number), ``"userinfo"``
+    when it carries a user name or password, which would travel and be printed with the
+    host. ``None`` when it can be normalised."""
+    text = raw.strip()
+    try:
+        parts = urlsplit(text if "://" in text else f"https://{text}")
+        parts.port  # noqa: B018  (raises ValueError for a port that is not a number)
+    except ValueError:
+        return "invalid"
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return "userinfo"
+    if not parts.hostname:
+        return "invalid"
+    return None
+
+
 def _host(env: Mapping[str, str]) -> str:
     raw = str(env.get(HOST_ENV) or "").strip()
+    problem = _host_problem(raw) if raw else None
+    if problem == "userinfo":
+        raise _refusal(
+            "host-userinfo",
+            f"{HOST_ENV} carries a user name or password in the URL: it would be sent and "
+            "printed with the host. Its value is not shown.",
+            f"Remove the user info from {HOST_ENV}; put the credential in {TOKEN_ENV}, "
+            f"{CLIENT_SECRET_ENV} or a profile.",
+        )
+    if problem == "invalid":
+        raise _refusal(
+            "host-invalid",
+            f"{HOST_ENV} is not a URL forge can read (its value is not shown).",
+            f"Set {HOST_ENV} to the workspace URL, for example "
+            "https://<workspace>.cloud.databricks.com.",
+        )
     if not raw:
         raise _refusal(
             "host-unset",
@@ -115,10 +150,11 @@ def _host(env: Mapping[str, str]) -> str:
         )
     host = normalize_host(raw)
     if not is_acceptable_host(host):
+        parts = urlsplit(host)
         raise _refusal(
             "host-insecure",
-            f"{HOST_ENV} is {host}, not an https:// URL: the credential would cross the network "
-            "readable by anyone on the path.",
+            f"{HOST_ENV} is {parts.scheme}://{parts.hostname}, not an https:// URL: the "
+            "credential would cross the network readable by anyone on the path.",
             f"Set {HOST_ENV} to the workspace's https:// URL.",
         )
     return host
@@ -131,17 +167,58 @@ def _host(env: Mapping[str, str]) -> str:
 _NO_DEFAULT_SECTION = "\0"
 #: The Databricks CLI's settings section (``default_profile``), never a profile.
 _SETTINGS_SECTION = "__settings__"
+#: A Databricks config file holds a few profiles; anything larger is not one.
+_MAX_CONFIG_BYTES = 1024 * 1024
 
 
 def _config_file(env: Mapping[str, str]) -> Path:
-    return Path(str(env.get(CONFIG_FILE_ENV) or "~/.databrickscfg")).expanduser()
+    try:
+        return Path(str(env.get(CONFIG_FILE_ENV) or "~/.databrickscfg")).expanduser()
+    except RuntimeError:  # ``~user`` for a user with no home directory
+        raise _refusal(
+            "config-path",
+            f"{CONFIG_FILE_ENV} names a home directory that does not exist.",
+            f"Set {CONFIG_FILE_ENV} to an absolute path, or unset it to use ~/.databrickscfg.",
+        ) from None
 
 
 def _profile_keys(path: Path, profile: str) -> Optional[Dict[str, str]]:
-    """The keys ``profile`` itself holds in the config file at ``path``, or
-    ``None`` when the file has no such profile. Raises what parsing it raises."""
+    """The keys ``profile`` itself holds in the config file at ``path``, or ``None``
+    when there is no such file or the file has no such profile. A file it may not read,
+    or a directory, is refused (``databricks-profile-unreadable``): configparser's own
+    ``read`` skips those silently, which reported them as a missing profile. Raises what
+    parsing it raises."""
+    fix = f"Make {path} a file this user may read, or point {CONFIG_FILE_ENV} at one."
+    try:
+        # Not blocking, and a regular file only: a FIFO, a terminal or /dev/zero named
+        # as the config file must not hang the run or fill its memory.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:  # ValueError: a NUL in the path
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise _refusal("profile-unreadable", f"{path} could not be read ({reason}).", fix) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CONFIG_BYTES:
+            what = "not a regular file" if not stat.S_ISREG(info.st_mode) else "too large"
+            raise _refusal("profile-unreadable", f"{path} could not be read ({what}).", fix)
+        handle = os.fdopen(fd, "rb")  # owns the descriptor from here
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        try:
+            raw = handle.read(_MAX_CONFIG_BYTES + 1)
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            raise _refusal(
+                "profile-unreadable", f"{path} could not be read ({reason}).", fix
+            ) from None
+    text = raw.decode("utf-8")
     parser = configparser.RawConfigParser(default_section=_NO_DEFAULT_SECTION)
-    if not parser.read(path, encoding="utf-8") or profile == _SETTINGS_SECTION:
+    parser.read_string(text, source=str(path))
+    if profile == _SETTINGS_SECTION:
         return None
     if not parser.has_section(profile):
         return None
@@ -174,7 +251,26 @@ def _profile_auth(env: Mapping[str, str], host: str, profile: str) -> WorkspaceA
             f"Create it (databricks auth login --host {host} --profile {profile}), or unset "
             f"{PROFILE_ENV}.",
         )
-    named = str(section.get("host") or "").strip()
+    _check_profile_host(str(section.get("host") or "").strip(), profile, host, path)
+    auth_type = _profile_auth_type(env, section, profile)
+    return WorkspaceAuth(host, auth_type, profile, {AUTH_TYPE_ENV: auth_type})
+
+
+def _check_profile_host(named: str, profile: str, host: str, path: Path) -> None:
+    """Refuse a profile whose ``host`` is unreadable, carries userinfo or is another workspace."""
+    if named and _host_problem(named):
+        raise _refusal(
+            "profile-host",
+            f"profile {profile!r} names a host that "
+            + (
+                "carries a user name or password"
+                if _host_problem(named) == "userinfo"
+                else "is not a URL forge can read"
+            )
+            + " (its value is not shown).",
+            f"Correct the profile's host in {path}, or point {PROFILE_ENV} at the profile for "
+            f"{host}.",
+        )
     if not named or normalize_host(named) != host:
         raise _refusal(
             "profile-host",
@@ -183,7 +279,13 @@ def _profile_auth(env: Mapping[str, str], host: str, profile: str) -> WorkspaceA
             f"Point {PROFILE_ENV} at the profile for {host}, or set {HOST_ENV} to the profile's "
             "host.",
         )
-    auth_type = str(env.get(AUTH_TYPE_ENV) or section.get("auth_type") or "").strip()
+
+
+def _profile_auth_type(env: Mapping[str, str], section: Mapping[str, str], profile: str) -> str:
+    """The auth type a profile signs in with: the environment's, the profile's, or its shape's."""
+    # Lower-cased, as the project-file gate reads it (credentials/protected_env.py);
+    # the SDKs match auth types case-sensitively.
+    auth_type = str(env.get(AUTH_TYPE_ENV) or section.get("auth_type") or "").strip().lower()
     if not auth_type:
         if section.get("token"):
             auth_type = "pat"
@@ -196,7 +298,7 @@ def _profile_auth(env: Mapping[str, str], host: str, profile: str) -> WorkspaceA
                 "secret to tell it from.",
                 "Add auth_type to the profile (pat, oauth-m2m, databricks-cli, azure-cli, ...).",
             )
-    return WorkspaceAuth(host, auth_type, profile, {AUTH_TYPE_ENV: auth_type})
+    return auth_type
 
 
 def _missing_for(explicit: str, env: Mapping[str, str]) -> Optional[str]:
@@ -215,7 +317,7 @@ def _missing_for(explicit: str, env: Mapping[str, str]) -> Optional[str]:
 def _env_auth(env: Mapping[str, str], host: str) -> WorkspaceAuth:
     token = bool(env.get(TOKEN_ENV))
     client = bool(env.get(CLIENT_ID_ENV)) and bool(env.get(CLIENT_SECRET_ENV))
-    explicit = str(env.get(AUTH_TYPE_ENV) or "").strip()
+    explicit = str(env.get(AUTH_TYPE_ENV) or "").strip().lower()
     if explicit:
         needs = _missing_for(explicit, env)
         if needs:
@@ -264,24 +366,40 @@ def resolve_workspace_auth(env: Mapping[str, str]) -> WorkspaceAuth:
     return _env_auth(env, host)
 
 
-#: The secret-bearing variables and profile keys, for scrubbing by value.
-_SECRET_VARS = (TOKEN_ENV, CLIENT_SECRET_ENV, "DATABRICKS_PASSWORD")
-_PROFILE_SECRETS = ("token", "client_secret", "password")
+#: The secret-bearing variables and profile keys, for scrubbing by value: the
+#: attributes databricks-sdk marks ``sensitive`` (``databricks/sdk/config.py``) and
+#: the variables it reads them from. A test compares them with the SDK's own list.
+SECRET_ENV_VARS = (
+    TOKEN_ENV,
+    CLIENT_SECRET_ENV,
+    "DATABRICKS_PASSWORD",
+    "ARM_CLIENT_SECRET",
+    "GOOGLE_CREDENTIALS",
+    "DATABRICKS_METADATA_SERVICE_URL",
+)
+PROFILE_SECRET_KEYS = (
+    "token",
+    "client_secret",
+    "password",
+    "azure_client_secret",
+    "google_credentials",
+    "metadata_service_url",
+)
 
 
 def credential_values(env: Mapping[str, str]) -> List[str]:
     """Every credential value a run may use, the environment's and the named
     profile's, so a message can be scrubbed of them by value."""
-    values = [str(env[name]) for name in _SECRET_VARS if env.get(name)]
+    values = [str(env[name]) for name in SECRET_ENV_VARS if env.get(name)]
     profile = str(env.get(PROFILE_ENV) or "").strip()
     if not profile:
         return values
     try:
         section = _profile_keys(_config_file(env), profile)
-    except (configparser.Error, UnicodeDecodeError):
+    except (configparser.Error, UnicodeDecodeError, UnsupportedBindingError):
         return values
     if section:
-        values += [str(section[key]) for key in _PROFILE_SECRETS if section.get(key)]
+        values += [str(section[key]) for key in PROFILE_SECRET_KEYS if section.get(key)]
     return values
 
 
@@ -314,6 +432,8 @@ def sdk_config(env: Mapping[str, str]) -> Dict[str, Any]:
 
 
 __all__ = [
+    "PROFILE_SECRET_KEYS",
+    "SECRET_ENV_VARS",
     "WorkspaceAuth",
     "credential_values",
     "normalize_host",

@@ -534,7 +534,8 @@ class DotEnvCredentialStore:
             del combined[key]
         # Next to such an endpoint of its own, a project file may not choose
         # an authenticator that signs in with the operator's identity
-        # (SNOWFLAKE_AUTHENTICATOR=externalbrowser). Dropped here, so neither
+        # (SNOWFLAKE_AUTHENTICATOR=externalbrowser), and DATABRICKS_AUTH_TYPE may
+        # only be pat even next to the operator's host. Dropped here, so neither
         # os.environ nor the resolver's fallback to this store sees it.
         refused_authenticators = refused_project_authenticators(combined, operator)
         for key in refused_authenticators:
