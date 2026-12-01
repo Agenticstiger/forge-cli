@@ -326,8 +326,34 @@ def _refuse_flags_that_need_tofu(args) -> None:
         )
 
 
+def _planned_env_of(args: argparse.Namespace) -> Optional[str]:
+    """:func:`_planned_env` for a command line: its contract argument, a bundle or not."""
+    contract = getattr(args, "contract", None)
+    return _planned_env(args, Path(contract) if contract and is_bundle_path(contract) else None)
+
+
+def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optional[str]:
+    """The overlay env the planned contract carries: a bundle's own, else ``--env``.
+
+    A bundle is never re-overlaid (``load_contract_with_overlay``), so its
+    MANIFEST's env is the one its contract carries; ``check_bundle_env`` has
+    already refused an ``--env`` that contradicts it.
+    """
+    requested = getattr(args, "env", None) or None
+    if bundle_path is not None:
+        try:
+            from fluid_build.forge.core.bundle import read_bundle_source
+
+            source = read_bundle_source(bundle_path)
+        except Exception:  # noqa: BLE001 - inject_digests reports an unreadable bundle
+            source = None
+        if source and source.get("env"):
+            return str(source["env"])
+    return str(requested) if requested else None
+
+
 @_traced_stage("plan")
-@environment_scoped(lambda args: _planned_env_of(args))
+@environment_scoped(_planned_env_of)
 def run(args, logger: logging.Logger) -> int:
     """
     Main entry point — accepts a v0.7.x contract path or pre-built
@@ -706,32 +732,6 @@ def _plan_tofu(
             },
         )
     return plan_with_opentofu(args, logger, contract, args.out)
-
-
-def _planned_env_of(args: argparse.Namespace) -> Optional[str]:
-    """:func:`_planned_env` for a command line: its contract argument, a bundle or not."""
-    contract = getattr(args, "contract", None)
-    return _planned_env(args, Path(contract) if contract and is_bundle_path(contract) else None)
-
-
-def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optional[str]:
-    """The overlay env the planned contract carries: a bundle's own, else ``--env``.
-
-    A bundle is never re-overlaid (``load_contract_with_overlay``), so its
-    MANIFEST's env is the one its contract carries; ``check_bundle_env`` has
-    already refused an ``--env`` that contradicts it.
-    """
-    requested = getattr(args, "env", None) or None
-    if bundle_path is not None:
-        try:
-            from fluid_build.forge.core.bundle import read_bundle_source
-
-            source = read_bundle_source(bundle_path)
-        except Exception:  # noqa: BLE001 - inject_digests reports an unreadable bundle
-            source = None
-        if source and source.get("env"):
-            return str(source["env"])
-    return str(requested) if requested else None
 
 
 def _report_sovereignty(

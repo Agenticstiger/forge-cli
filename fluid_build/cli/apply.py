@@ -2455,7 +2455,7 @@ def _applied_env_of(args: argparse.Namespace) -> Optional[str]:
 @_traced_stage("apply")
 @reports_apply_run
 @_scopes_dbt_binding
-@environment_scoped(lambda args: _applied_env_of(args))
+@environment_scoped(_applied_env_of)
 def run(args, logger: logging.Logger) -> int:
     """
     Main execution function for the apply command
