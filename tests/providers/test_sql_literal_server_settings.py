@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from fluid_build.providers._sql_safety import quote_string_literal_for
+from fluid_build.providers._sql_safety import quote_string_literal_for, spark_single_literal
 
 pytestmark = pytest.mark.unit
 
@@ -204,15 +204,153 @@ def test_other_dialects_are_unchanged(dialect: Optional[str], value: str) -> Non
 _SPARK_STRING = re.compile(r"'(?:[^'\\]|\\.)*'", re.DOTALL)
 
 
+#: Spark's ``constant: stringLit+`` (``SqlBaseParser.g4``, branch-3.5): string literals
+#: with only white space between them are one constant, their texts joined.
+_SPARK_CONSTANT = re.compile(r"'(?:[^'\\]|\\.)*'(?:\s+'(?:[^'\\]|\\.)*')*", re.DOTALL)
+
+#: Text full of what Spark's variable substitution and its lexer read: ``${...}``, quotes
+#: and backslashes.
+_SUBSTITUTION_TEXT = st.lists(
+    st.one_of(
+        st.sampled_from(["${", "${env:PATH}", "${x}", "$", "{", "}", "'", "\\", "\\'", ":"]),
+        st.characters(blacklist_categories=("Cs",)),
+    ),
+    max_size=20,
+).map("".join)
+
+
+def _spark_read(constant: str, *, escaped: bool) -> str:
+    """The value Spark reads from one constant: each literal's text, unescaped unless
+    ``spark.sql.parser.escapedStringLiterals`` is on, joined."""
+    parts = []
+    for token in re.findall(r"'(?:[^'\\]|\\.)*'", constant, re.DOTALL):
+        body = token[1:-1]
+        parts.append(body if escaped else re.sub(r"\\(.)", r"\1", body, flags=re.DOTALL))
+    return "".join(parts)
+
+
 @settings(max_examples=300, deadline=None)
 @given(value=_TEXT, dialect=st.sampled_from(["spark", "databricks"]))
-def test_spark_literal_is_one_token(value: str, dialect: str) -> None:
+def test_spark_literal_is_one_constant(value: str, dialect: str) -> None:
     literal = quote_string_literal_for(dialect, value)
-    match = _SPARK_STRING.match(literal + " AS v")
+    match = _SPARK_CONSTANT.match(literal + " AS v")
     assert match is not None and match.end() == len(literal)
 
 
+@settings(max_examples=300, deadline=None)
+@given(value=_SUBSTITUTION_TEXT, dialect=st.sampled_from(["spark", "databricks", "Databricks "]))
+def test_spark_literal_never_holds_a_variable_reference(value: str, dialect: str) -> None:
+    # spark.sql() substitutes ``${...}`` in the whole text before its lexer runs, so no
+    # ``${`` may reach it; the literals the value is split into join back to the value.
+    literal = quote_string_literal_for(dialect, value)
+    assert "${" not in literal
+    match = _SPARK_CONSTANT.match(literal + " AS v")
+    assert match is not None and match.end() == len(literal)
+    assert _spark_read(literal, escaped=False) == value
+
+
+@pytest.mark.parametrize(
+    ("value", "literal"),
+    [
+        ("${env:HOME}", "'$' '{env:HOME}'"),
+        ("a\\${b}", "'a\\\\$' '{b}'"),
+        ("$${x}'", "'$$' '{x}\\''"),
+        ("${", "'$' '{'"),
+        ("$ {", "'$ {'"),
+    ],
+)
+def test_spark_literal_splits_a_variable_reference(value: str, literal: str) -> None:
+    assert quote_string_literal_for("databricks", value) == literal
+
+
+@pytest.mark.parametrize("dialect", ["spark", "databricks"])
+def test_a_single_token_spark_literal_refuses_a_variable_reference(dialect: str) -> None:
+    with pytest.raises(ValueError, match=r"\$ \{"):
+        quote_string_literal_for(dialect, "see ${env:HOME}", single_token=True)
+    with pytest.raises(ValueError, match=r"\$ \{"):
+        spark_single_literal("${spark.app.name}")
+
+
+@settings(max_examples=200, deadline=None)
+@given(value=_SUBSTITUTION_TEXT.filter(lambda text: "${" not in text))
+def test_a_single_token_spark_literal_is_one_literal(value: str) -> None:
+    literal = spark_single_literal(value)
+    assert literal == quote_string_literal_for("spark", value)
+    assert _SPARK_STRING.fullmatch(literal)
+
+
+@pytest.mark.parametrize("dialect", [None, "postgres", "duckdb", "snowflake", "bigquery"])
+def test_single_token_changes_nothing_outside_spark(dialect: str) -> None:
+    for value in ("${x}", "a'b", "c\\d"):
+        assert quote_string_literal_for(dialect, value, single_token=True) == (
+            quote_string_literal_for(dialect, value)
+        )
+
+
+def test_bigquery_keeps_a_variable_reference_in_one_literal() -> None:
+    # BigQuery does not join adjacent literals, and substitutes nothing.
+    assert quote_string_literal_for("bigquery", "${x}") == "'${x}'"
+
+
 _SPARK = os.environ.get("FLUID_TEST_PYSPARK") == "1"
+
+
+@pytest.fixture(scope="module")
+def spark() -> Iterator[Any]:
+    """A local Spark session with variable substitution on (Spark's default)."""
+    if not _SPARK:
+        pytest.skip("set FLUID_TEST_PYSPARK=1 with pyspark and Java installed")
+    pyspark_sql = pytest.importorskip("pyspark.sql")
+    session = (
+        pyspark_sql.SparkSession.builder.master("local[1]")
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.variable.substitute", "true")
+        .getOrCreate()
+    )
+    try:
+        yield session
+    finally:
+        session.stop()
+
+
+@pytest.mark.parametrize("mode", ["false", "true"])
+def test_spark_a_variable_reference_cannot_end_a_value_list(spark: Any, mode: str) -> None:
+    # A setting that ends in a backslash, substituted into the first literal, used to turn
+    # the next value into SQL: ``x NOT IN ('a\', ') OR 1=1 --')`` let the row through.
+    spark.conf.set("spark.sql.parser.escapedStringLiterals", mode)
+    spark.conf.set("fluid.probe.backslash", "a\\")
+    values = ", ".join(
+        quote_string_literal_for("databricks", v)
+        for v in ("${spark:fluid.probe.backslash}", ") OR 1=1 --")
+    )
+    sql = f"SELECT x FROM VALUES ('kept') AS t(x) WHERE x NOT IN ({values})"  # nosec B608
+    frame = spark.sql(sql)
+    assert frame.columns == ["x"] and [tuple(row) for row in frame.collect()] == [("kept",)]
+    sql = f"SELECT x FROM VALUES ('kept') AS t(x) WHERE x IN ({values})"  # nosec B608
+    assert spark.sql(sql).collect() == []
+
+
+@pytest.mark.parametrize("mode", ["false", "true"])
+@pytest.mark.parametrize(
+    "value", ["${env:PATH}", "${spark.app.name}", "${system:user.name}", "${hivevar:x}"]
+)
+def test_spark_reads_a_variable_reference_as_text(spark: Any, mode: str, value: str) -> None:
+    spark.conf.set("spark.sql.parser.escapedStringLiterals", mode)
+    literal = quote_string_literal_for("databricks", value)
+    rows = spark.sql(f"SELECT {literal} AS v, 1 AS marker").collect()  # nosec B608
+    assert [tuple(row) for row in rows] == [(value, 1)]
+
+
+@settings(max_examples=120, deadline=None)
+@given(value=_SUBSTITUTION_TEXT, escaped=st.booleans())
+def test_spark_any_text_reads_back_through_spark(spark: Any, value: str, escaped: bool) -> None:
+    spark.conf.set("spark.sql.parser.escapedStringLiterals", str(escaped).lower())
+    literal = quote_string_literal_for("databricks", value)
+    frame = spark.sql(f"SELECT {literal} AS v, 1 AS marker")  # nosec B608
+    rows = frame.collect()
+    assert frame.columns == ["v", "marker"] and len(rows) == 1
+    # With the setting on, Spark keeps each literal's text as written, escapes included.
+    assert rows[0][0] == _spark_read(literal, escaped=escaped)
 
 
 @pytest.mark.skipif(not _SPARK, reason="set FLUID_TEST_PYSPARK=1 with pyspark and Java installed")

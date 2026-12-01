@@ -78,9 +78,11 @@ def sql_name(dialect: str, name: str) -> str:
     return quote_identifier_for(dialect, name)
 
 
-def sql_literal(dialect: str, value: str) -> str:
-    """``value`` as a string literal of ``dialect``."""
-    return quote_string_literal_for(dialect, value)
+def sql_literal(dialect: str, value: str, *, single_token: bool = False) -> str:
+    """``value`` as a string literal of ``dialect``. ``single_token`` for a place that takes
+    exactly one literal, such as a typed literal (``DATE '...'``): see
+    :func:`~fluid_build.providers._sql_safety.quote_string_literal_for`."""
+    return quote_string_literal_for(dialect, value, single_token=single_token)
 
 
 def exact_number_type(dialect: str, scale: Optional[int]) -> str:
@@ -323,7 +325,7 @@ class _Renderer:
         if isinstance(node, n.Null):
             return "NULL"
         if isinstance(node, n.Date):
-            return f"DATE {sql_literal(self.dialect, node.text)}"
+            return f"DATE {sql_literal(self.dialect, node.text, single_token=True)}"
         if isinstance(node, n.Column):
             return self.column_sql(node.relationship, node.name)
         if isinstance(node, n.Neg):
@@ -511,4 +513,4 @@ class _Renderer:
         return f"(CASE WHEN {k} BETWEEN {low} AND {high} THEN {k} END)"
 
     def date_literal(self, text: str) -> str:
-        return f"DATE {sql_literal(self.dialect, text)}"
+        return f"DATE {sql_literal(self.dialect, text, single_token=True)}"
