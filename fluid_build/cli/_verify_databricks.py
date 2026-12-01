@@ -1247,7 +1247,12 @@ def verify_databricks_expose(
         tables, jobs = managed_objects(resolved, os.environ)
         owner_alerts = [a for a in managed_alerts(resolved, os.environ) if a.expose_id == expose_id]
     except UnsupportedBindingError as exc:
-        return _error(f"{exc} ({exc.kind})", remediation=tuple(exc.remediation))
+        # An emitter refusal repeats contract values, ``{{ env.X }}`` ones resolved from
+        # the environment included: name its kind, and let fluid validate give the reason.
+        return _error(
+            f"fluid apply refuses this contract ({exc.kind}); run fluid validate on it for "
+            "the reason"
+        )
     except Exception as exc:  # noqa: BLE001 — the emitter's refusal is the result
         return _error(f"Could not work out what fluid apply provisions: {_failure(exc)}")
     table = next((t for t in tables if t.expose_id == expose_id), None)
