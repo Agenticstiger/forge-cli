@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a user of the workspace, or Databricks refuses the alert. An empty query result counts as an
   error, not as healthy: the query always returns one row, so an empty result means it is broken.
 
+- **`fluid doctor --contract ... --live` checks the Databricks identity.** It asks the workspace
+  who the credential is (`current_user.me()`, a read) with the credential `fluid apply` would
+  use, and turns the contract's Databricks identity row from "requires live proof" into
+  "exact", or "unsupported" with the refusal kind or the API error code (`PERMISSION_DENIED`).
+  The row never shows the identity or the API's message. Each HTTP attempt has the live
+  check's 10 s connect and read timeout, and no retry starts after 10 s. A credential problem
+  is reported first; without `databricks-sdk` the check is then skipped. Snowflake and
+  Confluent still have none.
+
 ### Changed
 
 - **`observability.onBreach[]` on a Databricks expose is refused unless it emails the owner.**

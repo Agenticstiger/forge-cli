@@ -49,6 +49,7 @@ import json
 import logging
 import os
 import platform as _platform
+import re
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field
@@ -120,9 +121,14 @@ _DBT_ADAPTERS = {
 
 #: Clouds ``--live`` has a read-only identity check for. The others stay
 #: ``requires-live-proof`` with the reason.
-_LIVE_IDENTITY = ("aws", "gcp")
+_LIVE_IDENTITY = ("aws", "gcp", "databricks")
 
 _MAX_TEXT = 2000
+
+#: A failure code forge repeats: a refusal kind (``databricks-host-unset``) or an API
+#: error code (``PERMISSION_DENIED``). databricks-sdk takes ``error_code`` from the
+#: response body, so any other text (a message, an escape sequence) is not repeated.
+_FIXED_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
 
 
@@ -1206,6 +1212,8 @@ def run_live_checks(
             rows.append(_check("aws-identity", _aws_identity))
         elif cloud == "gcp":
             rows.append(_check("gcp-identity", _gcp_identity))
+        elif cloud == "databricks":
+            rows.append(_check("databricks-identity", _databricks_identity))
         else:
             rows.append(
                 {
@@ -1266,6 +1274,12 @@ def _failure(exc: BaseException) -> str:
     ``GoogleAPICallError.response`` is a ``requests.Response`` and its HTTP status is
     ``.code``. Anything else names the class alone."""
     code: Any = None
+    # A refused Databricks credential (``databricks-host-unset``), a Databricks API
+    # error (``PERMISSION_DENIED``): a code only when it has the shape of one.
+    for attr in ("kind", "error_code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, str) and _FIXED_CODE.fullmatch(value) and code is None:
+            code = value
     response = getattr(exc, "response", None)
     if isinstance(response, dict):
         error = response.get("Error")
@@ -1317,6 +1331,17 @@ def _gcp_identity() -> str:
 
     credentials.refresh(request)
     return "application default credentials refreshed"
+
+
+def _databricks_client() -> Any:
+    from fluid_build.iac.providers.databricks_auth import workspace_client
+
+    return workspace_client(os.environ, timeout_s=_LIVE_TIMEOUT_S)
+
+
+def _databricks_identity() -> str:
+    _databricks_client().current_user.me()
+    return "current_user.me answered"
 
 
 def _backend_reachable(spec: str) -> str:

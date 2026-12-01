@@ -431,6 +431,23 @@ def sdk_config(env: Mapping[str, str]) -> Dict[str, Any]:
     return kwargs
 
 
+def workspace_client(env: Mapping[str, str], *, timeout_s: float) -> Any:
+    """A databricks-sdk ``WorkspaceClient`` that authenticates as :func:`sdk_config`
+    decides. Each HTTP attempt gets ``timeout_s`` as its connect and read timeout, and
+    no retry starts once ``timeout_s`` has passed, so a runner with no route out fails
+    instead of waiting. That is not a cap on the whole call: a server can send its
+    answer slowly or ask for a long ``Retry-After``, and the SDK sends its OAuth token
+    requests without a timeout. ``sdk_config`` runs first, so a credential problem is
+    refused as that before the SDK, the ``[databricks]`` extra, is imported."""
+    config = sdk_config(env)
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.config import Config
+
+    return WorkspaceClient(
+        config=Config(**config, http_timeout_seconds=timeout_s, retry_timeout_seconds=timeout_s)
+    )
+
+
 __all__ = [
     "PROFILE_SECRET_KEYS",
     "SECRET_ENV_VARS",
@@ -440,4 +457,5 @@ __all__ = [
     "resolve_workspace_auth",
     "sdk_config",
     "tofu_env_overlay",
+    "workspace_client",
 ]
