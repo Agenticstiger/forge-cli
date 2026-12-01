@@ -874,7 +874,7 @@ def compile_dbt_jobs(
     compiled = CompiledJobs()
     builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
     product = job_product(contract)
-    attribution_tags = tags_for("databricks", contract)
+    attribution_tags = tags_for("databricks", contract, compute=True)
     for index, build in enumerate(contract.get("builds") or []):
         if not isinstance(build, Mapping) or not is_databricks_job_build(build):
             continue

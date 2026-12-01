@@ -148,7 +148,7 @@ def test_a_job_carries_the_full_key_set_and_the_old_spelling() -> None:
     contract = _dbt_job()
     (job,) = _emit(contract)["databricks_job"].values()
     tags = job["tags"]
-    expected = keys.tags_for("databricks", contract)
+    expected = keys.tags_for("databricks", contract, compute=True)
     for key, value in expected.items():
         assert tags[key] == value
     assert tags[keys.KEY_PRODUCT_ID] == "sales.orders"
@@ -161,7 +161,7 @@ def test_a_pipeline_carries_the_full_key_set_and_the_old_spelling() -> None:
     contract = _lakeflow()
     (pipeline,) = _emit(contract)["databricks_pipeline"].values()
     tags = pipeline["tags"]
-    for key, value in keys.tags_for("databricks", contract).items():
+    for key, value in keys.tags_for("databricks", contract, compute=True).items():
         assert tags[key] == value
     assert tags["fluid_product"] == "sales.orders"
 
@@ -213,3 +213,34 @@ def test_without_an_environment_scope_the_env_key_is_absent_and_nothing_else_is_
     lines = classify_resources("databricks", resources, values)
     assert lines["unclassified"] == []
     assert all(line["missing"] == [] for line in lines["billable"])
+
+
+def _spaced(make) -> Dict[str, Any]:
+    contract = make()
+    contract["metadata"]["domain"] = "Customer Analytics / EMEA"
+    return contract
+
+
+@pytest.mark.parametrize(
+    "make,rtype", [(_dbt_job, "databricks_job"), (_lakeflow, "databricks_pipeline")]
+)
+def test_compute_tags_never_carry_a_space_or_a_slash(make, rtype: str) -> None:
+    """A job's or pipeline's tags land on cloud resource tags, which refuse spaces and ``/``."""
+    contract = _spaced(make)
+    (resource,) = _emit(contract)[rtype].values()
+    tags = resource["tags"]
+    assert tags[keys.KEY_DOMAIN] == "Customer_Analytics___EMEA"
+    for key, value in tags.items():
+        assert not set(" /") & set(value), (key, value)
+
+
+def test_unity_catalog_tags_keep_the_domain_as_written() -> None:
+    contract = _spaced(_base)
+    assignments = _emit(contract)["databricks_entity_tag_assignment"].values()
+    domain = [a["tag_value"] for a in assignments if a["tag_key"] == keys.KEY_DOMAIN]
+    assert domain and set(domain) == {"Customer Analytics / EMEA"}
+
+
+def test_the_compute_rule_keeps_letters_digits_and_the_allowed_marks() -> None:
+    assert keys.databricks_compute_value("a-b_c.d:e=f+g@h 1/2,3") == "a-b_c.d:e=f+g@h_1_2_3"
+    assert len(keys.databricks_compute_value("x" * 400)) == 256

@@ -39,7 +39,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple
 
 #: The key set, in the order it is written.
 KEY_PRODUCT_ID = "fluid_product_id"
@@ -205,8 +205,8 @@ def attribution_values(contract: Mapping[str, Any], env: Optional[str] = None) -
 
 #: AWS tag keys hold up to 128 characters and values up to 256, from letters, digits, spaces and
 #: ``_ . : / = + - @`` (ASCII ``@``). Python's ``\w`` is Unicode-aware and so is AWS: it accepts
-#: Unicode letters and digits, so those stay. Databricks custom tags land on AWS compute tags, so
-#: they follow the same rule.
+#: Unicode letters and digits, so those stay. Databricks Unity Catalog tags follow the same rule;
+#: Databricks compute tags are stricter (:func:`databricks_compute_value`).
 _AWS_DISALLOWED = re.compile(r"[^\w .:/=+\-@]", re.UNICODE)
 AWS_VALUE_MAX = 256
 #: GCP label values hold up to 63 characters from lowercase letters, digits, ``_`` and ``-``.
@@ -216,6 +216,10 @@ GCP_VALUE_MAX = 63
 SNOWFLAKE_VALUE_MAX = 256
 #: A Databricks tag value holds up to 256 characters.
 DATABRICKS_VALUE_MAX = 256
+#: Databricks compute tags (a job's or a pipeline's ``tags``) land on cloud resource tags, and the
+#: Databricks pages disagree on spaces and ``/`` (one says AWS refuses both, another allows them).
+#: Forge writes only what every page accepts: letters, digits and ``_ . : = + - @``.
+_COMPUTE_DISALLOWED = re.compile(r"[^\w.:=+\-@]", re.UNICODE)
 
 
 def aws_value(value: Any) -> str:
@@ -236,6 +240,11 @@ def snowflake_value(value: Any) -> str:
 def databricks_value(value: Any) -> str:
     """``value`` as a Databricks tag value: AWS characters, at most 256."""
     return _AWS_DISALLOWED.sub("_", str(value))[:DATABRICKS_VALUE_MAX]
+
+
+def databricks_compute_value(value: Any) -> str:
+    """``value`` as a Databricks compute-tag value: no space and no ``/``, at most 256."""
+    return _COMPUTE_DISALLOWED.sub("_", str(value))[:DATABRICKS_VALUE_MAX]
 
 
 _VALUE_RULES = {
@@ -305,20 +314,29 @@ def _legacy_value(spelling: LegacySpelling, values: AttributionValues) -> str:
     return values.product_id
 
 
-def legacy_tags(cloud: str, values: AttributionValues) -> Dict[str, str]:
+def _rule(cloud: str, compute: bool) -> Callable[[Any], str]:
+    return databricks_compute_value if compute and cloud == "databricks" else _VALUE_RULES[cloud]
+
+
+def legacy_tags(cloud: str, values: AttributionValues, *, compute: bool = False) -> Dict[str, str]:
     """The deprecated spellings ``cloud`` still carries, with the values forge gave them."""
     if values.product_id is None:
         return {}
-    rule = _VALUE_RULES[cloud]
+    rule = _rule(cloud, compute)
     return {s.key: rule(_legacy_value(s, values)) for s in LEGACY_SPELLINGS if s.cloud == cloud}
 
 
 # --------------------------------------------------------------------------- the key sets
 
 
-def canonical_tags(cloud: str, values: AttributionValues) -> Dict[str, str]:
-    """The key set of ``values`` written under ``cloud``'s rules, without the old spellings."""
-    rule = _VALUE_RULES[cloud]
+def canonical_tags(
+    cloud: str, values: AttributionValues, *, compute: bool = False
+) -> Dict[str, str]:
+    """The key set of ``values`` written under ``cloud``'s rules, without the old spellings.
+
+    ``compute`` selects Databricks' compute-tag rule (a job or a pipeline) over the Unity Catalog one.
+    """
+    rule = _rule(cloud, compute)
     out = {key: rule(value) for key, value in values.as_dict().items()}
     if cloud == "snowflake":
         return {snowflake_tag_name(key): value for key, value in out.items()}
@@ -331,6 +349,7 @@ def tags_for(
     env: Optional[str] = None,
     *,
     legacy: bool = True,
+    compute: bool = False,
 ) -> Dict[str, str]:
     """The tags (labels, custom tags) one resource of ``contract`` carries on ``cloud``.
 
@@ -339,9 +358,9 @@ def tags_for(
     if cloud not in _VALUE_RULES:
         raise ValueError(f"no attribution rules for cloud {cloud!r}; known: {', '.join(CLOUDS)}")
     values = attribution_values(contract, env)
-    out = canonical_tags(cloud, values)
+    out = canonical_tags(cloud, values, compute=compute)
     if legacy:
-        out.update(legacy_tags(cloud, values))
+        out.update(legacy_tags(cloud, values, compute=compute))
     return out
 
 
@@ -361,8 +380,15 @@ def snowflake_tags(contract: Mapping[str, Any], env: Optional[str] = None) -> Di
 
 
 def databricks_tags(contract: Mapping[str, Any], env: Optional[str] = None) -> Dict[str, str]:
-    """:func:`tags_for` on Databricks: custom tag keys and values."""
+    """:func:`tags_for` on Databricks: Unity Catalog tag keys and values."""
     return tags_for("databricks", contract, env)
+
+
+def databricks_compute_tags(
+    contract: Mapping[str, Any], env: Optional[str] = None
+) -> Dict[str, str]:
+    """:func:`tags_for` on Databricks compute (a job, a pipeline): the stricter compute-tag rule."""
+    return tags_for("databricks", contract, env, compute=True)
 
 
 def key_set(
@@ -413,6 +439,8 @@ __all__ = [
     "aws_tags",
     "aws_value",
     "canonical_tags",
+    "databricks_compute_tags",
+    "databricks_compute_value",
     "databricks_tags",
     "databricks_value",
     "command_environment",

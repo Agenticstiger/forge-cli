@@ -873,7 +873,7 @@ def compile_lakeflow_pipelines(
     compiled = CompiledPipelines()
     resolve = resolve or workspace_reference_resolver(contract)
     product = job_product(contract)
-    attribution_tags = tags_for("databricks", contract)
+    attribution_tags = tags_for("databricks", contract, compute=True)
     by_expose = {table.expose_id: table for table in tables}
     published: Dict[str, str] = {}
     for index, build in enumerate(contract.get("builds") or []):
