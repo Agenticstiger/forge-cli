@@ -262,16 +262,16 @@ class ProviderActionParser:
             sanitized = re.sub(r"[^a-z0-9_-]", "_", str(value).lower())
             return sanitized[:63] if sanitized else ""
 
-        from ...attribution.keys import KEY_DOMAIN, tags_for
+        from ...attribution.keys import CLOUDS, tags_for
 
-        # A GCP target carries the registry's key set; other targets keep the generic
-        # contract-id label, with the domain written under the registry's key name.
-        attribution = dict(tags_for("gcp", contract)) if is_gcp_target else {}
+        # Every target carries the registry's key set under its own cloud's rules, the same keys
+        # the plan's attribution block lists. A target that is no cloud (local, a stream) takes
+        # the AWS rule: values as written, lower-case keys.
+        cloud = "gcp" if is_gcp_target else (platform_lc if platform_lc in CLOUDS else "aws")
+        attribution = dict(tags_for(cloud, contract))
         labels: Dict[str, str] = {}
 
         # Contract-level labels
-        if contract.get("id") and not is_gcp_target:
-            labels["fluid_contract_id"] = sanitize_label_value(contract["id"])
         if contract.get("name"):
             labels["fluid_contract_name"] = sanitize_label_value(contract["name"])
 
@@ -280,8 +280,6 @@ class ProviderActionParser:
             labels["fluid_layer"] = sanitize_label_value(metadata["layer"])
         if metadata.get("productType"):
             labels["fluid_product_type"] = sanitize_label_value(metadata["productType"])
-        if metadata.get("domain") and not is_gcp_target:
-            labels[KEY_DOMAIN] = sanitize_label_value(metadata.get("domain", ""))
         if metadata.get("owner", {}).get("team"):
             labels["fluid_team"] = sanitize_label_value(metadata["owner"]["team"])
 

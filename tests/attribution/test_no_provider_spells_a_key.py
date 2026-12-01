@@ -24,7 +24,11 @@ PACKAGE = Path(__file__).resolve().parents[2] / "fluid_build"
 #: Lower-case spellings, checked everywhere. The upper-case ones (``FLUID_PRODUCT_ID``...) are
 #: Snowflake tag names, checked in the Snowflake modules: elsewhere ``FLUID_ENV`` and
 #: ``FLUID_CONTRACT_ID`` are environment variable names.
-LOWER = {k for k in (*keys.CANONICAL_KEYS, *keys.LEGACY_KEY_NAMES) if k == k.lower()}
+LOWER = {
+    k
+    for k in (*keys.CANONICAL_KEYS, *keys.LEGACY_KEY_NAMES, keys.GCP_SERVICE_DOMAIN_LABEL)
+    if k == k.lower()
+}
 UPPER = {k.upper() for k in keys.CANONICAL_KEYS} | {
     k for k in keys.LEGACY_KEY_NAMES if k == k.upper()
 }
@@ -35,10 +39,8 @@ ALLOWED: Dict[str, Set[str]] = {
     "build_runners/catalog_registrars/datahub.py": {"fluid_domain", "fluid_contract"},
     "build_runners/catalog_registrars/openmetadata.py": {"fluid_domain", "fluid_contract"},
     "providers/catalogs/fluid_cc/provider.py": {"fluid_contract_id", "fluid_env"},
-    # The Glue table parameter that holds the contract document, and the generic label of a
-    # non-GCP target in the action parser.
+    # The Glue table parameter that holds the contract document.
     "iac/providers/aws.py": {"fluid_contract"},
-    "forge/core/provider_actions.py": {"fluid_contract_id"},
     # The deprecated Databricks tag the build runners read to find a job or a pipeline.
     "iac/providers/databricks_jobs.py": {"fluid_product"},
     "spark/names.py": {"fluid_product"},

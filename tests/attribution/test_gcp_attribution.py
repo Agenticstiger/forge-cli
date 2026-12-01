@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Tuple
 
 import pytest
 
+from fluid_build.attribution import keys
 from fluid_build.attribution.carriers import CANNOT_CARRY, CARRIERS, FIELD_LABELS
 from fluid_build.attribution.keys import (
     KEY_DOMAIN,
@@ -205,8 +206,17 @@ def test_a_scheduled_service_keeps_its_hyphenated_domain_label():
     services = [a for a in _schedule_actions(contract) if a.get("op") == "run.ensure_service"]
     assert services
     for action in services:
-        assert action["labels"]["fluid-domain"] == contract["metadata"]["domain"]
+        assert action["labels"]["fluid-domain"] == keys.gcp_value(contract["metadata"]["domain"])
         assert action["labels"]["managed-by"] == "fluid-forge"
     bare = {k: v for k, v in contract.items() if k != "metadata"}
     bare_services = [a for a in _schedule_actions(bare) if a.get("op") == "run.ensure_service"]
     assert all(a["labels"]["fluid-domain"] == "unknown" for a in bare_services)
+
+
+def test_the_hyphenated_domain_label_follows_gcps_rule_and_the_registrys_domain():
+    """Not raw: it is lower-cased and sanitised, and a top-level ``domain`` counts."""
+    top_level = {"id": "gold.parks", "domain": "Parks & Gardens", "metadata": {}}
+    assert keys.gcp_service_domain_label(top_level) == {"fluid-domain": "parks___gardens"}
+    nested = {"id": "gold.parks", "metadata": {"domain": "Parks Dept"}}
+    assert keys.gcp_service_domain_label(nested) == {"fluid-domain": "parks_dept"}
+    assert keys.gcp_service_domain_label({"id": "gold.parks"}) == {"fluid-domain": "unknown"}

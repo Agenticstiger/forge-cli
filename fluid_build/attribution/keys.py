@@ -384,6 +384,22 @@ def databricks_tags(contract: Mapping[str, Any], env: Optional[str] = None) -> D
     return tags_for("databricks", contract, env)
 
 
+#: The label the scheduled Cloud Run service has always carried its domain under (hyphenated,
+#: unlike the registry's ``fluid_domain``), kept so a bill line joined on it keeps matching.
+GCP_SERVICE_DOMAIN_LABEL = "fluid-domain"
+GCP_SERVICE_DOMAIN_UNKNOWN = "unknown"
+
+
+def gcp_service_domain_label(contract: Mapping[str, Any]) -> Dict[str, str]:
+    """``{"fluid-domain": <domain>}`` under GCP's label rule, ``unknown`` when there is none.
+
+    The domain is the registry's: the top-level ``domain``, else ``metadata.domain``.
+    """
+    domain = attribution_values(contract).domain
+    value = gcp_value(domain) if domain else GCP_SERVICE_DOMAIN_UNKNOWN
+    return {GCP_SERVICE_DOMAIN_LABEL: value}
+
+
 def databricks_compute_tags(
     contract: Mapping[str, Any], env: Optional[str] = None
 ) -> Dict[str, str]:
@@ -439,6 +455,9 @@ __all__ = [
     "aws_tags",
     "aws_value",
     "canonical_tags",
+    "GCP_SERVICE_DOMAIN_LABEL",
+    "GCP_SERVICE_DOMAIN_UNKNOWN",
+    "gcp_service_domain_label",
     "databricks_compute_tags",
     "databricks_compute_value",
     "databricks_tags",

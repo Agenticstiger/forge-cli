@@ -13,7 +13,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
-from ....attribution.keys import tags_for
+from ....attribution.keys import gcp_service_domain_label, tags_for
 from ..util.logging import format_event
 from ..util.names import normalize_job_name
 
@@ -257,7 +257,7 @@ def _plan_scheduler_job(
             "labels": {
                 **tags_for("gcp", contract),
                 # Kept as before: a bill line joined on it keeps matching.
-                "fluid-domain": contract.get("metadata", {}).get("domain", "unknown"),
+                **gcp_service_domain_label(contract),
                 "managed-by": "fluid-forge",
             },
             "service_account": properties.get("service_account"),
