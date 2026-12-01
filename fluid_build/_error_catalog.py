@@ -1200,6 +1200,50 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "test_results_alert_needs_table": (
+        [
+            "--results-alert watches the --results-table table: pass both",
+        ],
+        None,
+    ),
+    "test_results_alert_invalid": (
+        [
+            "Give a workspace folder, e.g. --results-alert /Workspace/Shared/fluid/alerts",
+            "The folder must start with / and have no empty, . or .. parts",
+        ],
+        None,
+    ),
+    "test_results_alert_needs_owner": (
+        [
+            "The alert emails metadata.owner.email: set it to one address that is a user of "
+            + "this workspace",
+            "Or drop --results-alert",
+        ],
+        None,
+    ),
+    "test_results_alert_duplicate": (
+        [
+            "More than one alert of this name sits in that folder, so nothing was changed",
+            "Move all but one of them to the trash in the workspace, then rerun fluid test",
+        ],
+        None,
+    ),
+    "test_results_alert_list_too_long": (
+        [
+            "The workspace holds more alerts than forge reads, so it cannot tell whether this "
+            + "one exists, and it created nothing",
+            "Move alerts you no longer need to the trash, then rerun fluid test",
+        ],
+        None,
+    ),
+    "test_results_alert_failed": (
+        [
+            "The results were written; only the alert step failed",
+            "metadata.owner.email must be a user of this workspace, and this identity needs "
+            + "CAN USE on DATABRICKS_WAREHOUSE_ID",
+        ],
+        None,
+    ),
     # ── apply safety gates ─────────────────────────────────────────────────
     "iceberg_catalog_move_blocked": (
         [

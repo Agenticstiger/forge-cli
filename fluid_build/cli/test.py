@@ -121,7 +121,8 @@ Examples:
   # table and an AI/BI dashboard over it
   fluid test contract.fluid.yaml --env databricks --output junit \
       --output-file results.xml --results-table ops.dq.fluid_test_results \
-      --results-dashboard "/Workspace/Shared/fluid/Data quality"
+      --results-dashboard "/Workspace/Shared/fluid/Data quality" \
+      --results-alert /Workspace/Shared/fluid/alerts
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -252,12 +253,25 @@ Examples:
             "published without embedded credentials, so viewers need SELECT on the table."
         ),
     )
+    p.add_argument(
+        "--results-alert",
+        metavar="WORKSPACE_FOLDER",
+        help=(
+            "With --results-table: keep one SQL alert per product in this workspace folder, "
+            "e.g. /Workspace/Shared/fluid/alerts. It emails metadata.owner.email when the "
+            "product's latest run has failed checks. Created on first use and updated when "
+            "its definition changed (edits made in the workspace are replaced); an alert you "
+            "paused stays paused. The owner must be a user of the workspace."
+        ),
+    )
 
     p.set_defaults(cmd=COMMAND, func=run)
 
 
-def _write_results(report, contract, results_table: str, results_dashboard) -> None:
-    """Append the run to the results table, then keep the dashboard over it."""
+def _write_results(
+    report, contract, results_table: str, results_dashboard, results_alert=None
+) -> None:
+    """Append the run to the results table, then keep the dashboard and the alert over it."""
     from ._test_results_databricks import parse_results_table, write_results
 
     write_results(report, contract, results_table)
@@ -265,12 +279,28 @@ def _write_results(report, contract, results_table: str, results_dashboard) -> N
         from ._test_dashboard_databricks import ensure_dashboard
 
         ensure_dashboard(results_dashboard, parse_results_table(results_table))
+    if results_alert:
+        from ._test_alert_databricks import ensure_alert
+
+        ensure_alert(
+            results_alert,
+            parse_results_table(results_table),
+            contract,
+            product_id=report.contract_id,
+        )
 
 
 def _results_options(args: argparse.Namespace, contract_path: Path):
-    """``(table, dashboard path)`` of the results flags, checked before any test runs."""
+    """``(table, dashboard path, alert folder)`` of the results flags, checked before any test runs."""
     table = getattr(args, "results_table", None)
     dashboard = getattr(args, "results_dashboard", None)
+    alert = getattr(args, "results_alert", None)
+    if alert and not table:
+        raise CLIError(
+            2,
+            "test_results_alert_needs_table",
+            {"results_alert": alert, "fix": "add --results-table CATALOG.SCHEMA.TABLE"},
+        )
     if dashboard and not table:
         raise CLIError(
             2,
@@ -315,7 +345,15 @@ def _results_options(args: argparse.Namespace, contract_path: Path):
         from ._test_dashboard_databricks import parse_dashboard_path
 
         parse_dashboard_path(dashboard)
-    return table, dashboard
+    if alert:
+        from ._test_alert_databricks import parse_alert_folder, require_owner
+
+        parse_alert_folder(alert)
+        # The recipient is checked here, from the contract as written, so a missing
+        # address fails before any test runs; the write step checks the run's own.
+        if isinstance(written, dict):
+            require_owner(written, alert)
+    return table, dashboard, alert
 
 
 # ======================================================================
@@ -333,7 +371,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         raise CLIError(1, "contract_file_not_found", {"path": str(contract_path)})
 
     # A malformed results flag fails before any check runs (or any compute starts).
-    results_table, results_dashboard = _results_options(args, contract_path)
+    results_table, results_dashboard, results_alert = _results_options(args, contract_path)
 
     # Soda engine dispatch — generates SodaCL from the contract's quality
     # block and shells out to the user's installed `soda` binary. Skipped
@@ -399,7 +437,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # --- results table + dashboard (Unity Catalog). After the report is out,
     # so a JUnit file exists even when the write fails. ---
     if results_table:
-        _write_results(report, validator.contract or {}, results_table, results_dashboard)
+        _write_results(
+            report, validator.contract or {}, results_table, results_dashboard, results_alert
+        )
 
     # --- exit code ---
     if not report.is_valid():
