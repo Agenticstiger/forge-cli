@@ -285,21 +285,25 @@ def test_the_two_goldens_hold_the_same_block_for_the_same_contract():
     assert plan == manifest
 
 
-def test_the_attribution_modules_stay_off_the_cold_path():
-    """``fluid --help`` imports no attribution module, so the registry and the block builder
-    cost nothing until a command that writes keys runs. The wider guarantee, a module ceiling
-    and the forbidden heavy SDKs, is ``tests/perf/test_startup_budget.py``."""
+def test_the_block_builder_and_its_schema_stay_off_the_cold_path():
+    """``fluid --help`` loads the registry (``attribution.keys`` and ``carriers``, standard
+    library only: the IaC providers the parser already imports use them) but not the block
+    builder, and no ``jsonschema``. The module ceiling and the forbidden heavy SDKs are
+    ``tests/perf/test_startup_budget.py``."""
     import os
     import subprocess
     import sys
 
     code = (
-        "import sys, fluid_build.cli as c\n"
+        "import sys, fluid_build\n"
+        "import fluid_build.cli as c\n"
+        "assert fluid_build.__file__.startswith(sys.argv[1]), fluid_build.__file__\n"
         "c.build_parser()\n"
-        "print(','.join(sorted(m for m in sys.modules if m.startswith('fluid_build.attribution'))))\n"
+        "bad = [m for m in ('fluid_build.attribution.block', 'jsonschema') if m in sys.modules]\n"
+        "print(','.join(bad))\n"
     )
     out = subprocess.run(
-        [sys.executable, "-I", "-c", code],
+        [sys.executable, "-c", code, str(REPO)],
         capture_output=True,
         text=True,
         check=True,
