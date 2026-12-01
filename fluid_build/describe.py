@@ -72,12 +72,15 @@ def _describe_action(action: argparse.Action) -> Dict[str, Any]:
     default = action.default
     if default is argparse.SUPPRESS or not isinstance(default, (str, int, float, bool, type(None))):
         default = None if default is argparse.SUPPRESS else str(default)
+    hidden = action.help is argparse.SUPPRESS
     return {
         "names": list(action.option_strings),  # [] for a positional
         "dest": action.dest,
         "positional": not action.option_strings,
         "required": bool(getattr(action, "required", False)),
-        "help": action.help or "",
+        # argparse's hide-from-help sentinel is not help text: it becomes "" and ``hidden``.
+        "help": "" if hidden else (action.help or ""),
+        "hidden": hidden,
         "choices": [str(c) for c in action.choices] if action.choices else None,
         "default": default,
         "metavar": action.metavar,
@@ -101,7 +104,10 @@ def _command_tree(parser: argparse.ArgumentParser, _depth: int = 0) -> Dict[str,
         return {"options": options, "subcommands": subcommands}
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
-            helps = {a.dest: (a.help or "") for a in (action._choices_actions or [])}
+            helps = {
+                a.dest: ("" if a.help is argparse.SUPPRESS else (a.help or ""))
+                for a in (action._choices_actions or [])
+            }
             seen: Dict[int, str] = {}
             for name, sub in action.choices.items():
                 if id(sub) in seen:
