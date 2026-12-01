@@ -27,6 +27,11 @@ COMMAND = "profile"
 
 _DESCRIPTION = """\
 Write an output-checked profile of an expose's records, read where they live.
+
+A profile leaves the data owner, so by default it is a release under differential
+privacy (--privacy-unit, below). The output-checked profile this section describes
+holds no such guarantee: it is written only with --allow-non-dp-release, which the
+report names.
 Several exposes of the data product go into one document: give each one its
 records as --source <exposeId>=<location> (and a database's table as --table
 <exposeId>=<table>); the document is then named after the contract's id.
@@ -210,15 +215,17 @@ is made or implied: read the document before you share it.
 
 _EPILOG = """\
 # a Parquet or CSV file, or a FLUX committed slice (.ndjson)
-fluid profile contract.fluid.yaml --expose orders --source ./orders.parquet
+fluid profile contract.fluid.yaml --expose orders --source ./orders.parquet \\
+    --allow-non-dp-release
 fluid profile contract.fluid.yaml --expose orders --source ./slice.ndjson \\
-    --out orders.profile.json
+    --out orders.profile.json --allow-non-dp-release
 # a database table (the URI's password is never printed)
 fluid profile contract.fluid.yaml --expose orders \\
-    --source postgresql://db.internal:5432/sales --table public.orders
+    --source postgresql://db.internal:5432/sales --table public.orders \\
+    --allow-non-dp-release
 # the whole data product in one document: one --source <exposeId>=<location> each
 fluid profile contract.fluid.yaml --source customers=./customers.csv \\
-    --source orders=./orders.parquet --out product.profile.json
+    --source orders=./orders.parquet --out product.profile.json --allow-non-dp-release
 
 # Only aggregates leave: a count under 10 or a zero is withheld, counts are rounded
 # to 5, a sum 2 records dominate is withheld, and a min, max or quantile is shown only
@@ -240,12 +247,12 @@ fluid profile contract.fluid.yaml --source customers=./customers.csv \\
 fluxsim init payment-bundle --contract contract.fluid.yaml
 fluid profile contract.fluid.yaml --request payment-bundle.profile-request.yml \\
     --source customers=./customers.csv --source orders=./orders.parquet \\
-    --out product.profile.json
+    --out product.profile.json --allow-non-dp-release
 
 # answer a Simulation's fidelity block: the bundle directory `fluxsim init` wrote holds
 # the Simulation and the contract; the grid is the block's, so leave --fractional-bits out
 fluid profile payment-bundle/payment.fluid.yml --expose payment --source ./slice.ndjson \\
-    --bundle payment-bundle --out payment.profile.json
+    --bundle payment-bundle --out payment.profile.json --allow-non-dp-release
 """
 
 
@@ -372,6 +379,15 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         ),
     )
     p.add_argument("--env", help="environment overlay to apply to the contract first")
+    p.add_argument(
+        "--allow-non-dp-release",
+        action="store_true",
+        help=(
+            "write the output-checked profile, which holds no differential privacy guarantee; "
+            "without it, a profile is a private release (--privacy-unit) and a call without "
+            "one is refused before any record is read. Not with the private release's flags"
+        ),
+    )
     from fluid_build.cli import _profile_release
 
     _profile_release.add_flags(p)
@@ -429,6 +445,43 @@ def _refuse_before_reading(args: argparse.Namespace) -> None:
             },
         )
     _refuse_timings_with_release(args)
+    _refuse_without_formal_privacy(args)
+
+
+def _refuse_without_formal_privacy(args: argparse.Namespace) -> None:
+    """Refuse --allow-non-dp-release beside a private release's flags."""
+    from fluid_build.cli import _profile_release
+
+    if _profile_release.wanted(args) and getattr(args, "allow_non_dp_release", False):
+        raise _refusal(
+            "profile_non_dp_with_release",
+            "--allow-non-dp-release writes the output-checked profile, and the private "
+            "release's flags ask for a release under differential privacy",
+            {
+                "read": "nothing: no record was read",
+                "next": "leave out --allow-non-dp-release, or the private release's flags",
+            },
+        )
+
+
+def _refuse_non_dp_unless_allowed(args: argparse.Namespace) -> None:
+    """Refuse the output-checked profile unless --allow-non-dp-release asks for it: a profile
+    leaves the data owner, so it is a release under differential privacy by default."""
+    if getattr(args, "allow_non_dp_release", False):
+        return
+    raise _refusal(
+        "profile_needs_formal_privacy",
+        "a profile leaves the data owner, so it is a release under differential privacy "
+        "by default, and no --privacy-unit is given",
+        {
+            "read": "nothing: no record was read",
+            "next": (
+                "release it with --request, --privacy-unit, --rho and --release-record; "
+                "or, to write the output-checked profile with no differential privacy "
+                "guarantee, give --allow-non-dp-release"
+            ),
+        },
+    )
 
 
 def _read_request(
@@ -483,6 +536,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 "next": "give --request, or leave --row-floor out",
             },
         )
+    _refuse_non_dp_unless_allowed(args)
     try:
         backend = _stats.load_backend()
     except _stats.StatisticsUnavailable as exc:
@@ -972,6 +1026,11 @@ def _report(
     A profile of several exposes names each line about a table by its expose. *request* is
     the file name of the request the profile answers and whether its contract digest matched.
     """
+    say(
+        "Released without differential privacy (--allow-non-dp-release): the output checks "
+        "alone stand between the records and this profile.",
+        soft_wrap=True,
+    )
     if request is not None:
         say(
             f"The profile answers the request {request[0]}: "
