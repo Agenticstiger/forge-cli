@@ -1197,6 +1197,13 @@ def writes_since(fake: "FakeDatabricks", start: int) -> List[Tuple[str, str]]:
 
 
 # ---------------------------------------------------------------------- the server
+class _Server(ThreadingHTTPServer):
+    # The stdlib backlog of 5 overflows when tofu refreshes about ten resources at once.
+    # Linux drops the SYN and the client retries; macOS answers with a reset, which the
+    # provider reports as a broken pipe. ``fluid_build.testing.http_fake`` sets the same.
+    request_queue_size = 128
+
+
 class FakeDatabricks:
     def __init__(
         self,
@@ -1291,7 +1298,7 @@ class FakeDatabricks:
         self._job_seq = 0
         self._object_ids: Dict[str, int] = {}  # workspace path -> object_id
         self._lock = threading.RLock()
-        self._server: Optional[ThreadingHTTPServer] = None
+        self._server: Optional[_Server] = None
         self._thread: Optional[threading.Thread] = None
         # (method, regex, handler(match, query, body)) -- first match wins
         self.routes: List[Tuple[str, "re.Pattern[str]", Callable[..., Tuple[int, Any]]]] = []
@@ -1349,7 +1356,7 @@ class FakeDatabricks:
             def do_DELETE(self) -> None:
                 self._handle("DELETE")
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self._server = _Server(("127.0.0.1", port), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         return self
