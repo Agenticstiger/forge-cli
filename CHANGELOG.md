@@ -27,8 +27,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resource that cannot carry them with the reason. In `plan.json` it sits under `planDigest`. In
   `MANIFEST.json` it sits outside the merkle root, so no bundle digest moves.
   `fluid describe --self --json` reports, per provider, which resource types carry the keys.
+- **A Databricks product's owner is emailed when Databricks judges one of its tables unhealthy.**
+  Each expose that asks for data quality monitoring (a freshness or completeness SLO, block or
+  rule), in a contract with `metadata.owner.email`, gets a `databricks_alert_v2`. Every hour it
+  reads the table's latest verdict in `system.data_quality_monitoring.table_results` and emails
+  the owner when the verdict is Unhealthy, again daily while it stays so, and on recovery. A dbt
+  job with no `execution.notifications` now emails the owner when a run fails. `fluid verify`
+  reports the alert as the `owner_alerts` dimension: it fails when the alert is missing, paused,
+  emailing someone else or unable to evaluate (with the GRANT an admin runs), and warns when the
+  table is in breach. The alert runs as the apply's identity, which needs SELECT on that system
+  table from an account admin; forge-cli never grants on `system`. `metadata.owner.email` must be
+  a user of the workspace, or Databricks refuses the alert. An empty query result counts as an
+  error, not as healthy: the query always returns one row, so an empty result means it is broken.
 
 ### Changed
+
+- **`observability.onBreach[]` on a Databricks expose is refused unless it emails the owner.**
+  It used to validate and do nothing. An entry that emails `metadata.owner.email` is mapped onto
+  the owner alert. A Slack, webhook, PagerDuty or custom entry, or an email to another address,
+  is now refused at `fluid validate` and apply, naming its index. A `metadata.owner.email` with
+  whitespace, a control character or no single `@` is refused where Databricks would send to it.
 
 - **What the keys add to a resource, and what they leave alone.**
   - Snowflake gains one `snowflake_tag` per key and `snowflake_tag_association` resources on the
@@ -136,6 +154,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DATABRICKS_TOKEN_AUDIENCE`, `DATABRICKS_AZURE_RESOURCE_ID`, `DATABRICKS_CLIENT_ID`, ...);
   tuning and the warehouse or cluster id stay settable. A config file that is not a regular file
   (a FIFO, a terminal) or is over 1 MiB is refused instead of read.
+
+- **A PostgreSQL string literal reads back as its value with `standard_conforming_strings` off.**
+  forge wrote a plain `'...'` literal for PostgreSQL, and a server whose operator turned that
+  setting off (allowed up to PostgreSQL 18) reads a backslash there as an escape: a value ending
+  in a backslash ended the literal early, and the rest of the value was read as SQL. A value
+  holding a backslash is now an `E'...'` string with its backslashes and quotes doubled and every
+  non-ASCII character written as a `\uXXXX` code point, which reads the same on every setting
+  and in every client encoding; any other value keeps its plain literal. On a server older than
+  PostgreSQL 13 whose encoding is not UTF8, or on a SQL_ASCII server, such a value with a
+  non-ASCII character is an error.
+  This reaches the dbt `accepted_values` tests, the quality engine's patterns and value lists,
+  and data rules on PostgreSQL. Spark SQL and Databricks keep their literal.
 
 ## [0.43.1] — 2026-11-28
 

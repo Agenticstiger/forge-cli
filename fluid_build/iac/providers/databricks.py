@@ -218,6 +218,7 @@ from ..principals import (
 )
 from ..provider_match import canonical_cloud, is_cloud
 from ..versions import required_providers
+from . import databricks_alerts as _alerts
 from . import databricks_metrics as _metric_views
 from . import databricks_vacated as _vacated
 from .databricks_access import TableEnforcement, compile_enforcement
@@ -237,6 +238,7 @@ from .databricks_jobs import (
     DbtJob,
     compile_dbt_jobs,
     dbt_written_exposes,
+    job_product,
     run_as_allowlist,
 )
 from .databricks_keys import (
@@ -417,6 +419,8 @@ class _Compiled:
     metric_views: _metric_views.MetricViews = field(default_factory=_metric_views.MetricViews)
     #: The data quality monitor emitted per schema (``databricks_quality.py``).
     monitors: List[SchemaMonitor] = field(default_factory=list)
+    #: The owner breach alert emitted per monitored expose (``databricks_alerts.py``).
+    owner_alerts: List[_alerts.OwnerAlert] = field(default_factory=list)
     #: The Lakeflow pipelines, and the full names of the tables a pipeline owns.
     pipelines: List[LakeflowPipeline] = field(default_factory=list)
     lakeflow_written: List[str] = field(default_factory=list)
@@ -1485,12 +1489,14 @@ def _compile(
         contract, _tables_before_build(compiled), privileges, refusals, compiled.warnings
     )
     _emit_quality_monitors(compiled, cid)
+    owner = _emit_owner_alerts(compiled, contract, cid, warehouse)
     compiled.warnings.extend(_pipeline_table_warnings(compiled, contract))
     jobs = compile_dbt_jobs(
         contract,
         compiled.tables,
         warehouse,
         validating=validating,
+        owner_email=owner,
         run_as_allowed=run_as_allowlist(env),
         rebuild_script=_rebuild_scripts(compiled, contract, builds, key_lookup),
     )
@@ -1819,6 +1825,46 @@ def _emit_quality_monitors(compiled: _Compiled, cid: str) -> None:
             )
         )
         compiled.monitors.append(monitor)
+
+
+def _emit_owner_alerts(
+    compiled: _Compiled, contract: Mapping[str, Any], cid: str, warehouse: str
+) -> Optional[str]:
+    """An alert emailing ``metadata.owner.email`` per monitored expose
+    (``databricks_alerts.py``), keyed like the table it watches; the owner's address, which a
+    dbt job also emails on failure, or ``None``. A set address that cannot receive mail is
+    refused once, where anything would send to it."""
+    tables = _tables_before_build(compiled)
+    planned = _alerts.plan_alerts(
+        contract, job_product(contract), tables, compiled.refusals, compiled.warnings
+    )
+    owner, problem = _alerts.owner_email(contract)
+    if problem is not None and (
+        any(monitoring_request(table.exposure) for table in tables)
+        or any(
+            is_databricks_job_build(build)
+            and (build.get("execution") or {}).get("notifications") is None
+            for build in contract.get("builds") or []
+            if isinstance(build, Mapping) and isinstance(build.get("execution") or {}, Mapping)
+        )
+    ):
+        compiled.refusals.append(_alerts.owner_email_refusal(problem))
+    for table in compiled.tables:
+        if table.full_name in compiled.lakeflow_written:
+            compiled.refusals.extend(_alerts.unwatched_refusals(table))
+    by_name = {table.full_name: table for table in tables}
+    for alert in planned:
+        try:
+            body = alert.body(warehouse)
+        except ValueError as exc:  # a control character in a name: the table refuses it too
+            compiled.refusals.append(
+                _refusal("alert-name", f"{by_name[alert.full_name].where}: {exc}", "Rename it.")
+            )
+            continue
+        key = _keys(cid, by_name[alert.full_name])[2]
+        _claim(compiled, _alerts.RESOURCE_TYPE, key, f"owner alert on {alert.full_name}", body)
+        compiled.owner_alerts.append(alert)
+    return owner
 
 
 def _emit_schema(compiled: _Compiled, table: _Table, cid: str, region: str) -> TofuExpr:
@@ -2999,7 +3045,11 @@ class DatabricksIacPlugin:
         """What the apply cannot do itself and someone must: ``USE CATALOG``; and the dbt jobs
         it creates paused until the tables they write are protected."""
         compiled = _compile(contract, os.environ)
-        notices = _use_catalog_notices(compiled) + monitor_notices(compiled.monitors)
+        notices = (
+            _use_catalog_notices(compiled)
+            + monitor_notices(compiled.monitors)
+            + _alerts.alert_notices(compiled.owner_alerts)
+        )
         certified = sorted(
             {
                 f"{full_name} ({value})"
@@ -3039,9 +3089,10 @@ class DatabricksIacPlugin:
         return notices
 
     def apply_failure_hints(self, address: str, detail: str = "") -> List[str]:
-        """The way on when ``tofu apply`` failed on ``address``: a data quality monitor
-        Databricks refused (``databricks_quality.failure_hints``); ``[]`` otherwise."""
-        return failure_hints(address)
+        """The way on when ``tofu apply`` failed on ``address``: a data quality monitor or an
+        owner alert Databricks refused (``databricks_quality.failure_hints``,
+        ``databricks_alerts.failure_hints``); ``[]`` otherwise."""
+        return failure_hints(address) + _alerts.failure_hints(address)
 
     def explain_plan_failure(
         self,
@@ -3351,6 +3402,7 @@ def planned_objects(contract: Mapping[str, Any]) -> List[Dict[str, Any]]:
         )
     actions.extend(compiled.metric_views.plan_actions())
     actions.extend(_monitor_actions(compiled.monitors))
+    actions.extend(_alerts.plan_actions(compiled.owner_alerts))
     actions.extend(_job_actions(compiled.jobs))
     actions.extend(_pipeline_actions(compiled.pipelines))
     if genie.space is not None:
@@ -3584,6 +3636,15 @@ def managed_objects(
     return tables, list(compiled.jobs)
 
 
+def managed_alerts(
+    contract: Mapping[str, Any], env: Optional[Mapping[str, str]] = None
+) -> List[_alerts.OwnerAlert]:
+    """The owner breach alerts the module manages for ``contract``, from the emitter's own
+    pass, so ``fluid verify`` checks exactly the alerts ``fluid apply`` creates."""
+    compiled = _compile(contract, os.environ if env is None else env, validating=True)
+    return list(compiled.owner_alerts)
+
+
 __all__ = [
     "COLUMN_MAPPING",
     "RETRY_TIMEOUT_SECONDS",
@@ -3591,6 +3652,7 @@ __all__ = [
     "DatabricksIacPlugin",
     "ManagedTable",
     "column_changes",
+    "managed_alerts",
     "managed_objects",
     "normalize_column_type",
     "validate_databricks_binding",

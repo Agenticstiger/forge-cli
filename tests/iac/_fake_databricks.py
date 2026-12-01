@@ -9,7 +9,9 @@ apply and import for a live object. It serves ``data.databricks_catalog``,
 Execution API), ``databricks_grant``, ``databricks_entity_tag_assignment`` (create, get,
 update, delete and the paginated list ``fluid verify`` reads, on a catalog, schema, table or
 column; ``tags``, ``tag_page_size``) and a schema's ``databricks_data_quality_monitor``
-(``quality_monitors``). A
+(``quality_monitors``), and SQL alerts, ``databricks_alert_v2`` (create, get, update by
+``update_mask``, trash and the paginated list ``fluid verify`` reads; ``alerts``,
+``alert_page_size``). A
 small SQL interpreter understands exactly the statements ``databricks_sql_table`` sends (CREATE
 [OR REPLACE] TABLE, ALTER TABLE ADD / DROP / RENAME / ALTER COLUMN, SET / UNSET TBLPROPERTIES,
 CLUSTER BY, COMMENT ON TABLE, DROP TABLE), and the statements forge-cli sends for a contract's
@@ -81,7 +83,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 NOT_FOUND = "NOT_FOUND"
@@ -1230,6 +1232,11 @@ class FakeDatabricks:
         # (object_type, object_id) -> the data quality monitor as the API serves it
         # (``/api/data-quality/v1/monitors``); object_id is a schema's schema_id
         self.quality_monitors: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # SQL alerts (Alerts V2) by id; a deleted one moves to ``trashed_alerts``
+        self.alerts: Dict[str, Dict[str, Any]] = {}
+        self.trashed_alerts: Dict[str, Dict[str, Any]] = {}
+        self.alert_page_size = 100
+        self._alert_seq = 0
         self.workspace_files: Dict[str, bytes] = {}  # workspace path -> content
         self.workspace_dirs: set = set()  # directories a workspace import / mkdirs created
         self.missing_parent_uploads: List[str] = []  # imports that met no parent folder
@@ -1591,6 +1598,12 @@ class FakeDatabricks:
         a("GET", r"/api/data-quality/v1/monitors/(schema|table)/([^/]+)", self._dqm_get)
         a("PATCH", r"/api/data-quality/v1/monitors/(schema|table)/([^/]+)", self._dqm_update)
         a("DELETE", r"/api/data-quality/v1/monitors/(schema|table)/([^/]+)", self._dqm_delete)
+        # -- SQL alerts (databricks-sdk-py service/sql.py AlertsV2API)
+        a("GET", r"/api/2\.0/alerts", self._alert_list)
+        a("POST", r"/api/2\.0/alerts", self._alert_create)
+        a("GET", r"/api/2\.0/alerts/([^/]+)", self._alert_get)
+        a("PATCH", r"/api/2\.0/alerts/([^/]+)", self._alert_update)
+        a("DELETE", r"/api/2\.0/alerts/([^/]+)", self._alert_trash)
         # ---- Genie spaces and their permissions (databricks-sdk-py service/dashboards.py, iam.py)
         a("GET", r"/api/2\.0/genie/spaces", self._genie_list)
         a("POST", r"/api/2\.0/genie/spaces", self._genie_create)
@@ -1680,6 +1693,88 @@ class FakeDatabricks:
         if self.quality_monitors.pop(key, None) is None:
             return self._dqm_missing(m.group(2))
         return 200, {}
+
+    # -- SQL alerts. Shapes from the Alerts V2 API reference (create, get, update with a required
+    # update_mask, trash, list with page_size and page_token); the server fills in the id, the
+    # owner, the run-as identity, the lifecycle state, the evaluation state and the effective
+    # notification settings, which the provider reads back as computed attributes.
+    def _alert_missing(self, alert_id: str) -> Tuple[int, Any]:
+        return _err(404, NOT_FOUND, f"Alert {alert_id} does not exist.")
+
+    def _alert_doc(self, alert: Mapping[str, Any]) -> Dict[str, Any]:
+        doc = copy.deepcopy(dict(alert))
+        notification = doc.get("evaluation", {}).get("notification")
+        if isinstance(notification, dict):
+            notification["effective_notify_on_ok"] = bool(notification.get("notify_on_ok"))
+            notification["effective_retrigger_seconds"] = int(
+                notification.get("retrigger_seconds") or 0
+            )
+        return doc
+
+    def _alert_create(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        for field in ("display_name", "query_text", "warehouse_id", "evaluation", "schedule"):
+            if not b.get(field):
+                return _err(400, "INVALID_PARAMETER_VALUE", f"Missing required field: {field}")
+        with self._lock:
+            self._alert_seq += 1
+            alert_id = f"0f1e2d3c-0000-4000-8000-{self._alert_seq:012d}"
+        alert = copy.deepcopy(dict(b))
+        alert.update(
+            {
+                "id": alert_id,
+                "owner_user_name": _USER,
+                "effective_run_as": {"user_name": _USER},
+                "lifecycle_state": "ACTIVE",
+                "create_time": "2026-11-30T00:00:00Z",
+                "update_time": "2026-11-30T00:00:00Z",
+            }
+        )
+        alert["evaluation"].setdefault("state", "UNKNOWN")
+        self.alerts[alert_id] = alert
+        return 200, self._alert_doc(alert)
+
+    def _alert_get(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        alert = self.alerts.get(m.group(1))
+        return (200, self._alert_doc(alert)) if alert else self._alert_missing(m.group(1))
+
+    def _alert_update(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        alert = self.alerts.get(m.group(1))
+        if alert is None:
+            return self._alert_missing(m.group(1))
+        mask = ",".join(q.get("update_mask") or [])
+        if not mask:
+            return _err(400, "INVALID_PARAMETER_VALUE", "update_mask is required")
+        fields = (
+            list(b) if mask.strip() == "*" else [p.strip().split(".")[0] for p in mask.split(",")]
+        )
+        for field in fields:
+            if field in ("parent_path", "id"):
+                continue  # not updatable
+            if field in b:
+                value = copy.deepcopy(b[field])
+                if field == "evaluation":
+                    value.setdefault("state", alert["evaluation"].get("state", "UNKNOWN"))
+                alert[field] = value
+            else:
+                alert.pop(field, None)
+        return 200, self._alert_doc(alert)
+
+    def _alert_trash(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        alert = self.alerts.pop(m.group(1), None)
+        if alert is None:
+            return self._alert_missing(m.group(1))
+        self.trashed_alerts[m.group(1)] = {**alert, "lifecycle_state": "DELETED"}
+        return 200, {}
+
+    def _alert_list(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        ordered = [self._alert_doc(self.alerts[key]) for key in sorted(self.alerts)]
+        size = min(int((q.get("page_size") or [self.alert_page_size])[0]), self.alert_page_size)
+        start = int((q.get("page_token") or ["0"])[0])
+        page = ordered[start : start + size]
+        doc: Dict[str, Any] = {"alerts": page}
+        if start + size < len(ordered):
+            doc["next_page_token"] = str(start + size)
+        return 200, doc
 
     def _me(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
         name = getattr(self, "me_user_name", _USER)

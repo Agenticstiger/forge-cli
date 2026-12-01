@@ -368,9 +368,16 @@ def _retries(
 
 
 def _notifications(
-    execution: Mapping[str, Any], where: str, refusals: List[UnsupportedBindingError]
+    execution: Mapping[str, Any],
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    owner: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Job email notifications from ``execution.notifications``."""
+    """Job email notifications from ``execution.notifications``; with none set, the owner
+    (``metadata.owner.email``) is emailed when a run fails, as a failed error rule fails it.
+    An empty list is the build's own choice: no one is emailed."""
+    if execution.get("notifications") is None and owner:
+        return {"email_notifications": {"on_failure": [owner]}}
     on: Dict[str, List[str]] = {"on_success": [], "on_failure": []}
     for index, entry in enumerate(execution.get("notifications") or []):
         if not isinstance(entry, Mapping):
@@ -789,6 +796,8 @@ class _Build:
     run_as_allowed: FrozenSet[str] = frozenset()
     #: The cost-attribution tags the job carries (``attribution.keys``).
     attribution: Mapping[str, str] = field(default_factory=dict)
+    #: ``metadata.owner.email`` when it can receive mail: a job with no notifications emails it.
+    owner_email: Optional[str] = None
 
     @property
     def key(self) -> str:
@@ -859,6 +868,7 @@ def compile_dbt_jobs(
     validating: bool = False,
     run_as_allowed: FrozenSet[str] = frozenset(),
     rebuild_script: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None,
+    owner_email: Optional[str] = None,
 ) -> CompiledJobs:
     """Every Databricks dbt job of ``contract``, with its workspace files and refusals.
 
@@ -887,6 +897,7 @@ def compile_dbt_jobs(
             warehouse,
             run_as_allowed,
             attribution_tags,
+            owner_email,
         )
         before = len(compiled.refusals)
         settings = _job_settings(item, compiled, validating=validating)
@@ -980,7 +991,7 @@ def _job_settings(item: _Build, compiled: CompiledJobs, *, validating: bool = Fa
         )
     return _Settings(
         trigger=trigger,
-        job={**schedule, **_notifications(execution, where, refusals), **run_job},
+        job={**schedule, **_notifications(execution, where, refusals, item.owner_email), **run_job},
         task={**retries, **run_task},
         commands=_commands(build, where, refusals),
     )
