@@ -278,6 +278,11 @@ def _build(
             "values": attr_keys.canonical_tags(cloud, values),
             "legacy": attr_keys.legacy_tags(cloud, values),
         }
+        if cloud == "databricks":
+            # A job's and a pipeline's tags use the stricter compute rule (no space, no ``/``),
+            # so the values they carry can differ from the Unity Catalog ones above.
+            clouds[cloud]["computeValues"] = attr_keys.canonical_tags(cloud, values, compute=True)
+            clouds[cloud]["computeLegacy"] = attr_keys.legacy_tags(cloud, values, compute=True)
     block: Dict[str, Any] = {
         "$schema": SCHEMA_URL,
         "version": BLOCK_VERSION,

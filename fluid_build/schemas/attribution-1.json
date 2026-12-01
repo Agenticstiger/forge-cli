@@ -110,6 +110,14 @@
               },
               "legacy": {
                 "$ref": "#/$defs/tagMap"
+              },
+              "computeValues": {
+                "description": "Databricks only: the values a job's or pipeline's tags carry, which drop spaces and slashes.",
+                "$ref": "#/$defs/tagMap"
+              },
+              "computeLegacy": {
+                "description": "Databricks only: the deprecated spellings under the same compute rule.",
+                "$ref": "#/$defs/tagMap"
               }
             },
             "additionalProperties": true

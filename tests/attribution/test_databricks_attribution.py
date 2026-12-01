@@ -244,3 +244,23 @@ def test_unity_catalog_tags_keep_the_domain_as_written() -> None:
 def test_the_compute_rule_keeps_letters_digits_and_the_allowed_marks() -> None:
     assert keys.databricks_compute_value("a-b_c.d:e=f+g@h 1/2,3") == "a-b_c.d:e=f+g@h_1_2_3"
     assert len(keys.databricks_compute_value("x" * 400)) == 256
+
+
+def test_the_block_states_the_values_jobs_and_pipelines_carry_as_well_as_the_catalog_ones() -> None:
+    """The reviewed block must not misstate a compute tag: ``computeValues`` is what a job gets."""
+    from fluid_build.attribution.block import block_schema, build_attribution_block
+
+    jsonschema = pytest.importorskip("jsonschema")
+    contract = _base(domain="fin ance")
+    contract["id"] = "acme/orders v2"
+    contract["metadata"].pop("domain", None)
+    block = build_attribution_block(contract, env="prod")
+    dbx = block["clouds"]["databricks"]
+    assert dbx["values"][keys.KEY_PRODUCT_ID] == "acme/orders v2"
+    assert dbx["computeValues"][keys.KEY_PRODUCT_ID] == "acme_orders_v2"
+    assert dbx["computeValues"][keys.KEY_DOMAIN] == "fin_ance"
+    jsonschema.validate(block, block_schema())
+    contract["builds"] = _dbt_job()["builds"]
+    (job,) = _emit(contract)["databricks_job"].values()
+    for key, value in dbx["computeValues"].items():
+        assert job["tags"][key] == value

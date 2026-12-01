@@ -704,7 +704,12 @@ _ATTRIBUTION_BLOCK = "a plan carries an attribution block, and its digest covers
 def _attribution_spellings() -> frozenset:
     from fluid_build.attribution import keys
 
-    return frozenset(keys.CANONICAL_KEYS) | {s.key for s in keys.LEGACY_SPELLINGS}
+    # Snowflake writes the upper-case names, so a Snowflake target's action labels carry those.
+    return (
+        frozenset(keys.CANONICAL_KEYS)
+        | {keys.snowflake_tag_name(k) for k in keys.CANONICAL_KEYS}
+        | {s.key for s in keys.LEGACY_SPELLINGS}
+    )
 
 
 def _strip_attribution_keys(node: Any, spellings: frozenset) -> Any:
