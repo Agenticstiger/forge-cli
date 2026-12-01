@@ -33,10 +33,12 @@ from fluid_build.output_ports.mcp.drivers.postgres import PostgresDriver  # noqa
 from fluid_build.output_ports.mcp.query_compiler import (  # noqa: E402
     ColumnType,
     QueryValidationError,
+    catalog_columns_sql,
     compile_free_form_sql,
 )
 
 _SCHEMA = f"fluid_ct_{secrets.token_hex(4)}"
+_BACKSLASH_VIEW = "typed\\view"
 EU = "group:eu@x.example"
 
 # Column name: (its type, with {schema} for this test's own types; what it reads as).
@@ -111,6 +113,12 @@ def server() -> Iterator[Dict[str, Optional[ColumnType]]]:
         admin.execute(
             pgsql.SQL("CREATE MATERIALIZED VIEW {0}.typed_mv AS SELECT * FROM {0}.typed").format(
                 schema
+            )
+        )
+        # A relation whose name holds a backslash, for the catalog read's literal.
+        admin.execute(
+            pgsql.SQL("CREATE VIEW {}.{} AS SELECT id FROM {}.typed").format(
+                schema, pgsql.Identifier(_BACKSLASH_VIEW), schema
             )
         )
         yield expected
@@ -196,3 +204,26 @@ def test_a_filtered_callers_comparisons_are_typed_by_the_live_catalog(server, wh
                 compile_it()
     finally:
         driver.close()
+
+
+def test_a_session_with_standard_strings_off_reads_the_text_the_gateway_checked(server):
+    # The server or the role may default to standard_conforming_strings off. The gateway
+    # checks a statement as standard SQL, so the server must read it the same way.
+    driver = _driver("typed")
+    options = {**driver.connection_options, "options": "-c standard_conforming_strings=off"}
+    with psycopg.connect(**options, autocommit=True) as conn:
+        shown = conn.execute("SHOW standard_conforming_strings").fetchone()
+        assert shown is not None and shown[0] == "off"
+    driver.connection_options = options
+    try:
+        read = driver.execute(sql="SELECT 'C:\\temp\\new' AS v, 1 AS marker", params=()).rows
+        assert read == ({"v": "C:\\temp\\new", "marker": 1},)
+    finally:
+        driver.close()
+
+
+def test_the_catalog_read_finds_a_relation_whose_name_holds_a_backslash(server):
+    reference = f'{_SCHEMA}."{_BACKSLASH_VIEW}"'
+    with psycopg.connect(_DSN, autocommit=True) as conn:
+        rows = conn.execute(catalog_columns_sql(reference, "postgres")).fetchall()
+    assert [row[0] for row in rows] == ["id"]

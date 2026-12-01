@@ -264,7 +264,8 @@ def test_athena_health_check_pings_workgroup_listing():
 def test_postgres_runs_each_request_in_a_read_only_transaction_it_rolls_back():
     """In autocommit neither the connection's read-only flag nor a SET LOCAL reaches the
     next statement. Each request is its own read-only transaction instead, rolled back
-    so no session setting a statement changes outlives it."""
+    so no session setting a statement changes outlives it. Its string literals read as
+    the SQL text the gateway checked does, whatever the server's default says."""
     driver = PostgresDriver(expose=_pg_expose(), contract={})
     events = []
     fake_cursor = MagicMock()
@@ -287,6 +288,7 @@ def test_postgres_runs_each_request_in_a_read_only_transaction_it_rolls_back():
     assert events == [
         "BEGIN",
         "SET TRANSACTION READ ONLY",
+        "SET LOCAL standard_conforming_strings = on",
         "SET LOCAL statement_timeout = 2000",
         "SELECT id FROM t",
         "ROLLBACK",
