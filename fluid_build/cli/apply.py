@@ -1396,7 +1396,17 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
             "apply_env_differs_from_plan",
             {"planned": str(planned_env), "applied": str(applied_env), "plan": str(args.contract)},
         )
-    set_environment(applied_env or planned_env)
+    if planned_env:
+        set_environment(planned_env)
+    else:
+        # The approved plan names no environment, so the block it carries lists no fluid_env.
+        # Writing one now would tag resources with a key the reviewed plan never showed.
+        set_environment(None)
+        if applied_env:
+            cprint(
+                f"  --env {applied_env} selects the overlay only: the plan names no environment, "
+                "so apply writes no fluid_env key (the keys match the approved plan)."
+            )
     verified_plan_data = _copy.deepcopy(plan_data)
     _check_plan_mode(verified_plan_data, resolved_mode)
     return verified_plan_data

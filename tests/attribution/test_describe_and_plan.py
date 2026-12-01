@@ -185,7 +185,18 @@ def test_apply_writes_the_plans_environment_when_it_is_given_none_or_the_same(
 ):
     assert _load_plan(monkeypatch, tmp_path, "dev", None)[1] == "dev"
     assert _load_plan(monkeypatch, tmp_path, "dev", "dev")[1] == "dev"
-    assert _load_plan(monkeypatch, tmp_path, None, "prod")[1] == "prod"
+
+
+def test_apply_writes_no_environment_key_when_the_plan_names_none(
+    monkeypatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """The reviewed block listed no fluid_env, so ``--env`` alone adds none, and apply says so."""
+    assert _load_plan(monkeypatch, tmp_path, None, "prod")[1] is None
+    said = capsys.readouterr().out
+    assert "--env prod selects the overlay only" in said
+    assert "fluid_env" in said
+    assert _load_plan(monkeypatch, tmp_path, None, None)[1] is None
+    assert capsys.readouterr().out == ""
 
 
 def test_building_the_block_silences_only_its_own_context(caplog):
