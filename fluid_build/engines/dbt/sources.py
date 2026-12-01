@@ -208,28 +208,15 @@ def generate_sources(
     platform = _target_platform(contract)
     metadata_capable = platform in _METADATA_FRESHNESS_PLATFORMS
 
-    from ._glue_text import contract_targets_glue, refuse, targets_glue, upstream_fields
-
-    # An upstream contract can be another team's: on glue its location goes into a statement
-    # dbt-glue hands its session as a Python string (engines/dbt/_glue_text.py).
-    glue = contract_targets_glue(contract) or targets_glue(build)
-    glue_fields: List[str] = []
+    _refuse_glue_upstreams(contract, build, canonical, upstream_index, platform)
 
     # Group tables by (database_expr, schema_expr) so multi-schema lineage
     # lands in separate dbt source blocks.
     grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     order: List[Tuple[str, str]] = []
 
-    for index, port in enumerate(canonical):
+    for port in canonical:
         resolved, expose = _resolve_binding(port, upstream_index, platform=platform)
-        if glue and isinstance(expose, Mapping):
-            location = (expose.get("binding") or {}).get("location")
-            glue_fields += upstream_fields(
-                index,
-                location if isinstance(location, Mapping) else {},
-                (resolved.get("loaded_at_field"), resolved.get("loaded_at_field_unverified")),
-                _PLACEHOLDER_RE,
-            )
         key = (resolved["database_expr"], resolved["schema_expr"])
         if key not in grouped:
             grouped[key] = []
@@ -273,8 +260,6 @@ def generate_sources(
             # entirely so ``dbt source freshness`` doesn't error.
 
         grouped[key].append(table_entry)
-
-    refuse(glue_fields)
 
     sources_list: List[Dict[str, Any]] = []
     for idx, key in enumerate(order):
@@ -355,6 +340,36 @@ def generate_sources_from_logical_model(logical_model: Mapping[str, Any]) -> Opt
 # ---------------------------------------------------------------------------
 # Binding resolution
 # ---------------------------------------------------------------------------
+
+
+def _refuse_glue_upstreams(
+    contract: Mapping[str, Any],
+    build: Optional[Mapping[str, Any]],
+    canonical: List[Any],
+    upstream_index: Any,
+    platform: Optional[str],
+) -> None:
+    """On glue, refuse an upstream location dbt-glue cannot send.
+
+    An upstream contract can be another team's: on glue its location goes into a
+    statement dbt-glue hands its session as a Python string (engines/dbt/_glue_text.py).
+    """
+    from ._glue_text import contract_targets_glue, refuse, targets_glue, upstream_fields
+
+    if not (contract_targets_glue(contract) or targets_glue(build)):
+        return
+    fields: List[str] = []
+    for index, port in enumerate(canonical):
+        resolved, expose = _resolve_binding(port, upstream_index, platform=platform)
+        if isinstance(expose, Mapping):
+            location = (expose.get("binding") or {}).get("location")
+            fields += upstream_fields(
+                index,
+                location if isinstance(location, Mapping) else {},
+                (resolved.get("loaded_at_field"), resolved.get("loaded_at_field_unverified")),
+                _PLACEHOLDER_RE,
+            )
+    refuse(fields)
 
 
 def _resolve_binding(

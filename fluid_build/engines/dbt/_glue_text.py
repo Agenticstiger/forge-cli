@@ -148,6 +148,15 @@ def glue_text_fields(
     return fields
 
 
+def refuse_builds_text(contract: Mapping[str, Any]) -> None:
+    """Refuse the text of every build of ``contract`` that runs on dbt-glue, each field once."""
+    fields: List[str] = []
+    for build in contract.get("builds") or []:
+        if targets_glue(build):
+            fields += [f for f in glue_text_fields(build, contract) if f not in fields]
+    refuse(fields)
+
+
 def glue_text_refusals(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> List[str]:
