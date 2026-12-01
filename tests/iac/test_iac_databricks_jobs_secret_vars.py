@@ -111,7 +111,12 @@ def test_the_cli_refuses_templated_job_vars_and_never_shows_the_value(
     tmp_path, capsys, monkeypatch, argv
 ):
     from fluid_build.cli import main
+    from fluid_build.iac import runner
 
+    # The test lanes have no `tofu`. Apply refuses the vars while it emits, before any `tofu`
+    # call, so a stand-in path is enough: a call that reached it would fail the test.
+    monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/bin/tofu")
+    monkeypatch.setattr(runner, "require_tofu_version", lambda: None)
     # Not a credential-shaped name: the job's vars must stay templated because of where they
     # go, not because of what the variable is called.
     monkeypatch.setenv("LIBRARY_CARD", SECRET)
