@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import ContextVar
 from functools import lru_cache
 from importlib import resources as importlib_resources
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -153,6 +154,26 @@ def classify_resources(
     return {"billable": billable, "uncarried": uncarried, "unclassified": unclassified}
 
 
+#: True while this context builds a block. The filter below drops the records of this context
+#: only, so another thread's logs (an error in a server process) are never lost.
+_QUIET: ContextVar[bool] = ContextVar("fluid_attribution_quiet", default=False)
+
+
+class _QuietWhileBuilding(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _QUIET.get()
+
+
+_QUIET_FILTER = _QuietWhileBuilding()
+
+
+def _silence_fluid_loggers() -> None:
+    """Put the filter on every ``fluid_build`` logger that exists (adding it twice is a no-op)."""
+    for name, candidate in list(logging.root.manager.loggerDict.items()):
+        if name.startswith("fluid_build") and isinstance(candidate, logging.Logger):
+            candidate.addFilter(_QUIET_FILTER)
+
+
 def _emit(
     cloud: str,
     contract: Mapping[str, Any],
@@ -166,14 +187,14 @@ def _emit(
         return None, "the emitter is not installed"
     # The emitters warn about plan ops they do not translate; ``fluid apply`` says so when it
     # runs them, so building the block must not repeat that on every ``fluid plan``.
-    previous = logging.root.manager.disable
-    logging.disable(logging.CRITICAL)
+    _silence_fluid_loggers()
+    token = _QUIET.set(True)
     try:
         return plugin.emit(contract, list(actions)), None
     except Exception as exc:  # noqa: BLE001 - a refusal here is reported, apply raises it
         return None, f"the emitter refused the contract ({type(exc).__name__})"
     finally:
-        logging.disable(previous)
+        _QUIET.reset(token)
 
 
 def build_attribution_block(

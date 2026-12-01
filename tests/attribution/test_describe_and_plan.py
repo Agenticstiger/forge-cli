@@ -147,3 +147,75 @@ def test_apply_names_the_environment_of_its_bundle_however_the_bundle_is_given(t
     assert _applied_env(positional) == "prod"
     assert _applied_env(flagged) == "qa"
     assert _applied_env(neither) is None
+
+
+def _apply_args(plan: Path, env):
+    return argparse.Namespace(contract=str(plan), env=env, bundle=None)
+
+
+def _load_plan(monkeypatch, tmp_path: Path, planned_env, applied_env):
+    from fluid_build.cli import apply as apply_cmd
+
+    plan = tmp_path / "plan.json"
+    meta = {"env": planned_env} if planned_env else {}
+    plan.write_text(json.dumps({"contract_metadata": meta}), encoding="utf-8")
+    monkeypatch.setattr(apply_cmd, "_resolve_bundle_path", lambda *a, **k: None)
+    monkeypatch.setattr(apply_cmd, "_verify_plan_digests", lambda *a, **k: None)
+    monkeypatch.setattr(apply_cmd, "_check_plan_mode", lambda *a, **k: None)
+    with keys.use_environment(None):
+        loaded = apply_cmd._load_verified_plan(
+            _apply_args(plan, applied_env), None, logging.getLogger("test")
+        )
+        return loaded, keys.resolve_environment(None)
+
+
+def test_apply_refuses_an_environment_other_than_the_one_the_plan_was_made_for(
+    monkeypatch, tmp_path: Path
+):
+    """The plan digest covers the plan's environment, so ``--env prod`` cannot ride a dev plan."""
+    from fluid_build.cli._common import CLIError
+
+    with pytest.raises(CLIError) as refused:
+        _load_plan(monkeypatch, tmp_path, planned_env="dev", applied_env="prod")
+    assert refused.value.event == "apply_env_differs_from_plan"
+
+
+def test_apply_writes_the_plans_environment_when_it_is_given_none_or_the_same(
+    monkeypatch, tmp_path: Path
+):
+    assert _load_plan(monkeypatch, tmp_path, "dev", None)[1] == "dev"
+    assert _load_plan(monkeypatch, tmp_path, "dev", "dev")[1] == "dev"
+    assert _load_plan(monkeypatch, tmp_path, None, "prod")[1] == "prod"
+
+
+def test_building_the_block_silences_only_its_own_context(caplog):
+    """Another thread's records, errors included, are never dropped while a block is built."""
+    import threading
+
+    from fluid_build.attribution import block
+
+    log = logging.getLogger("fluid_build.iac.providers.aws")
+    seen = threading.Event()
+    done = threading.Event()
+
+    def other():
+        seen.wait(5)
+        log.error("from another thread")
+        done.set()
+
+    worker = threading.Thread(target=other)
+    worker.start()
+    with caplog.at_level(logging.WARNING):
+        block._silence_fluid_loggers()
+        token = block._QUIET.set(True)
+        try:
+            log.warning("from the block build")
+            seen.set()
+            done.wait(5)
+        finally:
+            block._QUIET.reset(token)
+        log.warning("after the build")
+    worker.join()
+    messages = [r.getMessage() for r in caplog.records]
+    assert "from the block build" not in messages
+    assert "from another thread" in messages and "after the build" in messages

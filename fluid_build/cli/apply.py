@@ -1386,9 +1386,17 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     # The environment the plan was made for, now the bundle is known: the keys apply writes name
     # the one the approved plan.json names (``--env``, else the bundle's, else the plan's own).
     plan_meta = plan_data.get("contract_metadata")
-    set_environment(
-        _applied_env_of(args) or (plan_meta.get("env") if isinstance(plan_meta, dict) else None)
-    )
+    planned_env = plan_meta.get("env") if isinstance(plan_meta, dict) else None
+    applied_env = _applied_env_of(args)
+    # The plan digest covers the environment the plan names, so a different one named here would
+    # write keys the approved plan never held (prod's cost on dev's plan).
+    if applied_env and planned_env and applied_env != planned_env:
+        raise CLIError(
+            1,
+            "apply_env_differs_from_plan",
+            {"planned": str(planned_env), "applied": str(applied_env), "plan": str(args.contract)},
+        )
+    set_environment(applied_env or planned_env)
     verified_plan_data = _copy.deepcopy(plan_data)
     _check_plan_mode(verified_plan_data, resolved_mode)
     return verified_plan_data
