@@ -1245,6 +1245,19 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "test_results_alert_unsafe_folder": (
+        [
+            "The alert runs as the identity that runs fluid test and inherits its folder's "
+            + "permissions: whoever may edit the folder may change what its query reads and "
+            + "whom it emails",
+            "Use a folder only that identity can edit, e.g. --results-alert "
+            + "'/Workspace/Users/<ci identity>/fluid alerts'; every user holds CAN_MANAGE on "
+            + "/Workspace/Shared",
+            "Or take CAN_EDIT and CAN_MANAGE on the folder away from the users and account users "
+            + "groups; reading who may change it needs CAN_MANAGE on it",
+        ],
+        None,
+    ),
     "test_results_alert_failed": (
         [
             "The results were written; only the alert step failed",

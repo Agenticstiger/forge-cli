@@ -22,7 +22,9 @@ from fluid_build.cli._common import CLIError
 
 TABLE = ("main", "dq", "results")
 REF = "`main`.`dq`.`results`"
-FOLDER = "/Workspace/Shared/fluid/alerts"
+FOLDER = "/Workspace/Users/ci@example.org/fluid alerts"
+#: ``FOLDER`` as the workspace reads a path back: without ``/Workspace``.
+BARE = "/Users/ci@example.org/fluid alerts"
 PRODUCT = "library.loans"
 NAME = "fluid library.loans: failed checks"
 OWNER = "ada@example.org"
@@ -49,7 +51,7 @@ def test_parse_folder_accepts_a_single_segment():
 @pytest.mark.parametrize(
     "bad",
     [
-        "Workspace/Shared",
+        "Workspace/Users/x",
         "/",
         "//",
         "/Workspace//x",
@@ -127,13 +129,39 @@ class NotFound(Exception):
     status_code = 404
 
 
+#: The folder's ``workspace/get-status``: a directory, by its object id.
+FOLDER_STATUS = {"object_type": "DIRECTORY", "object_id": 7, "path": BARE}
+ACL_PATH = "/api/2.0/permissions/directories/7"
+_ADMINS = {"group_name": "admins", "all_permissions": [{"permission_level": "CAN_MANAGE"}]}
+
+
+def acl_of(*entries):
+    """A folder's permissions as the Permissions API answers: admins, then ``entries``."""
+    return {"object_type": "directory", "access_control_list": [_ADMINS, *entries]}
+
+
+def group(name, level, inherited=True):
+    return {
+        "group_name": name,
+        "all_permissions": [{"permission_level": level, "inherited": inherited}],
+    }
+
+
+#: Only the identity that runs fluid test (and admins) may change the folder: its home folder.
+OWN_FOLDER_ACL = acl_of(
+    {"user_name": "ci@example.org", "all_permissions": [{"permission_level": "CAN_MANAGE"}]}
+)
+
+
 class FakeApi:
     """Lists ``pages`` of alerts (token = next page index) and records every call."""
 
-    def __init__(self, pages=None, by_id=None, fail=None):
+    def __init__(self, pages=None, by_id=None, fail=None, status=None, acl=OWN_FOLDER_ACL):
         self.pages = pages if pages is not None else [[]]
         self.by_id = by_id or {}
         self.fail = fail or {}
+        self.status = FOLDER_STATUS if status is None else status
+        self.acl = acl
         self.calls = []
 
     def do(self, method, path, query=None, body=None, **kw):
@@ -150,6 +178,10 @@ class FakeApi:
             return self.by_id[path.rsplit("/", 1)[1]]
         if (method, path) == ("POST", alert.MKDIRS_PATH):
             return {}
+        if (method, path) == ("GET", "/api/2.0/workspace/get-status"):
+            return self.status
+        if (method, path) == ("GET", ACL_PATH):
+            return self.acl
         if (method, path) == ("POST", alert.ALERTS_PATH):
             return {"id": "new-1"}
         if method == "PATCH":
@@ -200,11 +232,14 @@ def test_missing_alert_is_created_after_the_folder(capsys):
     assert api.verbs() == [
         ("GET", alert.ALERTS_PATH),
         ("POST", alert.MKDIRS_PATH),
+        ("GET", "/api/2.0/workspace/get-status"),
+        ("GET", ACL_PATH),
         ("POST", alert.ALERTS_PATH),
     ]
-    assert api.calls[1][3] == {"path": FOLDER}
+    assert api.calls[1][3] == {"path": BARE}
+    assert api.calls[2][2] == {"path": BARE}
     assert api.calls[0][2] == {"page_size": 100}
-    assert api.calls[2][3] == alert.alert_body(TABLE, PRODUCT, OWNER, "wh", FOLDER)
+    assert api.calls[4][3] == alert.alert_body(TABLE, PRODUCT, OWNER, "wh", FOLDER)
     err = capsys.readouterr()
     assert err.out == "" and f"Alert created: {FOLDER}/{NAME}" in err.err
 
@@ -212,7 +247,11 @@ def test_missing_alert_is_created_after_the_folder(capsys):
 def test_same_definition_is_left_alone(capsys):
     api = FakeApi(pages=[[stored()]])
     assert ensure(api)["action"] == "unchanged"
-    assert api.verbs() == [("GET", alert.ALERTS_PATH)]
+    assert api.verbs() == [
+        ("GET", alert.ALERTS_PATH),
+        ("GET", "/api/2.0/workspace/get-status"),
+        ("GET", ACL_PATH),
+    ]
     assert f"Alert unchanged: {FOLDER}/{NAME}" in capsys.readouterr().err
 
 
@@ -325,9 +364,9 @@ def test_an_alert_of_another_name_is_ignored():
 @pytest.mark.parametrize(
     "listed, flag",
     [
-        ("/Shared/fluid/alerts", FOLDER),
+        (BARE, FOLDER),
         (FOLDER + "/", FOLDER),
-        (FOLDER, "/Shared/fluid/alerts"),
+        (FOLDER, BARE),
         (FOLDER, FOLDER + "/"),
     ],
 )
@@ -486,6 +525,15 @@ def test_a_bad_folder_fails_before_any_test(tmp_path, no_validator, bad):
     with pytest.raises(CLIError) as ei:
         fluid_test.run(args, LOG)
     assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_invalid"
+
+
+@pytest.mark.parametrize("shared", ["/Workspace/Shared/fluid alerts", "/Shared"])
+def test_a_shared_folder_fails_before_any_test(tmp_path, no_validator, shared):
+    """``no_validator`` fails the run if any test starts: the refusal comes first."""
+    args = args_for(write(tmp_path, OWNER), results_table="c.s.t", results_alert=shared)
+    with pytest.raises(CLIError) as ei:
+        fluid_test.run(args, LOG)
+    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_unsafe_folder"
 
 
 @pytest.mark.parametrize("owner", [None, "'not an address'"])
@@ -762,7 +810,7 @@ def test_examples_do_not_point_at_the_shared_folder():
     tp = sub.choices["test"]
     text = " ".join(a.help or "" for a in tp._actions if "--results-alert" in a.option_strings)
     assert "e.g. /Workspace/Shared" not in text and "/Workspace/Shared/fluid" not in text
-    assert "/Workspace/Shared is editable by every user" in text
+    assert "refuses /Workspace/Shared and any folder every workspace user can edit" in text
     example = [ln for ln in (tp.epilog or "").splitlines() if "--results-alert" in ln]
     assert example and "/Workspace/Shared" not in example[0].split("--results-alert")[1]
     with pytest.raises(CLIError) as ei:
@@ -772,10 +820,176 @@ def test_examples_do_not_point_at_the_shared_folder():
     assert "/Workspace/Shared" not in entry
 
 
+# ------------------------------------------------ who may change the folder
+
+UNSAFE = "test_results_alert_unsafe_folder"
+
+
+class Denied(Exception):
+    status_code = 403
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "/Workspace/Shared",
+        "/Workspace/Shared/",
+        "/Shared",
+        "/Shared/fluid",
+        "/Workspace/Shared/fluid/garden alerts",
+    ],
+)
+def test_a_folder_in_shared_is_refused_before_any_call(folder):
+    api = FakeApi()
+    with pytest.raises(CLIError) as ei:
+        ensure(api, folder=folder)
+    assert ei.value.exit_code == 2 and ei.value.event == UNSAFE
+    assert "every workspace user holds CAN_MANAGE" in ei.value.context["why"]
+    assert "only the identity that runs fluid test can edit" in ei.value.context["fix"]
+    assert "/Workspace/Users/<ci identity>/" in ei.value.context["fix"]
+    assert api.calls == []
+
+
+@pytest.mark.parametrize(
+    "folder", ["/Workspace/SharedStuff/x", "/Users/ci@example.org/Shared", "/Workspace/shared/x"]
+)
+def test_a_folder_only_named_like_shared_passes_the_path_check(folder):
+    assert alert.parse_alert_folder(folder) == folder
+
+
+@pytest.mark.parametrize(
+    "name, level",
+    [
+        ("users", "CAN_MANAGE"),
+        ("users", "CAN_EDIT"),
+        ("account users", "CAN_MANAGE"),
+        ("account users", "CAN_EDIT"),
+    ],
+)
+def test_a_folder_every_user_can_edit_is_refused_and_no_alert_is_made(name, level):
+    api = FakeApi(acl=acl_of(group(name, level)))
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.exit_code == 1 and ei.value.event == UNSAFE
+    assert ei.value.context["group"] == name and ei.value.context["level"] == level
+    assert f"every workspace user holds {level} on {FOLDER} (the {name} group)" in (
+        ei.value.context["why"]
+    )
+    assert ("POST", alert.ALERTS_PATH) not in api.verbs()
+
+
+def test_a_level_set_on_the_folder_itself_counts_too():
+    api = FakeApi(acl=acl_of(group("users", "CAN_EDIT", inherited=False)))
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.event == UNSAFE and ei.value.context["level"] == "CAN_EDIT"
+
+
+@pytest.mark.parametrize("query", [None, "SELECT 1 AS failed"])
+def test_an_alert_already_in_an_open_folder_is_refused_and_left_as_it_is(query):
+    current = stored() if query is None else stored(query_text=query)
+    api = FakeApi(pages=[[current]], acl=acl_of(group("users", "CAN_MANAGE")))
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.event == UNSAFE
+    assert {v[0] for v in api.verbs()} == {"GET"}
+
+
+@pytest.mark.parametrize(
+    "acl",
+    [acl_of(group("users", "CAN_EDIT")), {"access_control_list": []}],
+    ids=["open", "unclear"],
+)
+def test_a_refusal_over_an_alert_already_there_says_to_trash_it(acl):
+    api = FakeApi(pages=[[stored()]], acl=acl)
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    context = ei.value.context
+    assert context["alert"] == f"{FOLDER}/{NAME}"
+    assert f"move the alert already there ({FOLDER}/{NAME}) to the trash" in context["fix"]
+
+
+def test_a_refusal_with_no_alert_there_names_none():
+    api = FakeApi(acl=acl_of(group("users", "CAN_EDIT")))
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert "alert" not in ei.value.context and "trash" not in ei.value.context["fix"]
+
+
+def test_what_the_service_says_never_carries_the_owner_address():
+    """A level the service names oddly is quoted in the refusal, with the address taken out."""
+    api = FakeApi(acl=acl_of(group("users", OWNER.upper())))
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert OWNER not in str(ei.value.context).lower()
+    assert "metadata.owner.email" in ei.value.context["why"]
+
+
+@pytest.mark.parametrize("level", ["CAN_READ", "CAN_RUN"])
+def test_every_user_may_see_the_alert_and_a_note_says_so(level, capsys):
+    api = FakeApi(acl=acl_of(group("users", level)))
+    assert ensure(api)["action"] == "created"
+    err = capsys.readouterr().err
+    assert f"every workspace user holds {level} on {FOLDER} (the users group)" in err
+
+
+@pytest.mark.parametrize(
+    "acl",
+    [
+        None,
+        {},
+        {"access_control_list": []},
+        acl_of({"group_name": "users"}),
+        acl_of(group("users", "CAN_OWN")),
+    ],
+)
+def test_folder_permissions_of_another_shape_are_refused(acl):
+    """An answer that does not say plainly what every user holds could hide a grant."""
+    api = FakeApi(acl=acl)
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.exit_code == 1 and ei.value.event == UNSAFE
+    assert "so whether every workspace user can edit it is unknown" in ei.value.context["why"]
+    assert ("POST", alert.ALERTS_PATH) not in api.verbs()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"object_type": "NOTEBOOK", "object_id": 7},
+        {"object_type": "DIRECTORY"},
+        {"object_type": "DIRECTORY", "object_id": ""},
+        {},
+    ],
+)
+def test_a_path_that_is_no_folder_or_has_no_id_is_refused(status):
+    api = FakeApi(status=status)
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.exit_code == 1 and ei.value.event == UNSAFE
+    assert ("POST", alert.ALERTS_PATH) not in api.verbs()
+    assert not any("None" in call[1] for call in api.calls)
+
+
+@pytest.mark.parametrize("failing", [("GET", ACL_PATH), ("GET", "/api/2.0/workspace/get-status")])
+def test_permissions_this_identity_cannot_read_are_refused_with_what_to_do(failing):
+    api = FakeApi(fail={failing: Denied(f"PERMISSION_DENIED: {OWNER} may not read this")})
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.exit_code == 1 and ei.value.event == UNSAFE
+    context = ei.value.context
+    assert "could not read who may change the folder" in context["why"]
+    assert OWNER not in str(context)
+    assert "CAN_MANAGE" in context["fix"] and "/Workspace/Users/<ci identity>/" in context["fix"]
+    assert ("POST", alert.ALERTS_PATH) not in api.verbs()
+
+
 # ------------------------------------------------- the real SDK, the stand-in
 
 
-def test_the_real_sdk_creates_keeps_and_updates_the_alert(tmp_path, monkeypatch):
+@pytest.fixture
+def stand_in(tmp_path, monkeypatch):
+    """The Databricks stand-in, reached through the real SDK with a token."""
     pytest.importorskip("databricks.sdk")
     from tests.iac._fake_databricks import FakeDatabricks
 
@@ -786,32 +1000,57 @@ def test_the_real_sdk_creates_keeps_and_updates_the_alert(tmp_path, monkeypatch)
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("DATABRICKS_HOST", fake.endpoint)
         monkeypatch.setenv("DATABRICKS_TOKEN", FAKE_TOKEN)
-
-        def run(contract=CONTRACT, warehouse="wh-1"):
-            return alert.ensure_alert(
-                FOLDER + "/", TABLE, contract, product_id=PRODUCT, warehouse_id=warehouse
-            )
-
-        assert run()["action"] == "created"
-        assert FOLDER in fake.workspace_dirs
-        [(alert_id, doc)] = fake.alerts.items()
-        assert doc["display_name"] == NAME and doc["parent_path"] == FOLDER
-        assert doc["query_text"] == alert.alert_query(TABLE, PRODUCT)
-        assert doc["warehouse_id"] == "wh-1"
-        assert doc["evaluation"]["notification"]["subscriptions"] == [{"user_email": OWNER}]
-
-        assert run()["action"] == "unchanged"
-        assert list(fake.alerts) == [alert_id]
-
-        other = {"id": PRODUCT, "metadata": {"owner": {"email": "grace@example.org"}}}
-        assert run(contract=other, warehouse="wh-2")["action"] == "updated"
-        assert list(fake.alerts) == [alert_id]
-        doc = fake.alerts[alert_id]
-        assert doc["warehouse_id"] == "wh-2"
-        assert doc["evaluation"]["notification"]["subscriptions"] == [
-            {"user_email": "grace@example.org"}
-        ]
-        assert doc["schedule"]["pause_status"] == "UNPAUSED"
-        assert run(contract=other, warehouse="wh-2")["action"] == "unchanged"
+        yield fake
     finally:
         fake.stop()
+
+
+def test_the_real_sdk_creates_keeps_and_updates_the_alert(stand_in):
+    fake = stand_in
+
+    def run(contract=CONTRACT, warehouse="wh-1"):
+        return alert.ensure_alert(
+            FOLDER + "/", TABLE, contract, product_id=PRODUCT, warehouse_id=warehouse
+        )
+
+    assert run()["action"] == "created"
+    assert BARE in fake.workspace_dirs
+    [(alert_id, doc)] = fake.alerts.items()
+    assert doc["display_name"] == NAME and doc["parent_path"] == FOLDER
+    assert doc["query_text"] == alert.alert_query(TABLE, PRODUCT)
+    assert doc["warehouse_id"] == "wh-1"
+    assert doc["evaluation"]["notification"]["subscriptions"] == [{"user_email": OWNER}]
+
+    assert run()["action"] == "unchanged"
+    assert list(fake.alerts) == [alert_id]
+
+    other = {"id": PRODUCT, "metadata": {"owner": {"email": "grace@example.org"}}}
+    assert run(contract=other, warehouse="wh-2")["action"] == "updated"
+    assert list(fake.alerts) == [alert_id]
+    doc = fake.alerts[alert_id]
+    assert doc["warehouse_id"] == "wh-2"
+    assert doc["evaluation"]["notification"]["subscriptions"] == [
+        {"user_email": "grace@example.org"}
+    ]
+    assert doc["schedule"]["pause_status"] == "UNPAUSED"
+    assert run(contract=other, warehouse="wh-2")["action"] == "unchanged"
+
+
+@pytest.mark.parametrize(
+    "folder, granted_on, level",
+    [
+        # every user may edit the folder itself
+        ("/Users/ci@example.org/team alerts", "/Users/ci@example.org/team alerts", "CAN_EDIT"),
+        # or a folder above it, whose permissions it inherits
+        ("/fluid/garden/alerts", "/fluid", "CAN_MANAGE"),
+    ],
+)
+def test_the_real_sdk_refuses_a_folder_every_user_can_change(stand_in, folder, granted_on, level):
+    fake = stand_in
+    fake.folder_acl[granted_on] = {("group_name", "users"): level}
+    with pytest.raises(CLIError) as ei:
+        alert.ensure_alert(
+            "/Workspace" + folder, TABLE, CONTRACT, product_id=PRODUCT, warehouse_id="wh-1"
+        )
+    assert ei.value.event == UNSAFE and ei.value.context["level"] == level
+    assert fake.alerts == {}

@@ -16,6 +16,13 @@ machine finds the same one and no state file is kept.
 - Present and paused: the definition is kept current, and it stays paused.
 - Several in the folder: nothing is changed, because forge cannot tell which one is meant.
 
+The alert has no ``run_as``, so it runs as the identity that runs ``fluid test``, and it inherits
+the permissions of its folder: whoever may edit the folder may change what that identity's query
+reads and whom it emails. So a folder every workspace user may edit or manage is refused, as a
+Genie space's folder is (:mod:`fluid_build.iac.providers.databricks_folders`): ``/Workspace/Shared``
+by its path before any test runs, and any other by its permissions, read before the alert is
+created or changed (and when it is left alone).
+
 The query selects a count and nothing else, so no value of the data leaves in an email. The
 settings (hourly schedule, one email a day while checks keep failing, one on recovery) are
 those of the owner alert ``fluid apply`` makes for data quality monitoring.
@@ -42,6 +49,13 @@ SOURCE_COLUMN = "failed"
 
 _UPDATABLE = ("query_text", "warehouse_id", "custom_summary", "evaluation", "schedule")
 
+#: The refusal of a folder every workspace user may change, or one whose permissions are unknown.
+UNSAFE_FOLDER = "test_results_alert_unsafe_folder"
+_ONLY_THIS_IDENTITY = (
+    "use a folder only the identity that runs fluid test can edit, such as "
+    "/Workspace/Users/<ci identity>/fluid alerts"
+)
+
 
 def _status(message: str) -> None:
     sys.stderr.write(message + "\n")
@@ -67,6 +81,20 @@ def parse_alert_folder(value: Any) -> str:
                 "results_alert": str(value),
                 "expected": "a workspace folder only trusted people can edit, such as "
                 "/Workspace/Users/<ci identity>/fluid alerts",
+            },
+        )
+    from fluid_build.iac.providers.databricks_folders import SHARED_FOLDER, in_shared
+
+    if in_shared(_folder_key(text)):
+        raise CLIError(
+            2,
+            UNSAFE_FOLDER,
+            {
+                "results_alert": text,
+                "why": f"every workspace user holds CAN_MANAGE on /Workspace{SHARED_FOLDER} and "
+                "every folder in it, and the alert runs as the identity that runs fluid test: "
+                "any of them could change what its query reads and whom it emails",
+                "fix": _ONLY_THIS_IDENTITY,
             },
         )
     return text
@@ -233,6 +261,88 @@ def changed_fields(current: Mapping[str, Any], want: Mapping[str, Any]) -> List[
     return found
 
 
+def _without_address(text: str, recipient: str) -> str:
+    """``text`` with the owner's address replaced by the field's name: the address is theirs."""
+    return re.sub(re.escape(recipient), "metadata.owner.email", text, flags=re.I)
+
+
+def _safe_text(exc: BaseException, recipient: str) -> str:
+    """``exc``'s text, scrubbed, without the owner's address (taken out before scrub, which cuts
+    long text: a cut could leave part of the address)."""
+    from fluid_build.providers.databricks.statements import scrub
+
+    return scrub(_without_address(str(exc), recipient))
+
+
+def check_folder(
+    api: "_Alerts", folder: str, recipient: str, existing: Optional[str] = None
+) -> None:
+    """Refuse ``folder`` when a group of every workspace user may edit or manage it, directly or
+    inherited, or when its permissions do not say plainly whether one may: the alert inherits
+    them and runs as this identity. Reading them is allowed to the folder's managers; a read
+    that fails refuses too. ``existing`` names the alert already in the folder: the refusal
+    says to move it to the trash, since it keeps running as this identity."""
+    from fluid_build.iac.providers import databricks_folders as folders
+
+    def _unsafe(why: str, fix: str) -> CLIError:
+        context: Dict[str, Any] = {
+            "results_alert": folder,
+            "why": _without_address(why, recipient),
+            "fix": fix,
+        }
+        if existing:
+            context["alert"] = existing
+            context["fix"] = (
+                f"{fix}; and move the alert already there ({existing}) to the trash: it still "
+                "runs as this identity"
+            )
+        return CLIError(1, UNSAFE_FOLDER, context)
+
+    bare = _folder_key(folder)
+    try:
+        status = api.do("GET", folders.WORKSPACE_STATUS_PATH, query={"path": bare})
+        object_id = status.get("object_id")
+        kind = str(status.get("object_type") or "").upper()
+        if kind != "DIRECTORY" or object_id is None or str(object_id) == "":
+            what = f"is a {kind.lower()}" if kind and kind != "DIRECTORY" else "has no object id"
+            raise _unsafe(
+                f"the workspace says {folder} {what}, so its permissions cannot be read",
+                "check that the path names a workspace folder",
+            )
+        acl = api.do("GET", folders.FOLDER_PERMISSIONS_PATH.format(quote(str(object_id), safe="")))
+    except CLIError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a failed read refuses, with what to do
+        raise _unsafe(
+            f"could not read who may change the folder: {type(exc).__name__}: "
+            f"{_safe_text(exc, recipient)}",
+            "give this identity CAN_MANAGE on the folder, or " + _ONLY_THIS_IDENTITY,
+        ) from None
+    try:
+        group, level = folders.all_users_level(acl)
+    except folders.UnclearPermissions as exc:
+        raise _unsafe(
+            f"the permissions on {folder} {exc}, so whether every workspace user can edit it "
+            "is unknown",
+            f"check the permissions on {folder}, or " + _ONLY_THIS_IDENTITY,
+        ) from None
+    if level in folders.EDIT_LEVELS:
+        error = _unsafe(
+            f"every workspace user holds {level} on {folder} (the {group} group), and the "
+            "alert runs as the identity that runs fluid test: any of them could change what "
+            "its query reads and whom it emails",
+            f"take CAN_EDIT and CAN_MANAGE on the folder away from {group}, or "
+            + _ONLY_THIS_IDENTITY,
+        )
+        error.context.update(group=group, level=level)
+        raise error
+    if level:
+        _status(
+            f"Note: every workspace user holds {level} on {folder} (the {group} group): they can "
+            "see the alert, not change it"
+        )
+
+
 class _Alerts:
     """The few REST calls this needs, through the SDK's ``api_client.do``."""
 
@@ -316,7 +426,6 @@ def ensure_alert(
     """
     from fluid_build.providers.databricks.statements import (
         default_client,
-        scrub,
         warehouse_id_from_env,
     )
 
@@ -351,7 +460,9 @@ def ensure_alert(
                 },
             )
         if not found:
-            api.do("POST", MKDIRS_PATH, body={"path": folder})
+            api.do("POST", MKDIRS_PATH, body={"path": _folder_key(folder)})
+        check_folder(api, folder, recipient, existing=where if found else None)
+        if not found:
             created = api.do("POST", ALERTS_PATH, body=want)
             alert_id = str(created.get("id") or "")
             action, note = "created", ""
@@ -383,9 +494,10 @@ def ensure_alert(
         raise
     except Exception as exc:  # noqa: BLE001 - every failure becomes one safe message
         # The owner's address is theirs: an error that quotes it says the field instead.
-        # Replaced before scrub, which cuts long text: a cut could leave part of it.
-        text = scrub(re.sub(re.escape(recipient), "metadata.owner.email", str(exc), flags=re.I))
-        context = {"results_alert": where, "error": f"{type(exc).__name__}: {text}"}
+        context = {
+            "results_alert": where,
+            "error": f"{type(exc).__name__}: {_safe_text(exc, recipient)}",
+        }
         if isinstance(exc, ImportError):
             from fluid_build.providers.databricks.statements import DATABRICKS_EXTRA_INSTALL
 
@@ -396,8 +508,10 @@ def ensure_alert(
 
 
 __all__ = [
+    "UNSAFE_FOLDER",
     "alert_body",
     "alert_query",
+    "check_folder",
     "ensure_alert",
     "parse_alert_folder",
     "require_owner",

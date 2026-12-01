@@ -262,8 +262,9 @@ Examples:
             "product's latest run has failed checks. Created on first use and updated when "
             "its definition changed (edits made in the workspace are replaced); an alert you "
             "paused stays paused. The owner must be a user of the workspace. The alert runs as the "
-            "identity that runs fluid test, so use a folder only trusted people can edit: "
-            "/Workspace/Shared is editable by every user."
+            "identity that runs fluid test, so use a folder only trusted identities can edit: "
+            "forge refuses /Workspace/Shared and any folder every workspace user can edit or "
+            "manage."
         ),
     )
 

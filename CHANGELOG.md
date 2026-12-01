@@ -30,9 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced), and left alone otherwise. An alert you paused stays paused. Two matches in the
   folder, or more alerts than forge reads, are refused without a change. A missing or invalid
   owner email fails before any test runs. The query selects a count only. The alert runs as
-  the identity that runs `fluid test`, so keep it in a folder only trusted people can edit, such
-  as `/Workspace/Users/<ci identity>/fluid alerts`, not `/Workspace/Shared`, which every user can
-  edit.
+  the identity that runs `fluid test` and inherits its folder's permissions, so a folder every
+  workspace user can change is refused: `/Workspace/Shared` and the folders in it before any test
+  runs, and any folder on which the `users` or `account users` group holds CAN_EDIT or
+  CAN_MANAGE, read from its permissions before the alert is created, changed or kept. Use a
+  folder only that identity can edit, such as `/Workspace/Users/<ci identity>/fluid alerts`.
 
 ### Changed
 
