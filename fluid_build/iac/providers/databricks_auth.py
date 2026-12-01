@@ -39,6 +39,7 @@ Messages name variables and hosts, never a credential's value.
 from __future__ import annotations
 
 import configparser
+import logging
 import os
 import stat
 from dataclasses import dataclass, field
@@ -46,6 +47,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 
+from ...util.excerpt import printable
 from ..base import UnsupportedBindingError
 
 HOST_ENV = "DATABRICKS_HOST"
@@ -431,20 +433,82 @@ def sdk_config(env: Mapping[str, str]) -> Dict[str, Any]:
     return kwargs
 
 
-def workspace_client(env: Mapping[str, str], *, timeout_s: float) -> Any:
+#: databricks-sdk's loggers: most of its modules log as ``databricks.sdk``, and a few
+#: (retries, OAuth, OIDC, files) as a child of it.
+_SDK_LOGGER = "databricks.sdk"
+
+
+class _PrintableSdkLog(logging.Filter):
+    """Rewrites a databricks-sdk log record whose message holds a character that is not
+    printable through ``util.excerpt.printable``, the rule ``fluid diff`` prints server text by. The
+    SDK's own warnings repeat what a server sent (``Failed to automatically resolve config
+    from host metadata: ...``), and an escape sequence in it would reach the terminal.
+
+    Such a record is redacted first, while it still has its arguments and its tabs: by the
+    filter the CLI puts on its handlers (each argument), then over the whole message, since
+    a ``?`` in place of a separator would hide a secret from a pattern that expects
+    whitespace there. A record that is already printable is left to the handlers."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if record.getMessage().isprintable():
+                return True
+            from ...observability.secret_redactor import (
+                SecretRedactingFilter,
+                redact_secret_text,
+            )
+
+            SecretRedactingFilter().filter(record)
+            message = redact_secret_text(record.getMessage())
+        except Exception:  # noqa: BLE001 - a malformed record is the handler's to report
+            return True
+        record.msg, record.args = printable(message), None
+        return True
+
+
+def _printable_sdk_log() -> None:
+    """Puts one :class:`_PrintableSdkLog` on each databricks-sdk logger. A filter on a
+    logger sees only the records that logger makes, not its children's, so every
+    ``databricks.sdk.*`` logger that exists once the SDK is imported gets its own."""
+    loggers = [
+        logger
+        for name, logger in list(logging.Logger.manager.loggerDict.items())
+        if isinstance(logger, logging.Logger)
+        and (name == _SDK_LOGGER or name.startswith(_SDK_LOGGER + "."))
+    ]
+    for logger in [logging.getLogger(_SDK_LOGGER), *loggers]:
+        if not any(isinstance(f, _PrintableSdkLog) for f in logger.filters):
+            logger.addFilter(_PrintableSdkLog())
+
+
+def workspace_client(
+    env: Mapping[str, str], *, timeout_s: float, retry_timeout_s: Optional[float] = None
+) -> Any:
     """A databricks-sdk ``WorkspaceClient`` that authenticates as :func:`sdk_config`
-    decides. Each HTTP attempt gets ``timeout_s`` as its connect and read timeout, and
-    no retry starts once ``timeout_s`` has passed, so a runner with no route out fails
-    instead of waiting. That is not a cap on the whole call: a server can send its
-    answer slowly or ask for a long ``Retry-After``, and the SDK sends its OAuth token
-    requests without a timeout. ``sdk_config`` runs first, so a credential problem is
-    refused as that before the SDK, the ``[databricks]`` extra, is imported."""
+    decides: how ``fluid verify``, ``fluid doctor``, ``fluid diff`` and the apply-time
+    helpers build one (the copilot's catalog reader uses its own connection). Each HTTP
+    attempt gets ``timeout_s`` as its connect and read timeout, and no retry starts once
+    ``retry_timeout_s`` (default ``timeout_s``) has passed, so a runner with no route out
+    fails instead of waiting. The SDK's own defaults are 60 s and 300 s, and its host
+    metadata probe in ``Config()`` uses the same two values.
+
+    That is not a cap on the whole call. databricks-sdk 0.171.0 checks the retry
+    deadline only between attempts and sleeps for a server's whole ``Retry-After``
+    (``retries.py``), and it sends its OAuth token and token exchange requests with no
+    timeout (``oauth/__init__.py``). So a server can still hold a call open past
+    ``timeout_s``.
+
+    ``sdk_config`` runs first, so a credential problem is refused as that before the
+    SDK, the ``[databricks]`` extra, is imported. The SDK's log records then have their
+    non-printable characters replaced (:class:`_PrintableSdkLog`)."""
     config = sdk_config(env)
     from databricks.sdk import WorkspaceClient
     from databricks.sdk.config import Config
 
+    _printable_sdk_log()
+    retry = timeout_s if retry_timeout_s is None else retry_timeout_s
     return WorkspaceClient(
-        config=Config(**config, http_timeout_seconds=timeout_s, retry_timeout_seconds=timeout_s)
+        config=Config(**config, http_timeout_seconds=timeout_s, retry_timeout_seconds=retry)
     )
 
 

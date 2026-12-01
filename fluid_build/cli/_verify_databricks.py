@@ -63,8 +63,9 @@ What is checked is what the emitter's own pass says it provisions
    cannot read ``system.data_quality_monitoring.table_results``); TRIGGERED is the table in
    breach. ``skip`` when no alert is expected.
 
-The client is ``databricks.sdk.WorkspaceClient`` built from ``sdk_config`` (the
-credential policy the provider and the doctor share), used only through its
+The client is ``databricks.sdk.WorkspaceClient`` built by
+``databricks_auth.workspace_client`` (the credential policy the provider and the
+doctor share, and a timeout on each HTTP attempt), used only through its
 low-level ``api_client.do``, which is stable across SDK versions. The SDK is
 imported lazily: it is the ``[databricks]`` extra, and ``fluid --help`` must not
 load it.
@@ -97,28 +98,28 @@ class _Unreadable(Exception):
 
 
 def _default_client() -> Any:
-    """``WorkspaceClient(**sdk_config(os.environ))``; the SDK imported only here.
-
-    ``sdk_config`` first: it needs no SDK, and a credential problem should be
-    reported as that, not as a missing extra.
+    """``databricks_auth.workspace_client`` with the live check's timeout on each HTTP
+    attempt (``_preflight._LIVE_TIMEOUT_S``): verify only reads. The SDK is imported
+    there, after ``sdk_config``, so a credential problem is reported as that, not as a
+    missing extra.
     """
-    from fluid_build.iac.providers.databricks_auth import sdk_config
+    from fluid_build.cli._preflight import _LIVE_TIMEOUT_S
+    from fluid_build.iac.providers.databricks_auth import workspace_client
 
-    config = sdk_config(os.environ)
-    from databricks.sdk import WorkspaceClient
-
-    return WorkspaceClient(**config)
+    return workspace_client(os.environ, timeout_s=_LIVE_TIMEOUT_S)
 
 
 def _scrub(text: str) -> str:
-    """One short line with every credential value in the environment removed."""
+    """One short printable line with every credential value in the environment removed: a
+    server's message can carry escape sequences (``util.excerpt.printable``)."""
     from fluid_build.iac.providers.databricks_auth import credential_values
     from fluid_build.observability.secret_redactor import redact_secret_text
+    from fluid_build.util.excerpt import printable
 
     # The environment's credentials and the named profile's (an OAuth secret has
     # no pattern a redactor could match).
     secrets = credential_values(os.environ)
-    line = " ".join(redact_secret_text(str(text), extra_secrets=secrets).split())
+    line = printable(" ".join(redact_secret_text(str(text), extra_secrets=secrets).split()))
     return line if len(line) <= _MAX_MESSAGE else line[: _MAX_MESSAGE - 3] + "..."
 
 
@@ -1233,7 +1234,7 @@ def verify_databricks_expose(
     for a configuration, SDK or HTTP failure: the reason is the result.
     ``reference_only`` downgrades a missing table to the INFO every verifier
     gives one (an external pipeline owns its creation).
-    ``client_factory()`` defaults to ``WorkspaceClient(**sdk_config(os.environ))``.
+    ``client_factory()`` defaults to :func:`_default_client`.
     """
     from fluid_build.cli._common import resolve_env_templates_in_contract
     from fluid_build.iac.base import UnsupportedBindingError

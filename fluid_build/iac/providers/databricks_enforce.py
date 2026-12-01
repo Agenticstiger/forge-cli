@@ -125,27 +125,38 @@ class TablePlan:
 # ── client and statements ──────────────────────────────────────────────
 
 
+#: Each HTTP attempt's connect and read timeout for the apply-time clients. A statement
+#: waits at most 30 s on the server before it answers (``wait_timeout``), so its request
+#: fits inside.
+SDK_TIMEOUT_SECONDS = 60
+
+#: How long the apply-time clients keep retrying a throttled or unavailable workspace: the
+#: SDK's own default. A mask or row filter is bound, and its deny-all fallback applied,
+#: through these clients, so a long throttle is waited out rather than ending the bind.
+SDK_RETRY_SECONDS = 300
+
+
 def default_client() -> Any:
-    """``WorkspaceClient(**sdk_config(os.environ))``; the SDK imported only here.
-
-    ``sdk_config`` first: it needs no SDK, and a credential problem should be reported as
-    that, not as a missing extra.
+    """``databricks_auth.workspace_client`` with :data:`SDK_TIMEOUT_SECONDS` on each HTTP
+    attempt and :data:`SDK_RETRY_SECONDS` of retries. The SDK is imported there, after
+    ``sdk_config``, so a credential problem is reported as that, not as a missing extra.
     """
-    from .databricks_auth import sdk_config
+    from .databricks_auth import workspace_client
 
-    config = sdk_config(os.environ)
-    from databricks.sdk import WorkspaceClient
-
-    return WorkspaceClient(**config)
+    return workspace_client(
+        os.environ, timeout_s=SDK_TIMEOUT_SECONDS, retry_timeout_s=SDK_RETRY_SECONDS
+    )
 
 
 def scrub(text: Any) -> str:
-    """One short line with every credential value in the environment removed."""
+    """One short printable line with every credential value in the environment removed: a
+    server's message can carry escape sequences (``util.excerpt.printable``)."""
     from ...observability.secret_redactor import redact_secret_text
+    from ...util.excerpt import printable
     from .databricks_auth import credential_values
 
-    line = " ".join(
-        redact_secret_text(str(text), extra_secrets=credential_values(os.environ)).split()
+    line = printable(
+        " ".join(redact_secret_text(str(text), extra_secrets=credential_values(os.environ)).split())
     )
     return line if len(line) <= _MAX_MESSAGE else line[: _MAX_MESSAGE - 3] + "..."
 
