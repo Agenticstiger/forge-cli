@@ -108,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL 13 whose encoding is not UTF8, or on a SQL_ASCII server, such a value with a
   non-ASCII character is an error.
   This reaches the dbt `accepted_values` tests, the quality engine's patterns and value lists,
-  and data rules on PostgreSQL. Spark SQL and Databricks keep their literal.
+  and data rules on PostgreSQL. Spark SQL and Databricks keep their backslash escapes (see the
+  next entry for `${`).
 
 - **The MCP output port reads every PostgreSQL statement with standard strings.** It checks a
   statement as standard SQL, where a backslash inside `'...'` is text, but a server or role

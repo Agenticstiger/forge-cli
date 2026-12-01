@@ -383,13 +383,21 @@ def _output_table(
     return None
 
 
-def _literal(value: str, what: str, where: str, refusals: List[UnsupportedBindingError]) -> str:
+def _literal(
+    value: str,
+    what: str,
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    *,
+    single_token: bool = False,
+) -> str:
     """``value`` as a Databricks SQL string literal, or ``''`` and a refusal: a Lakeflow source
-    file substitutes ``${name}`` from the pipeline's settings, so one would not be literal."""
+    file substitutes ``${name}`` from the pipeline's settings, so one would not be literal.
+    ``single_token`` where the grammar takes one literal (``COMMENT``, ``TBLPROPERTIES``)."""
     try:
         if "${" in value:
             raise ValueError("it contains '${'")
-        return string_literal(value)
+        return string_literal(value, single_token=single_token)
     except ValueError as exc:
         refusals.append(
             _refusal(
@@ -500,7 +508,7 @@ def _check_view(
         )
     description = _description(rule)
     comment = (
-        f"\nCOMMENT {_literal(description, 'rule description', where, refusals)}"
+        f"\nCOMMENT {_literal(description, 'rule description', where, refusals, single_token=True)}"
         if description
         else ""
     )
@@ -704,7 +712,10 @@ def render_pipeline_sql(
             parts.append("NOT NULL")
         if column["name"] in described:
             parts.append(
-                "COMMENT " + _literal(described[column["name"]], "column comment", where, refusals)
+                "COMMENT "
+                + _literal(
+                    described[column["name"]], "column comment", where, refusals, single_token=True
+                )
             )
         lines.append(" ".join(parts))
     for rule in rules:
@@ -720,13 +731,16 @@ def render_pipeline_sql(
             )
     clauses = []
     if table.comment is not None:
-        clauses.append("COMMENT " + _literal(table.comment, "table comment", where, refusals))
+        clauses.append(
+            "COMMENT "
+            + _literal(table.comment, "table comment", where, refusals, single_token=True)
+        )
     properties = [("fluid.product_id", product), ("fluid.build_id", build_id)]
     clauses.append(
         "TBLPROPERTIES (\n"
         + ",\n".join(
-            f"  {_literal(key, 'table property', where, refusals)} = "
-            f"{_literal(value, 'table property', where, refusals)}"
+            f"  {_literal(key, 'table property', where, refusals, single_token=True)} = "
+            f"{_literal(value, 'table property', where, refusals, single_token=True)}"
             for key, value in properties
         )
         + "\n)"

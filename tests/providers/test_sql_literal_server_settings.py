@@ -8,11 +8,12 @@ sets ``standard_conforming_strings`` off (servers up to 18), so a value ending i
 backslash could end the literal early. :func:`quote_string_literal_for` now writes such a
 value as an ``E'...'`` string, which reads escapes on every setting.
 
-Spark SQL (Databricks) keeps its form: its lexer pairs a backslash with the next character
-whether or not ``spark.sql.parser.escapedStringLiterals`` is set, so the lexer ends no
-literal early; with the setting on, the value reads back with its escapes kept. The live
-proofs are ``test_sql_literal_postgres_live.py`` and, where pyspark is installed,
-:func:`test_spark_reads_one_literal_in_both_modes` below.
+Spark SQL (Databricks) escapes with a backslash: its lexer pairs a backslash with the next
+character whether or not ``spark.sql.parser.escapedStringLiterals`` is set, so the lexer ends
+no literal early; with the setting on, the value reads back with its escapes kept. A ``${``,
+which Spark substitutes before its lexer runs, is written across two adjacent literals, or
+refused where the grammar takes one. The live proofs are ``test_sql_literal_postgres_live.py``
+and, where pyspark is installed (``FLUID_TEST_PYSPARK=1``), the Spark tests below.
 """
 
 from __future__ import annotations

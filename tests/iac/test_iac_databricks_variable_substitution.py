@@ -55,8 +55,8 @@ def test_the_product_tag_lookup_holds_no_variable_reference() -> None:
 
 def _check(**fields: Any) -> DqCheck:
     return DqCheck(
-        name="r1",
-        rule_id="r1",
+        name="accepted",
+        rule_id="accepted",
         rule_type="validity",
         expose_id="orders",
         severity="error",
@@ -106,3 +106,15 @@ def test_the_load_statement_holds_no_variable_reference() -> None:
     sql = insert_overwrite_statement(target, "/Volumes/main/sales/stage/" + REFERENCE + "/f")
     assert "${" not in sql
     assert "read_files('/Volumes/main/sales/stage/$' '{env:HOME}/f', format => 'parquet')" in sql
+
+
+def test_a_lakeflow_single_literal_refuses_a_variable_reference_on_its_own() -> None:
+    # COMMENT and TBLPROPERTIES take one literal: even without the Lakeflow check before
+    # it, a ``${`` there is refused rather than split into text that does not parse.
+    from fluid_build.iac.providers import databricks_lakeflow as lakeflow
+
+    refusals: list = []
+    assert lakeflow._literal("a${b", "table comment", "x", refusals, single_token=True) == "''"
+    assert len(refusals) == 1
+    with pytest.raises(ValueError, match=r"\$ \{"):
+        string_literal("a${b}", single_token=True)
