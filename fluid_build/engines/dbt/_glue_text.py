@@ -141,20 +141,15 @@ def glue_text_fields(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> List[str]:
     """Each field whose text dbt-glue cannot send, named once."""
-    fields: List[str] = []
-    for field, text in _sites(build, contract):
-        if glue_unsafe(text) and field not in fields:
-            fields.append(field)
-    return fields
+    return list(
+        dict.fromkeys(field for field, text in _sites(build, contract) if glue_unsafe(text))
+    )
 
 
 def refuse_builds_text(contract: Mapping[str, Any]) -> None:
     """Refuse the text of every build of ``contract`` that runs on dbt-glue, each field once."""
-    fields: List[str] = []
-    for build in contract.get("builds") or []:
-        if targets_glue(build):
-            fields += [f for f in glue_text_fields(build, contract) if f not in fields]
-    refuse(fields)
+    builds = [build for build in contract.get("builds") or [] if targets_glue(build)]
+    refuse(list(dict.fromkeys(f for build in builds for f in glue_text_fields(build, contract))))
 
 
 def glue_text_refusals(

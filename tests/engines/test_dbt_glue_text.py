@@ -243,10 +243,27 @@ def test_the_runner_s_glue_profile_keeps_plain_text() -> None:
 def test_a_glue_runtime_is_a_glue_build_whatever_the_engine_says() -> None:
     contract = _contract({"name": "sta'tus"})
     for engine in ("dbt", "dbt-core", "dbt-spark"):
-        for platform in ("glue", "aws-glue", "Glue"):
+        for platform in ("glue", "aws-glue", "Glue", " AWS-Glue "):
             build = {"engine": engine, "execution": {"runtime": {"platform": platform}}}
             errors = [m for is_error, m in engine_issues(build, contract) if is_error]
             assert any("schema[0].name" in m for m in errors), (engine, platform)
+
+
+def test_each_field_is_named_once_across_the_glue_builds() -> None:
+    from fluid_build.engines.dbt._glue_text import GlueTextError, refuse_builds_text
+
+    rule = {"selector": "sta'tus", "type": "not_null"}
+    contract = {
+        **_contract({"name": "sta'tus", "enum": ["o'pen"]}, [rule]),
+        "builds": [{"engine": "dbt-glue"}, {"engine": "dbt-glue"}, {"engine": "dbt-duckdb"}],
+    }
+    with pytest.raises(GlueTextError) as caught:
+        refuse_builds_text(contract)
+    assert caught.value.extras["fields"] == [
+        "exposes[0].contract.schema[0].name",
+        "exposes[0].contract.schema[0] accepted values",
+        "exposes[0].contract.dq.rules[0].selector",
+    ]
 
 
 @pytest.mark.parametrize("name", ["custom_glue_code_for_dbt_adapter", "a dbt_next_query b"])
