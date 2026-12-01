@@ -553,11 +553,13 @@ def _generate_single_build(
     from fluid_build.engines import get_engine, has_engine, list_engines
     from fluid_build.engines.base import TransformationIntent
     from fluid_build.util.contract import get_build_engine
+    from fluid_build.util.dbt_engine import is_dbt_engine
 
     engine_name = get_build_engine(build) or "dbt"
-    if not has_engine(engine_name):
-        engine_map = {"dbt-bigquery": "dbt", "dbt-duckdb": "dbt"}
-        engine_name = engine_map.get(engine_name, engine_name)
+    if not has_engine(engine_name) and is_dbt_engine(engine_name):
+        # Every dbt-<adapter> generates through the dbt engine, which reads the
+        # adapter from the build itself (engines/dbt/_types.py::adapter_for_build).
+        engine_name = "dbt"
 
     engine = get_engine(engine_name)
     if engine is None:

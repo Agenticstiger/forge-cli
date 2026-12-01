@@ -56,7 +56,9 @@ def generate_profiles(
     contract_id = contract.get("id", "fluid_project")
     profile_name = _sanitize_project_name(contract_id)
 
-    platform = _types.build_platform(build, contract)
+    # The adapter, not the bare platform: a ``dbt-<adapter>`` engine names the
+    # profile's type itself, and ``_profile_for_platform`` dispatches on either.
+    platform = _types.adapter_for_build(build, contract)
     profile = _profile_for_platform(
         platform,
         profile_name,
