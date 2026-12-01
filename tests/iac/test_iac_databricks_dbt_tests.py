@@ -771,3 +771,54 @@ def test_the_keys_task_runs_once_dbt_has_ended_whatever_its_outcome():
     task = jobs._keys_task(item)
     assert task["depends_on"] == [{"task_key": jobs.DBT_TASK_KEY}]
     assert task["run_if"] == "ALL_DONE"
+
+
+# dbt-core's own lines (``format_fancy_output_line``: the message, a space, dots to the printer
+# width, then ``[STATUS]``) for nodes that are not a test: a model, a seed, a snapshot, a skipped
+# relation, a source's freshness.
+NOT_A_TEST = [
+    "12:00:01  5 of 9 SKIP relation main.downstream .......................... [SKIP]",
+    "12:00:01  1 of 9 ERROR creating sql table model main.orders ............ [ERROR in 1.20s]",
+    "12:00:01  2 of 9 OK created sql view model main.orders_v ................ [OK in 0.40s]",
+    "12:00:01  3 of 9 ERROR loading seed file main.countries ................. [ERROR in 0.10s]",
+    "12:00:01  4 of 9 ERROR snapshotting main.orders_snapshot ................ [ERROR in 0.30s]",
+    "12:00:01  6 of 9 SKIP relation main.orders due to ephemeral model status 'error' [SKIP]",
+    "12:00:01  1 of 2 PASS freshness of library.loans ........................ [PASS in 0.50s]",
+    "12:00:01  2 of 2 WARN freshness of library.loans ........................ [WARN in 0.50s]",
+    "12:00:01  2 of 2 ERROR STALE freshness of library.loans ................. [ERROR STALE in 0.5s]",
+]
+
+
+@pytest.mark.parametrize("line", NOT_A_TEST)
+def test_a_line_about_a_node_that_is_not_a_test_is_no_result(line):
+    assert dq.results(line) == {}
+    assert dq.results(f"\x1b[0m{line}\n") == {}
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("1 of 4 PASS id_unique ........ [PASS in 1.02s]", {"id_unique": ("PASS", None)}),
+        ("2 of 4 FAIL 3 id_complete .... [FAIL 3 in 0.88s]", {"id_complete": ("FAIL", 3)}),
+        ("3 of 4 WARN 1 id_fresh ....... [WARN 1 in 0.51s]", {"id_fresh": ("WARN", 1)}),
+        ("4 of 4 SKIP test id_schema ... [SKIP]", {"id_schema": ("SKIP", None)}),
+        ("4 of 4 ERROR id_typed ........ [ERROR in 0.20s]", {"id_typed": ("ERROR", None)}),
+        (
+            "1 of 2 PASS fluid_dq_amount_positive [PASS]",
+            {"fluid_dq_amount_positive": ("PASS", None)},
+        ),
+        (
+            "1 of 1 PASS " + "x" * 90 + "  [PASS in 0.10s]",
+            {"x" * 90: ("PASS", None)},
+        ),
+    ],
+)
+def test_each_test_line_shape_is_still_read(line, expected):
+    assert dq.results(line) == expected
+
+
+def test_a_model_line_never_reports_a_rule_named_like_its_words():
+    """A rule whose test is named ``main`` (a schema) or ``creating`` is not reported with a
+    status dbt printed for a model."""
+    logs = "\n".join(NOT_A_TEST[:2]) + "\n"
+    assert "main" not in dq.results(logs) and "creating" not in dq.results(logs)

@@ -263,6 +263,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   splits an escape; an expose name in a path is cut the same way. A wrong `minChildren` no
   longer hides the relationship's dbt MetricFlow entity warning, which reads the keys and not
   the count.
+- **`fluid apply`'s per-rule report after a Databricks dbt job says what it knows.** When the
+  dbt task's output cannot be read after a run that succeeded, or after a later task failed, it
+  now says so ("its output could not be read (...); the run page lists each rule") instead of
+  "dbt stopped before running them". A line about a model, seed, snapshot, skipped relation or
+  source freshness (`ERROR creating sql table model main.orders`, `SKIP relation
+  main.downstream`) is no longer read as a test result, so a rule whose test shares a word with
+  such a line is not given that line's status.
 
 ### Security
 

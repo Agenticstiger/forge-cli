@@ -60,9 +60,13 @@ _PROJECT_YAML = frozenset(
     {"dbt_project.yml", "packages.yml", "dependencies.yml", "package-lock.yml", "selectors.yml"}
 )
 #: dbt's own line for a finished test: ``12 of 20 PASS name``, ``FAIL 3 name``, ``WARN 1``,
-#: ``ERROR name``, ``SKIP test name`` (``format_fancy_output_line``, dbt-core).
+#: ``ERROR name``, ``SKIP test name`` (``LogTestResult`` and ``SkippingDetails``, dbt-core), padded
+#: by ``format_fancy_output_line``: a space, dots up to the printer width, then ``[STATUS]``. The
+#: name must be followed by that padding, so a line about another node, which carries more words
+#: (``ERROR creating sql table model s.x``, ``SKIP relation s.x``, ``PASS freshness of s.x``), is
+#: never read as a test's.
 _RESULT_RE = re.compile(
-    r"\b\d+ of \d+ (PASS|FAIL|WARN|ERROR|SKIP)(?: (\d+))?(?: (?:test|relation))? ([0-9A-Za-z_]+)"
+    r"\b\d+ of \d+ (PASS|FAIL|WARN|ERROR|SKIP)(?: (\d+))?(?: test)? ([0-9A-Za-z_]+)(?= +[.\[])"
 )
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
