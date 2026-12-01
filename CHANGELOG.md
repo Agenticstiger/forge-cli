@@ -98,6 +98,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the count. An unbalanced IPv6 repository URL and a time zone such as `America` are refusals
   with a fix-it instead of "the binding check could not run". `fluid validate` no longer
   refuses a templated Git ref, cron or time zone that the apply path renders.
+- **`fluid apply`'s per-rule report after a Databricks dbt job says what it knows.** When the
+  dbt task's output cannot be read after a run that succeeded, or after a later task failed, it
+  now says so ("its output could not be read (...); the run page lists each rule") instead of
+  "dbt stopped before running them". A line about a model, seed, snapshot, skipped relation or
+  source freshness (`ERROR creating sql table model main.orders`, `SKIP relation
+  main.downstream`) is no longer read as a test result, so a rule whose test shares a word with
+  such a line is not given that line's status.
 
 ### Security
 
