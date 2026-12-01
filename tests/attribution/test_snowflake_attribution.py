@@ -286,3 +286,27 @@ def test_without_an_environment_scope_the_env_tag_is_absent_and_nothing_else_is_
     lines = classify_resources("snowflake", resources, values)
     assert lines["unclassified"] == []
     assert all(line["missing"] == [] for line in lines["billable"])
+
+
+def test_a_product_on_a_shared_schema_is_named_in_a_plan_warning() -> None:
+    """Nothing is tagged on a pooled schema, and the block and the plan say so, by product."""
+    from fluid_build.attribution import block as attr_block
+
+    block = attr_block.build_attribution_block(_pooled("sales.orders"), env="prod")
+    snowflake_lines = [r for r in block["resources"] if r["provider"] == "snowflake"]
+    assert snowflake_lines
+    assert all(
+        r["missing"] and r["reason"] == attr_block.NO_TAG_HOME_REASON for r in snowflake_lines
+    )
+    warning = attr_block.untagged_warning(block)
+    assert warning is not None
+    assert "'sales.orders'" in warning
+    assert "no schema of its own" in warning
+
+
+def test_a_fully_tagged_product_gets_no_warning() -> None:
+    from fluid_build.attribution import block as attr_block
+
+    contract, _actions = CASES["table only"]()
+    block = attr_block.build_attribution_block(contract, env="prod")
+    assert attr_block.untagged_warning(block) is None

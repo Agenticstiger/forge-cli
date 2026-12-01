@@ -111,6 +111,8 @@ def classify_resources(
     shows the gap and the cross-provider test fails on it.
     """
     associations = _association_tags(cloud, resources)
+    # Snowflake tags live in a schema the product itself creates: with none, nothing is tagged.
+    no_tag_home = cloud == "snowflake" and not resources.get("snowflake_tag")
     billable: List[Dict[str, Any]] = []
     uncarried: List[Dict[str, Any]] = []
     unclassified: List[Dict[str, Any]] = []
@@ -142,6 +144,8 @@ def classify_resources(
                 )
                 if values is not None and values.product_id is None:
                     line["reason"] = attr_keys.NO_ID_REASON
+                elif line["missing"] and no_tag_home:
+                    line["reason"] = NO_TAG_HOME_REASON
                 billable.append(line)
                 continue
             reason = carriers.cannot_carry_reason(cloud, rtype)
@@ -173,6 +177,12 @@ def _silence_fluid_loggers() -> None:
         if name.startswith("fluid_build") and isinstance(candidate, logging.Logger):
             candidate.addFilter(_QUIET_FILTER)
 
+
+#: Why a Snowflake object carries no key: the product owns no schema to hold the tags.
+NO_TAG_HOME_REASON = (
+    "the product creates no schema of its own to hold the tags; a shared or referenced schema "
+    "is never tagged, because tag names are fixed and a second product would collide"
+)
 
 #: What a cloud whose emitter refused the contract records in the block. A fixed sentence: the
 #: block sits under ``planDigest``, so it cannot name the exception or the machine.
@@ -292,6 +302,23 @@ def _build(
     return block
 
 
+def untagged_warning(block: Mapping[str, Any]) -> Optional[str]:
+    """One sentence naming the product when billable resources lack the keys, else ``None``."""
+    lines = [line for line in block.get("resources", ()) if line.get("missing")]
+    if not lines:
+        return None
+    product = (block.get("product") or {}).get("fluid_product_id")
+    who = f"product {product!r}" if product else "this contract"
+    sample = ", ".join(line["address"] for line in lines[:3])
+    reasons = sorted({line["reason"] for line in lines if line.get("reason")})
+    why = f": {reasons[0]}" if len(reasons) == 1 else ""
+    more = f" and {len(lines) - 3} more" if len(lines) > 3 else ""
+    return (
+        f"{len(lines)} billable resource(s) of {who} will carry no cost-attribution keys "
+        f"({sample}{more}){why}"
+    )
+
+
 def block_json(block: Mapping[str, Any]) -> str:
     """The block as canonical JSON (sorted keys, no spaces), the form the digests cover."""
     return json.dumps(block, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -299,10 +326,12 @@ def block_json(block: Mapping[str, Any]) -> str:
 
 __all__ = [
     "BLOCK_VERSION",
+    "NO_TAG_HOME_REASON",
     "REFUSED_REASON",
     "SCHEMA_URL",
     "block_json",
     "block_schema",
     "build_attribution_block",
     "classify_resources",
+    "untagged_warning",
 ]

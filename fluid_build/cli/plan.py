@@ -542,7 +542,7 @@ def run(args, logger: logging.Logger) -> int:
         # What the cost-attribution keys are and which resources carry them, under planDigest
         # so an approved plan.json names the keys apply will write. Function-local: the block
         # builds from the IaC emitters, which stay off the `fluid --help` cold path.
-        from fluid_build.attribution.block import build_attribution_block
+        from fluid_build.attribution.block import build_attribution_block, untagged_warning
 
         from .generate_iac import _resolve_provider
 
@@ -563,6 +563,9 @@ def run(args, logger: logging.Logger) -> int:
         )
         for note in attribution_notes:
             logger.warning("attribution: %s", note)
+        untagged = untagged_warning(plan["attribution"])
+        if untagged:
+            logger.warning("attribution: %s", untagged)
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
         except FileNotFoundError as exc:
