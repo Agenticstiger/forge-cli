@@ -329,6 +329,85 @@ def test_a_nullability_difference_is_the_constraint_class(workspace):
     ]
 
 
+DBT_SNIPPET = """models:
+  - name: orders
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: id
+        data_type: bigint
+        constraints:
+          - type: not_null
+      - name: amount
+        data_type: double
+      - name: region
+        data_type: string"""
+
+
+def test_a_dbt_written_table_without_its_not_null_says_to_declare_it_in_the_model(workspace):
+    workspace.add_jobs(job_name(), 1)
+    workspace.tables[TABLE][0]["nullable"] = True
+
+    result = verify(workspace, contract_with_job())
+
+    constraints = result["dimensions"]["constraints"]
+    assert constraints["status"] == "fail"  # the grade stays as it was
+    assert result["severity"]["level"] == "WARNING"
+    assert "dbt model 'orders'" in constraints["hint"]
+    assert "rebuilds the table" in constraints["hint"]
+    assert constraints["dbt_model_yaml"] == DBT_SNIPPET
+    assert any("dbt model 'orders'" in action for action in result["severity"]["actions"])
+
+
+def test_a_table_only_fluid_apply_creates_has_no_dbt_hint(workspace):
+    workspace.tables[TABLE][0]["nullable"] = True
+
+    result = verify(workspace)
+
+    constraints = result["dimensions"]["constraints"]
+    assert constraints["status"] == "fail"
+    assert "hint" not in constraints and "dbt_model_yaml" not in constraints
+    assert not any("dbt model" in action for action in result["severity"]["actions"])
+
+
+def test_a_dbt_written_table_with_only_a_nullable_mismatch_has_no_not_null_hint(workspace):
+    """A column the table holds NOT NULL that the contract leaves nullable is not dbt's."""
+    workspace.add_jobs(job_name(), 1)
+    workspace.tables[TABLE][1]["nullable"] = False
+
+    constraints = verify(workspace, contract_with_job())["dimensions"]["constraints"]
+    assert constraints["status"] == "fail" and "hint" not in constraints
+
+
+def test_the_dbt_model_is_named_after_the_table_when_the_build_names_none(workspace):
+    workspace.add_jobs(job_name(), 1)
+    workspace.tables[TABLE][0]["nullable"] = True
+    contract = contract_with_job()
+    contract["builds"][0]["properties"] = {}
+
+    constraints = verify(workspace, contract)["dimensions"]["constraints"]
+    assert "dbt model 'orders'" in constraints["hint"]
+
+
+def test_a_build_that_writes_several_tables_names_each_table_s_own_model():
+    """``properties.model`` names one model; a build without ``outputs`` writes every expose,
+    each through the model named after its table, as the job's tests find them."""
+    from fluid_build.iac.providers.databricks import managed_objects
+
+    contract = contract_with_job()
+    second = copy.deepcopy(contract["exposes"][0])
+    second["exposeId"] = "customers"
+    second["binding"]["location"]["table"] = "customers"
+    contract["exposes"].append(second)
+    del contract["builds"][0]["outputs"]
+    tables, _ = managed_objects(contract, {"DATABRICKS_WAREHOUSE_ID": "wh"})
+    by_expose = {table.expose_id: table for table in tables}
+
+    assert vdb._dbt_model_name(contract, by_expose["orders"], tables) == "orders"
+    assert vdb._dbt_model_name(contract, by_expose["customers"], tables) == "customers"
+
+
 # ── Catalog access ──────────────────────────────────────────────────────
 
 
@@ -593,6 +672,35 @@ def test_fluid_verify_reports_the_databricks_findings_and_strict_fails(
     assert "Catalog access" in out
     assert "GRANT USE CATALOG ON CATALOG `main` TO `analysts`" in out
     assert code != 0
+
+
+def test_fluid_verify_prints_where_a_dbt_model_declares_the_not_null(
+    tmp_path, monkeypatch, capfd, workspace
+):
+    workspace.add_jobs(job_name(), 1)
+    workspace.tables[TABLE][0]["nullable"] = True
+
+    code, out = _run_verify(tmp_path, monkeypatch, capfd, workspace, contract=contract_with_job())
+
+    assert "Constraint mismatches detected (1)" in out
+    assert "Fix: a dbt build writes this table" in out and "dbt model 'orders'" in out
+    assert " ".join(DBT_SNIPPET.split()) in out
+
+
+def test_fluid_verify_prints_a_model_name_with_brackets_as_written(
+    tmp_path, monkeypatch, capfd, workspace
+):
+    workspace.add_jobs(job_name(), 1)
+    workspace.tables[TABLE][0]["nullable"] = True
+    contract = contract_with_job()
+    contract["builds"][0]["properties"] = {"model": "orders[/b]"}
+
+    code, out = _run_verify(
+        tmp_path, monkeypatch, capfd, workspace, "--show-diffs", contract=contract
+    )
+
+    assert "Unexpected error" not in out
+    assert out.count("dbt model 'orders[/b]'") == 2, out  # the Fix line and the action
 
 
 def test_fluid_verify_passes_a_matching_table_under_strict(tmp_path, monkeypatch, capfd, workspace):

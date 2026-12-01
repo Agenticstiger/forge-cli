@@ -278,6 +278,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project over the limit alone is refused once instead of twice. A selection that leaves out the
   model whose rules run as tests now says to add the model to `properties.select` or drop it,
   and to set `properties.model` first when it is missing (a hybrid-reference build requires it).
+- **`fluid verify` says where a dbt-built Databricks table's NOT NULL belongs.** dbt's `table`
+  materialization rebuilds the table from the model's SELECT, which carries no NOT NULL, and
+  forge-cli leaves a dbt-written table's columns to dbt, so a `required: true` column of such a
+  table failed the constraints check with no hint. The finding now says so, names the dbt model,
+  and prints the model properties that keep the constraint (an enforced dbt contract listing
+  each column with its data type, `not_null` on the required ones). The JSON report carries them
+  as `dimensions.constraints.hint` and `dbt_model_yaml`. The check's grade is unchanged.
 
 ### Security
 

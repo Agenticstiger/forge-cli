@@ -1304,7 +1304,18 @@ def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     cprint(f"      {severity.get('reason', '')}")
     if show_diffs and severity.get("actions"):
         for action in severity["actions"]:
-            cprint(f"      • {action}")
+            # Plain text: an action can quote contract text (a dbt model name).
+            cprint(f"      • {action}", markup=False)
+
+
+def _render_constraints_hint(constraints: Dict[str, Any]) -> None:
+    """The fix a dbt-written Databricks table's constraints finding carries
+    (``_verify_databricks._dbt_not_null_hint``), as plain text: it quotes contract text."""
+    if not constraints.get("hint"):
+        return
+    cprint(f"         Fix: {constraints['hint']}:", markup=False)
+    for line in str(constraints.get("dbt_model_yaml") or "").splitlines():
+        cprint(f"           {line}", markup=False)
 
 
 def _render_masking_dimension(masking: Dict[str, Any], ok: str, heading: str) -> None:
@@ -2232,6 +2243,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     cprint(
                         f"         ≠ {mismatch['field']}: expected {mismatch['expected']}, found {mismatch['actual']}"
                     )
+            _render_constraints_hint(constraints)
 
         # Dimension 4: Location
         cprint("\n   🔍 Dimension 4: Location")
@@ -2254,7 +2266,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         cprint(f"      {severity.get('reason', '')}")
         if args.show_diffs and severity.get("actions"):
             for action in severity["actions"]:
-                cprint(f"      • {action}")
+                # Plain text: an action can quote contract text (a dbt model name).
+                cprint(f"      • {action}", markup=False)
 
         _tally = _count_verify_result(expose_name, status, severity, downgraded_drift)
         match_count += _tally[0]
