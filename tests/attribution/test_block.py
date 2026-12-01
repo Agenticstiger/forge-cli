@@ -129,7 +129,8 @@ def test_an_emitter_that_refuses_is_reported_not_raised(monkeypatch):
     monkeypatch.setattr(iac, "get_iac_plugin", lambda n: Boom() if n == "aws" else real(n))
     block = attr_block.build_attribution_block(_contract())
     assert block["clouds"]["aws"]["status"] == "unavailable"
-    assert "RuntimeError" in block["clouds"]["aws"]["reason"]
+    assert block["clouds"]["aws"]["reason"] == attr_block.REFUSED_REASON
+    assert "RuntimeError" not in json.dumps(block)
     assert "secret detail" not in json.dumps(block)
     jsonschema.validate(block, attr_block.block_schema())
 
@@ -212,3 +213,29 @@ def test_the_emitters_run_in_the_commands_contract_source(monkeypatch, tmp_path:
     monkeypatch.setattr(iac, "get_iac_plugin", lambda n: Recorder())
     attr_block.build_attribution_block(_contract(), source=str(contract_file))
     assert seen and all(path == contract_file for path in seen)
+
+
+def test_a_missing_emitter_changes_neither_the_block_nor_the_plan_digest(monkeypatch):
+    """The block sits under planDigest. An emitter that is not installed here is a note for the
+    caller, never a field of the block, so two machines digest the same contract the same."""
+    from fluid_build import iac
+    from fluid_build.forge.core.plan_digest import compute_plan_digest
+
+    contract = _contract()
+    full = attr_block.build_attribution_block(contract, env="qa")
+    real = iac.get_iac_plugin
+    # The contract reaches AWS and GCP only: Snowflake and Databricks emit nothing for it.
+    monkeypatch.setattr(
+        iac, "get_iac_plugin", lambda n: None if n in {"snowflake", "databricks"} else real(n)
+    )
+    notes: list = []
+    without = attr_block.build_attribution_block(contract, env="qa", notes=notes)
+    assert attr_block.block_json(without) == attr_block.block_json(full)
+    assert compute_plan_digest({"attribution": without}) == compute_plan_digest(
+        {"attribution": full}
+    )
+    assert sorted(notes) == [
+        "the databricks emitter is not installed, so its resources are not in the block",
+        "the snowflake emitter is not installed, so its resources are not in the block",
+    ]
+    assert all(c in ("aws", "gcp") for c in without["clouds"])

@@ -1381,11 +1381,15 @@ def run_fanout(
         # exit. Function-local import: the block builds from the IaC emitters.
         from fluid_build.attribution.block import build_attribution_block
 
+        attribution_notes: List[str] = []
         attribution = build_attribution_block(
             _load_contract(resolved_contract),
             env=env or overlay_env or _bundle_env(source_path or bundle_or_contract),
             source=source_path or bundle_or_contract,
+            notes=attribution_notes,
         )
+        for note in attribution_notes:
+            logger.warning("attribution: %s", note)
 
     # Build MANIFEST across all emitted files (bytes from disk — matches
     # the bundle's hash-what-you-wrote model).

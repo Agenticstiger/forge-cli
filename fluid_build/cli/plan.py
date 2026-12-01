@@ -552,13 +552,17 @@ def run(args, logger: logging.Logger) -> int:
             )
         except CLIError:
             attribution_provider = None
+        attribution_notes: list = []
         plan["attribution"] = build_attribution_block(
             contract,
             plan.get("actions") or [],
             planned_env or getattr(args, "env", None),
             source=getattr(args, "contract", None),
             provider=attribution_provider,
+            notes=attribution_notes,
         )
+        for note in attribution_notes:
+            logger.warning("attribution: %s", note)
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
         except FileNotFoundError as exc:

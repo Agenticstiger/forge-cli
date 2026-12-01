@@ -174,17 +174,30 @@ def _silence_fluid_loggers() -> None:
             candidate.addFilter(_QUIET_FILTER)
 
 
+#: What a cloud whose emitter refused the contract records in the block. A fixed sentence: the
+#: block sits under ``planDigest``, so it cannot name the exception or the machine.
+REFUSED_REASON = "the emitter refused the contract"
+
+#: Why a cloud has no ``clouds`` entry at all: it is not installed here. Reported to the caller
+#: through ``notes`` and never written to the block, so the same contract digests the same on a
+#: machine that has the emitter and one that has not.
+_NOT_INSTALLED = "the {cloud} emitter is not installed, so its resources are not in the block"
+
+
 def _emit(
     cloud: str,
     contract: Mapping[str, Any],
     actions: Iterable[Mapping[str, Any]],
 ) -> Tuple[Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]], Optional[str]]:
-    """The plugin's resources for ``contract``, or ``(None, why not)``."""
+    """The plugin's resources for ``contract``, or ``(None, why not)``.
+
+    ``why not`` is :data:`REFUSED_REASON` for a refusal and ``None`` for a missing plugin.
+    """
     from fluid_build.iac import get_iac_plugin
 
     plugin = get_iac_plugin(_PLUGIN_OF_CLOUD[cloud])
     if plugin is None:
-        return None, "the emitter is not installed"
+        return None, None
     # The emitters warn about plan ops they do not translate; ``fluid apply`` says so when it
     # runs them, so building the block must not repeat that on every ``fluid plan``.
     _silence_fluid_loggers()
@@ -192,7 +205,7 @@ def _emit(
     try:
         return plugin.emit(contract, list(actions)), None
     except Exception as exc:  # noqa: BLE001 - a refusal here is reported, apply raises it
-        return None, f"the emitter refused the contract ({type(exc).__name__})"
+        return None, REFUSED_REASON
     finally:
         _QUIET.reset(token)
 
@@ -204,6 +217,7 @@ def build_attribution_block(
     *,
     source: Any = None,
     provider: Optional[str] = None,
+    notes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """The ``attribution`` block for ``contract``: what each cloud's emitter would tag.
 
@@ -212,13 +226,14 @@ def build_attribution_block(
     ``source`` is the contract file, bundle or plan the command was given, so a relative path in
     the contract (a dbt repository) resolves as ``apply`` resolves it. ``env`` is the
     environment every emitter writes. The result is deterministic: the same contract, plan and
-    environment give the same bytes.
+    environment give the same bytes. What depends on this machine (an emitter that is not
+    installed) is appended to ``notes`` and kept out of the block, which ``planDigest`` covers.
     """
     from fluid_build.iac.source import contract_source, source_contract_file
 
     resolved_env = attr_keys.resolve_environment(env)
     with attr_keys.use_environment(resolved_env), contract_source(source_contract_file(source)):
-        return _build(contract, list(actions), resolved_env, provider)
+        return _build(contract, list(actions), resolved_env, provider, notes)
 
 
 def _build(
@@ -226,6 +241,7 @@ def _build(
     actions: List[Mapping[str, Any]],
     env: Optional[str],
     provider: Optional[str],
+    notes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     values = attr_keys.attribution_values(contract, env)
     clouds: Dict[str, Any] = {}
@@ -235,6 +251,10 @@ def _build(
     for cloud in attr_keys.CLOUDS:
         emitted, problem = _emit(cloud, contract, actions if cloud == provider else ())
         if emitted is None:
+            if problem is None:
+                if notes is not None:
+                    notes.append(_NOT_INSTALLED.format(cloud=cloud))
+                continue
             clouds[cloud] = {"status": "unavailable", "reason": problem}
             continue
         if not emitted:
@@ -279,6 +299,7 @@ def block_json(block: Mapping[str, Any]) -> str:
 
 __all__ = [
     "BLOCK_VERSION",
+    "REFUSED_REASON",
     "SCHEMA_URL",
     "block_json",
     "block_schema",
