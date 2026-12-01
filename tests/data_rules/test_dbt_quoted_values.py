@@ -44,7 +44,7 @@ def test_a_quoted_value_becomes_a_literal_per_adapter() -> None:
     assert rendered(test["values"][1], "duckdb") == "'O''Brien'"
     assert rendered(test["values"][1], "bigquery") == "'O\\'Brien'"
     assert rendered(test["values"][2], "databricks") == "'x\\\\y'"
-    assert rendered(test["values"][2], "postgres") == "'x\\y'"
+    assert rendered(test["values"][2], "postgres") == "E'x\\\\y'"  # any setting
     assert rendered(test["values"][2], "redshift") == "'x\\\\y'"  # unknown: doubled too
 
 
