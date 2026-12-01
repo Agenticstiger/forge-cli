@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A Databricks product's owner is emailed when Databricks judges one of its tables unhealthy.**
+  Each expose that asks for data quality monitoring (a freshness or completeness SLO, block or
+  rule), in a contract with `metadata.owner.email`, gets a `databricks_alert_v2`. Every hour it
+  reads the table's latest verdict in `system.data_quality_monitoring.table_results` and emails
+  the owner when the verdict is Unhealthy, again daily while it stays so, and on recovery. A dbt
+  job with no `execution.notifications` now emails the owner when a run fails. `fluid verify`
+  reports the alert as the `owner_alerts` dimension: it fails when the alert is missing, paused,
+  emailing someone else or unable to evaluate (with the GRANT an admin runs), and warns when the
+  table is in breach. The alert runs as the apply's identity, which needs SELECT on that system
+  table from an account admin; forge-cli never grants on `system`. `metadata.owner.email` must be
+  a user of the workspace, or Databricks refuses the alert. An empty query result counts as an
+  error, not as healthy: the query always returns one row, so an empty result means it is broken.
+
+### Changed
+
+- **`observability.onBreach[]` on a Databricks expose is refused unless it emails the owner.**
+  It used to validate and do nothing. An entry that emails `metadata.owner.email` is mapped onto
+  the owner alert. A Slack, webhook, PagerDuty or custom entry, or an email to another address,
+  is now refused at `fluid validate` and apply, naming its index. A `metadata.owner.email` with
+  whitespace, a control character or no single `@` is refused where Databricks would send to it.
+
 ### Fixed
 
 - **`fluid profile --clique-method mst` chooses its cliques on any number of columns.** OpenDP

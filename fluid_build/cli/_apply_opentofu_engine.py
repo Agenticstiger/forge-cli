@@ -2723,6 +2723,9 @@ RUN_DEFINITION_RESOURCE_TYPES = frozenset(
         "databricks_workspace_file",
         "databricks_directory",
         "databricks_data_quality_monitor",
+        # An owner breach alert (``iac/providers/databricks_alerts.py``): deleting it deletes
+        # the alert's definition, which Databricks keeps in the trash 30 days, and no row.
+        "databricks_alert_v2",
         # A Glue Data Catalog table optimizer (``exposes[].iceberg.maintenance``, backend
         # glue): a schedule of compaction, retention or orphan deletion. Deleting it stops
         # that upkeep and deletes no file and no row.

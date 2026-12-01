@@ -376,6 +376,8 @@ class TestDataLossGate:
             "databricks_workspace_file",
             "databricks_directory",
             "databricks_data_quality_monitor",
+            # An owner breach alert: its definition, never a row (databricks_alerts.py).
+            "databricks_alert_v2",
             # An Iceberg table's maintenance schedule on Glue (exposes[].iceberg.maintenance).
             "aws_glue_catalog_table_optimizer",
         }
