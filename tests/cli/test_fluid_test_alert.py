@@ -532,6 +532,194 @@ def test_the_run_contract_without_an_owner_is_refused_after_the_results(monkeypa
     assert written == [1] and ei.value.event == "test_results_alert_needs_owner"
 
 
+# ------------------------------------------------------------ fix round
+
+
+def test_owner_address_is_never_in_the_error_text(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_TOKEN", FAKE_TOKEN)
+    err = RuntimeError(f"user_email {OWNER.upper()} is not a member of this workspace; {OWNER}")
+    api = FakeApi(fail={("POST", alert.ALERTS_PATH): err})
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    text = ei.value.context["error"]
+    assert OWNER.casefold() not in text.casefold()
+    assert "metadata.owner.email" in text
+
+
+def write_with_overlay(tmp_path, base_owner, overlay_text):
+    p = write(tmp_path, base_owner)
+    (tmp_path / "overlays").mkdir()
+    (tmp_path / "overlays" / "prod.yaml").write_text(overlay_text, encoding="utf-8")
+    return p
+
+
+def test_an_overlay_that_adds_the_owner_passes_the_early_check(tmp_path):
+    path = write_with_overlay(tmp_path, None, f"metadata:\n  owner:\n    email: {OWNER}\n")
+    args = args_for(path, results_table="c.s.t", results_alert=FOLDER, env="prod")
+    assert fluid_test._results_options(args, path)[2] == FOLDER
+
+
+def test_an_overlay_that_removes_the_owner_is_refused_early(tmp_path, no_validator):
+    path = write_with_overlay(tmp_path, OWNER, "metadata:\n  owner:\n    email: null\n")
+    args = args_for(path, results_table="c.s.t", results_alert=FOLDER, env="prod")
+    with pytest.raises(CLIError) as ei:
+        fluid_test.run(args, LOG)
+    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_needs_owner"
+
+
+BAD_IDS = [None, 5, "", "a b", "a\nb", "${x}", "-lead", "trail-", "a'b", "a/b"]
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_ensure_refuses_a_bad_product_id_before_any_call(bad):
+    contract = {"metadata": CONTRACT["metadata"]}
+    if bad is not None:
+        contract["id"] = bad
+    api = FakeApi()
+    with pytest.raises(CLIError) as ei:
+        ensure(api, contract=contract)
+    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_product_id"
+    assert "\n" not in repr(ei.value.context) or bad != "a\nb"
+    assert api.calls == []
+
+
+@pytest.mark.parametrize("good", ["x", "a.b-c_d", "_a", "gold.hr.employee_360_v1"])
+def test_good_product_ids_are_accepted(good):
+    contract = {"id": good, "metadata": CONTRACT["metadata"]}
+    assert ensure(FakeApi(), contract=contract)["action"] == "created"
+
+
+def test_a_product_id_that_differs_from_the_results_rows_is_refused():
+    with pytest.raises(CLIError) as ei:
+        ensure(FakeApi(), product_id="other")
+    assert ei.value.event == "test_results_alert_product_id"
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "${x}"])
+def test_a_bad_product_id_fails_before_any_test(tmp_path, no_validator, bad):
+    p = tmp_path / "contract.fluid.yaml"
+    p.write_text(
+        f'fluidVersion: 0.7.3\nid: "{bad.encode("unicode_escape").decode()}"\n'
+        f"metadata:\n  owner:\n    email: {OWNER}\n",
+        encoding="utf-8",
+    )
+    args = args_for(p, results_table="c.s.t", results_alert=FOLDER)
+    with pytest.raises(CLIError) as ei:
+        fluid_test.run(args, LOG)
+    assert ei.value.exit_code == 2 and ei.value.event == "test_results_alert_product_id"
+    assert "\n" not in repr(ei.value.context)
+
+
+def test_a_different_aggregation_is_replaced():
+    doc = stored()
+    doc["evaluation"]["source"]["aggregation"] = "MAX"
+    api = FakeApi(pages=[[doc]])
+    assert ensure(api)["action"] == "updated"
+    assert patch_call(api)[2] == {"update_mask": "evaluation"}
+
+
+def test_the_same_alert_on_two_pages_is_one_match():
+    api = FakeApi(pages=[[stored()], [stored()]])
+    assert ensure(api)["action"] == "unchanged"
+
+
+def test_a_match_that_is_gone_when_read_is_skipped():
+    entry = stored()
+    entry.pop("parent_path")
+    api = FakeApi(pages=[[entry]], fail={("GET", f"{alert.ALERTS_PATH}/a-1"): NotFound("gone")})
+    assert ensure(api)["action"] == "created"
+
+
+def test_a_match_trashed_when_read_is_skipped():
+    listed = stored()
+    listed.pop("parent_path")
+    trashed = {**stored(), "lifecycle_state": "DELETED"}
+    api = FakeApi(pages=[[listed]], by_id={"a-1": trashed})
+    assert ensure(api)["action"] == "created"
+
+
+def test_a_stored_alert_with_server_added_fields_is_unchanged():
+    doc = stored()
+    doc.update(
+        {
+            "effective_run_as": {"user_name": "svc"},
+            "create_time": "2026-11-30T00:00:00Z",
+            "update_time": "2026-11-30T00:00:00Z",
+        }
+    )
+    ev = doc["evaluation"]
+    ev["last_evaluated_at"] = "2026-11-30T01:00:00Z"
+    ev["source"]["display"] = "failed"
+    ev["notification"]["retrigger_seconds"] = "86400"
+    ev["threshold"] = {"value": {"double_value": 0.0}}
+    api = FakeApi(pages=[[doc]])
+    assert ensure(api)["action"] == "unchanged"
+    assert "PATCH" not in [v[0] for v in api.verbs()]
+
+
+def run_write(monkeypatch, dashboard=None, alert_error=None):
+    order = []
+    monkeypatch.setattr(
+        "fluid_build.cli._test_results_databricks.write_results",
+        lambda *a, **k: order.append("results"),
+    )
+
+    def fake_dash(*a, **k):
+        order.append("dashboard")
+        if dashboard:
+            raise dashboard
+
+    def fake_alert(*a, **k):
+        order.append("alert")
+        if alert_error:
+            raise alert_error
+
+    monkeypatch.setattr("fluid_build.cli._test_dashboard_databricks.ensure_dashboard", fake_dash)
+    monkeypatch.setattr("fluid_build.cli._test_alert_databricks.ensure_alert", fake_alert)
+    report = SimpleNamespace(contract_id=PRODUCT)
+    return order, lambda: fluid_test._write_results(
+        report, CONTRACT, "main.dq.results", "/Workspace/a/b", FOLDER
+    )
+
+
+def test_a_failed_dashboard_does_not_skip_the_alert(monkeypatch):
+    order, go = run_write(monkeypatch, dashboard=CLIError(1, "test_results_dashboard_failed", {}))
+    with pytest.raises(CLIError) as ei:
+        go()
+    assert order == ["results", "dashboard", "alert"]
+    assert ei.value.event == "test_results_dashboard_failed"
+
+
+def test_two_failures_raise_the_first_and_name_the_second(monkeypatch, capsys):
+    order, go = run_write(
+        monkeypatch,
+        dashboard=CLIError(1, "test_results_dashboard_failed", {}),
+        alert_error=CLIError(1, "test_results_alert_failed", {}),
+    )
+    with pytest.raises(CLIError) as ei:
+        go()
+    assert ei.value.event == "test_results_dashboard_failed"
+    assert "test_results_alert_failed" in capsys.readouterr().err
+
+
+def test_a_failed_alert_alone_is_raised(monkeypatch):
+    order, go = run_write(monkeypatch, alert_error=CLIError(1, "test_results_alert_failed", {}))
+    with pytest.raises(CLIError) as ei:
+        go()
+    assert order == ["results", "dashboard", "alert"]
+    assert ei.value.event == "test_results_alert_failed"
+
+
+def test_the_help_says_whose_identity_the_alert_runs_as():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers()
+    fluid_test.register(sub)
+    text = " ".join(
+        a.help for a in sub.choices["test"]._actions if "--results-alert" in a.option_strings
+    )
+    assert "identity" in text and "trusted" in text
+
+
 # ------------------------------------------------- the real SDK, the stand-in
 
 

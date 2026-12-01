@@ -1221,6 +1221,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "test_results_alert_product_id": (
+        [
+            "Give the contract an id of letters, digits, '.', '_' and '-', as fluid validate "
+            + "checks: the alert is named after it",
+        ],
+        None,
+    ),
     "test_results_alert_duplicate": (
         [
             "More than one alert of this name sits in that folder, so nothing was changed",

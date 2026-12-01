@@ -261,7 +261,8 @@ Examples:
             "e.g. /Workspace/Shared/fluid/alerts. It emails metadata.owner.email when the "
             "product's latest run has failed checks. Created on first use and updated when "
             "its definition changed (edits made in the workspace are replaced); an alert you "
-            "paused stays paused. The owner must be a user of the workspace."
+            "paused stays paused. The owner must be a user of the workspace. The alert runs as the "
+            "identity that runs fluid test, so use a folder only trusted people can edit."
         ),
     )
 
@@ -271,23 +272,37 @@ Examples:
 def _write_results(
     report, contract, results_table: str, results_dashboard, results_alert=None
 ) -> None:
-    """Append the run to the results table, then keep the dashboard and the alert over it."""
+    """Append the run to the results table, then keep the dashboard and the alert over it.
+
+    The two steps are independent: both run, the first failure is raised, and a later one
+    is named on stderr."""
     from ._test_results_databricks import parse_results_table, write_results
 
     write_results(report, contract, results_table)
+    failures = []
     if results_dashboard:
         from ._test_dashboard_databricks import ensure_dashboard
 
-        ensure_dashboard(results_dashboard, parse_results_table(results_table))
+        try:
+            ensure_dashboard(results_dashboard, parse_results_table(results_table))
+        except CLIError as exc:
+            failures.append(exc)
     if results_alert:
         from ._test_alert_databricks import ensure_alert
 
-        ensure_alert(
-            results_alert,
-            parse_results_table(results_table),
-            contract,
-            product_id=report.contract_id,
-        )
+        try:
+            ensure_alert(
+                results_alert,
+                parse_results_table(results_table),
+                contract,
+                product_id=report.contract_id,
+            )
+        except CLIError as exc:
+            failures.append(exc)
+    for later in failures[1:]:
+        sys.stderr.write(f"Also failed: {later.event}\n")
+    if failures:
+        raise failures[0]
 
 
 def _results_options(args: argparse.Namespace, contract_path: Path):
@@ -346,13 +361,27 @@ def _results_options(args: argparse.Namespace, contract_path: Path):
 
         parse_dashboard_path(dashboard)
     if alert:
-        from ._test_alert_databricks import parse_alert_folder, require_owner
+        from ._common import load_contract_with_overlay
+        from ._test_alert_databricks import (
+            parse_alert_folder,
+            require_owner,
+            require_product_id,
+        )
 
         parse_alert_folder(alert)
-        # The recipient is checked here, from the contract as written, so a missing
-        # address fails before any test runs; the write step checks the run's own.
-        if isinstance(written, dict):
-            require_owner(written, alert)
+        # The recipient and the product id are checked here, from the contract with the
+        # --env overlay applied, so a missing address fails before any test runs; the
+        # write step checks the run's own. A contract that does not load is the run's
+        # to report.
+        try:
+            effective = load_contract_with_overlay(
+                str(contract_path), getattr(args, "env", None), logging.getLogger(__name__)
+            )
+        except Exception:  # noqa: BLE001
+            effective = None
+        if isinstance(effective, dict):
+            require_owner(effective, alert)
+            require_product_id(effective, alert)
     return table, dashboard, alert
 
 

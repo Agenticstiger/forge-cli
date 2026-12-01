@@ -23,11 +23,13 @@ those of the owner alert ``fluid apply`` makes for data quality monitoring.
 
 from __future__ import annotations
 
+import re
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from ._common import CLIError
+from ._test_dashboard_databricks import _is_not_found
 
 ALERTS_PATH = "/api/2.0/alerts"
 MKDIRS_PATH = "/api/2.0/workspace/mkdirs"
@@ -86,6 +88,29 @@ def require_owner(contract: Mapping[str, Any], folder: Any = None) -> str:
             },
         )
     return address
+
+
+#: The schema's identifier: letters, digits, ``_``, ``.`` and ``-``, not ending in ``.`` or ``-``.
+_PRODUCT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_]$|^[A-Za-z0-9_]$")
+
+
+def require_product_id(contract: Mapping[str, Any], folder: Any = None) -> str:
+    """The contract's ``id`` when it is a schema identifier, else a refusal.
+
+    The id is in the alert's name and query; an id of another shape (a control character,
+    ``${...}``) must not reach either, and an id-less product would share one alert."""
+    raw = contract.get("id")
+    if isinstance(raw, str) and _PRODUCT_ID_RE.match(raw):
+        return raw
+    context: Dict[str, Any] = {
+        "results_alert": str(folder) if folder else None,
+        "why": "the contract id is missing or is not letters, digits, '.', '_' and '-'",
+        "fix": "give the contract an id of letters, digits, '.', '_' and '-', "
+        "as fluid validate checks",
+    }
+    if isinstance(raw, str) and raw.isprintable() and len(raw) <= 100:
+        context["id"] = raw
+    raise CLIError(2, "test_results_alert_product_id", context)
 
 
 def display_name(product: str) -> str:
@@ -158,6 +183,7 @@ def _evaluation_view(evaluation: Any) -> Dict[str, Any]:
     source = ev.get("source") if isinstance(ev.get("source"), Mapping) else {}
     return {
         "source": source.get("name"),
+        "aggregation": source.get("aggregation"),
         "operator": ev.get("comparison_operator"),
         "threshold": ev.get("threshold"),
         "empty": ev.get("empty_result_state"),
@@ -223,6 +249,7 @@ class _Alerts:
         found: List[Dict[str, Any]] = []
         token: Optional[str] = None
         seen = set()
+        ids = set()
         for _ in range(MAX_LIST_PAGES):
             query: Dict[str, Any] = {"page_size": PAGE_SIZE}
             if token:
@@ -234,9 +261,19 @@ class _Alerts:
                 if str(entry.get("lifecycle_state") or "").upper() == "DELETED":
                     continue
                 alert_id = str(entry.get("id") or "")
+                if alert_id in ids:
+                    continue
                 if "parent_path" not in entry or entry.get("parent_path") is None:
-                    entry = self.do("GET", f"{ALERTS_PATH}/{quote(alert_id, safe='')}")
+                    try:
+                        entry = self.do("GET", f"{ALERTS_PATH}/{quote(alert_id, safe='')}")
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_not_found(exc):
+                            continue  # trashed or removed since the list was read
+                        raise
+                    if str(entry.get("lifecycle_state") or "").upper() == "DELETED":
+                        continue  # trashed since the list was read
                 if _folder_key(entry.get("parent_path")) == wanted:
+                    ids.add(alert_id)
                     found.append(entry)
             token = page.get("next_page_token") or None
             if not token:
@@ -276,7 +313,16 @@ def ensure_alert(
 
     folder = parse_alert_folder(folder_value)
     recipient = require_owner(contract, folder)
-    product = str(product_id or contract.get("id") or "")
+    product = require_product_id(contract, folder)
+    if product_id is not None and product_id != product:
+        raise CLIError(
+            2,
+            "test_results_alert_product_id",
+            {
+                "results_alert": folder,
+                "why": "the results rows carry another product id than the contract's",
+            },
+        )
     name = display_name(product)
     where = f"{folder}/{name}"
     try:
@@ -327,10 +373,9 @@ def ensure_alert(
     except CLIError:
         raise
     except Exception as exc:  # noqa: BLE001 - every failure becomes one safe message
-        context = {
-            "results_alert": where,
-            "error": f"{type(exc).__name__}: {scrub(exc)}",
-        }
+        # The owner's address is theirs: an error that quotes it says the field instead.
+        text = re.sub(re.escape(recipient), "metadata.owner.email", str(scrub(exc)), flags=re.I)
+        context = {"results_alert": where, "error": f"{type(exc).__name__}: {text}"}
         if isinstance(exc, ImportError):
             from fluid_build.providers.databricks.statements import DATABRICKS_EXTRA_INSTALL
 
@@ -346,4 +391,5 @@ __all__ = [
     "ensure_alert",
     "parse_alert_folder",
     "require_owner",
+    "require_product_id",
 ]
