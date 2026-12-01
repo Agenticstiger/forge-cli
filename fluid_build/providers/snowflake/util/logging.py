@@ -283,6 +283,11 @@ SENSITIVE_KEYS = {
     "pwd",
     "key",
     "sig",
+    # The whole words of the global layer (``secret_redactor._SENSITIVE_KEY_WORDS``), as exact
+    # names here: a short password name and a salt.
+    "pass",
+    "pw",
+    "salt",
     "signing_key",
     "signingkey",
     "hmac_key",
