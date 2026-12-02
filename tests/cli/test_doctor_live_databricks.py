@@ -84,7 +84,7 @@ def test_a_rejected_token_fails_with_the_error_code_not_the_message(
     monkeypatch.setattr(
         pf,
         "_databricks_client",
-        lambda: type("C", (), {"current_user": type("U", (), {"me": staticmethod(_denied)})()})(),
+        type("C", (), {"current_user": type("U", (), {"me": staticmethod(_denied)})()}),
     )
     row = pf.run_live_checks(["databricks"], {}, None)[0]
     assert row["status"] == "failed"
