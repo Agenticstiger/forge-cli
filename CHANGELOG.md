@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read that fails names the API error code, never its message. When the plan itself is refused,
   `fluid diff` now names the refusal kind and points to `fluid validate` instead of repeating the
   emitter's message, which can hold values resolved from the environment.
+- **Tests that check a private release's privacy claim itself.** `tests/profiler/dp/test_privacy_audit.py`
+  checks the discrete Gaussian against its stated zCDP rho exactly over its pmf (Renyi divergence
+  at orders 1.5 to 64, and the hockey-stick divergence at the stated epsilon), compares the stated
+  epsilon with dp-accounting's Renyi accountant and privacy loss distribution, and audits the
+  sampler and the whole release path on neighbouring inputs, reporting a breach only when a
+  Chernoff bound proves one. Every audit is also run on a wrong mechanism (more change than rho
+  covers, too little noise) and must catch it, so each is known to see a real error. The short
+  audits run in every test job; the long ones run with `FLUID_PRIVACY_AUDIT=full` in their own CI
+  job, "Privacy audits (long)". No product code changes.
 - **A private release's history can follow a key into a public table.** When the request asks a
   followed table's history and counts a relationship out of it (`marginalHistogram/1`) into a
   table the contract marks `Public`, the unit does not reach and the exact profile would publish
