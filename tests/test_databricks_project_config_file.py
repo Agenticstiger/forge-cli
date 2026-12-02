@@ -25,7 +25,6 @@ import pytest
 
 from fluid_build.credentials.dotenv_store import DotEnvCredentialStore
 from fluid_build.credentials.protected_env import is_protected_env_key
-from fluid_build.iac.base import UnsupportedBindingError
 
 pytestmark = [pytest.mark.unit, pytest.mark.databricks]
 

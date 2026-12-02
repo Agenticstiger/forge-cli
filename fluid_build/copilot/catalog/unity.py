@@ -145,8 +145,10 @@ class UnityCatalogAdapter(CatalogAdapter):
                 message=f"Databricks Unity workspace client construction failed: {exc}",
                 suggestions=[
                     "Verify DATABRICKS_HOST and DATABRICKS_TOKEN env vars are set.",
-                    "A saved source (fluid ai setup --source unity) uses the shell's "
-                    "DATABRICKS_CONFIG_PROFILE; a credential from the environment does not.",
+                    (
+                        "A saved source (fluid ai setup --source unity) uses the shell's "
+                        + "DATABRICKS_CONFIG_PROFILE; a credential from the environment does not."
+                    ),
                     "Tokens can be issued from the Databricks UI under "
                     "User Settings → Developer → Access tokens.",
                 ],
