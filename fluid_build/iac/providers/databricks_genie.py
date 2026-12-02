@@ -107,6 +107,17 @@ from urllib.parse import quote
 from ...providers._sql_safety import validate_ident, validate_sql_expression_allowlist
 from ..base import UnsupportedBindingError
 from . import databricks_enforce as _enforce
+from .databricks_folders import (
+    ALL_USERS,
+    EDIT_LEVELS,
+    FOLDER_PERMISSIONS_PATH,
+    LEVEL_RANK,
+    SHARED_FOLDER,
+    WORKSPACE_STATUS_PATH,
+    UnclearPermissions,
+    all_users_level,
+    in_shared,
+)
 
 #: The contract's opt-in: ``extensions.databricksGenie``.
 EXTENSION_KEY = "databricksGenie"
@@ -114,18 +125,8 @@ _BLOCK_KEYS = frozenset({"title", "parentPath"})
 
 SPACES_PATH = "/api/2.0/genie/spaces"
 PERMISSIONS_PATH = "/api/2.0/permissions/genie/{}"
-WORKSPACE_STATUS_PATH = "/api/2.0/workspace/get-status"
-FOLDER_PERMISSIONS_PATH = "/api/2.0/permissions/directories/{}"
-#: The group every workspace user is in, as the Permissions API names it.
-ALL_USERS = "users"
-#: Every group that holds every user: the workspace's own, and the account's (granted on a
-#: workspace object under identity federation).
-ALL_USERS_GROUPS = (ALL_USERS, "account users")
-#: The folder that grants :data:`ALL_USERS` ``CAN_MANAGE`` directly; every folder and space under
-#: it inherits that (measured on a live workspace, 2026-11-12), and a workspace permission
-#: cannot be taken away below the folder that grants it ("objects in a folder inherit all
-#: permissions settings of that folder", Databricks access control docs).
-SHARED_FOLDER = "/Shared"
+# The folder reads (WORKSPACE_STATUS_PATH, FOLDER_PERMISSIONS_PATH), the groups of every user
+# and SHARED_FOLDER come from databricks_folders, which ``fluid test --results-alert`` shares.
 TABLES_PATH = "/api/2.1/unity-catalog/tables"
 WAREHOUSE_ENV = "DATABRICKS_WAREHOUSE_ID"
 DATABRICKS_EXTRA_INSTALL = "pip install 'data-product-forge[databricks]'"
@@ -139,7 +140,8 @@ MAX_STRING = 25_000
 READER_LEVEL = "CAN_RUN"
 #: Direct levels an apply never takes away: whoever edits or manages the space keeps doing so.
 _KEPT_LEVELS = frozenset({"CAN_EDIT", "CAN_MANAGE"})
-_LEVEL_RANK = {"CAN_READ": 1, "CAN_RUN": 2, "CAN_EDIT": 3, "CAN_MANAGE": 4}
+#: A Genie space's levels rank as a folder's do.
+_LEVEL_RANK = LEVEL_RANK
 _PAGE_SIZE = 100
 #: The use cases a Genie space is: answering questions about the data, by analysing it. One of
 #: them allowed is enough; either one denied refuses the space.
@@ -413,7 +415,7 @@ def _block_parent_path(contract: Mapping[str, Any], out: Compiled) -> str:
             )
         )
         return ""
-    if folder == SHARED_FOLDER or folder.startswith(SHARED_FOLDER + "/"):
+    if in_shared(folder):
         out.refusals.append(
             _refusal(
                 "folder",
@@ -1052,7 +1054,8 @@ def _at_most_one(spaces: Sequence[Mapping[str, Any]], space: Space) -> None:
 
 def _check_folder(client: Any, folder: str, say: Say) -> None:
     """Stop unless ``folder`` is a workspace folder on which no group of every user
-    (:data:`ALL_USERS_GROUPS`) holds ``CAN_EDIT`` or ``CAN_MANAGE``, directly or inherited.
+    (:data:`databricks_folders.ALL_USERS_GROUPS`) holds ``CAN_EDIT`` or ``CAN_MANAGE``, directly
+    or inherited.
 
     A space inherits every permission on its folder (measured, 2026-11-12): whoever can edit
     the folder can edit the space's instructions, and whoever manages it can also read every
@@ -1068,7 +1071,7 @@ def _check_folder(client: Any, folder: str, say: Say) -> None:
         lambda: client.api_client.do("GET", FOLDER_PERMISSIONS_PATH.format(object_id)),
     )
     group, level = _broadest(acl, folder)
-    if level in _KEPT_LEVELS:
+    if level in EDIT_LEVELS:
         harm = "edit the space's instructions"
         if level == "CAN_MANAGE":
             harm = (
@@ -1095,40 +1098,12 @@ def _check_folder(client: Any, folder: str, say: Say) -> None:
 
 def _broadest(acl: Any, folder: str) -> Tuple[str, str]:
     """The group of every user holding the highest level on ``folder``, and that level (``""``
-    for none of them). Any other answer than the measured shape stops the apply: every folder
-    lists at least ``admins`` (measured), so an empty list, an entry without its levels or a
-    level this module does not know could hide a grant to every user."""
-    entries = acl.get("access_control_list") if isinstance(acl, Mapping) else None
-    if not isinstance(entries, list) or not entries:
-        raise _unreadable(folder, "came back without an access control list")
-    best = (ALL_USERS, "")
-    for entry in entries:
-        group = entry.get("group_name") if isinstance(entry, Mapping) else None
-        if group not in ALL_USERS_GROUPS:
-            continue
-        for level in _held_levels(entry, folder):
-            if _LEVEL_RANK[level] > _LEVEL_RANK.get(best[1], 0):
-                best = (str(group), level)
-    return best
-
-
-def _held_levels(entry: Mapping[str, Any], folder: str) -> List[str]:
-    """The levels a group of every user holds on ``folder``, upper-cased; an entry that does
-    not say them plainly stops the apply."""
-    held = entry.get("all_permissions")
-    levels = [
-        str(item.get("permission_level") or "").upper()
-        for item in (held if isinstance(held, list) else ())
-        if isinstance(item, Mapping)
-    ]
-    unknown = [level for level in levels if level not in _LEVEL_RANK]
-    if not levels or unknown:
-        raise _unreadable(
-            folder,
-            f"do not say plainly what the {entry.get('group_name')} group holds "
-            f"({unknown or held!r})",
-        )
-    return levels
+    for none of them) (:func:`databricks_folders.all_users_level`); an answer of any other shape
+    than the measured one stops the apply, since it could hide a grant to every user."""
+    try:
+        return all_users_level(acl)
+    except UnclearPermissions as exc:
+        raise _unreadable(folder, str(exc)) from None
 
 
 def _unreadable(folder: str, what: str) -> GenieError:
