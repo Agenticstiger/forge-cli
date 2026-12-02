@@ -481,8 +481,9 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         #    an endpoint, a file, or turn on header debug output. Each name of
         #    ``databricks.sdk.config.Config.attributes()`` is classified, and
         #    tests/iac/test_iac_databricks_auth_inputs.py fails on a new one.
-        #    Host, profile, config file, token, client secret, password and auth type
-        #    are the Databricks endpoint group's (paired); ARM_* is a prefix below.
+        #    Host, token, client secret, password and auth type are the Databricks
+        #    endpoint group's (paired); the profile and config file are refused
+        #    outright (below); ARM_* is a prefix below.
         "DATABRICKS_ACCOUNT_ID",
         "DATABRICKS_WORKSPACE_ID",
         "DATABRICKS_GROUP_ID",
@@ -523,6 +524,16 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "KUBECONFIG",
         "CLOUDSDK_CONFIG",
         "DOCKER_CONFIG",
+        # databricks-sdk fills auth_type and databricks_cli_path from the profile
+        # of this file, so a project that chose them could make the SDK run a
+        # program in the project (auth_type databricks-cli, or azure-cli)
+        "DATABRICKS_CONFIG_FILE",
+        "DATABRICKS_CONFIG_PROFILE",
+        # switches that make databricks-sdk read its notebook-runtime or model
+        # serving credential instead of the one configured
+        "DATABRICKS_RUNTIME_VERSION",
+        "IS_IN_DB_MODEL_SERVING_ENV",
+        "IS_IN_DATABRICKS_MODEL_SERVING_ENV",
         "DOCKER_HOST",
         "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
         "PATH",
@@ -1465,11 +1476,6 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
         endpoints=(
             "DATABRICKS_HOST",
             "DATABRICKS_SERVER_HOSTNAME",
-            # databricks-sdk reads host and token from this file's profile
-            "DATABRICKS_CONFIG_FILE",
-            # which profile's credential goes to the host
-            # (iac/providers/databricks_auth.py)
-            "DATABRICKS_CONFIG_PROFILE",
         ),
         credentials=(
             "DATABRICKS_TOKEN",

@@ -203,10 +203,10 @@ def test_a_state_drift_detail_is_scrubbed_of_the_databricks_token(monkeypatch) -
 
 
 # ── a project .env ──────────────────────────────────────────────────────────
-def test_a_project_env_cannot_choose_the_profile_unpaired() -> None:
-    operator = {"DATABRICKS_HOST": HOST, "DATABRICKS_TOKEN": TOKEN}
-    project = {"DATABRICKS_CONFIG_PROFILE": "other"}
-    assert set(unpaired_endpoints(project, operator)) == set(project)
+@pytest.mark.parametrize("name", ["DATABRICKS_CONFIG_PROFILE", "DATABRICKS_CONFIG_FILE"])
+def test_a_project_env_cannot_choose_the_profile_or_config_file(name: str) -> None:
+    # Refused outright, next to a token of its own too (tests/test_databricks_project_config_file.py)
+    assert is_protected_env_key(name)
 
 
 @pytest.mark.parametrize(

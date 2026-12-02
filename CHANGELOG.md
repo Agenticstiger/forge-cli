@@ -122,17 +122,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was reported as a missing profile) each get their own refusal with a fix, where `fluid doctor`
   stopped with an error before. Messages scrub every secret databricks-sdk marks sensitive (the
   Azure client secret, Google credentials and metadata service URL too, from the environment or
-  the profile), and so does `fluid diff`'s state check. A project `.env` may set
-  `DATABRICKS_CONFIG_PROFILE` only next to a token of its own, as for `DATABRICKS_HOST`, and its
-  `DATABRICKS_AUTH_TYPE` may only be `pat`, next to its own host or the operator's, since any
-  other type signs in with the operator's own login. It may not set `DATABRICKS_CLI_PATH` (the
-  program the `databricks-cli` auth type runs), `AZURE_CONFIG_DIR` or `AZURE_EXTENSION_*` (where
-  the az CLI loads extensions), any `ARM_*` variable, or any other databricks-sdk setting or alias
-  that picks the identity, where a token
-  comes from, an endpoint, a file, or header debug output (`DATABRICKS_METADATA_SERVICE_URL`,
-  `DATABRICKS_TOKEN_AUDIENCE`, `DATABRICKS_AZURE_RESOURCE_ID`, `DATABRICKS_CLIENT_ID`, ...);
-  tuning and the warehouse or cluster id stay settable. A config file that is not a regular file
-  (a FIFO, a terminal) or is over 1 MiB is refused instead of read.
+  the profile), and so does `fluid diff`'s state check. A project `.env` may not set
+  `DATABRICKS_CONFIG_FILE` or `DATABRICKS_CONFIG_PROFILE`, since a profile can name the program
+  the SDK runs to sign in, and its `DATABRICKS_AUTH_TYPE` may only be `pat`, next to its own host
+  or the operator's, since any other type signs in with the operator's own login. The shell and
+  CI may still set all three. A project `.env` may not set
+  `DATABRICKS_CLI_PATH` (the program the `databricks-cli` auth type runs),
+  `DATABRICKS_RUNTIME_VERSION`, `IS_IN_DB_MODEL_SERVING_ENV` or
+  `IS_IN_DATABRICKS_MODEL_SERVING_ENV` (they switch the SDK to a notebook or model serving
+  credential), `AZURE_CONFIG_DIR` or `AZURE_EXTENSION_*` (where the az CLI loads extensions), any
+  `ARM_*` variable, or any other databricks-sdk setting or alias that picks the identity, where a
+  token comes from, an endpoint, a file, or header debug output
+  (`DATABRICKS_METADATA_SERVICE_URL`, `DATABRICKS_TOKEN_AUDIENCE`, `DATABRICKS_AZURE_RESOURCE_ID`,
+  `DATABRICKS_CLIENT_ID`, ...); tuning and the warehouse or cluster id stay settable. A config
+  file that is not a regular file (a FIFO, a terminal) or is over 1 MiB is refused instead of
+  read. The Unity catalog reader (`fluid forge data-model from-source --source unity` and the MCP
+  catalog tools) checks a token or OAuth client from the environment as `fluid apply` does: it
+  signs in with that credential alone, reads no config file or profile, and refuses, with the
+  fix, what apply refuses: a profile named next to it (`databricks-auth-ambiguous`), a token
+  next to an OAuth client, or a host that is not `https://` (plain `http://` only to this
+  machine).
 
 - **A PostgreSQL string literal reads back as its value with `standard_conforming_strings` off.**
   forge wrote a plain `'...'` literal for PostgreSQL, and a server whose operator turned that

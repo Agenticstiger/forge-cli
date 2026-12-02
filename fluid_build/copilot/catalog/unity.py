@@ -22,11 +22,13 @@ missing):
   ``system.access.table_lineage`` /
   ``system.access.column_lineage``.
 
-Configuration is consumed via the ``DATABRICKS_HOST`` /
-``DATABRICKS_TOKEN`` env vars (or a Databricks CLI profile via
-``DATABRICKS_CONFIG_PROFILE``) — the SDK's standard auth chain. The
-adapter passes ``connection_kwargs`` straight through to
-``WorkspaceClient(**kwargs)``.
+Credentials come from a saved source (``fluid ai setup --source unity``), or
+from ``DATABRICKS_HOST`` with ``DATABRICKS_TOKEN`` or an OAuth client in the
+environment, which the policy ``fluid apply`` uses checks first
+(``iac/providers/databricks_auth.py``): a profile named next to them is
+refused. The adapter builds its client from ``connection_kwargs`` through
+``databricks_auth.client_for_kwargs``, which pins an environment or inline
+credential to its own material (no config file, no profile).
 
 Lazy SDK import: ``databricks.sdk`` lives inside :meth:`_client` so a
 forge-cli install without the ``[databricks]`` extra still loads the
@@ -117,7 +119,7 @@ class UnityCatalogAdapter(CatalogAdapter):
         if self._cached_client is not None:
             return self._cached_client
         try:
-            from databricks.sdk import WorkspaceClient  # type: ignore
+            import databricks.sdk  # type: ignore  # noqa: F401
         except ImportError as exc:
             raise CatalogConfigError(
                 message=(
@@ -131,14 +133,20 @@ class UnityCatalogAdapter(CatalogAdapter):
                 ],
             ) from exc
 
+        from fluid_build.iac.providers.databricks_auth import client_for_kwargs
+
         try:
-            client = WorkspaceClient(**self._credentials.to_connection_kwargs())
+            client = client_for_kwargs(
+                self._credentials.to_connection_kwargs(),
+                pinned=self._credentials.own_material_only,
+            )
         except Exception as exc:  # noqa: BLE001
             raise CatalogConnectionError(
                 message=f"Databricks Unity workspace client construction failed: {exc}",
                 suggestions=[
                     "Verify DATABRICKS_HOST and DATABRICKS_TOKEN env vars are set.",
-                    "If using a config profile, set DATABRICKS_CONFIG_PROFILE.",
+                    "A saved source (fluid ai setup --source unity) uses the shell's "
+                    "DATABRICKS_CONFIG_PROFILE; a credential from the environment does not.",
                     "Tokens can be issued from the Databricks UI under "
                     "User Settings → Developer → Access tokens.",
                 ],
