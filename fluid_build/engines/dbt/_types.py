@@ -24,6 +24,17 @@ access from call sites (``from . import _types as _types;
 _types.sql_type(...)``) so test patches flow through — the repo's
 extraction convention.
 
+Dialect spellings the schema admits (``int64``, ``float64``, ``datetime2``,
+``varchar2`` ...) resolve through :data:`_DIALECT_ALIASES`, chained after
+:data:`_ALIASES`, on every table except Snowflake's and BigQuery's
+(:func:`_chains`). Snowflake keeps its mapping exactly as it was (one
+:data:`_ALIASES` step) until it has been checked against a real account;
+BigQuery's types come from its IaC emitter, and the few that emitter refuses
+keep the one step too. A spelling with no native type on an adapter (``bit``,
+``bignumeric`` off BigQuery, the geometry family on DuckDB and Databricks ...)
+stays unmapped: :func:`known_type` says so and :func:`unmapped_column_types`
+is what ``fluid validate`` refuses a build with.
+
 Beyond the canonical scalars the FLUID ``column.type`` schema explicitly
 admits *SQL alias* spellings (``decimal``, ``bigint``, ``text``,
 ``variant`` …) and *parameterized* forms ("a parameterized form such as
@@ -164,6 +175,13 @@ _REDSHIFT: Dict[str, str] = {
     "time": "time",
     "timestamp_tz": "timestamptz",
     "super": "super",
+    "geometry": "geometry",
+    "geom": "geometry",
+    "point": "geometry",
+    "geography": "geography",
+    "hll": "hllsketch",
+    "bytea": "varbyte",
+    "raw": "varbyte",
 }
 
 _DUCKDB: Dict[str, str] = {
@@ -186,6 +204,11 @@ _DUCKDB: Dict[str, str] = {
     "json": "json",
     "blob": "blob",
     "uuid": "uuid",
+    "float64": "double",
+    "float32": "float",
+    "interval": "interval",
+    "bytea": "blob",
+    "raw": "blob",
 }
 
 # Databricks SQL, for dbt-databricks and for the Unity Catalog table the IaC
@@ -305,6 +328,36 @@ _ALIASES: Dict[str, str] = {
     "varbinary": "string",
     "bytes": "string",
     "blob": "string",
+}
+
+# Dialect spellings the schema admits, folded after :data:`_ALIASES` (the walk
+# follows either table until a key of the adapter's table is reached). Each
+# target is a spelling the adapter tables or :data:`_ALIASES` already end on,
+# so a fold never narrows: ``int64`` goes to ``bigint``, ``float64`` to
+# ``double``. Snowflake's lookups do not follow this table.
+_DIALECT_ALIASES: Dict[str, str] = {
+    "int16": "smallint",
+    "int32": "int",
+    "mediumint": "int",
+    "int64": "bigint",
+    "longint": "bigint",
+    "bigserial": "bigint",
+    "year": "smallint",
+    "float32": "real",
+    "float64": "double",
+    "datetime2": "timestamp_ntz",
+    "smalldatetime": "timestamp_ntz",
+    "timestampntz": "timestamp_ntz",
+    "varchar2": "varchar",
+    "nchar": "char",
+    "clob": "text",
+    "uniqueidentifier": "uuid",
+    "guid": "uuid",
+    "enum": "string",
+    "row": "struct",
+    "super": "object",
+    "bytea": "binary",
+    "raw": "binary",
 }
 
 # Resolved SQL type names that accept a ``(...)`` argument list on each
@@ -534,15 +587,39 @@ def split_parameterized(fluid_type: str) -> Tuple[str, Optional[str]]:
     return base, ",".join(split_param_list(args))
 
 
-def _lookup(table: Mapping[str, str], base: str, fallback: str) -> str:
-    """Resolve one base type against a table, then the alias fold."""
-    key = base.lower()
+def _chains(table: Mapping[str, str]) -> bool:
+    """Whether lookups in ``table`` follow :data:`_DIALECT_ALIASES`. Snowflake's do not
+    (held until it is checked against a real account), nor BigQuery's: :func:`sql_type`
+    asks its IaC emitter first, and what that emitter refuses keeps its old mapping."""
+    return table is not _SNOWFLAKE and table is not _BIGQUERY
+
+
+def _walk(table: Mapping[str, str], key: str, chained: bool) -> Optional[str]:
+    """The table's type for the lowercase ``key``: its own entry, else the entry of the
+    alias it folds to. ``chained`` follows :data:`_ALIASES` then :data:`_DIALECT_ALIASES`
+    until a key of the table matches (a visited set ends a cycle); otherwise one
+    :data:`_ALIASES` step, as Snowflake's and BigQuery's lookups still do."""
     if key in table:
         return table[key]
-    alias = _ALIASES.get(key)
-    if alias is not None and alias in table:
-        return table[alias]
-    return fallback
+    if not chained:
+        alias = _ALIASES.get(key)
+        return table.get(alias) if alias is not None else None
+    seen = {key}
+    current = key
+    while True:
+        nxt = _ALIASES.get(current) or _DIALECT_ALIASES.get(current)
+        if nxt is None or nxt in seen:
+            return None
+        if nxt in table:
+            return table[nxt]
+        seen.add(nxt)
+        current = nxt
+
+
+def _lookup(table: Mapping[str, str], base: str, fallback: str) -> str:
+    """Resolve one base type against a table, then the alias fold."""
+    found = _walk(table, base.lower(), _chains(table))
+    return fallback if found is None else found
 
 
 def _resolve(base: str, adapter_key: str) -> Tuple[str, str]:
@@ -608,7 +685,7 @@ def known_type(fluid_type: str, adapter: str) -> bool:
     falling back to the adapter's catch-all (``array<int>`` becomes ``string``)."""
     table = _ADAPTER_TABLES.get(adapter.lower())
     key = split_parameterized(fluid_type)[0].lower()
-    return table is not None and (key in table or _ALIASES.get(key) in table)
+    return table is not None and _walk(table, key, _chains(table)) is not None
 
 
 # Every spelling of an integer, which legitimately has scale 0 (:func:`precision_warnings`).
@@ -800,7 +877,8 @@ def engine_issues(
     an engine that seems to disagree with its bindings (:func:`engine_platform_conflict`),
     and an adapter ``fluid generate`` writes no profile target for. Both are warnings:
     the project still generates. For dbt-glue, each contract text it cannot send is an
-    error (:mod:`._glue_text`)."""
+    error (:mod:`._glue_text`). Each column the project would type with its adapter's
+    catch-all is an error too (:func:`unmapped_column_types`)."""
     issues: List[Tuple[bool, str]] = []
     conflict = engine_platform_conflict(build, contract)
     if conflict:
@@ -821,7 +899,120 @@ def engine_issues(
 
     if targets_glue(build):
         issues.extend((True, message) for message in glue_text_refusals(build, contract))
+    issues.extend((True, message) for message in unmapped_column_types(build, contract))
     return issues
+
+
+def writes_column_types(build: Mapping[str, Any], *, model_contracts: bool = False) -> bool:
+    """Whether the dbt project ``fluid generate`` writes for ``build`` types its columns:
+    the hybrid-reference skeleton casts each one (``cast(null as <type>)``), and
+    ``--model-contracts`` writes each one's ``data_type``. An embedded-logic or
+    multi-stage model is the build's own SQL (``models.generate_models``)."""
+    pattern = build.get("pattern", "hybrid-reference")
+    return model_contracts or pattern not in ("embedded-logic", "multi-stage")
+
+
+#: Binding formats that are one warehouse's table on a platform that also holds files.
+_WAREHOUSE_FORMATS: Dict[str, str] = {
+    "bigquery_table": "bigquery",
+    "redshift_table": "redshift",
+    "redshift_serverless": "redshift",
+}
+
+
+def _binding_warehouse(expose: Mapping[str, Any]) -> Optional[str]:
+    """The warehouse an expose's binding is a table of (``snowflake``, ``databricks``, a
+    ``bigquery_table`` on ``gcp``, a ``redshift_table`` on ``aws``), or ``None`` for files
+    on S3, GCS or disk and anything else any adapter may write."""
+    binding = expose.get("binding")
+    if not isinstance(binding, Mapping):
+        return None
+    platform = str(binding.get("platform") or "").strip().lower()
+    if platform in _WAREHOUSE_PLATFORMS:
+        return platform
+    return _WAREHOUSE_FORMATS.get(str(binding.get("format") or "").strip().lower())
+
+
+def _written_exposes(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+) -> List[Mapping[str, Any]]:
+    """The exposes ``build`` writes: those its ``outputs`` name, or every expose when it
+    declares no ``outputs`` (``util.contract.builds_writing_expose``'s rule)."""
+    exposes = [e for e in (contract or {}).get("exposes", []) or [] if isinstance(e, Mapping)]
+    outputs = build.get("outputs")
+    if not isinstance(outputs, list):
+        return exposes
+    from fluid_build.util.contract import get_expose_id
+
+    named = {name for name in outputs if isinstance(name, str)}
+    written: List[Mapping[str, Any]] = []
+    for expose in exposes:
+        expose_id = get_expose_id(expose)
+        if isinstance(expose_id, str) and expose_id in named:
+            written.append(expose)
+    return written
+
+
+def unmapped_column_types(
+    build: Mapping[str, Any],
+    contract: Optional[Mapping[str, Any]] = None,
+    *,
+    model_contracts: bool = False,
+) -> List[str]:
+    """One message per column the build's generated dbt project would type with its
+    adapter's catch-all (``varchar``, ``string``), because the adapter does not map the
+    declared type.
+
+    Judged only where the project types columns (:func:`writes_column_types`), and only
+    for the exposes the build writes (:func:`_written_exposes`), less those bound to a
+    warehouse other than the adapter's. Not judged: Snowflake (its mapping is held as it
+    is), and an engine naming an adapter forge writes no profile for (``dbt-postgres``,
+    ``dbt-glue``): its project is typed with the platform's table, and :func:`engine_issues`
+    warns about that instead. BigQuery's types come from its IaC emitter, so only a spelling that emitter
+    refuses and its table lacks counts. The messages name the expose, the column, the
+    declared type and the adapter, and nothing else of the contract.
+    """
+    named = dbt_engine_adapter(build.get("engine"))
+    if named and named not in PROFILE_TARGET_ADAPTERS:
+        return []
+    adapter = adapter_for_build(build, contract)
+    if adapter == "snowflake" or adapter not in _ADAPTER_TABLES:
+        return []
+    if not writes_column_types(build, model_contracts=model_contracts):
+        return []
+    messages: List[str] = []
+    for expose in _written_exposes(build, contract):
+        if _binding_warehouse(expose) in (None, adapter):
+            messages.extend(_unmapped_columns(expose, adapter))
+    return messages
+
+
+def _unmapped_columns(expose: Mapping[str, Any], adapter: str) -> List[str]:
+    """One message per column of ``expose`` whose declared type ``adapter`` does not map
+    (:func:`unmapped_column_types`)."""
+    from fluid_build.util.contract import get_expose_contract, get_expose_id
+
+    section = get_expose_contract(expose) or {}
+    schema = section.get("schema") if isinstance(section, Mapping) else None
+    if not isinstance(schema, list):
+        return []
+    expose_id = get_expose_id(expose)
+    messages: List[str] = []
+    for col in schema:
+        if not isinstance(col, Mapping) or not col.get("name"):
+            continue
+        declared = str(col.get("type", "string"))
+        if known_type(declared, adapter):
+            continue
+        if adapter == "bigquery" and _bigquery_type(declared) is not None:
+            continue
+        messages.append(
+            f"exposes[{expose_id}] column {str(col['name'])!r} has type {declared!r}, "
+            f"which dbt on {adapter} does not map: it would become "
+            f"{_ADAPTER_FALLBACK[adapter]!r}. Declare a FLUID type with the same meaning "
+            "(string, integer, float, decimal(p,s), boolean, date, timestamp) instead."
+        )
+    return messages
 
 
 def adapter_for_build(

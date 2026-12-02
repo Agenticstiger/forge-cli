@@ -209,6 +209,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so the flag never produced an estimate and, when the provider could not be built, said nothing.
   It is still accepted and now prints that cost estimation is not available.
 
+- **Dialect column types map to native types in a dbt build on Redshift, DuckDB and Databricks.**
+  Names the schema admits, such as `int64`, `float64`, `datetime2`, `varchar2` and
+  `uniqueidentifier`, used to become `varchar` or `string` there without a word. They now map to the
+  native type (`int64` to `bigint`, `float64` to `double`, `datetime2` to `timestamp_ntz` on
+  Databricks) and never to a narrower one. The Unity Catalog table `fluid apply` provisions reads
+  the same mapping, so such a column is now created (`BIGINT`, `TIMESTAMP_NTZ`) where it used to be
+  refused. `fluid validate` now refuses a column whose type has no mapping on the adapter of a dbt
+  build that types it, naming the column and what it would become: `bit`, `bignumeric`, and
+  `interval` on Redshift and Databricks, the geometry family on DuckDB and Databricks, `hll` off
+  Redshift, and `row` on BigQuery. A hybrid-reference build types its columns; `fluid generate
+  transformation --model-contracts` also judges an embedded-logic or multi-stage build. Only the
+  exposes a build writes count: those its `outputs` name, less any bound to another warehouse.
+  Snowflake and BigQuery keep their mapping for now.
+
 ### Deprecated
 
 - **The contract-id keys forge wrote before the registry stay for two minor releases after the

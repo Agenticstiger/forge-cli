@@ -39,7 +39,7 @@ pytestmark = [pytest.mark.unit]
         ("varchar2(20)", "duckdb", "varchar(20)"),
         ("nvarchar2(20)", "snowflake", "varchar(20)"),
         ("nchar(1000)", "redshift", "varchar(1000)"),
-        ("bytea(10)", "redshift", "varchar(10)"),
+        ("bytea(10)", "redshift", "varbyte"),
         ("binary(16)", "snowflake", "binary(16)"),
         ("varchar(25)", "snowflake", "varchar(25)"),
         ("timestamp(3)", "snowflake", "timestamp_ntz(3)"),

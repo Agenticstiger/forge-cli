@@ -411,6 +411,21 @@ def _warn_unwired_consumes(
     return unwired
 
 
+def _refuse_unmapped_contract_types(
+    logger: logging.Logger, contract: Dict[str, Any], build: Dict[str, Any], build_index: int
+) -> None:
+    """Refuse a build whose dbt model contract would type a column with the adapter's
+    catch-all. A model contract types every column (``data_type``), an embedded-logic or
+    multi-stage build's too, which the engine's own validation does not judge."""
+    from fluid_build.engines.dbt import _types as _dbt_types
+
+    refusals = _dbt_types.unmapped_column_types(build, contract, model_contracts=True)
+    for message in refusals:
+        error(logger, message)
+    if refusals:
+        raise CLIError(1, "engine_validation_failed", {"build_index": build_index})
+
+
 def _resolve_output_dir(args: Any, build: Dict[str, Any], engine_name: str) -> Path:
     """Determine the output directory."""
     if getattr(args, "output", None):
@@ -602,6 +617,7 @@ def _generate_single_build(
     if getattr(args, "model_contracts", False):
         if engine_name == "dbt":
             engine_kwargs["model_contracts"] = True
+            _refuse_unmapped_contract_types(logger, contract, build, build_index)
         else:
             cprint(
                 f"[yellow]Warning: --model-contracts is only meaningful for "

@@ -1581,6 +1581,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dbt_column_type": (
+        [
+            "Declare the column the message names with a FLUID type that has the same "
+            + "meaning on the build's dbt adapter (string, integer, float, decimal(p,s), "
+            + "boolean, date, timestamp), so dbt does not write its catch-all type",
+        ],
+        "validate",
+    ),
     "contract_iceberg_binding": (
         [
             "Fix the Iceberg binding field the message names: a catalog kind FLUID knows, "
@@ -1809,6 +1817,7 @@ _EXAMPLES: Dict[str, str] = {
         "# exposes[].binding\nplatform: databricks\nformat: delta_table\nlocation:\n"
         "  database: main\n  schema: sales\n  table: orders\n"
     ),
+    "contract_dbt_column_type": _COLUMN,
     "contract_iceberg_binding": _VERBOSE,
     "contract_gcp_binding": (
         "# exposes[].binding\nplatform: gcp\nformat: bigquery_table\nlocation:\n"

@@ -1188,6 +1188,9 @@ def _run_contract_rules(
         with contract_source(source_contract_file(getattr(args, "contract", None))):
             _databricks_binding_check(validation_result, contract)
 
+        # --- dbt builds: column types the build's adapter has no mapping for ---
+        _dbt_column_type_check(validation_result, contract)
+
         # --- Iceberg prerequisite checks (anti-no-op gate) ------------------
         # The Snowflake and GCP IaC emitters are emit-when-derivable: an
         # Iceberg expose missing a required input yields no EXTERNAL VOLUME /
@@ -1897,6 +1900,36 @@ def _databricks_binding_check(validation_result, contract: Mapping[str, Any]) ->
         notes,
         anchor="exposes",
     )
+
+
+def _dbt_column_type_check(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """A dbt build's column whose declared type its adapter does not map (``dbt`` would
+    write the adapter's catch-all instead), as errors. Fails closed like the checks above."""
+    builds = contract.get("builds")
+    if not isinstance(builds, list):
+        return
+    try:
+        from fluid_build.engines.dbt import _types as dbt_types
+        from fluid_build.util.dbt_engine import is_dbt_engine
+
+        errors: List[str] = []
+        for build in builds:
+            if isinstance(build, Mapping) and is_dbt_engine(build.get("engine")):
+                for message in dbt_types.unmapped_column_types(build, contract):
+                    if message not in errors:
+                        errors.append(message)
+    except Exception as exc:  # noqa: BLE001 — reported, never swallowed
+        validation_result.add_error(
+            f"dbt column type check could not run ({type(exc).__name__}: {exc}); "
+            "the contract was NOT checked for column types dbt cannot map",
+            event="contract_check_failed",
+            pointer="",
+        )
+        validation_result.is_valid = False
+        return
+    _add_findings(validation_result, contract, "contract_dbt_column_type", errors, anchor="exposes")
 
 
 def _build_id_check(validation_result, contract: Mapping[str, Any]) -> None:
