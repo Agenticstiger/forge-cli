@@ -86,10 +86,12 @@ the same way.
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 MATCH = "match"
@@ -891,6 +893,110 @@ def _inspect_bigquery(
     )
 
 
+def _databricks_key(value: str) -> Optional[str]:
+    """A Databricks column type as the provider compares it: a contract type mapped
+    the way the emitter maps it (``integer`` is ``int``, ``float`` is ``double``), a
+    live ``type_text`` as Unity Catalog spells it, both lower-case without spaces. A
+    contract type the emitter refuses has no key, and so is not compared."""
+    from fluid_build.iac.providers.databricks import _column_type, normalize_column_type
+
+    mapped = _column_type(value, "", []) if value else None
+    return _compact(normalize_column_type(mapped)) or None if mapped else None
+
+
+def _databricks_live_key(value: str) -> Optional[str]:
+    from fluid_build.iac.providers.databricks import normalize_column_type
+
+    return _compact(normalize_column_type(value)) or None
+
+
+def _emitter_expose_id(expose: Mapping[str, Any], contract: Mapping[str, Any]) -> str:
+    """The id the Databricks emitter gives an expose: its ``exposeId``, else its
+    position in the contract's ``exposes`` list, as ``managed_objects`` names it."""
+    if expose.get("exposeId"):
+        return str(expose["exposeId"])
+    exposes = contract.get("exposes")
+    if isinstance(exposes, list):
+        for index, item in enumerate(exposes):
+            if item is expose:
+                return str(index)
+    return ""
+
+
+def _inspect_databricks(
+    expose: Mapping[str, Any],
+    baseline: _Baseline,
+    base: ExposeLiveResult,
+    contract: Mapping[str, Any],
+) -> ExposeLiveResult:
+    """The Unity Catalog table ``fluid apply`` provisions for this expose, read with
+    GetTable and compared like every other target. The table is the emitter's own
+    (``databricks.managed_objects``, as ``fluid verify`` reads it), read with the
+    credential apply uses and the live check's timeout on each HTTP attempt."""
+    from fluid_build.iac.providers.databricks import (
+        managed_objects,
+        validate_databricks_binding,
+    )
+    from fluid_build.iac.providers.databricks_auth import workspace_client
+    from fluid_build.iac.providers.databricks_enforce import read_table
+
+    from ._common import resolve_env_templates_in_contract
+    from ._preflight import _LIVE_TIMEOUT_S, _failure
+
+    resolved = resolve_env_templates_in_contract(copy.deepcopy(dict(contract)))
+    tables, _jobs = managed_objects(resolved, os.environ)
+    key = _emitter_expose_id(expose, contract)
+    table = next((t for t in tables if t.expose_id == key), None)
+    if table is None:
+        # managed_objects leaves out a table the emitter refuses, so say whether that is
+        # why, without its message (it names the table, which the redactor would mask).
+        errors, _warnings = validate_databricks_binding(resolved, os.environ)
+        if errors:
+            base.status = ERROR
+            base.detail = (
+                "fluid apply refuses this contract, so it names no table for this expose; "
+                "run fluid validate for the reason"
+            )
+        else:
+            base.status = NOT_CHECKED
+            base.detail = "fluid apply manages no Unity Catalog table for this expose"
+        return base
+    base.target = f"databricks:{table.full_name}"
+    try:
+        client = workspace_client(os.environ, timeout_s=_LIVE_TIMEOUT_S)
+    except ImportError:
+        base.status = ERROR
+        base.detail = "databricks-sdk is not installed; install the 'databricks' extra"
+        return base
+    try:
+        live = read_table(client, table.full_name)
+    except Exception as exc:  # noqa: BLE001 - read_table answers a 404; the rest is reported
+        # The class and the API error code only, as fluid doctor --live reports them: the
+        # message can name the principal.
+        base.status = ERROR
+        base.detail = f"Unity Catalog GetTable failed: {_failure(exc)}"
+        return base
+    if live is None:
+        base.status = ABSENT
+        base.detail = "table does not exist yet; " + (
+            "its pipeline creates it" if table.pipeline_written else "apply will create it"
+        )
+        return base
+    fields = [
+        SimpleNamespace(name=col["name"], type=col.get("type_text") or col.get("type_name") or "")
+        for col in live.get("columns") or []
+        if isinstance(col, Mapping) and col.get("name")
+    ]
+    return _compared(
+        base,
+        baseline,
+        fields,
+        contract_key=_databricks_key,
+        target_key=_databricks_live_key,
+        build_written=table.dbt_written or table.pipeline_written,
+    )
+
+
 def _inspect_expose(
     expose: Mapping[str, Any],
     contract: Mapping[str, Any],
@@ -936,6 +1042,8 @@ def _inspect_expose(
             return base
         if platform == "aws":
             return _inspect_glue(expose, binding, baseline, base, contract)
+        if platform == "databricks":
+            return _inspect_databricks(expose, baseline, base, contract)
         if platform in ("", "local"):
             return _inspect_local(expose, binding, baseline, base, contract_dir)
     except Exception as exc:  # noqa: BLE001 - an inspector failure is reported, not fatal
