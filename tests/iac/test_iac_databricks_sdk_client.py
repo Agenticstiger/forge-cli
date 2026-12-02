@@ -99,8 +99,9 @@ def test_a_hostile_host_s_text_reaches_the_log_without_control_characters(
     workspace_client(os.environ, timeout_s=5)
 
     out = stream.getvalue()
-    assert "host metadata" in out
-    assert "sprinkler" in out
+    # The SDK's host metadata warning keeps its first part and loses the server's text.
+    assert "Failed to automatically resolve config from host metadata; " in out
+    assert "sprinkler" not in out
     assert _printable(out), repr(out)
     assert TOKEN not in out
 
@@ -234,3 +235,107 @@ def test_scrubbed_sdk_error_text_is_one_printable_line_without_the_token(monkeyp
         assert all(ch.isprintable() for ch in out), (scrub, repr(out))
         assert TOKEN not in out
         assert "sprinkler" in out and "next?line" in out
+
+
+#: What a workspace's error can carry: the identity the call ran as.
+IDENTITY = "gardener@example.test"
+
+
+class _Forbidding(http.server.BaseHTTPRequestHandler):
+    """Answers every path, the host metadata probe included, 403 with the caller's name."""
+
+    def do_GET(self) -> None:  # noqa: N802 - the http.server hook name
+        body = {"error_code": "PERMISSION_DENIED", "message": f"{IDENTITY} may not read this"}
+        data = json.dumps(body).encode()
+        self.send_response(403)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def forbidding_host(monkeypatch, tmp_path) -> Iterator[str]:
+    pytest.importorskip("databricks.sdk")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Forbidding)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    for name in list(os.environ):
+        if name.startswith(("DATABRICKS_", "ARM_", "GOOGLE_")):
+            monkeypatch.delenv(name)
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DATABRICKS_HOST", endpoint)
+    monkeypatch.setenv("DATABRICKS_TOKEN", TOKEN)
+    try:
+        yield endpoint
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_host_metadata_warning_never_carries_the_server_s_message(
+    forbidding_host: str, stream: io.StringIO
+) -> None:
+    from fluid_build.iac.providers.databricks_auth import workspace_client
+
+    workspace_client(os.environ, timeout_s=5)
+
+    out = stream.getvalue()
+    assert "Failed to automatically resolve config from host metadata; " in out
+    assert IDENTITY not in out
+    assert "PERMISSION_DENIED" not in out
+
+
+def test_doctor_live_names_no_identity_when_every_path_answers_403(
+    forbidding_host: str, tmp_path
+) -> None:
+    """The real ``fluid doctor --live``: the identity row and every log line stay free of
+    the identity a 403 names, the host metadata warning included."""
+    import subprocess
+    from pathlib import Path
+
+    contract = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures"
+        / "preflight"
+        / "databricks_table.fluid.yaml"
+    )
+    env = dict(os.environ, DATABRICKS_WAREHOUSE_ID="garden-warehouse", NO_COLOR="1")
+    result = subprocess.run(
+        [sys.executable, "-m", "fluid_build.cli", "doctor", "--contract", str(contract)]
+        + ["--operation", "apply", "--live", "--json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=120,
+    )
+    out = result.stdout + result.stderr
+    assert IDENTITY not in out, out
+    assert TOKEN not in out, out
+    rows = [r for r in json.loads(result.stdout)["live_checks"] if "databricks" in r["check"]]
+    assert [r["status"] for r in rows] == ["failed"], rows
+
+
+def test_the_host_metadata_warning_drops_a_traceback_that_would_repeat_the_reason(
+    stream: io.StringIO,
+) -> None:
+    pytest.importorskip("databricks.sdk")
+    from fluid_build.iac.providers.databricks_auth import _printable_sdk_log
+
+    _printable_sdk_log()
+    try:
+        raise PermissionError(f"{IDENTITY} may not read this")
+    except PermissionError:
+        logging.getLogger("databricks.sdk").warning(
+            "Failed to automatically resolve config from host metadata: %s", IDENTITY, exc_info=True
+        )
+
+    out = stream.getvalue()
+    assert "Failed to automatically resolve config from host metadata; " in out
+    assert IDENTITY not in out
+    assert "Traceback" not in out

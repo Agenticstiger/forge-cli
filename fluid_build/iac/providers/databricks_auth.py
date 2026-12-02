@@ -437,6 +437,15 @@ def sdk_config(env: Mapping[str, str]) -> Dict[str, Any]:
 #: (retries, OAuth, OIDC, files) as a child of it.
 _SDK_LOGGER = "databricks.sdk"
 
+#: The warning databricks-sdk 0.171.0 logs when ``Config()``'s host metadata probe fails
+#: (``config.py::_resolve_host_metadata``), with the probe's error, and so the server's
+#: own message, after the colon. :class:`_PrintableSdkLog` keeps the first part only.
+_HOST_METADATA_FAILURE = "Failed to automatically resolve config from host metadata:"
+_HOST_METADATA_NOTICE = (
+    "Failed to automatically resolve config from host metadata; "
+    "using the explicit configuration."
+)
+
 
 class _PrintableSdkLog(logging.Filter):
     """Rewrites a databricks-sdk log record whose message holds a character that is not
@@ -447,11 +456,21 @@ class _PrintableSdkLog(logging.Filter):
     Such a record is redacted first, while it still has its arguments and its tabs: by the
     filter the CLI puts on its handlers (each argument), then over the whole message, since
     a ``?`` in place of a separator would hide a secret from a pattern that expects
-    whitespace there. A record that is already printable is left to the handlers."""
+    whitespace there. A record that is already printable is left to the handlers.
+
+    The host metadata warning loses its reason whatever it holds: the server's message can
+    name the identity a ``--live`` check promises never to show, and the reason adds
+    nothing the caller can act on, since the SDK then uses the explicit configuration."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            if record.getMessage().isprintable():
+            message = record.getMessage()
+            if message.startswith(_HOST_METADATA_FAILURE):
+                # A traceback, if a later SDK attaches one, would carry the same reason.
+                record.msg, record.args = _HOST_METADATA_NOTICE, None
+                record.exc_info = record.exc_text = record.stack_info = None
+                return True
+            if message.isprintable():
                 return True
             from ...observability.secret_redactor import (
                 SecretRedactingFilter,
