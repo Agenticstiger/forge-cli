@@ -36,6 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CAN_MANAGE, read from its permissions before the alert is created, changed or kept. Use a
   folder only that identity can edit, such as `/Workspace/Users/<ci identity>/fluid alerts`.
 
+- **`fluid doctor --contract ... --live` checks the Databricks identity.** It asks the workspace
+  who the credential is (`current_user.me()`, a read) with the credential `fluid apply` would
+  use, and turns the contract's Databricks identity row from "requires live proof" into
+  "exact", or "unsupported" with the refusal kind or the API error code (`PERMISSION_DENIED`).
+  The row never shows the identity or the API's message. Each HTTP attempt has the live
+  check's 10 s connect and read timeout, and no retry starts after 10 s. A credential problem
+  is reported first; without `databricks-sdk` the check is then skipped. Snowflake and
+  Confluent still have none.
+
 ### Changed
 
 - **`fluid profile` is a release under differential privacy by default.** A profile leaves the
