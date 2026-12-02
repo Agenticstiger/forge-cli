@@ -277,6 +277,7 @@ def test_no_value_is_named_in_what_is_left_out(tmp_path):
 def _argv(*more):
     return [
         "profile",
+        "--allow-non-dp-release",
         "shop.fluid.yaml",
         "--request",
         "shop.request.yml",
@@ -334,6 +335,7 @@ def test_the_cli_refuses_a_row_floor_without_a_request(workspace, capsys):
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "shop.fluid.yaml",
             "--expose",
             "orders",

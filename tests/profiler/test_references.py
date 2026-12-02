@@ -401,6 +401,7 @@ def _profile_cli(folder: Path, built: Dict[str, Any], monkeypatch: Any, capsys: 
     code = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "contract.fluid.yaml",
             "--source",
             "branch=branch.ndjson",

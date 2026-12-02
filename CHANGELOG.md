@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`fluid profile` is a release under differential privacy by default.** A profile leaves the
+  data owner, so a call without `--privacy-unit` is refused (`profile_needs_formal_privacy`)
+  before any record is read. The output-checked profile, which holds no formal privacy guarantee,
+  is written only with `--allow-non-dp-release`, and its report says so on its first line. The
+  flag beside any of the private release's flags is refused (`profile_non_dp_with_release`).
+  Add `--allow-non-dp-release` to a script that writes the output-checked profile on purpose.
+- **`fluid profile --privacy-unit` refuses a `--rho` above 1.** It used to warn and go ahead.
+  A total privacy loss above 1 is refused (`profile_release_rho_above_ceiling`) before any record
+  is read, a `--rederive` from a record that states one included, and no flag lets it through.
+  The help and examples now use rho 0.25.
 - **`observability.onBreach[]` on a Databricks expose is refused unless it emails the owner.**
   It used to validate and do nothing. An entry that emails `metadata.owner.email` is mapped onto
   the owner alert. A Slack, webhook, PagerDuty or custom entry, or an email to another address,

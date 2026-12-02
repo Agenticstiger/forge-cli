@@ -237,6 +237,7 @@ def test_a_cli_run_on_the_request_fixture_reports_each_fact(tmp_path, monkeypatc
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "shop.fluid.yaml",
             "--request",
             "shop.profile-request.yml",
