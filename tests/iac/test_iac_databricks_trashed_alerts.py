@@ -179,8 +179,10 @@ class TestTheHint:
     @pytest.mark.parametrize(
         "detail",
         [
-            "Cannot move node 'fluid library.loans: loans data quality-2026-11-30 00:00:00"
-            ".dbalert.json' (ID: 4100000000000) because it is in trash folder",
+            (
+                "Cannot move node 'fluid library.loans: loans data quality-2026-11-30 00:00:00"
+                + ".dbalert.json' (ID: 4100000000000) because it is in trash folder"
+            ),
             "Alert 0f1e2d3c-0000-4000-8000-000000000001 is already trashed",
         ],
     )
@@ -203,8 +205,10 @@ class TestTheHint:
         "detail",
         [
             "connection reset by peer",
-            "Cannot move node 'sales.lvdash.json' (ID: 4100000000000) because it is in trash "
-            "folder",
+            (
+                "Cannot move node 'sales.lvdash.json' (ID: 4100000000000) because it is in trash "
+                + "folder"
+            ),
         ],
     )
     def test_a_delete_that_failed_otherwise_gets_no_alert_hint(self, detail):
