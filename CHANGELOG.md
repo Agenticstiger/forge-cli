@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] — 2026-12-02
+
 ### Added
 
 - **A Databricks product's owner is emailed when Databricks judges one of its tables unhealthy.**
@@ -44,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use, and turns the contract's Databricks identity row from "requires live proof" into
   "exact", or "unsupported" with the refusal kind or the API error code (`PERMISSION_DENIED`).
   The row never shows the identity or the API's message. Each HTTP attempt has the live
-  check's 10 s connect and read timeout, and no retry starts after 10 s. A credential problem
+  check's 10 s connect and read timeout, and no retry starts after 10 s, except an OAuth token
+  request, which databricks-sdk sends without a timeout. A credential problem
   is reported first; without `databricks-sdk` the check is then skipped. Snowflake and
   Confluent still have none.
 
@@ -65,6 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the owner alert. A Slack, webhook, PagerDuty or custom entry, or an email to another address,
   is now refused at `fluid validate` and apply, naming its index. A `metadata.owner.email` with
   whitespace, a control character or no single `@` is refused where Databricks would send to it.
+- **The examples ask for newer dependencies.** `examples/bitcoin-price-api-imperative-part-a`
+  raises its floors to requests 2.34.2, certifi 2026.11.20, idna 3.20, google-cloud-storage
+  3.17.2 and google-cloud-logging 3.17.1. `examples/flink-iceberg/runtime` pins jackson 2.23.0,
+  lz4-java 1.14.1 and commons-lang3 3.22.0, with newer Maven plugins.
 
 ### Fixed
 
@@ -192,6 +199,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dataset`, `glue_database` and `location` and an expose's location schema, refuse the same
   text and a double quote too: in the profile the runner writes, whatever the platform, and
   in `fluid generate`, whose `profiles.yml` a glue target written in its place keeps.
+
+### Upgrade notes
+
+- **`fluid profile` writes a private release unless told otherwise.** A call without
+  `--privacy-unit` is refused before any record is read (`profile_needs_formal_privacy`). Give the
+  privacy unit and its flags, or add `--allow-non-dp-release` to a script that writes the
+  output-checked profile on purpose. `--rho` above 1 is refused, also when `--rederive` reads a
+  record that holds one.
+- **A Databricks product with an owner email gets an owner alert on its next apply.** For each
+  expose that asks for data quality monitoring, `fluid apply` now creates a `databricks_alert_v2`
+  that emails `metadata.owner.email`, and a dbt job build without `execution.notifications` emails
+  the owner when a run fails. The address must be a user of the workspace: one that Databricks does
+  not know, such as a mailing list, fails the apply at the alert. To keep 0.43.1's result, remove
+  `metadata.owner.email`, or set `contract.dq.monitoring.enabled: false` on the expose.
+- **`fluid verify` checks that alert.** On those exposes, `fluid verify --strict` fails until the
+  next `fluid apply` has created the alert, and while the alert cannot evaluate. For it to
+  evaluate, an account admin grants `USE CATALOG` on `system`, `USE SCHEMA` on
+  `system.data_quality_monitoring` and `SELECT` on `system.data_quality_monitoring.table_results`
+  to the identity the alert runs as. The identity that runs `fluid verify` must be able to see the
+  alert.
+- **Names with the whole word `pass`, `pw` or `salt` count as credentials.** The value of a key
+  such as `DQ_PASS_THRESHOLD`, `pass_rate` or `salt_length` is now masked where forge logs or prints
+  a mapping (structured log fields, JSON output), such a variable is not used in a generated
+  `profiles.yml`, and a `{{ env.* }}` template that names one stays as written in the contract
+  body, with a warning. Rename a variable whose value is not a secret (`DQ_THRESHOLD`).
+- **A `dbt-<adapter>` engine sets the generated project's target.** `fluid generate
+  transformation` writes the adapter the engine names as the `profiles.yml` target and takes the
+  column types from it, where it used to follow the build's platform: a `dbt-duckdb` build on a
+  BigQuery binding now gets a DuckDB target. Regenerate a project that 0.43.1 generated and review
+  the difference.
+- **A project `.env` sets fewer Databricks settings.** A project file still sets the workspace
+  (`DATABRICKS_HOST`), a token of its own, and the warehouse, cluster and serverless compute ids.
+  The settings that choose how forge signs in are ignored there, with a warning that names them:
+  `DATABRICKS_AUTH_TYPE` other than `pat`, `DATABRICKS_CLIENT_ID` (so a project file no longer
+  signs in with an OAuth client), `DATABRICKS_CONFIG_FILE`, `DATABRICKS_CONFIG_PROFILE`,
+  `DATABRICKS_CLI_PATH`, `AZURE_CONFIG_DIR`, `ARM_*` and the other databricks-sdk identity,
+  endpoint and file settings. Export them in your shell or CI instead. While the shell names
+  `DATABRICKS_CONFIG_PROFILE`, a project's `DATABRICKS_HOST` is ignored too: unset the profile to
+  use the project's workspace.
+- **`fluid doctor --contract ... --live` checks Databricks.** For a contract whose provider is
+  Databricks it now asks the workspace who the credential is, so it exits 1 when the runner's
+  Databricks credential is missing, refused or rejected, where 0.43.1 skipped that row and
+  exited 0.
+- **`build_runners.execute_dbt_build` checks the Databricks environment first.** Called directly
+  for a build whose runtime platform is `databricks`, when it writes the dbt profile itself (the
+  project has no `profiles.yml`, and neither `profiles_dir` nor `DBT_PROFILES_DIR` names one), it
+  now refuses an environment `fluid apply` would refuse, such as one without `DATABRICKS_HOST`,
+  before it writes `profiles.yml`, in a dry run too. `fluid apply` runs those builds as Databricks
+  jobs and is not affected.
+
+### Known issues
+
+- **An owner alert moved to the workspace trash blocks `fluid apply`.** The Databricks Terraform
+  provider still reads a trashed `databricks_alert_v2` as present, so `fluid verify --strict`
+  reports the alert missing while `fluid apply` does not recreate it and cannot change or remove
+  it: the apply fails with `failed to delete alert_v2` (`Alert <id> is already trashed`) or
+  `failed to update alert_v2`. Delete the alert permanently with
+  `DELETE /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`, which
+  recreates it.
 
 ## [0.43.1] — 2026-11-28
 
