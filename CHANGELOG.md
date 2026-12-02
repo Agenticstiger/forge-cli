@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`fluid diff` reads a Databricks expose's live table.** It had no Databricks inspector and
+  reported each such expose as not checked. It now reads the Unity Catalog table `fluid apply`
+  provisions for the expose (GetTable) with the credential apply uses and the live check's
+  timeout on each HTTP attempt, and compares its columns with the contract as for the other
+  platforms: a column added or retyped outside the contract is drift, a table not created yet
+  is "absent", and a table a dbt build or a pipeline writes is judged by its `schemaPolicy`. An
+  expose in a contract `fluid apply` refuses is an error that points to `fluid validate`, and a
+  read that fails names the API error code, never its message. When the plan itself is refused,
+  `fluid diff` now names the refusal kind and points to `fluid validate` instead of repeating the
+  emitter's message, which can hold values resolved from the environment.
 - **A private release's history can follow a key into a public table.** When the request asks a
   followed table's history and counts a relationship out of it (`marginalHistogram/1`) into a
   table the contract marks `Public`, the unit does not reach and the exact profile would publish
