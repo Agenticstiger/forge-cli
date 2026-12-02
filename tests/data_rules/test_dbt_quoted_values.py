@@ -48,6 +48,23 @@ def test_a_quoted_value_becomes_a_literal_per_adapter() -> None:
     assert rendered(test["values"][2], "redshift") == "'x\\\\y'"  # unknown: doubled too
 
 
+def test_a_variable_reference_never_reaches_spark_in_one_literal() -> None:
+    # Spark replaces ``${...}`` in the statement's text before it parses it, so on
+    # dbt-databricks and dbt-spark the value is split across adjacent literals.
+    value = tm.accepted_values_test(["A", "${env:HOME}"])["accepted_values"]["values"][1]
+    rendered = {
+        adapter: jinja2.Environment()
+        .from_string(value)
+        .render(target=SimpleNamespace(type=adapter))
+        for adapter in ("databricks", "spark", "duckdb")
+    }
+    assert rendered == {
+        "databricks": "'$' '{env:HOME}'",
+        "spark": "'$' '{env:HOME}'",
+        "duckdb": "'${env:HOME}'",
+    }
+
+
 def test_a_mixed_list_keeps_each_value_s_text() -> None:
     values = tm.accepted_values_test([1, "O'Neil", True])["accepted_values"]["values"]
     rendered = [

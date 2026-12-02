@@ -44,7 +44,11 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from ...providers._sql_safety import reject_control_chars, validate_ident
+from ...providers._sql_safety import (
+    quote_string_literal_for,
+    reject_control_chars,
+    validate_ident,
+)
 from ..base import UnsupportedBindingError
 from ..column_access import DENY, MASK, MASK_RULES, restrictions_for
 from ..principals import DATABRICKS, logical_key, principal_map, resolve_principal
@@ -234,17 +238,20 @@ def _check_principal(principal: str, at: str) -> None:
     )
 
 
-def string_literal(value: str) -> str:
+def string_literal(value: str, *, single_token: bool = False) -> str:
     """``value`` as a Databricks SQL string literal.
 
     Spark SQL escapes with a backslash and has no ``''``: ``'it''s'`` is the two literals
     ``'it'`` and ``'s'``, which concatenate to ``its``, so the doubling
     ``_sql_safety.quote_string_literal`` does would silently turn ``o'brien@x.com`` into a
-    name no one has, and the restriction would never match. Backslash first, then the quote;
-    a control character is refused.
+    name no one has, and the restriction would never match. A control character is refused;
+    the rest is ``_sql_safety.quote_string_literal_for("databricks", ...)``: backslash first,
+    then the quote, and a ``${`` Spark would substitute written across two adjacent literals.
+    Pass ``single_token=True`` where the grammar takes exactly one literal (``COMMENT``,
+    ``TBLPROPERTIES``): a value holding ``${`` is refused there.
     """
     reject_control_chars(value, "string literal")
-    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    return quote_string_literal_for("databricks", value, single_token=single_token)
 
 
 def _member_sql(identity: str) -> str:

@@ -832,7 +832,7 @@ def _as_of_join(
     if window.open_end is None:
         pass
     elif kind == DATE and _is_date_text(window.open_end):
-        open_end = f"DATE {fs.sql_literal(dialect, window.open_end)}"
+        open_end = f"DATE {fs.sql_literal(dialect, window.open_end, single_token=True)}"
     else:
         raise _Refused(
             f"the open end {window.open_end!r} of {target.label} is not a date literal, and "
@@ -1053,7 +1053,7 @@ class _RowQuery:
             return fs.sql_literal(self.dialect, value)
         if sql_type.kind == "date":
             text = value.isoformat() if isinstance(value, datetime.date) else str(value)
-            return f"DATE {fs.sql_literal(self.dialect, text)}"
+            return f"DATE {fs.sql_literal(self.dialect, text, single_token=True)}"
         raise _Refused(f"ifNone of a {sql_type.kind} has no literal")
 
     def reads(self) -> Tuple[str, ...]:

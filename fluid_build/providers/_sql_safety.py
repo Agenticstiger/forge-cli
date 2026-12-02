@@ -266,6 +266,12 @@ def quote_string_literal(value: str, *, backslash_escapes: bool = True) -> str:
 # it. Both honour backslash escapes, so ``\\`` is doubled first.
 _BACKSLASH_QUOTE_DIALECTS = frozenset({"bigquery", "databricks", "spark"})
 
+# Dialects whose ``spark.sql()`` replaces ``${...}`` in a statement's text, literals
+# included, before it parses it (``spark.sql.variable.substitute``, on by default), and
+# whose grammar joins adjacent string literals in an expression (``constant: stringLit+``,
+# checked on a SQL warehouse, see above). BigQuery does neither.
+_VARIABLE_SUBSTITUTION_DIALECTS = frozenset({"databricks", "spark"})
+
 # Dialects whose plain ``'...'`` literal reads ``\\`` as an escape or not depending on
 # a server setting. PostgreSQL does when an operator sets ``standard_conforming_strings``
 # off (allowed up to PostgreSQL 18), so a value holding a backslash is written as an
@@ -303,7 +309,7 @@ def _ascii_escape_body(body: str) -> str:
     )
 
 
-def quote_string_literal_for(dialect: str | None, value: str) -> str:
+def quote_string_literal_for(dialect: str | None, value: str, *, single_token: bool = False) -> str:
     """Quote ``value`` as a string literal of ``dialect`` that reads back as ``value``.
 
     :func:`quote_string_literal` for every dialect that doubles a quote, and
@@ -317,17 +323,44 @@ def quote_string_literal_for(dialect: str | None, value: str) -> str:
     in both settings of ``spark.sql.parser.escapedStringLiterals``, so the lexer
     ends no literal early there either. With that setting on, Spark skips the
     unescaping, and a value holding a backslash or a quote reads back with its
-    escapes kept. This function does not change the SQL text that Spark reads
-    before its lexer runs.
+    escapes kept.
+
+    Before its lexer runs, ``spark.sql()`` replaces ``${var}``, ``${env:X}``,
+    ``${system:x}`` and ``${spark:x}`` anywhere in the text while
+    ``spark.sql.variable.substitute`` is on, its default. So on Spark and Databricks a
+    ``${`` in the value is written across two adjacent literals, ``'$' '{...'``, which
+    Spark reads as one constant (``stringLit+``) and no substitution matches. That form
+    is for an expression only. Where the grammar takes one literal (a typed literal such
+    as ``DATE '...'``, ``COMMENT``, ``TBLPROPERTIES``, ``OPTIONS``), pass
+    ``single_token=True``, or use :func:`spark_single_literal`: a value holding ``${`` is
+    refused there. Other dialects ignore ``single_token``.
     """
     if not isinstance(value, str):
         raise ValueError(f"Invalid SQL string literal: {value!r}")
     key = (dialect or "").strip().lower()
     if key in _BACKSLASH_QUOTE_DIALECTS:
-        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+        body = value.replace("\\", "\\\\").replace("'", "\\'")
+        if key in _VARIABLE_SUBSTITUTION_DIALECTS and "${" in body:
+            if single_token:
+                raise ValueError(
+                    "Invalid SQL string literal: it holds '${', which Spark replaces with a "
+                    "variable, setting or environment value before it reads the statement. "
+                    "Write it without '${' (for example '$ {')."
+                )
+            # The quote closes the literal: the character before it is the ``$``, never
+            # an escaping backslash. The space keeps ``$`` and ``{`` apart in the text.
+            body = body.replace("${", "$' '{")
+        return "'" + body + "'"
     if key in _ESCAPE_STRING_DIALECTS and "\\" in value:
         return "E'" + _ascii_escape_body(value.replace("\\", "\\\\").replace("'", "''")) + "'"
     return quote_string_literal(value, backslash_escapes=dialect_uses_backslash_escapes(dialect))
+
+
+def spark_single_literal(value: str) -> str:
+    """A Spark SQL (Databricks) string literal for a place that takes exactly one, such as
+    ``COMMENT '...'`` or a ``TBLPROPERTIES`` value: :func:`quote_string_literal_for` with
+    ``single_token=True``, so a value holding ``${`` is refused instead of split."""
+    return quote_string_literal_for("spark", value, single_token=True)
 
 
 #: Dialects whose quoted identifiers are ``"..."`` with ``""`` for a quote inside. Athena's

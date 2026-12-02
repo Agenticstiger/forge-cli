@@ -184,9 +184,10 @@ def accepted_values_test(values: Sequence[Any]) -> dict[str, Any]:
 
 
 def _needs_escaping(value: Any) -> bool:
-    """Whether dbt's ``'{{ value }}'`` would end the string early or read an escape."""
+    """Whether dbt's ``'{{ value }}'`` would end the string early or read an escape, or
+    hold a ``${`` that Spark (dbt-databricks, dbt-spark) substitutes before it parses."""
     text = str(value)
-    return "'" in text or "\\" in text
+    return "'" in text or "\\" in text or "${" in text
 
 
 def _adapter_literal(text: str) -> Any:
