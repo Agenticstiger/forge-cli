@@ -72,7 +72,14 @@ _CONTRACT: Dict[str, Any] = {
             },
         }
     ],
-    "builds": [{"id": "orders_model", "engine": "dbt", "outputs": ["orders"], "execution": {}}],
+    "builds": [
+        {
+            "id": "orders_model",
+            "engine": "dbt",
+            "outputs": ["orders"],
+            "execution": {"runtime": {"platform": "local"}},
+        }
+    ],
 }
 
 

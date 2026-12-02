@@ -223,6 +223,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exposes a build writes count: those its `outputs` name, less any bound to another warehouse.
   Snowflake and BigQuery keep their mapping for now.
 
+- **`fluid validate` refuses a dbt build for a Databricks expose that sets no
+  `execution.runtime.platform`.** Such a build is not a Databricks job build, so the local dbt
+  runner ran it, on DuckDB unless the dbt project had its own `profiles.yml`, while its models
+  were typed for Databricks, and nothing said so. The error names the build and the field: set
+  `builds[].execution.runtime.platform` to `databricks` to run it as a Databricks job, or to
+  `local` to keep running it on this machine.
+
 ### Deprecated
 
 - **The contract-id keys forge wrote before the registry stay for two minor releases after the

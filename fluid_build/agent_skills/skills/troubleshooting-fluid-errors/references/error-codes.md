@@ -207,6 +207,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_CONFLUENT_BINDING` | Fix the Confluent (Tableflow) binding field the message names; the message gives the value it needs. | cli/validate.html |
 | `ERR_CONTRACT_DATABRICKS_BINDING` | Fix the Databricks binding or setting the message names (a SQL warehouse in DATABRICKS_WAREHOUSE_ID, no workspace host in the contract). | cli/validate.html |
 | `ERR_CONTRACT_DBT_COLUMN_TYPE` | Declare the column the message names with a FLUID type that has the same meaning on the build's dbt adapter (string, integer, float, decimal(p,s), boolean, date, timestamp), so dbt does not write its catch-all type. | cli/validate.html |
+| `ERR_CONTRACT_DBT_RUNTIME_PLATFORM` | Set builds[].execution.runtime.platform on the dbt build the message names: databricks to run it as a Databricks job, or local to run it on this machine. | cli/validate.html |
 | `ERR_CONTRACT_ICEBERG_BINDING` | Fix the Iceberg binding field the message names: a catalog kind FLUID knows, and one storage location per external volume. | cli/validate.html |
 | `ERR_CONTRACT_GCP_BINDING` | Fix the GCP binding field the message names; its remediation is part of the message. | cli/validate.html |
 | `ERR_CONTRACT_STORAGE_LAYOUT` | Fix the binding.location.partitionBy or binding.properties.cluster_by field the message names; for a note, register the table's partitions or declare the key values Athena projects. | cli/validate.html |

@@ -189,3 +189,96 @@ class TestTypes:
         contract = _contract("databricks")
         warnings = _types.precision_warnings(contract, contract["builds"][0])
         assert warnings and "DECIMAL(10,0)" in warnings[0]
+
+
+class TestRuntimePlatformRequired:
+    """A dbt build for a Databricks expose must say where it runs."""
+
+    @staticmethod
+    def _issues(contract: Dict[str, Any]):
+        return [m for e, m in _types.engine_issues(contract["builds"][0], contract) if e]
+
+    def test_validate_refuses_and_names_the_field(self, tmp_path, monkeypatch, capsys):
+        from fluid_build.cli import main
+
+        monkeypatch.setenv("DATABRICKS_WAREHOUSE_ID", "wh1")
+        contract = _contract()
+        contract.update({"fluidVersion": "0.7.3", "kind": "DataProduct", "name": "orders"})
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(contract))
+        code = main(["validate", str(path)])
+        out = capsys.readouterr()
+        text = out.out + out.err
+        assert code != 0
+        assert "builds[0].execution.runtime.platform" in text
+        assert "databricks" in text
+
+    def test_databricks_runtime_is_not_refused(self):
+        assert self._issues(_contract("databricks")) == []
+
+    def test_local_runtime_is_not_refused(self):
+        assert self._issues(_contract("local")) == []
+
+    def test_local_exposes_without_runtime_are_not_refused(self):
+        contract = _contract()
+        contract["exposes"][0]["binding"]["platform"] = "duckdb"
+        assert self._issues(contract) == []
+
+    def test_a_build_whose_outputs_are_local_only_is_not_refused(self):
+        contract = _contract()
+        contract["exposes"].append(
+            {"exposeId": "orders_local", "binding": {"platform": "local", "format": "csv"}}
+        )
+        contract["builds"][0]["outputs"] = ["orders_local"]
+        assert self._issues(contract) == []
+
+    def test_a_build_whose_outputs_name_the_databricks_expose_is_refused(self):
+        contract = _contract()
+        contract["exposes"].append(
+            {"exposeId": "orders_local", "binding": {"platform": "local", "format": "csv"}}
+        )
+        contract["builds"][0]["outputs"] = ["orders_local", "orders"]
+        (message,) = self._issues(contract)
+        assert "builds[0].execution.runtime.platform" in message
+
+    def test_dbt_databricks_engine_is_refused(self):
+        contract = _contract()
+        contract["builds"][0]["engine"] = "dbt-databricks"
+        (message,) = self._issues(contract)
+        assert "builds[0].execution.runtime.platform" in message
+
+    def test_message_names_the_id_and_no_other_contract_value(self):
+        contract = _contract()
+        contract["builds"][0]["id"] = "we ird'\"id"
+        contract["exposes"][0]["binding"]["location"]["table"] = "secret_table_name"
+        (message,) = self._issues(contract)
+        assert "build 'we ird'\"id'" in message
+        assert "secret_table_name" not in message
+        assert "sales" not in message
+
+
+@pytest.mark.parametrize(
+    ("check", "said"),
+    [
+        ("unmapped_column_types", "dbt column type check could not run"),
+        ("runtime_platform_unset_for_databricks", "dbt runtime-platform check could not run"),
+    ],
+)
+def test_a_dbt_check_that_crashes_fails_validate_closed(
+    check: str, said: str, tmp_path, monkeypatch, capsys
+) -> None:
+    from fluid_build.cli import main
+
+    def crash(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_types, check, crash)
+    monkeypatch.setenv("DATABRICKS_WAREHOUSE_ID", "wh1")
+    contract = _contract()
+    contract.update({"fluidVersion": "0.7.3", "kind": "DataProduct", "name": "orders"})
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract))
+    code = main(["validate", str(path)])
+    out = capsys.readouterr()
+    assert code != 0
+    assert said in out.out + out.err

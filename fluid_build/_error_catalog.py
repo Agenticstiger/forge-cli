@@ -1589,6 +1589,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dbt_runtime_platform": (
+        [
+            "Set builds[].execution.runtime.platform on the dbt build the message names: "
+            + "databricks to run it as a Databricks job, or local to run it on this machine",
+        ],
+        "validate",
+    ),
     "contract_iceberg_binding": (
         [
             "Fix the Iceberg binding field the message names: a catalog kind FLUID knows, "
@@ -1818,6 +1825,10 @@ _EXAMPLES: Dict[str, str] = {
         "  database: main\n  schema: sales\n  table: orders\n"
     ),
     "contract_dbt_column_type": _COLUMN,
+    "contract_dbt_runtime_platform": (
+        "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
+        "  outputs: [orders]\n  execution:\n    runtime:\n      platform: databricks\n"
+    ),
     "contract_iceberg_binding": _VERBOSE,
     "contract_gcp_binding": (
         "# exposes[].binding\nplatform: gcp\nformat: bigquery_table\nlocation:\n"

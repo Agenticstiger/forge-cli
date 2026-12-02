@@ -900,6 +900,9 @@ def engine_issues(
     if targets_glue(build):
         issues.extend((True, message) for message in glue_text_refusals(build, contract))
     issues.extend((True, message) for message in unmapped_column_types(build, contract))
+    unset = runtime_platform_unset_for_databricks(build, contract)
+    if unset:
+        issues.append((True, unset))
     return issues
 
 
@@ -1013,6 +1016,66 @@ def _unmapped_columns(expose: Mapping[str, Any], adapter: str) -> List[str]:
             "(string, integer, float, decimal(p,s), boolean, date, timestamp) instead."
         )
     return messages
+
+
+def _build_position(build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]) -> int:
+    """The index of ``build`` in ``contract['builds']``: by identity, else by ``id``, else 0."""
+    builds = (contract or {}).get("builds") if isinstance(contract, Mapping) else None
+    if not isinstance(builds, list):
+        return 0
+    for i, candidate in enumerate(builds):
+        if candidate is build:
+            return i
+    build_id = build.get("id")
+    if build_id is not None:
+        for i, candidate in enumerate(builds):
+            if isinstance(candidate, Mapping) and candidate.get("id") == build_id:
+                return i
+    return 0
+
+
+def _written_platforms(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+) -> List[str]:
+    """The binding platforms of the exposes ``build`` writes (:func:`_written_exposes`)."""
+    return _binding_platforms({"exposes": _written_exposes(build, contract)})
+
+
+def runtime_platform_unset_for_databricks(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+) -> Optional[str]:
+    """The refusal for a dbt build with no ``execution.runtime.platform`` in a contract
+    with a Databricks expose, or ``None``.
+
+    Without the platform the build is not a Databricks job build
+    (``util.contract.is_databricks_job_build``), so the local dbt runner runs it (on DuckDB
+    unless the project's own ``profiles.yml`` names another target) while
+    :func:`build_platform` types its models for Databricks. Names only the build's id.
+    """
+    if not isinstance(build, Mapping):
+        return None
+    engine = build.get("engine")
+    if not isinstance(engine, str):
+        return None
+    name = engine.strip().lower()
+    if name != "dbt" and not name.startswith("dbt-"):
+        return None
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    if platform is not None and str(platform).strip():
+        return None
+    if "databricks" not in _written_platforms(build, contract):
+        return None
+    index = _build_position(build, contract)
+    build_id = build.get("id")
+    label = f"build '{build_id}'" if build_id not in (None, "") else f"builds[{index}]"
+    return (
+        f"{label} is a dbt build for a Databricks expose with no execution.runtime.platform, "
+        "so it runs on this machine: on DuckDB unless the dbt project's own profiles.yml "
+        f"names another target. Set builds[{index}].execution.runtime.platform to databricks "
+        "to run it as a Databricks job, or to local to keep running it on this machine."
+    )
 
 
 def adapter_for_build(
