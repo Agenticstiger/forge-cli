@@ -142,6 +142,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row filters and column masks, the dbt tests built from quality rules, the product-tag lookup,
   the `read_files` path of a load and the metric view's `TBLPROPERTIES`.
 
+- **dbt-glue refuses contract text it cannot send.** dbt-glue hands each statement to its Glue
+  session inside a Python string, where a backslash is an escape and a run of quotes ends the
+  string, and it reads two words in a statement as its own controls. A build targets glue when
+  its engine is `dbt-glue` or its runtime platform is `glue` or `aws-glue`. For such a build, a
+  column name, accepted value, relationship, rule column or rule value, stage name or stage
+  dependency, or an upstream expose's location or cursor field, that holds a quote, a
+  backslash, `${`, a control character or one of those words is now refused when it generates
+  (`fluid generate transformation` and `fluid generate dbt-tests`), naming the field and never
+  the value. A project generated for another adapter whose profile targets glue refuses such
+  an accepted value when dbt compiles. A glue build's profile values, its runtime `schema`,
+  `dataset`, `glue_database` and `location` and an expose's location schema, refuse the same
+  text and a double quote too: in the profile the runner writes, whatever the platform, and
+  in `fluid generate`, whose `profiles.yml` a glue target written in its place keeps.
+
 ## [0.43.1] — 2026-11-28
 
 ### Security
