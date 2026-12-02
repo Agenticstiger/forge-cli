@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from ._common import CLIError
-from ._test_dashboard_databricks import _is_not_found
+from ._test_dashboard_databricks import _is_not_found, _Rest, is_workspace_path
 
 ALERTS_PATH = "/api/2.0/alerts"
 MKDIRS_PATH = "/api/2.0/workspace/mkdirs"
@@ -66,14 +66,7 @@ def parse_alert_folder(value: Any) -> str:
     text = str(value or "").strip()
     if len(text) > 1 and text.endswith("/"):
         text = text[:-1]
-    segments = text.split("/")
-    problems = (
-        not text.startswith("/")
-        or len(segments) < 2
-        or any(not s.strip() or s in (".", "..") for s in segments[1:])
-        or any(ord(ch) < 32 or ch in "\\\x7f" for ch in text)
-    )
-    if problems:
+    if not is_workspace_path(text, 1):
         raise CLIError(
             2,
             "test_results_alert_invalid",
@@ -181,23 +174,7 @@ def alert_body(
         "custom_summary": (
             f"{product}: the latest fluid test run has failed checks " f"(see {'.'.join(table)})"
         ),
-        "evaluation": {
-            "source": {"name": SOURCE_COLUMN},
-            "comparison_operator": "GREATER_THAN",
-            "threshold": {"value": {"double_value": 0}},
-            # count(*) always returns a row; an empty result would be a broken query.
-            "empty_result_state": "ERROR",
-            "notification": {
-                "subscriptions": [{"user_email": recipient}],
-                "notify_on_ok": True,
-                "retrigger_seconds": owner_alert.RETRIGGER_SECONDS,
-            },
-        },
-        "schedule": {
-            "quartz_cron_schedule": owner_alert.SCHEDULE,
-            "timezone_id": "UTC",
-            "pause_status": "UNPAUSED",
-        },
+        **owner_alert.alert_settings(SOURCE_COLUMN, recipient),
     }
 
 
@@ -343,24 +320,8 @@ def check_folder(
         )
 
 
-class _Alerts:
-    """The few REST calls this needs, through the SDK's ``api_client.do``."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    def do(
-        self,
-        method: str,
-        path: str,
-        *,
-        query: Optional[Mapping[str, Any]] = None,
-        body: Optional[Mapping[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        out = self._client.api_client.do(
-            method, path, query=dict(query) if query else None, body=dict(body) if body else None
-        )
-        return out if isinstance(out, dict) else {}
+class _Alerts(_Rest):
+    """The alert's calls: ``do``, and the lookup of every alert of one name in a folder."""
 
     def matches(self, folder: str, name: str) -> List[Dict[str, Any]]:
         """Every live alert of this name in ``folder``, in full."""

@@ -45,19 +45,25 @@ def _status(message: str) -> None:
     sys.stderr.write(message + "\n")
 
 
+def is_workspace_path(text: str, parts: int) -> bool:
+    """Whether ``text`` is an absolute workspace path of at least ``parts`` parts, none of them
+    empty, ``.`` or ``..``, with no control character and no backslash."""
+    segments = text.split("/")
+    return (
+        text.startswith("/")
+        and len(segments) > parts
+        and all(s.strip() and s not in (".", "..") for s in segments[1:])
+        and not any(ord(ch) < 32 or ch in "\\\x7f" for ch in text)
+    )
+
+
 def parse_dashboard_path(value: Any) -> Tuple[str, str]:
     """``(folder, name)`` of ``--results-dashboard /Folder/Name``."""
     text = str(value or "").strip()
     if text.endswith(_SUFFIX):
         text = text[: -len(_SUFFIX)]
     segments = text.split("/")
-    problems = (
-        not text.startswith("/")
-        or len(segments) < 3
-        or any(not s.strip() or s in (".", "..") for s in segments[1:])
-        or any(ord(ch) < 32 or ch in "\\\x7f" for ch in text)
-    )
-    if problems:
+    if not is_workspace_path(text, 2):
         raise CLIError(
             2,
             "test_results_dashboard_invalid",
@@ -402,8 +408,8 @@ def _same(theirs: Any, ours: Mapping[str, Any]) -> bool:
     )
 
 
-class _Lakeview:
-    """The few REST calls this needs, through the SDK's ``api_client.do``."""
+class _Rest:
+    """The few REST calls fluid test makes, through the SDK's ``api_client.do``."""
 
     def __init__(self, client: Any) -> None:
         self._client = client
@@ -420,6 +426,10 @@ class _Lakeview:
             method, path, query=dict(query) if query else None, body=dict(body) if body else None
         )
         return out if isinstance(out, dict) else {}
+
+
+class _Lakeview(_Rest):
+    """The dashboard's calls: ``do``, and the lookup of the dashboard by its path."""
 
     def find(self, folder: str, name: str) -> Optional[str]:
         path = f"{folder}/{name}{_SUFFIX}"

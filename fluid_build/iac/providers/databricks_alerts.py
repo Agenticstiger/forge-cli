@@ -142,24 +142,33 @@ class OwnerAlert:
             "query_text": self.query(),
             "warehouse_id": warehouse,
             "custom_summary": self.summary(),
-            "evaluation": {
-                "source": {"name": SOURCE_COLUMN},
-                "comparison_operator": "GREATER_THAN",
-                "threshold": {"value": {"double_value": 0}},
-                # count(*) always returns a row; an empty result would be a broken query.
-                "empty_result_state": "ERROR",
-                "notification": {
-                    "subscriptions": [{"user_email": self.recipient}],
-                    "notify_on_ok": True,
-                    "retrigger_seconds": RETRIGGER_SECONDS,
-                },
-            },
-            "schedule": {
-                "quartz_cron_schedule": SCHEDULE,
-                "timezone_id": "UTC",
-                "pause_status": "UNPAUSED",
-            },
+            **alert_settings(SOURCE_COLUMN, self.recipient),
         }
+
+
+def alert_settings(source: str, recipient: str) -> Dict[str, Any]:
+    """The ``evaluation`` and ``schedule`` of an alert whose query counts into ``source``: it
+    fires while the count is above 0, checked hourly (UTC), and emails ``recipient`` once a day
+    while it fires and once when it clears. The same for the API and ``databricks_alert_v2``."""
+    return {
+        "evaluation": {
+            "source": {"name": source},
+            "comparison_operator": "GREATER_THAN",
+            "threshold": {"value": {"double_value": 0}},
+            # count(*) always returns a row; an empty result would be a broken query.
+            "empty_result_state": "ERROR",
+            "notification": {
+                "subscriptions": [{"user_email": recipient}],
+                "notify_on_ok": True,
+                "retrigger_seconds": RETRIGGER_SECONDS,
+            },
+        },
+        "schedule": {
+            "quartz_cron_schedule": SCHEDULE,
+            "timezone_id": "UTC",
+            "pause_status": "UNPAUSED",
+        },
+    }
 
 
 def _verdict(asks: Sequence[str]) -> str:
