@@ -55,6 +55,8 @@ on:
       - "fluid_build/util/cron.py"
       - "fluid_build/providers/databricks/**"
       - "tests/iac/**"
+      # A Databricks example runs through its README's commands in the stand-in lane.
+      - "examples/databricks-*/**"
       - ".github/workflows/iac-tests.yml"
   push:
     branches: [main]
@@ -314,6 +316,7 @@ jobs:
               tests/iac/test_iac_databricks_genie_fake_e2e.py
               tests/iac/test_iac_databricks_genie_estate_fake_e2e.py
               tests/iac/test_iac_databricks_metrics_fake_e2e.py
+              tests/iac/test_iac_databricks_examples_fake_e2e.py
             pytest-args: "-p no:randomly"
             junit: databricks-fake.xml
             require: |
@@ -322,6 +325,7 @@ jobs:
               Databricks Genie fake tier=tests/iac/test_iac_databricks_genie_fake_e2e.py
               Databricks Genie estate fake tier=tests/iac/test_iac_databricks_genie_estate_fake_e2e.py
               Databricks metric views fake tier=tests/iac/test_iac_databricks_metrics_fake_e2e.py
+              Databricks examples fake tier=tests/iac/test_iac_databricks_examples_fake_e2e.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
