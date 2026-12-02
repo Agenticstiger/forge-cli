@@ -108,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL 13 whose encoding is not UTF8, or on a SQL_ASCII server, such a value with a
   non-ASCII character is an error.
   This reaches the dbt `accepted_values` tests, the quality engine's patterns and value lists,
-  and data rules on PostgreSQL. Spark SQL and Databricks keep their literal.
+  and data rules on PostgreSQL. Spark SQL and Databricks keep their backslash escapes (see the
+  next entry for `${`).
 
 - **The MCP output port reads every PostgreSQL statement with standard strings.** It checks a
   statement as standard SQL, where a backslash inside `'...'` is text, but a server or role
@@ -117,6 +118,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this keeps the two readings the same for every other statement the port runs. The catalog
   read that types a filtered caller's comparisons quotes the table name for its own engine, so
   a name holding a backslash or a quote reads back as written.
+
+- **A Spark SQL or Databricks string literal reads back as its value when it holds `${`.**
+  Spark replaces `${var}`, `${env:X}`, `${system:x}` and `${spark:x}` anywhere in a statement,
+  string literals included, before it parses it (`spark.sql.variable.substitute`, on by
+  default). A contract value holding `${` was read as a setting or environment value, and one
+  that ended in a backslash could end the literal early. On Spark and Databricks such a value is
+  now written across two adjacent literals, `'$' '{...'`, which Spark reads as one string in
+  both settings of `spark.sql.parser.escapedStringLiterals`. A place that takes exactly one
+  literal (a `DATE '...'` literal, a `COMMENT`) refuses `${` with a fix instead. This reaches the
+  quality engine's patterns and value lists, data rules, FLUID SQL expressions and dbt's
+  `accepted_values` on dbt-databricks and dbt-spark, and on Databricks the principal tests in
+  row filters and column masks, the dbt tests built from quality rules, the product-tag lookup,
+  the `read_files` path of a load and the metric view's `TBLPROPERTIES`.
 
 ## [0.43.1] — 2026-11-28
 

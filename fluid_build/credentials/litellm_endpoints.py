@@ -15,7 +15,7 @@ name-shape rule.
 
 Vendored because importing litellm takes seconds and dotenv hydration runs on
 every command. Generated from the litellm 1.83.14, 1.97.0, 1.105.0, 1.106.0,
-1.108.0, 1.109.0 and 1.110.0 wheels (FLUID's floor, the last release Python 3.10
+1.108.0, 1.109.0, 1.110.0 and 1.112.0 wheels (FLUID's floor, the last release Python 3.10
 can import, and the newest), as the union of:
 
 * ``<PROVIDER>_API_BASE`` for every ``litellm.provider_list`` entry (``-``
@@ -146,9 +146,11 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "GITHUB_COPILOT_API_BASE",
         "GITHUB_COPILOT_API_KEY_URL",
         "GITHUB_COPILOT_DEVICE_CODE_URL",
+        "GNANI_API_BASE",
         "GOOGLE_PSE_API_BASE",
         "GRADIENT_AI_AGENT_ENDPOINT",
         "GRADIENT_AI_API_BASE",
+        "GRADIUM_API_BASE",
         "GROQ_API_BASE",
         "HELICONE_API_BASE",
         "HEROKU_API_BASE",
@@ -217,6 +219,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "PARALLEL_AI_API_BASE",
         "PARASAIL_API_BASE",
         "PERPLEXITY_API_BASE",
+        "PERPLEXITY_ORCHESTRATOR_API_BASE",
         "PETALS_API_BASE",
         "PG_VECTOR_API_BASE",
         "PINSTRIPES_API_BASE",
@@ -238,6 +241,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "REFUSELESS_API_BASE",
         "REKA_API_BASE",
         "REPLICATE_API_BASE",
+        "RESETDATA_API_BASE",
         "RUNWAYML_API_BASE",
         "S3_VECTORS_API_BASE",
         "SAGEMAKER_API_BASE",
@@ -246,6 +250,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "SAIL_API_BASE",
         "SAMBANOVA_API_BASE",
         "SAP_API_BASE",
+        "SARVAM_API_BASE",
         "SCALEDOWN_API_BASE",
         "SCALEWAY_API_BASE",
         "SCX_AI_API_BASE",
@@ -281,6 +286,8 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "VERTEX_AI_API_BASE",
         "VERTEX_AI_BETA_API_BASE",
         "VERTEX_API_BASE",
+        "VISPARK_API_BASE",
+        "VISPARK_LAB_API_BASE",
         "VLLM_API_BASE",
         "VOLCENGINE_API_BASE",
         "VOYAGE_API_BASE",
