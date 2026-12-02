@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table from an account admin; forge-cli never grants on `system`. `metadata.owner.email` must be
   a user of the workspace, or Databricks refuses the alert. An empty query result counts as an
   error, not as healthy: the query always returns one row, so an empty result means it is broken.
+- **`fluid test --results-alert FOLDER` keeps one SQL alert per product over the results table.**
+  With `--results-table`, the alert counts the failed checks of the product's latest run and
+  emails `metadata.owner.email` when there is any: hourly, again daily while checks keep failing,
+  and once on recovery. It is found by its name, `fluid <product id>: failed checks`, in the
+  folder, so reruns find the same one: it is created on first use, updated when its query,
+  recipient, warehouse, evaluation, schedule or summary changed (edits made in the workspace are
+  replaced), and left alone otherwise. An alert you paused stays paused. Two matches in the
+  folder, or more alerts than forge reads, are refused without a change. A missing or invalid
+  owner email fails before any test runs. The query selects a count only. The alert runs as
+  the identity that runs `fluid test` and inherits its folder's permissions, so a folder every
+  workspace user can change is refused: `/Workspace/Shared` and the folders in it before any test
+  runs, and any folder on which the `users` or `account users` group holds CAN_EDIT or
+  CAN_MANAGE, read from its permissions before the alert is created, changed or kept. Use a
+  folder only that identity can edit, such as `/Workspace/Users/<ci identity>/fluid alerts`.
 
 - **`fluid doctor --contract ... --live` checks the Databricks identity.** It asks the workspace
   who the credential is (`current_user.me()`, a read) with the credential `fluid apply` would

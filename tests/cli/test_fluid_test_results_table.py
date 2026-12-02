@@ -530,10 +530,10 @@ def test_results_table_in_the_product_schema_is_refused_before_validation(tmp_pa
 
 def test_unparseable_contract_skips_the_early_product_schema_check(tmp_path):
     path = write_contract(tmp_path, "exposes: [unclosed\n  - : :\n")
-    table, dashboard = fluid_test._results_options(
+    table, dashboard, alert = fluid_test._results_options(
         args_for(path, results_table="main.energy.results"), path
     )
-    assert table == "main.energy.results" and dashboard is None
+    assert table == "main.energy.results" and dashboard is None and alert is None
 
 
 def test_a_malformed_exposes_is_left_to_the_validator():
