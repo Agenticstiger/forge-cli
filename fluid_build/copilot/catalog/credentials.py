@@ -180,6 +180,11 @@ class SourceCredentials(BaseModel):
 
     _own_material_only: bool = PrivateAttr(default=False)
 
+    @property
+    def own_material_only(self) -> bool:
+        """Whether the block uses only its own material (see :func:`pin_to_own_material`)."""
+        return self._own_material_only
+
 
 SourceCredentialsT = TypeVar("SourceCredentialsT", bound=SourceCredentials)
 
@@ -194,7 +199,9 @@ def pin_to_own_material(credentials: SourceCredentialsT) -> SourceCredentialsT:
     The copy's ``to_connection_kwargs`` adds the SDK arguments that keep those
     settings out:
 
-    * Unity ``pat``: ``auth_type="pat"``. The Databricks SDK fills every
+    * Unity ``pat``: ``auth_type="pat"``, and no config file or profile (an empty
+      ``profile`` is a set value, so the SDK does not fill it from
+      ``DATABRICKS_CONFIG_PROFILE``). The Databricks SDK fills every
       setting the constructor leaves unset from this host's ``DATABRICKS_*``
       environment and from the ``~/.databrickscfg`` profile
       ``DATABRICKS_CONFIG_PROFILE`` names (``DATABRICKS_CONFIG_FILE`` moves the
@@ -585,6 +592,14 @@ class UnityCredentials(SourceCredentials):
                     suggestions=["Provide the path to a Google service-account JSON file."],
                 )
             kw["google_service_account"] = str(self.google_service_account_path.expanduser())
+            if self._own_material_only:
+                kw["auth_type"] = "google-id"
+        if self._own_material_only:
+            # No profile is read: a profile's databricks_cli_path is a program the SDK
+            # runs, and every method above names its own material. An empty ``profile``
+            # is a set value, so the SDK does not fill it from DATABRICKS_CONFIG_PROFILE.
+            kw["config_file"] = os.devnull
+            kw["profile"] = ""
         return kw
 
 
@@ -905,6 +920,30 @@ def _path_is_private(path: Path) -> bool:
 # new credential types Sprint B introduces (BigQuery, Glue, …) work
 # without re-declaring the bound.
 CredentialT = TypeVar("CredentialT", bound=BaseModel)
+
+
+def _databricks_env_auth_type() -> str:
+    """The auth type the environment's Databricks credential signs in with, as ``fluid
+    apply`` decides it (``iac/providers/databricks_auth.py::resolve_workspace_auth``).
+
+    A profile named next to the environment's token or client, two credentials, or a
+    host the credential may not be sent to is refused as there, as a
+    :class:`CredentialNotFoundError` carrying the refusal's kind and fix, so every
+    catalog caller shows it as it shows a missing credential. An MCP caller sees that
+    text too, so it carries the kind and the fix, which name variables; the reason,
+    which can quote the host or the profile, stays in the server's debug log.
+    """
+    from ...iac.base import UnsupportedBindingError
+    from ...iac.providers.databricks_auth import resolve_workspace_auth
+
+    try:
+        return resolve_workspace_auth(os.environ).auth_type
+    except UnsupportedBindingError as exc:
+        _log.debug("Databricks environment credential refused: %s", exc)
+        raise CredentialNotFoundError(
+            message=f"The environment's Databricks credential is refused ({exc.kind}).",
+            suggestions=list(exc.remediation),
+        ) from None
 
 
 # ---------------------------------------------------------------------
@@ -1335,22 +1374,25 @@ class CredentialResolver:
             token = os.environ.get("DATABRICKS_TOKEN")
             client_id = os.environ.get("DATABRICKS_CLIENT_ID")
             client_secret = os.environ.get("DATABRICKS_CLIENT_SECRET")
-            if client_id and client_secret:
+            if not token and not (client_id and client_secret):
+                return None
+            auth_type = _databricks_env_auth_type()
+            if client_id and client_secret and auth_type != "pat":
                 fields = {
                     "host": host,
                     "auth_method": "oauth_m2m",
                     "oauth_client_id": client_id,
                     "oauth_client_secret": client_secret,
                 }
-            elif token:
+            else:
                 fields = {
                     "host": host,
                     "auth_method": "pat",
                     "token": token,
                 }
-            else:
-                return None
-            return credential_type.model_validate(fields)
+            # The environment's own token or client: the host's profile and auth type
+            # cannot replace it (see pin_to_own_material).
+            return pin_to_own_material(credential_type.model_validate(fields))
 
         if catalog_name == "bigquery":
             project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCLOUD_PROJECT")

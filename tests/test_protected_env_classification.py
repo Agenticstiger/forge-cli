@@ -323,9 +323,11 @@ def test_endpoint_groups_are_well_formed() -> None:
         for name in group.endpoints + group.credentials:
             assert name == name.upper(), name
         # An endpoint that is protected outright never reaches the pairing
-        # rule, and a protected credential could never make a pair.
-        for name in group.endpoints + group.credentials:
-            if "*" not in name:
+        # rule, and a protected credential could never make a pair. One may
+        # still be a credential only the operator holds (Databricks' profile).
+        pairing = tuple(name for path in group.paired_by for name in path)
+        for name in group.endpoints + pairing:
+            if "*" not in name and "{" not in name:
                 assert not is_protected_env_key(name), name
         assert not set(group.endpoints) & set(group.credentials), group.service
 
