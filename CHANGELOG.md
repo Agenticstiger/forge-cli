@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid diff` now names the refusal kind and points to `fluid validate` instead of repeating the
   emitter's message, which can hold values resolved from the environment.
 
+### Security
+
+- **Log redaction reads text with terminal control sequences as a terminal shows it.** A colour
+  code glued to a key (`\x1b[31mPASSWORD=`), its 8-bit form (`\x9b31m`) or a sequence inside a
+  key (`pass\x1b[0mword=`) left the value after the key unmasked, since the key no longer
+  matched as written. The logging filter, the Snowflake provider's redactor and the local
+  provider's logger now also read such a text with its sequences acted on, the way a terminal,
+  a viewer that drops the sequences it knows and strip-ansi show it, and mask whatever any of
+  those readings shows: an assigned value, a credential the process holds split by a sequence, and a
+  token or signed token split by one. A logging template that holds a colour, and a colour
+  passed as an argument, get the same treatment. A text without an ESC or a C1 control is
+  redacted exactly as before. What only a reading finds is masked character by character, so
+  its sequences stay: a value split by one comes out as two placeholders around it.
+
 ## [0.44.0] — 2026-12-02
 
 ### Added

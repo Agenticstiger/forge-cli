@@ -18,9 +18,10 @@ from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
     _URL_TOKEN_USERINFO_RE,
     _URL_USERINFO_RE,
+    _redact_jose_tokens,
+    _redact_known_values,
     is_sensitive_key_name,
-    redact_jose_tokens,
-    redact_known_values,
+    redact_through_terminal_readings,
 )
 
 # The ``value`` group of the two bare-assignment patterns below: an optional quoted string up to
@@ -332,17 +333,25 @@ def redact_string(text: str) -> str:
 
     Returns:
         String with sensitive data replaced with [REDACTED]
+
+    A secret next to or inside a terminal control sequence is masked too: the
+    global layer's ``redact_through_terminal_readings`` runs this pass on the
+    text as a terminal and a viewer show it, as it does the global pass.
     """
     if not isinstance(text, str):
         return text
+    return redact_through_terminal_readings(text, _redact_string, "[REDACTED]")
 
+
+def _redact_string(text: str) -> str:
+    """:func:`redact_string` on one reading of the text."""
     # Layer 1 — literal match on known credentials. Delimiter-agnostic: a
     # password containing ``;`` ``,`` ``}`` ``]`` ``"`` ``&`` or a space is
     # masked whole, which no assignment pattern can guarantee.
-    redacted = redact_known_values(text, placeholder="[REDACTED]")
+    redacted = _redact_known_values(text, placeholder="[REDACTED]", extra=())
     # JWTs, JWSs and JWEs: the global layer's rule, so a dotted table name survives
     # here exactly as it does there.
-    redacted = redact_jose_tokens(redacted, placeholder="[REDACTED]")
+    redacted = _redact_jose_tokens(redacted, placeholder="[REDACTED]")
 
     for pattern in SENSITIVE_PATTERNS:
         # Three substitution shapes, dispatched on the pattern's groups:
