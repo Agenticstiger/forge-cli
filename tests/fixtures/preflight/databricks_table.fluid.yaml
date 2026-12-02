@@ -1,0 +1,29 @@
+# One Unity Catalog table on Databricks, for the preflight's live identity check.
+fluidVersion: "0.7.7"
+kind: DataProduct
+id: demo.databricks_table
+name: Databricks table demo
+description: a Unity Catalog table for the preflight fixture
+domain: demo
+metadata:
+  layer: Bronze
+  owner:
+    team: data
+exposes:
+  - exposeId: plantings
+    version: "1.0.0"
+    kind: table
+    binding:
+      platform: databricks
+      format: delta_table
+      location:
+        database: garden
+        schema: beds
+        table: plantings
+    contract:
+      schema:
+        - name: planting_id
+          type: string
+          required: true
+        - name: sown_on
+          type: date

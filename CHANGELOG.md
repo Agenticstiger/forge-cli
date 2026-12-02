@@ -19,8 +19,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emailing someone else or unable to evaluate (with the GRANT an admin runs), and warns when the
   table is in breach. The alert runs as the apply's identity, which needs SELECT on that system
   table from an account admin; forge-cli never grants on `system`. `metadata.owner.email` must be
-  a user of the workspace, or Databricks refuses the alert. An empty query result counts as an
-  error, not as healthy: the query always returns one row, so an empty result means it is broken.
+  a user of the workspace, or Databricks refuses the alert. An address written as `{{ env.X }}`,
+  and an `onBreach` target written that way, is checked once rendered: `fluid validate` reads it
+  unrendered and leaves it to `fluid generate iac`, `fluid plan` and `fluid apply`. An empty
+  query result counts as an error, not as healthy: the query always returns one row, so an empty
+  result means it is broken.
+- **`fluid test --results-alert FOLDER` keeps one SQL alert per product over the results table.**
+  With `--results-table`, the alert counts the failed checks of the product's latest run and
+  emails `metadata.owner.email` when there is any: hourly, again daily while checks keep failing,
+  and once on recovery. It is found by its name, `fluid <product id>: failed checks`, in the
+  folder, so reruns find the same one: it is created on first use, updated when its query,
+  recipient, warehouse, evaluation, schedule or summary changed (edits made in the workspace are
+  replaced), and left alone otherwise. An alert you paused stays paused. Two matches in the
+  folder, or more alerts than forge reads, are refused without a change. A missing or invalid
+  owner email fails before any test runs. The query selects a count only. The alert runs as
+  the identity that runs `fluid test` and inherits its folder's permissions, so a folder every
+  workspace user can change is refused: `/Workspace/Shared` and the folders in it before any test
+  runs, and any folder on which the `users` or `account users` group holds CAN_EDIT or
+  CAN_MANAGE, read from its permissions before the alert is created, changed or kept. Use a
+  folder only that identity can edit, such as `/Workspace/Users/<ci identity>/fluid alerts`.
+
+- **`fluid doctor --contract ... --live` checks the Databricks identity.** It asks the workspace
+  who the credential is (`current_user.me()`, a read) with the credential `fluid apply` would
+  use, and turns the contract's Databricks identity row from "requires live proof" into
+  "exact", or "unsupported" with the refusal kind or the API error code (`PERMISSION_DENIED`).
+  The row never shows the identity or the API's message. Each HTTP attempt has the live
+  check's 10 s connect and read timeout, and no retry starts after 10 s. A credential problem
+  is reported first; without `databricks-sdk` the check is then skipped. Snowflake and
+  Confluent still have none.
 
 ### Changed
 
@@ -96,17 +122,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was reported as a missing profile) each get their own refusal with a fix, where `fluid doctor`
   stopped with an error before. Messages scrub every secret databricks-sdk marks sensitive (the
   Azure client secret, Google credentials and metadata service URL too, from the environment or
-  the profile), and so does `fluid diff`'s state check. A project `.env` may set
-  `DATABRICKS_CONFIG_PROFILE` only next to a token of its own, as for `DATABRICKS_HOST`, and its
-  `DATABRICKS_AUTH_TYPE` may only be `pat`, next to its own host or the operator's, since any
-  other type signs in with the operator's own login. It may not set `DATABRICKS_CLI_PATH` (the
-  program the `databricks-cli` auth type runs), `AZURE_CONFIG_DIR` or `AZURE_EXTENSION_*` (where
-  the az CLI loads extensions), any `ARM_*` variable, or any other databricks-sdk setting or alias
-  that picks the identity, where a token
-  comes from, an endpoint, a file, or header debug output (`DATABRICKS_METADATA_SERVICE_URL`,
-  `DATABRICKS_TOKEN_AUDIENCE`, `DATABRICKS_AZURE_RESOURCE_ID`, `DATABRICKS_CLIENT_ID`, ...);
-  tuning and the warehouse or cluster id stay settable. A config file that is not a regular file
-  (a FIFO, a terminal) or is over 1 MiB is refused instead of read.
+  the profile), and so does `fluid diff`'s state check. A project `.env` may not set
+  `DATABRICKS_CONFIG_FILE` or `DATABRICKS_CONFIG_PROFILE`, since a profile can name the program
+  the SDK runs to sign in, and its `DATABRICKS_AUTH_TYPE` may only be `pat`, next to its own host
+  or the operator's, since any other type signs in with the operator's own login. The shell and
+  CI may still set all three, and while the shell names a profile, a project's
+  `DATABRICKS_HOST` or `DATABRICKS_SERVER_HOSTNAME` is not loaded: databricks-sdk would sign in
+  to that host with the profile's credential. A project `.env` may not set
+  `DATABRICKS_CLI_PATH` (the program the `databricks-cli` auth type runs),
+  `DATABRICKS_RUNTIME_VERSION`, `IS_IN_DB_MODEL_SERVING_ENV` or
+  `IS_IN_DATABRICKS_MODEL_SERVING_ENV` (they switch the SDK to a notebook or model serving
+  credential), `AZURE_CONFIG_DIR` or `AZURE_EXTENSION_*` (where the az CLI loads extensions), any
+  `ARM_*` variable, or any other databricks-sdk setting or alias that picks the identity, where a
+  token comes from, an endpoint, a file, or header debug output
+  (`DATABRICKS_METADATA_SERVICE_URL`, `DATABRICKS_TOKEN_AUDIENCE`, `DATABRICKS_AZURE_RESOURCE_ID`,
+  `DATABRICKS_CLIENT_ID`, ...); tuning and the warehouse or cluster id stay settable. A config
+  file that is not a regular file (a FIFO, a terminal) or is over 1 MiB is refused instead of
+  read. The Unity catalog reader (`fluid forge data-model from-source --source unity` and the MCP
+  catalog tools) checks a token or OAuth client from the environment as `fluid apply` does: it
+  signs in with that credential alone, reads no config file or profile, and refuses, with the
+  fix, what apply refuses: a profile named next to it (`databricks-auth-ambiguous`), a token
+  next to an OAuth client, or a host that is not `https://` (plain `http://` only to this
+  machine).
 
 - **A PostgreSQL string literal reads back as its value with `standard_conforming_strings` off.**
   forge wrote a plain `'...'` literal for PostgreSQL, and a server whose operator turned that
