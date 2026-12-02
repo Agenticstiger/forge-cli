@@ -448,7 +448,28 @@ def workspace_client(env: Mapping[str, str], *, timeout_s: float) -> Any:
     )
 
 
+def client_for_kwargs(kwargs: Mapping[str, Any], *, pinned: bool = True) -> Any:
+    """A databricks-sdk ``WorkspaceClient`` for arguments a caller already holds (a
+    catalog adapter's credential). With ``pinned`` the arguments must name an
+    ``auth_type``, a ``config_file`` (``os.devnull``) and an empty ``profile`` (a set
+    value, so the SDK does not fill it from the environment), or the SDK would fill
+    them from this host's ``DATABRICKS_AUTH_TYPE`` and ``~/.databrickscfg`` profile,
+    whose ``databricks_cli_path`` it then runs. A credential the operator saved, or
+    allowed with ``--allow-metadata-service``, is built with ``pinned=False`` and
+    keeps the host's configuration, as the operator chose."""
+    if pinned:
+        missing = [key for key in ("auth_type", "config_file") if not kwargs.get(key)]
+        if kwargs.get("profile") is None:
+            missing.append("profile")
+        if missing:
+            raise ValueError(f"a Databricks client must pin {' and '.join(missing)}")
+    from databricks.sdk import WorkspaceClient
+
+    return WorkspaceClient(**kwargs)
+
+
 __all__ = [
+    "client_for_kwargs",
     "PROFILE_SECRET_KEYS",
     "SECRET_ENV_VARS",
     "WorkspaceAuth",
