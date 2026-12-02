@@ -141,8 +141,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backslash, `${`, a control character or one of those words is now refused when it generates
   (`fluid generate transformation` and `fluid generate dbt-tests`), naming the field and never
   the value. A project generated for another adapter whose profile targets glue refuses such
-  an accepted value when dbt compiles. The runner's glue profile refuses such a `schema`,
-  `glue_database` or `location`, and a double quote in them too.
+  an accepted value when dbt compiles. A glue build's profile values, its runtime `schema`,
+  `dataset`, `glue_database` and `location` and an expose's location schema, refuse the same
+  text and a double quote too: in the profile the runner writes, whatever the platform, and
+  in `fluid generate`, whose `profiles.yml` a glue target written in its place keeps.
 
 ## [0.43.1] — 2026-11-28
 

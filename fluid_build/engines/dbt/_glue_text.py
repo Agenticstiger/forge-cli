@@ -137,13 +137,53 @@ def _sites(
             yield f"builds[].properties.stages[{i}].dependsOn[{j}]", dependency
 
 
+#: The runtime resources a glue profile carries (``build_runners/dbt/profiles.py``).
+PROFILE_KEYS = ("schema", "glue_database", "location")
+
+
+def _profile_sites(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+) -> Iterator[Tuple[str, Any]]:
+    """``(field, text)`` for the contract text a glue profile carries, its environment
+    placeholders reduced to their defaults: the build's runtime resources, which the
+    runner's profile reads, and each expose's ``binding.location`` schema, which
+    ``fluid generate`` writes into ``profiles.yml`` (``profiles.resolve_schema_expr``)
+    for a glue target to keep."""
+    from .sources import _PLACEHOLDER_RE
+
+    def text(value: Any) -> Any:
+        # A placeholder becomes ``env_var(...)``; only its default, group 6, is contract text.
+        return (
+            _PLACEHOLDER_RE.sub(lambda m: m.group(6) or "", value)
+            if isinstance(value, str)
+            else value
+        )
+
+    execution = build.get("execution") if isinstance(build, Mapping) else None
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    resources = runtime.get("resources") if isinstance(runtime, Mapping) else None
+    for key in PROFILE_KEYS + ("dataset",):
+        if isinstance(resources, Mapping):
+            yield f"builds[].execution.runtime.resources.{key}", text(resources.get(key))
+    exposes = contract.get("exposes") if isinstance(contract, Mapping) else None
+    for i, expose in enumerate(exposes if isinstance(exposes, list) else []):
+        binding = expose.get("binding") if isinstance(expose, Mapping) else None
+        location = binding.get("location") if isinstance(binding, Mapping) else None
+        for key in ("schema", "dataset"):
+            if isinstance(location, Mapping):
+                yield f"exposes[{i}].binding.location.{key}", text(location.get(key))
+
+
 def glue_text_fields(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
 ) -> List[str]:
-    """Each field whose text dbt-glue cannot send, named once."""
-    return list(
-        dict.fromkeys(field for field, text in _sites(build, contract) if glue_unsafe(text))
-    )
+    """Each field whose text dbt-glue cannot send, named once: in a statement, or in the
+    ``"..."`` Python strings a glue profile's values go into."""
+    statement = [field for field, text in _sites(build, contract) if glue_unsafe(text)]
+    profile = [
+        field for field, text in _profile_sites(build, contract) if glue_unsafe(text, profile=True)
+    ]
+    return list(dict.fromkeys(statement + profile))
 
 
 def refuse_builds_text(contract: Mapping[str, Any]) -> None:

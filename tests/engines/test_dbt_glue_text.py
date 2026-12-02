@@ -263,19 +263,64 @@ def test_the_runner_checks_every_glue_profile_it_writes(engine: str, platform: s
 
 
 @pytest.mark.parametrize("platform", [None, "local", "aws", "athena", "snowflake"])
-def test_the_runner_writes_a_glue_profile_only_for_a_glue_platform(platform: Any) -> None:
-    """A ``dbt-glue`` build on any other platform gets that platform's profile, which dbt
-    runs with its own adapter: the contract's text never reaches a Glue session through it,
-    so the glue check, keyed on the profile it writes, does not refuse it."""
+def test_the_runner_checks_a_dbt_glue_build_s_profile_on_any_platform(platform: Any) -> None:
+    """A ``dbt-glue`` engine on another platform gets that platform's profile, whose values
+    a glue target written in its place would carry: refused as for a glue platform."""
     from fluid_build.build_runners.dbt import profiles
 
     runtime: Dict[str, Any] = {"resources": {"schema": "garden's"}}
     if platform:
         runtime["platform"] = platform
+    build = {"engine": "dbt-glue", "execution": {"runtime": runtime}}
+    with pytest.raises(profiles.DbtProfileError, match="resources.schema") as refused:
+        profiles._build_generated_dbt_profile(build, {})
+    assert "garden's" not in str(refused.value)
+
+
+@pytest.mark.parametrize("engine", ["dbt", "dbt-redshift", "dbt-spark"])
+def test_a_build_that_does_not_target_glue_keeps_its_profile_text(engine: str) -> None:
+    from fluid_build.build_runners.dbt import profiles
+
+    runtime = {"platform": "aws", "resources": {"schema": "garden's"}}
     profile = profiles._build_generated_dbt_profile(
-        {"engine": "dbt-glue", "execution": {"runtime": runtime}}, {}
+        {"engine": engine, "execution": {"runtime": runtime}}, {}
     )
-    assert "glue" not in _profile_types(profile)
+    assert _profile_types(profile) == {"redshift"}
+
+
+@pytest.mark.parametrize(
+    "build_resources, location, field",
+    [
+        ({"schema": "garden's"}, {}, "builds[].execution.runtime.resources.schema"),
+        ({"dataset": "a\\b"}, {}, "builds[].execution.runtime.resources.dataset"),
+        ({}, {"schema": 'sa"les'}, "exposes[0].binding.location.schema"),
+    ],
+)
+def test_fluid_generate_refuses_the_profile_schema_of_a_glue_build(
+    build_resources: Dict[str, Any], location: Dict[str, Any], field: str
+) -> None:
+    """The ``profiles.yml`` ``fluid generate`` writes takes its schema from these, and the
+    glue target forge asks for keeps it; a double quote counts, as in the runner's profile."""
+    contract = _contract({"name": "status"})
+    contract["exposes"][0]["binding"] = {"platform": "aws", "location": location}
+    build = {"execution": {"runtime": {"platform": "aws", "resources": build_resources}}}
+    errors = _glue_errors(contract, build)
+    assert any(field in message for message in errors), errors
+
+
+def test_a_placeholder_in_a_profile_schema_is_checked_by_its_default() -> None:
+    contract = _contract({"name": "status"})
+    build = {"execution": {"runtime": {"resources": {"schema": "${GARDEN_SCHEMA}"}}}}
+    assert _glue_errors(contract, build) == []
+
+
+def test_another_adapter_keeps_its_profile_schema() -> None:
+    contract = _contract({"name": "status"})
+    build = {
+        "engine": "dbt-duckdb",
+        "execution": {"runtime": {"resources": {"schema": "garden's"}}},
+    }
+    assert [m for is_error, m in engine_issues(build, contract) if is_error] == []
 
 
 @pytest.mark.parametrize("platform", [None, "glue", "aws-glue", "aws", "local"])
