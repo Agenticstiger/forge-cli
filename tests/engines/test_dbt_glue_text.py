@@ -84,10 +84,12 @@ def test_a_quote_run_cannot_end_dbt_glue_s_python_string() -> None:
     # Before: the generic literal doubled each quote, and the run of quotes ended the
     # ``'''`` string before the statement did.
     sql = "select 1 where x in (" + quote_string_literal(ESCAPE) + ")"
+    # Either the session would read another statement, or the source is not one call.
     try:
-        assert _glue_python(sql) != sql  # not the statement that was written
+        read_back = _glue_python(sql)
     except (SyntaxError, ValueError):
-        pass
+        read_back = None
+    assert read_back != sql  # not the statement that was written
     with pytest.raises(_CompileError) as refused:
         _accepted_values_sql(["A", ESCAPE], "glue")
     message = str(refused.value)
