@@ -431,3 +431,83 @@ def test_on_breach_on_an_expose_no_alert_can_watch_is_refused_not_dropped():
 def test_an_explicitly_empty_notification_list_opts_out_of_the_owner_default():
     contract = TestJobFailureEmail()._job_contract([])
     assert "email_notifications" not in TestJobFailureEmail()._job(contract)
+
+
+TEMPLATED = "{{ env.OWNER_EMAIL }}"
+
+
+class TestATemplatedOwnerEmail:
+    """``fluid validate`` reads the contract before its ``{{ env.X }}`` values are rendered: a
+    templated owner address or breach target is checked by the emit, once rendered."""
+
+    def _errors(self, contract: Dict[str, Any]) -> List[str]:
+        errors, _warnings = dbx.validate_databricks_binding(
+            contract, {dbx.WAREHOUSE_ENV: WAREHOUSE}
+        )
+        return errors
+
+    def test_validate_leaves_a_templated_owner_to_the_rendered_check(self):
+        assert self._errors(_contract(owner=TEMPLATED)) == []
+
+    def test_validate_leaves_a_templated_owner_a_job_would_email(self):
+        contract = TestJobFailureEmail()._job_contract()
+        contract["metadata"]["owner"]["email"] = TEMPLATED
+        assert self._errors(contract) == []
+
+    @pytest.mark.parametrize(
+        "owner, target", [(TEMPLATED, TEMPLATED), (TEMPLATED, OWNER), (OWNER, TEMPLATED)]
+    )
+    def test_validate_leaves_a_templated_breach_email(self, owner, target):
+        expose = _expose(
+            qos={"freshnessSLO": "PT1H"},
+            observability={"onBreach": [{"type": "email", "target": target}]},
+        )
+        assert self._errors(_contract(expose, owner=owner)) == []
+
+    def test_validate_still_refuses_a_literal_address_that_cannot_receive_mail(self):
+        errors = self._errors(_contract(owner="not an address"))
+        assert any("metadata.owner.email is not one address" in error for error in errors)
+
+    def test_validate_still_refuses_a_breach_entry_that_is_not_an_email(self):
+        expose = _expose(
+            qos={"freshnessSLO": "PT1H"},
+            observability={"onBreach": [{"type": "slack", "channel": "#c"}]},
+        )
+        errors = self._errors(_contract(expose, owner=TEMPLATED))
+        assert any("observability.onBreach[0] is a slack alert" in error for error in errors)
+
+    def test_the_emit_still_refuses_a_rendered_owner_that_cannot_receive_mail(self):
+        # generate iac, plan and apply render {{ env.X }} first; the emit is not validating.
+        assert "databricks-alert-owner-email" in _kinds(_contract(owner="not an address"))
+
+
+class TestATemplatedOwnerEmailOnTheCommandLine:
+    """The commands as a user runs them, with the address in ``OWNER_EMAIL``."""
+
+    def _run(self, tmp_path, monkeypatch, address: str, *argv: str) -> int:
+        from fluid_build.cli import main
+
+        monkeypatch.setenv("OWNER_EMAIL", address)
+        monkeypatch.chdir(tmp_path)
+        path = tmp_path / "contract.fluid.yaml"
+        contract = _contract(owner=TEMPLATED)
+        contract["fluidVersion"] = "0.7.5"
+        contract["metadata"]["layer"] = "Gold"
+        path.write_text(json.dumps(contract), encoding="utf-8")
+        return main([arg.format(path=str(path), out=str(tmp_path / "iac")) for arg in argv])
+
+    def test_validate_accepts_it(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch, OWNER, "validate", "{path}") == 0
+
+    def test_generate_iac_still_refuses_a_rendered_address_that_cannot_receive_mail(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        rc = self._run(
+            tmp_path, monkeypatch, "not an address", "generate", "iac", "{path}", "--out", "{out}"
+        )
+        assert rc != 0
+        captured = capsys.readouterr()
+        assert "metadata.owner.email is not one address" in captured.out + captured.err
+        assert "not an address" not in (captured.out + captured.err).replace(
+            "is not one address", ""
+        )
