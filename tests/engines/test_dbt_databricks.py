@@ -20,6 +20,7 @@ import yaml
 from fluid_build.build_runners.dbt.profiles import _build_generated_dbt_profile
 from fluid_build.engines.dbt import _types
 from fluid_build.engines.dbt.profiles import _profile_for_platform, generate_profiles
+from fluid_build.util import type_table
 
 pytestmark = [pytest.mark.unit, pytest.mark.databricks]
 
@@ -175,15 +176,15 @@ class TestTypes:
         ],
     )
     def test_sql_type(self, fluid, databricks):
-        assert _types.sql_type(fluid, "databricks") == databricks
+        assert type_table.sql_type(fluid, "databricks") == databricks
 
     @pytest.mark.parametrize(
         "fluid,known",
         [("number", True), ("varchar(25)", True), ("json", True), ("geography", False)],
     )
     def test_known_type_tells_a_mapping_from_the_fallback(self, fluid, known):
-        assert _types.known_type(fluid, "databricks") is known
-        assert _types.known_type("array<int>", "databricks") is False
+        assert type_table.known_type(fluid, "databricks") is known
+        assert type_table.known_type("array<int>", "databricks") is False
 
     def test_a_bare_number_warns_about_scale_zero(self):
         contract = _contract("databricks")

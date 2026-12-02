@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from fluid_build.util import type_table
+
 from .._stages import stage_model_names
 from ..base import GenerationResult, TransformationIntent
 
-# Module attribute access (``_types.sql_type``) so test patches on
-# ``fluid_build.engines.dbt._types`` flow through to every call site.
+# Module attribute access (``_types.adapter_for_build``, ``type_table.sql_type``) so
+# test patches on either module flow through to every call site.
 from . import _types as _types
 
 # Model SQL is dbt Jinja on purpose ({{ ref(...) }}): only its placeholders are rewritten.
@@ -360,9 +362,9 @@ def _extract_schema_columns(expose: Dict[str, Any]) -> List[Dict[str, str]]:
 def _sql_type(fluid_type: str, adapter: Optional[str] = None) -> str:
     """Map FLUID type to SQL type for skeleton casts.
 
-    The mapping table lives in :mod:`._types` (shared with the
+    The mapping table lives in :mod:`fluid_build.util.type_table` (shared with the
     model-contract ``data_type`` emission in ``schema_yml.py``). Passing
     ``adapter`` is what keeps the two halves of one generated project in
     agreement; ``None`` keeps the platform-agnostic table.
     """
-    return _types.sql_type(fluid_type, adapter)
+    return type_table.sql_type(fluid_type, adapter)

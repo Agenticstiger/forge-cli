@@ -21,6 +21,7 @@ import yaml
 
 from fluid_build.cli import main
 from fluid_build.engines.dbt import _types
+from fluid_build.util import type_table
 
 pytestmark = [pytest.mark.unit]
 
@@ -123,9 +124,9 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def _maps(value: str, adapter: str) -> bool:
-    if _types.known_type(value, adapter):
+    if type_table.known_type(value, adapter):
         return True
-    return adapter == "bigquery" and _types._bigquery_type(value) is not None
+    return adapter == "bigquery" and type_table.bigquery_type(value) is not None
 
 
 @pytest.mark.parametrize("adapter", sorted(REFUSED))
@@ -188,14 +189,14 @@ def test_a_duckdb_build_with_an_unmapped_type_fails_validate_and_snowflake_does_
     ],
 )
 def test_a_dialect_type_never_narrows(adapter: str, declared: str, expected: str) -> None:
-    assert _types.sql_type(declared, adapter) == expected
-    assert _types.known_type(declared, adapter)
+    assert type_table.sql_type(declared, adapter) == expected
+    assert type_table.known_type(declared, adapter)
 
 
 def test_the_generic_table_follows_the_new_chains() -> None:
-    assert _types.sql_type("int64") == "integer"
-    assert _types.sql_type("datetime2") == "timestamp"
-    assert _types.sql_type("string") == "varchar"
+    assert type_table.sql_type("int64") == "integer"
+    assert type_table.sql_type("datetime2") == "timestamp"
+    assert type_table.sql_type("string") == "varchar"
 
 
 def test_generate_transformation_keeps_bigquery_dialect_types(
@@ -302,7 +303,7 @@ _SNOWFLAKE_GOLDEN = {
 
 def test_snowflake_mapping_is_unchanged() -> None:
     actual = {
-        t: (_types.sql_type(t, "snowflake"), _types.known_type(t, "snowflake"))
+        t: (type_table.sql_type(t, "snowflake"), type_table.known_type(t, "snowflake"))
         for t in _SNOWFLAKE_GOLDEN
     }
     assert actual == _SNOWFLAKE_GOLDEN
@@ -323,8 +324,8 @@ def test_bigquery_keeps_its_mapping_and_refuses_row(tmp_path: Path, capsys) -> N
         "record": "json",
         "row": "string",
     }
-    assert {t: _types.sql_type(t, "bigquery") for t in before} == before
-    assert not _types.known_type("row", "bigquery")
+    assert {t: type_table.sql_type(t, "bigquery") for t in before} == before
+    assert not type_table.known_type("row", "bigquery")
     doc = _validate(tmp_path, _contract("bigquery", {"name": "r", "type": "row"}), capsys)
     assert doc["_rc"] != 0
     assert "column 'r' has type 'row', which dbt on bigquery does not map" in " ".join(

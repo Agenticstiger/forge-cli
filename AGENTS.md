@@ -806,7 +806,7 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   Catalog tables API and runs the row count and the rules on `DATABRICKS_WAREHOUSE_ID`
   through `providers/databricks/statements.py` (Statement Execution API, `:name`
   parameters, credential-scrubbed errors). Contract types go through
-  `engines/dbt/_types.sql_type(..., "databricks")` before they are compared.
+  `util/type_table.sql_type(..., "databricks")` before they are compared.
 - **One reading of the rules.** `providers/quality_engine.py` is the native engine, and
   `quality_engine.value_domain` is what a `valid_values` rule allows: the rule's own list,
   else every declaration its column makes (`enum`, `regex`, `range` validationRules, and

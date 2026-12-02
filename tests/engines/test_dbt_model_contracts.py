@@ -8,7 +8,7 @@ Covers the opt-in dbt model contract path (dbt-core >= 1.5):
 1. ``config: {contract: {enforced: true}}`` + per-column ``data_type``
    + ``constraints`` on every expose model, derived from
    ``exposes[].contract.schema[]``.
-2. The adapter-aware FLUID → SQL type mapper (``engines/dbt/_types.py``)
+2. The adapter-aware FLUID → SQL type mapper (``util/type_table.py``)
    keyed off ``builds[].execution.runtime.platform`` — BigQuery rejects
    ``varchar``, so generic types alone fail there.
 3. Opt-in semantics: without the flag the emitted schema.yml is
@@ -39,6 +39,7 @@ import yaml
 from fluid_build.engines.dbt import DbtEngine, _types
 from fluid_build.engines.dbt.models import _sql_type
 from fluid_build.engines.dbt.schema_yml import generate_schema_yml
+from fluid_build.util import type_table
 
 # -----------------------------------------------------------------------------
 # Fixtures
@@ -120,21 +121,21 @@ class TestAdapterTypeMapping:
 
     @pytest.mark.parametrize("fluid_type,bq,sf,rs,duck", MATRIX)
     def test_adapter_matrix(self, fluid_type, bq, sf, rs, duck):
-        assert _types.sql_type(fluid_type, "bigquery") == bq
-        assert _types.sql_type(fluid_type, "snowflake") == sf
-        assert _types.sql_type(fluid_type, "redshift") == rs
-        assert _types.sql_type(fluid_type, "duckdb") == duck
+        assert type_table.sql_type(fluid_type, "bigquery") == bq
+        assert type_table.sql_type(fluid_type, "snowflake") == sf
+        assert type_table.sql_type(fluid_type, "redshift") == rs
+        assert type_table.sql_type(fluid_type, "duckdb") == duck
 
     def test_bigquery_never_emits_varchar(self):
         """BigQuery rejects ``varchar`` — the whole reason the mapper is
         adapter-aware. No FLUID type may map to it, unknowns included."""
         for fluid_type, *_ in self.MATRIX:
-            assert _types.sql_type(fluid_type, "bigquery") != "varchar"
-        assert _types.sql_type("mystery_type", "bigquery") == "string"
+            assert type_table.sql_type(fluid_type, "bigquery") != "varchar"
+        assert type_table.sql_type("mystery_type", "bigquery") == "string"
 
     def test_adapter_lookup_is_case_insensitive(self):
-        assert _types.sql_type("STRING", "bigquery") == "string"
-        assert _types.sql_type("String", "snowflake") == "varchar"
+        assert type_table.sql_type("STRING", "bigquery") == "string"
+        assert type_table.sql_type("String", "snowflake") == "varchar"
 
     def test_generic_mapping_preserved_for_skeleton_casts(self):
         """``adapter=None`` keeps the historical generic table's answers for
@@ -146,22 +147,22 @@ class TestAdapterTypeMapping:
         case-sensitive, which is the same silently-wrong-type defect the
         parameterized/alias handling exists to close.
         """
-        assert _types.sql_type("string") == "varchar"
-        assert _types.sql_type("STRING") == "varchar"
-        assert _types.sql_type("float") == "numeric"
-        assert _types.sql_type("Datetime") == "timestamp"
-        assert _types.sql_type("mystery_type") == "varchar"
+        assert type_table.sql_type("string") == "varchar"
+        assert type_table.sql_type("STRING") == "varchar"
+        assert type_table.sql_type("float") == "numeric"
+        assert type_table.sql_type("Datetime") == "timestamp"
+        assert type_table.sql_type("mystery_type") == "varchar"
 
     def test_unknown_adapter_falls_back_to_generic(self):
-        assert _types.sql_type("string", "postgres") == "varchar"
-        assert _types.sql_type("float", "postgres") == "numeric"
+        assert type_table.sql_type("string", "postgres") == "varchar"
+        assert type_table.sql_type("float", "postgres") == "numeric"
 
     def test_models_sql_type_delegates_and_patches_flow_through(self):
-        """``models._sql_type`` is a thin seam over ``_types.sql_type``;
+        """``models._sql_type`` is a thin seam over ``type_table.sql_type``;
         a patch on the extracted module flows through (the repo's
         module-attribute-indirection extraction pattern)."""
         assert _sql_type("string") == "varchar"
-        with patch("fluid_build.engines.dbt._types.sql_type", return_value="patched"):
+        with patch("fluid_build.util.type_table.sql_type", return_value="patched"):
             assert _sql_type("string") == "patched"
 
     def test_adapter_for_build_platform_dispatch(self):
@@ -540,10 +541,10 @@ class TestParameterizedAndAliasTypes:
 
     @pytest.mark.parametrize("declared,sf,bq,rs,duck", MATRIX)
     def test_declared_type_is_honoured(self, declared, sf, bq, rs, duck):
-        assert _types.sql_type(declared, "snowflake") == sf
-        assert _types.sql_type(declared, "bigquery") == bq
-        assert _types.sql_type(declared, "redshift") == rs
-        assert _types.sql_type(declared, "duckdb") == duck
+        assert type_table.sql_type(declared, "snowflake") == sf
+        assert type_table.sql_type(declared, "bigquery") == bq
+        assert type_table.sql_type(declared, "redshift") == rs
+        assert type_table.sql_type(declared, "duckdb") == duck
 
     def test_no_parameterized_type_collapses_to_bare_varchar(self):
         """The exact 0.13.0 symptom: every parameterized form fell through to
@@ -552,25 +553,25 @@ class TestParameterizedAndAliasTypes:
         for declared, *_ in self.MATRIX:
             if "(" not in declared:
                 continue
-            assert _types.sql_type(declared, "snowflake") != "varchar"
-            assert "(" in _types.sql_type(declared, "snowflake")
+            assert type_table.sql_type(declared, "snowflake") != "varchar"
+            assert "(" in type_table.sql_type(declared, "snowflake")
 
     def test_arguments_are_whitespace_normalized(self):
         """Generated artifacts must be byte-stable for the same intent."""
-        assert _types.sql_type("number(12, 2)", "snowflake") == _types.sql_type(
+        assert type_table.sql_type("number(12, 2)", "snowflake") == type_table.sql_type(
             "number(12,2)", "snowflake"
         )
 
     def test_arguments_dropped_when_the_resolved_type_takes_none(self):
         """Better a bare type than SQL the warehouse rejects."""
-        assert _types.sql_type("array(4)", "snowflake") == "array"
-        assert _types.sql_type("boolean(1)", "snowflake") == "boolean"
+        assert type_table.sql_type("array(4)", "snowflake") == "array"
+        assert type_table.sql_type("boolean(1)", "snowflake") == "boolean"
 
     def test_split_parameterized(self):
-        assert _types.split_parameterized("decimal(18,4)") == ("decimal", "18,4")
-        assert _types.split_parameterized("varchar(25)") == ("varchar", "25")
-        assert _types.split_parameterized("bigint") == ("bigint", None)
-        assert _types.split_parameterized("number()") == ("number", None)
+        assert type_table.split_parameterized("decimal(18,4)") == ("decimal", "18,4")
+        assert type_table.split_parameterized("varchar(25)") == ("varchar", "25")
+        assert type_table.split_parameterized("bigint") == ("bigint", None)
+        assert type_table.split_parameterized("number()") == ("number", None)
 
 
 # -----------------------------------------------------------------------------

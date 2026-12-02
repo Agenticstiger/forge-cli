@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 import yaml
 
+from fluid_build.util import type_table
 from fluid_build.util.dbt_jinja import GeneratedJinja, dbt_name, inert
 
 from ..base import GenerationResult
@@ -42,8 +43,9 @@ from ..base import GenerationResult
 # flows through to every call site.
 from . import _test_mapping as _tm
 
-# Adapter-aware FLUID → SQL type mapping (shared with models.py skeleton
-# casts). Module attribute access for the same patch-flow reason.
+# The adapter-aware type mapping (``type_table.sql_type``, shared with models.py's
+# skeleton casts) and the decimal refusal. Module attribute access for the same
+# patch-flow reason.
 from . import _types as _types
 
 # Materializations on which dbt renders constraints and supports enforced
@@ -418,7 +420,7 @@ def _apply_model_contract(
         # Re-insert so the emitted key order reads name → description →
         # data_type → constraints → tests/data_tests.
         tests = entry.pop(tests_key, None)
-        entry["data_type"] = _types.sql_type(str(col.get("type", "string")), adapter)
+        entry["data_type"] = type_table.sql_type(str(col.get("type", "string")), adapter)
         if constraints:
             entry["constraints"] = constraints
             # The build-time not_null constraint supersedes the post-build

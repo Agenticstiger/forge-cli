@@ -47,9 +47,11 @@ on:
       - "fluid_build/cli/_diff_state.py"
       - "fluid_build/cli/diff.py"
       - "fluid_build/build_runners/dbt/**"
-      # The Databricks emitter types its columns through the dbt engine's table.
+      # The Snowflake and Databricks emitters type their columns through the type table.
+      - "fluid_build/util/type_table.py"
+      # fluid validate judges a Databricks dbt build with the dbt engine's checks.
       - "fluid_build/engines/dbt/_types.py"
-      # ... and writes a dbt job's cron as Quartz.
+      # The Databricks emitter writes a dbt job's cron as Quartz.
       - "fluid_build/util/cron.py"
       - "fluid_build/providers/databricks/**"
       - "tests/iac/**"

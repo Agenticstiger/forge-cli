@@ -1323,12 +1323,12 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         "fluid_build/iac/providers/databricks.py",
         "_scale_zero_warnings",
         r"^decimal(\([0-9]+\))?$",
-    ): "the value is dbt_types.sql_type() output",
+    ): "the value is type_table.sql_type() output",
     (
         "fluid_build/iac/providers/databricks.py",
         "_type_problem",
         r"^[a-z_]+(<[a-z_]+>)?(\([0-9]{1,4}(,[0-9]{1,4})?\))?$",
-    ): "the only caller passes dbt_types.sql_type() output",
+    ): "the only caller passes type_table.sql_type() output",
     # Refusals and detectors: a match rejects or labels the value, so `$` errs on
     # the safe side here, and \Z would loosen them.
     (

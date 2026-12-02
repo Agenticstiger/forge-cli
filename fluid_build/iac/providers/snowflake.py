@@ -90,19 +90,18 @@ _SF_DECIMALS = frozenset({"NUMBER", "DECIMAL", "NUMERIC"})
 
 
 def _sf_type(raw: Any) -> str:
-    """FLUID column type → Snowflake SQL type, through the dbt engine's table.
+    """FLUID column type to Snowflake SQL type, through the type table the dbt engine
+    reads too (:mod:`fluid_build.util.type_table`).
 
     The Databricks emitter types its columns the same way, so a dbt model and the
     table ``fluid apply`` creates agree (``tests/iac/test_iac_type_table_drift.py``
     holds the two together). Spelled as this emitter always wrote its types: upper
     case, and a decimal as NUMBER, NUMBER(38,0) when it declares no precision.
-    Imported here, not at module scope: ``fluid_build.engines`` loads every engine
-    package, and the IaC package is imported by every ``fluid apply``.
     """
-    from ...engines.dbt import _types as dbt_types
+    from ...util import type_table
 
-    resolved = dbt_types.sql_type(str(raw or "string"), "snowflake")
-    base, args = dbt_types.split_parameterized(resolved)
+    resolved = type_table.sql_type(str(raw or "string"), "snowflake")
+    base, args = type_table.split_parameterized(resolved)
     base = base.upper()
     if base in _SF_DECIMALS:
         return f"NUMBER({args})" if args else "NUMBER(38,0)"
@@ -113,9 +112,9 @@ def _sf_outcome(raw: Any) -> column_types.TypeOutcome:
     """What ``raw`` becomes in a Snowflake table: refused when it is a decimal whose
     arguments a NUMBER cannot take (``decimal(40,20)``, ``decimal(1;x)``), which would
     otherwise go into the table's DDL; otherwise exactly :func:`_sf_type`."""
-    from ...engines.dbt import _types as dbt_types
+    from ...util import type_table
 
-    problem = dbt_types.decimal_argument_problem(str(raw or "string"), "snowflake")
+    problem = type_table.decimal_argument_problem(str(raw or "string"), "snowflake")
     if problem is not None:
         return column_types.refused(*problem)
     return column_types.exact(_sf_type(raw))

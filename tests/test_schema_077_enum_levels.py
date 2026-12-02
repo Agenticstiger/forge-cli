@@ -25,8 +25,6 @@ from typing import Any, Dict, List
 import pytest
 
 import fluid_build
-from fluid_build.engines.dbt._types import split_parameterized as dbt_split
-from fluid_build.engines.dbt._types import sql_type
 from fluid_build.iac.providers.aws import _hive_outcome
 from fluid_build.iac.providers.gcp import _bq_outcome
 from fluid_build.providers.odcs.mappers.types import (
@@ -36,6 +34,8 @@ from fluid_build.providers.odcs.mappers.types import (
 )
 from fluid_build.providers.odcs.mappers.types import split_parameterized as odcs_split
 from fluid_build.schema_manager import FluidSchemaManager
+from fluid_build.util.type_table import split_parameterized as dbt_split
+from fluid_build.util.type_table import sql_type
 
 pytestmark = pytest.mark.unit
 
