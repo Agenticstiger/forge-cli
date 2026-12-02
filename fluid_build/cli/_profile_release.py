@@ -175,6 +175,11 @@ With the release table equal to the privacy unit and no --unit-key, each row is 
 nothing is dropped and N and K are not accepted; a primary key the contract declares must
 then be unique, and a null in it refuses the release.
 
+The total privacy loss: --rho is at most 1, and a release above it is refused before any
+record is read, with no flag that lets it through (a --rederive from a record above 1 too);
+0.25 or less is the usual choice for a profile that seeds generated data. An epsilon-DP
+release is (epsilon^2/2)-zCDP, so epsilon 1 is rho 0.5.
+
 What the guarantee rests on: the noise is pseudorandom, drawn from HMAC-SHA256 keyed by the
 recorded seed, so the guarantee holds as long as HMAC-SHA256 behaves as a pseudorandom
 function. Choosing the cliques uses OpenDP's AIM, which OpenDP ships behind its contrib
@@ -204,10 +209,10 @@ for another release.
 
 _EXAMPLE = """\
 
-# a release under differential privacy, rho 1: each entity (a customer_id) gives at most 3 rows
+# a release under differential privacy, rho 0.25: each entity (a customer_id) gives at most 3 rows
 fluid profile orders.fluid.yaml --request orders.profile-request.yml \\
     --source orders=./orders.csv --privacy-unit orders --unit-key customer_id \\
-    --max-rows-per-unit 3 --rho 1 --release-record orders.release-record.json
+    --max-rows-per-unit 3 --rho 0.25 --release-record orders.release-record.json
 # the same release again, inside the data owner's boundary
 fluid profile orders.fluid.yaml --request orders.profile-request.yml \\
     --source orders=./orders.csv --release-record orders.release-record.json --rederive
@@ -293,8 +298,8 @@ def add_flags(parser: "argparse.ArgumentParser") -> None:
         "--rho",
         metavar="R",
         help=(
-            "the total privacy loss, zero-concentrated: decimal text above zero, at most 100 "
-            "digits, no exponent (a new release)"
+            "the total privacy loss, zero-concentrated: decimal text above zero and at most 1, "
+            "at most 100 digits, no exponent (a new release); above 1 is refused"
         ),
     )
     group.add_argument(
@@ -394,7 +399,7 @@ def check_flags(args: argparse.Namespace) -> None:
         raise _refusal(
             "profile_release_needs_rho",
             "a new private release needs --rho, its total privacy loss",
-            next="give the loss as decimal text above zero, for example --rho 1",
+            next="give the loss as decimal text above zero, for example --rho 0.25",
         )
 
 
@@ -625,7 +630,6 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build._console import cprint_literal
     from fluid_build._contract_loader import load_contract_with_overlay
     from fluid_build.cli import _profile_follow, profile_cmd
-    from fluid_build.cli.console import warning as console_warning
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler import _stats, runner, sources
     from fluid_build.profiler import request as asked_for
@@ -690,7 +694,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 **_unit_from_record(recorded.unit),
                 **_options_from_record(dict(recorded.options)),
             }
-            rho = release.parse_rho(str(recorded.privacy_loss.get("rho")))
+            rho = release.parse_rho(str(recorded.privacy_loss.get("rho")), recorded=True)
             _disagreements(args, stated, rho)
         else:
             stated = {
@@ -764,9 +768,6 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 exposes,
                 strict=bool(getattr(args, "strict", False)),
             )
-        notice = release.rho_warning(rho)
-        if notice is not None:
-            console_warning(notice)
         cliques: Any = None
         checker = follow_release if follows else release
         if recorded is not None:

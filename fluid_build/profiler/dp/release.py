@@ -120,6 +120,7 @@ __all__ = [
     "added_units",
     "admit",
     "build_record",
+    "check_rho_ceiling",
     "check_record",
     "check_selection_available",
     "decimal_text",
@@ -158,14 +159,19 @@ _SCALE_PLACES = 6
 _MOST_RHO_DIGITS = 100
 _RHO_TEXT = re.compile(r"[0-9]+(\.[0-9]+)?\Z")
 
-#: A total rho above this draws a warning; the release still runs, at any rho above zero.
+#: The most total rho a release may state. A release above it is refused, with no flag that
+#: lets it through.
 #: OpenDP's guidance: "a common rule-of-thumb is to limit epsilon to 1.0"
 #: (https://docs.opendp.org/en/stable/getting-started/typical-workflow.html), and an
 #: epsilon-DP release is (epsilon^2/2)-zCDP, so epsilon 1 is rho 0.5. The US Census Bureau's
 #: 2020 Census products used rho 2.63 for the redistricting data
 #: (https://arxiv.org/abs/2204.08986) and 4.96 and 7.70 for the two universes of the
-#: demographic and housing characteristics file (https://arxiv.org/abs/2312.10863).
-RHO_WARN = Fraction(1)
+#: demographic and housing characteristics file (https://arxiv.org/abs/2312.10863), each a
+#: one-off national release; a profile that seeds generated data is held to 1. A fixed cap that
+#: refuses, rather than warns, follows OpenDP's privacy filter (``make_privacy_filter``, whose
+#: queryable fails once the pending loss would exceed its budget) and Snowflake's privacy
+#: budgets (a query that would exceed ``BUDGET_LIMIT`` fails).
+RHO_CEILING = Fraction(1)
 
 #: The delta of the informational conversion to (epsilon, delta).
 DELTA_TEXT = "1e-6"
@@ -203,8 +209,9 @@ def _refuse(event: str, message: str, next_step: str, read: bool = False) -> Rel
 # ---------------------------------------------------------------------------
 
 
-def parse_rho(text: str) -> Fraction:
-    """``--rho``: decimal text above zero, at most 100 digits, no exponent and no sign."""
+def parse_rho(text: str, *, recorded: bool = False) -> Fraction:
+    """``--rho``: decimal text above zero, at most 100 digits, no exponent and no sign, and at
+    most :data:`RHO_CEILING`."""
     if not isinstance(text, str) or not _RHO_TEXT.match(text):
         raise _refuse(
             "profile_release_rho_invalid",
@@ -227,19 +234,39 @@ def parse_rho(text: str) -> Fraction:
             "write the total privacy loss as a number above zero",
             read=True,
         )
-    return value
+    return check_rho_ceiling(value, recorded=recorded)
 
 
-def rho_warning(rho: Fraction) -> Optional[str]:
-    """The warning for a total privacy loss above :data:`RHO_WARN`, else None."""
-    if rho <= RHO_WARN:
-        return None
-    return (
-        f"rho {decimal_text(rho)} is above 1, a large privacy loss. OpenDP's rule of thumb "
-        "keeps epsilon at most 1, which is rho 0.5 (an epsilon-DP release is "
-        "(epsilon^2/2)-zCDP); the US Census Bureau's 2020 Census products used rho from "
-        "about 2.6 to 7.7. The release goes ahead."
-    )
+def _shown(value: Any) -> str:
+    """Decimal text of a rho, or its plain text when it has none (a repeating fraction, say)."""
+    try:
+        return decimal_text(Fraction(value))
+    except (ValueError, OverflowError, TypeError):
+        return str(value)
+
+
+def check_rho_ceiling(rho: Fraction, *, recorded: bool = False) -> Fraction:
+    """Return ``rho``, or refuse a total privacy loss above :data:`RHO_CEILING`.
+
+    *recorded* says the rho is a release record's, which ``--rederive`` takes as it is.
+    """
+    # ``not <=`` rather than ``>``, so a value that compares with nothing (a float NaN) is refused.
+    if not rho <= RHO_CEILING:
+        stated = "the release record states rho" if recorded else "rho"
+        raise _refuse(
+            "profile_release_rho_above_ceiling",
+            f"{stated} {_shown(rho)} is above "
+            f"{decimal_text(RHO_CEILING)}, the most total privacy loss a release may state",
+            (
+                "a release above it cannot be drawn again; make a new release at --rho "
+                f"{decimal_text(RHO_CEILING)} or less, with a new release record"
+                if recorded
+                else f"give --rho {decimal_text(RHO_CEILING)} or less; 0.25 or less is the usual "
+                "choice for a profile that seeds generated data"
+            ),
+            read=True,
+        )
+    return rho
 
 
 def decimal_text(value: Fraction) -> str:
@@ -803,6 +830,7 @@ def plan_release(
     Every refusal that does not need a record is made here: the unit, the table, what is
     released, the cells and the budget.
     """
+    check_rho_ceiling(rho)
     if clique_method not in selection.METHODS:
         raise _refuse(
             "profile_release_clique_method",

@@ -256,6 +256,7 @@ def test_the_command_refuses_a_date_pair_with_a_timestamp_column(tmp_path, monke
     )
     argv = [
         "profile",
+        "--allow-non-dp-release",
         "library.fluid.yaml",
         "--request",
         "ask.yml",

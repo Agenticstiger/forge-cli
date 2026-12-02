@@ -39,18 +39,54 @@ def _event(call: Any) -> str:
 # ---- exact numbers ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", ["1", "0.5", "0.000000000001", "12.50", "1" * 100])
+@pytest.mark.parametrize(
+    "text", ["1", "0.5", "0.000000000001", "0.250", "1.0", "0." + "0" * 98 + "1"]
+)
 def test_a_rho_is_decimal_text_above_zero(text):
     assert release.parse_rho(text) == F(text)
 
 
-def test_a_rho_above_one_draws_a_warning_and_is_still_taken():
-    assert release.parse_rho("1") == 1 and release.parse_rho("1.01") == F("1.01")
-    assert release.rho_warning(release.parse_rho("1")) is None
-    assert release.rho_warning(F("0.5")) is None
-    warned = release.rho_warning(release.parse_rho("1.01"))
-    assert warned is not None and warned.startswith("rho 1.01 is above 1, a large privacy loss")
-    assert "OpenDP" in warned and "2020 Census" in warned
+def test_a_rho_of_one_is_taken_and_one_above_it_is_refused_with_no_way_through():
+    assert release.RHO_CEILING == 1
+    assert release.parse_rho("1") == 1 and release.parse_rho("1.000") == 1
+    assert release.check_rho_ceiling(F("0.25")) == F("0.25")
+    for text in ("1.01", "1.000000000001", "2", "7.70"):
+        with pytest.raises(ReleaseRefused) as info:
+            release.parse_rho(text)
+        refused = info.value
+        assert refused.event == "profile_release_rho_above_ceiling"
+        assert f"rho {text.rstrip('0').rstrip('.')} is above 1" in str(refused)
+        assert refused.context["read"] == "nothing: no record was read"
+        assert refused.context["written"] == "nothing"
+        assert "--rho 1 or less" in refused.context["next"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), F(4, 3), 1.5])
+def test_a_value_that_is_not_at_most_one_is_refused_whatever_its_type(value):
+    assert _event(lambda: release.check_rho_ceiling(value)) == "profile_release_rho_above_ceiling"
+
+
+def test_a_plan_refuses_a_rho_above_the_ceiling_however_it_was_formed():
+    """A caller that hands the planner a Fraction, past the parser, is refused the same way."""
+    from fluid_build.profiler.dp import follow_release
+    from tests.profiler.dp import _follow_data as follow
+
+    backend = FakeBackend()
+    plans = (
+        lambda: release.plan_release(
+            contract("orders"), request("orders", backend), backend, unit="orders", rho=F(2)
+        ),
+        lambda: follow_release.plan_follow_release(
+            follow.CONTRACT,
+            follow.request(backend),
+            backend,
+            unit="account",
+            rho=F(3, 2),
+            follows=follow.specs(*follow.FOLLOWS),
+        ),
+    )
+    for planned in plans:
+        assert _event(planned) == "profile_release_rho_above_ceiling"
 
 
 @pytest.mark.parametrize(

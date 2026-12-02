@@ -36,6 +36,7 @@ def _profile(workspace, *more):
     return main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--source",
             "account=account.ndjson",
