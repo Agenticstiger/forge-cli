@@ -1,6 +1,7 @@
 # Profile oracle — the exhaustive audits of a history's tracked columns: a categorical column
 # (tests/profiler/test_history_column_oracle.py) and a foreign key it follows
-# (tests/profiler/test_reference_follow_oracle.py).
+# (tests/profiler/test_reference_follow_oracle.py), and the seeded draws of a followed key at the
+# release's own budget (tests/profiler/test_reference_follow.py).
 #
 # The default test run holds the small universes of each audit. The full sets take about an hour,
 # so they run here instead: on a pull request that touches
@@ -12,12 +13,14 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - fluid_build/profiler/cell_suppression.py
       - fluid_build/profiler/history.py
       - fluid_build/profiler/references.py
       - fluid_build/profiler/runner.py
       - fluid_build/profiler/disclosure.py
       - tests/profiler/test_history_column_oracle.py
       - tests/profiler/test_reference_follow_oracle.py
+      - tests/profiler/test_reference_follow.py
       - .github/workflows/profile-oracle.yml
   workflow_dispatch:
 
@@ -57,4 +60,8 @@ jobs:
       - name: Run every universe of the oracle
         env:
           FLUID_PROFILE_ORACLE: full
-        run: python -m pytest tests/profiler/test_history_column_oracle.py tests/profiler/test_reference_follow_oracle.py -n 3 -q -p no:randomly
+        run: >-
+          python -m pytest tests/profiler/test_history_column_oracle.py
+          tests/profiler/test_reference_follow_oracle.py
+          "tests/profiler/test_reference_follow.py::test_a_followed_key_withholds_its_relationship_and_pins_no_small_count"
+          -n 3 -q -p no:randomly

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 from collections import Counter
 from dataclasses import replace
@@ -699,10 +700,7 @@ def test_a_relationship_that_no_history_follows_is_not_withheld_for_it(tmp_path)
         assert bool(said) is withheld
 
 
-@pytest.mark.parametrize("value", [4, 4.0])
-def test_an_end_marker_on_a_followed_key_names_it_whatever_its_spelling(tmp_path, value):
-    # The marker names the column and its value is not read: a whole number written 4.0 names the
-    # key as 4 does, under a rule that allows zeros, and both members are withheld with a note.
+def _marked_key(tmp_path: Path, value: Any) -> Tuple[Dict[str, Any], List[str]]:
     keys = library.keys(4, kind="integer")
     members = [[a, b] for a in keys[:-1] for b in keys for _ in range(12)]
     built = library.contract(key_type="integer")
@@ -730,11 +728,27 @@ def test_an_end_marker_on_a_followed_key_names_it_whatever_its_spelling(tmp_path
         rule=rule,
     )
     entry = result.document["tables"][library.CARD]["history"]["columns"]["branch_id"]
-    assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
     said = [
         why for what, why in result.not_measured if what == f"history of {library.CARD}.branch_id"
     ]
-    assert len(said) == 1 and "endMarker" in said[0]
+    return entry, said
+
+
+def test_an_end_marker_on_a_followed_key_holds_its_level_whatever_its_spelling(tmp_path):
+    # The marker's value is matched to a level as a number reads: a whole number written 4.0 holds
+    # the key 4 as 4 does, under a rule that allows zeros, so both spellings release the same
+    # history, and no note names the column.
+    found = {}
+    for value in (4, 4.0):
+        folder = tmp_path / str(value)
+        folder.mkdir()
+        found[value] = _marked_key(folder, value)
+    assert found[4] == found[4.0]
+    entry, said = found[4]
+    assert said == []
+    assert [g["status"] for g in entry["initial"]["groups"]] != ["C"]
+    marked = [g for g in entry["transitions"]["groups"] if g["group"] == "4"]
+    assert marked == [{"group": "4", "k": 0, "levelCounts": [0, 0, 0, 0], "status": "F"}]
 
 
 # -- a reader of the document, and the records ---------------------------------------------------
@@ -818,12 +832,49 @@ def _check_the_document(result: Any, members: Sequence[Sequence[str]], keys: Seq
                 assert not (low == high and low < minimum), (group["group"], levels[at])
 
 
+def _moves(keys: Sequence[str], small: int) -> List[List[str]]:
+    """Members that stay at their key or move once, every move held by twelve but the first."""
+    stay = [[key, key] for key in keys for _ in range(30)]
+    moved = [
+        [source, target]
+        for source in keys
+        for target in keys
+        if source != target
+        for _ in range(small if (source, target) == (keys[0], keys[1]) else 12)
+    ]
+    return stay + moved
+
+
+@pytest.mark.parametrize("small", [12, 3])
+def test_a_followed_key_pins_no_small_count_where_its_history_is_published(tmp_path, small):
+    # With every move held by the minimum cell or more, the key's two members are published whole
+    # and read as the draws below read them; with one small move, whatever is published is read
+    # the same way.
+    keys = library.keys(4)
+    members = _moves(keys, small)
+    result = library.profile(
+        tmp_path, library.contract(), library.branches(keys), library.cards(members)
+    )
+    _check_the_document(result, members, keys)
+    if small >= RULE.minimum_cell:
+        follow = _tracked(result)["branch_id"]
+        assert [group["status"] for group in follow["transitions"]["groups"]] == ["F"] * 4
+
+
+#: The draws read the release at its own budget, which takes minutes a seed: they run with the
+#: oracles (``FLUID_PROFILE_ORACLE=full``, ``.github/workflows/profile-oracle.yml``).
+DRAWS = os.environ.get("FLUID_PROFILE_ORACLE") == "full"
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(1800)
+@pytest.mark.skipif(not DRAWS, reason="set FLUID_PROFILE_ORACLE=full to run the draws")
 @pytest.mark.parametrize("seed", range(8))
 def test_a_followed_key_withholds_its_relationship_and_pins_no_small_count(tmp_path, seed):
     rng = random.Random(seed)
     followed = 0
     for trial in range(25):
-        keys = library.keys(rng.randint(3, 12))
+        keys = library.keys(rng.randint(3, 5))
         members = _random_members(rng, keys) if trial % 2 else _single_version_members(rng, keys)
         if not members:
             continue

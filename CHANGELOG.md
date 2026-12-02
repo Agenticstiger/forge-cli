@@ -164,6 +164,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so the flag never produced an estimate and, when the provider could not be built, said nothing.
   It is still accepted and now prints that cost estimation is not available.
 
+- **`fluid profile` releases a tracked column's history count by count.** A tracked column whose
+  version table holds a small count no longer has its `initial` and `transitions` withheld whole.
+  A table that passes the disclosure rule is still published whole; any other is released one
+  count at a time, in a fixed order, each decision read from a model of what a reader of the
+  document holds and solved exactly as integer programs with scipy's `milp` (in the `profile`
+  extra, imported only when a release runs). A withheld count is one the rule protects or one
+  withheld whatever it holds, and no publication lets a reader bound a count below
+  `minimumCell`. Where the tables of the model that fail would give a protected count away, where
+  no model can be built, or where the withheld level cells hold none the rule protects, the
+  column is withheld whole whether its table passes or not. The moves out of a declared
+  `endMarker` level are published as the zeros the contract states. The audits read a fixed
+  budget of integer programs, each weighted by the size of its model, which is read from the
+  longest history `versionsPerEntity` publishes; one used up before the first count withholds the
+  column whole. Where `versionsPerEntity` bounds no history (its top bin coded to the ladder's
+  end, or withheld), the release holds each entity to at most 20 versions, and a column with an
+  entity past 20 versions is withheld whole.
+
 ### Deprecated
 
 - **The contract-id keys forge wrote before the registry stay for two minor releases after the

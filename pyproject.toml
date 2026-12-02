@@ -442,9 +442,14 @@ lineage = [
 # 0.13.0 is the first release that holds profile format 1-5-0 and the profile request
 # format 1-3-0: a noisy member of a history, nullCount/2 and a noisy query rate with
 # its unit.
+# scipy (BSD-3-Clause) solves the integer programs of the cell-level audit, which bounds what a
+# reader can work out of a history's withheld cells (fluid_build/profiler/cell_suppression.py,
+# scipy.optimize.milp over HiGHS). 1.10 is the first release that runs on every Python forge
+# supports and holds milp. Imported only when an audit runs, so it stays off the CLI's cold path.
 profile = [
   "duckdb>=1.5.0",
   "flux-stats[yaml]>=0.13,<1",
+  "scipy>=1.10",
 ]
 
 # ``fluid profile`` releasing a table under differential privacy: the choice of
@@ -1036,6 +1041,7 @@ module = [
     "fluid_build.profiler._stats",
     "fluid_build.profiler.bundle",
     "fluid_build.profiler.calendars",
+    "fluid_build.profiler.cell_suppression",
     "fluid_build.profiler.consumer_queries.__init__",
     "fluid_build.profiler.consumer_queries._allow",
     "fluid_build.profiler.consumer_queries._bounds",

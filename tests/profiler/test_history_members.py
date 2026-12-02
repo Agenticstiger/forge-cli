@@ -280,36 +280,61 @@ def test_an_end_marker_the_records_break_is_checked_like_any_cell(tmp_path):
     assert group.get("cellStatus", ["F", "F"])[0] == "C" or group["status"] != "F"
 
 
-def test_a_column_an_end_marker_names_is_withheld_whole_even_where_zeros_are_allowed(tmp_path):
-    # The plan decides it: the marked value is on a last version alone, so its group of changes is
-    # empty by the contract and its column's version table holds a group of none. Both members are
-    # withheld whole whatever the records hold, and one note says so without a count.
+def test_a_column_an_end_marker_names_publishes_no_move_out_of_the_marked_value(tmp_path):
+    # The marked value is on a last version alone, so no change leaves it: its group of changes is
+    # zero by the contract, published as zeros and never checked. The rest of the column is checked
+    # as any tracked column is, and no note names it.
     rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
     result = _profile(tmp_path, marked, rows, ZEROS_ALLOWED)
     entry = _table(result)["history"]["columns"]["tier"]
-    assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
-    assert _group(entry["transitions"], "closed")["status"] == "C"
-    assert {g["status"] for g in entry["transitions"]["groups"]} == {"C"}
+    assert [g["status"] for g in entry["initial"]["groups"]] == ["F"]
+    closed = _group(entry["transitions"], "closed")
+    assert closed["status"] == "F" and closed["levelCounts"] == [0, 0, 0]
+    assert {g["status"] for g in entry["transitions"]["groups"]} == {"F"}
     said = dict(result.not_measured)
-    assert "endMarker" in said[f"history of {TABLE}.tier"]
-    assert not any(ch.isdigit() for ch in said[f"history of {TABLE}.tier"])
-    # no other column is named: the rule that publishes a column is its own
+    assert f"history of {TABLE}.tier" not in said
     assert f"history of {TABLE}.is_current" not in said
 
 
-def test_the_marker_names_the_column_so_a_group_of_no_versions_is_withheld_under_any_rule(
-    tmp_path,
-):
-    # The marker names the column and its value is not read: under the default rule, as under one
-    # that allows zeros, both members are withheld whole and one note says why.
-    rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
+def test_a_marked_column_whose_zero_cells_disclose_withholds_them_with_no_note(tmp_path):
+    # Under the default rule its zero cells are disclosive: the release withholds them and the
+    # cells that would give them back, and publishes the rest. The moves out of the marked value
+    # are the contract's zeros, published. The check decides, so no note says so. Some
+    # memberships are still open, at another tier.
+    still_open = [
+        {**row, "member_id": row["member_id"] + 1000}
+        for row in _cards({3: 40}, start=date(2019, 6, 1))
+    ]
+    rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True) + still_open
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
     result = _profile(tmp_path, marked, rows)
     entry = _table(result)["history"]["columns"]["tier"]
-    assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
-    assert [g["status"] for g in entry["transitions"]["groups"]] == ["C", "C", "C"]
-    assert "endMarker" in dict(result.not_measured)[f"history of {TABLE}.tier"]
+    (initial,) = entry["initial"]["groups"]
+    assert initial["status"] == "F" and "C" in initial["cellStatus"]
+    closed = _group(entry["transitions"], "closed")
+    assert closed["status"] == "F" and closed["levelCounts"] == [0, 0, 0]
+    levels = entry["transitions"]["levels"]
+    for group in (initial, *entry["transitions"]["groups"]):
+        if group is closed:
+            continue
+        statuses = group.get("cellStatus", ["F"] * len(group.get("levelCounts", ())))
+        cells = zip(group.get("levelCounts", ()), statuses, strict=True)
+        for at, (count, status) in enumerate(cells):
+            if group is not initial and levels[at] == group["group"]:
+                continue  # a group's own level counts no change: zero by the definition
+            assert status != "F" or count != 0  # no disclosive zero is shown
+    assert f"history of {TABLE}.tier" not in dict(result.not_measured)
+
+
+def test_a_marked_column_where_every_membership_ends_marked_is_withheld_whole(tmp_path):
+    # Every last version holds the marked value, so the entities beside the marked records bound
+    # the last versions at every other level below minimumCell: no count is released.
+    rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
+    marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
+    entry = _table(_profile(tmp_path, marked, rows))["history"]["columns"]["tier"]
+    assert [group["status"] for group in entry["initial"]["groups"]] == ["C"]
+    assert {group["status"] for group in entry["transitions"]["groups"]} == {"C"}
 
 
 def test_a_column_a_current_flag_names_is_withheld_whole_even_where_zeros_are_allowed(tmp_path):
@@ -321,9 +346,10 @@ def test_a_column_a_current_flag_names_is_withheld_whole_even_where_zeros_are_al
     assert {g["status"] for g in entry["transitions"]["groups"]} == {"C"}
     assert "currentFlag" in dict(result.not_measured)[f"history of {TABLE}.is_current"]
     assert f"history of {TABLE}.tier" not in dict(result.not_measured)
-    # without the flag the same column is checked, and the default rule withholds its transitions
+    # without the flag the same column is checked, and the default rule withholds a group of its
+    # transitions
     plain = _table(_profile(tmp_path, _contract(), rows))["history"]["columns"]["is_current"]
-    assert [group["status"] for group in plain["transitions"]["groups"]] == ["C", "C"]
+    assert "C" in [group["status"] for group in plain["transitions"]["groups"]]
 
 
 @pytest.mark.parametrize("value", [1, 1.0, "TRUE", True])
@@ -340,20 +366,36 @@ def test_a_flag_spelled_unlike_the_level_still_names_a_boolean_column(tmp_path, 
     assert "currentFlag" in dict(result.not_measured)[f"history of {TABLE}.is_current"]
 
 
-@pytest.mark.parametrize("value", ["2", 2, 2.0])
-def test_an_end_marker_spelled_unlike_the_level_still_names_the_column(tmp_path, value):
+def _numbered(value: Any) -> Tuple[Any, Dict[str, Any]]:
     names = {"basic": "1", "closed": "2", "plus": "3"}
     rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
     for row in rows:
         row["tier"] = names[row["tier"]]
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": value}})
     marked["exposes"][0]["contract"]["schema"][3]["type"] = "enum('1','2','3')"
+    return rows, marked
+
+
+@pytest.mark.parametrize("value", ["2", 2, 2.0])
+def test_an_end_marker_spelled_unlike_the_level_still_names_its_level(tmp_path, value):
+    rows, marked = _numbered(value)
+    result = _profile(tmp_path, marked, rows, ZEROS_ALLOWED)
+    entry = _table(result)["history"]["columns"]["tier"]
+    assert [g["status"] for g in entry["initial"]["groups"]] == ["F"]
+    marked_group = _group(entry["transitions"], "2")
+    # no version follows the marked level: its moves are zeros the contract states
+    assert marked_group["status"] == "F" and marked_group["levelCounts"] == [0, 0, 0]
+    assert f"history of {TABLE}.tier" not in dict(result.not_measured)
+
+
+def test_an_end_marker_that_holds_no_level_withholds_the_column_whole(tmp_path):
+    rows, marked = _numbered("two")
     result = _profile(tmp_path, marked, rows, ZEROS_ALLOWED)
     entry = _table(result)["history"]["columns"]["tier"]
     assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
     assert {g["status"] for g in entry["transitions"]["groups"]} == {"C"}
     said = dict(result.not_measured)[f"history of {TABLE}.tier"]
-    assert "endMarker" in said and not any(ch.isdigit() for ch in said)
+    assert "endMarker" in said and "two" not in said
 
 
 def test_a_few_rows_with_no_member_and_no_end_withhold_the_open_last_versions(tmp_path):
