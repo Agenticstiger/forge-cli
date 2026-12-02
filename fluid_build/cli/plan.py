@@ -468,6 +468,10 @@ def run(args, logger: logging.Logger) -> int:
         from fluid_build.streaming.compiler import compile_contract
 
         streaming = compile_contract(contract)
+        # What fluid apply refuses in the OpenTofu emitter, before any plan is written.
+        # Managed streaming never reaches the emitter, and ``--tofu`` emits it again below.
+        if not streaming and not getattr(args, "tofu", False):
+            _gate_apply_emitter(contract, args, logger)
         if streaming:
             plan = {
                 "format_version": fluid_version,
@@ -1264,6 +1268,175 @@ _PLAN_RESOLVE_PURPOSE = (
     "fluid plan resolves the contract to list what fluid apply makes after tofu apply, and "
     "those actions are written to plan.json"
 )
+
+
+_PLAN_EMIT_PURPOSE = (
+    "fluid plan builds the OpenTofu module in memory to check that fluid apply would not "
+    "refuse it; nothing of it is written"
+)
+
+
+def _gate_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) -> None:
+    """Refuse the contract when ``fluid apply``'s OpenTofu emitter would, before plan.json.
+
+    Builds the module in memory with apply's own ``emit_module`` (offline: no ``tofu``, no
+    state, no files, no cloud call), so the refusal is the error apply raises: exit 1, event
+    ``unsupported_binding``, the kind and the remediation. It runs for a provider that applies
+    through OpenTofu and is silent for the others.
+
+    The plan may run where the apply's environment does not exist, so a refusal that depends
+    on it is one warning: a ``{{ env.* }}`` the plan cannot read (the contract the emitter
+    sees keeps it as written), a kind the plugin lists in ``environment_refusals``, an
+    operator allowlist. Anything that is not a refusal (a crash, a missing plugin) is a
+    warning too: apply's own error comes later, and a plan of the rest stays readable.
+    """
+    try:
+        _check_apply_emitter(contract, args, logger)
+    except CLIError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the plan of everything else still stands
+        if _refused_whatever_the_environment(exc):
+            raise
+        warn(
+            logger,
+            f"could not check the OpenTofu module at plan time: {type(exc).__name__}",
+            event="plan_emitter_check_skipped",
+            error=str(exc),
+        )
+
+
+def _refused_whatever_the_environment(exc: BaseException) -> bool:
+    """A refusal no operator list or variable clears, which apply raises too: a Spark policy
+    refusal naming what no list admits, or a plan the provider's own validator rejected
+    (``native_actions`` re-raises it, and ``fluid generate iac`` fails on it)."""
+    from fluid_build.spark.policy import SparkPolicyError
+
+    from .generate_iac import _is_plan_validation_refusal
+
+    if isinstance(exc, SparkPolicyError):
+        return not exc.listable
+    return _is_plan_validation_refusal(exc)
+
+
+def _quiet_logger() -> logging.Logger:
+    """A logger outside the logging tree, disabled (as ``iac.governance_validation`` builds
+    one): what the native provider logs while the check builds it (its placeholder account
+    included) is not plan's output."""
+    quiet = logging.Logger(f"{__name__}.apply_emitter_check")
+    quiet.disabled = True
+    return quiet
+
+
+def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) -> None:
+    import copy
+    import re
+
+    # Function-local: ``iac`` pulls every provider plugin, off the ``fluid --help`` cold path.
+    from fluid_build.iac import get_iac_plugin
+    from fluid_build.iac.cutover import resolve_engine
+    from fluid_build.iac.source import contract_source, source_contract_file
+    from fluid_build.spark.policy import SparkPolicyError
+    from fluid_build.util.env_templates import missing_fields
+
+    from ._common import resolve_env_templates_in_contract
+    from .generate_iac import _resolve_provider
+
+    requested = getattr(args, "provider", None) or "auto"
+
+    def provider_of(document: Dict[str, Any]) -> Optional[str]:
+        try:
+            return _resolve_provider(document, requested)
+        except CLIError as exc:
+            # A --provider that contradicts the contract is apply's error as well; any other
+            # contract the provider cannot be told from goes to the native engine there.
+            if getattr(exc, "event", None) == "generate_iac_provider_mismatch":
+                raise
+            return None
+
+    # Decided before anything is resolved: a contract that does not apply through OpenTofu
+    # has nothing to check, and resolving it would only log a refusal for each
+    # credential-shaped placeholder. A templated platform is read after resolving.
+    provider = provider_of(contract)
+    if provider is not None and resolve_engine(None, provider) != "opentofu":
+        return
+    if provider is None and not _templated_platform(contract):
+        return
+    # The contract as apply reads it, except that a variable this machine does not hold stays
+    # as written (the named deferring mode): a plan is read where the apply's variables may
+    # not be set. plan.json is written from the contract as before.
+    resolved = resolve_env_templates_in_contract(
+        copy.deepcopy(dict(contract)), purpose=_PLAN_EMIT_PURPOSE, unset="defer"
+    )
+    pending = sorted(missing_fields(resolved))
+    if provider is None:
+        provider = provider_of(resolved)
+        if provider is None or resolve_engine(None, provider) != "opentofu":
+            return
+    plugin = get_iac_plugin(provider)
+    if plugin is None:
+        raise LookupError(f"no OpenTofu plugin for provider {provider!r}")
+
+    from ._apply_opentofu_engine import emit_module
+
+    def skipped(waiting: List[str], why: str) -> None:
+        warn(
+            logger,
+            f"apply refuses unless {' and '.join(waiting)}: {why}",
+            event="plan_emitter_refusal_depends_on_environment",
+            provider=provider,
+        )
+
+    unset = (
+        [f"{' and '.join(pending)} {'is' if len(pending) == 1 else 'are'} set"] if pending else []
+    )
+    # A bundle's local files (a dbt project the upload reads) are read from the checkout it
+    # was made in, as apply reads them. Planned where that checkout is not, the check cannot
+    # tell what they would be refused for: every refusal is a warning, as for an unset variable.
+    contract_arg = getattr(args, "contract", None)
+    source = source_contract_file(contract_arg)
+    if source is None and contract_arg and is_bundle_path(contract_arg):
+        unset.append("it runs in the checkout this bundle was made in")
+    try:
+        # A GCP project nothing names would be read from Application Default Credentials,
+        # which may ask the metadata server: the check stays offline.
+        from fluid_build.credentials.resolver import env_only_credentials
+        from fluid_build.providers.gcp.util.config import no_adc_lookup
+
+        with contract_source(source):
+            # Building a native provider (Snowflake) runs the credential chain: the check
+            # reads the environment only, never the keyring or the operator's secret store.
+            with no_adc_lookup(), env_only_credentials():
+                emit_module(plugin, resolved, None, _quiet_logger(), offline=True)
+    except SparkPolicyError as exc:
+        if exc.listable:
+            # An operator allowlist the contract names something outside of: set where
+            # apply runs.
+            lists = sorted(set(re.findall(r"FLUID_[A-Z_]*ALLOWLIST", f"{exc.why} {exc.fix}")))
+            skipped(
+                [f"{', '.join(lists) or 'the operator allowlist'} allows what the contract names"],
+                exc.what,
+            )
+            return
+        if not unset:
+            # As plan's own Spark step reports a refusal: what, why and the fix.
+            raise CLIError(
+                1, "plan_spark_refused", {"error": f"{exc.what}. {exc.why}", "hint": exc.fix}
+            ) from exc
+        skipped(unset, exc.what)
+    except CLIError as exc:
+        context = exc.context or {}
+        kind = str(context.get("kind") or "")
+        needs = (getattr(plugin, "environment_refusals", None) or {}).get(kind)
+        if needs is None and not unset:
+            raise
+        waiting = list(unset)
+        if needs and needs not in waiting:
+            waiting.append(needs)
+        skipped(waiting, f"{kind or exc.event}: {context.get('error') or exc}")
+    except Exception as exc:  # noqa: BLE001 - re-raised unless a placeholder may clear it
+        if not unset or not _refused_whatever_the_environment(exc):
+            raise
+        skipped(unset, f"{type(exc).__name__}: {exc}")
 
 
 def _templated_platform(contract: Dict[str, Any]) -> bool:

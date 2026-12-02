@@ -96,7 +96,7 @@ from ..provider_match import is_cloud
 from ..row_access import RowFilter, row_filters_for
 from ..table_hold import TableHold
 from ..versions import required_providers
-from . import aws_ingest, aws_layout, aws_storage
+from . import aws_glue_jars, aws_ingest, aws_layout, aws_storage
 from .aws_schema_registry import emit_schema_registry, emit_schema_registry_data
 from .aws_storage import Retention
 
@@ -735,6 +735,10 @@ class AwsIacPlugin:
     """``IacProviderPlugin`` for Amazon Web Services (Glue catalog + S3)."""
 
     name = "aws"
+    #: Refusals that depend on the environment alone: ``fluid plan`` warns about these.
+    environment_refusals = {
+        "spark-glue-jars-unset": f"{aws_glue_jars.JARS_URL_ENV} names the jar prefix",
+    }
     # `archive` zips inline Lambda source via `data.archive_file`; `null`
     # backs the ``redshift-data`` ``CREATE EXTERNAL SCHEMA`` bridge (no
     # first-party ``aws_redshiftserverless_external_schema`` resource in

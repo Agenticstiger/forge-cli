@@ -253,6 +253,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build that runs as a Databricks job with a local repository is bound whatever its pattern
   (`embedded-logic` or `flink_sql` included), by the plan and by the bundle, and the upload
   refuses a project nothing bound.
+- **`fluid plan` exits 1 when the OpenTofu emitter that `fluid apply` uses refuses the contract.**
+  For AWS, GCP, Snowflake, Confluent, Databricks and any other provider that applies through
+  OpenTofu, the plan builds the module in memory, offline, before it writes plan.json, and fails
+  with the same error apply gives (`unsupported_binding` and its kind), so no plan.json is left
+  for a contract that cannot be applied. A refusal that depends on the environment is a warning,
+  not a failure: an unset `DATABRICKS_WAREHOUSE_ID`, an operator allowlist that does not list
+  what the contract names, or any refusal while a `{{ env.* }}` variable is not set where the
+  plan runs. The warning says what apply needs ("apply refuses unless ... is set"). plan.json
+  keeps the placeholders as written. A Spark setting or broker no operator list can allow, and a
+  plan the provider's own validator rejects, fail the plan as they fail apply. A crash in the
+  check is a warning and the plan goes on.
+  The check reads credentials from the environment only (no keyring, no secret store). A
+  `--provider` that does not match the contract also fails the plan, as it does apply. A bundle
+  planned where the checkout it was made in is not gets each refusal as a warning ("apply refuses
+  unless it runs in the checkout this bundle was made in"), since its local files are read there.
 
 ### Deprecated
 

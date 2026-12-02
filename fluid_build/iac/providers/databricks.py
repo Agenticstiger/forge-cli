@@ -234,6 +234,7 @@ from .databricks_enforce import (
     unprotected,
 )
 from .databricks_jobs import (
+    RUN_AS_ALLOWLIST_ENV,
     CompiledJobs,
     DbtJob,
     compile_dbt_jobs,
@@ -2770,6 +2771,28 @@ class DatabricksIacPlugin:
             _pause(compiled, job)
         return compiled.resources
 
+    #: The refusals that depend on the environment alone, with what ``fluid apply`` needs
+    #: for each: ``fluid plan`` warns about these (``IacProviderPlugin`` docstring).
+    environment_refusals = {
+        "databricks-warehouse-unset": f"{WAREHOUSE_ENV} is set",
+        "databricks-job-run-as-unlisted": (
+            f"{RUN_AS_ALLOWLIST_ENV} lists the service principal the contract names"
+        ),
+    }
+
+    def emit_refusals(self, contract: Mapping[str, Any]) -> List[UnsupportedBindingError]:
+        """What ``emit`` refuses, from its compile pass alone: no key lookup and no jobs to
+        pause, the two steps after the refusals that read the workspace. A refusal
+        that holds whatever the environment is comes before one that names it. A Genie
+        space's refusals are looked for when the compile pass found none, as ``emit``
+        does, or only ones the environment explains (an unset warehouse): those must not
+        hide a Genie refusal that holds wherever apply runs."""
+        compiled = _compile(contract, os.environ)
+        found = list(compiled.refusals)
+        if all(refusal.kind in self.environment_refusals for refusal in found):
+            found += _genie(contract, compiled, os.environ).refusals
+        return sorted(found, key=lambda refusal: refusal.kind in self.environment_refusals)
+
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
@@ -2889,7 +2912,9 @@ class DatabricksIacPlugin:
         """``fluid plan``'s actions for what :meth:`converge_output_ports` makes after ``tofu
         apply``: the Genie space ``extensions.databricksGenie`` asks for
         (``databricks_genie.space_plan_action``). A contract that asks for one and that the
-        emitter refuses raises the refusal, which ``fluid plan`` says as a warning."""
+        emitter refuses raises the refusal. ``fluid plan`` has refused such a contract before it
+        asks, unless only the environment explains the refusal (``environment_refusals``, an
+        unset variable): then it says the refusal as a warning."""
         from .databricks_genie import requested, space_plan_action
 
         if not requested(contract):

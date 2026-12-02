@@ -1885,13 +1885,39 @@ def read_target(
 
 
 def emit_module(
-    plugin: Any, contract: Mapping[str, Any], target: StateTarget, logger: logging.Logger
+    plugin: Any,
+    contract: Mapping[str, Any],
+    target: Optional[StateTarget],
+    logger: logging.Logger,
+    *,
+    offline: bool = False,
 ) -> Tuple[str, List[Any]]:
-    """``(main.tf.json text, native actions)`` the apply emits for ``contract``."""
-    actions = native_actions(contract, logger)
+    """``(main.tf.json text, native actions)`` the apply emits for ``contract``.
+
+    ``offline`` is ``fluid plan``'s check of what the apply would refuse: no ``target`` (no
+    state backend or encryption), and nothing that reaches a cloud (``native_actions``'s
+    ``offline``, and a plugin's ``emit_refusals`` where it has one, since its ``emit`` may
+    read the workspace). The same refusals raise the same errors; where the plugin has
+    ``emit_refusals`` the text is ``""``, as no module is built.
+    """
+    # Apply's call stays the one it always made; only plan's check asks for offline.
+    actions = (
+        native_actions(contract, logger, offline=True)
+        if offline
+        else native_actions(contract, logger)
+    )
+    refusals = getattr(plugin, "emit_refusals", None) if offline else None
     try:
+        if callable(refusals):
+            for refusal in refusals(contract):
+                raise refusal
+            return "", actions
         module = build_module(
-            plugin, contract, actions=actions, backend=target.backend, **_encryption_args(target)
+            plugin,
+            contract,
+            actions=actions,
+            backend=target.backend if target is not None else None,
+            **(_encryption_args(target) if target is not None else {}),
         )
     except UnsupportedBindingError as exc:
         # The emitter refused to substitute a different resource kind for the

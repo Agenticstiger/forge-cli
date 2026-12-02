@@ -329,13 +329,26 @@ def _refuse_unless_hosts_allowed(source: Mapping[str, Any], environ: Any, *, lis
     try:
         refuse_unless_source_hosts_allowed({"source": source}, environ=env)
     except FlinkPolicyError as exc:
-        # The rule is the managed Flink lane's; the refusal is this Spark job's.
+        # The rule is the managed Flink lane's; the refusal is this Spark job's. A list can
+        # clear it only when it passes with every missing name listed, as validate reads it.
         raise SparkPolicyError(
             what=exc.what.replace("the managed Flink lane", "a forge Spark job"),
             why=exc.why,
             fix=exc.fix,
             doc=exc.doc,
+            listable=listed and _hosts_pass_once_listed(source, environ),
         ) from None
+
+
+def _hosts_pass_once_listed(source: Mapping[str, Any], environ: Any) -> bool:
+    """Whether the host rule holds once the operator lists every name it lacks."""
+    from fluid_build.spark.policy import SparkPolicyError
+
+    try:
+        _refuse_unless_hosts_allowed(source, environ, listed=False)
+    except SparkPolicyError:
+        return False
+    return True
 
 
 def cluster_listed(arn: str, environ: Any = None) -> bool:

@@ -435,6 +435,7 @@ def refuse_unless_identity_allowed(
             "be listed."
         ),
         doc=doc_url(),
+        listable=not errors,
     )
 
 
@@ -468,6 +469,7 @@ def refuse_unless_maintenance_runtime_allowed(
             f"{SPARK_CONF_ALLOWLIST_ENV} takes a key or a prefix ending in '*'."
         ),
         doc=doc_url(),
+        listable=not errors,
     )
 
 
