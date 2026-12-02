@@ -799,7 +799,8 @@ def engine_issues(
     """What the dbt engine says about a ``dbt-<adapter>`` engine, as ``(is_error, message)``:
     an engine that seems to disagree with its bindings (:func:`engine_platform_conflict`),
     and an adapter ``fluid generate`` writes no profile target for. Both are warnings:
-    the project still generates."""
+    the project still generates. For dbt-glue, each contract text it cannot send is an
+    error (:mod:`._glue_text`)."""
     issues: List[Tuple[bool, str]] = []
     conflict = engine_platform_conflict(build, contract)
     if conflict:
@@ -816,6 +817,10 @@ def engine_issues(
                 "before dbt runs.",
             )
         )
+    from ._glue_text import glue_text_refusals, targets_glue
+
+    if targets_glue(build):
+        issues.extend((True, message) for message in glue_text_refusals(build, contract))
     return issues
 
 

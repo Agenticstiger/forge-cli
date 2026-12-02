@@ -120,6 +120,25 @@ def _refuse_contract_host(build: Dict[str, Any], raw_resources: Any, platform: s
     )
 
 
+def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
+    """Refuse a glue ``schema``, ``glue_database`` or ``location`` dbt-glue cannot send: it
+    hands each statement, with these in it, to its Glue session inside a Python string, and
+    writes them into ``"..."`` Python strings for seeds, renames and Delta tables
+    (``engines/dbt/_glue_text.py``). The message names the field, not the value."""
+    from fluid_build.engines.dbt._glue_text import FIX, PROFILE_KEYS, RULE, WHY, glue_unsafe
+
+    for key in PROFILE_KEYS:
+        if glue_unsafe(resources.get(key), profile=True):
+            field = f"execution.runtime.resources.{key}"
+            raise DbtProfileError(
+                what=f"{field} holds {RULE} or a double quote, which dbt-glue cannot send",
+                why=f"{WHY}.",
+                fix=FIX,
+                doc=doc_url(),
+                extras={"field": field},
+            )
+
+
 def _is_credential_name(name: str) -> bool:
     """Whether the variable ``name`` holds a credential, by either rule the
     codebase keeps: the redactor's (``is_sensitive_key_name``) and the dotenv
@@ -372,6 +391,12 @@ def _build_generated_dbt_profile(
     props = _resolve_env_placeholders(build.get("properties") or {})
     profile_name = _resolve_dbt_profile_name(props, project_config)
     target_name = _resolve_dbt_target_name(props)
+    from fluid_build.engines.dbt._glue_text import targets_glue
+
+    if targets_glue(build):
+        # A dbt-glue engine on another platform gets that platform's profile, but its
+        # values are what a glue target written in its place would carry.
+        _refuse_glue_text(resources)
 
     if platform == "snowflake":
         output: Dict[str, Any] = {

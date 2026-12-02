@@ -98,6 +98,7 @@ class DbtEngine(TransformationEngine):
             workspace_root=workspace_root,
             tests_key=tests_key,
             capabilities=caps,
+            build=build,
         )
         if sources_content:
             files["models/sources.yml"] = sources_content
