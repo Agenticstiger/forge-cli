@@ -314,3 +314,34 @@ def test_an_own_material_token_client_pins_pat_and_reads_no_profile(
     assert not config.debug_headers
     assert config.databricks_cli_path is None
 
+
+# ── an operator's profile next to a project host ────────────────────────────
+def test_a_project_host_does_not_pair_next_to_an_operator_profile() -> None:
+    from fluid_build.credentials.protected_env import unpaired_endpoints
+
+    project = {"DATABRICKS_HOST": HOST, "DATABRICKS_TOKEN": TOKEN}
+    refused = unpaired_endpoints(project, {"DATABRICKS_CONFIG_PROFILE": "operator"})
+    assert set(refused) == {"DATABRICKS_HOST"}
+    assert refused["DATABRICKS_HOST"].operator_credentials == ("DATABRICKS_CONFIG_PROFILE",)
+    assert not refused["DATABRICKS_HOST"].pairable
+    # A blank profile names none, and the project's own host and token still pair.
+    assert unpaired_endpoints(project, {"DATABRICKS_CONFIG_PROFILE": ""}) == {}
+    assert unpaired_endpoints(project, {}) == {}
+
+
+def test_a_project_host_never_meets_an_operator_profile_after_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """databricks-sdk loads the profile DATABRICKS_CONFIG_PROFILE names next to a host and
+    token given to it, and signs in to that host with the profile's auth_type and secrets.
+    So with an operator profile set, a project file's host is not loaded at all."""
+    _scrub(monkeypatch, tmp_path / "home")
+    paths = _project(tmp_path)
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "operator")
+    caplog.set_level(logging.WARNING)
+    DotEnvCredentialStore(project_root=paths["proj"]).load()
+    assert "DATABRICKS_HOST" not in os.environ
+    assert os.environ["DATABRICKS_CONFIG_PROFILE"] == "operator"
+    assert "DATABRICKS_HOST" in caplog.text
+    assert "would receive DATABRICKS_CONFIG_PROFILE" in caplog.text
+    assert HOST not in caplog.text and TOKEN not in caplog.text

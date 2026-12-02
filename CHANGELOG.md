@@ -126,7 +126,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DATABRICKS_CONFIG_FILE` or `DATABRICKS_CONFIG_PROFILE`, since a profile can name the program
   the SDK runs to sign in, and its `DATABRICKS_AUTH_TYPE` may only be `pat`, next to its own host
   or the operator's, since any other type signs in with the operator's own login. The shell and
-  CI may still set all three. A project `.env` may not set
+  CI may still set all three, and while the shell names a profile, a project's
+  `DATABRICKS_HOST` or `DATABRICKS_SERVER_HOSTNAME` is not loaded: databricks-sdk would sign in
+  to that host with the profile's credential. A project `.env` may not set
   `DATABRICKS_CLI_PATH` (the program the `databricks-cli` auth type runs),
   `DATABRICKS_RUNTIME_VERSION`, `IS_IN_DB_MODEL_SERVING_ENV` or
   `IS_IN_DATABRICKS_MODEL_SERVING_ENV` (they switch the SDK to a notebook or model serving

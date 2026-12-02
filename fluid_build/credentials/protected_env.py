@@ -483,7 +483,8 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         #    tests/iac/test_iac_databricks_auth_inputs.py fails on a new one.
         #    Host, token, client secret, password and auth type are the Databricks
         #    endpoint group's (paired); the profile and config file are refused
-        #    outright (below); ARM_* is a prefix below.
+        #    outright (below), and the operator's profile is a credential of theirs
+        #    in that group; ARM_* is a prefix below.
         "DATABRICKS_ACCOUNT_ID",
         "DATABRICKS_WORKSPACE_ID",
         "DATABRICKS_GROUP_ID",
@@ -1482,6 +1483,10 @@ ENDPOINT_CREDENTIAL_GROUPS: Tuple[EndpointGroup, ...] = (
             "DATABRICKS_CLIENT_SECRET",
             "DATABRICKS_API_KEY",
             "DATABRICKS_PASSWORD",
+            # the operator's profile: databricks-sdk loads it whenever it is named,
+            # next to a host and token given to it too, and takes the profile's
+            # auth_type and secrets for that host (a project file never sets it)
+            "DATABRICKS_CONFIG_PROFILE",
         ),
         ambient=True,
         read_by=(
