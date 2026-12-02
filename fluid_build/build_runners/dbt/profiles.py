@@ -683,12 +683,52 @@ def _build_generated_dbt_profile(
     return None
 
 
+def _writes_databricks_output(profile: Mapping[str, Any]) -> bool:
+    """Whether the generated ``profile`` has a Databricks output."""
+    return any(
+        isinstance(output, Mapping) and output.get("type") == "databricks"
+        for entry in profile.values()
+        if isinstance(entry, Mapping)
+        for output in (entry.get("outputs") or {}).values()
+    )
+
+
+def _refuse_databricks_auth(build: Dict[str, Any]) -> None:
+    """Refuse to write a Databricks profile this environment may not sign in with as
+    ``fluid apply`` would (``iac/providers/databricks_auth.py::resolve_workspace_auth``).
+
+    The profile sends ``DATABRICKS_TOKEN`` to ``DATABRICKS_HOST``, and dbt-databricks signs
+    in through databricks-sdk, which fills every setting the profile leaves unset from the
+    environment: the ``auth_type`` and CLI path of the profile ``DATABRICKS_CONFIG_PROFILE``
+    names too. So a profile named next to the token is refused as ambiguous, by variable
+    name, before the profile is written and dbt starts.
+    """
+    from fluid_build.iac.base import UnsupportedBindingError
+    from fluid_build.iac.providers.databricks_auth import resolve_workspace_auth
+
+    try:
+        resolve_workspace_auth(os.environ)
+    except UnsupportedBindingError as exc:
+        raise DbtProfileError(
+            what=(
+                f"build '{build.get('id', 'unknown')}' cannot sign in to Databricks with this "
+                f"environment ({exc.kind})"
+            ),
+            why=str(exc),
+            fix=" ".join(exc.remediation),
+            doc=doc_url(),
+            extras={"kind": exc.kind},
+        ) from None
+
+
 def _create_temp_dbt_profiles_dir(
     build: Dict[str, Any], project_config: Dict[str, Any]
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
     generated_profile = _build_generated_dbt_profile(build, project_config)
     if not generated_profile:
         return None, None
+    if _writes_databricks_output(generated_profile):
+        _refuse_databricks_auth(build)
 
     temp_dir = tempfile.TemporaryDirectory(prefix="fluid-dbt-profiles-")
     profiles_path = Path(temp_dir.name) / "profiles.yml"

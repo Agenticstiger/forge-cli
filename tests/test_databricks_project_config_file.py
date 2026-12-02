@@ -207,3 +207,110 @@ def test_an_explicit_pat_auth_type_reads_the_token_not_the_client(
     assert kwargs["token"] == TOKEN
     assert "client_secret" not in kwargs
 
+
+# ── a local dbt run on Databricks ───────────────────────────────────────────
+def _dbt_build() -> Dict[str, object]:
+    return {
+        "id": "transform",
+        "engine": "dbt",
+        "execution": {
+            "trigger": {"type": "manual"},
+            "runtime": {
+                "platform": "databricks",
+                "resources": {"http_path": "/sql/1.0/warehouses/abc"},
+            },
+        },
+    }
+
+
+def _dbt_project(paths: Dict[str, Path]) -> Path:
+    project = paths["proj"] / "dbt"
+    project.mkdir()
+    (project / "dbt_project.yml").write_text("name: p\nprofile: p\n", encoding="utf-8")
+    return project
+
+
+def test_a_local_dbt_run_on_databricks_refuses_an_operator_profile_next_to_a_project_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """dbt-databricks signs in through databricks-sdk, which fills auth_type and the CLI
+    path from the profile DATABRICKS_CONFIG_PROFILE names. An operator's profile next to
+    a project's host and token is refused as apply refuses it, before the Databricks
+    profile forge writes from the environment exists, and before dbt starts."""
+    from fluid_build.build_runners.dbt import profiles, runner
+
+    _scrub(monkeypatch, tmp_path / "home")
+    paths = _project(tmp_path)
+    DotEnvCredentialStore(project_root=paths["proj"]).load()
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "p")
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(paths["cfg"]))
+    project = _dbt_project(paths)
+
+    def _must_not_run(*args: object, **kwargs: object) -> object:
+        raise AssertionError("no profile may be written and dbt must not start")
+
+    monkeypatch.setattr(profiles.tempfile, "TemporaryDirectory", _must_not_run)
+    monkeypatch.setattr(runner, "build_dbt_command", _must_not_run)
+    monkeypatch.setattr(runner.subprocess, "run", _must_not_run)
+    caplog.set_level(logging.INFO)
+
+    for dry_run in (False, True):
+        assert runner.execute_dbt_build(_dbt_build(), project, paths["proj"], dry_run=dry_run) == 1
+    shown = capsys.readouterr()
+    assert "DATABRICKS_CONFIG_PROFILE" in shown.out
+    assert "databricks-auth-ambiguous" in shown.out
+    assert "dbt_profile_refused build_id=transform code=DbtProfileError" in caplog.text
+    assert TOKEN not in shown.out + shown.err + caplog.text
+    assert not paths["marker"].exists()
+
+
+def test_a_local_dbt_run_on_databricks_runs_with_the_project_s_own_host_and_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from fluid_build.build_runners.dbt import runner
+
+    _scrub(monkeypatch, tmp_path / "home")
+    paths = _project(tmp_path)
+    DotEnvCredentialStore(project_root=paths["proj"]).load()
+    project = _dbt_project(paths)
+    started = []
+
+    def _run(command: object, **kwargs: object) -> "subprocess.CompletedProcess[str]":
+        started.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(runner, "build_dbt_command", lambda *a, **k: ["dbt", "run"])
+    monkeypatch.setattr(runner.subprocess, "run", _run)
+
+    assert runner.execute_dbt_build(_dbt_build(), project, paths["proj"], delay=0) == 0
+    assert started == [["dbt", "run"]]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a shell script")
+def test_an_own_material_token_client_pins_pat_and_reads_no_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("databricks.sdk")
+    from fluid_build.copilot.catalog.credentials import UnityCredentials, pin_to_own_material
+    from fluid_build.copilot.catalog.unity import UnityCatalogAdapter
+
+    _scrub(monkeypatch, tmp_path / "home")
+    _no_network(monkeypatch)
+    paths = _project(tmp_path)
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(paths["cfg"]))
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "p")
+    monkeypatch.setenv("DATABRICKS_AUTH_TYPE", "databricks-cli")
+    creds = pin_to_own_material(UnityCredentials(host=HOST, auth_method="pat", token=TOKEN))
+    config = UnityCatalogAdapter(credentials=creds)._client().config  # type: ignore[attr-defined]
+    assert not paths["marker"].exists()
+    assert config.auth_type == "pat"
+    # Nothing of the profile is read: auth_type alone would still take its other keys.
+    assert config.profile == ""
+    assert not config.debug_headers
+    assert config.databricks_cli_path is None
+
