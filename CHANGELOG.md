@@ -19,8 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emailing someone else or unable to evaluate (with the GRANT an admin runs), and warns when the
   table is in breach. The alert runs as the apply's identity, which needs SELECT on that system
   table from an account admin; forge-cli never grants on `system`. `metadata.owner.email` must be
-  a user of the workspace, or Databricks refuses the alert. An empty query result counts as an
-  error, not as healthy: the query always returns one row, so an empty result means it is broken.
+  a user of the workspace, or Databricks refuses the alert. An address written as `{{ env.X }}`,
+  and an `onBreach` target written that way, is checked once rendered: `fluid validate` reads it
+  unrendered and leaves it to `fluid generate iac`, `fluid plan` and `fluid apply`. An empty
+  query result counts as an error, not as healthy: the query always returns one row, so an empty
+  result means it is broken.
 - **`fluid test --results-alert FOLDER` keeps one SQL alert per product over the results table.**
   With `--results-table`, the alert counts the failed checks of the product's latest run and
   emails `metadata.owner.email` when there is any: hourly, again daily while checks keep failing,

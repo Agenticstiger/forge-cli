@@ -42,6 +42,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ..base import UnsupportedBindingError
 from .databricks_access import string_literal
 from .databricks_quality import monitoring_request
@@ -83,6 +84,18 @@ def owner_email(contract: Mapping[str, Any]) -> Tuple[Optional[str], Optional[st
         # The value is not echoed: it is the owner's, and verify passes refusals on.
         return None, "metadata.owner.email is not one address"
     return raw, None
+
+
+def _templated(value: Any) -> bool:
+    return isinstance(value, str) and ENV_PLACEHOLDER_RE.search(value) is not None
+
+
+def owner_is_templated(contract: Mapping[str, Any]) -> bool:
+    """Whether ``metadata.owner.email`` is written with an ``{{ env.X }}`` value, which
+    ``fluid validate`` reads unrendered: the emit checks the rendered address."""
+    metadata = contract.get("metadata")
+    owner = metadata.get("owner") if isinstance(metadata, Mapping) else None
+    return _templated(owner.get("email") if isinstance(owner, Mapping) else None)
 
 
 def owner_email_refusal(problem: str) -> UnsupportedBindingError:
@@ -191,10 +204,17 @@ def plan_alerts(
     tables: Sequence[Any],
     refusals: List[UnsupportedBindingError],
     warnings: List[str],
+    *,
+    validating: bool = False,
 ) -> List[OwnerAlert]:
     """One alert per monitored table (:func:`~.databricks_quality.monitoring_request`) of a
-    contract whose owner email is set; a refusal per ``onBreach`` entry it cannot map."""
+    contract whose owner email is set; a refusal per ``onBreach`` entry it cannot map.
+
+    While ``validating``, an owner address or breach target written with an ``{{ env.X }}``
+    value is not compared: ``fluid validate`` reads it unrendered, and the emit compares the
+    rendered values."""
     owner, problem = owner_email(contract)
+    owner_templated = validating and owner_is_templated(contract)
     alerts: List[OwnerAlert] = []
     for table in tables:
         asks = monitoring_request(table.exposure)
@@ -228,7 +248,9 @@ def plan_alerts(
                         "Remove the entry; the owner alert needs no onBreach entry.",
                     )
                 )
-            elif owner is None or target.strip().casefold() != owner.casefold():
+            elif not (owner_templated or (validating and _templated(target))) and (
+                owner is None or target.strip().casefold() != owner.casefold()
+            ):
                 refusals.append(
                     _refusal(
                         "recipient",
