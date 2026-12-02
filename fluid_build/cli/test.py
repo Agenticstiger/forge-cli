@@ -312,18 +312,30 @@ def _results_options(args: argparse.Namespace, contract_path: Path):
     table = getattr(args, "results_table", None)
     dashboard = getattr(args, "results_dashboard", None)
     alert = getattr(args, "results_alert", None)
-    if alert and not table:
-        raise CLIError(
-            2,
-            "test_results_alert_needs_table",
-            {"results_alert": alert, "fix": "add --results-table CATALOG.SCHEMA.TABLE"},
-        )
-    if dashboard and not table:
-        raise CLIError(
-            2,
-            "test_results_dashboard_needs_table",
-            {"results_dashboard": dashboard, "fix": "add --results-table CATALOG.SCHEMA.TABLE"},
-        )
+    _refuse_results_flag_combinations(args, table, dashboard, alert)
+    if table:
+        _check_results_table(table, contract_path)
+    if dashboard:
+        from ._test_dashboard_databricks import parse_dashboard_path
+
+        parse_dashboard_path(dashboard)
+    if alert:
+        _check_results_alert(alert, contract_path, getattr(args, "env", None))
+    return table, dashboard, alert
+
+
+def _refuse_results_flag_combinations(
+    args: argparse.Namespace, table: Optional[str], dashboard: Optional[str], alert: Optional[str]
+) -> None:
+    """Refuse a results flag that needs --results-table, or a table the run would leave empty."""
+    for flag, value, event in (
+        ("results_alert", alert, "test_results_alert_needs_table"),
+        ("results_dashboard", dashboard, "test_results_dashboard_needs_table"),
+    ):
+        if value and not table:
+            raise CLIError(
+                2, event, {flag: value, "fix": "add --results-table CATALOG.SCHEMA.TABLE"}
+            )
     if table and getattr(args, "engine", "native") == "soda":
         raise CLIError(
             2,
@@ -344,52 +356,48 @@ def _results_options(args: argparse.Namespace, contract_path: Path):
                 "fix": "drop --no-data, or drop --results-table",
             },
         )
-    if table:
-        from ._test_results_databricks import parse_results_table, refuse_product_schema
 
-        parsed = parse_results_table(table)
-        # The product's own schema is refused here, before any statement runs, from
-        # the contract as written; write_results checks again with the overlay applied.
-        try:
-            from fluid_build.loader import load_contract
 
-            written = load_contract(contract_path)
-        except Exception:  # noqa: BLE001 - an unreadable contract is the run's to report
-            written = None
-        if isinstance(written, dict):
-            refuse_product_schema(parsed, written)
-    if dashboard:
-        from ._test_dashboard_databricks import parse_dashboard_path
+def _check_results_table(table: str, contract_path: Path) -> None:
+    """Parse the table name and refuse the product's own schema."""
+    from ._test_results_databricks import parse_results_table, refuse_product_schema
 
-        parse_dashboard_path(dashboard)
-    if alert:
-        from ._common import load_contract_with_overlay
-        from ._test_alert_databricks import (
-            parse_alert_folder,
-            require_owner,
-            require_product_id,
-        )
+    parsed = parse_results_table(table)
+    # The product's own schema is refused here, before any statement runs, from
+    # the contract as written; write_results checks again with the overlay applied.
+    try:
+        from fluid_build.loader import load_contract
 
-        parse_alert_folder(alert)
-        # The recipient and the product id are checked here, from the contract with the
-        # --env overlay applied, so a missing address fails before any test runs; the
-        # write step checks the run's own. A contract that does not load is the run's
-        # to report.
-        try:
-            effective = load_contract_with_overlay(
-                str(contract_path), getattr(args, "env", None), logging.getLogger(__name__)
-            )
-        except Exception:  # noqa: BLE001
-            effective = None
-        if isinstance(effective, dict):
-            from .._contract_loader import resolve_contract_env_templates
+        written = load_contract(contract_path)
+    except Exception:  # noqa: BLE001 - an unreadable contract is the run's to report
+        written = None
+    if isinstance(written, dict):
+        refuse_product_schema(parsed, written)
 
-            # The validator resolves {{ env.X }} the same way, so the address is the one
-            # the run sees; an unset variable stays as written and is refused here.
-            effective = resolve_contract_env_templates(effective)
-            require_owner(effective, alert)
-            require_product_id(effective, alert)
-    return table, dashboard, alert
+
+def _check_results_alert(alert: str, contract_path: Path, env: Optional[str]) -> None:
+    """Check the alert folder, then the recipient and product id of the contract the run sees."""
+    from ._common import load_contract_with_overlay
+    from ._test_alert_databricks import parse_alert_folder, require_owner, require_product_id
+
+    parse_alert_folder(alert)
+    # The recipient and the product id are checked here, from the contract with the
+    # --env overlay applied, so a missing address fails before any test runs; the
+    # write step checks the run's own. A contract that does not load is the run's
+    # to report.
+    try:
+        effective = load_contract_with_overlay(str(contract_path), env, logging.getLogger(__name__))
+    except Exception:  # noqa: BLE001
+        effective = None
+    if not isinstance(effective, dict):
+        return
+    from .._contract_loader import resolve_contract_env_templates
+
+    # The validator resolves {{ env.X }} the same way, so the address is the one
+    # the run sees; an unset variable stays as written and is refused here.
+    effective = resolve_contract_env_templates(effective)
+    require_owner(effective, alert)
+    require_product_id(effective, alert)
 
 
 # ======================================================================
