@@ -31,6 +31,10 @@ recovers. No schema field is added.
   definition, never data, so the data-loss gate does not count it
   (``RUN_DEFINITION_RESOURCE_TYPES``). The provider moves it to the trash, where Databricks
   keeps it 30 days.
+* **An alert someone moved to the trash** in the workspace is still read as present by the
+  provider, which cannot change or delete it there. Before each plan the apply reads the
+  alerts in its state and drops a trashed one from the state (:func:`trashed_in_state`), so
+  the plan creates it again; the trashed copy stays where it is.
 
 Native data-quality-monitoring alert rules would serve better; the pinned provider has no
 resource for them (``on_unhealthy_table`` arrives in 1.141.0, by user id, per schema).
@@ -38,9 +42,10 @@ resource for them (``on_unhealthy_table`` arrives in 1.141.0, by user id, per sc
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ..base import UnsupportedBindingError
@@ -62,6 +67,21 @@ SOURCE_COLUMN = "unhealthy"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+\Z")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _SEVERITY_ORDER = ("info", "warning", "critical")
+
+#: Seconds each read of the trash check may take (connect and read, and no retry once it has
+#: passed), so a workspace that does not answer holds the plan up by little.
+TRASH_CHECK_TIMEOUT_S = 10.0
+#: The state address the module gives an alert: the type and one name, no module or index.
+_STATE_ADDRESS_RE = re.compile(rf"\A{RESOURCE_TYPE}\.[A-Za-z_][A-Za-z0-9_-]*\Z")
+#: An alert id as the API gives one (a UUID). It goes into the URL path, so nothing else.
+_ALERT_ID_RE = re.compile(r"\A[0-9A-Za-z][0-9A-Za-z-]{0,63}\Z")
+#: How the workspace refuses a change or a delete of an alert in the trash (a live workspace's
+#: texts: "Cannot move node '<name>-<time>.dbalert.json' (ID: <id>) because it is in trash
+#: folder", "Alert <id> is already trashed"). Both name an alert, so a delete's diagnostic,
+#: which carries no address, is recognised by its text alone.
+_TRASHED_RE = re.compile(
+    r"\.dbalert\.json'[^\n]{0,80}\bin trash folder|\bAlert [0-9A-Za-z-]+ is already trashed"
+)
 
 
 def _refusal(kind: str, message: str, *remediation: str) -> UnsupportedBindingError:
@@ -329,9 +349,109 @@ def alert_notices(alerts: Sequence[OwnerAlert]) -> List[str]:
     ]
 
 
-def failure_hints(address: str) -> List[str]:
-    """The way on when ``tofu apply`` failed on an alert at ``address``; ``[]`` otherwise."""
-    if not address.startswith(f"{RESOURCE_TYPE}."):
+def _trash_check_client() -> Any:
+    from .databricks_auth import workspace_client
+
+    return workspace_client(os.environ, timeout_s=TRASH_CHECK_TIMEOUT_S)
+
+
+def _recipients(values: Mapping[str, Any]) -> List[str]:
+    """The addresses an alert in the state emails, to keep them out of a note."""
+    evaluation = values.get("evaluation")
+    notification = evaluation.get("notification") if isinstance(evaluation, Mapping) else None
+    subscriptions = notification.get("subscriptions") if isinstance(notification, Mapping) else None
+    return [
+        str(s["user_email"])
+        for s in subscriptions or []
+        if isinstance(s, Mapping) and isinstance(s.get("user_email"), str) and s["user_email"]
+    ]
+
+
+def trashed_in_state(
+    state: Sequence[Mapping[str, Any]],
+    say: Callable[[str], None],
+    client_factory: Optional[Callable[[], Any]] = None,
+) -> List[str]:
+    """The addresses of the alerts in ``state`` that Databricks holds in its trash.
+
+    Deleting an alert in the workspace moves it to the trash, where Databricks keeps it 30 days:
+    ``GET /api/2.0/alerts/{id}`` still returns it, ``lifecycle_state`` DELETED. The provider
+    (the pinned 1.140.0, and every release to 1.146.0) reads it as present, so a plan never
+    creates it again, and it cannot update or delete it there. The engine drops these addresses
+    from the state before the plan (``_apply_opentofu_engine._drop_trashed``).
+
+    One read per alert, as the apply's identity, each bounded by
+    :data:`TRASH_CHECK_TIMEOUT_S`. A 404 is left to the provider, whose refresh drops an alert
+    that is gone for good. Any other failure, or no ``[databricks]`` extra, leaves the alert as
+    it was with a note, and the plan goes on as before. A note names the address and the
+    reason, never the owner's address.
+    """
+    from .databricks_enforce import DATABRICKS_EXTRA_INSTALL, is_not_found, scrub
+
+    entries: List[Tuple[str, str, List[str]]] = []
+    for resource in state:
+        if resource.get("type") != RESOURCE_TYPE or resource.get("mode") != "managed":
+            continue
+        address = str(resource.get("address") or "")
+        if not _STATE_ADDRESS_RE.match(address):
+            continue  # not an address this module writes
+        values = resource.get("values")
+        values = values if isinstance(values, Mapping) else {}
+        alert_id = values.get("id")
+        if not isinstance(alert_id, str) or not _ALERT_ID_RE.match(alert_id):
+            say(
+                f"  note: {address} not checked for the trash: its id in the state is not an "
+                "alert id"
+            )
+            continue
+        entries.append((address, alert_id, _recipients(values)))
+    if not entries:
+        return []
+
+    def _note(addresses: str, exc: BaseException, owners: Sequence[str]) -> None:
+        text = scrub(exc) or type(exc).__name__
+        for owner in owners:
+            text = text.replace(owner, "<owner>")
+        say(f"  note: {addresses} not checked for the trash: {text}")
+
+    try:
+        client = (client_factory or _trash_check_client)()
+    except ImportError:
+        say(
+            f"  note: {', '.join(e[0] for e in entries)} not checked for the trash: "
+            f"databricks-sdk is not installed ({DATABRICKS_EXTRA_INSTALL})"
+        )
+        return []
+    except Exception as exc:  # noqa: BLE001 (the plan goes on; its refresh reads them again)
+        _note(", ".join(e[0] for e in entries), exc, [o for e in entries for o in e[2]])
+        return []
+    trashed: List[str] = []
+    for address, alert_id, owners in entries:
+        try:
+            alert = client.api_client.do("GET", f"/api/2.0/alerts/{alert_id}")
+        except Exception as exc:  # noqa: BLE001 (a 404 is the provider's; any other, a note)
+            if not is_not_found(exc):
+                _note(address, exc, owners)
+            continue
+        lifecycle = alert.get("lifecycle_state") if isinstance(alert, Mapping) else None
+        if str(lifecycle or "").upper() == "DELETED":
+            trashed.append(address)
+    return trashed
+
+
+def failure_hints(address: str, detail: str = "") -> List[str]:
+    """The way on when ``tofu apply`` failed on an alert at ``address``; ``[]`` otherwise.
+    ``detail`` is the provider's own text: an alert in the workspace trash gets its own way,
+    also from a delete, whose diagnostic names no ``address``."""
+    ours = address.startswith(f"{RESOURCE_TYPE}.")
+    if (ours or not address) and _TRASHED_RE.search(detail or ""):
+        return [
+            "The alert is in the workspace trash, where the provider cannot change or delete "
+            "it. Run fluid apply again: it drops a trashed alert from the state first, then "
+            "creates it again or leaves it in the trash. For a saved plan, run fluid plan "
+            "--tofu again."
+        ]
+    if not ours:
         return []
     return [
         (
@@ -363,6 +483,7 @@ def plan_actions(alerts: Sequence[OwnerAlert]) -> List[Dict[str, Any]]:
 __all__ = [
     "RESOURCE_TYPE",
     "RESULTS_TABLE",
+    "TRASH_CHECK_TIMEOUT_S",
     "OwnerAlert",
     "alert_notices",
     "failure_hints",
@@ -370,5 +491,6 @@ __all__ = [
     "owner_email_refusal",
     "plan_actions",
     "plan_alerts",
+    "trashed_in_state",
     "unwatched_refusals",
 ]
