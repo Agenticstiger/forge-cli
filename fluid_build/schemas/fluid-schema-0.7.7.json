@@ -7656,6 +7656,35 @@
                   "currentFlag": {
                     "$ref": "#/$defs/columnValue",
                     "description": "The column holds value on exactly one version of each entity: its last one (a current-row indicator)."
+                  },
+                  "transitions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "NEW in v0.7.7 (preview): The moves a tracked categorical column may make from one version of an entity to the next, as allowed (from, to) pairs. A column named here moves only along a listed pair between consecutive versions, and staying at its value is always allowed. Every level named is a value of the column's enum, and each move is listed once.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "column",
+                        "from",
+                        "to"
+                      ],
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "A column of the expose that declares an enum."
+                        },
+                        "from": {
+                          "type": "string",
+                          "description": "A value of the column's enum: the level it holds on a version."
+                        },
+                        "to": {
+                          "type": "string",
+                          "description": "A value of the column's enum: the level it may hold on the next version."
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -8041,6 +8070,12 @@
           "type": "string",
           "minLength": 1,
           "description": "A DATE or TIMESTAMP column of this expose; the relationship reaches the version valid on it."
+        },
+        "minChildren": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "NEW in v0.7.7 (preview): The least number of rows of the declaring expose (the many side) that each row of the target expose has. 0 (the default) allows a target row with none, 1 says every target row has at least one (every parent has a child). Against a target with a validity window the count is over the declaring rows linked to the entity. A one_to_one relationship takes at most 1."
         }
       },
       "examples": [

@@ -47,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another table the release reads (`profile_release_reference_source_shared`). A value of the
     key that is none of the table's keys refuses, naming the column and the row.
 
+- **Two preview fields in schema 0.7.7 say how a product's rows relate and move.**
+  `semantics.relationships[].minChildren` is the least number of rows of the declaring expose that
+  each row of the target has (0 by default, 1 for every parent has a child), and a natural
+  entity's `lifecycle.transitions` lists the (from, to) moves a tracked column may make between
+  consecutive versions. `fluid validate` checks that `minChildren` is a whole number of 0 or more
+  and at most 1 on a one-to-one relationship, and that each transition names a declared column with
+  an enum, uses levels from that enum, moves rather than stays, is listed once, and does not name
+  a column that `endMarker` or `currentFlag` already uses. The dbt output does not change; the
+  ODCS output, which carries `semantics` as written, carries the two members with the rest.
+
 ### Fixed
 
 - **`fluid apply` and `fluid plan --tofu` remove a trashed Databricks owner alert from the state,
