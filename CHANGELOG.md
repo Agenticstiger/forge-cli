@@ -175,6 +175,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     profile (`profile_privacy_policy_invalid`) and the audit
     (`privacy_audit_privacy_policy_invalid`).
 
+- **An example Databricks contract, `examples/databricks-unity-catalog/`.** One Unity Catalog
+  table with a reader group. Its README names the environment it needs (`DATABRICKS_HOST`, a
+  credential, `DATABRICKS_WAREHOUSE_ID`), the `USE CATALOG` grant a catalog admin runs once for
+  the reader group (`fluid apply` never grants on a catalog), and the commands from `validate`
+  to `verify`. The iac-tests stand-in lane runs every `examples/databricks-*` contract through
+  those commands.
+
 ### Changed
 
 - **What the keys add to a resource, and what they leave alone.**

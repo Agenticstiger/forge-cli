@@ -72,8 +72,17 @@ def _validate(contract: Path, monkeypatch: pytest.MonkeyPatch, *, strict: bool =
     monkeypatch.chdir(contract.parent)
     # ``--strict`` fails a contract that names a variable nobody set, so an example is
     # validated the way its user runs it: with the variables it names exported.
-    for name in placeholder_names(yaml.safe_load(contract.read_text(encoding="utf-8"))):
+    document = yaml.safe_load(contract.read_text(encoding="utf-8"))
+    for name in placeholder_names(document):
         monkeypatch.setenv(name, "123456789012" if "ACCOUNT_ID" in name else "example-value")
+    # A Databricks table's SQL warehouse comes from the environment, never the contract,
+    # so a Databricks example's user has it exported too.
+    exposes = document.get("exposes") if isinstance(document, dict) else None
+    if any(
+        isinstance(e, dict) and (e.get("binding") or {}).get("platform") == "databricks"
+        for e in exposes or []
+    ):
+        monkeypatch.setenv("DATABRICKS_WAREHOUSE_ID", "example-warehouse")
     argv = ["validate", contract.name, *(["--strict"] if strict else [])]
     args = build_parser().parse_args(argv)
     return args.func(args, logging.getLogger("test_strict_scaffolds"))
@@ -81,6 +90,7 @@ def _validate(contract: Path, monkeypatch: pytest.MonkeyPatch, *, strict: bool =
 
 def test_the_examples_and_templates_are_found() -> None:
     assert len(EXAMPLES) >= 30 and len(TEMPLATES) >= 13, (EXAMPLES, TEMPLATES)
+    assert any(_rel(p).startswith("databricks-") for p in EXAMPLES)
     assert {_rel(p) for p in LEGACY} == INVALID_AT_ANY_LEVEL  # each listed file exists
 
 

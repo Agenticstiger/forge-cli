@@ -1,0 +1,51 @@
+# A Unity Catalog table on Databricks, provisioned by `fluid apply` through OpenTofu.
+# The workspace comes from the environment, never the contract:
+#   DATABRICKS_HOST          the workspace URL (https://...)
+#   DATABRICKS_TOKEN         a personal access token, or a profile (DATABRICKS_CONFIG_PROFILE)
+#   DATABRICKS_WAREHOUSE_ID  the SQL warehouse table statements run on
+fluidVersion: "0.7.7"
+kind: DataProduct
+id: garden.harvests
+name: Garden harvests
+description: Harvest weights per bed and day, one row per picking.
+domain: Garden
+
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: garden-ops
+
+exposes:
+  - exposeId: harvests
+    version: "1.0.0"
+    kind: table
+    description: Every picking, with the bed it came from and its weight.
+    binding:
+      platform: databricks
+      format: delta_table
+      location:
+        # location.database is the Unity Catalog catalog; schema and table are its children.
+        database: garden
+        schema: produce
+        table: harvests
+    policy:
+      authz:
+        readers:
+          - group:garden-analysts
+    contract:
+      schema:
+        - name: harvest_id
+          type: string
+          required: true
+          description: One picking.
+        - name: bed_id
+          type: string
+          required: true
+        - name: picked_on
+          type: date
+          required: true
+        - name: weight_kg
+          type: decimal(8,3)
+        - name: crop
+          type: string
