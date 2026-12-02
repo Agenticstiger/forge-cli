@@ -239,6 +239,63 @@ def test_the_runner_s_glue_profile_keeps_plain_text() -> None:
     assert output["schema"] == "sales" and output["location"] == "s3://bucket/warehouse/"
 
 
+def _profile_types(profile: Any) -> set:
+    """The adapter ``type`` of every output of every profile in ``profile``."""
+    return {
+        output.get("type")
+        for body in (profile or {}).values()
+        if isinstance(body, dict)
+        for output in (body.get("outputs") or {}).values()
+        if isinstance(output, dict)
+    }
+
+
+@pytest.mark.parametrize("engine", ["dbt-glue", "dbt", "dbt-spark"])
+@pytest.mark.parametrize("platform", ["glue", "aws-glue", " Glue "])
+def test_the_runner_checks_every_glue_profile_it_writes(engine: str, platform: str) -> None:
+    from fluid_build.build_runners.dbt import profiles
+
+    runtime = {"platform": platform, "resources": {"schema": "garden's"}}
+    with pytest.raises(profiles.DbtProfileError, match="dbt-glue"):
+        profiles._build_generated_dbt_profile(
+            {"engine": engine, "execution": {"runtime": runtime}}, {}
+        )
+
+
+@pytest.mark.parametrize("platform", [None, "local", "aws", "athena", "snowflake"])
+def test_the_runner_writes_a_glue_profile_only_for_a_glue_platform(platform: Any) -> None:
+    """A ``dbt-glue`` build on any other platform gets that platform's profile, which dbt
+    runs with its own adapter: the contract's text never reaches a Glue session through it,
+    so the glue check, keyed on the profile it writes, does not refuse it."""
+    from fluid_build.build_runners.dbt import profiles
+
+    runtime: Dict[str, Any] = {"resources": {"schema": "garden's"}}
+    if platform:
+        runtime["platform"] = platform
+    profile = profiles._build_generated_dbt_profile(
+        {"engine": "dbt-glue", "execution": {"runtime": runtime}}, {}
+    )
+    assert "glue" not in _profile_types(profile)
+
+
+@pytest.mark.parametrize("platform", [None, "glue", "aws-glue", "aws", "local"])
+def test_fluid_generate_writes_no_glue_profile(platform: Any) -> None:
+    """``fluid generate`` writes no glue target (``engine_issues`` warns to add one), so
+    the contract text in its profiles.yml never reaches dbt-glue; a profile the user writes
+    for glue is theirs."""
+    import yaml
+
+    from fluid_build.engines.dbt.profiles import generate_profiles
+
+    runtime: Dict[str, Any] = {"resources": {"schema": "garden's"}}
+    if platform:
+        runtime["platform"] = platform
+    build = {"engine": "dbt-glue", "execution": {"runtime": runtime}}
+    contract = {**_contract({"name": "status"}), "id": "garden", "builds": [build]}
+    text = generate_profiles(contract, build) or ""
+    assert "glue" not in _profile_types(yaml.safe_load(text) or {})
+
+
 # ----------------------------------------------------------------------- every glue route
 
 
