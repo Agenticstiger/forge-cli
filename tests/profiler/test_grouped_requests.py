@@ -493,6 +493,7 @@ def test_the_cli_answers_the_asks_and_names_what_it_leaves_out(tmp_path, monkeyp
     monkeypatch.setattr(_stats, "load_backend", lambda: backend)
     argv = [
         "profile",
+        "--allow-non-dp-release",
         "shop.fluid.yaml",
         "--request",
         "shop.request.yml",

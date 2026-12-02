@@ -94,6 +94,7 @@ def registry(monkeypatch):
 def _argv(*more, request="shop.profile-request.yml"):
     return [
         "profile",
+        "--allow-non-dp-release",
         "shop.fluid.yaml",
         "--request",
         request,
@@ -379,7 +380,15 @@ def test_strict_refuses_what_the_contract_rules_out_and_names_it_without_strict(
 
 
 def test_strict_needs_a_request(workspace, registry, capsys):
-    argv = ["profile", "shop.fluid.yaml", "--expose", "orders", "--source", "orders.ndjson"]
+    argv = [
+        "profile",
+        "--allow-non-dp-release",
+        "shop.fluid.yaml",
+        "--expose",
+        "orders",
+        "--source",
+        "orders.ndjson",
+    ]
     _refused(capsys, [*argv, "--strict"], "profile_strict_needs_request")
 
 
@@ -437,7 +446,7 @@ def test_a_contract_that_is_a_bundle_archive_is_refused(workspace, registry, cap
     with tarfile.open(workspace / "bundle.tgz", "w:gz") as archive:
         archive.add(workspace / "shop.fluid.yaml", arcname="shop.fluid.yaml")
     argv = _argv()
-    argv[1] = "bundle.tgz"
+    argv[argv.index("shop.fluid.yaml")] = "bundle.tgz"
     _refused(capsys, argv, "profile_request_contract_is_a_bundle")
 
 
@@ -570,7 +579,13 @@ def test_a_grid_other_than_the_requests_is_refused(workspace, registry, capsys):
 def test_a_listed_table_needs_its_source_and_an_unlisted_one_takes_none(
     workspace, registry, capsys
 ):
-    base = ["profile", "shop.fluid.yaml", "--request", "shop.profile-request.yml"]
+    base = [
+        "profile",
+        "--allow-non-dp-release",
+        "shop.fluid.yaml",
+        "--request",
+        "shop.profile-request.yml",
+    ]
     _refused(capsys, [*base, "--source", "orders=orders.ndjson"], "profile_request_source_missing")
     narrow = Request(
         None, 16, (RequestTable("orders", False, (RequestColumn("units", "number"),)),)
