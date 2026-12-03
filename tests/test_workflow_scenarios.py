@@ -318,7 +318,7 @@ class WorkflowTriggerTests(unittest.TestCase):
         # head repository itself or runs only when it is this repository.
         fork_checks = (
             "github.event.pull_request.head.repo.full_name == github.repository",
-            "pull_request.head.repo.full_name !== repo",
+            "pull_request.head?.repo?.full_name !== repo",
             "scripts/docs_reminder.js",
         )
         for relative_path in self.PR_WRITE_WORKFLOWS:

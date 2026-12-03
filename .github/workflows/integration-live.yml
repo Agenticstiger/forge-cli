@@ -20,7 +20,8 @@
 # Triggered by the maintainer-only `ci:integration-live` label (a trusted
 # member vouching the diff is safe — the GitHub-native `/ok-to-test`) or by
 # manual workflow_dispatch. integration-label-guard.yml strips the label on
-# every new push so the vouch must be renewed.
+# a new push to a same-repository PR so the vouch must be renewed. A fork's
+# label stays, and needs none: a fork's run gets no secret and no OIDC token.
 #
 # Cloud auth is OIDC (AWS IAM role, GCP workload-identity) — no cloud
 # credentials are stored. The only stored secrets are the Snowflake

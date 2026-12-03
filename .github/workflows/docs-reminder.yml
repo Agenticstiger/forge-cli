@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read  # check out the base revision's script
-      pull-requests: write  # read the changed files
+      pull-requests: read  # list the changed files
       issues: write  # add or remove the needs-docs label and post the reminder
     steps:
       # The reminder runs the script as it is on the base revision, never a copy the pull

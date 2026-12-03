@@ -5,8 +5,9 @@
 
 `integration-emulated-heavy.yml` reaches a GitHub environment that holds a secret.
 The environment scopes WHICH secret; what gates un-reviewed pull-request code from
-reaching it is the `ci:integration-emulated` label, re-earned per push by
-`integration-label-guard.yml`. Since the environment no longer carries a
+reaching it is the `ci:integration-emulated` label, re-earned per push to a
+same-repository pull request by `integration-label-guard.yml` (a fork's run gets
+no secret at all, so its label is left in place). Since the environment no longer carries a
 required-reviewer rule, that label is load-bearing and has to be enforced rather
 than assumed.
 
