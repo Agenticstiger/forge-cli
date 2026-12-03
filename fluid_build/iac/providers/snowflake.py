@@ -39,6 +39,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import yaml
 
+from ...attribution.keys import tags_for
 from ...observability.secret_redactor import collect_secret_values, redact_secret_text
 from ...providers._iceberg_catalog import (
     FAMILY_GLUE,
@@ -305,6 +306,8 @@ class SnowflakeIacPlugin:
         # Masking / row-access policies live in `security.policies`; they
         # are schema-scoped, so they home in the first exposure's schema.
         _emit_policies(resources, contract, cid, first_loc)
+        # The cost-attribution tags go last: they name every object emitted above.
+        _emit_attribution(resources, contract, cid)
         return resources
 
     def emit_data(
@@ -1336,6 +1339,70 @@ def _parse_policy_signature(
     if not arguments:
         arguments = [{"name": "val", "type": "VARCHAR"}]
     return arguments, return_type
+
+
+#: Snowflake object type of each emitted resource that can carry a tag. A resource type
+#: missing here is not tagged: a masking policy, a grant or a function has no tag to carry, and
+#: a database or schema is shared between products, so a tag on it would name whichever product
+#: applied last (the tables, views and tasks inside it carry the keys).
+_TAGGABLE_OBJECT_TYPES = (
+    ("snowflake_warehouse", "WAREHOUSE"),
+    ("snowflake_table", "TABLE"),
+    ("snowflake_view", "VIEW"),
+    ("snowflake_task", "TASK"),
+    ("snowflake_stream_on_table", "STREAM"),
+)
+
+
+def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str]]]:
+    """``(database, schema, depends_on)`` the attribution tags are created in.
+
+    The first schema this module creates itself. Tags have fixed names, so a schema that
+    another product also uses (a pooled or referenced one) is never their home: two products
+    would declare the same tag object, and the second apply would fail. ``None`` when the
+    module owns no schema: such a product's objects carry no tags.
+    """
+    for key, body in sorted(resources.get("snowflake_schema", {}).items()):
+        if body.get("database") and body.get("name"):
+            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), []
+    return None
+
+
+def _emit_attribution(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
+    """The cost-attribution tags (``attribution.keys``) and their application.
+
+    One ``snowflake_tag`` per key, and, per tag and object type, one
+    ``snowflake_tag_association`` naming every emitted object of that type. A product that
+    emits no taggable object, or no schema to hold the tags, emits none.
+    """
+    home = _tag_home(resources)
+    if home is None:
+        return
+    groups = [
+        (object_type, sorted(resources[rtype]), rtype)
+        for rtype, object_type in _TAGGABLE_OBJECT_TYPES
+        if resources.get(rtype)
+    ]
+    if not groups:
+        return
+    database, schema, deps = home
+    for tag_name, tag_value in sorted(tags_for("snowflake", contract).items()):
+        tag_key = safe_ident(f"{cid}_tag_{tag_name.lower()}")
+        tag_body: Dict[str, Any] = {"name": tag_name, "database": database, "schema": schema}
+        if deps:
+            tag_body["depends_on"] = list(deps)
+        resources.setdefault("snowflake_tag", {})[tag_key] = tag_body
+        for object_type, names, rtype in groups:
+            resources.setdefault("snowflake_tag_association", {})[
+                safe_ident(f"{cid}_tagged_{tag_name.lower()}_{object_type.lower()}")
+            ] = {
+                "object_identifiers": [
+                    tofu_ref(f"{rtype}.{name}.fully_qualified_name") for name in names
+                ],
+                "object_type": object_type,
+                "tag_id": tofu_ref(f"snowflake_tag.{tag_key}.fully_qualified_name"),
+                "tag_value": tag_value,
+            }
 
 
 def _emit_policies(

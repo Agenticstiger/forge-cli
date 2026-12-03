@@ -1482,11 +1482,10 @@ class TestSnowflakeCatalogEnrichment:
 
     def test_no_governance_block_emits_no_tag_resources(self):
         # The v0.7.3 schema has NO governance.snowflake block on this
-        # branch — emitting any snowflake_tag* resource here would be
-        # a regression. Pins the schema-minimum invariant.
+        # branch: the only tags emitted are the cost-attribution keys.
         res = _sf().emit(_enriched_snowflake_contract(), [])
-        assert "snowflake_tag" not in res
-        assert "snowflake_tag_association" not in res
+        names = {body["name"] for body in res.get("snowflake_tag", {}).values()}
+        assert all(name.startswith("FLUID_") for name in names)
         assert "snowflake_tag_masking_policy_association" not in res
 
 

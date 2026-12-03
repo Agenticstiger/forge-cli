@@ -693,6 +693,58 @@ def _apply_registered(
     return text, problems
 
 
+# A plan carries an ``attribution`` block since the cost-attribution keys, its actions' tags and
+# labels carry the registry's keys, and the plan digest covers both. So a v0.24.0 plan differs
+# by those, and by the digest they move. Both sides' plans are compared with the block taken
+# out, the registry's keys and their old spellings taken out of every ``tags`` and ``labels``
+# map, and the digest taken again over the rest: every other byte of the plan still has to match.
+_ATTRIBUTION_BLOCK = "a plan carries an attribution block, and its digest covers it"
+
+
+def _attribution_spellings() -> frozenset:
+    from fluid_build.attribution import keys
+
+    # Snowflake writes the upper-case names, so a Snowflake target's action labels carry those.
+    return (
+        frozenset(keys.CANONICAL_KEYS)
+        | {keys.snowflake_tag_name(k) for k in keys.CANONICAL_KEYS}
+        | {s.key for s in keys.LEGACY_SPELLINGS}
+    )
+
+
+def _strip_attribution_keys(node: Any, spellings: frozenset) -> Any:
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            if key in ("tags", "labels") and isinstance(value, dict):
+                value = {k: v for k, v in value.items() if k not in spellings}
+                if not value:
+                    continue
+            out[key] = _strip_attribution_keys(value, spellings)
+        return out
+    if isinstance(node, list):
+        return [_strip_attribution_keys(item, spellings) for item in node]
+    return node
+
+
+def _plan_without_attribution(text: Optional[str]) -> Optional[str]:
+    """A ``plan.json`` as it reads without the attribution keys, its digest taken again."""
+    if text is None:
+        return None
+    from fluid_build.forge.core.plan_digest import compute_plan_digest
+
+    plan = _strip_attribution_keys(json.loads(text), _attribution_spellings())
+    plan.pop("attribution", None)
+    if "planDigest" in plan:
+        plan["planDigest"] = compute_plan_digest(plan)
+    return json.dumps(plan, indent=2, sort_keys=True)
+
+
+def _masked(side: Any, normalise: Any, directory: str, filename: str) -> Optional[str]:
+    raw = side.raw_out_file(directory, filename)
+    return None if raw is None else side.mask(normalise(raw))
+
+
 def mismatches(
     diff: Differential,
     job: str,
@@ -725,6 +777,9 @@ def mismatches(
         old_file, new_file = diff.old.out_file(directory, filename), diff.new.out_file(
             directory, filename
         )
+        if filename.startswith("plan") and filename.endswith(".json"):
+            old_file = _masked(diff.old, _plan_without_attribution, directory, filename)
+            new_file = _masked(diff.new, _plan_without_attribution, directory, filename)
         if name:
             old_file, problems = _apply_registered(old_file, (name, command, filename))
             found += [f"{job}: {p}" for p in problems]
@@ -933,7 +988,8 @@ def test_m08_the_plan_digests_of_contracts_without_refs_are_unchanged(
         assert (old is None) == (new is None), f"{name}: a plan exists on one side only"
         if old is None or new is None:
             continue
-        old_plan, new_plan = json.loads(old), json.loads(new)
+        old_plan = json.loads(_plan_without_attribution(old) or old)
+        new_plan = json.loads(_plan_without_attribution(new) or new)
         compared += 1
         for key in ("planDigest", "bundleDigest"):
             if old_plan.get(key) != new_plan.get(key):
@@ -1109,6 +1165,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
         r"not exported, with a warning",
         "tests/providers/test_odcs_quality_export.py",
         r"^test_the_no_quality_form_warning_names_the_fix_first",
+    ),
+    _ATTRIBUTION_BLOCK: (
+        r"carry a versioned `attribution` block",
+        "tests/attribution/test_describe_and_plan.py",
+        r"^test_plan_json_carries_the_attribution_block_under_the_plan_digest",
     ),
     "fluid docs reads a contract whole, and the output changes": (
         r"fluid docs|`docs`",

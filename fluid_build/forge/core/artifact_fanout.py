@@ -481,6 +481,17 @@ def _slug_from_contract(contract: Dict[str, Any]) -> str:
     return _slug(str(raw))
 
 
+def _bundle_env(bundle: Path) -> Optional[str]:
+    """The environment a bundle was built for, or ``None`` for a contract or an unreadable one."""
+    from fluid_build.forge.core.bundle import read_bundle_source
+
+    try:
+        source = read_bundle_source(bundle) or {}
+    except Exception:  # noqa: BLE001 - the environment only labels the attribution block
+        return None
+    return str(source["env"]) if source.get("env") else None
+
+
 def _load_contract(contract_path: Path) -> Dict[str, Any]:
     """The contract every emitter exports, read as the composition reads it.
 
@@ -1366,6 +1377,20 @@ def run_fanout(
         for key in emits:
             written.extend(_emit_key(key, out_dir / _DISPATCH[key][0], run, logger))
         _note_unrequested_scaffold(resolved_contract, emits, logger)
+        # Inside the block: the resolved contract is a temporary file a bundle input removes on
+        # exit. Function-local import: the block builds from the IaC emitters.
+        from fluid_build.attribution.block import build_attribution_block
+        from fluid_build.cli._common import contract_for_attribution
+
+        attribution_notes: List[str] = []
+        attribution = build_attribution_block(
+            contract_for_attribution(_load_contract(resolved_contract), stage="generate artifacts"),
+            env=env or overlay_env or _bundle_env(source_path or bundle_or_contract),
+            source=source_path or bundle_or_contract,
+            notes=attribution_notes,
+        )
+        for note in attribution_notes:
+            logger.warning("attribution: %s", note)
 
     # Build MANIFEST across all emitted files (bytes from disk — matches
     # the bundle's hash-what-you-wrote model).
@@ -1389,6 +1414,7 @@ def run_fanout(
         manifest_files,
         contract_id=contract_id,
         generator="fluid generate artifacts",
+        attribution=attribution,
     )
 
     # Write MANIFEST.json last. Include MANIFEST.json in the on-disk

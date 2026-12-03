@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fluid_build._console import literal_error_text
 from fluid_build._errors import FluidUserError
+from fluid_build.attribution.keys import environment_scoped, set_environment
 from fluid_build.cli.console import cprint, success, warning
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 
@@ -1382,6 +1383,30 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     _verify_plan_digests(plan_data, args, logger, bundle_path=bundle_path)
     if bundle_path is not None and not getattr(args, "bundle", None):
         args.bundle = str(bundle_path)
+    # The environment the plan was made for, now the bundle is known: the keys apply writes name
+    # the one the approved plan.json names (``--env``, else the bundle's, else the plan's own).
+    plan_meta = plan_data.get("contract_metadata")
+    planned_env = plan_meta.get("env") if isinstance(plan_meta, dict) else None
+    applied_env = _applied_env_of(args)
+    # The plan digest covers the environment the plan names, so a different one named here would
+    # write keys the approved plan never held (prod's cost on dev's plan).
+    if applied_env and planned_env and applied_env != planned_env:
+        raise CLIError(
+            1,
+            "apply_env_differs_from_plan",
+            {"planned": str(planned_env), "applied": str(applied_env), "plan": str(args.contract)},
+        )
+    if planned_env:
+        set_environment(planned_env)
+    else:
+        # The approved plan names no environment, so the block it carries lists no fluid_env.
+        # Writing one now would tag resources with a key the reviewed plan never showed.
+        set_environment(None)
+        if applied_env:
+            cprint(
+                f"  --env {applied_env} selects the overlay only: the plan names no environment, "
+                "so apply writes no fluid_env key (the keys match the approved plan)."
+            )
     verified_plan_data = _copy.deepcopy(plan_data)
     _check_plan_mode(verified_plan_data, resolved_mode)
     return verified_plan_data
@@ -2420,9 +2445,17 @@ def _run_orchestrated_apply(
         return 1
 
 
+def _applied_env_of(args: argparse.Namespace) -> Optional[str]:
+    """The overlay env of this apply: ``--env``, else its bundle's own."""
+    from fluid_build.cli._apply_opentofu_engine import _applied_env
+
+    return _applied_env(args)
+
+
 @_traced_stage("apply")
 @reports_apply_run
 @_scopes_dbt_binding
+@environment_scoped(_applied_env_of)
 def run(args, logger: logging.Logger) -> int:
     """
     Main execution function for the apply command

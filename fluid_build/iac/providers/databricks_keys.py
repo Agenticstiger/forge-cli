@@ -93,6 +93,7 @@ from typing import (
     Union,
 )
 
+from ...attribution.keys import KEY_PRODUCT_ID
 from ...providers._sql_safety import reject_control_chars, validate_ident
 from ..naming import bounded_ident
 from .databricks_access import quote, quote_table, string_literal
@@ -114,7 +115,7 @@ FOREIGN_KEY_TAGS = frozenset({"foreign-key", "foreignKey"})
 #: The column label that says what a foreign key references: ``<product id>.<column>``.
 REFERENCES_LABEL = "references"
 #: The table tag that names the product a table belongs to (``databricks._PRODUCT_TAGS``).
-PRODUCT_TAG = "fluid_product_id"
+PRODUCT_TAG = KEY_PRODUCT_ID
 #: The prefixes of the keys this module declares, and so owns.
 PK_PREFIX = "fluid_pk_"
 FK_PREFIX = "fluid_fk_"

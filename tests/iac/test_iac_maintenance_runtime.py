@@ -105,6 +105,26 @@ def statement(document, sid):
 # --- the uploaded objects ----------------------------------------------------------------
 
 
+def test_an_object_stays_inside_the_ten_tags_s3_allows_and_holds_the_canonical_keys(
+    unwritten,
+) -> None:
+    """With a domain and an environment the objects carry the key set, not its old spellings."""
+    from fluid_build.attribution import keys
+
+    unwritten["domain"] = "Parks"
+    with keys.use_environment("prod"):
+        objects = emit(unwritten)[0]["aws_s3_object"]
+    for obj in objects.values():
+        tags = obj["tags"]
+        assert len(tags) <= 10, sorted(tags)
+        for key in keys.key_set(
+            "aws", keys.attribution_values(unwritten, env="prod"), legacy=False
+        ):
+            assert key in tags
+        for spelling in ("fluid_contract", "fluid:contract:id", "fluid:contract_id"):
+            assert spelling not in tags
+
+
 def test_the_runner_and_the_config_are_uploaded_to_the_tables_bucket(unwritten) -> None:
     resources, _ = emit(unwritten)
     objects = resources["aws_s3_object"]

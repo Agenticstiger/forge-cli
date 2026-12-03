@@ -47,6 +47,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another table the release reads (`profile_release_reference_source_shared`). A value of the
     key that is none of the table's keys refuses, naming the column and the row.
 
+- **Every billable resource carries one product key set, so a cloud bill joins to the product
+  that caused it.** `fluid_product_id` is the contract id exactly as written, `fluid_product_hash`
+  is the first 12 hex characters of the SHA-256 of that exact id (a valid GCP label value, and
+  unlike the label it never collides when two ids differ only by case or punctuation),
+  `fluid_env` is the environment `--env` chose (left out when a run names none) and `fluid_domain` is the contract's `domain`
+  (else `metadata.domain`; left out when it declares neither). One registry, `fluid_build/attribution/keys.py`,
+  owns the names and each cloud's value rules: AWS tags and Unity Catalog tags keep the id as
+  written (values of at most 256 characters), a Databricks job's or pipeline's tags drop spaces and `/`
+  (each becomes `_`, as the compute tags of every cloud they land on accept), GCP labels are lowercase `[a-z0-9_-]` of at most 63
+  characters, and Snowflake tags are the upper-case names (`FLUID_PRODUCT_ID`). The AWS, GCP,
+  Databricks and Snowflake emitters, the native planners and the OpenTofu path all call it; none
+  spells a key itself.
+- **`plan.json` and `MANIFEST.json` carry a versioned `attribution` block**
+  (`fluid_build/schemas/attribution-1.json`): the key set, each cloud's values exactly as
+  written, every billable resource (provider, type, address, the keys it carries) and every
+  resource that cannot carry them with the reason. It reads the contract as `fluid apply`
+  renders it: a field written as `{{ env.X }}` is rendered first, never a credential-shaped one,
+  and no rendered value is written but the keys it records. In `plan.json` it sits under
+  `planDigest`. In `MANIFEST.json` it sits outside the merkle root, so no bundle digest moves.
+  `fluid describe --self --json` reports, per provider, which resource types carry the keys.
+
 - **Two preview fields in schema 0.7.7 say how a product's rows relate and move.**
   `semantics.relationships[].minChildren` is the least number of rows of the declaring expose that
   each row of the target has (0 by default, 1 for every parent has a child), and a natural
@@ -68,6 +89,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks that every expose and column the block names is declared, that a sensitive column is
   listed once and that `maxRho` is not NaN, and tells a 0.7.6 contract that uses the block to declare 0.7.7. `fluid profile`
   does not read the block yet.
+
+### Changed
+
+- **What the keys add to a resource, and what they leave alone.**
+  - Snowflake gains one `snowflake_tag` per key and `snowflake_tag_association` resources on the
+    tables, views, warehouses, tasks and streams a product emits. The tags live in a schema the
+    product itself creates. A product whose schema is shared (a pooled or referenced one) gets
+    no tags, because the tag names are fixed and two products would declare one tag object.
+    Databases and schemas are never tagged: other products share them.
+  - Unity Catalog tables carry the key set (a schema or catalog does not). It takes up to three of
+    a table's 50 tags, so a contract with 47 or more `labels` that was valid is now refused.
+  - AWS allows 50 tags and GCP 64 labels on a resource. The key set and the deprecated spellings
+    take up to 7 of them, so a contract close to those limits can now exceed them.
+  - S3 objects forge uploads carry the key set without the deprecated spellings (S3 allows 10
+    tags per object). A Glue table holds the keys in its parameters and never carried the
+    spellings.
+  - A label the contract writes can no longer replace a key on the native planners.
+  - `fluid apply` writes the environment the approved plan was made for: `--env`, else its
+    bundle's, else the plan's. **Behaviour change:** `fluid apply` now refuses an `--env` that
+    differs from the one the plan names (`apply_env_differs_from_plan`), because the plan digest
+    covers it. When the plan names no environment, `--env` still selects the overlay but apply
+    writes no `fluid_env` key and prints one line saying so, so the keys match the reviewed plan.
+  - The labels on `plan.json` actions follow the registry for every target (hash and environment
+    included, lower-case keys, the target cloud's value rules). The generic `fluid_contract_id` and
+    `fluid_domain` labels of non-GCP targets are gone from `actions[].labels`.
+  - The scheduled GCP service's `fluid-domain` label now follows GCP's label rule and honours a
+    top-level `domain`.
+  - `fluid plan` warns, naming the product, when billable resources will carry no keys (a
+    Snowflake product on a shared schema).
+  - `fluid describe --self --json` marks an option hidden from `--help` as `"hidden": true` with
+    empty help text, instead of argparse's internal sentinel.
+- **`fluid plan --estimate-cost` is hidden and says so.** No provider implements cost estimation,
+  so the flag never produced an estimate and, when the provider could not be built, said nothing.
+  It is still accepted and now prints that cost estimation is not available.
+
+### Deprecated
+
+- **The contract-id keys forge wrote before the registry stay for two minor releases after the
+  release that adds the new keys:** `fluid_contract`, `fluid:contract:id`, `fluid:contract_id` (AWS),
+  `fluid_contract`, `fluid_contract_id`, `fluid-contract-id` (GCP), `FLUID_CONTRACT_ID`
+  (Snowflake) and `fluid_product` (Databricks). Use `fluid_product_id` and `fluid_product_hash`.
 
 ### Fixed
 

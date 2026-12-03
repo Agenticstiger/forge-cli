@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pytest
 import yaml
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.testing.cli import run_fluid as run_fluid_in_process
 from fluid_build.testing.env import isolated_environ
 
@@ -65,7 +66,10 @@ def isolate_workspace(
 #: The product's own tags ``fluid apply`` puts on the table of every :func:`make_contract`
 #: product: its id, name, layer, ``fluidVersion`` and owner team
 #: (``test_iac_databricks_metadata.py``).
+#: The cost-attribution tags of that product, on its table (never its schema).
+ATTRIBUTION_TAGS = tags_for("databricks", {"id": "dbx.fake.orders"}, legacy=False)
 PRODUCT_TAGS = {
+    **ATTRIBUTION_TAGS,
     "fluid_product_id": "dbx.fake.orders",
     "fluid_product_name": "Databricks test orders",
     "fluid_layer": "Gold",

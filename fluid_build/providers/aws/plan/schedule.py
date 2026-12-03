@@ -17,6 +17,8 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from fluid_build.attribution.keys import tags_for
+
 from ..util.names import (
     EVENTBRIDGE_RULE_NAME,
     LAMBDA_FUNCTION_NAME,
@@ -750,7 +752,7 @@ def handler(event, context):
     def _get_schedule_tags(self, contract: Dict[str, Any]) -> Dict[str, str]:
         """Get tags for scheduling resources."""
         return {
-            "fluid:contract_id": contract.get("id", "unknown"),
+            **tags_for("aws", contract),
             "fluid:contract_name": contract.get("name", "unknown"),
             "fluid:component": "scheduling",
             "fluid:managed_by": "fluid-forge",

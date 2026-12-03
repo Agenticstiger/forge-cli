@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agenticstiger.github.io/forge_docs/schemas/attribution-1.json",
+  "title": "FLUID cost-attribution block",
+  "description": "The attribution block of plan.json and MANIFEST.json: the keys forge writes on every billable resource, the value each cloud was given, the resources that carry them and the resources that cannot. Version 1 only gains fields.",
+  "type": "object",
+  "required": [
+    "$schema",
+    "version",
+    "keys",
+    "product",
+    "deprecated",
+    "clouds",
+    "resources",
+    "uncarried"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "https://agenticstiger.github.io/forge_docs/schemas/attribution-1.json"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$"
+    },
+    "keys": {
+      "description": "The canonical key set, in the order it is written.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "fluid_product_id",
+          "fluid_product_hash",
+          "fluid_env",
+          "fluid_domain"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "product": {
+      "description": "The values before any cloud's rules apply. fluid_env is absent when the run resolved no environment and fluid_domain when the contract declares no domain.",
+      "type": "object",
+      "required": [],
+      "properties": {
+        "fluid_product_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The contract id exactly as written."
+        },
+        "fluid_product_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$",
+          "description": "SHA-256 over the UTF-8 bytes of the exact contract id, with no normalisation, first 12 lowercase hex characters."
+        },
+        "fluid_env": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The environment that chose the overlay (--env)."
+        },
+        "fluid_domain": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "deprecated": {
+      "description": "The key spellings forge wrote before the registry, still written on the cloud that carried each, for the period `keptFor` names.",
+      "type": "object",
+      "required": [
+        "note",
+        "keptFor",
+        "keys"
+      ],
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "keptFor": {
+          "type": "string"
+        },
+        "keys": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "clouds": {
+      "description": "Per cloud the contract reaches: its values exactly as written, or why the emitter could not run.",
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "values",
+              "legacy"
+            ],
+            "properties": {
+              "status": {
+                "const": "emitted"
+              },
+              "values": {
+                "$ref": "#/$defs/tagMap"
+              },
+              "legacy": {
+                "$ref": "#/$defs/tagMap"
+              },
+              "computeValues": {
+                "description": "Databricks only: the values a job's or pipeline's tags carry, which drop spaces and slashes.",
+                "$ref": "#/$defs/tagMap"
+              },
+              "computeLegacy": {
+                "description": "Databricks only: the deprecated spellings under the same compute rule.",
+                "$ref": "#/$defs/tagMap"
+              }
+            },
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "reason"
+            ],
+            "properties": {
+              "status": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        ]
+      }
+    },
+    "resources": {
+      "description": "The billable resources: provider, type, logical address and the attribution keys each carries.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "provider",
+          "type",
+          "address",
+          "carrier",
+          "tags",
+          "missing"
+        ],
+        "properties": {
+          "provider": {
+            "enum": [
+              "aws",
+              "gcp",
+              "snowflake",
+              "databricks"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "carrier": {
+            "enum": [
+              "tags",
+              "labels",
+              "custom_tags",
+              "parameters",
+              "association"
+            ]
+          },
+          "tags": {
+            "$ref": "#/$defs/tagMap"
+          },
+          "missing": {
+            "description": "Key-set keys the resource lacks. Empty when the resource is fully attributed.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why a billable resource lacks its keys: the contract has no id."
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "uncarried": {
+      "description": "The resources that cannot carry the keys, each with the reason.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "provider",
+          "type",
+          "address",
+          "reason"
+        ],
+        "properties": {
+          "provider": {
+            "enum": [
+              "aws",
+              "gcp",
+              "snowflake",
+              "databricks"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "unclassified": {
+      "description": "Resource types the registry has not decided about. Present only when a gap exists; the cross-provider test fails on it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "provider",
+          "type",
+          "address"
+        ],
+        "properties": {
+          "provider": {
+            "enum": [
+              "aws",
+              "gcp",
+              "snowflake",
+              "databricks"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "unattributed": {
+      "description": "Present only when the contract has no id: no resource carries a key, and each billable line says why.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "tagMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "not": {
+          "required": [
+            "unattributed"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "product": {
+            "required": [
+              "fluid_product_id",
+              "fluid_product_hash"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

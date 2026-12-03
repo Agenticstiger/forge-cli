@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.iac import build_module, get_iac_plugin
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.governance_validation import validate_governance
@@ -165,9 +166,15 @@ class TestNonGlueIcebergCatalog:
 #: parameter), as forge-cli emitted it before ``location.catalog`` was read, plus the
 #: first metadata Glue writes for a new table (``_add_iceberg_metadata``), which leaves
 #: ``table_type`` to Glue, and the product id forge writes on every table it makes.
+_ATTRIBUTION = tags_for("aws", {"id": "analytics.lake"})
+_PARAMETERS = tags_for("aws", {"id": "analytics.lake"}, legacy=False)
+_TAGS = {"managed_by": "fluid", **_ATTRIBUTION}
 ABSENT_CATALOG_GOLDEN: Dict[str, Any] = {
     "aws_glue_catalog_database": {
-        "analytics_lake_sales": {"name": "sales", "lifecycle": {"ignore_changes": ["parameters"]}}
+        "analytics_lake_sales": {
+            "name": "sales",
+            "lifecycle": {"ignore_changes": ["parameters"]},
+        }
     },
     "aws_glue_catalog_table": {
         "analytics_lake_sales_orders": {
@@ -176,8 +183,8 @@ ABSENT_CATALOG_GOLDEN: Dict[str, Any] = {
             "table_type": "EXTERNAL_TABLE",
             "parameters": {
                 "classification": "iceberg",
-                "fluid_product_id": "analytics.lake",
                 "managed_by": "fluid",
+                **_PARAMETERS,
             },
             "storage_descriptor": {
                 "columns": [{"name": "order_id", "type": "string"}, {"name": "qty", "type": "int"}],
@@ -195,7 +202,7 @@ ABSENT_CATALOG_GOLDEN: Dict[str, Any] = {
         "analytics_lake_lake": {
             "bucket": "lake",
             "force_destroy": True,
-            "tags": {"managed_by": "fluid", "fluid_contract": "analytics_lake"},
+            "tags": _TAGS,
         }
     },
 }

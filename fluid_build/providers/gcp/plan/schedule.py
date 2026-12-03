@@ -13,6 +13,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
+from ....attribution.keys import gcp_service_domain_label, tags_for
 from ..util.logging import format_event
 from ..util.names import normalize_job_name
 
@@ -254,8 +255,9 @@ def _plan_scheduler_job(
                 **properties.get("env_vars", {}),
             },
             "labels": {
-                "fluid-contract-id": contract_id.replace(".", "-"),
-                "fluid-domain": contract.get("metadata", {}).get("domain", "unknown"),
+                **tags_for("gcp", contract),
+                # Kept as before: a bill line joined on it keeps matching.
+                **gcp_service_domain_label(contract),
                 "managed-by": "fluid-forge",
             },
             "service_account": properties.get("service_account"),
@@ -346,7 +348,7 @@ def _plan_event_driven_execution(
             "project": project,
             "topic": topic_name,
             "labels": {
-                "fluid-contract-id": contract_id.replace(".", "-"),
+                **tags_for("gcp", contract),
                 "managed-by": "fluid-forge",
             },
             "message_retention_duration": properties.get("message_retention", "604800s"),  # 7 days
@@ -373,7 +375,7 @@ def _plan_event_driven_execution(
                 **properties.get("env_vars", {}),
             },
             "labels": {
-                "fluid-contract-id": contract_id.replace(".", "-"),
+                **tags_for("gcp", contract),
                 "execution-type": "event-driven",
                 "managed-by": "fluid-forge",
             },
@@ -415,7 +417,7 @@ def _plan_event_driven_execution(
             ),
             "filter": properties.get("message_filter"),
             "labels": {
-                "fluid-contract-id": contract_id.replace(".", "-"),
+                **tags_for("gcp", contract),
                 "managed-by": "fluid-forge",
             },
         }
@@ -472,7 +474,7 @@ def _plan_manual_execution(
                 **properties.get("env_vars", {}),
             },
             "labels": {
-                "fluid-contract-id": contract_id.replace(".", "-"),
+                **tags_for("gcp", contract),
                 "execution-type": "manual",
                 "managed-by": "fluid-forge",
             },
