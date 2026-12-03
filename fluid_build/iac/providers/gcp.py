@@ -35,6 +35,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
+from ...attribution.keys import tags_for
 from ...util.column_type import param_number
 from .. import column_types
 from ..access import (
@@ -747,7 +748,9 @@ class GcpIacPlugin:
         """
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
-        base_labels = {"managed_by": "fluid", "fluid_contract": cid}
+        # The cost-attribution key set (and the deprecated spellings GCP carried) comes from
+        # the registry; fluid's own ``managed_by`` rides beside it.
+        base_labels = {"managed_by": "fluid", **tags_for("gcp", contract)}
         # Contract-global access control applies to every exposure's
         # resource. Read from the schema-valid `accessPolicy` surface, with
         # the deprecated (schema-invalid) `metadata.policies` appended for
@@ -829,7 +832,7 @@ class GcpIacPlugin:
         # Cloud Run / Cloud Scheduler / Pub-Sub event resources — the
         # planner already interpreted the loose `execution.trigger`
         # surface into structured `run.*` / `scheduler.*` / `ps.*` ops.
-        _emit_from_actions(resources, actions, cid)
+        _emit_from_actions(resources, actions, cid, base_labels)
         # The GCP sovereignty hook, where the data lands: every location an
         # emitted resource carries (a region the binding left to a default
         # included) and each gcp expose that names no region. A refusal is
@@ -2105,8 +2108,17 @@ def _emit_pubsub(
         }
 
 
+def _action_labels(action: Mapping[str, Any], base_labels: Mapping[str, str]) -> Dict[str, str]:
+    """The action's own labels with the contract's attribution labels over them."""
+    own = action.get("labels")
+    return {**(own if isinstance(own, Mapping) else {}), **base_labels}
+
+
 def _emit_from_actions(
-    resources: Dict[str, Any], actions: Iterable[Mapping[str, Any]], cid: str
+    resources: Dict[str, Any],
+    actions: Iterable[Mapping[str, Any]],
+    cid: str,
+    base_labels: Mapping[str, str],
 ) -> None:
     """Translate the planner's schedule / event ops into ``hashicorp/google`` resources.
 
@@ -2120,20 +2132,25 @@ def _emit_from_actions(
             continue
         op = action.get("op")
         if op == "run.ensure_service":
-            _emit_cloud_run(resources, action, cid)
+            _emit_cloud_run(resources, action, cid, base_labels)
         elif op == "scheduler.ensure_job":
             _emit_cloud_scheduler(resources, action, cid)
         elif op == "ps.ensure_topic":
-            _emit_planned_topic(resources, action, cid)
+            _emit_planned_topic(resources, action, cid, base_labels)
         elif op == "ps.ensure_subscription":
-            _emit_planned_subscription(resources, action, cid)
+            _emit_planned_subscription(resources, action, cid, base_labels)
         elif op == "iam.bind_bq_table":
             _emit_bq_table_iam(resources, action, cid)
         elif op == "composer.deploy_dag":
             _emit_composer_dag(resources, action, cid)
 
 
-def _emit_cloud_run(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
+def _emit_cloud_run(
+    resources: Dict[str, Any],
+    action: Mapping[str, Any],
+    cid: str,
+    base_labels: Mapping[str, str],
+) -> None:
     """``run.ensure_service`` → ``google_cloud_run_v2_service``."""
     name = action.get("service_name")
     region = action.get("region")
@@ -2175,8 +2192,7 @@ def _emit_cloud_run(resources: Dict[str, Any], action: Mapping[str, Any], cid: s
         "deletion_protection": False,
         "template": template,
     }
-    if action.get("labels"):
-        body["labels"] = action["labels"]
+    body["labels"] = _action_labels(action, base_labels)
     resources.setdefault("google_cloud_run_v2_service", {})[safe_ident(f"{cid}_{name}")] = body
 
 
@@ -2216,21 +2232,28 @@ def _emit_cloud_scheduler(resources: Dict[str, Any], action: Mapping[str, Any], 
     resources.setdefault("google_cloud_scheduler_job", {})[safe_ident(f"{cid}_{name}")] = body
 
 
-def _emit_planned_topic(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
+def _emit_planned_topic(
+    resources: Dict[str, Any],
+    action: Mapping[str, Any],
+    cid: str,
+    base_labels: Mapping[str, str],
+) -> None:
     """``ps.ensure_topic`` → ``google_pubsub_topic`` (the event-trigger topic)."""
     topic = action.get("topic")
     if not topic:
         return
     body: Dict[str, Any] = {"name": topic}
-    if action.get("labels"):
-        body["labels"] = action["labels"]
+    body["labels"] = _action_labels(action, base_labels)
     if action.get("message_retention_duration"):
         body["message_retention_duration"] = action["message_retention_duration"]
     resources.setdefault("google_pubsub_topic", {}).setdefault(safe_ident(f"{cid}_{topic}"), body)
 
 
 def _emit_planned_subscription(
-    resources: Dict[str, Any], action: Mapping[str, Any], cid: str
+    resources: Dict[str, Any],
+    action: Mapping[str, Any],
+    cid: str,
+    base_labels: Mapping[str, str],
 ) -> None:
     """``ps.ensure_subscription`` → ``google_pubsub_subscription`` (push to Cloud Run)."""
     subscription = action.get("subscription")
@@ -2250,8 +2273,7 @@ def _emit_planned_subscription(
         body["retain_acked_messages"] = bool(action["retain_acked_messages"])
     if action.get("filter"):
         body["filter"] = action["filter"]
-    if action.get("labels"):
-        body["labels"] = action["labels"]
+    body["labels"] = _action_labels(action, base_labels)
     push = action.get("push_config") or {}
     if push.get("push_endpoint"):
         push_config: Dict[str, Any] = {"push_endpoint": push["push_endpoint"]}

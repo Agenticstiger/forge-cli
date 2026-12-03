@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 import fluid_build
+from fluid_build.attribution.keys import tags_for
 from fluid_build.cli import _verify_athena
 from fluid_build.iac import build_module
 from fluid_build.iac.base import UnsupportedBindingError
@@ -308,7 +309,7 @@ class TestProductKey:
         assert key["enable_key_rotation"] is True
         assert key["deletion_window_in_days"] == 7
         assert key["policy"] == f"${{data.aws_iam_policy_document.{KEY}_policy.json}}"
-        assert key["tags"] == {"managed_by": "fluid", "fluid_contract": "retention_kms"}
+        assert key["tags"] == {"managed_by": "fluid", **tags_for("aws", _contract())}
         assert resources["aws_kms_alias"][KEY] == {
             "name": "alias/fluid/retention_kms/acme-lake",
             "target_key_id": f"${{aws_kms_key.{KEY}.key_id}}",

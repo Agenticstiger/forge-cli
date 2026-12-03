@@ -72,6 +72,7 @@ from typing import (
 )
 from urllib.parse import SplitResult, parse_qs, urlsplit, urlunsplit
 
+from ...attribution.keys import tags_for
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ...util.contract import builds_writing_expose, is_databricks_job_build
 from ...util.cron import unix_to_quartz
@@ -793,6 +794,8 @@ class _Build:
     product: str
     warehouse: str
     run_as_allowed: FrozenSet[str] = frozenset()
+    #: The cost-attribution tags the job carries (``attribution.keys``).
+    attribution: Mapping[str, str] = field(default_factory=dict)
     #: ``metadata.owner.email`` when it can receive mail: a job with no notifications emails it.
     owner_email: Optional[str] = None
 
@@ -881,6 +884,7 @@ def compile_dbt_jobs(
     compiled = CompiledJobs()
     builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
     product = job_product(contract)
+    attribution_tags = tags_for("databricks", contract, compute=True)
     for index, build in enumerate(contract.get("builds") or []):
         if not isinstance(build, Mapping) or not is_databricks_job_build(build):
             continue
@@ -892,6 +896,7 @@ def compile_dbt_jobs(
             product,
             warehouse,
             run_as_allowed,
+            attribution_tags,
             owner_email,
         )
         before = len(compiled.refusals)
@@ -1098,7 +1103,7 @@ def _emit_job(
     job: Dict[str, Any] = {
         "name": item.name,
         "max_concurrent_runs": 1,
-        "tags": {PRODUCT_TAG: item.product, BUILD_TAG: item.build_id},
+        "tags": {**item.attribution, PRODUCT_TAG: item.product, BUILD_TAG: item.build_id},
         "environment": [
             {
                 "environment_key": "dbt",

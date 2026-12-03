@@ -434,6 +434,25 @@ def _as_of_findings(exposes: Sequence[Any]) -> List[str]:
     return errors
 
 
+def _min_children_errors(where: str, relationship: Mapping[str, Any]) -> List[str]:
+    """``minChildren`` is a count, and a one-to-one relationship takes at most one."""
+    if "minChildren" not in relationship:
+        return []
+    value = relationship["minChildren"]
+    whole = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+    if isinstance(value, bool) or not whole or value < 0:
+        return [
+            f"{where}.minChildren: {value!r} is not a count. Write a whole number of 0 or more."
+        ]
+    if relationship.get("cardinality") == "one_to_one" and value > 1:
+        return [
+            f"{where}.minChildren: {value} is more than one, but a one-to-one relationship "
+            f"links each target row to at most one row. Write 0 or 1, or make the "
+            f"relationship many_to_one."
+        ]
+    return []
+
+
 def _relationship_findings(exposes: Sequence[Any]) -> Tuple[List[str], List[str]]:
     """Referential errors and entity-drift warnings for every ``semantics.relationships``."""
     errors: List[str] = []
@@ -495,6 +514,7 @@ def _relationship_findings(exposes: Sequence[Any]) -> Tuple[List[str], List[str]
                         declared_columns(target_expose),
                     )
                 )
+            found.extend(_min_children_errors(where, relationship))
             errors.extend(found)
             if found or target is None or len(from_columns) != 1 or len(to_columns) != 1:
                 continue
@@ -920,6 +940,123 @@ def _lifecycle_errors(
                 f"{where}.{member}", lifecycle.get(member), kinds, path, declared
             )
         )
+    errors.extend(_transition_errors(where, lifecycle, expose, path))
+    return errors
+
+
+def _shown_levels(levels: Sequence[str], limit: int = 10) -> str:
+    """The first *limit* levels of an enum, each escaped, and how many more there are."""
+    shown = ", ".join(repr(level) for level in levels[:limit])
+    rest = len(levels) - limit
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
+class _TransitionScope:
+    """What the transitions of one lifecycle are checked against, each enum read once."""
+
+    def __init__(self, lifecycle: Mapping[str, Any], expose: Mapping[str, Any], path: str):
+        self.path = path
+        self.declared = declared_columns(expose)
+        self.columns: Dict[str, Mapping[str, Any]] = {}
+        for entry in _schema_columns(expose):
+            self.columns.setdefault(entry["name"], entry)
+        self.marked: Dict[str, str] = {}
+        for member in ("endMarker", "currentFlag"):
+            pair = _column_value(lifecycle.get(member))
+            if pair is not None:
+                self.marked.setdefault(pair[0], member)
+        self._levels: Dict[str, Tuple[List[str], FrozenSet[str]]] = {}
+        self.first_with_move: Dict[Tuple[str, str, str], int] = {}
+
+    def levels(self, column: str) -> Tuple[List[str], FrozenSet[str]]:
+        """The values of *column*'s enum, in order and as a set."""
+        from fluid_build.data_rules._model import enum_values
+
+        if column not in self._levels:
+            listed = list(enum_values(self.columns[column]))
+            self._levels[column] = (listed, frozenset(listed))
+        return self._levels[column]
+
+
+def _transition_column_errors(at: str, column: str, scope: _TransitionScope) -> List[str]:
+    """The column of a transition is declared, is no marker's, and declares an enum."""
+    found = _column_errors(f"{at}.column", [column], scope.path, scope.declared)
+    if found:
+        return found
+    if column in scope.marked:
+        return [
+            f"{at}.column: {column!r} is the column {scope.marked[column]} names, which holds its "
+            f"value on one version alone, so a move rule for it contradicts the marker. "
+            f"Remove the transition, or name another column."
+        ]
+    if not scope.levels(column)[0]:
+        return [
+            f"{at}.column: {column!r} declares no enum, so the levels of a transition "
+            f"cannot be checked. Declare the column's enum in its validationRules."
+        ]
+    return []
+
+
+def _transition_ends(
+    at: str, transition: Mapping[str, Any], column: str, scope: _TransitionScope
+) -> Tuple[List[str], List[str]]:
+    """The levels of a transition that are values of the column's enum, and an error per other."""
+    levels, known = scope.levels(column)
+    ends: List[str] = []
+    errors: List[str] = []
+    for member in ("from", "to"):
+        if member not in transition:
+            continue
+        level = transition[member]
+        if isinstance(level, str) and nfc(level) in known:
+            ends.append(nfc(level))
+        else:
+            errors.append(
+                f"{at}.{member}: {level!r} is not a value of the enum of {column!r} "
+                f"({_shown_levels(levels)}). Name one of its values."
+            )
+    return ends, errors
+
+
+def _transition_move_errors(
+    at: str, index: int, column: str, ends: List[str], scope: _TransitionScope
+) -> List[str]:
+    """A move changes the value, and each move is listed once."""
+    if ends[0] == ends[1]:
+        return [
+            f"{at}: from and to are both {ends[0]!r}, and staying at its value is "
+            f"always allowed. List only the moves that change the value."
+        ]
+    key = (column, ends[0], ends[1])
+    first = scope.first_with_move.setdefault(key, index)
+    if first == index:
+        return []
+    return [
+        f"{at}: the move {ends[0]!r} to {ends[1]!r} of {column!r} is "
+        f"transitions[{first}]'s too. List each move once."
+    ]
+
+
+def _transition_errors(
+    where: str, lifecycle: Mapping[str, Any], expose: Mapping[str, Any], path: str
+) -> List[str]:
+    """The ``transitions`` of a lifecycle: declared enum columns, levels they list, real moves."""
+    transitions = lifecycle.get("transitions")
+    if not isinstance(transitions, list):
+        return []
+    scope = _TransitionScope(lifecycle, expose, path)
+    errors: List[str] = []
+    for index, transition in enumerate(transitions):
+        column = transition.get("column") if isinstance(transition, Mapping) else None
+        if not isinstance(column, str):
+            continue
+        at = f"{where}.transitions[{index}]"
+        found = _transition_column_errors(at, column, scope)
+        if not found:
+            ends, found = _transition_ends(at, transition, column, scope)
+            if len(ends) == 2:
+                found.extend(_transition_move_errors(at, index, column, ends, scope))
+        errors.extend(found)
     return errors
 
 

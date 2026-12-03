@@ -236,3 +236,21 @@ class TestHelperFunctions:
     def test_filter_by_type(self):
         result = filter_actions_by_type(self._actions(), ActionType.PROVISION_DATASET)
         assert len(result) == 2
+
+
+def test_every_target_carries_the_registry_keys_the_attribution_block_lists():
+    """actions[].labels and the plan's attribution block name the same keys, hash included."""
+    from fluid_build.attribution.keys import tags_for, use_environment
+
+    parser = ProviderActionParser()
+    contract = {"id": "Gold.Orders", "metadata": {"domain": "Retail Ops"}}
+    for platform, cloud in (("aws", "aws"), ("snowflake", "snowflake"), ("gcp", "gcp")):
+        with use_environment("prod"):
+            labels = parser._extract_labels(contract, {}, provider=platform)
+            expected = tags_for(cloud, contract)
+        for key, value in expected.items():
+            assert labels[key] == value, (platform, key)
+    with use_environment("prod"):
+        local = parser._extract_labels(contract, {}, provider="local")
+    assert local["fluid_product_hash"] == tags_for("aws", contract)["fluid_product_hash"]
+    assert local["fluid_env"] == "prod"

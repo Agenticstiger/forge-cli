@@ -174,6 +174,7 @@ def build_manifest(
     contract_id: str = "",
     generator: str = "fluid bundle",
     source: Optional[Mapping[str, Any]] = None,
+    attribution: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute ``MANIFEST.json`` contents for a set of files.
 
@@ -190,6 +191,11 @@ def build_manifest(
     metadata about the bundle, not bundle content, so it is deliberately
     OUTSIDE the merkle root — the digest still identifies the resolved contract
     alone.
+
+    ``attribution`` (optional) is the cost-attribution block
+    (:func:`fluid_build.attribution.block.build_attribution_block`): the keys every billable
+    resource carries and which resources cannot carry them. Like ``source`` it is derived
+    from the contract and sits outside the merkle root, so adding it moves no digest.
     """
     per_file: Dict[str, str] = {}
     for path in sorted(files.keys()):
@@ -204,6 +210,8 @@ def build_manifest(
     }
     if source is not None:
         manifest["source"] = dict(source)
+    if attribution is not None:
+        manifest["attribution"] = dict(attribution)
     return manifest
 
 
@@ -383,7 +391,9 @@ def build_bundle_tgz(
 
     Returns the merkle root digest (``sha256:...``) — the same value
     downstream stages compare against when verifying the bundle.
-    ``source`` is recorded in ``MANIFEST.json`` (see :func:`build_manifest`).
+    ``source`` is recorded in ``MANIFEST.json`` (see :func:`build_manifest`). The bundle carries
+    no attribution block: its bytes and digest must not depend on the environment of the
+    machine that built it (``fluid generate artifacts`` writes the block).
     ``dbt_projects`` maps a build id to its dbt project's files (path relative
     to the project, raw bytes), packed under ``sources/dbt/<build id>/`` as they
     are (``fluid bundle`` reads them with

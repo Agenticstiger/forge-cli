@@ -262,11 +262,16 @@ class ProviderActionParser:
             sanitized = re.sub(r"[^a-z0-9_-]", "_", str(value).lower())
             return sanitized[:63] if sanitized else ""
 
-        labels = {}
+        from ...attribution.keys import CLOUDS, tags_for
+
+        # Every target carries the registry's key set under its own cloud's rules, the same keys
+        # the plan's attribution block lists. A target that is no cloud (local, a stream) takes
+        # the AWS rule: values as written, lower-case keys.
+        cloud = "gcp" if is_gcp_target else (platform_lc if platform_lc in CLOUDS else "aws")
+        attribution = dict(tags_for(cloud, contract))
+        labels: Dict[str, str] = {}
 
         # Contract-level labels
-        if contract.get("id"):
-            labels["fluid_contract_id"] = sanitize_label_value(contract["id"])
         if contract.get("name"):
             labels["fluid_contract_name"] = sanitize_label_value(contract["name"])
 
@@ -275,8 +280,6 @@ class ProviderActionParser:
             labels["fluid_layer"] = sanitize_label_value(metadata["layer"])
         if metadata.get("productType"):
             labels["fluid_product_type"] = sanitize_label_value(metadata["productType"])
-        if metadata.get("domain"):
-            labels["fluid_domain"] = sanitize_label_value(metadata.get("domain", ""))
         if metadata.get("owner", {}).get("team"):
             labels["fluid_team"] = sanitize_label_value(metadata["owner"]["team"])
 
@@ -323,6 +326,8 @@ class ProviderActionParser:
             if safe_tag:
                 labels[f"policy_{safe_tag}"] = "true"
 
+        # Last, so a label the contract writes never replaces a key.
+        labels.update(attribution)
         return labels
 
     def build_dependency_graph(self, actions: List[ProviderAction]) -> Dict[str, Any]:

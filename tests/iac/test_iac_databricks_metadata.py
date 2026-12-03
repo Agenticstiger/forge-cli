@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.iac import IAC_PLUGINS, build_module
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers import databricks as dbx
@@ -79,7 +80,11 @@ def _contract() -> Dict[str, Any]:
     }
 
 
+ATTRIBUTION = tags_for(
+    "databricks", {"id": "tower.tickets", "domain": "network-operations"}, legacy=False
+)
 IDENTITY = {
+    **ATTRIBUTION,
     "fluid_product_id": "tower.tickets",
     "fluid_product_name": "Tower maintenance tickets",
     "fluid_domain": "network-operations",
@@ -241,7 +246,7 @@ class TestProductTags:
         del contract["exposes"][0]["version"]
         (tags,) = _tags(_module(contract), "tables").values()
         assert tags == {
-            "fluid_product_id": "tower.tickets",
+            **tags_for("databricks", {"id": "tower.tickets"}, legacy=False),
             "fluid_product_name": "Tower maintenance tickets",
             "fluid_version": "0.7.7",
         }

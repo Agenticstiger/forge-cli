@@ -83,7 +83,7 @@ def enum_values(column: Mapping[str, Any]) -> Tuple[str, ...]:
     literal is refused only when neither reading lists it. A value written as a quoted string
     is read as SQL reads one, so ``'a, b'`` is one value and ``'O''Brien'`` is ``O'Brien``;
     a list with no quoted value reads as it always has."""
-    values: List[str] = []
+    values: Dict[str, None] = {}
     for rule in as_list(column.get("validationRules")):
         if not isinstance(rule, Mapping) or str(rule.get("type") or "").strip().lower() != "enum":
             continue
@@ -91,9 +91,7 @@ def enum_values(column: Mapping[str, Any]) -> Tuple[str, ...]:
         if not isinstance(constraint, str):
             continue
         for part in read_enum_list(constraint) + read_enum_list(constraint, "|,"):
-            part = nfc(part)
-            if part not in values:
-                values.append(part)
+            values.setdefault(nfc(part), None)
     return tuple(values)
 
 

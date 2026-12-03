@@ -31,6 +31,7 @@ import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
+from fluid_build.attribution.keys import KEY_PRODUCT_ID
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.quality_engine import (
     QualityCheckResult,
@@ -51,7 +52,7 @@ TABLES_PATH = "/api/2.1/unity-catalog/tables"
 
 #: The table tag ``fluid apply`` puts a product's id in (``iac/providers/databricks.py``
 #: ``_PRODUCT_TAGS``); a reference to another product finds its table by it.
-PRODUCT_TAG = "fluid_product_id"
+PRODUCT_TAG = KEY_PRODUCT_ID
 WAREHOUSES_PATH = "/api/2.0/sql/warehouses"
 
 

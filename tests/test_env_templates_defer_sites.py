@@ -38,6 +38,10 @@ DEFERRING_CALLERS = {
 #: Modules that name the mode itself.
 MODE_USERS = {
     "_contract_loader.py": "defines the deferring resolver the callers above use",
+    "cli/_common.py": (
+        "the cost-attribution block of fluid plan and generate artifacts reads the contract as "
+        "fluid apply renders it, and an unset variable makes the block say the emitter refused"
+    ),
     "forge/core/artifact_fanout.py": (
         "generate artifacts runs where the bundle is built, which need not hold the deploy "
         "environment's variables; fluid apply renders the same contract strictly"

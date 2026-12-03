@@ -60,6 +60,8 @@ from typing import (
 
 import yaml
 
+from ...attribution.carriers import FIELD_PARAMETERS, LEGACY_EXEMPT, carrier_field
+from ...attribution.keys import KEY_DOMAIN, KEY_PRODUCT_ID, LEGACY_SPELLINGS, tags_for
 from ...providers._iceberg_catalog import (
     FAMILY_UNKNOWN,
     binding_catalog_kind,
@@ -223,7 +225,11 @@ _CATALOG_ID_CACHE: Dict[str, str] = {}
 #: The Glue table parameter naming the product a table was made for. :func:`_emit_glue`
 #: sets it on every table it creates, whatever the contract's size, and
 #: :meth:`AwsIacPlugin.table_made_by_forge` reads it.
-PRODUCT_ID_PARAMETER = "fluid_product_id"
+PRODUCT_ID_PARAMETER = KEY_PRODUCT_ID
+
+#: The Glue table parameter holding the contract's YAML. It shares its name with the
+#: deprecated ``fluid_contract`` tag, which a table cannot carry beside it, so the record wins.
+CONTRACT_RECORD_PARAMETER = "fluid_contract"
 
 #: A top-level ``id:`` line of the contract YAML :func:`_emit_glue` records in a table's
 #: ``fluid_contract`` parameter (``yaml.safe_dump``: a top-level key starts its line).
@@ -261,7 +267,7 @@ def _named_product(parameters: Mapping[str, Any]) -> Optional[str]:
     if PRODUCT_ID_PARAMETER in parameters:
         named = parameters.get(PRODUCT_ID_PARAMETER)
     else:
-        named = _recorded_product_id(parameters.get("fluid_contract"))
+        named = _recorded_product_id(parameters.get(CONTRACT_RECORD_PARAMETER))
     return named if isinstance(named, str) and named else None
 
 
@@ -586,6 +592,45 @@ def _placement(resolution: PackagingResolution, exposure: Mapping[str, Any]) -> 
     )
 
 
+#: The deprecated spellings AWS tags carry (``fluid_build.attribution.keys``).
+_LEGACY_AWS_KEYS = frozenset(s.key for s in LEGACY_SPELLINGS if s.cloud == "aws")
+
+
+def _stamp_attribution(resources: Dict[str, Any], attribution: Mapping[str, str]) -> None:
+    """Make every resource that can carry the cost-attribution keys carry all of them.
+
+    The emitters write the keys where they build a resource's tags; this pass covers the ones
+    that take their tags from a planned action or build them apart from the product's tags. A
+    Glue table carries them in its ``parameters``, where ``fluid_contract`` already holds the
+    recorded contract (or nothing, for a contract too large to record) and is never the tag.
+    """
+    for resource_type, bodies in resources.items():
+        field_name = carrier_field("aws", resource_type)
+        if field_name is None or not isinstance(bodies, Mapping):
+            continue
+        for body in bodies.values():
+            if not isinstance(body, dict):
+                continue
+            held = body.get(field_name)
+            if held is None:
+                held = body[field_name] = {}
+            if not isinstance(held, dict):
+                continue
+            for key, value in attribution.items():
+                if field_name == FIELD_PARAMETERS:
+                    # A Glue table never carried the deprecated spellings, and its
+                    # ``fluid_product_id`` stays the id as written (``table_made_by_forge``
+                    # matches on it), so the table's own value is never replaced.
+                    if key in _LEGACY_AWS_KEYS:
+                        continue
+                    held.setdefault(key, value)
+                else:
+                    held[key] = value
+            if resource_type in LEGACY_EXEMPT["aws"]:
+                for key in _LEGACY_AWS_KEYS:
+                    held.pop(key, None)
+
+
 def _tags_for(base: Mapping[str, str], placement: _Placement) -> Dict[str, str]:
     """Contract tags plus ``fluid_pool`` when a packaging pool is in scope.
 
@@ -723,7 +768,8 @@ class AwsIacPlugin:
     ) -> Dict[str, Any]:
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
-        base_tags = {"managed_by": "fluid", "fluid_contract": cid}
+        attribution = tags_for("aws", contract)
+        base_tags = {"managed_by": "fluid", **attribution}
         packaging = resolve_packaging(contract)
         # forge Spark builds (``aws_ingest``): their artifacts, log groups, roles and
         # runtime, and which exposes they write. Empty without one.
@@ -821,6 +867,7 @@ class AwsIacPlugin:
         # on Redshift external schemas / planned-action resources don't
         # carry by value. See :func:`_wire_aws_deps`.
         _wire_aws_deps(resources, cid)
+        _stamp_attribution(resources, attribution)
         return resources
 
     def emit_data(
@@ -1493,7 +1540,13 @@ def _emit_glue(
         if product_type:
             parameters["fluid_product_type"] = str(product_type)
         if domain:
-            parameters["fluid_domain"] = str(domain)
+            parameters[KEY_DOMAIN] = str(domain)
+        # The cost-attribution keys (``attribution/keys.py``). ``fluid_contract`` stays the
+        # recorded contract below, and the product id stays as written, which
+        # ``table_made_by_forge`` matches.
+        for key, value in tags_for("aws", contract).items():
+            if key not in (KEY_PRODUCT_ID, CONTRACT_RECORD_PARAMETER, *_LEGACY_AWS_KEYS):
+                parameters[key] = value
         if version:
             parameters["fluid_version"] = str(version)
         # The packaging pool id, alongside the other ``fluid_*`` catalog
@@ -1525,7 +1578,7 @@ def _emit_glue(
         try:
             fluid_yaml = yaml.safe_dump(dict(contract), sort_keys=False)
             if len(fluid_yaml) <= 50_000:
-                parameters["fluid_contract"] = fluid_yaml
+                parameters[CONTRACT_RECORD_PARAMETER] = fluid_yaml
         except Exception:  # noqa: BLE001 — best-effort, drop on yaml error
             pass
 
@@ -4589,7 +4642,7 @@ def _storage_by_bucket(
             _BucketStorage(
                 bucket=str(bucket),
                 bucket_key=safe_ident(f"{cid}_{bucket}"),
-                tags=_tags_for({"managed_by": "fluid", "fluid_contract": cid}, placement),
+                tags=_tags_for({"managed_by": "fluid", **tags_for("aws", contract)}, placement),
             ),
         )
         state.add(label, loc, retention, encryption)

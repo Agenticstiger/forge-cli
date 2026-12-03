@@ -11,6 +11,8 @@ Mirrors GCP's label extraction approach for Snowflake tags and metadata.
 import re
 from typing import Any, Dict
 
+from fluid_build.attribution.keys import tags_for
+
 
 def extract_snowflake_tags(contract: Dict[str, Any], exposure: Dict[str, Any]) -> Dict[str, str]:
     """
@@ -53,8 +55,9 @@ def extract_snowflake_tags(contract: Dict[str, Any], exposure: Dict[str, Any]) -
         return str(value)[:256]
 
     # 1. Contract-level metadata
-    if contract.get("id"):
-        tags["FLUID_CONTRACT_ID"] = sanitize_tag_value(contract["id"])
+    # The cost-attribution key set (product id and hash, environment, domain) comes from the
+    # registry, with the deprecated contract-id spelling it still carries.
+    attribution = tags_for("snowflake", contract)
     if contract.get("name"):
         tags["FLUID_CONTRACT_NAME"] = sanitize_tag_value(contract["name"])
 
@@ -63,8 +66,6 @@ def extract_snowflake_tags(contract: Dict[str, Any], exposure: Dict[str, Any]) -
         tags["FLUID_LAYER"] = sanitize_tag_value(metadata["layer"])
     if metadata.get("productType"):
         tags["FLUID_PRODUCT_TYPE"] = sanitize_tag_value(metadata["productType"])
-    if metadata.get("domain"):
-        tags["FLUID_DOMAIN"] = sanitize_tag_value(metadata.get("domain", ""))
     if metadata.get("owner", {}).get("team"):
         tags["FLUID_TEAM"] = sanitize_tag_value(metadata["owner"]["team"])
 
@@ -124,4 +125,6 @@ def extract_snowflake_tags(contract: Dict[str, Any], exposure: Dict[str, Any]) -
         if safe_tag:
             tags[f"SOVEREIGNTY_{safe_tag}"] = "true"
 
+    # Last, so a label the contract writes (``labels:``, a policy) never replaces a key.
+    tags.update(attribution)
     return tags

@@ -13,6 +13,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.providers._planner_base import BasePlanner
 from fluid_build.util.contract import is_externally_run_build
 from fluid_build.util.env_templates import render_text
@@ -752,10 +753,7 @@ def _get_resource_tags(contract: Mapping[str, Any]) -> Dict[str, str]:
     Returns:
         Dictionary of tags for AWS resources
     """
-    tags = {}
-
-    if contract.get("id"):
-        tags["fluid:contract:id"] = contract["id"]
+    tags: Dict[str, str] = {}
 
     if contract.get("name"):
         tags["fluid:contract:name"] = contract["name"]
@@ -783,6 +781,8 @@ def _get_resource_tags(contract: Mapping[str, Any]) -> Dict[str, str]:
     for key, value in custom_tags.items():
         tags[key] = str(value)
 
+    # The cost-attribution keys last: a contract's own tags never replace them.
+    tags.update(tags_for("aws", contract))
     return tags
 
 

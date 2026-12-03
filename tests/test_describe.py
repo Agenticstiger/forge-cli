@@ -27,6 +27,7 @@ _EXPECTED_KEYS = {
     "provider_engine_compatibility",
     "capabilities",
     "commands",
+    "attribution",
     "warnings",
 }
 
@@ -120,3 +121,22 @@ def test_cli_without_self_flag_returns_usage(capsys: pytest.CaptureFixture[str])
     rc = describe_cmd.run(Namespace(describe_self=False, as_json=False))
     assert rc == 1
     assert "Usage:" in capsys.readouterr().out
+
+
+def _walk_options(node):
+    yield from node.get("options", [])
+    for sub in node.get("subcommands", {}).values():
+        yield from _walk_options(sub)
+
+
+def test_a_flag_hidden_from_help_is_marked_hidden_and_never_shows_the_argparse_sentinel() -> None:
+    """``--estimate-cost`` uses ``help=argparse.SUPPRESS``; a UI built from describe must not
+    receive that sentinel as help text."""
+    tree = self_describe()["commands"]
+    everything = list(_walk_options(tree))
+    assert all(o["help"] != "==SUPPRESS==" for o in everything)
+    assert "==SUPPRESS==" not in json.dumps(tree)
+    estimate = [o for o in everything if "--estimate-cost" in o["names"]]
+    assert estimate and all(o["hidden"] is True and o["help"] == "" for o in estimate)
+    validate_env = [o for o in tree["subcommands"]["validate"]["options"] if "--env" in o["names"]]
+    assert validate_env and all(o["hidden"] is False for o in validate_env)

@@ -1652,6 +1652,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_privacy": (
+        [
+            "Name an expose and a column the contract declares in the privacy block, and list "
+            + "each sensitive column once",
+            "Give maxRho as a number above 0 and at most 1",
+        ],
+        "validate",
+    ),
     "contract_data_rules": (
         [
             "Fix the rule the message names: invariants, identifier formats, placeholders and "
@@ -1822,6 +1830,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
     "contract_data_rules": _VERBOSE,
+    "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
     "contract_overlay": "fluid validate contract.fluid.yaml --offline --env prod",

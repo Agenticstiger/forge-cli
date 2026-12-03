@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import IAC_PLUGINS, build_module, cutover, provider_match, runner
@@ -485,6 +486,8 @@ class TestSovereigntyOnEmit:
 
 
 # ── governance tags ─────────────────────────────────────────────────────────
+#: The cost-attribution tags every table of ``_contract()`` carries (never its schema).
+ATTRIBUTION_TAGS = tags_for("databricks", {"id": "sales.orders", "name": "Orders"}, legacy=False)
 SCHEMA_TAGS = {
     "cost_center": "cx-001",
     "data_classification": "confidential",
@@ -496,6 +499,7 @@ SCHEMA_TAGS = {
 #: The product's own tags on the table, from ``_contract()``'s id, name and fluidVersion
 #: (the rest of them: test_iac_databricks_metadata.py).
 PRODUCT_TAGS = {
+    **ATTRIBUTION_TAGS,
     "fluid_product_id": "sales.orders",
     "fluid_product_name": "Orders",
     "fluid_version": "0.7.6",
@@ -655,7 +659,8 @@ class TestGovernanceTags:
         contract = _contract()
         contract["labels"] = {f"k{i:03d}": "v" for i in range(50 - len(PRODUCT_TAGS))}
         doc = _module(contract)
-        assert len(_tags_on(doc, "schemas")) == 47 and len(_tags_on(doc, "tables")) == 50
+        assert len(_tags_on(doc, "schemas")) == 50 - len(PRODUCT_TAGS)
+        assert len(_tags_on(doc, "tables")) == 50
 
     def test_the_table_alone_over_the_cap_is_refused_once(self):
         contract = _contract()

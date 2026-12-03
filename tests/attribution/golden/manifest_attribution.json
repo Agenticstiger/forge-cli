@@ -1,0 +1,114 @@
+{
+  "$schema": "https://agenticstiger.github.io/forge_docs/schemas/attribution-1.json",
+  "clouds": {
+    "aws": {
+      "legacy": {
+        "fluid:contract:id": "analytics.web.pageviews",
+        "fluid:contract_id": "analytics.web.pageviews",
+        "fluid_contract": "analytics_web_pageviews"
+      },
+      "status": "emitted",
+      "values": {
+        "fluid_domain": "Analytics",
+        "fluid_env": "prod",
+        "fluid_product_hash": "73815b17b198",
+        "fluid_product_id": "analytics.web.pageviews"
+      }
+    }
+  },
+  "deprecated": {
+    "keptFor": "two minor releases after the release that adds the attribution keys",
+    "keys": {
+      "aws": [
+        "fluid_contract",
+        "fluid:contract:id",
+        "fluid:contract_id"
+      ],
+      "databricks": [
+        "fluid_product"
+      ],
+      "gcp": [
+        "fluid_contract",
+        "fluid_contract_id",
+        "fluid-contract-id"
+      ],
+      "snowflake": [
+        "FLUID_CONTRACT_ID"
+      ]
+    },
+    "note": "The contract-id keys forge wrote before the attribution registry (fluid_contract, fluid:contract:id, fluid:contract_id, fluid_contract_id, fluid-contract-id, FLUID_CONTRACT_ID, fluid_product) are deprecated: fluid_product_id and fluid_product_hash replace them, and each cloud keeps its old spelling for two minor releases after the release that adds the attribution keys."
+  },
+  "keys": [
+    "fluid_product_id",
+    "fluid_product_hash",
+    "fluid_env",
+    "fluid_domain"
+  ],
+  "product": {
+    "fluid_domain": "Analytics",
+    "fluid_env": "prod",
+    "fluid_product_hash": "73815b17b198",
+    "fluid_product_id": "analytics.web.pageviews"
+  },
+  "resources": [
+    {
+      "address": "aws_glue_catalog_table.analytics_web_pageviews_web_analytics_pageviews",
+      "carrier": "parameters",
+      "missing": [],
+      "provider": "aws",
+      "tags": {
+        "fluid_domain": "Analytics",
+        "fluid_env": "prod",
+        "fluid_product_hash": "73815b17b198",
+        "fluid_product_id": "analytics.web.pageviews"
+      },
+      "type": "aws_glue_catalog_table"
+    },
+    {
+      "address": "aws_s3_bucket.analytics_web_pageviews_acme_web_analytics_lake",
+      "carrier": "tags",
+      "missing": [],
+      "provider": "aws",
+      "tags": {
+        "fluid_domain": "Analytics",
+        "fluid_env": "prod",
+        "fluid_product_hash": "73815b17b198",
+        "fluid_product_id": "analytics.web.pageviews"
+      },
+      "type": "aws_s3_bucket"
+    }
+  ],
+  "uncarried": [
+    {
+      "address": "aws_glue_catalog_database.analytics_web_pageviews_web_analytics",
+      "provider": "aws",
+      "reason": "a Glue database is free of charge and so never a line of the bill; its tables carry the keys",
+      "type": "aws_glue_catalog_database"
+    },
+    {
+      "address": "aws_lakeformation_permissions.analytics_web_pageviews_lf_grant_pageviews_0",
+      "provider": "aws",
+      "reason": "the service has no tagging API for it",
+      "type": "aws_lakeformation_permissions"
+    },
+    {
+      "address": "aws_lakeformation_permissions.analytics_web_pageviews_lf_grant_pageviews_1",
+      "provider": "aws",
+      "reason": "the service has no tagging API for it",
+      "type": "aws_lakeformation_permissions"
+    },
+    {
+      "address": "aws_lakeformation_resource.analytics_web_pageviews_lf_loc_acme_web_analytics_lake_curated_web_analytics_pageviews",
+      "provider": "aws",
+      "reason": "the service has no tagging API for it",
+      "type": "aws_lakeformation_resource"
+    },
+    {
+      "address": "aws_s3_bucket_policy.analytics_web_pageviews_lf_bucket_policy_acme_web_analytics_lake",
+      "provider": "aws",
+      "reason": "configures a resource that carries the keys itself; it is not billed on its own",
+      "type": "aws_s3_bucket_policy"
+    }
+  ],
+  "version": "1.0"
+}

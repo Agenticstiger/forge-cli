@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set
 
+from fluid_build.attribution.keys import command_environment, environment_scoped
+
 from .._console import _redact_str
 from .._errors import FluidUserError
 from ..observability.secret_redactor import redact_secret_text
@@ -212,6 +214,7 @@ def register(subparsers: argparse._SubParsersAction):
 
 
 @_traced_stage("diff")
+@environment_scoped(command_environment)
 def run(args, logger: logging.Logger) -> int:
     try:
         # F1 / F6: validate every operator-supplied path argument
