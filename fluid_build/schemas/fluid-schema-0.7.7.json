@@ -378,6 +378,10 @@
     "packaging": {
       "$ref": "#/$defs/packaging",
       "description": "NEW in v0.7.6: Contract-wide packaging default — declarative container ownership (isolated = this product creates and owns its infrastructure containers; shared = containers are pre-existing, platform-owned pools the product writes into but does not own). Overridable per exposure via binding.packaging. An ABSENT block means legacy behavior: the IaC emit is byte-identical to pre-packaging releases."
+    },
+    "privacy": {
+      "$ref": "#/$defs/privacyPolicy",
+      "description": "NEW in v0.7.7 (preview): The owner's rules for any release of this product's records: the privacy unit, the most total privacy loss a release may state, whether a release must hold a formal differential privacy guarantee, the smallest cell an output-checked release may publish, and the columns no release may publish outside the formal guarantee. Every rule only tightens forge's own defaults, except `formalDpRequired: false`, the owner's explicit opt-in to an output-checked release. An ABSENT block leaves the defaults in force."
     }
   },
   "$defs": {
@@ -7656,6 +7660,35 @@
                   "currentFlag": {
                     "$ref": "#/$defs/columnValue",
                     "description": "The column holds value on exactly one version of each entity: its last one (a current-row indicator)."
+                  },
+                  "transitions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "NEW in v0.7.7 (preview): The moves a tracked categorical column may make from one version of an entity to the next, as allowed (from, to) pairs. A column named here moves only along a listed pair between consecutive versions, and staying at its value is always allowed. Every level named is a value of the column's enum, and each move is listed once.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "column",
+                        "from",
+                        "to"
+                      ],
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "A column of the expose that declares an enum."
+                        },
+                        "from": {
+                          "type": "string",
+                          "description": "A value of the column's enum: the level it holds on a version."
+                        },
+                        "to": {
+                          "type": "string",
+                          "description": "A value of the column's enum: the level it may hold on the next version."
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -8041,6 +8074,12 @@
           "type": "string",
           "minLength": 1,
           "description": "A DATE or TIMESTAMP column of this expose; the relationship reaches the version valid on it."
+        },
+        "minChildren": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "NEW in v0.7.7 (preview): The least number of rows of the declaring expose (the many side) that each row of the target expose has. 0 (the default) allows a target row with none, 1 says every target row has at least one (every parent has a child). Against a target with a validity window the count is over the declaring rows linked to the entity. A one_to_one relationship takes at most 1."
         }
       },
       "examples": [
@@ -8717,6 +8756,77 @@
             "$ref": "#/$defs/identifier"
           },
           "description": "Which output ports this consumer reads. Absent = all exposes."
+        }
+      }
+    },
+    "privacyColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expose",
+        "column"
+      ],
+      "properties": {
+        "expose": {
+          "$ref": "#/$defs/identifier",
+          "description": "The exposeId of the expose that holds the column."
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A column the expose's contract.schema declares."
+        }
+      }
+    },
+    "privacyPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "NEW in v0.7.7 (preview): The owner's privacy rules for releases of this product's records. Each member tightens a default, except `formalDpRequired: false`, which opts in to an output-checked release. The rules name exposes and columns only, never a count of records. fluid validate checks the exposes and columns the block names; fluid profile does not read the block yet.",
+      "properties": {
+        "unit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expose"
+          ],
+          "description": "NEW in v0.7.7 (preview): The privacy unit, the entity whose presence a release hides. One row of `expose` is one entity; with `key`, an entity owns every row that holds its value of that column. A private release names this unit.",
+          "properties": {
+            "expose": {
+              "$ref": "#/$defs/identifier",
+              "description": "The exposeId of the expose whose one row is one entity."
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A column of `expose` that identifies the entity, when one entity spans several rows."
+            }
+          }
+        },
+        "maxRho": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "NEW in v0.7.7 (preview): The most total privacy loss, zero-concentrated (rho), that one release may state. Above 0 and at most 1, the ceiling forge applies to every release; 0.25 or less is usual. Absent: the ceiling of 1."
+        },
+        "formalDpRequired": {
+          "type": "boolean",
+          "default": true,
+          "description": "NEW in v0.7.7 (preview): Whether every release must hold a formal differential privacy guarantee. True (the default) refuses an output-checked release, which holds none. False lets the owner opt in to one, and its record and statement then say so."
+        },
+        "minimumCell": {
+          "type": "integer",
+          "minimum": 10,
+          "default": 10,
+          "description": "NEW in v0.7.7 (preview): The fewest records a cell of an output-checked release may hold and still be published. At least 10, the default output check's threshold."
+        },
+        "sensitiveColumns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/privacyColumn"
+          },
+          "description": "NEW in v0.7.7 (preview): Columns that leave only under the formal guarantee: an output-checked release publishes nothing about them, and a table that holds one is never copied whole. Each column is listed once."
         }
       }
     }
