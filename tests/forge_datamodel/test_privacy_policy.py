@@ -23,6 +23,7 @@ import yaml
 import fluid_build.cli as cli_mod
 from fluid_build.cli.validate import run as validate_run
 from fluid_build.forge_datamodel.privacy_policy import validate_privacy_block
+from fluid_build.forge_datamodel.semantics_builder import declared_columns
 from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = pytest.mark.unit
@@ -218,16 +219,13 @@ class TestSemanticCheck:
         assert "exposes['mem\\u202ebers\\nok']" in error
 
     def test_each_expose_columns_are_read_once(self, monkeypatch):
-        import fluid_build.forge_datamodel.privacy_policy as module
-
         calls = []
-        real = module.declared_columns
 
         def counting(expose):
             calls.append(expose["exposeId"])
-            return real(expose)
+            return declared_columns(expose)
 
-        monkeypatch.setattr(module, "declared_columns", counting)
+        monkeypatch.setattr("fluid_build.forge_datamodel.privacy_policy.declared_columns", counting)
         contract = _contract()
         contract["privacy"]["sensitiveColumns"] = [
             {"expose": "members", "column": f"col_{i}"} for i in range(200)
