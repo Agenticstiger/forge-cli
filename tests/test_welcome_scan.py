@@ -32,13 +32,14 @@ def isolate_home(tmp_path, monkeypatch):
     yield fake_home
 
 
-def test_welcome_scan_returns_findings(tmp_path: Path):
-    """The fixture lifts the budget, so the reported wall-clock here is the probes' latency
-    on whatever runner this is, not the cap. The cap is pinned in
-    ``test_welcome_scan_budget.py``."""
+def test_welcome_scan_returns_findings_without_a_hung_probe(tmp_path: Path):
+    """The fixture lifts the budget to 60 s, so the wall-clock here is the probes' own
+    latency, cold imports included, on whatever runner this is: about 1.7 s on a loaded CI
+    worker. The bound only catches a probe that hangs. The 1.0 s cap is pinned in
+    ``test_welcome_scan_budget.py``, which runs the scan at its real budget."""
     findings = run_welcome_scan(start=tmp_path)
     assert isinstance(findings, WelcomeFindings)
-    assert findings.scan_duration_ms >= 0
+    assert findings.scan_duration_ms < 10_000
 
 
 def test_welcome_scan_detects_workspace(tmp_path: Path):
