@@ -1,24 +1,27 @@
 name: Docs Reminder
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize]
     branches: [main]
 
-permissions:
-  pull-requests: write
-  issues: write
+permissions: {}
 
 jobs:
   check-docs:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read  # check out the base revision's script
+      pull-requests: read  # list the changed files
+      issues: write  # add or remove the needs-docs label and post the reminder
     steps:
-      # Safe with pull_request_target: with no ref, checkout fetches the base
-      # branch's own revision, never the PR head, and the job only reads PR
-      # metadata and updates labels/comments through the GitHub API.
+      # The reminder runs the script as it is on the base revision, never a copy the pull
+      # request changed. A pull request from a fork gets a read-only token on this event,
+      # so the script logs a notice and skips (scripts/docs_reminder.js).
       - name: Checkout base revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - name: Check for documentation reference

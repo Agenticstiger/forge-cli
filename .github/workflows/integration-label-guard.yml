@@ -2,26 +2,28 @@
 #
 # When a PR carrying `ci:integration-live` or `ci:integration-emulated`
 # receives a new push, this strips that label so a maintainer must
-# deliberately re-apply it after reviewing the new commits — the
+# deliberately re-apply it after reviewing the new commits: the
 # GitHub-native equivalent of Prow invalidating `/ok-to-test` on every push.
 #
-# Uses `pull_request_target` (NOT `pull_request`) because a fork PR's
-# `pull_request` GITHUB_TOKEN is read-only and cannot remove a label. This
-# is safe: NO pull-request code is checked out or executed — the job only
-# calls the GitHub labels API. Audited into the actionlint.yml allowlist.
+# Runs on `pull_request`. NO pull-request code is checked out or executed:
+# the job only calls the GitHub labels API. A pull request from a fork gets a
+# read-only token on this event and cannot have a label removed, so the job
+# logs a notice and leaves it. That leaves no gap: a fork's `pull_request` run
+# of either lane gets no repository or environment secret and no OIDC token.
 name: Integration label guard
 
 on:
-  pull_request_target:
+  pull_request:
     types: [synchronize]
 
-permissions:
-  pull-requests: write
+permissions: {}
 
 jobs:
   strip-label:
     name: Strip integration gate labels on new commits
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write  # remove the integration labels
     if: >-
       contains(github.event.pull_request.labels.*.name, 'ci:integration-live') ||
       contains(github.event.pull_request.labels.*.name, 'ci:integration-emulated')
@@ -29,6 +31,14 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
+            const repo = `${context.repo.owner}/${context.repo.repo}`;
+            if (context.payload.pull_request.head?.repo?.full_name !== repo) {
+              core.notice(
+                'Integration labels left in place: a fork\'s token cannot remove them. ' +
+                'A fork\'s run of either lane gets no secret.'
+              );
+              return;
+            }
             for (const name of ['ci:integration-live', 'ci:integration-emulated']) {
               try {
                 await github.rest.issues.removeLabel({
@@ -38,7 +48,7 @@ jobs:
                   name,
                 });
                 core.notice(
-                  `Stripped ${name} after a new push — a maintainer must ` +
+                  `Stripped ${name} after a new push. A maintainer must ` +
                   're-apply it to re-run that gated integration lane.'
                 );
               } catch (err) {

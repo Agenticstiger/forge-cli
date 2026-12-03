@@ -25,7 +25,7 @@ What LocalStack runs (measured on LocalStack Pro 2026.8.2):
   packages) are EMR's.
 - MSK is a plaintext Kafka. ``get-bootstrap-brokers`` gives only ``BootstrapBrokerStringTls``,
   whose port speaks no TLS, and there is no SASL/IAM listener: ``auth: msk-iam`` is not tested
-  here, and the uploaded config of an ARN read without IAM has ``tls`` set to false.
+  here, and an ARN read without IAM is compiled with ``tls`` set to false.
 - EMR on EKS is not emulated.
 
 The test provisions what ``tofu apply`` would, in its place (the IaC round-trips are
@@ -51,6 +51,7 @@ import pytest
 import yaml
 
 from fluid_build.build_runners.spark._desired import desired_runs
+from fluid_build.spark import compiler as _compiler
 from fluid_build.spark import runner_source
 from fluid_build.spark.compiler import (
     CONTRACT_SQL_ALLOWLIST_ENV,
@@ -413,9 +414,6 @@ def _provision(stack, contract, tmp_path, *, fill_brokers=True):
     text = run.job_text
     if fill_brokers:
         text = text.replace(MSK_BROKERS_PLACEHOLDER, stack.brokers)
-        # LocalStack's "Tls" listener is plaintext (a TLS handshake meets EOF), where MSK's
-        # is TLS: the runner would speak SSL to it.
-        text = text.replace('"tls": true', '"tls": false')
     _put(stack, run.job_uri, text)
     _put(stack, run.runner_uri, runner_source())
     path = tmp_path / "contract.fluid.yaml"
@@ -458,6 +456,18 @@ def _apply_build(monkeypatch, path, build_id):
     return code, outcomes[-1] if outcomes else None
 
 
+def _plaintext_kafka(compile_source):
+    """The compiler's Kafka source, with ``tls`` off. LocalStack's "Tls" listener is
+    plaintext (a TLS handshake meets EOF), where MSK's is TLS: the runner would speak SSL to
+    it. The config is compiled this way, not edited after: ``fluid apply`` starts a run only
+    on the job config it compiled, and ``tls`` is part of it."""
+
+    def compile_plaintext(cfg, where):
+        return {**compile_source(cfg, where), "tls": False}
+
+    return compile_plaintext
+
+
 @pytest.fixture
 def lane(ls, monkeypatch, tmp_path):
     """One test's policy and cwd: the operator lists nothing it does not name. forge's EMR
@@ -468,6 +478,7 @@ def lane(ls, monkeypatch, tmp_path):
     from ._localstack_emr import with_summary_ids
 
     monkeypatch.setattr(_adapters, "default_clients", with_summary_ids(_adapters.default_clients))
+    monkeypatch.setattr(_compiler, "_kafka", _plaintext_kafka(_compiler._kafka))
     monkeypatch.chdir(tmp_path)  # fluid reads the cwd's .env
     monkeypatch.setenv(TARGET_ALLOWLIST_ENV, f"msk:{ls.msk_arn}")  # the run's own cluster
     for name in ("AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_REGION", "AWS_ACCOUNT_ID"):
@@ -641,13 +652,12 @@ def _emr_conf(monkeypatch):
 
 #: EMR's batch runs in LocalStack are intermittent in CI: they ended FAILED in run 44132106546
 #: and passed in 44135418368 (same code). Not strict while the cause is open, so CI is green
-#: either way; the heavy job prints LocalStack's log every run for whoever takes the card.
+#: either way; the heavy job prints LocalStack's log every run for whoever looks into it.
 EMR_FAILS_IN_CI = pytest.mark.xfail(
     strict=False,
     reason=(
         "EMR Serverless/EC2 batch runs in LocalStack are intermittent in CI: FAILED in run "
-        "44132106546 (job 134211874996), passed in run 44135418368; cause not captured yet; "
-        "tracked on Trello xZtxKx2N"
+        "44132106546 (job 134211874996), passed in run 44135418368; cause not captured yet"
     ),
 )
 

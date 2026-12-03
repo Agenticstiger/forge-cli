@@ -1,20 +1,32 @@
 name: Welcome New Contributors
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened]
   issues:
     types: [opened]
 
-permissions:
-  pull-requests: write
-  issues: write
+permissions: {}
 
 jobs:
   welcome:
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write  # comment on a first pull request
+      issues: write  # comment on a first issue
     steps:
-      - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d  # v3.1.0
+      # A pull request from a fork gets a read-only token on this event: no comment can be
+      # posted on it, so the job says so and stops. Issues are always welcomed.
+      - name: Skip a pull request from a fork
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name != github.repository
+        run: echo "::notice::Welcome skipped. A fork's token cannot comment on this pull request."
+
+      - if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d  # v3.1.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           issue_message: |

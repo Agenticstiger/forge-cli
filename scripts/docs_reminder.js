@@ -76,8 +76,18 @@ async function runDocsReminder({ github, context, core = console }) {
     return { documented: true, skipped: true };
   }
 
-  const body = pr.body || "";
   const { owner, repo } = context.repo;
+  // On the pull_request event a fork's token is read-only: labelling or commenting would
+  // fail, so the reminder says it skipped instead.
+  if (pr.head?.repo?.full_name !== `${owner}/${repo}`) {
+    core.notice?.(
+      "Docs reminder skipped: this pull request comes from a fork, whose token cannot " +
+        "label or comment. A maintainer checks the docs reference by hand."
+    );
+    return { documented: true, skipped: true };
+  }
+
+  const body = pr.body || "";
   const pullNumber = pr.number;
 
   const files = await listAllPrFiles({ github, owner, repo, pullNumber });

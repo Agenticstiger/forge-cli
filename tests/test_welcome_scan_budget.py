@@ -389,3 +389,9 @@ def test_dbt_version_cap_fits_inside_the_scan_budget():
     """The ``dbt --version`` subprocess has to hit its own timeout, which kills it, before
     the scan can abandon it; an abandoned child would outlive the CLI."""
     assert ws._DBT_VERSION_TIMEOUT_S < ws._TOTAL_TIMEOUT_S
+
+
+def test_the_shipped_scan_budget_is_one_second():
+    """The value the CLI ships. With the cap tests above, the scan a user sees returns about
+    one second after its probes start, whatever a probe does."""
+    assert ws._TOTAL_TIMEOUT_S == 1.0

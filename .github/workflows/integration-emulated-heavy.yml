@@ -39,8 +39,9 @@
 # failure. If that trade ever changes, this is a one-line edit to the cron.
 #
 # The `pull_request` path keeps the `ci:integration-emulated` label as its
-# maintainer vouch, re-vouched per push by integration-label-guard.yml;
-# that is the control that actually gates un-reviewed PR code, and
+# maintainer vouch, re-vouched per push to a same-repository PR by
+# integration-label-guard.yml (a fork's run gets no secret, so its label
+# stays); that is the control that gates un-reviewed PR code, and
 # actionlint.yml enforces it. Use the label to prove a change here before
 # it merges, rather than waiting for the nightly.
 #

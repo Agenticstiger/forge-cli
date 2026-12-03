@@ -29,6 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run actionlint
         uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4  # v1.84.1
         with:
@@ -42,24 +44,21 @@ jobs:
       # `pull_request_target:` at the start of a line) so it ignores
       # comments and string literals that just mention the keyword.
       #
-      # Some pre-existing workflows use `pull_request_target` for
-      # documented-safe purposes — they are listed in the allowlist
-      # below. Adding a workflow to the allowlist requires explicit
-      # security review (CODEOWNERS gate on .github/workflows/*).
-      - name: Check for pull_request_target trigger outside allowlist
+      # No workflow here uses `pull_request_target`: GitHub blocks it in
+      # public repositories by default, and every PR workflow runs on
+      # `pull_request`, skipping its write steps on a fork's read-only token.
+      - name: Check no workflow uses the pull_request_target trigger
         run: |
-          allowlist='/(actionlint|docs-reminder|welcome|labeler|integration-label-guard)\.yml:'
-          violations=$(grep -rEn '^[[:space:]]*pull_request_target[[:space:]]*:' .github/workflows/ \
-            | grep -Ev "$allowlist" || true)
+          violations=$(grep -rEn '^[[:space:]]*pull_request_target[[:space:]]*:' .github/workflows/ || true)
           if [ -n "$violations" ]; then
-            echo "::error::pull_request_target trigger used outside the audited allowlist:"
+            echo "::error::pull_request_target trigger used:"
             echo "$violations"
-            echo "::error::pull_request_target on fork PRs grants write+secrets access."
-            echo "::error::If this usage is genuinely safe, add the workflow to the allowlist"
-            echo "::error::in .github/workflows/actionlint.yml AFTER security review."
+            echo "::error::pull_request_target on fork PRs grants write+secrets access,"
+            echo "::error::and GitHub blocks it in public repositories by default."
+            echo "::error::Use pull_request and skip write steps on a fork's read-only token."
             exit 1
           fi
-          echo "No new pull_request_target trigger outside the audited allowlist."
+          echo "No workflow uses the pull_request_target trigger."
 
       # Sanity check: integration.yml must NEVER list pull_request as a
       # trigger. The whole secret-scoping design depends on this.

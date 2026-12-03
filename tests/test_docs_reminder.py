@@ -33,12 +33,15 @@ console.log(JSON.stringify(result));
     return _run_node(source)
 
 
-def _run_docs_reminder(body: str, files: list[str], labels=None, comments=None):
+def _run_docs_reminder(
+    body: str, files: list[str], labels=None, comments=None, head_repo="Agenticstiger/forge-cli"
+):
     scenario = {
         "body": body,
         "files": files,
         "labels": labels or [],
         "comments": comments or [],
+        "headRepo": head_repo,
     }
     source = f"""
 const mod = require({json.dumps(str(DOCS_REMINDER_SCRIPT))});
@@ -84,16 +87,23 @@ const github = {{
 
 const context = {{
   repo: {{ owner: "Agenticstiger", repo: "forge-cli" }},
-  payload: {{ pull_request: {{ number: 42, body: scenario.body }} }},
+  payload: {{
+    pull_request: {{
+      number: 42,
+      body: scenario.body,
+      head: {{ repo: {{ full_name: scenario.headRepo }} }},
+    }},
+  }},
 }};
+const notices = [];
 
 (async () => {{
   const result = await mod.runDocsReminder({{
     github,
     context,
-    core: {{ info: () => {{}}, warning: () => {{}} }},
+    core: {{ info: () => {{}}, warning: () => {{}}, notice: (m) => notices.push(m) }},
   }});
-  console.log(JSON.stringify({{ result, calls }}));
+  console.log(JSON.stringify({{ result, calls, notices }}));
 }})().catch((error) => {{
   console.error(error);
   process.exit(1);
@@ -144,3 +154,15 @@ def test_run_docs_reminder_checks_all_pages_of_pr_files():
     assert result["result"]["documented"] is False
     assert result["result"]["fileCount"] == 101
     assert any(call["op"] == "addLabels" for call in result["calls"])
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to test the docs reminder helper")
+def test_run_docs_reminder_skips_a_fork_pull_request_with_a_notice():
+    """A fork's pull_request token is read-only: the reminder says it skipped, and writes
+    nothing."""
+    result = _run_docs_reminder(
+        body="", files=["fluid_build/cli/forge.py"], head_repo="someone/forge-cli"
+    )
+    assert result["result"]["skipped"] is True
+    assert result["calls"] == []
+    assert any("fork" in notice for notice in result["notices"])
