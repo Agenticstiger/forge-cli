@@ -47,7 +47,7 @@ PLACES = 3
 DEFAULT_THRESHOLDS: Mapping[str, str] = {
     "exact-match": "0.01",
     "membership-inference": "0.6",
-    "nearest-record": "0.6",
+    "nearest-record": "0.2",
 }
 CHECKS = tuple(sorted(DEFAULT_THRESHOLDS))
 

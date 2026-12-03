@@ -53,20 +53,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `exact-match` (always): the share of synthetic rows equal to a row of the records on every
     column. Passes at most 0.01. A run without `--holdout` is refused unless `--without-holdout`
     says it is meant, and then only this check runs and the report says the other two did not.
-  - `nearest-record` (with `--holdout`, records the release never read): the share of synthetic
-    rows nearer to the records than to the holdout, a tie counting one half, by a Gower distance
-    over the expose's columns. Passes at most 0.6.
+  - `nearest-record` (with `--holdout`, records the release never read): the metric
+    `closerToTrainingExcess`, how far the share of synthetic rows nearer to the records than to
+    the holdout (a tie counting one half, by a Gower distance over the expose's columns) lies
+    above the share independent rows give by chance. With `b` the training rows over the training
+    and holdout rows, it is `(share - b) / (1 - b)`: about 0 for rows independent of both tables,
+    1 for copies of training rows, negative when they sit nearer the holdout. Passes at most 0.2
+    (a share of 0.6 at equal sizes). A holdout of fewer than a quarter as many rows as the
+    training records is refused (`privacy_audit_holdout_too_small`: hold out at least a fifth of
+    the records), because the figure divides by `1 - b`.
   - `membership-inference` (with `--holdout` and `--membership`): SynthEval's membership
     inference check, its macro F1. Passes at most 0.6. It needs the new `[audit]` extra,
     `pip install 'data-product-forge[audit]'` (SynthEval 1.7.3, pinned), and a missing extra is
     refused before any record is read.
   - `--threshold NAME=VALUE` sets a threshold from 0 to 1 with at most three decimal places, a
     public choice, once per check. The distance and membership checks read a sample of at most
-    20,000 rows: the synthetic table's, and training and holdout samples of one size (the
-    smaller table's), so a larger table does not look nearer for having more rows. The
-    nearest-record check can take minutes at 20,000 rows. The sample is the same rows on every
-    run over the same input in the same order with the same DuckDB version. A holdout that is mostly the training
-    records is refused.
+    20,000 rows of each table, each sampled on its own. Above 20,000 training rows the
+    nearest-record check sees a sample of them, so it finds near copies of the sampled share
+    only; the exact match reads every row. The nearest-record check can take minutes at 20,000
+    rows. The sample is the same rows on every run over the same input in the same order with the
+    same DuckDB version. A holdout that is mostly the training records is refused: its overlap
+    with half of the training sample, less the training sample's own second half's overlap with
+    that half, must not pass a quarter, so a table with few distinct rows is not refused for
+    repeating itself. `--without-holdout` with a `holdout=` table or a threshold of a check that
+    does not run is refused before any read.
   - A boolean column reads `true`, `false`, `1` and `0` in any case as one level, a category is
     compared after Unicode composition, and a number is compared exactly (digits past the
     twenty-eighth count) and only as ASCII number text. An unexpected error is refused as

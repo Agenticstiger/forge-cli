@@ -6,11 +6,17 @@
 ``exactMatchShare``: the share of synthetic rows equal to some training row on every
 audited column, a missing value equal to a missing value.
 
-``closerToTrainingShare``: the share of synthetic rows whose nearest training row is
-strictly closer than their nearest holdout row, a tie counting one half. A figure near
-one half says the synthetic records sit no nearer the records they were made from than
-the records they never saw; a figure near one says they copy the training set. This is
-the pattern of SDMetrics' ``DCROverfittingProtection`` (MIT).
+``closerToTrainingExcess``: how far the share of synthetic rows whose nearest training row
+is strictly closer than their nearest holdout row (a tie counting one half) lies above what
+independent synthetic rows would give. Independent rows are nearer the larger sample more
+often, by chance alone: with a training sample of ``t`` rows and a holdout sample of ``h`` rows
+the share to expect is ``b = t / (t + h)``, and the figure is ``(share - b) / (1 - b)``: about
+0 for rows independent of both tables, 1 for copies of training rows, below 0 when the rows sit
+nearer the holdout. This is the pattern of SDMetrics' ``DCROverfittingProtection`` (MIT), with
+the baseline for unequal sample sizes. Because the figure divides by ``1 - b``, a holdout of
+fewer than a quarter as many rows as the training records is refused: its noise would be
+magnified. Above 20,000 training rows the check sees a sample of them, so it finds near copies
+of the sampled share only; the exact match reads every row.
 
 The distance is Gower's, averaged over the audited columns: a number, date or timestamp
 column contributes the absolute difference over the range the contract declares, else
@@ -20,12 +26,14 @@ and against a value 1.
 
 Each table is read whole. The exact match runs over every row. The distance checks run on
 a sample of each table: the rows with the smallest hash of their position and
-:data:`SAMPLE_SEED`. The synthetic sample holds at most :data:`SAMPLE_ROWS` rows. The training
-and holdout samples hold the same number of rows, the least of the two tables' sizes and
-:data:`SAMPLE_ROWS`, so the larger of the two does not look nearer to the synthetic rows only
-because it has more rows to choose from. The sample sizes are never stated. The same rows
-come on every run over the same input in the same order with the same DuckDB version (the
-hash is DuckDB's).
+:data:`SAMPLE_SEED`, at most :data:`SAMPLE_ROWS` rows from each table on its own. The sample
+sizes are never stated. The same rows come on every run over the same input in the same order
+with the same DuckDB version (the hash is DuckDB's).
+
+A holdout that is the training table is refused. The training sample is split in two halves by
+the same hash order, A and B; the share of holdout-sample rows equal to a row of A, less the
+share of B rows equal to a row of A (both against the same reference, so a table's own
+repetition cancels), above :data:`OVERLAP_EXCESS_LIMIT` refuses the holdout. No figure is stated.
 
 DuckDB is imported inside the functions that open it. A message from here names a column,
 a row number or a table's role, never a value or a count.
@@ -46,11 +54,14 @@ __all__ = [
     "AuditColumn",
     "AuditRefused",
     "PreparedTable",
+    "MIN_HOLDOUT_SHARE",
+    "OVERLAP_EXCESS_LIMIT",
     "SAMPLE_ROWS",
     "SAMPLE_SEED",
     "Workspace",
     "audit_columns",
     "prepare_table",
+    "training_excess",
 ]
 
 #: The most rows of each table the distance checks use.
@@ -77,8 +88,13 @@ _NUMBER_TEXT = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
 _TRUE_TEXT = frozenset({"true", "1"})
 _FALSE_TEXT = frozenset({"false", "0"})
 
-#: The share of holdout rows equal to a training row above which the holdout is refused.
-_MOST_OVERLAP = Fraction(1, 2)
+#: How much more of the holdout sample than of the training sample's own second half equals a
+#: row of the training sample's first half, above which the holdout is refused. Public.
+OVERLAP_EXCESS_LIMIT = Fraction(1, 4)
+
+#: The fewest holdout rows, as a share of the training rows, the nearest-record figure is
+#: stated for: it divides by one minus the share expected from independent rows. Public.
+MIN_HOLDOUT_SHARE = Fraction(1, 4)
 
 
 def _role(role: str) -> str:
@@ -323,6 +339,12 @@ def _term(index: int, column: AuditColumn, span: float, a: str, b: str) -> str:
     )
 
 
+def training_excess(share: Fraction, baseline: Fraction) -> Fraction:
+    """``(share - baseline) / (1 - baseline)``: 0 at the share independent rows give, 1 for
+    copies. *baseline* is the training sample's share of the two samples' rows."""
+    return (share - baseline) / (1 - baseline)
+
+
 class Workspace:
     """The three tables in an in-memory DuckDB, and the checks over them."""
 
@@ -393,12 +415,29 @@ class Workspace:
         assert row is not None
         return Fraction(int(row[0]), self._rows["synthetic"])
 
+    def require_holdout_large_enough(self) -> None:
+        """Refuse a holdout of fewer than a quarter as many rows as the training records: the
+        nearest-record figure divides by one minus the share independent rows would give, and
+        a small holdout would make it noise. No count is stated."""
+        if self.has_holdout and self._rows["holdout"] < self._rows["training"] * MIN_HOLDOUT_SHARE:
+            raise AuditRefused(
+                "privacy_audit_holdout_too_small",
+                "the holdout holds too few rows next to the training records for the "
+                "nearest-record check to be steady",
+                {
+                    "written": "nothing",
+                    "next": "hold out at least a fifth of the records (at least a quarter as "
+                    "many rows as the training records)",
+                },
+            )
+
     def require_distinct_holdout(self) -> None:
         """Refuse a holdout that is mostly the training table: the distance and membership
         checks would then compare a table with itself. The share is never stated."""
         if not self.has_holdout:
             return
-        if self.holdout_overlap_share() > _MOST_OVERLAP:
+        excess = self.holdout_overlap_excess()
+        if excess is not None and excess > OVERLAP_EXCESS_LIMIT:
             raise AuditRefused(
                 "privacy_audit_holdout_overlaps",
                 "the holdout overlaps the training records, so the checks would compare a "
@@ -406,24 +445,41 @@ class Workspace:
                 {"written": "nothing", "next": "give real records the profile never read"},
             )
 
-    def holdout_overlap_share(self) -> Fraction:
-        """The share of holdout rows equal to a training row on every column."""
-        row = self._con.execute(
-            "SELECT count(*) FROM holdout h "
-            f"WHERE EXISTS (SELECT 1 FROM training t WHERE {self._same('t', 'h')})"
-        ).fetchone()
-        assert row is not None
-        return Fraction(int(row[0]), self._rows["holdout"])
+    def holdout_overlap_excess(self) -> Optional[Fraction]:
+        """The share of holdout-sample rows equal to a row of the training sample's first half
+        (A) less the share of its second half (B) equal to one: both against A, so the table's
+        own repetition cancels. ``None`` when the training sample is a single row."""
+        train = self._sample("training")
+        hold = self._sample("holdout")
+        count = self._con.execute(f"SELECT count(*) FROM {train}").fetchone()
+        assert count is not None
+        if int(count[0]) < 2:
+            return None
+        self._con.execute(
+            "CREATE TABLE IF NOT EXISTS training_a AS SELECT * FROM "
+            f"(SELECT *, row_number() OVER (ORDER BY hash(rid + {SAMPLE_SEED}), rid) AS pos "
+            f"FROM {train}) WHERE pos <= (SELECT (count(*) + 1) // 2 FROM {train})"
+        )
+        self._con.execute(
+            "CREATE TABLE IF NOT EXISTS training_b AS SELECT * FROM "
+            f"(SELECT *, row_number() OVER (ORDER BY hash(rid + {SAMPLE_SEED}), rid) AS pos "
+            f"FROM {train}) WHERE pos > (SELECT (count(*) + 1) // 2 FROM {train})"
+        )
+
+        def share(name: str) -> Fraction:
+            row = self._con.execute(
+                f"SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM training_a t "
+                f"WHERE {self._same('t', 'x')})), count(*) FROM {name} x"
+            ).fetchone()
+            assert row is not None
+            return Fraction(int(row[0]), int(row[1]))
+
+        return share(hold) - share("training_b")
 
     def _sample_size(self, name: str) -> int:
-        """Rows of *name* the distance checks use: the training and holdout samples share one
-        size, so neither is nearer the synthetic rows for having more rows to choose from."""
-        if name == "synthetic":
-            return min(self._rows["synthetic"], SAMPLE_ROWS)
-        sizes = [self._rows["training"], SAMPLE_ROWS]
-        if self.has_holdout:
-            sizes.append(self._rows["holdout"])
-        return min(sizes)
+        """Rows of *name* the distance checks use: the table's own size, at most
+        :data:`SAMPLE_ROWS`. Each table is sampled on its own."""
+        return min(self._rows[name], SAMPLE_ROWS)
 
     def _sample(self, name: str) -> str:
         sample = f"{name}_sample"
@@ -458,6 +514,13 @@ class Workspace:
             """).fetchone()
         assert row is not None
         return Fraction(int(row[0]), 2 * int(row[1]))
+
+    def closer_to_training_excess(self) -> Fraction:
+        """The nearest-record share above what independent rows give, scaled so copies are 1."""
+        share = self.nearest_record_share()
+        training = min(self._rows["training"], SAMPLE_ROWS)
+        holdout = min(self._rows["holdout"], SAMPLE_ROWS)
+        return training_excess(share, Fraction(training, training + holdout))
 
     def sampled_frames(self) -> Dict[str, Dict[str, List[Any]]]:
         """The sampled tables as column name to values, for the membership check: a number

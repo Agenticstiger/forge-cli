@@ -117,7 +117,7 @@ def test_a_passing_audit_exits_0_and_writes_owner_only(workspace, capsys):
     by_name = {each["name"]: each for each in entries(workspace)}
     assert set(by_name) == {"exact-match", "nearest-record"}
     assert by_name["exact-match"]["value"] == "0"
-    assert by_name["nearest-record"]["metric"] == "closerToTrainingShare"
+    assert by_name["nearest-record"]["metric"] == "closerToTrainingExcess"
     assert all(each["result"] == "passed" for each in by_name.values())
     if sys.platform != "win32":
         assert stat.S_IMODE((workspace / DOCUMENT).stat().st_mode) == 0o600
@@ -153,12 +153,7 @@ def test_out_names_where_the_entries_go(workspace):
 
 
 def test_a_threshold_sets_the_threshold_and_the_result_follows_it(workspace):
-    assert (
-        audit(
-            "--without-holdout", "--threshold", "exact-match=0.5", "--threshold", "nearest-record=1"
-        )
-        == 0
-    )
+    assert audit("--without-holdout", "--threshold", "exact-match=0.5") == 0
     (only,) = entries(workspace)
     assert only["threshold"] == "0.5"
     assert only["result"] == "passed"
@@ -458,15 +453,110 @@ def test_a_holdout_that_is_the_training_table_is_refused_with_no_figure(workspac
     assert not list(workspace.glob("*.privacy-audit.json"))
 
 
-def test_a_holdout_sharing_half_its_rows_with_the_training_table_is_read(workspace, capsys):
+def test_a_holdout_sharing_a_fifth_of_its_rows_with_the_training_table_is_read(workspace, capsys):
+    write_csv(workspace / "real.csv", [(f"t{i}", i, "2024-03-01") for i in range(40)])
     write_csv(
         workspace / "hold.csv",
-        [("rose", "10.0", "2024-03-01"), ("lily", "90", "2024-06-02")],
+        [(f"t{i}", i, "2024-03-01") for i in range(4)]
+        + [(f"h{i}", 100 + i, "2024-03-01") for i in range(16)],
     )
     rc = audit("--holdout", "hold.csv")
     capsys.readouterr()
     assert rc in (0, 2)
     assert (workspace / DOCUMENT).is_file()
+
+
+def test_a_holdout_of_three_in_four_training_rows_on_a_distinct_table_is_refused(workspace, capsys):
+    rows = [(f"t{i}", i, "2024-03-01") for i in range(40)]
+    write_csv(workspace / "real.csv", rows)
+    write_csv(
+        workspace / "hold.csv", rows[:30] + [(f"h{i}", 100 + i, "2024-03-01") for i in range(10)]
+    )
+    rc = audit("--holdout", "hold.csv")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_holdout_overlaps" in out
+    assert not list(workspace.glob("*.privacy-audit.json"))
+
+
+def test_a_table_of_few_distinct_rows_with_an_independent_holdout_is_read(workspace, capsys):
+    import random
+
+    rnd = random.Random(2)
+    combos = [
+        (b, h, d)
+        for b in ("rose", "fern", "lily", "aster")
+        for h in (10, 20)
+        for d in ("2024-03-01", "2024-03-02", "2024-03-03")
+    ]
+    write_csv(workspace / "real.csv", [rnd.choice(combos) for _ in range(2000)])
+    write_csv(workspace / "hold.csv", [rnd.choice(combos) for _ in range(1000)])
+    rc = audit("--holdout", "hold.csv")
+    capsys.readouterr()
+    assert rc in (0, 2)
+    assert (workspace / DOCUMENT).is_file()
+
+
+def test_a_holdout_under_a_quarter_of_the_training_records_is_refused_with_no_count(
+    workspace, capsys
+):
+    write_csv(workspace / "real.csv", [(f"t{i}", i, "2024-03-01") for i in range(37)])
+    write_csv(workspace / "hold.csv", [(f"h{i}", 100 + i, "2024-03-01") for i in range(5)])
+    rc = audit("--holdout", "hold.csv")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_holdout_too_small" in out
+    assert "at least a fifth of the records" in out
+    assert not _holds_count(out, 37) and not _holds_count(out, 5)
+    assert not list(workspace.glob("*.privacy-audit.json"))
+
+
+# ---- a boolean read from the contract's type ---------------------------------------------------
+
+
+@pytest.mark.parametrize("declared", ["boolean", "BOOL"])
+def test_a_column_the_contract_types_as_a_boolean_reads_every_spelling_as_one_level(
+    workspace, capsys, declared
+):
+    (workspace / "contract.fluid.yaml").write_text(
+        CONTRACT.replace("{name: bed, type: string}", f"{{name: bed, type: {declared}}}"),
+        encoding="utf-8",
+    )
+    write_csv(workspace / "real.csv", [("TRUE", "10", "2024-03-01"), ("1", "20", "2024-03-02")])
+    write_csv(workspace / "synth.csv", [("true", "10", "2024-03-01"), ("true", "20", "2024-03-02")])
+    assert audit("--without-holdout") == 2
+    capsys.readouterr()
+    (only,) = entries(workspace)
+    assert only["value"] == "1"
+    write_csv(workspace / "synth.csv", [("yes", "10", "2024-03-01"), ("true", "20", "2024-03-02")])
+    rc = audit("--without-holdout")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_value_unreadable" in out
+    assert "'bed'" in out and "row 1" in out
+    assert "yes" not in out
+
+
+# ---- flags for checks that do not run ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("--table", "holdout=anything"),
+        ("--threshold", "nearest-record=0.5"),
+        ("--threshold", "membership-inference=0.5"),
+    ],
+)
+def test_without_holdout_with_a_holdout_table_or_a_threshold_of_a_check_that_does_not_run_is_refused(
+    workspace, capsys, extra
+):
+    (workspace / "real.csv").unlink()
+    rc = audit("--without-holdout", *extra)
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_without_holdout_conflict" in out
+    assert "no record was read" in out
 
 
 # ---- the unexpected ---------------------------------------------------------------------------
@@ -687,4 +777,8 @@ def test_the_help_states_the_cost_of_the_nearest_record_check_and_what_repeats()
     assert "can take minutes at 20,000 rows" in text
     assert "same rows on every run over the same input in the same order" in text
     assert "same DuckDB version" in text
+    assert "closerToTrainingExcess" in text
+    assert "0.2" in text
+    assert "a quarter" in text
+    assert "above 20,000 training rows" in text
     assert "--without-holdout" in text

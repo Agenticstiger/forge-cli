@@ -39,21 +39,30 @@ checks, each stated with its threshold and whether it passed:
   exact-match            exactMatchShare: the share of synthetic rows equal to a training
                          row on every audited column (a missing value equals a missing value).
                          Passes when at most 0.01.
-  nearest-record         closerToTrainingShare: the share of synthetic rows whose nearest
-                         training row is strictly closer than their nearest holdout row
-                         (a tie counts one half; Gower distance). Passes when at most 0.6.
-                         Needs --holdout. It can take minutes at 20,000 rows.
+  nearest-record         closerToTrainingExcess: how far the share of synthetic rows whose
+                         nearest training row is strictly closer than their nearest holdout
+                         row (a tie counts one half; Gower distance) lies above the share
+                         independent rows would give by chance, b = training rows / (training
+                         rows + holdout rows): (share - b) / (1 - b). About 0 for rows
+                         independent of both tables, 1 for copies of training rows, negative
+                         when they sit nearer the holdout. Passes when at most 0.2 (a share
+                         of 0.6 at equal sizes). Needs --holdout, with at least a quarter as
+                         many rows as the training records: a smaller holdout is refused,
+                         so hold out at least a fifth of the records. It can take minutes at
+                         20,000 rows.
   membership-inference   miaMacroF1: how well a classifier tells training records from
                          holdout records (SynthEval). Passes when at most 0.6.
                          Needs --holdout and --membership, and the [audit] extra.
 
 A threshold is a public choice: set one with --threshold <check>=<decimal>.
-The distance checks run on a sample of at most 20,000 rows of the synthetic table, and on
-samples of the training and holdout tables of one size (the smaller table's, at most 20,000
-rows); the exact match runs on every row. The sample is the same rows on every run over the
-same input in the same order with the same DuckDB version. Each value is rounded to 3
-places in the direction that makes the check stricter, and the entry's result is computed
-from the rounded value. A holdout that is mostly the training records is refused.
+The distance checks run on a sample of at most 20,000 rows of each table, each sampled on its
+own; the exact match runs on every row. So above 20,000 training rows the nearest-record check
+sees a sample of them and finds near copies of the sampled share only. The sample is the
+same rows on every run over the same input in the same order with the same DuckDB version.
+Each value is rounded to 3 places in the direction that makes the check stricter, and the
+entry's result is computed from the rounded value. A holdout that is mostly the training
+records is refused: the overlap is measured against the training table's own repetition, so a
+table with few distinct rows is not refused for it.
 
 Exit status: 0 when every check that ran passed, 1 when the audit was refused (nothing is
 written), 2 when a check failed (the file is still written: a failed check is stated).
@@ -105,9 +114,10 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
     p.add_argument(
         "--holdout",
         help=(
-            "real records of the same expose that the profile never read; the nearest-record "
-            "and membership checks compare against them, and the nearest-record check can take "
-            "minutes at 20,000 rows. A run needs it or --without-holdout"
+            "real records of the same expose that the profile never read, at least a quarter as "
+            "many as the training records; the nearest-record and membership checks compare "
+            "against them, and the nearest-record check can take minutes at 20,000 rows. A run "
+            "needs it or --without-holdout"
         ),
     )
     p.add_argument(
@@ -238,7 +248,27 @@ def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
             },
         )
     thresholds = _thresholds(getattr(args, "threshold", None))
-    _parse_tables(getattr(args, "table", None))
+    _, named_tables = _parse_tables(getattr(args, "table", None))
+    if getattr(args, "without_holdout", False):
+        absent = [
+            name
+            for name in (item.partition("=")[0] for item in getattr(args, "threshold", None) or [])
+            if name in ("nearest-record", "membership-inference")
+        ]
+        if "holdout" in named_tables or absent:
+            raise _refusal(
+                "privacy_audit_without_holdout_conflict",
+                "--without-holdout runs no check that compares with holdout records, and "
+                + (
+                    "--table names the holdout records"
+                    if "holdout" in named_tables
+                    else f"--threshold sets the threshold of {absent[0]}, which does not run"
+                ),
+                {
+                    "read": "nothing: no record was read",
+                    "next": "leave --without-holdout out, or leave that flag out",
+                },
+            )
     if not holdout and not getattr(args, "without_holdout", False):
         raise _refusal(
             "privacy_audit_holdout_required",
@@ -476,6 +506,7 @@ def _run_checks(
     from fluid_build import __version__
 
     own = {"name": "data-product-forge", "version": __version__}
+    workspace.require_holdout_large_enough()
     workspace.require_distinct_holdout()
     entries = [
         document.entry(
@@ -492,8 +523,8 @@ def _run_checks(
             document.entry(
                 "nearest-record",
                 tool=own,
-                metric="closerToTrainingShare",
-                value=workspace.nearest_record_share(),
+                metric="closerToTrainingExcess",
+                value=workspace.closer_to_training_excess(),
                 threshold=thresholds["nearest-record"],
                 passes_when=document.AT_MOST,
             )

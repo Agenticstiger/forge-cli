@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import random
+import re
 from fractions import Fraction
 from types import SimpleNamespace
 
@@ -315,19 +316,11 @@ def test_the_sample_bound_is_twenty_thousand_rows():
     assert checks.SAMPLE_ROWS == 20_000
 
 
-# ---- training and holdout are sampled to one size ---------------------------------------------
+# ---- the nearest-record excess over what independent rows would give --------------------------
 
 
 def _numbers(count):
     return [AuditColumn(f"c{i}", "number", 0.0, 100.0) for i in range(count)]
-
-
-def _share(columns, training, synthetic, holdout):
-    ws = workspace(columns, training, synthetic, holdout)
-    try:
-        return float(ws.nearest_record_share())
-    finally:
-        ws.close()
 
 
 def _points(rnd, count, width):
@@ -341,32 +334,89 @@ def _jittered(rnd, rows, spread):
     ]
 
 
-def test_a_holdout_much_larger_than_the_training_table_does_not_hide_copies():
-    rnd = random.Random(5)
-    columns = _numbers(8)
-    training = _points(rnd, 100, 8)
-    synthetic = _jittered(rnd, training, 20)
-    holdout = _points(rnd, 800, 8)
-    assert _share(columns, training, synthetic, holdout) > 0.65
+def _excess(training_rows, holdout_rows, copies, seed=3, width=8, synthetic_rows=400):
+    rnd = random.Random(seed)
+    columns = _numbers(width)
+    training = _points(rnd, training_rows, width)
+    holdout = _points(rnd, holdout_rows, width)
+    if copies:
+        synthetic = _jittered(rnd, rnd.choices(training, k=synthetic_rows), 5)
+    else:
+        synthetic = _points(rnd, synthetic_rows, width)
+    ws = workspace(columns, training, synthetic, holdout)
+    try:
+        ws.require_holdout_large_enough()
+        return float(ws.closer_to_training_excess())
+    finally:
+        ws.close()
 
 
-def test_a_training_table_much_larger_than_the_holdout_does_not_flag_independent_records():
-    rnd = random.Random(5)
-    columns = _numbers(8)
-    training = _points(rnd, 800, 8)
-    synthetic = _points(rnd, 100, 8)
-    holdout = _points(rnd, 100, 8)
-    assert _share(columns, training, synthetic, holdout) < 0.65
+@pytest.mark.parametrize("training_rows, holdout_rows", [(100, 800), (400, 100), (100, 100)])
+def test_near_copies_exceed_the_default_threshold_at_any_split(training_rows, holdout_rows):
+    assert _excess(training_rows, holdout_rows, copies=True) > 0.5
 
 
-def test_training_and_holdout_are_sampled_to_the_size_of_the_smaller(monkeypatch):
+@pytest.mark.parametrize("training_rows, holdout_rows", [(400, 100), (100, 100), (100, 400)])
+def test_independent_rows_stay_under_the_default_threshold_at_any_split(
+    training_rows, holdout_rows
+):
+    assert _excess(training_rows, holdout_rows, copies=False) < 0.2
+
+
+def test_a_holdout_under_a_quarter_of_the_training_rows_is_refused_with_no_count():
+    with pytest.raises(AuditRefused) as raised:
+        _excess(800, 100, copies=True)
+    assert raised.value.event == "privacy_audit_holdout_too_small"
+    assert "at least a fifth of the records" in raised.value.context["next"]
+    for text in (str(raised.value), *raised.value.context.values()):
+        assert not re.search(r"\d{2,}", text)
+
+
+def test_a_holdout_of_exactly_a_quarter_of_the_training_rows_is_read():
+    ws = workspace([BED], [("a",)] * 4, [("a",)], [("b",)])
+    try:
+        ws.require_holdout_large_enough()
+    finally:
+        ws.close()
+
+
+@pytest.mark.parametrize(
+    "share, baseline, expected",
+    [
+        (Fraction(1, 2), Fraction(1, 2), Fraction(0)),
+        (Fraction(1), Fraction(1, 2), Fraction(1)),
+        (Fraction(3, 4), Fraction(1, 2), Fraction(1, 2)),
+        (Fraction(4, 5), Fraction(4, 5), Fraction(0)),
+        (Fraction(9, 10), Fraction(4, 5), Fraction(1, 2)),
+        (Fraction(7, 10), Fraction(4, 5), Fraction(-1, 2)),
+    ],
+)
+def test_the_excess_is_the_share_over_the_baseline_scaled_to_one(share, baseline, expected):
+    assert checks.training_excess(share, baseline) == expected
+
+
+def test_the_baseline_is_the_training_sample_share_of_the_two_samples(monkeypatch):
+    monkeypatch.setattr(checks, "SAMPLE_ROWS", 50)
+    ws = workspace([BED], [("a",)] * 40, [("c",)] * 4, [("b",)] * 20)
+    try:
+        # Every synthetic row ties: the share is one half; the baseline is 40 / 60.
+        assert ws.nearest_record_share() == Fraction(1, 2)
+        assert ws.closer_to_training_excess() == checks.training_excess(
+            Fraction(1, 2), Fraction(2, 3)
+        )
+    finally:
+        ws.close()
+
+
+def test_the_samples_are_each_capped_on_their_own(monkeypatch):
     monkeypatch.setattr(checks, "SAMPLE_ROWS", 50)
     columns = [BED, HEIGHT]
     rows = lambda n, k: [(f"b{i % 4}", str(i * k % 17)) for i in range(n)]  # noqa: E731
-    ws = workspace(columns, rows(40, 3), rows(30, 7), rows(9, 5))
+    ws = workspace(columns, rows(80, 3), rows(30, 7), rows(30, 5))
     try:
         frames = ws.sampled_frames()
-        assert len(frames["training"]["bed"]) == len(frames["holdout"]["bed"]) == 9
+        assert len(frames["training"]["bed"]) == 50
+        assert len(frames["holdout"]["bed"]) == 30
         assert len(frames["synthetic"]["bed"]) == 30
     finally:
         ws.close()
@@ -375,11 +425,57 @@ def test_training_and_holdout_are_sampled_to_the_size_of_the_smaller(monkeypatch
 # ---- a holdout that is the training table -----------------------------------------------------
 
 
-def test_the_overlap_of_a_holdout_with_the_training_table_is_a_share_of_the_holdout():
-    rows = [("a",), ("b",), ("c",), ("d",)]
-    ws = workspace([BED], rows, [("x",)], [("a",), ("b",), ("z",), ("y",)])
+def test_the_overlap_limit_is_a_quarter():
+    assert checks.OVERLAP_EXCESS_LIMIT == Fraction(1, 4)
+
+
+def _distinct(count, prefix):
+    return [(f"{prefix}{i}",) for i in range(count)]
+
+
+def _overlap(training, holdout):
+    ws = workspace([BED], training, [("x",)], holdout)
     try:
-        assert ws.holdout_overlap_share() == Fraction(1, 2)
+        ws.require_distinct_holdout()
+    finally:
+        ws.close()
+
+
+def test_a_holdout_that_is_the_training_table_is_refused():
+    rows = _distinct(40, "t")
+    with pytest.raises(AuditRefused) as raised:
+        _overlap(rows, rows)
+    assert raised.value.event == "privacy_audit_holdout_overlaps"
+
+
+def test_a_holdout_of_three_in_four_training_rows_on_a_distinct_table_is_refused():
+    training = _distinct(40, "t")
+    with pytest.raises(AuditRefused):
+        _overlap(training, training[:30] + _distinct(10, "h"))
+
+
+def test_a_holdout_sharing_a_fifth_of_its_rows_is_read():
+    training = _distinct(40, "t")
+    _overlap(training, training[:4] + _distinct(16, "h"))
+
+
+def test_a_table_with_few_distinct_rows_overlaps_itself_and_is_read():
+    rnd = random.Random(1)
+    combos = [(a, b, c) for a in "xy" for b in "pqr" for c in "stuv"]
+    columns = [AuditColumn(name, "category") for name in ("a", "b", "c")]
+    training = [rnd.choice(combos) for _ in range(2000)]
+    holdout = [rnd.choice(combos) for _ in range(1000)]
+    ws = workspace(columns, training, [("x", "p", "s")], holdout)
+    try:
+        ws.require_distinct_holdout()
+    finally:
+        ws.close()
+
+
+def test_one_training_row_leaves_nothing_to_compare_and_the_overlap_check_is_skipped():
+    ws = workspace([BED], [("a",)], [("x",)], [("a",)])
+    try:
+        ws.require_distinct_holdout()
     finally:
         ws.close()
 
