@@ -207,7 +207,9 @@ class TestWorkspaceJob:
         job = _job(self._compiled(tmp_path))
         assert job["name"] == "fluid sales.orders transform"
         assert job["max_concurrent_runs"] == 1
-        assert job["tags"] == {"fluid_product": "sales.orders", "fluid_build": "transform"}
+        assert job["tags"]["fluid_product"] == "sales.orders"
+        assert job["tags"]["fluid_product_id"] == "sales.orders"
+        assert job["tags"]["fluid_build"] == "transform"
         assert job["environment"] == [
             {
                 "environment_key": "dbt",

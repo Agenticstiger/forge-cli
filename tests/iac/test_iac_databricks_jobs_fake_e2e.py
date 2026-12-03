@@ -31,6 +31,7 @@ from typing import Any, Dict, Iterator, Optional
 
 import pytest
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.iac import runner
 from fluid_build.iac.naming import digest_ident
 
@@ -154,7 +155,11 @@ def test_a_dbt_build_runs_as_a_serverless_job_with_its_project_uploaded(workspac
         "environment_version": "2",
         "dependencies": ["dbt-databricks>=1.8.0,<2.0.0"],
     }
-    assert settings["tags"] == {"fluid_product": "dbx.fake.orders", "fluid_build": "dbt_daily"}
+    assert settings["tags"] == {
+        "fluid_product": "dbx.fake.orders",
+        "fluid_build": "dbt_daily",
+        **tags_for("databricks", {"id": "dbx.fake.orders"}, legacy=False),
+    }
     assert sorted(fake.workspace_files) == [f"{ROOT}/dbt_project.yml", f"{ROOT}/models/orders.sql"]
     assert fake.file_content(f"{ROOT}/models/orders.sql") == b"select 1 as id\n"
     # Every folder existed before a file went into it: the provider's own fallback for

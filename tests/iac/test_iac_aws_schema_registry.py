@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from fluid_build.attribution.keys import tags_for
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers.aws import AwsIacPlugin
 from fluid_build.schema_registry.clients import GlueRegistry, RegistryError
@@ -115,7 +116,7 @@ def test_the_schema_resource():
     assert schema["schema_name"] == "commerce.orders-value"
     assert schema["data_format"] == "AVRO"
     assert schema["compatibility"] == "BACKWARD_ALL"
-    assert schema["tags"] == {"managed_by": "fluid", "fluid_contract": CID}
+    assert schema["tags"] == {"managed_by": "fluid", **tags_for("aws", make())}
     assert "commerce.orders" in schema["description"]
     json.loads(schema["schema_definition"])
 

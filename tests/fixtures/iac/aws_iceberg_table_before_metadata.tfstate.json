@@ -56,7 +56,11 @@
       "parameters": {
        "classification": "iceberg",
        "fluid_version": "0.7.7",
-       "managed_by": "fluid"
+       "managed_by": "fluid",
+       "fluid_product_id": "lane.sparkinfra-ice-upgrade",
+       "fluid_product_hash": "cac843cb6679",
+       "fluid:contract:id": "lane.sparkinfra-ice-upgrade",
+       "fluid:contract_id": "lane.sparkinfra-ice-upgrade"
       },
       "partition_index": [],
       "partition_keys": [],
@@ -170,11 +174,19 @@
        }
       ],
       "tags": {
+       "fluid:contract:id": "lane.sparkinfra-ice-upgrade",
+       "fluid:contract_id": "lane.sparkinfra-ice-upgrade",
        "fluid_contract": "lane_sparkinfra_ice_upgrade",
+       "fluid_product_hash": "cac843cb6679",
+       "fluid_product_id": "lane.sparkinfra-ice-upgrade",
        "managed_by": "fluid"
       },
       "tags_all": {
+       "fluid:contract:id": "lane.sparkinfra-ice-upgrade",
+       "fluid:contract_id": "lane.sparkinfra-ice-upgrade",
        "fluid_contract": "lane_sparkinfra_ice_upgrade",
+       "fluid_product_hash": "cac843cb6679",
+       "fluid_product_id": "lane.sparkinfra-ice-upgrade",
        "managed_by": "fluid"
       },
       "timeouts": null,

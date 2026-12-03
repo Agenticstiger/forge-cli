@@ -47,6 +47,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from ...attribution.keys import tags_for
 from ...providers.aws.util import warehouse as _warehouse
 from ...spark import names
 from ..base import UnsupportedBindingError
@@ -141,6 +142,8 @@ class _Ctx:
     account_marker: str
     brokers_marker: str
     account: TofuExpr = tofu_ref(CALLER)
+    #: The cost-attribution keys every resource of the product carries.
+    attribution: Mapping[str, str] = field(default_factory=dict)
 
     def shown(self, text: str) -> str:
         """``text`` for a message: the account marker as ``<account>``."""
@@ -215,8 +218,14 @@ def spark_blocks(contract: Mapping[str, Any], cid: str) -> SparkBlocks:
     if not builds and not unwritten:
         return blocks
     account_marker, brokers_marker = _markers(contract)
-    ctx = _Ctx(cid, str(contract.get("id")), account_marker, brokers_marker)
-    product_tags = {"managed_by": "fluid", "fluid_contract": cid}
+    ctx = _Ctx(
+        cid,
+        str(contract.get("id")),
+        account_marker,
+        brokers_marker,
+        attribution=tags_for("aws", contract),
+    )
+    product_tags = {"managed_by": "fluid", **ctx.attribution}
     blocks.data.setdefault("aws_caller_identity", {})["fluid_lf_caller"] = {}
     applications: Dict[str, Any] = {}
     runs: List[aws_identity.CallerRun] = []
@@ -1306,7 +1315,7 @@ def _emit_dead_letter_table(
     database = str(loc.get("database"))
     placement = _aws._placement(resolve_packaging(contract), expose)
     labels = governance_labels(contract, expose)
-    tags = _aws._tags_for({**labels, "managed_by": "fluid", "fluid_contract": b.ctx.cid}, placement)
+    tags = _aws._tags_for({**labels, "managed_by": "fluid", **b.ctx.attribution}, placement)
     emitted: Dict[str, Dict[str, Any]] = {}
     _aws._emit_glue(
         emitted,
@@ -1438,7 +1447,7 @@ def _application(
         "lifecycle": {"ignore_changes": ["scheduler_configuration"]},
         "tags": {
             "managed_by": "fluid",
-            "fluid_contract": ctx.cid,
+            **ctx.attribution,
             names.PRODUCT_TAG: ctx.product,
         },
     }

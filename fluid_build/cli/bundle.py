@@ -31,6 +31,8 @@ try:
 except Exception:  # pragma: no cover
     yaml = None
 
+from fluid_build.attribution.keys import environment_from_args
+
 from ..loader import RefResolutionError, collect_overlay_warnings
 from ..observability.tracing import traced_stage
 
@@ -384,6 +386,7 @@ def _restores_logging_state(fn):
 
 @traced_stage("bundle")
 @_restores_logging_state
+@environment_from_args
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # UX hardening pass — accept the bare ``fluid bundle`` invocation
     # when CWD has a ``contract.fluid.yaml``. Mirrors ``fluid validate``'s

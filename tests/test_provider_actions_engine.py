@@ -264,7 +264,10 @@ class TestExtractLabelsPlatformAware:
         }
         labels = self.parser._extract_labels(contract, {}, provider="snowflake")
         # Verbatim — no lowercasing, no char substitution.
-        assert labels["fluid_contract_id"] == "My-Product"
+        # The registry's key set under Snowflake's rule (upper-case tag names), as the plan's
+        # attribution block lists it.
+        assert labels["FLUID_PRODUCT_ID"] == "My-Product"
+        assert "fluid_contract_id" not in labels
         assert labels["fluid_contract_name"] == "My Product"
         assert labels["fluid_layer"] == "Gold"
         assert labels["fluid_team"] == "Data Eng"

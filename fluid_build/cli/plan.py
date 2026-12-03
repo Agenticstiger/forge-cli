@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
 # 11-stage pipeline: stage-6 → stage-7 cryptographic plan-binding. ``plan.json``
@@ -208,7 +209,9 @@ transformations, access grants, and orchestration tasks.
     p.add_argument(
         "--estimate-cost",
         action="store_true",
-        help="ask provider to estimate cost of planned actions",
+        # Hidden until a provider implements ``estimate_cost``: none does, so the flag has
+        # nothing to ask for. It stays accepted (callers pass it) and says so.
+        help=argparse.SUPPRESS,
     )
     # Three states: unset (the default check), --check-sovereignty (the provider hook
     # too, and the verdict printed) and --no-check-sovereignty (skipped, logged).
@@ -323,7 +326,34 @@ def _refuse_flags_that_need_tofu(args) -> None:
         )
 
 
+def _planned_env_of(args: argparse.Namespace) -> Optional[str]:
+    """:func:`_planned_env` for a command line: its contract argument, a bundle or not."""
+    contract = getattr(args, "contract", None)
+    return _planned_env(args, Path(contract) if contract and is_bundle_path(contract) else None)
+
+
+def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optional[str]:
+    """The overlay env the planned contract carries: a bundle's own, else ``--env``.
+
+    A bundle is never re-overlaid (``load_contract_with_overlay``), so its
+    MANIFEST's env is the one its contract carries; ``check_bundle_env`` has
+    already refused an ``--env`` that contradicts it.
+    """
+    requested = getattr(args, "env", None) or None
+    if bundle_path is not None:
+        try:
+            from fluid_build.forge.core.bundle import read_bundle_source
+
+            source = read_bundle_source(bundle_path)
+        except Exception:  # noqa: BLE001 - inject_digests reports an unreadable bundle
+            source = None
+        if source and source.get("env"):
+            return str(source["env"])
+    return str(requested) if requested else None
+
+
 @_traced_stage("plan")
+@environment_scoped(_planned_env_of)
 def run(args, logger: logging.Logger) -> int:
     """
     Main entry point — accepts a v0.7.x contract path or pre-built
@@ -535,6 +565,34 @@ def run(args, logger: logging.Logger) -> int:
         plan_meta = plan.get("contract_metadata")
         if planned_env and isinstance(plan_meta, dict):
             plan_meta["env"] = planned_env
+        # What the cost-attribution keys are and which resources carry them, under planDigest
+        # so an approved plan.json names the keys apply will write. Function-local: the block
+        # builds from the IaC emitters, which stay off the `fluid --help` cold path.
+        from fluid_build.attribution.block import build_attribution_block, untagged_warning
+
+        from ._common import contract_for_attribution
+        from .generate_iac import _resolve_provider
+
+        try:
+            attribution_provider: Optional[str] = _resolve_provider(
+                contract, getattr(args, "provider", None) or "auto"
+            )
+        except CLIError:
+            attribution_provider = None
+        attribution_notes: list = []
+        plan["attribution"] = build_attribution_block(
+            contract_for_attribution(contract, stage="plan"),
+            plan.get("actions") or [],
+            planned_env or getattr(args, "env", None),
+            source=getattr(args, "contract", None),
+            provider=attribution_provider,
+            notes=attribution_notes,
+        )
+        for note in attribution_notes:
+            logger.warning("attribution: %s", note)
+        untagged = untagged_warning(plan["attribution"])
+        if untagged:
+            logger.warning("attribution: %s", untagged)
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
         except FileNotFoundError as exc:
@@ -600,7 +658,9 @@ def run(args, logger: logging.Logger) -> int:
         plan_posture(contract, logger)
 
         # --- Advanced hook: cost estimation ---
-        if getattr(args, "estimate_cost", False) and hook_provider:
+        if getattr(args, "estimate_cost", False) and not hook_provider:
+            cprint("\nCost estimation is not available: the provider could not be loaded.")
+        elif getattr(args, "estimate_cost", False):
             from fluid_build.cli.hooks import run_estimate_cost
 
             actions_list = plan.get("actions", [])
@@ -624,7 +684,7 @@ def run(args, logger: logging.Logger) -> int:
                 plan = inject_digests(plan, bundle_path=bundle_path, force=True)
                 write_json_idempotent(args.out, plan)
             else:
-                cprint("\nCost estimation: not supported by this provider")
+                cprint("\nCost estimation is not available: this provider does not implement it.")
 
         # --- HTML visualization (--html flag, absorbs preview/viz-plan) ---
         html_path = getattr(args, "html_output", None)
@@ -673,26 +733,6 @@ def _plan_tofu(
             },
         )
     return plan_with_opentofu(args, logger, contract, args.out)
-
-
-def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optional[str]:
-    """The overlay env the planned contract carries: a bundle's own, else ``--env``.
-
-    A bundle is never re-overlaid (``load_contract_with_overlay``), so its
-    MANIFEST's env is the one its contract carries; ``check_bundle_env`` has
-    already refused an ``--env`` that contradicts it.
-    """
-    requested = getattr(args, "env", None) or None
-    if bundle_path is not None:
-        try:
-            from fluid_build.forge.core.bundle import read_bundle_source
-
-            source = read_bundle_source(bundle_path)
-        except Exception:  # noqa: BLE001 - inject_digests reports an unreadable bundle
-            source = None
-        if source and source.get("env"):
-            return str(source["env"])
-    return str(requested) if requested else None
 
 
 def _report_sovereignty(

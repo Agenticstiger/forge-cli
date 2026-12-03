@@ -26,6 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from fluid_build.attribution.keys import environment_from_args
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.console import cprint
 from fluid_build.observability.tracing import traced_stage as _traced_stage
@@ -217,6 +218,7 @@ def _run_from_generate(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 @_traced_stage("generate_artifacts")
+@environment_from_args
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build.forge.core.artifact_fanout import FanoutError, run_fanout
 
