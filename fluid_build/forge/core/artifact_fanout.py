@@ -1380,10 +1380,11 @@ def run_fanout(
         # Inside the block: the resolved contract is a temporary file a bundle input removes on
         # exit. Function-local import: the block builds from the IaC emitters.
         from fluid_build.attribution.block import build_attribution_block
+        from fluid_build.cli._common import contract_for_attribution
 
         attribution_notes: List[str] = []
         attribution = build_attribution_block(
-            _load_contract(resolved_contract),
+            contract_for_attribution(_load_contract(resolved_contract), stage="generate artifacts"),
             env=env or overlay_env or _bundle_env(source_path or bundle_or_contract),
             source=source_path or bundle_or_contract,
             notes=attribution_notes,

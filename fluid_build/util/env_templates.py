@@ -22,7 +22,9 @@ The rules, for every caller:
   name: ``unset=UNSET_DEFER``. The call sites that do are the publish and export
   paths (a catalog shows the template), the preload of a contract embedded in a
   plan (each build renders it strictly when it runs), the validation report, and
-  ``generate artifacts`` (it runs where the bundle is built, not where it is deployed).
+  ``generate artifacts`` (it runs where the bundle is built, not where it is deployed),
+  and the contract the cost-attribution block's emitters read in ``fluid plan`` and
+  ``generate artifacts`` (``cli/_common.py``: apply renders it strictly).
   ``tests/test_env_templates_defer_sites.py`` pins the list, so nothing passes
   through unresolved by accident.
 * A credential-shaped name (:func:`~fluid_build.observability.secret_redactor.is_sensitive_key_name`)

@@ -570,6 +570,7 @@ def run(args, logger: logging.Logger) -> int:
         # builds from the IaC emitters, which stay off the `fluid --help` cold path.
         from fluid_build.attribution.block import build_attribution_block, untagged_warning
 
+        from ._common import contract_for_attribution
         from .generate_iac import _resolve_provider
 
         try:
@@ -580,7 +581,7 @@ def run(args, logger: logging.Logger) -> int:
             attribution_provider = None
         attribution_notes: list = []
         plan["attribution"] = build_attribution_block(
-            contract,
+            contract_for_attribution(contract, stage="plan"),
             plan.get("actions") or [],
             planned_env or getattr(args, "env", None),
             source=getattr(args, "contract", None),

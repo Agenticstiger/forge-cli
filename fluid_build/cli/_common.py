@@ -228,6 +228,40 @@ def _with_build_vars(contract: Any, held: Mapping[int, Any]) -> Any:
     return {**contract, "builds": builds}
 
 
+#: Where the attribution render logs: nowhere. A refused credential-shaped placeholder is
+#: named once by the stage that writes the contract (``fluid apply``, ``fluid generate iac``);
+#: the block writes no contract text, and ``fluid plan`` keeps the stderr #869 gave it. Built
+#: outside the logging registry, so no logging configuration can give it a handler or a level.
+_ATTRIBUTION_RENDER_LOG = logging.Logger("fluid.cli.attribution_render", logging.CRITICAL + 1)
+_ATTRIBUTION_RENDER_LOG.addHandler(logging.NullHandler())
+_ATTRIBUTION_RENDER_LOG.propagate = False
+
+
+def contract_for_attribution(contract: Any, *, stage: Optional[str] = None) -> Any:
+    """``contract`` as the attribution block's emitters read it: rendered as ``fluid apply``
+    renders it before the emit (:func:`resolve_env_templates_in_contract`: a credential-shaped
+    placeholder stays literal, a Databricks job build's ``vars`` stay as written), so a field
+    written as ``{{ env.X }}`` does not make an emitter refuse what apply then tags.
+
+    The result feeds the emitters only and is never written: the block records the product's
+    keys and the resources' addresses and keys, as apply writes them. An unset variable stays as
+    written (``unset=defer``: apply names it, and the block then says the emitter refused), and
+    the render logs nothing. ``contract`` is not changed.
+    """
+    from fluid_build.util.env_templates import UNSET_DEFER, render_contract
+
+    try:
+        return _render_keeping_job_vars(
+            render_contract,
+            copy.deepcopy(contract),
+            unset=UNSET_DEFER,
+            stage=stage,
+            logger=_ATTRIBUTION_RENDER_LOG,
+        )
+    except Exception:  # noqa: BLE001 - the block then says the emitter refused, as before
+        return contract
+
+
 def write_json(path: str, obj: Any) -> None:
     dir_name = os.path.dirname(path)
     if dir_name:  # Only create dir if path has a directory component

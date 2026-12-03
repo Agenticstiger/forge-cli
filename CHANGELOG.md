@@ -62,8 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`plan.json` and `MANIFEST.json` carry a versioned `attribution` block**
   (`fluid_build/schemas/attribution-1.json`): the key set, each cloud's values exactly as
   written, every billable resource (provider, type, address, the keys it carries) and every
-  resource that cannot carry them with the reason. In `plan.json` it sits under `planDigest`. In
-  `MANIFEST.json` it sits outside the merkle root, so no bundle digest moves.
+  resource that cannot carry them with the reason. It reads the contract as `fluid apply`
+  renders it: a field written as `{{ env.X }}` is rendered first, never a credential-shaped one,
+  and no rendered value is written but the keys it records. In `plan.json` it sits under
+  `planDigest`. In `MANIFEST.json` it sits outside the merkle root, so no bundle digest moves.
   `fluid describe --self --json` reports, per provider, which resource types carry the keys.
 
 ### Changed
