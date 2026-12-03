@@ -248,6 +248,29 @@ _PROFILE_HELP_PROBE = (
 )
 
 
+# ``fluid privacy-audit --help``: the command module only, like ``fluid profile --help``.
+FORBIDDEN_ON_AUDIT_HELP = FORBIDDEN_ON_PROFILE_HELP + (
+    "fluid_build.profiler.audit",
+    "fluid_build.profiler.audit.checks",
+    "fluid_build.profiler.audit.membership",
+    "syntheval",
+    "pandas",
+)
+_AUDIT_HELP_PROBE = (
+    "import sys, io, contextlib;"
+    "from fluid_build.cli import main;"
+    "buf = io.StringIO();"
+    "ctx = contextlib.redirect_stdout(buf);"
+    "ctx.__enter__();"
+    "rc = main(['privacy-audit', '--help']);"
+    "ctx.__exit__(None, None, None);"
+    "assert rc in (0, None), rc;"
+    "assert 'synthetic' in buf.getvalue(), buf.getvalue();"
+    "print(len(sys.modules));"
+    f"print(','.join(m for m in {FORBIDDEN_ON_AUDIT_HELP!r} if m in sys.modules))"
+)
+
+
 def _probe_discovery(code):
     out = subprocess.run(
         [sys.executable, "-c", code],
@@ -351,6 +374,18 @@ def test_fluid_profile_help_stays_light(capsys):
         f"`fluid profile --help` imports {count} modules (budget {MAX_PROFILE_HELP_MODULES}); "
         + _profile_help_overage()
     )
+
+
+def test_fluid_privacy_audit_help_stays_light(capsys):
+    """``fluid privacy-audit --help`` loads neither DuckDB nor the audit's parts."""
+    count, loaded = _probe_discovery(_AUDIT_HELP_PROBE)
+    with capsys.disabled():
+        print(
+            f"\n[startup-budget] fluid privacy-audit --help: {count} modules "
+            f"(budget {MAX_PROFILE_HELP_MODULES})"
+        )
+    assert not loaded, f"`fluid privacy-audit --help` loaded {sorted(loaded)}"
+    assert count < MAX_PROFILE_HELP_MODULES
 
 
 def test_heavy_sdks_not_loaded_on_help():

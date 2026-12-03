@@ -638,6 +638,17 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
         ),
     ),
     CoreCommand(
+        "privacy_audit_cmd",
+        "privacy-audit",
+        (
+            _cmd(
+                "privacy-audit",
+                "Check synthetic records against the records they were made from "
+                "(audit entries)",
+            ),
+        ),
+    ),
+    CoreCommand(
         "scaffold_ide",
         "scaffold-ide",
         (

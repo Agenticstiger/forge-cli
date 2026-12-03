@@ -1405,12 +1405,34 @@ def _run_contract_rules(
             if args.verbose:
                 info(logger, f"Semantic-model check skipped: {exc}")
 
+        # --- The owner's privacy rules for a release (0.7.7) ------------------
+        _privacy_check(validation_result, contract, args, logger)
+
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
         _authoring_lint_check(validation_result, contract, locate)
+
+
+def _privacy_check(
+    validation_result: ValidationResult, contract: Dict[str, Any], args: Any, logger: Any
+) -> None:
+    """The exposes and columns the ``privacy`` block names (0.7.7), into the result.
+
+    A JSON Schema checks the block's shape and ranges; this checks what it cannot.
+    """
+    try:
+        from fluid_build.forge_datamodel.privacy_policy import validate_privacy_block
+
+        errors, warnings = validate_privacy_block(contract)
+        _add_findings(
+            validation_result, contract, "contract_privacy", errors, warnings, anchor="privacy"
+        )
+    except Exception as exc:  # pragma: no cover (defensive)
+        if args.verbose:
+            info(logger, f"Privacy policy check skipped: {exc}")
 
 
 def _composition_check(

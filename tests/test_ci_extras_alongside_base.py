@@ -32,6 +32,7 @@ NOT_IN_ALL = {
     "standard": "alias group, covered through [litellm] and [mcp]",
     "ai": "alias of [litellm]",
     "privacy": "opt-in release under differential privacy; brings JAX and exact pins",
+    "audit": "opt-in membership inference check; brings pandas, scikit-learn and LightGBM",
     "test-emulators": "CI-only emulators",
     "test-emulators-heavy": "CI-only emulators",
 }
