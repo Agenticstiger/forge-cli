@@ -295,40 +295,59 @@ class LabelCatalogTests(unittest.TestCase):
 
 
 class WorkflowTriggerTests(unittest.TestCase):
-    def test_docs_reminder_uses_pull_request_target(self):
-        workflow = load_yaml(".github/workflows/docs-reminder.yml")
-        self.assertIn("pull_request_target", workflow["on"])
+    PR_WRITE_WORKFLOWS = [
+        ".github/workflows/docs-reminder.yml",
+        ".github/workflows/labeler.yml",
+        ".github/workflows/welcome.yml",
+        ".github/workflows/integration-label-guard.yml",
+    ]
 
-    def test_labeler_uses_pull_request_target(self):
-        workflow = load_yaml(".github/workflows/labeler.yml")
-        self.assertIn("pull_request_target", workflow["on"])
+    def test_no_workflow_uses_pull_request_target(self):
+        # GitHub blocks pull_request_target in public repositories by default.
+        for path in sorted((REPO_ROOT / ".github/workflows").glob("*.yml")):
+            workflow = load_yaml(str(path.relative_to(REPO_ROOT)))
+            self.assertNotIn("pull_request_target", workflow.get("on") or {}, path.name)
+
+    def test_pull_request_workflows_that_write_run_on_pull_request(self):
+        for relative_path in self.PR_WRITE_WORKFLOWS:
+            workflow = load_yaml(relative_path)
+            self.assertIn("pull_request", workflow["on"], relative_path)
+
+    def test_write_steps_skip_a_fork_pull_request(self):
+        # A fork's pull_request token is read-only, so each write step either checks the
+        # head repository itself or runs only when it is this repository.
+        fork_checks = (
+            "github.event.pull_request.head.repo.full_name == github.repository",
+            "pull_request.head.repo.full_name !== repo",
+            "scripts/docs_reminder.js",
+        )
+        for relative_path in self.PR_WRITE_WORKFLOWS:
+            workflow = load_yaml(relative_path)
+            for job in workflow["jobs"].values():
+                for step in job["steps"]:
+                    uses = step.get("uses", "")
+                    if uses.startswith("actions/checkout"):
+                        continue
+                    if not uses:
+                        self.assertIn("::notice::", step["run"], relative_path)
+                        continue
+                    guarded = str(step.get("if", "")) + str(step.get("with", {}).get("script", ""))
+                    self.assertTrue(
+                        any(check in guarded for check in fork_checks),
+                        f"{relative_path}: {uses} has no fork check",
+                    )
 
     def test_label_sync_has_manual_and_push_triggers(self):
         workflow = load_yaml(".github/workflows/sync-labels.yml")
         self.assertIn("workflow_dispatch", workflow["on"])
         self.assertIn("push", workflow["on"])
 
-    def test_pull_request_target_workflows_only_use_trusted_checkout_patterns(self):
-        for relative_path in [
-            ".github/workflows/docs-reminder.yml",
-            ".github/workflows/labeler.yml",
-        ]:
-            workflow = load_yaml(relative_path)
-            steps = workflow["jobs"][next(iter(workflow["jobs"]))]["steps"]
-
-            for step in steps:
-                uses = step.get("uses", "")
-                if "actions/checkout" not in uses:
-                    continue
-
-                checkout_config = step.get("with", {})
-                # With no ref, checkout fetches the base branch's own revision, so
-                # code from the pull request never runs with this workflow's token.
-                self.assertNotIn("ref", checkout_config, relative_path)
-                self.assertFalse(
-                    checkout_config.get("persist-credentials", True),
-                    relative_path,
-                )
+    def test_docs_reminder_runs_the_base_revision_script(self):
+        workflow = load_yaml(".github/workflows/docs-reminder.yml")
+        steps = workflow["jobs"]["check-docs"]["steps"]
+        (checkout,) = [s for s in steps if s.get("uses", "").startswith("actions/checkout")]
+        self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.base.sha }}")
+        self.assertFalse(checkout["with"].get("persist-credentials", True))
 
 
 class LabelSyncScenarioTests(unittest.TestCase):
