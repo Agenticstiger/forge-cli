@@ -168,6 +168,11 @@ _PREVIEW_FIELDS = {
     ("fields", "sharedAttribute"): ("exposes", "an attribute shared across exposes"),
 }
 
+#: Top-level fields of the 0.7.7 preview: the object that holds them is the contract itself.
+_PREVIEW_ROOT_FIELDS = {
+    "privacy": "the owner's privacy rules for releases",
+}
+
 
 def _preview_field_hint(error: Any, path: List[Any]) -> Optional[str]:
     """What to do about a 0.7.7 preview field on a contract of an older version, or ``None``.
@@ -177,14 +182,18 @@ def _preview_field_hint(error: Any, path: List[Any]) -> Optional[str]:
     """
     keys = _unexpected_keys(error)
     named = [part for part in path if isinstance(part, str)]
-    if not keys or not named:
+    if not keys:
         return None
     hints = []
     for key in keys:
-        field = _PREVIEW_FIELDS.get((named[-1], key))
-        if field is None or field[0] not in path:
+        if path:
+            field = _PREVIEW_FIELDS.get((named[-1], key)) if named else None
+            what = field[1] if field is not None and field[0] in path else None
+        else:
+            what = _PREVIEW_ROOT_FIELDS.get(key)
+        if what is None:
             return None
-        hints.append(f"'{key}' ({field[1]})")
+        hints.append(f"'{key}' ({what})")
     return (
         f"{' and '.join(hints)} {'is a field' if len(hints) == 1 else 'are fields'} of the "
         "0.7.7 preview schema: set the contract's fluidVersion to 0.7.7 to use it"

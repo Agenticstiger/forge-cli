@@ -57,6 +57,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a column that `endMarker` or `currentFlag` already uses. The dbt output does not change; the
   ODCS output, which carries `semantics` as written, carries the two members with the rest.
 
+- **A contract can state the owner's privacy rules for a release (schema 0.7.7 preview).**
+  The top-level `privacy` block names the privacy unit (an expose, and a key column when one
+  entity spans several rows), the most total privacy loss one release may state (`maxRho`, at
+  most 1), whether a release must hold a formal differential privacy guarantee
+  (`formalDpRequired`, true by default), the smallest cell an output-checked release may publish
+  (`minimumCell`, at least 10) and the columns that leave only under the formal guarantee
+  (`sensitiveColumns`). Each rule tightens forge's defaults, except `formalDpRequired: false`,
+  the owner's explicit opt-in to an output-checked release. `fluid validate`
+  checks that every expose and column the block names is declared, that a sensitive column is
+  listed once and that `maxRho` is not NaN, and tells a 0.7.6 contract that uses the block to declare 0.7.7. `fluid profile`
+  does not read the block yet.
+
 ### Fixed
 
 - **`fluid apply` and `fluid plan --tofu` remove a trashed Databricks owner alert from the state,
