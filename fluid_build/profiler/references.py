@@ -34,9 +34,11 @@ source's row order. A cell is spelled as PROFILE-SPEC section 5b says: a number 
 decimal text, a date as ``YYYY-MM-DD``, a timestamp as its milliseconds, a boolean as ``true`` or
 ``false``, a string as stored (NFC).
 
-A private release, a profile request and a bundle's block write no ``references``: the first
-builds its own document and PROFILE-SPEC refuses any table released whole beside noise, and the
-other two answer what they list.
+A profile request and a bundle's block write no ``references``: they answer what they list. A
+private release that follows its child rows writes the tables a history's foreign key is
+followed into, by this module's own checks and for those tables only
+(:mod:`fluid_build.profiler.dp.follow_references`); a profile that holds any is never graded P3.
+Any other private release writes none.
 
 A table's other statistics keep the checks they have: they are functions of the published rows.
 The history of a table tracks a foreign key to a published table by the keys it publishes, as
