@@ -11,8 +11,6 @@ spans of the reading, then of the text as written, by the placeholders it holds.
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from fluid_build.observability import _terminal_text as tt
