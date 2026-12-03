@@ -374,6 +374,25 @@ def test_destroy_removes_provisioned_resources(localstack_project, localstack_en
 # ---------------------------------------------------------------------------
 
 
+def _athena_client_speaks_rest_json() -> bool:
+    """Whether the installed botocore sends Athena requests as rest-json (1.44.17 on), not
+    as JSON with an ``X-Amz-Target`` header."""
+    try:
+        import botocore.session
+    except ImportError:  # no AWS SDK in this environment: the test skips anyway
+        return False
+    return botocore.session.get_session().get_service_model("athena").protocol == "rest-json"
+
+
+@pytest.mark.xfail(
+    _athena_client_speaks_rest_json(),
+    reason=(
+        "LocalStack 2026.8.2 finds an Athena operation by the X-Amz-Target header of the "
+        "JSON protocol and cannot parse the rest-json requests botocore sends from 1.44.17 "
+        "(docs/upstream-issues/localstack-athena-rest-json.md)"
+    ),
+    strict=True,
+)
 def test_athena_can_address_iceberg_table_via_glue_catalog(localstack_project, localstack_endpoint):
     """The architectural validation: an Iceberg-on-Glue table emitted by
     the plugin is addressable by Athena through the Glue catalog. Athena
