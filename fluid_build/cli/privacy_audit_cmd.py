@@ -76,8 +76,7 @@ examples:
       --without-holdout --threshold exact-match=0.005
 """
 
-#: The roles a ``--table`` may name, and the flag each one's records come from.
-_ROLES = ("source", "synthetic", "holdout")
+#: A ``--table`` that names the role it is for: ``source``, ``synthetic`` or ``holdout``.
 _ROLE_TABLE = re.compile(r"(source|synthetic|holdout)=(.+)\Z", re.DOTALL)
 
 
