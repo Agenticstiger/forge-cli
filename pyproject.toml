@@ -973,6 +973,8 @@ module = [
     "fluid_build.util.atomic_write",
     "fluid_build.util.change_request",
     "fluid_build.observability.secret_redactor",
+    # How the redactors read text with terminal control sequences, and map a mask back.
+    "fluid_build.observability._terminal_text",
     # The agentPolicy gate: it decides whether an agent may read production
     # data, so a silent Any is a silent allow.
     "fluid_build.policy.decision",

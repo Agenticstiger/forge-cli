@@ -27,6 +27,13 @@ Layer 2's terminator set is therefore deliberately left at the long-shipped
 one. Callers that hold a credential MUST register it (see
 :func:`register_secret` / :func:`register_secrets_from_environ`) rather than
 rely on the pattern layer.
+
+Both layers read a text that holds ESC or a C1 control four ways
+(:func:`redact_through_terminal_readings`): as written, as a terminal shows it,
+as a viewer that drops the sequences it knows shows it, and as strip-ansi shows it. A colour glued to a
+key (``\\x1b[31mPASSWORD=``) or a key split by one (``pass\\x1b[0mword=``) is no
+key to a pattern as written, and the plain key to a person. A secret any reading
+shows is masked; every other byte, control sequences included, stays as written.
 """
 
 from __future__ import annotations
@@ -36,8 +43,11 @@ import os
 import re
 import threading
 import traceback
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fluid_build.observability._terminal_text import Reading
 
 # The key names whose ``key=value`` / ``key: value`` VALUE is a credential: one
 # vocabulary for the assignment rule and the placeholder rule below.
@@ -352,6 +362,44 @@ _PLACEHOLDER_RE = re.compile(
 _PRECEDING_SENSITIVE_KEY_RE = re.compile(
     r"(?ix)\b(?:[A-Za-z0-9_]*_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b\s*[:=]\s*$"
 )
+# The C1 controls (``\x9b`` is the 8-bit CSI, ``\x9d`` the OSC). With ESC they open every
+# terminal sequence; a text holding neither takes exactly the path it always took, at the cost
+# of one ``in`` scan (and ``isascii``, which needs no scan, for the C1 range).
+_C1_CONTROL_RE = re.compile(r"[\x80-\x9f]")
+
+
+def _holds_terminal_sequence(text: str) -> bool:
+    """Whether ``text`` holds ESC or a C1 control, so a sequence may hide a secret in it."""
+    return "\x1b" in text or (not text.isascii() and _C1_CONTROL_RE.search(text) is not None)
+
+
+def redact_through_terminal_readings(
+    text: str, core: Callable[[str], str], placeholder: str
+) -> str:
+    """``core(text)``, and when ``text`` holds ESC or a C1 control, every secret ``core``
+    masks in a reading of ``text`` with its sequences acted on, masked in ``text``.
+
+    ``core`` is a redactor whose output is its input with spans replaced by ``placeholder``
+    (each layer's own pattern pass). Only a secret's characters are replaced; every sequence
+    stays as written, so a caller that spells control characters out (the console) still
+    can. Shared by both layers (the Snowflake twin passes its ``redact_string`` pass and
+    ``[REDACTED]``), so a sequence cannot hide a secret from one and not the other.
+    """
+    if not _holds_terminal_sequence(text):
+        return core(text)
+    # Deferred: the module is stdlib only, but nothing on the ``fluid --help`` path needs it.
+    from fluid_build.observability import _terminal_text
+
+    return _terminal_text.redact_through_readings(text, core, placeholder)
+
+
+def _terminal_readings(text: str) -> tuple[Reading, ...]:
+    """``text`` as a viewer and a terminal show it, or nothing when it holds no sequence."""
+    if not _holds_terminal_sequence(text):
+        return ()
+    from fluid_build.observability import _terminal_text
+
+    return _terminal_text.readings(text)
 
 
 # ---------------------------------------------------------------------------
@@ -686,9 +734,27 @@ def redact_known_values(
     globally, ``[REDACTED]`` in the Snowflake twin), so it is a parameter —
     the registry itself is shared, which is what keeps the layers from
     drifting.
+
+    A value split by a terminal control sequence is masked too
+    (:func:`redact_through_terminal_readings`).
     """
     if not isinstance(text, str) or not text:
         return text
+    # Read once: each reading of the text needs every value.
+    held = tuple(extra) if extra else ()
+    if not held and not _known_secrets:
+        return text
+    if not _holds_terminal_sequence(text):
+        return _redact_known_values(text, placeholder=placeholder, extra=held)
+    return redact_through_terminal_readings(
+        text,
+        lambda part: _redact_known_values(part, placeholder=placeholder, extra=held),
+        placeholder,
+    )
+
+
+def _redact_known_values(text: str, *, placeholder: str, extra: tuple[str, ...]) -> str:
+    """:func:`redact_known_values` on one reading of the text."""
     candidates: tuple[str, ...] = _known_secrets
     if extra:
         # What a caller passes it holds as a credential, so a short one counts too.
@@ -831,6 +897,15 @@ def redact_jose_tokens(text: str, *, placeholder: str = _REDACTED) -> str:
     """
     if not isinstance(text, str) or not text:
         return text
+    if not _holds_terminal_sequence(text):
+        return _redact_jose_tokens(text, placeholder=placeholder)
+    return redact_through_terminal_readings(
+        text, lambda part: _redact_jose_tokens(part, placeholder=placeholder), placeholder
+    )
+
+
+def _redact_jose_tokens(text: str, *, placeholder: str) -> str:
+    """:func:`redact_jose_tokens` on one reading of the text."""
     text = _JWT_ANCHORED_RE.sub(placeholder, text)
     # Before the two-segment rule, which would mask an ``eyJ`` payload and its
     # signature and leave a header this rule no longer sees as one token.
@@ -846,6 +921,15 @@ def redact_provider_tokens(text: str, *, placeholder: str = _REDACTED) -> str:
     ``a=b`` segments."""
     if not isinstance(text, str) or not text:
         return text
+    if not _holds_terminal_sequence(text):
+        return _redact_provider_tokens(text, placeholder=placeholder)
+    return redact_through_terminal_readings(
+        text, lambda part: _redact_provider_tokens(part, placeholder=placeholder), placeholder
+    )
+
+
+def _redact_provider_tokens(text: str, *, placeholder: str) -> str:
+    """:func:`redact_provider_tokens` on one reading of the text."""
     text = _STRIPE_KEY_RE.sub(placeholder, text)
     text = _GITHUB_TOKEN_RE.sub(placeholder, text)
     for provider_re in _PROVIDER_KEY_RES:
@@ -860,22 +944,35 @@ def redact_secret_text(text: str, *, extra_secrets: Iterable[str] = ()) -> str:
     that hold a credential but must not register it process-wide (e.g. the
     Snowflake IaC table COMMENT, which carries whatever one contract spelled
     inline and should not affect redaction of anything else).
+
+    A secret next to or inside a terminal control sequence is masked too
+    (:func:`redact_through_terminal_readings`).
     """
     if not isinstance(text, str) or not text:
         return text
+    # Read once: each reading of the text needs every value.
+    held = tuple(extra_secrets) if extra_secrets else ()
+    if not _holds_terminal_sequence(text):
+        return _redact_secret_text(text, extra_secrets=held)
+    return redact_through_terminal_readings(
+        text, lambda part: _redact_secret_text(part, extra_secrets=held), _REDACTED
+    )
 
+
+def _redact_secret_text(text: str, *, extra_secrets: tuple[str, ...]) -> str:
+    """:func:`redact_secret_text` on one reading of the text."""
     # Layer 1 FIRST: remove the literals we hold before any pattern gets a
     # chance to chew a value into a truncated fragment.
-    redacted = redact_known_values(text, extra=extra_secrets)
+    redacted = _redact_known_values(text, placeholder=_REDACTED, extra=extra_secrets)
     redacted = _BEARER_RE.sub(r"\1" + _REDACTED, redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``
     # runs that would otherwise be partially mangled by the token regexes.
     redacted = _PEM_PRIVATE_KEY_RE.sub(_REDACTED, redacted)
-    redacted = redact_jose_tokens(redacted)
+    redacted = _redact_jose_tokens(redacted, placeholder=_REDACTED)
     # S-010: provider-token shapes run before the assignment regex so
     # ``api_key=sk_live_...`` hits the Stripe pattern in addition to the
     # assignment pattern, which also works.
-    redacted = redact_provider_tokens(redacted)
+    redacted = _redact_provider_tokens(redacted, placeholder=_REDACTED)
     # Mask the password in any ``scheme://user:password@host`` URL (scheme/user/  # pragma: allowlist secret
     # host preserved). Runs before the assignment regex so a credentialed URL is
     # scrubbed even when its key name isn't credential-shaped (``uri=https://u:p@h``,
@@ -954,14 +1051,24 @@ def _redact_object(value: Any) -> Any:
     one as an argument shows that text, not a string this module would have scanned. Numbers,
     booleans and ``None`` are returned as they are; an object whose text cannot be made, or that
     holds nothing to mask, is too."""
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    try:
-        rendered = str(value)
-    except Exception:  # noqa: BLE001 - a log call must never fail on an argument's own text
+    rendered = _rendered(value)
+    if rendered is None:
         return value
     masked = redact_secret_text(rendered)
-    return value if masked == rendered else masked
+    # Text that holds a terminal sequence is returned as text too, so the logging filter sees
+    # it (a colour from an object's ``__str__``) without making that text a second time.
+    return value if masked == rendered and not _holds_terminal_sequence(rendered) else masked
+
+
+def _rendered(value: Any) -> str | None:
+    """The text a log call prints for the argument ``value``, or ``None`` for a number, a
+    boolean, ``None`` itself, or an object whose text cannot be made."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return None
+    try:
+        return str(value)
+    except Exception:  # noqa: BLE001 - a log call must never fail on an argument's own text
+        return None
 
 
 def _scan_sensitive_placeholders(msg: str) -> tuple[set[int], set[str]]:
@@ -971,17 +1078,25 @@ def _scan_sensitive_placeholders(msg: str) -> tuple[set[int], set[str]]:
     Walks placeholders left-to-right so positional indices line up with
     ``record.args`` in the same order Python's logging formatter would consume
     them. ``%%`` literals are skipped and do not consume an argument.
+
+    A template holding ESC or a C1 control is also read as a terminal
+    and a viewer show it: ``\\x1b[31mpassword=%s`` has a key there. The
+    placeholders are still the template's own, so the indices do not move.
     """
     positional_hits: set[int] = set()
     named_hits: set[str] = set()
     positional_index = 0
+    readings = _terminal_readings(msg)
     for match in _PLACEHOLDER_RE.finditer(msg):
         token = match.group(0)
         if token == "%%":
             continue
         name = match.group(1)
         preceding = msg[max(0, match.start() - 64) : match.start()]
-        is_sensitive = bool(_PRECEDING_SENSITIVE_KEY_RE.search(preceding))
+        is_sensitive = bool(_PRECEDING_SENSITIVE_KEY_RE.search(preceding)) or any(
+            _PRECEDING_SENSITIVE_KEY_RE.search(reading.before(match.start(), 64))
+            for reading in readings
+        )
         if name is None:
             if is_sensitive:
                 positional_hits.add(positional_index)
@@ -1039,6 +1154,41 @@ def _redact_named_args(args: Mapping[str, Any], sensitive_names: set[str]) -> di
     return redacted
 
 
+def _holds_terminal_control(msg: Any, args: Any) -> bool:
+    """Whether the template or an argument's text holds ESC or a C1 control."""
+    if isinstance(args, Mapping):
+        values = list(args.values())
+    elif isinstance(args, (tuple, list)):
+        values = list(args)
+    else:
+        values = [args]
+    # An argument whose own text holds one is already that text (``_redact_object``); a
+    # template that is not a string is read as the text it prints.
+    template = msg if isinstance(msg, str) else _rendered(msg)
+    return any(
+        isinstance(value, str) and _holds_terminal_sequence(value) for value in [template, *values]
+    )
+
+
+def _mask_rendered_message(record: logging.LogRecord) -> None:
+    """Mask the message as it will print, when that shows a secret the arguments alone did not.
+
+    A sequence can join a key to a value across the template and its arguments
+    (``"%spassword=%s"`` with a colour first, or a ``%s`` inside the template's own
+    ``\\x1b[%sm``), so the rendered message is redacted too, and replaces the template and
+    its arguments only when that masked something. A record that cannot render is left as
+    it is: the handler reports that, as it always did.
+    """
+    try:
+        rendered = record.getMessage()
+    except Exception:  # noqa: BLE001 - formatting errors are the handler's to report
+        return
+    masked = redact_secret_text(rendered)
+    if masked != rendered:
+        record.msg = masked
+        record.args = ()
+
+
 class SecretRedactingFilter(logging.Filter):
     """Best-effort log filter that scrubs common credential leaks.
 
@@ -1058,6 +1208,8 @@ class SecretRedactingFilter(logging.Filter):
                 record.args = _redact_positional_args(record.args, positional_hits)
             else:
                 record.args = redact_value(record.args)
+            if _holds_terminal_control(record.msg, record.args):
+                _mask_rendered_message(record)
         elif hasattr(record, "msg"):
             record.msg = redact_value(record.msg)
         # Exception text is a multiline string — ``redact_secret_text``
