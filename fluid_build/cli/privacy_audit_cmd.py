@@ -1,0 +1,408 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid privacy-audit``: empirical privacy checks of synthetic records.
+
+Reads the records a profile was released from (``--source``, the training set), the
+synthetic records generated from that profile (``--synthetic``) and, optionally, real
+records of the same expose that the profile never read (``--holdout``), where they live,
+and writes the checks as a JSON list of audit entries (``--out``).
+
+Standard library only at module scope, so registering the command loads nothing heavy;
+DuckDB, the profiler and the checks load when the command runs, and SynthEval only
+for ``--membership``.
+
+What the command prints and writes follows the profile's rule: nothing that depends on the
+records leaves except the audit figures themselves, which are stated knowingly and rounded in
+the direction that makes a check stricter. No row count, sample size, value or seed appears
+in the output, a log or a refusal; a refusal names a column, a row number or a file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import re
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+COMMAND = "privacy-audit"
+
+_DESCRIPTION = """\
+Check synthetic records for what they give away about the records they were made from.
+
+The records are read where they live, and only the audit entries leave. Three
+checks, each stated with its threshold and whether it passed:
+
+  exact-match            exactMatchShare: the share of synthetic rows equal to a training
+                         row on every audited column (a missing value equals a missing value).
+                         Passes when at most 0.01.
+  nearest-record         closerToTrainingShare: the share of synthetic rows whose nearest
+                         training row is strictly closer than their nearest holdout row
+                         (a tie counts one half; Gower distance). Passes when at most 0.6.
+                         Needs --holdout.
+  membership-inference   miaMacroF1: how well a classifier tells training records from
+                         holdout records (SynthEval). Passes when at most 0.6.
+                         Needs --holdout and --membership, and the [audit] extra.
+
+A threshold is a public choice: set one with --threshold <check>=<decimal>.
+The distance checks run on a sample of at most 20,000 rows of each table; the exact match
+runs on every row. Each value is rounded to 3 places in the direction that makes the
+check stricter, and the entry's result is computed from the rounded value.
+
+Exit status: 0 when every check that ran passed, 1 when the audit was refused (nothing is
+written), 2 when a check failed (the file is still written: a failed check is stated).
+"""
+
+_EPILOG = """\
+examples:
+  fluid privacy-audit contract.fluid.yaml --source real.csv --synthetic synth.csv \\
+      --holdout holdout.csv --out audits.json
+  fluid privacy-audit contract.fluid.yaml --source real.csv --synthetic synth.csv \\
+      --threshold exact-match=0.005
+"""
+
+#: The roles a ``--table`` may name, and the flag each one's records come from.
+_ROLES = ("source", "synthetic", "holdout")
+_ROLE_TABLE = re.compile(r"(source|synthetic|holdout)=(.+)\Z", re.DOTALL)
+
+
+def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """Wire ``fluid privacy-audit`` into the CLI."""
+    p = subparsers.add_parser(
+        COMMAND,
+        help="Check synthetic records against the records they were made from (audit entries)",
+        description=_DESCRIPTION,
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("contract", help="FLUID contract that declares the expose")
+    p.add_argument(
+        "--expose",
+        "--expose-id",
+        dest="expose_id",
+        help="exposeId to audit (default: the contract's only expose)",
+    )
+    where = (
+        "a .ndjson, .jsonl, .csv or .parquet file (a path or a file:// URL), or a "
+        "postgres://, mysql:// or sqlite:/// database URI"
+    )
+    p.add_argument(
+        "--source",
+        required=True,
+        help=f"the records the profile was released from, the training set: {where}",
+    )
+    p.add_argument(
+        "--synthetic",
+        required=True,
+        help=f"the synthetic records generated from that profile: {where}",
+    )
+    p.add_argument(
+        "--holdout",
+        help=(
+            "real records of the same expose that the profile never read; the nearest-record "
+            "and membership checks compare against them and are not run without it"
+        ),
+    )
+    p.add_argument(
+        "--table",
+        action="append",
+        help=(
+            "the table of a database source, as name or schema.name: bare for every database "
+            "source, or source=NAME, synthetic=NAME or holdout=NAME for one of them"
+        ),
+    )
+    p.add_argument(
+        "--out",
+        help="where the audit entries go, as JSON (default: ./<exposeId>.privacy-audit.json)",
+    )
+    p.add_argument(
+        "--threshold",
+        action="append",
+        metavar="CHECK=DECIMAL",
+        help=(
+            "the threshold of one check, a decimal from 0 to 1 (exact-match, nearest-record or "
+            "membership-inference); repeatable. A public choice, never taken from the records"
+        ),
+    )
+    p.add_argument(
+        "--membership",
+        action="store_true",
+        help=(
+            "also run SynthEval's membership inference check; needs --holdout and "
+            "pip install 'data-product-forge[audit]'"
+        ),
+    )
+    p.add_argument("--env", help="environment overlay to apply to the contract first")
+    p.set_defaults(func=run)
+
+
+def _refusal(event: str, detail: str, context: Dict[str, str]) -> Any:
+    """A :class:`CLIError` whose first context line says what happened (as ``fluid profile``)."""
+    from fluid_build.cli.profile_cmd import _refusal as refusal
+
+    return refusal(event, detail, context)
+
+
+def _thresholds(given: Optional[Sequence[str]]) -> Dict[str, Decimal]:
+    """Each check's threshold: the default, or the ``--threshold`` given. Refuses a name that
+    is no check, a value that is no decimal, and one outside 0 to 1, before any record is read."""
+    from fluid_build.profiler.audit import document
+
+    chosen = {name: Decimal(text) for name, text in document.DEFAULT_THRESHOLDS.items()}
+    for item in given or []:
+        name, sep, text = item.partition("=")
+        if not sep or name not in chosen:
+            raise _refusal(
+                "privacy_audit_threshold_unknown",
+                f"--threshold {name!r} names no check",
+                {
+                    "checks": ", ".join(document.CHECKS),
+                    "read": "nothing: no record was read",
+                    "next": "write it as --threshold <check>=<decimal>",
+                },
+            )
+        try:
+            chosen[name] = document.parse_threshold(text)
+        except ValueError as exc:
+            raise _refusal(
+                "privacy_audit_threshold_invalid",
+                f"the threshold of {name} {exc}",
+                {"read": "nothing: no record was read", "next": "give a decimal from 0 to 1"},
+            ) from None
+    return chosen
+
+
+def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
+    """The thresholds, after refusing the flag combinations no record needs to be read for."""
+    if getattr(args, "membership", False) and not getattr(args, "holdout", None):
+        raise _refusal(
+            "privacy_audit_membership_needs_holdout",
+            "--membership compares the training records with holdout records, and --holdout "
+            "names none",
+            {
+                "read": "nothing: no record was read",
+                "next": "give --holdout, or leave --membership out",
+            },
+        )
+    thresholds = _thresholds(getattr(args, "threshold", None))
+    if getattr(args, "membership", False):
+        from fluid_build.profiler.audit import membership
+
+        try:
+            membership.require_installed()
+        except membership.MembershipUnavailable as exc:
+            raise _refusal(
+                "privacy_audit_membership_unavailable",
+                str(exc),
+                {"read": "nothing: no record was read", "next": membership.AUDIT_INSTALL_COMMAND},
+            ) from None
+    return thresholds
+
+
+def _tables(given: Optional[Sequence[str]], roles: Sequence[str]) -> Dict[str, str]:
+    """The ``--table`` of each role: a bare one is every role's, a ``role=NAME`` one its own."""
+    bare: Optional[str] = None
+    named: Dict[str, str] = {}
+    for item in given or []:
+        match = _ROLE_TABLE.match(item)
+        if match:
+            named[match.group(1)] = match.group(2)
+        else:
+            bare = item
+    chosen = {role: bare for role in roles if bare is not None}
+    chosen.update({role: name for role, name in named.items() if role in roles})
+    return {role: str(name) for role, name in chosen.items()}
+
+
+def _as_refusal(exc: Exception, located: Sequence[str]) -> Any:
+    """The :class:`CLIError` for a refusal from the audit; nothing has been written."""
+    from fluid_build.profiler import runner, sources
+    from fluid_build.profiler.audit import checks, membership
+
+    if isinstance(exc, checks.AuditRefused):
+        return _refusal(exc.event, str(exc), exc.context)
+    if isinstance(exc, membership.MembershipUnavailable):
+        return _refusal(
+            "privacy_audit_membership_unavailable",
+            str(exc),
+            {"written": "nothing", "next": membership.AUDIT_INSTALL_COMMAND},
+        )
+    if isinstance(exc, membership.MembershipFailed):
+        return _refusal(
+            "privacy_audit_membership_failed",
+            str(exc),
+            {"written": "nothing", "next": "run the audit without --membership"},
+        )
+    if isinstance(exc, runner.ProfileError):
+        event = re.sub(r"^profile_", "privacy_audit_", exc.event)
+        return _refusal(event, str(exc), exc.context)
+    if isinstance(exc, sources.SourceError):
+        return _refusal(
+            "privacy_audit_source_unreadable",
+            str(exc),
+            {"source": ", ".join(sources.describe_source(each) for each in located)},
+        )
+    raise exc
+
+
+def run(args: argparse.Namespace, logger: logging.Logger) -> int:
+    """Run the checks and write the entries; return the exit code."""
+    thresholds = _refuse_before_reading(args)
+    from fluid_build._console import cprint_literal
+    from fluid_build._contract_loader import load_contract_with_overlay
+    from fluid_build._optional import require
+    from fluid_build.cli.profile_cmd import _out_path, _write
+    from fluid_build.cli.security import validate_cli_path
+    from fluid_build.profiler import runner, sources
+    from fluid_build.profiler.audit import checks, document, membership
+
+    require("duckdb", "profile", "fluid privacy-audit")
+    located = {"source": args.source, "synthetic": args.synthetic}
+    if args.holdout:
+        located["holdout"] = args.holdout
+    contract_path = validate_cli_path(args.contract, mode="read", file_type="contract")
+    contract = load_contract_with_overlay(str(contract_path), args.env, logger)
+    workspace = None
+    try:
+        expose_id = runner.resolve_expose_id(contract, args.expose_id)
+        columns, skipped = checks.audit_columns(contract, expose_id)
+        if not columns:
+            raise checks.AuditRefused(
+                "privacy_audit_no_columns",
+                f"exposes[{expose_id}] has no column the audit reads",
+                {"read": "nothing: no record was read"},
+            )
+        given = args.out or (
+            f"{expose_id}.privacy-audit.json"
+            if re.fullmatch(r"[A-Za-z0-9_.-]+", expose_id)
+            else None
+        )
+        if given is None:
+            raise runner.ProfileError(
+                "profile_out_required",
+                f"{expose_id!r} cannot name a file",
+                {"next": "name the file with --out"},
+            )
+        out = _out_path(given, expose_id, list(located.values()))
+        tables = _tables(args.table, list(located))
+        prepared = {}
+        names = [column.name for column in columns]
+        for role, location in located.items():
+            try:
+                read = sources.read_columns(location, names, table=tables.get(role))
+            except sources.SourceError as exc:
+                raise sources.SourceError(f"the {role} records: {exc}") from None
+            prepared[role] = checks.prepare_table(role, read, columns)
+            del read
+        workspace = checks.Workspace(
+            columns, prepared["source"], prepared["synthetic"], prepared.get("holdout")
+        )
+        entries = _run_checks(workspace, args, thresholds, document, membership)
+        _write(out, document.render(entries))
+    except (
+        checks.AuditRefused,
+        membership.MembershipUnavailable,
+        membership.MembershipFailed,
+        runner.ProfileError,
+        sources.SourceError,
+    ) as exc:
+        raise _as_refusal(exc, list(located.values())) from None
+    finally:
+        if workspace is not None:
+            workspace.close()
+    _report(cprint_literal, expose_id, entries, columns, skipped, out, bool(args.holdout))
+    return 2 if any(each["result"] == "failed" for each in entries) else 0
+
+
+def _run_checks(
+    workspace: Any,
+    args: argparse.Namespace,
+    thresholds: Dict[str, Decimal],
+    document: Any,
+    membership: Any,
+) -> List[Dict[str, Any]]:
+    """Every check that can run, as audit entries."""
+    from fractions import Fraction
+
+    from fluid_build import __version__
+
+    own = {"name": "data-product-forge", "version": __version__}
+    entries = [
+        document.entry(
+            "exact-match",
+            tool=own,
+            metric="exactMatchShare",
+            value=workspace.exact_match_share(),
+            threshold=thresholds["exact-match"],
+            passes_when=document.AT_MOST,
+        )
+    ]
+    if workspace.has_holdout:
+        entries.append(
+            document.entry(
+                "nearest-record",
+                tool=own,
+                metric="closerToTrainingShare",
+                value=workspace.nearest_record_share(),
+                threshold=thresholds["nearest-record"],
+                passes_when=document.AT_MOST,
+            )
+        )
+    if args.membership:
+        frames = workspace.sampled_frames()
+        macro_f1 = membership.membership_macro_f1(
+            frames["training"],
+            frames["synthetic"],
+            frames["holdout"],
+            categorical=[each.name for each in workspace.columns if each.domain == "category"],
+            numerical=[each.name for each in workspace.columns if each.domain != "category"],
+        )
+        entries.append(
+            document.entry(
+                "membership-inference",
+                tool={"name": "syntheval", "version": membership.SYNTHEVAL_VERSION},
+                metric="miaMacroF1",
+                value=Fraction(Decimal(f"{macro_f1:.12f}")),
+                threshold=thresholds["membership-inference"],
+                passes_when=document.AT_MOST,
+            )
+        )
+    return entries
+
+
+def _report(
+    say: Any,
+    expose_id: str,
+    entries: Sequence[Dict[str, Any]],
+    columns: Sequence[Any],
+    skipped: Sequence[Tuple[str, str]],
+    out: Path,
+    holdout_given: bool,
+) -> None:
+    """Print the audit's figures and what was not run: no count, no value, no seed."""
+    say(f"privacy-audit: exposes[{expose_id}]")
+    for each in entries:
+        say(
+            f"  {each['name']}: {each['metric']} {each['value']} "
+            f"(passes when {'at most' if each['passesWhen'] == 'atMost' else 'at least'} "
+            f"{each['threshold']}): {each['result']}"
+        )
+    ran = {each["name"] for each in entries}
+    if not holdout_given:
+        say(
+            "  Not run: nearest-record and membership-inference compare with holdout "
+            "records, and no --holdout was given"
+        )
+    elif "membership-inference" not in ran:
+        say("  Not run: membership-inference (ask for it with --membership)")
+    if "nearest-record" in ran:
+        say("  The distance checks ran on a sample of at most 20,000 rows of each table.")
+    say("  Audited columns: " + ", ".join(each.name for each in columns))
+    for name, reason in skipped:
+        say(f"  Not audited: column {name!r}: {reason}")
+    failed = [each["name"] for each in entries if each["result"] == "failed"]
+    if failed:
+        say("  Failed: " + ", ".join(failed) + " (stated in the file, never dropped)")
+    say(f"  Audit entries written to {out}")

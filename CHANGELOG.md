@@ -46,6 +46,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`profile_release_expose_repeated`), and a public table's `--source` at the location of
     another table the release reads (`profile_release_reference_source_shared`). A value of the
     key that is none of the table's keys refuses, naming the column and the row.
+- **`fluid privacy-audit` checks synthetic records against the records they were made from.**
+  It runs where the records live and writes the checks as the audit entries of a privacy
+  statement: each with its tool, metric, value, threshold, `passesWhen` and result, a value
+  rounded to three places in the direction that can only make the check stricter.
+  - `exact-match` (always): the share of synthetic rows equal to a row of the records on every
+    column. Passes at most 0.01.
+  - `nearest-record` (with `--holdout`, records the release never read): the share of synthetic
+    rows nearer to the records than to the holdout, a tie counting one half, by a Gower distance
+    over the expose's columns. Passes at most 0.6.
+  - `membership-inference` (with `--holdout` and `--membership`): SynthEval's membership
+    inference check, its macro F1. Passes at most 0.6. It needs the new `[audit]` extra,
+    `pip install 'data-product-forge[audit]'` (SynthEval 1.7.3, pinned), and a missing extra is
+    refused before any record is read.
+  - `--threshold NAME=VALUE` sets a threshold from 0 to 1, a public choice. The distance and
+    membership checks read at most 20,000 rows of each table, the same rows on every run.
+  - Exit 0 when every check passed, 2 when one failed (the file is still written: a failed check
+    is stated), 1 on a refusal. No row count, value or seed appears in the output, a log, an
+    error or the file; a refusal names a column and a row.
 
 ### Fixed
 

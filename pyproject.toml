@@ -465,6 +465,21 @@ privacy = [
   "mbi==1.1.0",
 ]
 
+# ``fluid privacy-audit --membership``: the membership inference check of SynthEval
+# (MIT), a classifier that tries to tell the records a profile was released from
+# from records it never read. It brings pandas, scikit-learn and LightGBM, so this
+# stays out of ``[dev]`` and ``[all]``. It is pinned exactly, because the number the
+# check measures can change between releases and the audit names the tool's version.
+# The exact-match and nearest-record checks need only ``[profile]``.
+# fluid_build/profiler/audit/membership.py imports SynthEval only when the check
+# runs, so ``fluid --help`` and an audit without the flag never load it; it repeats
+# the pin in its install message, and tests/profiler/audit/test_membership.py keeps
+# the two equal.
+audit = [
+  "data-product-forge[profile]",
+  "syntheval==1.7.3",
+]
+
 # AI + MCP together: restores the pre-0.28.0 base behaviour (the
 # ``fastapi[standard]`` precedent).
 standard = [
