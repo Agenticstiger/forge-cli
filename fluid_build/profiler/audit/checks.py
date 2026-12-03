@@ -50,6 +50,8 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build.providers._duckdb_compat import one_row
+
 __all__ = [
     "AuditColumn",
     "AuditRefused",
@@ -415,11 +417,12 @@ class Workspace:
 
     def exact_match_share(self) -> Fraction:
         """The share of synthetic rows that equal a training row on every column."""
-        row = self._con.execute(
-            "SELECT count(*) FROM synthetic s "
-            f"WHERE EXISTS (SELECT 1 FROM training t WHERE {self._same('t', 's')})"
-        ).fetchone()
-        assert row is not None
+        row = one_row(
+            self._con.execute(
+                "SELECT count(*) FROM synthetic s "
+                f"WHERE EXISTS (SELECT 1 FROM training t WHERE {self._same('t', 's')})"
+            )
+        )
         return Fraction(int(row[0]), self._rows["synthetic"])
 
     def require_holdout_large_enough(self) -> None:
@@ -471,8 +474,7 @@ class Workspace:
         own repetition cancels. ``None`` when the training sample is a single row."""
         train = self._sample("training")
         hold = self._sample("holdout")
-        count = self._con.execute(f"SELECT count(*) FROM {train}").fetchone()
-        assert count is not None
+        count = one_row(self._con.execute(f"SELECT count(*) FROM {train}"))
         if int(count[0]) < 2:
             return None
         self._con.execute(
@@ -487,11 +489,12 @@ class Workspace:
         )
 
         def share(name: str) -> Fraction:
-            row = self._con.execute(
-                f"SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM training_a t "
-                f"WHERE {self._same('t', 'x')})), count(*) FROM {name} x"
-            ).fetchone()
-            assert row is not None
+            row = one_row(
+                self._con.execute(
+                    f"SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM training_a t "
+                    f"WHERE {self._same('t', 'x')})), count(*) FROM {name} x"
+                )
+            )
             return Fraction(int(row[0]), int(row[1]))
 
         return share(hold) - share("training_b")
@@ -533,7 +536,7 @@ class Workspace:
         synth = self._sample("synthetic")
         train = self._sample("training")
         hold = self._sample("holdout")
-        row = self._con.execute(f"""
+        row = one_row(self._con.execute(f"""
             WITH t AS (SELECT s.rid AS rid, min({self._distance('s', 'x')}) AS dist
                        FROM {synth} s, {train} x GROUP BY s.rid),
                  h AS (SELECT s.rid AS rid, min({self._distance('s', 'x')}) AS dist
@@ -542,8 +545,7 @@ class Workspace:
                    count(*) FILTER (WHERE t.dist = h.dist),
                    count(*)
             FROM t JOIN h USING (rid)
-            """).fetchone()
-        assert row is not None
+            """))
         nearer, tied, rows = (int(each) for each in row)
         return (nearer + tied * self._baseline()) / rows
 
