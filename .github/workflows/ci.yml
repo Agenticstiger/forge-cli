@@ -724,6 +724,32 @@ jobs:
         run: python -m pytest tests/profiler -q -p no:randomly
 
   # ──────────────────────────────────────────────────────────────
+  # fluid privacy-audit's membership inference check, with the [audit] extra
+  # (SynthEval, pandas, scikit-learn, LightGBM). The plain test install leaves
+  # the extra out, so the tests that run SynthEval skip in the matrix above;
+  # here FLUID_REQUIRE_SYNTHEVAL=1 turns a missing package into a failure, so
+  # this lane cannot pass by skipping them.
+  # ──────────────────────────────────────────────────────────────
+  audit-membership:
+    name: Privacy audit membership check (SynthEval)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install with the audit extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,audit]"
+      - name: Run the audit tests with SynthEval
+        env:
+          FLUID_REQUIRE_SYNTHEVAL: "1"
+        run: python -m pytest tests/profiler/audit tests/cli/test_privacy_audit_cmd.py -q -p no:randomly
+
+  # ──────────────────────────────────────────────────────────────
   # The long privacy audits of tests/profiler/dp/test_privacy_audit.py: the
   # noise sampler on 200,000 draws a side and a release drawn 2,000 times
   # with and without one row, each against a wrong mechanism that must be
