@@ -724,6 +724,32 @@ jobs:
         run: python -m pytest tests/profiler -q -p no:randomly
 
   # ──────────────────────────────────────────────────────────────
+  # The long privacy audits of tests/profiler/dp/test_privacy_audit.py: the
+  # noise sampler on 200,000 draws a side and a release drawn 2,000 times
+  # with and without one row, each against a wrong mechanism that must be
+  # caught. Fixed seeds, so the answer is the same on every run. The short
+  # audits of the same file run in every test job above.
+  # ──────────────────────────────────────────────────────────────
+  privacy-audit:
+    name: Privacy audits (long)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install with the profile extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,profile]"
+      - name: Run the long privacy audits
+        env:
+          FLUID_PRIVACY_AUDIT: full
+        run: python -m pytest tests/profiler/dp/test_privacy_audit.py -q -p no:randomly -m slow
+
+  # ──────────────────────────────────────────────────────────────
   # OpenBao round trip. The vault:// secret resolver against a real OpenBao
   # 2.7.2 dev server (in memory, a throwaway root token): KV v2 reads with
   # #field and ?version=, metadata existence, a JWT login and an unwrapped

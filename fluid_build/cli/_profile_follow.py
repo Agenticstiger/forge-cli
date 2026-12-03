@@ -221,7 +221,7 @@ def report(
     """Tell the owner what was released, under which loss, and what was left out."""
     from fluid_build.cli.console import warning
     from fluid_build.profiler import document
-    from fluid_build.profiler.dp import release
+    from fluid_build.profiler.dp import follow_references, release
 
     format_text = document.format_name(str(drawn.document["_schemaURL"]))
     say(
@@ -277,6 +277,8 @@ def report(
         "a column and a row): a refusal is not covered by the guarantee."
     )
     say(rests, soft_wrap=True)
+    for line in follow_references.report_lines((drawn.plan or plan).references):
+        say(line, soft_wrap=True)
     for table in drawn.tables:
         if table.label in drawn.withheld_labels:
             continue  # nothing was written for it: the reason is under Not released

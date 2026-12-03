@@ -19,6 +19,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read that fails names the API error code, never its message. When the plan itself is refused,
   `fluid diff` now names the refusal kind and points to `fluid validate` instead of repeating the
   emitter's message, which can hold values resolved from the environment.
+- **Tests that check a private release's privacy claim itself.** `tests/profiler/dp/test_privacy_audit.py`
+  checks the discrete Gaussian against its stated zCDP rho exactly over its pmf (Renyi divergence
+  at orders 1.5 to 64, and the hockey-stick divergence at the stated epsilon), compares the stated
+  epsilon with dp-accounting's Renyi accountant and privacy loss distribution, and audits the
+  sampler and the whole release path on neighbouring inputs, reporting a breach only when a
+  Chernoff bound proves one. Every audit is also run on a wrong mechanism (more change than rho
+  covers, too little noise) and must catch it, so each is known to see a real error. The short
+  audits run in every test job; the long ones run with `FLUID_PRIVACY_AUDIT=full` in their own CI
+  job, "Privacy audits (long)". No product code changes.
+- **A private release's history can follow a key into a public table.** When the request asks a
+  followed table's history and counts a relationship out of it (`marginalHistogram/1`) into a
+  table the contract marks `Public`, the unit does not reach and the exact profile would publish
+  whole, the history tracks the foreign key by that table's keys, with noisy `initial` and
+  `transitions` like any tracked column. The table is written whole in the profile's
+  `references` section, read from its own `--source` after the source and output checks. Its
+  rows are the same in every neighbouring data set and cost no privacy loss, but a profile that
+  holds `references` is graded below P3: the report and the release record say so and name the
+  tables, and `--rederive` computes that statement again.
+  - **Never written whole:** a table the unit reaches, and a table that declares a relationship,
+    or an aggregate invariant over another table's rows, leading through any chain of them into a
+    table the unit reaches. A key into one, into a table the exact profile leaves out, or of more
+    than one relationship is named under Not released with the reason. A key whose history part
+    the cell cap leaves out publishes no table and states no grade.
+  - **Refused before anything is read:** a contract that repeats an `exposeId`
+    (`profile_release_expose_repeated`), and a public table's `--source` at the location of
+    another table the release reads (`profile_release_reference_source_shared`). A value of the
+    key that is none of the table's keys refuses, naming the column and the row.
 
 ### Fixed
 
