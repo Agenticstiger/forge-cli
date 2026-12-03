@@ -24,6 +24,9 @@ explicit opt-in to an output-checked release.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.forge_datamodel.semantics_builder import _exposes_by_id, declared_columns, nfc
@@ -179,3 +182,161 @@ def _rho_errors(value: Any) -> List[str]:
     if isinstance(value, float) and math.isnan(value):
         return ["privacy.maxRho: NaN caps nothing. Give a number above 0 and at most 1."]
     return []
+
+
+# ---------------------------------------------------------------------------
+# Reading the block to enforce it
+# ---------------------------------------------------------------------------
+
+#: Why a sensitive column is not profiled outside the formal guarantee, as a report says it.
+SENSITIVE_REASON = (
+    "the contract's privacy block lists it in sensitiveColumns: it leaves only under "
+    "differential privacy"
+)
+
+#: How the reason of a column the contract ties to a sensitive column begins; the rest names the
+#: sensitive column, the kind of tie and what leaves it.
+TIED_REASON_PREFIX = "the contract ties it to the sensitive column "
+
+
+def is_withheld_reason(why: str) -> bool:
+    """Whether *why* is the reason of a column the privacy block withholds, listed or tied."""
+    return why == SENSITIVE_REASON or why.startswith(TIED_REASON_PREFIX)
+
+
+#: The members the block may hold (the schema's ``additionalProperties: false``).
+_MEMBERS = frozenset({"unit", "maxRho", "formalDpRequired", "minimumCell", "sensitiveColumns"})
+#: The default output check's threshold, the least ``minimumCell`` may be.
+DEFAULT_MINIMUM_CELL = 10
+#: The largest count a profile states (2^53 - 1), the most ``minimumCell`` may be.
+_MOST_CELL = 2**53 - 1
+
+
+class PolicyBroken(ValueError):
+    """A ``privacy`` block that cannot be enforced as written. The message names members only."""
+
+
+@dataclass(frozen=True)
+class PrivacyPolicy:
+    """The ``privacy`` block of a contract, read to be enforced.
+
+    Every member the block leaves out takes forge's own default: no ``unit`` (any unit),
+    ``maxRho`` the ceiling of 1, ``formalDpRequired`` true, ``minimumCell`` 10 and no sensitive
+    column.
+    """
+
+    unit_expose: Optional[str] = None
+    unit_key: Optional[str] = None
+    #: ``maxRho`` exactly, as the decimal it is written as; ``None`` for the ceiling of 1.
+    max_rho: Optional[Fraction] = None
+    #: ``maxRho`` as decimal text, for a message.
+    max_rho_text: Optional[str] = None
+    formal_dp_required: bool = True
+    minimum_cell: int = DEFAULT_MINIMUM_CELL
+    #: ``(exposeId, column)`` pairs, in the block's order.
+    sensitive: Tuple[Tuple[str, str], ...] = ()
+
+    def sensitive_of(self, expose_id: str) -> FrozenSet[str]:
+        """The sensitive columns of ``expose_id``."""
+        return frozenset(column for expose, column in self.sensitive if expose == expose_id)
+
+
+def read_policy(contract: Mapping[str, Any]) -> Optional[PrivacyPolicy]:
+    """The contract's ``privacy`` block, or ``None`` when it has none.
+
+    Fails closed: a block that is present and not exactly as the schema and
+    :func:`validate_privacy_block` accept raises :class:`PolicyBroken`, so a policy is never
+    read as looser than it is written. ``privacy: null`` is a block that is present.
+    """
+    if "privacy" not in contract:
+        return None
+    block = contract.get("privacy")
+    if not isinstance(block, Mapping) or not block:
+        raise PolicyBroken("privacy is not a block of rules")
+    unknown = sorted(str(key) for key in block if key not in _MEMBERS)
+    if unknown:
+        raise PolicyBroken(f"privacy.{_plain(unknown[0])} is not a member of the block")
+    unit_expose, unit_key = _read_unit(block)
+    max_rho, max_rho_text = _read_rho(block)
+    formal = block.get("formalDpRequired", True)
+    if not isinstance(formal, bool):
+        raise PolicyBroken("privacy.formalDpRequired is not true or false")
+    policy = PrivacyPolicy(
+        unit_expose=unit_expose,
+        unit_key=unit_key,
+        max_rho=max_rho,
+        max_rho_text=max_rho_text,
+        formal_dp_required=formal,
+        minimum_cell=_read_minimum_cell(block),
+        sensitive=_read_sensitive(block),
+    )
+    errors, _ = validate_privacy_block(contract)
+    if errors:
+        raise PolicyBroken(errors[0])
+    return policy
+
+
+def _read_unit(block: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    if "unit" not in block:
+        return None, None
+    unit = block["unit"]
+    if not isinstance(unit, Mapping) or set(unit) - {"expose", "key"}:
+        raise PolicyBroken("privacy.unit is not an expose and, at most, a key column")
+    expose_id = _text(unit.get("expose"))
+    if expose_id is None:
+        raise PolicyBroken("privacy.unit.expose is not an exposeId")
+    if "key" not in unit:
+        return expose_id, None
+    # A key written as null is not "no key": the schema allows a column name only.
+    key = _text(unit["key"])
+    if key is None:
+        raise PolicyBroken("privacy.unit.key is not a column name")
+    return expose_id, key
+
+
+def _read_rho(block: Mapping[str, Any]) -> Tuple[Optional[Fraction], Optional[str]]:
+    if "maxRho" not in block:
+        return None, None
+    value = block["maxRho"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PolicyBroken("privacy.maxRho is not a number")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise PolicyBroken("privacy.maxRho is not a finite number")
+    # A float holds the binary value nearest the decimal written; its shortest repr is that
+    # decimal, so the cap is the number the owner wrote, not one a little above or below it.
+    exact = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+    if not Decimal(0) < exact <= Decimal(1):
+        raise PolicyBroken("privacy.maxRho is not above 0 and at most 1")
+    return Fraction(exact), format(exact.normalize(), "f")
+
+
+def _read_minimum_cell(block: Mapping[str, Any]) -> int:
+    value = block.get("minimumCell", DEFAULT_MINIMUM_CELL)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise PolicyBroken("privacy.minimumCell is not a whole number")
+    if not DEFAULT_MINIMUM_CELL <= value <= _MOST_CELL:
+        raise PolicyBroken(
+            f"privacy.minimumCell is not from {DEFAULT_MINIMUM_CELL} to 2^53 - 1, so it does "
+            "not raise the default output check"
+        )
+    return value
+
+
+def _read_sensitive(block: Mapping[str, Any]) -> Tuple[Tuple[str, str], ...]:
+    if "sensitiveColumns" not in block:
+        return ()
+    entries = block["sensitiveColumns"]
+    if not isinstance(entries, list) or not entries:
+        raise PolicyBroken("privacy.sensitiveColumns is not a list of columns")
+    found: List[Tuple[str, str]] = []
+    for index, entry in enumerate(entries):
+        where = f"privacy.sensitiveColumns[{index}]"
+        if not isinstance(entry, Mapping) or set(entry) != {"expose", "column"}:
+            raise PolicyBroken(f"{where} is not an expose and a column")
+        expose_id, column = _text(entry.get("expose")), _text(entry.get("column"))
+        if expose_id is None or column is None:
+            raise PolicyBroken(f"{where} is not an expose and a column")
+        found.append((expose_id, column))
+    return tuple(found)

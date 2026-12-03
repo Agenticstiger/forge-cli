@@ -36,6 +36,7 @@ from __future__ import annotations
 import bisect
 import re
 import time
+import unicodedata
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -890,12 +891,22 @@ def _plan_profile(
     fractional_bits: Optional[int],
     row_floor: Optional[int],
     strict: bool,
+    declared_contract: Optional[Mapping[str, Any]] = None,
+    withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
+    why: Optional[Mapping[Tuple[str, str], str]] = None,
 ) -> _Planned:
     """Check the call and plan every table, relationship and request ask before a record is read.
 
     Refuses what cannot be profiled (a bad row floor, a request with a bundle, an unformable
     ask under *strict*) with nothing read.
+
+    *contract* is the one the profile reads, with its *withheld* columns taken out;
+    *declared_contract* is the one as written, which a profile request is checked against: one
+    may list a withheld column, which is then named as not profiled, and a fact that reads one
+    is not measured.
     """
+    declared_contract = contract if declared_contract is None else declared_contract
+    withheld = withheld or {}
     if row_floor is not None and (
         isinstance(row_floor, bool) or not 2 <= row_floor <= disclosure.MAX_COUNT
     ):
@@ -929,9 +940,9 @@ def _plan_profile(
                 },
             )
         fractional_bits = request.fractional_bits
-        asked_for.check_tables(request, contract)
+        asked_for.check_tables(request, declared_contract)
         asked_for.check_sources(request, [each.expose_id for each in exposes])
-        fact_plans = _plan_facts(contract, request)
+        fact_plans = _withheld_facts(_plan_facts(declared_contract, request), withheld, why)
         query_plans = query_rates.plan_queries(contract, request, backend.enum_levels)
     if fractional_bits is not None:
         document.check_fractional_bits(fractional_bits)
@@ -940,7 +951,10 @@ def _plan_profile(
             "profile_expose_required", "no expose to profile", {"next": "name one with --expose"}
         )
     _refuse_repeated(exposes)
-    plans = [_plan_with_columns(contract, each.expose_id) for each in exposes]
+    plans = [
+        _with_withheld(_plan_with_columns(contract, each.expose_id, withheld, why), withheld, why)
+        for each in exposes
+    ]
     full = {plan.expose_id: plan for plan in plans}
     asked: Dict[str, RequestTable] = {}
     if request is not None:
@@ -1071,9 +1085,22 @@ def profile_exposes(
     With *strict* and a *request*, the profile is refused before any record is read when the
     contract and the request show an ask cannot be formed (:func:`_refuse_unformable`); an ask
     only the records leave unanswered is still named under Not measured.
+
+    The contract's ``privacy`` block is enforced (:mod:`fluid_build.profiler.policy`) before
+    anything else: the profile is refused unless the block opts in to an output-checked
+    profile, its ``minimumCell`` raises *rule*, and a sensitive column is taken out of the
+    contract the profile is planned from, so nothing reads it.
     """
+    from fluid_build.profiler import policy as privacy
     from fluid_build.profiler import request as asked_for
 
+    rules = privacy.policy_of(contract)
+    privacy.refuse_output_checked(rules)
+    rule = privacy.output_rule(rules, rule)
+    withheld = privacy.withheld_columns(rules, contract)
+    why = privacy.withheld_reasons(rules, contract)
+    privacy.refuse_every_column_withheld(contract, withheld, [each.expose_id for each in exposes])
+    declared_contract, contract = contract, privacy.without_columns(contract, withheld)
     planned = _plan_profile(
         contract,
         exposes,
@@ -1083,6 +1110,9 @@ def profile_exposes(
         fractional_bits=fractional_bits,
         row_floor=row_floor,
         strict=strict,
+        declared_contract=declared_contract,
+        withheld=withheld,
+        why=why,
     )
     fact_plans, plans, asked, blocks = (
         planned.fact_plans,
@@ -2978,14 +3008,87 @@ def _refuse_repeated(exposes: Sequence[ExposeSource]) -> None:
         seen.add(each.expose_id)
 
 
-def _plan_with_columns(contract: Mapping[str, Any], expose_id: str) -> ExposePlan:
-    """:func:`plan_expose`, refused when it leaves no column to profile."""
+def _with_withheld(
+    plan: ExposePlan,
+    withheld: Mapping[str, FrozenSet[str]],
+    why: Optional[Mapping[Tuple[str, str], str]] = None,
+) -> ExposePlan:
+    """*plan* naming each column the privacy block withholds as not profiled, with why.
+
+    *why* gives the reason of each ``(exposeId, column)``: listed in ``sensitiveColumns``, or
+    tied by the contract to a column that is.
+    """
+    held = withheld.get(plan.expose_id)
+    if not held:
+        return plan
+    from fluid_build.profiler.policy import SENSITIVE_REASON
+
+    reasons = why or {}
+    return replace(
+        plan,
+        skipped=plan.skipped
+        + tuple(
+            (name, reasons.get((plan.expose_id, name), SENSITIVE_REASON)) for name in sorted(held)
+        ),
+    )
+
+
+def _withheld_facts(
+    planned: List[facts.FactPlan],
+    withheld: Mapping[str, FrozenSet[str]],
+    why: Optional[Mapping[Tuple[str, str], str]] = None,
+) -> List[facts.FactPlan]:
+    """Each fact whose rule reads a column the privacy block withholds, as not measured."""
+    if not withheld:
+        return planned
+    from fluid_build.profiler.policy import SENSITIVE_REASON
+
+    found: List[facts.FactPlan] = []
+    for each in planned:
+        # A rule's model names its columns in NFC; the block names them as the schema does.
+        held = sorted(
+            name
+            for name in withheld.get(each.table, frozenset())
+            if unicodedata.normalize("NFC", name)
+            in {unicodedata.normalize("NFC", column) for column in each.columns}
+        )
+        if held:
+            each = replace(
+                each,
+                columns=(),
+                reason=f"the rule reads {held[0]!r}, and "
+                f"{(why or {}).get((each.table, held[0]), SENSITIVE_REASON)}",
+            )
+        found.append(each)
+    return found
+
+
+def _plan_with_columns(
+    contract: Mapping[str, Any],
+    expose_id: str,
+    withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
+    why: Optional[Mapping[Tuple[str, str], str]] = None,
+) -> ExposePlan:
+    """:func:`plan_expose`, refused when it leaves no column to profile.
+
+    *contract* is the one the privacy block's columns are taken out of, so a refusal names the
+    block when it withholds columns of the expose.
+    """
     plan = plan_expose(contract, expose_id)
     if not plan.columns:
+        shown = _with_withheld(plan, withheld or {}, why)
+        from fluid_build.forge_datamodel.privacy_policy import is_withheld_reason
+
+        held = any(is_withheld_reason(reason) for _, reason in shown.skipped)
         raise ProfileError(
             "profile_no_column_to_profile",
-            f"no column of exposes[{expose_id}] has a type fluid profile reads",
-            {"not profiled": "; ".join(f"{name}: {reason}" for name, reason in plan.skipped)},
+            f"no column of exposes[{expose_id}] has a type fluid profile reads"
+            + (
+                ", once the contract's privacy block withholds the columns it lists or ties"
+                if held
+                else ""
+            ),
+            {"not profiled": "; ".join(f"{name}: {reason}" for name, reason in shown.skipped)},
         )
     return plan
 
@@ -3139,12 +3242,23 @@ def _declared_block(
     try:
         declared = backend.read_block(bundle.raw, contract, expose_id)
     except BlockRefused as exc:
+        from fluid_build.forge_datamodel.privacy_policy import is_withheld_reason
+
+        withheld = [name for name, why in plan.skipped if is_withheld_reason(why)]
         raise ProfileError(
             "profile_bundle_block_refused",
             f"the fidelity block in {bundle.simulation} is refused: {exc}",
             {
                 "read": "nothing: no record was read",
-                "next": "fix the block as FLUX's fidelity grammar spells it, then profile",
+                "next": (
+                    "the contract's privacy block withholds column "
+                    + ", ".join(repr(name) for name in withheld)
+                    + " from an output-checked profile, and a fidelity block that names it "
+                    "cannot be answered: profile without --bundle, or release the expose under "
+                    "differential privacy"
+                    if withheld
+                    else "fix the block as FLUX's fidelity grammar spells it, then profile"
+                ),
             },
         ) from None
     if fractional_bits is not None and fractional_bits != declared.fractional_bits:

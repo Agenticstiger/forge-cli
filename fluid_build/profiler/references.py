@@ -66,6 +66,7 @@ from typing import (
     Tuple,
 )
 
+from fluid_build.forge_datamodel.privacy_policy import is_withheld_reason
 from fluid_build.profiler import document
 from fluid_build.profiler._stats import ReadRefused, StatisticsBackend
 
@@ -315,6 +316,9 @@ class Stage:
     backend: StatisticsBackend
     #: The exposes a bundle's fidelity block answers: left alone.
     blocks: Mapping[str, Any] = field(default_factory=dict)
+    #: The columns the contract's privacy block lists as sensitive, by ``exposeId``: a table
+    #: that holds one is never copied whole.
+    sensitive: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -533,10 +537,17 @@ def _refusal(
     read: "sources.SourceColumns",
     reaching: Sequence["Relationship"],
     backend: StatisticsBackend,
+    sensitive: FrozenSet[str] = frozenset(),
 ) -> Tuple[Optional[str], Optional[Tuple[List[str], List[List[Optional[str]]]]]]:
     """Why a table marked public is not published, else its names and its rows, sorted."""
     if not reaching:
         return "no relationship this profile counts reaches it", None
+    held = sorted(sensitive | {name for name, why in plan.skipped if is_withheld_reason(why)})
+    if held:
+        return (
+            f"column {_columns_named(held)} is sensitive under the contract's privacy block, or the "
+            "contract ties it to one that is, and a table that holds one is never copied whole"
+        ), None
     if any(each.entity for each in reaching):
         return "it is a versioned table, whose keys repeat", None
     if plan.skipped:
@@ -597,7 +608,9 @@ def form_references(stage: Stage) -> References:
             if reaching:
                 left_out[expose_id] = _NOT_PUBLIC
             continue
-        why, found = _refusal(expose, plan, read, reaching, stage.backend)
+        why, found = _refusal(
+            expose, plan, read, reaching, stage.backend, stage.sensitive.get(expose_id, frozenset())
+        )
         if why is not None or found is None:
             left_out[expose_id] = _published_not(why)
             notes.append((f"reference table {expose_id}", why or ""))
