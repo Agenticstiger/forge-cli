@@ -47,6 +47,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another table the release reads (`profile_release_reference_source_shared`). A value of the
     key that is none of the table's keys refuses, naming the column and the row.
 
+### Fixed
+
+- **`fluid apply` and `fluid plan --tofu` remove a trashed Databricks owner alert from the state,
+  so it is created again.** An owner alert someone deleted in the workspace goes to the trash,
+  where Databricks keeps it 30 days and still returns it, and the Databricks provider read it as
+  present: the apply never created it again, and an apply that changed or removed it failed
+  (`failed to delete alert_v2`: `Alert <id> is already trashed`; `failed to update alert_v2`:
+  `Cannot move node ... because it is in trash folder`). Before each plan, both commands now read
+  each owner alert in the state as the apply's identity and remove a trashed one from the
+  OpenTofu state, with a line naming its address, so `fluid plan --tofu` now writes the state
+  before it saves its plan. The plan then creates the alert again, or leaves it in the trash when
+  the contract no longer asks for it; the trashed copy stays in the trash. `--mode dry-run` says
+  what the apply will remove and writes no state. A state that refuses the write stops the run
+  before anything is planned, with the `tofu state rm` command to run. Without `databricks-sdk`,
+  or when the read fails, the alert is left as it was, with a note. An apply that still meets a
+  trashed alert (a saved plan made before it was trashed) now says to run the apply again,
+  instead of asking for the owner to be a workspace user. This resolves the known issue listed
+  for 0.44.0: the permanent delete it gave as a workaround is no longer needed.
+
 ### Security
 
 - **Log redaction reads text with terminal control sequences as a terminal shows it.** A colour

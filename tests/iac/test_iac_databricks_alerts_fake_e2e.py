@@ -7,12 +7,18 @@ What real ``tofu`` and ``databricks/databricks`` 1.140.0 do with the ``databrick
 the module emits (``iac/providers/databricks_alerts.py``): the alert is created with the owner
 subscribed, a second plan is empty, removing the SLO deletes only the alert and is not gated,
 and an ``onBreach`` channel the contract cannot route stops ``fluid validate`` and the apply.
+
+An alert someone moved to the workspace trash is still read as present by the provider, and
+it refuses to change or delete it there. ``fluid apply`` and ``fluid plan --tofu`` drop it from
+the state first, so the plan creates it again; a dry run says so and writes no state.
 """
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
@@ -140,3 +146,136 @@ def test_an_on_breach_channel_stops_validate_and_the_apply_with_the_way_out(work
     rc, out = apply_contract(capfd, path)
     assert rc != 0 and "observability.onBreach[0] is a slack alert" in out
     assert fake.alerts == {}
+
+
+def _alert_address(workspace: Path) -> str:
+    [module] = workspace.glob(".fluid/iac/databricks/*/main.tf.json")
+    [name] = json.loads(module.read_text(encoding="utf-8"))["resource"]["databricks_alert_v2"]
+    return f"databricks_alert_v2.{name}"
+
+
+def _state_addresses(workspace: Path) -> List[str]:
+    [state] = workspace.glob(".fluid/iac/databricks/*/terraform.tfstate")
+    doc = json.loads(state.read_text(encoding="utf-8"))
+    return [
+        f"{r['type']}.{r['name']}" for r in doc.get("resources") or [] if r["mode"] == "managed"
+    ]
+
+
+def _applied_then_trashed(
+    workspace: Path, fake: FakeDatabricks, capfd, contract: Dict[str, Any]
+) -> Tuple[str, str, str]:
+    """Apply ``contract``, then trash its alert as a workspace user would: ``(path, the trashed
+    alert's id, its address)``."""
+    path = write_contract(workspace, contract)
+    rc, out = apply_contract(capfd, path)
+    assert rc == 0, out
+    [alert_id] = fake.alerts
+    fake.trash_alert(alert_id)
+    return path, alert_id, _alert_address(workspace)
+
+
+def test_an_alert_moved_to_the_trash_is_created_again(workspace, fake, capfd):
+    path, trashed, address = _applied_then_trashed(workspace, fake, capfd, _watched())
+
+    rc, out = apply_contract(capfd, path, "--mode", "dry-run")
+    assert rc == 0, out
+    assert f"trashed: {address} is in the trash: fluid apply drops it from the state" in out
+    assert "a dry run writes no state" in out and "tofu plan: +0 ~0 -0" in out
+    assert address in _state_addresses(workspace)
+
+    rc, out = apply_contract(capfd, path)
+    assert rc == 0, out
+    assert f"trashed: {address} is in the trash: dropped from the state, so this plan " in out
+    assert "tofu plan: +1 ~0 -0" in out and OWNER not in out
+    [(alert_id, alert)] = fake.alerts.items()
+    assert alert_id != trashed and fake.trashed_alerts[trashed]["lifecycle_state"] == "DELETED"
+    assert alert["evaluation"]["notification"]["subscriptions"] == [{"user_email": OWNER}]
+
+    rc, out = apply_contract(capfd, path, "--mode", "dry-run")
+    assert rc == 0, out
+    assert "tofu plan: +0 ~0 -0" in out and "is in the trash" not in out
+    assert fake.unknown == []
+
+
+def test_an_alert_changed_while_in_the_trash_is_created_again_with_the_change(
+    workspace, fake, capfd
+):
+    contract = _watched()
+    path, trashed, address = _applied_then_trashed(workspace, fake, capfd, contract)
+
+    contract["metadata"]["owner"]["email"] = "keeper@library.example.org"
+    write_contract(workspace, contract)
+    rc, out = apply_contract(capfd, path)
+    assert rc == 0, out
+    assert "in trash folder" not in out and "tofu plan: +1 ~0 -0" in out
+    [alert] = fake.alerts.values()
+    assert alert["evaluation"]["notification"]["subscriptions"] == [
+        {"user_email": "keeper@library.example.org"}
+    ]
+    # The trashed one is left as it was, in the trash.
+    left = fake.trashed_alerts[trashed]
+    assert left["evaluation"]["notification"]["subscriptions"] == [{"user_email": OWNER}]
+    assert f"trashed: {address} is in the trash: dropped from the state, so this plan " in out
+
+
+def test_dropping_the_slo_of_an_alert_in_the_trash_applies_cleanly(workspace, fake, capfd):
+    contract = _watched()
+    path, trashed, address = _applied_then_trashed(workspace, fake, capfd, contract)
+
+    contract["exposes"][0].pop("qos")
+    write_contract(workspace, contract)
+    rc, out = apply_contract(capfd, path)
+    assert rc == 0, out
+    assert f"trashed: {address} is in the trash: dropped from the state; the contract " in out
+    assert "already trashed" not in out
+    assert address not in _state_addresses(workspace)
+    # Left in the trash, as it was: forge-cli never deletes it for good.
+    assert fake.alerts == {} and fake.trashed_alerts[trashed]["lifecycle_state"] == "DELETED"
+    assert "main.sales.orders" in fake.tables
+
+
+def test_a_saved_plan_creates_again_an_alert_moved_to_the_trash(workspace, fake, capfd):
+    path, trashed, address = _applied_then_trashed(workspace, fake, capfd, _watched())
+
+    plan = str(workspace / "plan.json")
+    rc, out = run_fluid(capfd, "plan", path, "--tofu", "--out", plan)
+    assert rc == 0, out
+    assert f"trashed: {address} is in the trash: dropped from the state, so this plan " in out
+    assert "tofu plan: +1 ~0 -0" in out
+
+    rc, out = run_fluid(capfd, "apply", plan, "--yes")
+    assert rc == 0, out
+    # The saved plan is applied as it was made: no second check, no second drop.
+    assert "trashed:" not in out and "tofu apply complete: +1 ~0 -0" in out
+    [(alert_id, alert)] = fake.alerts.items()
+    assert alert_id != trashed and address in _state_addresses(workspace)
+    assert alert["evaluation"]["notification"]["subscriptions"] == [{"user_email": OWNER}]
+
+    rc, out = apply_contract(capfd, path, "--mode", "dry-run")
+    assert rc == 0 and "tofu plan: +0 ~0 -0" in out, out
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes a read-only state file"
+)
+def test_a_state_that_refuses_the_drop_stops_the_run_with_the_command(workspace, fake, capfd):
+    path, trashed, address = _applied_then_trashed(workspace, fake, capfd, _watched())
+    [state] = workspace.glob(".fluid/iac/databricks/*/terraform.tfstate")
+    before = state.read_bytes()
+    state.chmod(0o444)  # the backend refuses the write
+    try:
+        rc, out = apply_contract(capfd, path)
+    finally:
+        state.chmod(0o644)
+
+    assert rc != 0
+    assert "opentofu_trashed_not_dropped" in out
+    assert f"tofu -chdir={state.parent.relative_to(workspace)} state rm {address}" in out
+    assert "Error acquiring the state lock" in out and "permission denied" in out
+    assert "\x1b" not in out and "\\x1b" not in out
+    assert OWNER not in out and "tofu plan:" not in out
+    # Nothing changed: the state as it was, nothing planned or applied, the trash as it was.
+    assert state.read_bytes() == before
+    assert fake.alerts == {} and list(fake.trashed_alerts) == [trashed]
+    assert sorted(p.name for p in state.parent.glob("*tfstate*")) == ["terraform.tfstate"]

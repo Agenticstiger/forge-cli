@@ -178,6 +178,7 @@ def _apply_via_opentofu(
         reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True)
 
     _guard_before_plan(eng, args, logger)
+    _drop_trashed(eng, logger, dry_run=dry_run)
     _table_adoption.before_lookup(eng.plugin, eng.provider, eng.contract, eng.actions, args)
 
     # What this run imports stays in state only once its ``tofu apply`` starts
@@ -504,6 +505,95 @@ def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
     )
 
 
+#: An ANSI escape sequence, or a line of the box OpenTofu draws around a diagnostic: neither
+#: belongs in a one-line error.
+_TOFU_DECORATION_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])|[\u2502\u2577\u2575]")
+
+
+def _tofu_diagnostic(text: str) -> str:
+    """The first diagnostic of ``tofu``'s human output on one line: its ``Error:`` summary and
+    the paragraph under it, without colours, the box drawn around it, or the advice after."""
+    paragraphs: List[str] = []
+    current: List[str] = []
+    for line in (text or "").splitlines():
+        line = " ".join(_TOFU_DECORATION_RE.sub(" ", line).split())
+        if line:
+            current.append(line)
+        elif current:
+            paragraphs.append(" ".join(current))
+            current = []
+    if current:
+        paragraphs.append(" ".join(current))
+    for index, paragraph in enumerate(paragraphs):
+        if paragraph.startswith("Error:"):
+            return " ".join(paragraphs[index : index + 2])
+    return " ".join(paragraphs)[-300:]
+
+
+def _drop_trashed(eng: _Engine, logger: logging.Logger, *, dry_run: bool) -> None:
+    """Before ``tofu plan``: drop from the state what someone moved to the trash outside
+    OpenTofu, which the provider still reads as present.
+
+    Optional plugin capability ``trashed_in_state(state, say=...)``, discovered like
+    ``reconcile_state``: the addresses in the current state whose objects are in a trash (on
+    Databricks, an owner breach alert: ``iac/providers/databricks_alerts.py``). Kept, the plan
+    would change nothing for one, and an apply that updates or deletes it fails. Dropped, the
+    plan creates it again, or leaves it in the trash when the contract no longer asks for it.
+    ``tofu state rm`` only forgets: the trashed object stays where it is. A dry run writes no
+    state (the rule :func:`_apply_via_opentofu` keeps): it says what the apply will drop, and
+    its plan still counts the object. Unlike an import (:func:`_imports_kept_only_by_an_apply`),
+    a drop stays when the run stops before its apply: the state then matches the workspace,
+    and the next plan creates the object.
+    """
+    find = getattr(eng.plugin, "trashed_in_state", None)
+    if not callable(find):
+        return
+    state = runner.tofu_state_resources(eng.workdir, env=eng.env)
+    if not state:
+        return
+    # What a plugin prints quotes the server, so it goes out literally. Only addresses the
+    # state holds reach ``tofu state rm``.
+    held = {str(resource.get("address") or "") for resource in state}
+    found = (str(address) for address in find(state, say=cprint_literal))
+    trashed = [address for address in dict.fromkeys(found) if address and address in held]
+    if not trashed:
+        return
+    declared = set(_module_addresses(eng.module))
+    if dry_run:
+        for address in trashed:
+            then = "and creates it again" if address in declared else "instead of deleting it"
+            cprint_literal(
+                f"  trashed:     {address} is in the trash: fluid apply drops it from the state "
+                f"{then} (a dry run writes no state, so this plan still counts it)"
+            )
+        return
+    dropped = runner.tofu_state_rm(eng.workdir, trashed, env=eng.env)
+    if not dropped.ok:
+        # Nothing was planned or applied, and OpenTofu writes the state whole or not at all.
+        said = _tofu_diagnostic(dropped.stderr or dropped.stdout or "")
+        err = CLIError(
+            1,
+            "opentofu_trashed_not_dropped",
+            {
+                "error": "what is in the trash could not be dropped from the state, so the plan "
+                "would still count it: " + redact_secret_text(said)[:300],
+            },
+        )
+        err.suggestions = list(err.suggestions) + [
+            f"Run tofu -chdir={shlex.quote(eng.workdir)} state rm {' '.join(trashed)}, "
+            "then fluid apply again"
+        ]
+        raise err
+    for address in trashed:
+        then = (
+            ", so this plan creates it again"
+            if address in declared
+            else "; the contract no longer asks for it"
+        )
+        cprint_literal(f"  trashed:     {address} is in the trash: dropped from the state{then}")
+    info(logger, "opentofu_trashed_dropped_from_state", resources=trashed)
+
+
 def _record_planned(eng: _Engine, changes: Mapping[str, int], dry_run: bool) -> None:
     if eng.report is not None:
         eng.report.record_infra(
@@ -711,6 +801,9 @@ def _plan_with_opentofu(
     eng = _open_engine(args, logger, contract)
     reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True)
     _guard_before_plan(eng, args, logger)
+    # The saved plan is made from the state as it is after this, so it creates again what
+    # was in the trash; a state change after it would leave that plan stale.
+    _drop_trashed(eng, logger, dry_run=False)
     _table_adoption.before_lookup(eng.plugin, eng.provider, eng.contract, eng.actions, args)
 
     with _imports_kept_only_by_an_apply(eng.workdir, eng.env, logger) as imported:
@@ -2923,7 +3016,8 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
     err = CLIError(1, "opentofu_apply_failed", context)
     hints = [f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"]
     plugin_hints = getattr(plugin, "apply_failure_hints", None)
-    if address and callable(plugin_hints):
+    # A delete's diagnostic carries no address, so the plugin gets its detail alone.
+    if (address or detail) and callable(plugin_hints):
         hints = list(plugin_hints(address, detail)) + hints
     if locked:
         hints.append("The state is locked: wait for the other run, or 'tofu force-unlock <id>'")

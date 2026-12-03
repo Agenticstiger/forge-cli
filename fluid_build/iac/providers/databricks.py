@@ -3090,9 +3090,22 @@ class DatabricksIacPlugin:
 
     def apply_failure_hints(self, address: str, detail: str = "") -> List[str]:
         """The way on when ``tofu apply`` failed on ``address``: a data quality monitor or an
-        owner alert Databricks refused (``databricks_quality.failure_hints``,
-        ``databricks_alerts.failure_hints``); ``[]`` otherwise."""
-        return failure_hints(address) + _alerts.failure_hints(address)
+        owner alert Databricks refused, or an owner alert in the workspace trash
+        (``databricks_quality.failure_hints``, ``databricks_alerts.failure_hints``); ``[]``
+        otherwise."""
+        return failure_hints(address) + _alerts.failure_hints(address, detail)
+
+    def trashed_in_state(
+        self,
+        state: Sequence[Mapping[str, Any]],
+        say: Optional[Callable[[str], None]] = None,
+        client_factory: Optional[Callable[[], Any]] = None,
+    ) -> List[str]:
+        """Before ``tofu plan``: the addresses of the owner breach alerts in ``state`` that
+        someone moved to the workspace trash (``databricks_alerts.trashed_in_state``). The
+        provider reads such an alert as present and cannot change or delete it, so the engine
+        drops it from the state and the plan creates it again."""
+        return _alerts.trashed_in_state(state, say or print, client_factory)
 
     def explain_plan_failure(
         self,
