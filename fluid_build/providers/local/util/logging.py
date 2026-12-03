@@ -15,8 +15,9 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
     _URL_USERINFO_RE,
+    _redact_known_values,
     is_sensitive_key_name,
-    redact_known_values,
+    redact_through_terminal_readings,
 )
 
 # Patterns for sensitive data that should be redacted
@@ -80,17 +81,24 @@ def redact_string(text: str) -> str:
 
     Returns:
         String with sensitive data replaced with [REDACTED]
+
+    A secret next to or inside a terminal control sequence is masked too, as in
+    the global layer and the Snowflake twin (``redact_through_terminal_readings``).
     """
     if not isinstance(text, str):
         return text
+    return redact_through_terminal_readings(text, _redact_string, "[REDACTED]")
 
+
+def _redact_string(text: str) -> str:
+    """:func:`redact_string` on one reading of the text."""
     # The two layers the Snowflake twin runs first: the credentials this
     # process holds, masked whole (before a pattern below can cut one short),
     # then any ``scheme://user:password@`` userinfo, which the patterns below  # pragma: allowlist secret
     # knew only for ``postgresql://``. The record's ``ctx`` goes out through
     # here, and a JSON log formatter renders it. An exception's text gets the
     # full shared redactor where the provider logs it (``local.py``).
-    redacted = redact_known_values(text, placeholder="[REDACTED]")
+    redacted = _redact_known_values(text, placeholder="[REDACTED]", extra=())
     redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]\2", redacted)
     redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
 
