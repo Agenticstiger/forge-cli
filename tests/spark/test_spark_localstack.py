@@ -652,13 +652,12 @@ def _emr_conf(monkeypatch):
 
 #: EMR's batch runs in LocalStack are intermittent in CI: they ended FAILED in run 44132106546
 #: and passed in 44135418368 (same code). Not strict while the cause is open, so CI is green
-#: either way; the heavy job prints LocalStack's log every run for whoever takes the card.
+#: either way; the heavy job prints LocalStack's log every run for whoever looks into it.
 EMR_FAILS_IN_CI = pytest.mark.xfail(
     strict=False,
     reason=(
         "EMR Serverless/EC2 batch runs in LocalStack are intermittent in CI: FAILED in run "
-        "44132106546 (job 134211874996), passed in run 44135418368; cause not captured yet; "
-        "tracked on Trello xZtxKx2N"
+        "44132106546 (job 134211874996), passed in run 44135418368; cause not captured yet"
     ),
 )
 
