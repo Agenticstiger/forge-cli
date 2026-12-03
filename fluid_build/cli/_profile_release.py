@@ -49,8 +49,9 @@ correlations, date pairs, null counts and consumer queries the request asks for,
 format 1-2-0 (1-3-0 when it holds a date pair, 1-4-0 when it holds a rank correlation, a clique
 with a binned column, a clique selection or a unit that follows its child rows, 1-5-0 when it
 holds a null count, a noisy history or a noisy query),
-which flux-engine grades
-P3. Nothing else of the request is released.
+which flux-engine grades P3, except that a release which follows a foreign key into a public
+table writes that table whole and is graded below P3 (below). Nothing else of the request is
+released.
 
 What it releases, from the release table (the privacy unit's expose, or with
 --release-table a child of it through one declared relationship, or with --unit-key the rows
@@ -141,9 +142,24 @@ counts such a column as P1. --follow cannot be used with --release-table, --unit
 relationship out of a table with a validity window by its natural entity repeats its key by
 design. Where the release publishes children per entity of such a table, or a statistic grouped
 through a link into it, an entity's versions must follow one parent row, and a release whose
-records break that is refused as profile_release_entity_units. Every table the release reads
-needs a --source <exposeId>=<location>. A --source for another expose of the contract is not
-read: the report names it and says why, and --strict refuses it instead.
+records break that is refused as profile_release_entity_units. A history's foreign key into a
+table the contract marks public (policy.classification: Public) that the unit does not reach,
+through a relationship the request counts (marginalHistogram/1), is tracked by that table's
+keys, as the exact profile's history tracks it, when the exact profile would publish the table
+and no relationship or aggregate invariant the table declares leads into a table the unit
+reaches: it is then written whole, as it is, in the profile's references section, the way fluid
+profile writes it without --privacy-unit (its rows are public data, the same in every neighbouring
+data set, and cost no privacy loss), and the history's initial and transitions of the key are
+noisy as any tracked column's. A profile that holds a references section is never graded P3 by
+flux-engine: the report and the release record say so and name the tables, and a re-derivation
+computes them again. Such a table needs its own --source, read only for it; a table the unit
+reaches, or one that leads into it, is never written whole, and a key into one, into a table the
+exact profile leaves out, or of more than one relationship, is left out of the history with the
+reason named. A key whose history part the cell cap leaves out publishes no table and states no
+grade. A value of the key that is no published key refuses the release, naming the column and
+the row. Every table the release reads needs a --source <exposeId>=<location>. A --source for
+another expose of the contract is not read: the report names it and says why, and --strict
+refuses it instead.
 
 For which unit: one entity is one row of the unit's expose; with a release table related to
 it, or with a unit key, an entity owns every row that belongs to it, and the stated loss holds
@@ -470,10 +486,20 @@ def _read_request(path: Path, backend: Any) -> Tuple[bytes, Any]:
 
 
 def _options_from_record(options: Any) -> Dict[str, Any]:
-    """The clique method and the row floor a record states, read strictly."""
+    """The clique method and the row floor a record states, read strictly.
+
+    The tables a release wrote whole, their digest and the grade it states are the record's too;
+    they change nothing here, and the re-derivation compares them with what it computes.
+    """
     from fluid_build.profiler.dp import release, selection
 
-    if not isinstance(options, dict) or not set(options) <= {"cliqueMethod", "rowFloor"}:
+    if not isinstance(options, dict) or not set(options) <= {
+        "cliqueMethod",
+        "rowFloor",
+        "referenceTables",
+        "referenceRows",
+        "grade",
+    }:
         raise release.ReleaseRefused(
             "profile_release_record_mismatch",
             "the record's options are not ones this release writes",
@@ -726,9 +752,22 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             follows=bool(follows),
         )
         exposes = profile_cmd._expose_sources(contract, read_tables, aside.sources, aside.tables)
+        if follows:
+            _refuse_shared_reference_source(plan, exposes)
         kept_away = [each.source for each in exposes] + aside.locations
         out = profile_cmd._out_path(args.out, named, kept_away)
         record_path = _check_record_path(args.release_record, out, kept_away, new=not rederive)
+        if follows:
+            plan = _plan_with_references(
+                plan,
+                contract,
+                asked,
+                backend,
+                stated,
+                rho,
+                exposes,
+                strict=bool(getattr(args, "strict", False)),
+            )
         cliques: Any = None
         checker = follow_release if follows else release
         if recorded is not None:
@@ -752,6 +791,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     cwd=Path.cwd(),
                 )
                 for each in exposes
+                if each.expose_id in plan.read_tables
             }
             drawn = follow_release.draw_follow(
                 plan,
@@ -833,6 +873,72 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         unread=aside.notes,
     )
     return 0
+
+
+def _plan_with_references(
+    plan: Any,
+    contract: Any,
+    asked: Any,
+    backend: Any,
+    stated: Dict[str, Any],
+    rho: Any,
+    exposes: Sequence[Any],
+    *,
+    strict: bool,
+) -> Any:
+    """*plan* made again with the rows of the public tables a tracked key may follow.
+
+    They are read now, once every check of the paths and the sources has passed, from the pairing
+    those checks made (a plan reads no record of the unit). Under ``--strict`` the checks of the
+    plan run again on it: the public rows can change what it holds and what the cap admits.
+    """
+    from fluid_build.profiler import runner, sources
+    from fluid_build.profiler.dp import follow_release
+
+    reference_reads = {
+        each.expose_id: sources.read_columns(
+            each.source,
+            [column.name for column in runner.plan_expose(contract, each.expose_id).columns],
+            table=each.table,
+            cwd=Path.cwd(),
+        )
+        for each in exposes
+        if each.expose_id in plan.reference_candidates
+    }
+    made = follow_release.plan_follow_release(
+        contract,
+        asked,
+        backend,
+        unit=stated["unit"],
+        rho=rho,
+        follows=stated["follows"],
+        row_floor=stated["row_floor"],
+        clique_method=stated["clique_method"],
+        reference_reads=reference_reads,
+    )
+    if strict:
+        _refuse_unformed_asks(made)
+        _refuse_left_out_before_reading(made, stated["follows"])
+    return made
+
+
+def _refuse_shared_reference_source(plan: Any, exposes: Sequence[Any]) -> None:
+    """Refuse, before any read, a public table whose ``--source`` is the location of another table
+    the release reads: its rows would be written whole, and they are not that public table's."""
+
+    def where(each: Any) -> Tuple[str, Optional[str]]:
+        found = Path(each.source)
+        return (str(found.resolve()) if found.exists() else each.source, each.table)
+
+    private = {where(each) for each in exposes if each.expose_id not in plan.reference_candidates}
+    for each in exposes:
+        if each.expose_id in plan.reference_candidates and where(each) in private:
+            raise _refusal(
+                "profile_release_reference_source_shared",
+                f"--source {each.expose_id} names the location of another table the release "
+                "reads, whose rows are not public",
+                next=f"give {each.expose_id} the location of its own records",
+            )
 
 
 def _refuse_unformed_asks(plan: Any) -> None:
