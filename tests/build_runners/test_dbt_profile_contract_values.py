@@ -487,6 +487,8 @@ class TestDatabricksNames:
         the token in ``token`` only."""
         renderer = pytest.importorskip("dbt.config.renderer")
         context = pytest.importorskip("dbt_common.context")
+        # The written profile's environment passes apply's credential check first.
+        monkeypatch.setenv("DATABRICKS_HOST", "operator.example.com")
         monkeypatch.setenv("DATABRICKS_TOKEN", SECRET)
         monkeypatch.setenv("DBX_CATALOG", "lake")
         monkeypatch.delenv("DBX_UNSET_CATALOG", raising=False)

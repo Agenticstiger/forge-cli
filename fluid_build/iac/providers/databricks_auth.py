@@ -431,7 +431,45 @@ def sdk_config(env: Mapping[str, str]) -> Dict[str, Any]:
     return kwargs
 
 
+def workspace_client(env: Mapping[str, str], *, timeout_s: float) -> Any:
+    """A databricks-sdk ``WorkspaceClient`` that authenticates as :func:`sdk_config`
+    decides. Each HTTP attempt gets ``timeout_s`` as its connect and read timeout, and
+    no retry starts once ``timeout_s`` has passed, so a runner with no route out fails
+    instead of waiting. That is not a cap on the whole call: a server can send its
+    answer slowly or ask for a long ``Retry-After``, and the SDK sends its OAuth token
+    requests without a timeout. ``sdk_config`` runs first, so a credential problem is
+    refused as that before the SDK, the ``[databricks]`` extra, is imported."""
+    config = sdk_config(env)
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.config import Config
+
+    return WorkspaceClient(
+        config=Config(**config, http_timeout_seconds=timeout_s, retry_timeout_seconds=timeout_s)
+    )
+
+
+def client_for_kwargs(kwargs: Mapping[str, Any], *, pinned: bool = True) -> Any:
+    """A databricks-sdk ``WorkspaceClient`` for arguments a caller already holds (a
+    catalog adapter's credential). With ``pinned`` the arguments must name an
+    ``auth_type``, a ``config_file`` (``os.devnull``) and an empty ``profile`` (a set
+    value, so the SDK does not fill it from the environment), or the SDK would fill
+    them from this host's ``DATABRICKS_AUTH_TYPE`` and ``~/.databrickscfg`` profile,
+    whose ``databricks_cli_path`` it then runs. A credential the operator saved, or
+    allowed with ``--allow-metadata-service``, is built with ``pinned=False`` and
+    keeps the host's configuration, as the operator chose."""
+    if pinned:
+        missing = [key for key in ("auth_type", "config_file") if not kwargs.get(key)]
+        if kwargs.get("profile") is None:
+            missing.append("profile")
+        if missing:
+            raise ValueError(f"a Databricks client must pin {' and '.join(missing)}")
+    from databricks.sdk import WorkspaceClient
+
+    return WorkspaceClient(**kwargs)
+
+
 __all__ = [
+    "client_for_kwargs",
     "PROFILE_SECRET_KEYS",
     "SECRET_ENV_VARS",
     "WorkspaceAuth",
@@ -440,4 +478,5 @@ __all__ = [
     "resolve_workspace_auth",
     "sdk_config",
     "tofu_env_overlay",
+    "workspace_client",
 ]

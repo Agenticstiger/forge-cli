@@ -180,6 +180,10 @@ class PostgresDriver(EngineDriver):
         # caller's statement runs under state another caller left on the connection.
         with connection.transaction(force_rollback=True), connection.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
+            # The statement was checked as standard SQL, where a backslash in '...' is
+            # text. A server or role may default standard_conforming_strings to off, and
+            # then reads it as an escape; this request reads it as checked.
+            cursor.execute("SET LOCAL standard_conforming_strings = on")
             if timeout_seconds is not None and timeout_seconds > 0:
                 # A per-request timeout: SET LOCAL lasts until this transaction ends.
                 ms = max(1, int(timeout_seconds * 1000))

@@ -96,7 +96,7 @@ from fluid_build.providers._row_filters import (
 from fluid_build.providers._sql_safety import (
     names_refused_duckdb_function,
     names_refused_postgres_function,
-    quote_string_literal,
+    quote_string_literal_for,
     validate_ident,
     validate_sql_expression_allowlist,
 )
@@ -3173,14 +3173,16 @@ def catalog_columns_sql(table_reference: str, dialect: Optional[str]) -> str:
     if read == "bigquery":
         scope = ".".join(written(part) for part in (catalog, db) if part is not None)
         source = f"{scope}.INFORMATION_SCHEMA.COLUMNS" if scope else "INFORMATION_SCHEMA.COLUMNS"
-        filters = [f"table_name = {quote_string_literal(table.name)}"]
+        filters = [f"table_name = {quote_string_literal_for(read, table.name)}"]
     else:
         source = "information_schema.columns"
         if read == "snowflake" and catalog is not None:
             source = f"{written(catalog)}.information_schema.columns"
-        filters = [f"lower(table_name) = {quote_string_literal(table.name.lower())}"]
+        filters = [f"lower(table_name) = {quote_string_literal_for(read, table.name.lower())}"]
         if db is not None:
-            filters.append(f"lower(table_schema) = {quote_string_literal(db.name.lower())}")
+            filters.append(
+                f"lower(table_schema) = {quote_string_literal_for(read, db.name.lower())}"
+            )
         else:
             # The schema an unqualified name resolves to, so a same-named table in
             # another schema is not read as this one.
@@ -3193,6 +3195,7 @@ def _postgres_catalog_sql(reference: str) -> str:
     """The Postgres catalog read: every live column of the relation ``reference``
     resolves to, a view's and a materialized view's included, typed by
     ``format_type``; an enum and ``citext`` read as text, a domain as its base type."""
+    relation = quote_string_literal_for("postgres", reference)
     return (
         "SELECT a.attname AS column_name, CASE "
         "WHEN t.typtype = 'e' OR t.typname = 'citext' THEN 'text' "
@@ -3200,7 +3203,7 @@ def _postgres_catalog_sql(reference: str) -> str:
         "ELSE pg_catalog.format_type(a.atttypid, a.atttypmod) END AS data_type "
         "FROM pg_catalog.pg_attribute AS a "
         "JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid "
-        f"WHERE a.attrelid = pg_catalog.to_regclass({quote_string_literal(reference)}) "
+        f"WHERE a.attrelid = pg_catalog.to_regclass({relation}) "
         "AND a.attnum > 0 AND NOT a.attisdropped"
     )
 

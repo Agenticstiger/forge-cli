@@ -58,6 +58,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import (
+    AbstractSet,
     Any,
     Callable,
     Dict,
@@ -76,6 +77,7 @@ from fluid_build.profiler._stats import Request, StatisticsBackend
 from fluid_build.profiler.dp import (
     bounding,
     consistency,
+    follow_references,
     history_release,
     query_release,
     rank_noise,
@@ -129,6 +131,7 @@ from fluid_build.profiler.dp.release import (
     _version,
     added_units,
     agrees,
+    check_rho_ceiling,
     decimal_text,
     fit_prefix,
     left_out_reason,
@@ -148,6 +151,7 @@ from fluid_build.profiler.dp.release import (
     split_budget,
     table_cells,
 )
+from fluid_build.profiler.references import Followed
 
 __all__ = [
     "CHILDREN_LADDER",
@@ -195,6 +199,12 @@ CHILDREN_LADDER: Tuple[int, ...] = (
 LABELS_BELOW_P3 = frozenset({"pii", "phi", "restricted", "pseudonymized", "tokenized"})
 
 _NOT_NOISY = "format 1-4-0 holds no noisy form of it"
+#: The same, of a public table a tracked key may follow into.
+_FIXED_PUBLIC = (
+    "the unit does not reach this table, so its rows are fixed: its listed columns appear with "
+    "their domains only, and its rows are written whole in the references section when a tracked "
+    "key of a history is followed into it"
+)
 _FIXED = (
     "the unit does not reach this table, so its rows are fixed: its listed columns appear with "
     "their domains only"
@@ -327,6 +337,13 @@ class FollowReleasePlan:
     #: The tables whose entities the release states (its history, or a query over its entities),
     #: with the columns of an entity's key. The truncation keeps such a table's entities whole.
     entity_tables: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
+    #: The public tables the profile writes whole in its ``references`` section, by ``exposeId``:
+    #: those a tracked foreign key of a history is followed into. Fixed public data.
+    references: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: The public tables a tracked key may follow, from the contract and the request alone.
+    reference_candidates: Tuple[str, ...] = ()
+    #: The candidates whose records were not handed in (no ``--source``).
+    reference_unread: Tuple[str, ...] = ()
 
     @property
     def selects(self) -> bool:
@@ -647,20 +664,39 @@ def plan_follow_release(
     follows: Sequence[FollowSpec],
     row_floor: Optional[int] = None,
     clique_method: str = "aim",
+    read_reference: Optional[follow_references.ReferenceReader] = None,
+    reference_reads: Optional[Mapping[str, sources.SourceColumns]] = None,
 ) -> FollowReleasePlan:
-    """Plan the release of a unit that follows its child rows. Reads no record.
+    """Plan the release of a unit that follows its child rows. Reads no record of the unit.
 
     Every refusal that does not need a record is made here, before one is read: the tree of
     followed relationships (naming the entry), the unit, what is released, the cells and the
     budget.
+
+    The public tables a history's foreign key may follow are named by ``reference_candidates``
+    from the contract and the request alone. Their records, which are fixed public data, are
+    handed in as *reference_reads* (the columns of each, by ``exposeId``; a candidate missing from
+    it is named and its key left out), or asked of *read_reference*, which gives the named columns
+    of a table's records or ``None``. With neither, no key is followed into a public table.
     """
     from fluid_build.profiler import request as asked_for
 
+    check_rho_ceiling(rho)
     if clique_method not in selection.METHODS:
         raise _refuse(
             "profile_release_clique_method",
             f"--clique-method is one of {', '.join(selection.METHODS)}",
             "name one of them, or leave it out for aim",
+            read=True,
+        )
+    ids = runner.expose_ids(contract)
+    repeated = sorted({name for name in ids if ids.count(name) > 1})
+    if repeated:
+        # every check reads an expose by its id: two exposes of one id would be checked apart
+        raise _refuse(
+            "profile_release_expose_repeated",
+            f"the contract declares more than one expose with the exposeId {repeated[0]!r}",
+            "give each expose an exposeId of its own (fluid validate names each one)",
             read=True,
         )
     tree = plan_follows(contract, unit, follows, backend)
@@ -908,6 +944,20 @@ def plan_follow_release(
 
     # -- the histories the request asks of the tables the unit follows into
     histories: Dict[str, history_release.HistoryPlan] = {}
+    if reference_reads is not None:
+        given_reads = reference_reads
+
+        def read_reference(name: str, names: Sequence[str]) -> Optional[sources.SourceColumns]:
+            return given_reads.get(name)
+
+    keyed_to = follow_references.form(
+        contract,
+        request,
+        backend,
+        order=tree.order,
+        declared=declared,
+        reader=read_reference,
+    )
     for table in tree.order[1:]:
         found = columns[table]
         asked_history = getattr(found.asked, "history", None)
@@ -920,11 +970,20 @@ def plan_follow_release(
             asked_history,
             _structure_of(contract, backend, table, bits, keyed.get(table, frozenset())),
             backend,
+            _follow_of(keyed_to, table),
         )
         not_released.extend(history_notes)
         into = tree.edge_into(table)
         if planned is None or into is None:
             continue
+        planned = replace(
+            planned,
+            followed_into=tuple(
+                (name, parent)
+                for name, _ in planned.followed
+                if (parent := keyed_to.table_of(table, name)) is not None
+            ),
+        )
         histories[table] = planned
         extra_read.setdefault(table, []).extend(planned.read)
         # the history states the table's entities, so the truncation keeps each whole
@@ -945,6 +1004,14 @@ def plan_follow_release(
                 note_keys(into.parent, into.spec.parent_columns)
                 note_keys(into.child, into.spec.child_columns)
                 note_keys(table, (planned.entity,))
+
+    published = keyed_to.published(
+        {
+            parent
+            for planned_history in histories.values()
+            for _, parent in planned_history.followed_into
+        }
+    )
 
     # -- the consumer queries the release answers, decided before any record is read
     queries = query_release.plan_noisy_queries(
@@ -1000,8 +1067,11 @@ def plan_follow_release(
         read = tuple(column for column in found.expose_plan.columns if column.name in needed)
         asked = found.asked
         in_request = set() if asked is None else {each.name for each in asked.columns}
+        # a whole-number foreign key a history tracks is a category there, as the exact profile
+        # writes it: its levels are the text of the keys
+        as_text = dict(histories[table].followed) if table in histories else {}
         listed = tuple(
-            (column.name, column.domain)
+            (column.name, runner.CATEGORY if column.name in as_text else column.domain)
             for column in found.expose_plan.columns
             if column.name in in_request
         )
@@ -1056,7 +1126,12 @@ def plan_follow_release(
         wanted = set(extra_read.get(table, ()))
         if asked_table is not None:
             wanted |= {each.name for each in asked_table.columns}
-            not_released.append((f"table {table}", _FIXED))
+            not_released.append(
+                (
+                    f"table {table}",
+                    _FIXED_PUBLIC if table in keyed_to.candidates else _FIXED,
+                )
+            )
             not_released.extend(other_table_pairs(asked_table, _FIXED))
         domains = tuple(
             (column.name, column.domain) for column in expose_plan.columns if column.name in wanted
@@ -1097,6 +1172,9 @@ def plan_follow_release(
         entity_units=tuple(entity_units),
         queries=queries,
         entity_tables=tuple(entity_of.items()),
+        references=published,
+        reference_candidates=keyed_to.candidates,
+        reference_unread=keyed_to.unread,
     )
     parts = follow_parts(plan, {})
     if not parts:
@@ -1125,6 +1203,17 @@ def _structure_of(
         return _group_structure(contract, backend, table, name, bits, keys=keys)
 
     return structure
+
+
+def _follow_of(
+    keyed_to: follow_references.FollowReferences, table: str
+) -> Callable[[str], Optional[Followed]]:
+    """How a history of *table* follows a foreign key: by the keys of the public table it names."""
+
+    def follow(name: str) -> Optional[Followed]:
+        return keyed_to.follow(table, name)
+
+    return follow
 
 
 def request_tables(request: Request) -> List[str]:
@@ -1310,6 +1399,7 @@ def admit(
     tables: List[TablePlan] = []
     for each in plan.tables:
         inner = each.plan
+        history, unfollowed = _admitted_history(inner.history, gone, f"{each.table}/")
         kept = replace(
             inner,
             columns=tuple(
@@ -1327,22 +1417,45 @@ def admit(
                 for name in inner.null_counts
                 if f"{each.table}/{null_count_label(name)}" not in gone
             ),
-            history=(
-                None
-                if inner.history is None
-                else history_release.admitted(inner.history, gone, f"{each.table}/")
+            history=history,
+            table_columns=tuple(
+                (name, unfollowed.get(name, domain)) for name, domain in inner.table_columns
             ),
         )
         tables.append(replace(each, plan=kept))
+    # a table is written whole only while a released part follows a key into it
+    followed_into = {
+        parent
+        for each in tables
+        if each.plan.history is not None
+        for _, parent in each.plan.history.followed_into
+    }
     return (
         replace(
             plan,
             tables=tuple(tables),
+            references={
+                name: table for name, table in plan.references.items() if name in followed_into
+            },
             links=tuple(link for link in plan.links if link.label not in gone),
             queries=query_release.admitted(plan.queries, gone),
         ),
         left,
     )
+
+
+def _admitted_history(
+    history: Optional[history_release.HistoryPlan], gone: AbstractSet[str], prefix: str
+) -> Tuple[Optional[history_release.HistoryPlan], Dict[str, str]]:
+    """The history that stays once the parts in *gone* are left out, and each foreign key it no
+    longer follows with the domain it is read in again, as a key that is not followed."""
+    if history is None:
+        return None, {}
+    kept = history_release.admitted(history, gone, prefix)
+    unfollowed = dict(history.followed)
+    for name, _ in kept.followed if kept is not None else ():
+        unfollowed.pop(name, None)
+    return kept, unfollowed
 
 
 def describe(
@@ -2065,16 +2178,32 @@ def _format_of(
     tables: Mapping[str, Mapping[str, Any]],
     relationships: Sequence[Mapping[str, Any]],
     queries: Sequence[Mapping[str, Any]] = (),
+    *,
+    references: bool = False,
 ) -> str:
     """Format 1-4-0, which a release that follows its child rows always wrote, or 1-5-0 when the
     tables or the queries hold a form only that holds (a column's ``nullCount/2``, a noisy
     query)."""
-    needed = document.schema_url_for(tables, relationships=relationships, queries=queries)
+    needed = document.schema_url_for(
+        tables, relationships=relationships, queries=queries, references=references
+    )
     return (
         document.SCHEMA_URL_1_5_0
         if needed == document.SCHEMA_URL_1_5_0
         else document.SCHEMA_URL_1_4_0
     )
+
+
+def _domains_of(plan: FollowReleasePlan) -> Dict[str, Dict[str, str]]:
+    """The domain of each column read, by table. A whole-number foreign key a history tracks is a
+    category there, as the exact profile writes it: its levels are the text of the keys."""
+    domains = {
+        table: {column.name: column.domain for column in columns} for table, columns in plan.reads
+    }
+    for each in plan.tables:
+        for name, _ in each.plan.history.followed if each.plan.history is not None else ():
+            domains[each.table][name] = runner.CATEGORY
+    return domains
 
 
 def _document(
@@ -2084,9 +2213,7 @@ def _document(
     producer: Optional[str],
     selection_version: Optional[str],
 ) -> Dict[str, Any]:
-    domains: Dict[str, Dict[str, str]] = {}
-    for table, columns in plan.reads:
-        domains[table] = {column.name: column.domain for column in columns}
+    domains = _domains_of(plan)
     out_tables: Dict[str, Any] = {}
     for each in plan.tables:
         mine = [item for item in tables if item.table == each.table and item.kind in _TABLE_KINDS]
@@ -2135,9 +2262,14 @@ def _document(
         producer = document.producer_uri(__version__)
     return {
         "_producer": producer,
-        "_schemaURL": _format_of(out_tables, relationships, asked),
+        "_schemaURL": _format_of(
+            out_tables, relationships, asked, references=bool(plan.references)
+        ),
         "encoding": {"fractionalBits": plan.fractional_bits, "rounding": "floor"},
-        "disclosureRules": {RULE_NAME: {}},
+        "disclosureRules": {
+            RULE_NAME: {},
+            **{each["disclosure"]: {} for each in plan.references.values()},
+        },
         "privacy": {
             "measure": "zeroConcentratedDP",
             "privacyLoss": {"rho": decimal_text(plan.rho)},
@@ -2157,6 +2289,11 @@ def _document(
         "tables": out_tables,
         "relationships": relationships,
         **({"queries": asked} if asked else {}),
+        **(
+            {"references": {name: dict(each) for name, each in plan.references.items()}}
+            if plan.references
+            else {}
+        ),
     }
 
 
@@ -2187,6 +2324,12 @@ def _options_block(plan: FollowReleasePlan) -> Dict[str, Any]:
         found["cliqueMethod"] = plan.clique_method
     if plan.row_floor is not None:
         found["rowFloor"] = plan.row_floor
+    if plan.references:
+        # the tables written whole and the digest of what is written, never a row: the grade the
+        # profile gets follows from them, and a re-derivation computes all three again
+        found["referenceTables"] = ",".join(plan.references)
+        found["referenceRows"] = follow_references.rows_digest(plan.references)
+        found["grade"] = follow_references.BELOW_P3
     return found
 
 
@@ -2220,13 +2363,30 @@ def build_follow_record(
         privacy_loss={"rho": decimal_text(plan.rho)},
         selection=selection_block,
         tables=tuple(table.as_record() for table in release.tables),
-        options=_options_block(plan),
+        options=_options_block(release.plan or plan),
         versions={
             "forge-cli": _version("data-product-forge"),
             "flux-stats": _version("flux-stats"),
             "opendp": _version("opendp") if release.selected is not None else None,
         },
     )
+
+
+def _check_references_read(plan: FollowReleasePlan, record: ReleaseRecord) -> None:
+    """Refuse a record that names a table written whole whose rows this re-derivation was not
+    given, naming the table and the ``--source`` it needs."""
+    stated = record.options.get("referenceTables") if isinstance(record.options, Mapping) else None
+    if not isinstance(stated, str):
+        return
+    missing = [name for name in stated.split(",") if name in plan.reference_unread]
+    if missing:
+        raise ReleaseRefused(
+            "profile_release_record_mismatch",
+            "the release record names "
+            + ", ".join(missing)
+            + " as published whole, and the re-derivation was not given its rows",
+            {"next": "give " + ", ".join(missing) + " the --source the release read it from"},
+        )
 
 
 def check_follow_record(
@@ -2266,8 +2426,6 @@ def check_follow_record(
                 raise _mismatch("its selection differs")
     elif states is not None:
         raise _mismatch("it states a selection, and this release chooses no cliques")
-    if dict(record.options) != _options_block(plan):
-        raise _mismatch("its options differ")
     for stated in record.tables:
         columns = stated.get("columns") if isinstance(stated, Mapping) else None
         owner = stated.get("table") if isinstance(stated, Mapping) else None
@@ -2281,6 +2439,9 @@ def check_follow_record(
             continue
         if len(columns) >= 2:
             by_table[owner] = (*by_table.get(owner, ()), tuple(columns))
+    _check_references_read(plan, record)
+    if dict(record.options) != _options_block(admit(plan, by_table)[0]):
+        raise _mismatch("its options differ")
     _, expected = describe(plan, by_table)
     if [dict(item) for item in record.tables] != [table.as_record() for table in expected]:
         raise _mismatch("its tables, scales or shares differ")

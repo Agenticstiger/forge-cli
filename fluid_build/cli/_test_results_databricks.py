@@ -224,13 +224,12 @@ def results_rows(
 
 
 def _create_table_sql(ref: str) -> str:
-    from fluid_build.providers._sql_safety import quote_string_literal_for
+    from fluid_build.providers._sql_safety import spark_single_literal
 
     columns = ",\n  ".join(
-        f"{name} {kind} COMMENT {quote_string_literal_for('databricks', note)}"
-        for name, kind, note in RESULT_COLUMNS
+        f"{name} {kind} COMMENT {spark_single_literal(note)}" for name, kind, note in RESULT_COLUMNS
     )
-    comment = quote_string_literal_for("databricks", _TABLE_COMMENT)
+    comment = spark_single_literal(_TABLE_COMMENT)
     return f"CREATE TABLE IF NOT EXISTS {ref} (\n  {columns}\n) USING DELTA\nCOMMENT {comment}"
 
 

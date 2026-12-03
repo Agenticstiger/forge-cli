@@ -876,6 +876,7 @@ def test_the_command_writes_the_document_and_names_what_it_answers(tmp_path, mon
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             source,
@@ -910,6 +911,7 @@ def test_a_grid_that_differs_from_the_blocks_is_refused_before_any_record_is_rea
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             "does-not-exist.ndjson",
@@ -926,6 +928,7 @@ def test_a_grid_that_differs_from_the_blocks_is_refused_before_any_record_is_rea
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             _slice(tmp_path, _rows()),
@@ -947,6 +950,7 @@ def test_a_flux_stats_without_the_grammar_refuses_before_reading(tmp_path, monke
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             "does-not-exist.ndjson",
@@ -994,6 +998,7 @@ def test_the_report_names_the_statistics_written_with_every_group_withheld(
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             _slice(tmp_path, rows),
@@ -1056,6 +1061,7 @@ def test_the_report_names_the_statistics_withheld_in_part(tmp_path, monkeypatch,
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             _slice(tmp_path, _partly_rows()),
@@ -1084,6 +1090,7 @@ def test_a_histogram_withheld_whole_is_named_in_the_report(tmp_path, monkeypatch
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             _slice(tmp_path, rows),
@@ -1113,6 +1120,7 @@ def test_a_report_with_no_withheld_histogram_value_says_nothing_of_c(tmp_path, m
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             str(directory / "payment.fluid.yml"),
             "--source",
             _slice(tmp_path, rows),

@@ -11,7 +11,10 @@ update, delete and the paginated list ``fluid verify`` reads, on a catalog, sche
 column; ``tags``, ``tag_page_size``) and a schema's ``databricks_data_quality_monitor``
 (``quality_monitors``), and SQL alerts, ``databricks_alert_v2`` (create, get, update by
 ``update_mask``, trash and the paginated list ``fluid verify`` reads; ``alerts``,
-``alert_page_size``). A
+``alert_page_size``). A trashed alert behaves as a live workspace showed (``trash_alert``,
+``trashed_alerts``): get still serves it with ``lifecycle_state`` DELETED, the list leaves it
+out, an update or a second trash is refused, and only a permanent delete (``purge=true``)
+removes it. A
 small SQL interpreter understands exactly the statements ``databricks_sql_table`` sends (CREATE
 [OR REPLACE] TABLE, ALTER TABLE ADD / DROP / RENAME / ALTER COLUMN, SET / UNSET TBLPROPERTIES,
 CLUSTER BY, COMMENT ON TABLE, DROP TABLE), and the statements forge-cli sends for a contract's
@@ -1734,10 +1737,33 @@ class FakeDatabricks:
         return 200, self._alert_doc(alert)
 
     def _alert_get(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
-        alert = self.alerts.get(m.group(1))
+        # A trashed alert is still served, lifecycle_state DELETED, as a live workspace does.
+        alert = self.alerts.get(m.group(1)) or self.trashed_alerts.get(m.group(1))
         return (200, self._alert_doc(alert)) if alert else self._alert_missing(m.group(1))
 
+    def _alert_in_trash(self, alert_id: str) -> Tuple[int, Any]:
+        """The refusal of an update to a trashed alert. The text is a live workspace's, with
+        its own trash time and workspace object id; the live run recorded the message, not the
+        status, and the provider reports any status but a 404 the same way."""
+        node = 4100000000000 + sorted(self.trashed_alerts).index(alert_id)
+        name = self.trashed_alerts[alert_id].get("display_name")
+        return _err(
+            400,
+            "INVALID_PARAMETER_VALUE",
+            f"Cannot move node '{name}-2026-11-30 00:00:00.dbalert.json' (ID: {node}) "
+            "because it is in trash folder",
+        )
+
+    def trash_alert(self, alert_id: str) -> None:
+        """Move an alert to the trash, as a workspace user's delete does (in the UI, or the API's
+        trash without ``purge``)."""
+        with self._lock:
+            alert = self.alerts.pop(alert_id)
+            self.trashed_alerts[alert_id] = {**alert, "lifecycle_state": "DELETED"}
+
     def _alert_update(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        if m.group(1) in self.trashed_alerts:
+            return self._alert_in_trash(m.group(1))
         alert = self.alerts.get(m.group(1))
         if alert is None:
             return self._alert_missing(m.group(1))
@@ -1760,10 +1786,18 @@ class FakeDatabricks:
         return 200, self._alert_doc(alert)
 
     def _alert_trash(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
-        alert = self.alerts.pop(m.group(1), None)
-        if alert is None:
-            return self._alert_missing(m.group(1))
-        self.trashed_alerts[m.group(1)] = {**alert, "lifecycle_state": "DELETED"}
+        alert_id = m.group(1)
+        if str((q.get("purge") or [""])[0]).lower() == "true":
+            # The permanent delete, from the trash too; get answers 404 after it.
+            with self._lock:
+                gone = self.alerts.pop(alert_id, None) or self.trashed_alerts.pop(alert_id, None)
+            return (200, {}) if gone else self._alert_missing(alert_id)
+        if alert_id in self.trashed_alerts:
+            # The live text; the status is assumed as for an update (_alert_in_trash).
+            return _err(400, "INVALID_PARAMETER_VALUE", f"Alert {alert_id} is already trashed")
+        if alert_id not in self.alerts:
+            return self._alert_missing(alert_id)
+        self.trash_alert(alert_id)
         return 200, {}
 
     def _alert_list(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:

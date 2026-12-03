@@ -315,7 +315,10 @@ class MetricView:
             (EXPOSE_PROPERTY, self.expose_id),
             (DIGEST_PROPERTY, self.digest),
         )
-        return ", ".join(f"{string_literal(k)} = {string_literal(v)}" for k, v in pairs)
+        return ", ".join(
+            f"{string_literal(k, single_token=True)} = {string_literal(v, single_token=True)}"
+            for k, v in pairs
+        )
 
     @property
     def create(self) -> str:

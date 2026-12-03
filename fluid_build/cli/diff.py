@@ -489,6 +489,20 @@ def run(args, logger: logging.Logger) -> int:
         # diff_failed would keep only its first line.
         raise
     except Exception as e:
+        from fluid_build.iac.base import UnsupportedBindingError
+
+        if isinstance(e, UnsupportedBindingError):
+            # An emitter refusal repeats contract values, ``{{ env.X }}`` ones resolved
+            # from the environment included: name its kind, and let fluid validate,
+            # which reads the contract, give the reason.
+            raise CLIError(
+                1,
+                "diff_failed",
+                {
+                    "error": f"fluid apply refuses this contract ({e.kind})",
+                    "fix": "Run fluid validate on the contract for the reason.",
+                },
+            ) from None
         raise CLIError(1, "diff_failed", {"error": str(e)})
 
 

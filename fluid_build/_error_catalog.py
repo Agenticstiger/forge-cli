@@ -1200,6 +1200,72 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "test_results_alert_needs_table": (
+        [
+            "--results-alert watches the --results-table table: pass both",
+        ],
+        None,
+    ),
+    "test_results_alert_invalid": (
+        [
+            "Give a workspace folder only trusted people can edit, e.g. --results-alert "
+            + "'/Workspace/Users/<ci identity>/fluid alerts' (the alert runs as the identity "
+            + "that runs fluid test)",
+            "The folder must start with / and have no empty, . or .. parts",
+        ],
+        None,
+    ),
+    "test_results_alert_needs_owner": (
+        [
+            "The alert emails metadata.owner.email: set it to one address that is a user of "
+            + "this workspace",
+            "Or drop --results-alert",
+        ],
+        None,
+    ),
+    "test_results_alert_product_id": (
+        [
+            "Give the contract an id of letters, digits, '.', '_' and '-', as fluid validate "
+            + "checks: the alert is named after it",
+        ],
+        None,
+    ),
+    "test_results_alert_duplicate": (
+        [
+            "More than one alert of this name sits in that folder, so nothing was changed",
+            "Move all but one of them to the trash in the workspace, then rerun fluid test",
+        ],
+        None,
+    ),
+    "test_results_alert_list_too_long": (
+        [
+            "The workspace holds more alerts than forge reads, so it cannot tell whether this "
+            + "one exists, and it created nothing",
+            "Move alerts you no longer need to the trash, then rerun fluid test",
+        ],
+        None,
+    ),
+    "test_results_alert_unsafe_folder": (
+        [
+            "The alert runs as the identity that runs fluid test and inherits its folder's "
+            + "permissions: whoever may edit the folder may change what its query reads and "
+            + "whom it emails",
+            "Use a folder only that identity can edit, e.g. --results-alert "
+            + "'/Workspace/Users/<ci identity>/fluid alerts'; every user holds CAN_MANAGE on "
+            + "/Workspace/Shared",
+            "Or take CAN_EDIT and CAN_MANAGE on the folder away from the users and account users "
+            + "groups; reading who may change it needs CAN_MANAGE on it",
+        ],
+        None,
+    ),
+    "test_results_alert_failed": (
+        [
+            "The results were written; only the alert step failed",
+            "metadata.owner.email must be a user of this workspace, and this identity needs "
+            + "CAN USE on DATABRICKS_WAREHOUSE_ID",
+        ],
+        None,
+    ),
     # ── apply safety gates ─────────────────────────────────────────────────
     "iceberg_catalog_move_blocked": (
         [

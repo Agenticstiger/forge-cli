@@ -144,6 +144,12 @@ def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None =
     if not isinstance(contract, Mapping):
         raise TypeError(f"contract must be a Mapping, got {type(contract).__name__}")
 
+    from fluid_build.engines.dbt._glue_text import refuse_builds_text
+
+    # A build on dbt-glue: the column names and values these tests carry go into statements
+    # dbt-glue hands its session as a Python string (engines/dbt/_glue_text.py).
+    refuse_builds_text(contract)
+
     models: list[dict[str, Any]] = []
     for expose in contract.get("exposes") or []:
         if not isinstance(expose, Mapping):

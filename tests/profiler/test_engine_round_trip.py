@@ -116,6 +116,7 @@ def _profile(*more: str, request: str = "billing.profile-request.yml") -> int:
     return main(
         [
             "profile",
+            "--allow-non-dp-release",
             "billing.fluid.yaml",
             "--request",
             request,

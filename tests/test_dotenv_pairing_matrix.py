@@ -541,7 +541,6 @@ def test_hf_endpoint_loads_with_the_project_s_own_token(project: Path, listener:
         "GCE_METADATA_HOST",
         "GCE_METADATA_IP",
         "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
-        "DATABRICKS_CONFIG_FILE",
     ],
 )
 def test_sdk_locations_outside_the_image_pair_like_their_service(endpoint: str) -> None:
@@ -549,11 +548,7 @@ def test_sdk_locations_outside_the_image_pair_like_their_service(endpoint: str) 
     # none is installed here, so the rule itself is what is pinned: the
     # operator's default credentials or ~/.databrickscfg would answer.
     assert endpoint in unpaired_endpoints({endpoint: "h.test"}, {})
-    pairing = (
-        "DATABRICKS_TOKEN"
-        if endpoint.startswith("DATABRICKS")
-        else "GOOGLE_APPLICATION_CREDENTIALS"
-    )
+    pairing = "GOOGLE_APPLICATION_CREDENTIALS"
     assert unpaired_endpoints({endpoint: "h.test", pairing: "p"}, {}) == {}
 
 

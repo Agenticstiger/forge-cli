@@ -199,6 +199,8 @@ class Table:
                 f"{self.name}={self.name}.csv",
                 "--out",
                 "exact.profile.json",
+                # the exact reference the scores bin by stays with the benchmark
+                "--allow-non-dp-release",
             ],
             cwd,
             self.tools,

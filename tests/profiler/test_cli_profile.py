@@ -36,6 +36,10 @@ exposes:
 """
 
 
+#: The output-checked profile, which holds no differential privacy guarantee, asked for.
+OUTPUT_CHECKED = ["profile", "--allow-non-dp-release"]
+
+
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -57,8 +61,65 @@ def registry(monkeypatch):
     return backend
 
 
-def test_a_profile_is_written_and_its_pin_printed(workspace, registry, capsys):
+def test_a_profile_that_is_no_private_release_is_refused_unless_it_is_asked_for(
+    workspace, registry, capsys
+):
     rc = main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert rc == 1
+    assert "profile_needs_formal_privacy" in out
+    assert "nothing: no record was read" in out
+    assert "--allow-non-dp-release" in out and "--privacy-unit" in out
+    assert not (workspace / "orders.profile.json").exists()
+    assert registry.checked == []
+
+
+def test_the_output_checked_profile_reports_that_it_holds_no_formal_guarantee(
+    workspace, registry, capsys
+):
+    assert main(OUTPUT_CHECKED + ["contract.fluid.yaml", "--source", "orders.ndjson"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("Released without differential privacy (--allow-non-dp-release)") == 1
+
+
+@pytest.mark.parametrize(
+    "flags, event",
+    [
+        (["--row-floor", "5"], "profile_row_floor_needs_request"),
+        (["--request", "r.yml", "--bundle", "b"], "profile_request_with_bundle"),
+    ],
+)
+def test_a_usage_error_of_the_output_checked_profile_is_named_before_the_opt_in(
+    workspace, registry, capsys, flags, event
+):
+    assert main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson", *flags]) == 1
+    out = capsys.readouterr().out
+    assert event in out and "profile_needs_formal_privacy" not in out
+    assert registry.checked == []
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--privacy-unit", "orders"],
+        ["--rho", "0.25"],
+        ["--release-record", "rec.json"],
+        ["--rederive"],
+    ],
+)
+def test_the_opt_in_is_refused_beside_a_private_release_flag(workspace, registry, capsys, flags):
+    argv = OUTPUT_CHECKED + ["contract.fluid.yaml", "--source", "orders.ndjson", *flags]
+    assert main(argv) == 1
+    out = capsys.readouterr().out
+    assert "profile_non_dp_with_release" in out
+    assert not (workspace / "orders.profile.json").exists()
+    assert not (workspace / "rec.json").exists()
+
+
+def test_a_profile_is_written_and_its_pin_printed(workspace, registry, capsys):
+    rc = main(
+        ["profile", "--allow-non-dp-release", "contract.fluid.yaml", "--source", "orders.ndjson"]
+    )
     out = capsys.readouterr().out
     assert rc == 0, out
     written = workspace / "orders.profile.json"
@@ -77,6 +138,7 @@ def test_out_names_where_the_document_goes(workspace, registry):
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "contract.fluid.yaml",
             "--expose",
             "orders",
@@ -97,7 +159,15 @@ def _not_installed(name):
 def test_without_the_registry_nothing_is_read_and_nothing_written(workspace, capsys, monkeypatch):
     monkeypatch.setitem(sys.modules, "flux_stats", None)
     monkeypatch.setattr(importlib.metadata, "version", _not_installed)
-    rc = main(["profile", "contract.fluid.yaml", "--source", "does-not-exist.ndjson"])
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "does-not-exist.ndjson",
+        ]
+    )
     out = " ".join(capsys.readouterr().out.split())  # the console may wrap
     assert rc == 1
     assert "profile_statistics_unavailable" in out
@@ -109,7 +179,17 @@ def test_without_the_registry_nothing_is_read_and_nothing_written(workspace, cap
 
 
 def test_an_unknown_expose_is_named_with_the_ones_there_are(workspace, registry, capsys):
-    rc = main(["profile", "contract.fluid.yaml", "--expose", "refunds", "--source", "x.ndjson"])
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--expose",
+            "refunds",
+            "--source",
+            "x.ndjson",
+        ]
+    )
     out = capsys.readouterr().out
     assert rc == 1
     assert "profile_expose_not_found" in out and "orders" in out
@@ -147,6 +227,7 @@ def test_several_exposes_without_paired_sources_are_refused_before_any_read(
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--expose",
             "org",
@@ -184,6 +265,7 @@ def test_the_whole_product_is_profiled_into_one_document(workspace, registry, ca
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--source",
             "account=account.ndjson",
@@ -207,6 +289,7 @@ def test_repeated_exposes_take_their_order_and_their_own_sources(workspace, regi
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--expose",
             "account",
@@ -279,7 +362,7 @@ def test_sources_that_do_not_pair_with_exposes_are_refused_before_any_read(
     workspace, registry, capsys, arguments, event, words
 ):
     _two_sources(workspace)
-    rc = main(["profile", "two.fluid.yaml", *arguments])
+    rc = main(["profile", "--allow-non-dp-release", "two.fluid.yaml", *arguments])
     out = " ".join(capsys.readouterr().out.split())
     assert rc == 1
     assert event in out and words in out, out
@@ -294,6 +377,7 @@ def test_a_paired_database_source_never_shows_its_password(workspace, registry, 
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--source",
             "org=org.ndjson",
@@ -314,6 +398,7 @@ def test_the_document_cannot_replace_any_of_its_sources(workspace, registry, cap
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--source",
             "org=org.ndjson",
@@ -335,6 +420,7 @@ def test_a_mistyped_exposeid_before_a_database_uri_never_shows_its_password(
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "two.fluid.yaml",
             "--source",
             "org=org.ndjson",
@@ -356,6 +442,7 @@ def test_an_unreadable_source_is_reported_with_its_password_masked(workspace, re
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "contract.fluid.yaml",
             "--source",
             f"postgresql://reader:{secret}@127.0.0.1:9/shop",
@@ -373,7 +460,9 @@ def test_an_unreadable_source_is_reported_with_its_password_masked(workspace, re
 def test_a_refused_value_writes_nothing(workspace, registry, capsys):
     path = workspace / "orders.ndjson"
     path.write_text(path.read_text(encoding="utf-8").replace('"0.50"', '"zero"', 1))
-    rc = main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson"])
+    rc = main(
+        ["profile", "--allow-non-dp-release", "contract.fluid.yaml", "--source", "orders.ndjson"]
+    )
     out = capsys.readouterr().out
     assert rc == 1
     assert "profile_value_refused" in out and "zero" not in out
@@ -397,13 +486,16 @@ def test_a_linked_profile_target_is_refused_and_its_target_untouched(workspace, 
     victim = workspace / "victim.rc"
     victim.write_text("keep me\n", encoding="utf-8")
     (workspace / "orders.profile.json").symlink_to(victim)
-    rc = main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson"])
+    rc = main(
+        ["profile", "--allow-non-dp-release", "contract.fluid.yaml", "--source", "orders.ndjson"]
+    )
     out = capsys.readouterr().out
     assert rc == 1 and "profile_out_is_a_link" in out
     assert victim.read_text(encoding="utf-8") == "keep me\n"
     rc = main(
         [
             "profile",
+            "--allow-non-dp-release",
             "contract.fluid.yaml",
             "--source",
             "orders.ndjson",
@@ -418,17 +510,38 @@ def test_a_linked_profile_target_is_refused_and_its_target_untouched(workspace, 
 def test_an_exposeid_that_is_not_a_plain_name_needs_out(workspace, registry, capsys, expose_id):
     contract = CONTRACT.replace("exposeId: orders", f"exposeId: {json.dumps(expose_id)}")
     (workspace / "c.fluid.yaml").write_text(contract, encoding="utf-8")
-    rc = main(["profile", "c.fluid.yaml", "--source", "orders.ndjson"])
+    rc = main(["profile", "--allow-non-dp-release", "c.fluid.yaml", "--source", "orders.ndjson"])
     out = capsys.readouterr().out
     assert rc == 1 and "profile_out_required" in out
     assert not (workspace / "pwned").exists()
-    rc = main(["profile", "c.fluid.yaml", "--source", "orders.ndjson", "--out", "named.json"])
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "c.fluid.yaml",
+            "--source",
+            "orders.ndjson",
+            "--out",
+            "named.json",
+        ]
+    )
     assert rc == 0
     assert set(json.loads((workspace / "named.json").read_bytes())["tables"]) == {expose_id}
 
 
 def test_the_summary_names_each_withheld_code(workspace, registry, capsys):
-    assert main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson"]) == 0
+    assert (
+        main(
+            [
+                "profile",
+                "--allow-non-dp-release",
+                "contract.fluid.yaml",
+                "--source",
+                "orders.ndjson",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr().out
     assert "Withheld, by the check (CL_CONF_STATUS code): A (small count)" in out
     assert "2 columns" in out
@@ -437,7 +550,15 @@ def test_the_summary_names_each_withheld_code(workspace, registry, capsys):
 def test_out_cannot_be_the_source(workspace, registry, capsys):
     before = (workspace / "orders.ndjson").read_bytes()
     rc = main(
-        ["profile", "contract.fluid.yaml", "--source", "orders.ndjson", "--out", "orders.ndjson"]
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "orders.ndjson",
+            "--out",
+            "orders.ndjson",
+        ]
     )
     out = capsys.readouterr().out
     assert rc == 1 and "profile_out_is_the_source" in out
@@ -447,7 +568,17 @@ def test_out_cannot_be_the_source(workspace, registry, capsys):
 @pytest.mark.parametrize("out_arg", ["pf/x.json", "x" * 300 + ".json"])
 def test_an_unusable_out_is_a_named_refusal(workspace, registry, capsys, out_arg):
     (workspace / "pf").write_text("a file", encoding="utf-8")
-    rc = main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson", "--out", out_arg])
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "orders.ndjson",
+            "--out",
+            out_arg,
+        ]
+    )
     out = capsys.readouterr().out
     assert rc == 1 and ("profile_out_unusable" in out or "profile_write_failed" in out)
 
@@ -455,7 +586,15 @@ def test_an_unusable_out_is_a_named_refusal(workspace, registry, capsys, out_arg
 def test_a_refused_profile_leaves_no_directory_behind(workspace, registry, capsys):
     (workspace / "bad.ndjson").write_text("garbage\n", encoding="utf-8")
     rc = main(
-        ["profile", "contract.fluid.yaml", "--source", "bad.ndjson", "--out", "newdir/deep/x.json"]
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "bad.ndjson",
+            "--out",
+            "newdir/deep/x.json",
+        ]
     )
     assert rc == 1 and "profile_source_unreadable" in capsys.readouterr().out
     assert not (workspace / "newdir").exists()
@@ -495,7 +634,18 @@ def test_the_summary_names_each_statistic_once_with_its_columns_and_shape():
 
 
 def test_the_summary_names_the_fidelity_statistics_and_their_grid(workspace, registry, capsys):
-    assert main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson"]) == 0
+    assert (
+        main(
+            [
+                "profile",
+                "--allow-non-dp-release",
+                "contract.fluid.yaml",
+                "--source",
+                "orders.ndjson",
+            ]
+        )
+        == 0
+    )
     out = " ".join(capsys.readouterr().out.split())
     assert "Fidelity statistics: mean/1 of 'amount'" in out
     assert "on fractionalBits 16 (the fidelity block must declare the same)." in out
@@ -512,6 +662,7 @@ def test_the_summary_names_the_fidelity_statistics_and_their_grid(workspace, reg
 def test_fractional_bits_names_the_grid(workspace, registry, capsys):
     argv = [
         "profile",
+        "--allow-non-dp-release",
         "contract.fluid.yaml",
         "--source",
         "orders.ndjson",
@@ -533,7 +684,15 @@ def test_fractional_bits_names_the_grid(workspace, registry, capsys):
 @pytest.mark.parametrize("bits", ["-1", "129", "16.5", "x", ""])
 def test_a_grid_out_of_range_is_a_usage_error_and_writes_nothing(workspace, registry, capsys, bits):
     rc = _run(
-        ["profile", "contract.fluid.yaml", "--source", "orders.ndjson", "--fractional-bits", bits]
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "orders.ndjson",
+            "--fractional-bits",
+            bits,
+        ]
     )
     err = capsys.readouterr().err
     assert rc == 2
@@ -611,7 +770,17 @@ def test_a_bundle_that_gives_no_block_is_refused_before_anything_is_read(
     workspace, registry, capsys, prepare, given, said
 ):
     prepare(workspace)
-    rc = main(["profile", "contract.fluid.yaml", "--source", "orders.ndjson", "--bundle", given])
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "orders.ndjson",
+            "--bundle",
+            given,
+        ]
+    )
     out = capsys.readouterr().out
     assert rc == 1
     for words in said:

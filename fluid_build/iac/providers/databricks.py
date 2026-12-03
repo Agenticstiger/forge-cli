@@ -1489,7 +1489,7 @@ def _compile(
         contract, _tables_before_build(compiled), privileges, refusals, compiled.warnings
     )
     _emit_quality_monitors(compiled, cid)
-    owner = _emit_owner_alerts(compiled, contract, cid, warehouse)
+    owner = _emit_owner_alerts(compiled, contract, cid, warehouse, validating=validating)
     compiled.warnings.extend(_pipeline_table_warnings(compiled, contract))
     jobs = compile_dbt_jobs(
         contract,
@@ -1828,7 +1828,12 @@ def _emit_quality_monitors(compiled: _Compiled, cid: str) -> None:
 
 
 def _emit_owner_alerts(
-    compiled: _Compiled, contract: Mapping[str, Any], cid: str, warehouse: str
+    compiled: _Compiled,
+    contract: Mapping[str, Any],
+    cid: str,
+    warehouse: str,
+    *,
+    validating: bool = False,
 ) -> Optional[str]:
     """An alert emailing ``metadata.owner.email`` per monitored expose
     (``databricks_alerts.py``), keyed like the table it watches; the owner's address, which a
@@ -1836,9 +1841,17 @@ def _emit_owner_alerts(
     refused once, where anything would send to it."""
     tables = _tables_before_build(compiled)
     planned = _alerts.plan_alerts(
-        contract, job_product(contract), tables, compiled.refusals, compiled.warnings
+        contract,
+        job_product(contract),
+        tables,
+        compiled.refusals,
+        compiled.warnings,
+        validating=validating,
     )
     owner, problem = _alerts.owner_email(contract)
+    if validating and _alerts.owner_is_templated(contract):
+        # fluid validate reads {{ env.X }} unrendered; the emit checks the rendered address.
+        problem = None
     if problem is not None and (
         any(monitoring_request(table.exposure) for table in tables)
         or any(
@@ -3090,9 +3103,22 @@ class DatabricksIacPlugin:
 
     def apply_failure_hints(self, address: str, detail: str = "") -> List[str]:
         """The way on when ``tofu apply`` failed on ``address``: a data quality monitor or an
-        owner alert Databricks refused (``databricks_quality.failure_hints``,
-        ``databricks_alerts.failure_hints``); ``[]`` otherwise."""
-        return failure_hints(address) + _alerts.failure_hints(address)
+        owner alert Databricks refused, or an owner alert in the workspace trash
+        (``databricks_quality.failure_hints``, ``databricks_alerts.failure_hints``); ``[]``
+        otherwise."""
+        return failure_hints(address) + _alerts.failure_hints(address, detail)
+
+    def trashed_in_state(
+        self,
+        state: Sequence[Mapping[str, Any]],
+        say: Optional[Callable[[str], None]] = None,
+        client_factory: Optional[Callable[[], Any]] = None,
+    ) -> List[str]:
+        """Before ``tofu plan``: the addresses of the owner breach alerts in ``state`` that
+        someone moved to the workspace trash (``databricks_alerts.trashed_in_state``). The
+        provider reads such an alert as present and cannot change or delete it, so the engine
+        drops it from the state and the plan creates it again."""
+        return _alerts.trashed_in_state(state, say or print, client_factory)
 
     def explain_plan_failure(
         self,

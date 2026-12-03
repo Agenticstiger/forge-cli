@@ -120,6 +120,25 @@ def _refuse_contract_host(build: Dict[str, Any], raw_resources: Any, platform: s
     )
 
 
+def _refuse_glue_text(resources: Mapping[str, Any]) -> None:
+    """Refuse a glue ``schema``, ``glue_database`` or ``location`` dbt-glue cannot send: it
+    hands each statement, with these in it, to its Glue session inside a Python string, and
+    writes them into ``"..."`` Python strings for seeds, renames and Delta tables
+    (``engines/dbt/_glue_text.py``). The message names the field, not the value."""
+    from fluid_build.engines.dbt._glue_text import FIX, PROFILE_KEYS, RULE, WHY, glue_unsafe
+
+    for key in PROFILE_KEYS:
+        if glue_unsafe(resources.get(key), profile=True):
+            field = f"execution.runtime.resources.{key}"
+            raise DbtProfileError(
+                what=f"{field} holds {RULE} or a double quote, which dbt-glue cannot send",
+                why=f"{WHY}.",
+                fix=FIX,
+                doc=doc_url(),
+                extras={"field": field},
+            )
+
+
 def _is_credential_name(name: str) -> bool:
     """Whether the variable ``name`` holds a credential, by either rule the
     codebase keeps: the redactor's (``is_sensitive_key_name``) and the dotenv
@@ -372,6 +391,12 @@ def _build_generated_dbt_profile(
     props = _resolve_env_placeholders(build.get("properties") or {})
     profile_name = _resolve_dbt_profile_name(props, project_config)
     target_name = _resolve_dbt_target_name(props)
+    from fluid_build.engines.dbt._glue_text import targets_glue
+
+    if targets_glue(build):
+        # A dbt-glue engine on another platform gets that platform's profile, but its
+        # values are what a glue target written in its place would carry.
+        _refuse_glue_text(resources)
 
     if platform == "snowflake":
         output: Dict[str, Any] = {
@@ -658,12 +683,52 @@ def _build_generated_dbt_profile(
     return None
 
 
+def _writes_databricks_output(profile: Mapping[str, Any]) -> bool:
+    """Whether the generated ``profile`` has a Databricks output."""
+    return any(
+        isinstance(output, Mapping) and output.get("type") == "databricks"
+        for entry in profile.values()
+        if isinstance(entry, Mapping)
+        for output in (entry.get("outputs") or {}).values()
+    )
+
+
+def _refuse_databricks_auth(build: Dict[str, Any]) -> None:
+    """Refuse to write a Databricks profile this environment may not sign in with as
+    ``fluid apply`` would (``iac/providers/databricks_auth.py::resolve_workspace_auth``).
+
+    The profile sends ``DATABRICKS_TOKEN`` to ``DATABRICKS_HOST``, and dbt-databricks signs
+    in through databricks-sdk, which fills every setting the profile leaves unset from the
+    environment: the ``auth_type`` and CLI path of the profile ``DATABRICKS_CONFIG_PROFILE``
+    names too. So a profile named next to the token is refused as ambiguous, by variable
+    name, before the profile is written and dbt starts.
+    """
+    from fluid_build.iac.base import UnsupportedBindingError
+    from fluid_build.iac.providers.databricks_auth import resolve_workspace_auth
+
+    try:
+        resolve_workspace_auth(os.environ)
+    except UnsupportedBindingError as exc:
+        raise DbtProfileError(
+            what=(
+                f"build '{build.get('id', 'unknown')}' cannot sign in to Databricks with this "
+                f"environment ({exc.kind})"
+            ),
+            why=str(exc),
+            fix=" ".join(exc.remediation),
+            doc=doc_url(),
+            extras={"kind": exc.kind},
+        ) from None
+
+
 def _create_temp_dbt_profiles_dir(
     build: Dict[str, Any], project_config: Dict[str, Any]
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
     generated_profile = _build_generated_dbt_profile(build, project_config)
     if not generated_profile:
         return None, None
+    if _writes_databricks_output(generated_profile):
+        _refuse_databricks_auth(build)
 
     temp_dir = tempfile.TemporaryDirectory(prefix="fluid-dbt-profiles-")
     profiles_path = Path(temp_dir.name) / "profiles.yml"

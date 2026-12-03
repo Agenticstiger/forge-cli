@@ -37,6 +37,12 @@ relationship into the table (true by construction), or the release refuses to be
 (:func:`~fluid_build.profiler.dp.follow_release.encode_follow_rows`, ``profile_release_entity_units``)
 when an entity's versions follow two rows of the parent table.
 
+A tracked column may be a foreign key into a public table the unit does not reach. It is then
+followed as the exact history follows it: its levels are the keys that table publishes, and its
+values are spelled as that table spells them (a whole number as its decimal text) before they meet
+a level. The table is written whole in the profile's ``references`` section
+(:mod:`fluid_build.profiler.dp.follow_references`).
+
 The history is released whole or not at all: the five core members are one unit, each tracked column
 (its ``initial`` and ``transitions``) is one unit, and ``reasons`` is the last. The units are fitted
 under the cell cap in that order, after the null counts and before the statistics grouped through a
@@ -63,7 +69,7 @@ from typing import (
     Tuple,
 )
 
-from fluid_build.profiler import history, runner
+from fluid_build.profiler import history, references, runner
 from fluid_build.profiler._stats import ReadRefused, RequestHistory, StatisticsBackend
 from fluid_build.profiler.dp import bounding
 from fluid_build.profiler.dp.release import (
@@ -176,6 +182,12 @@ class HistoryPlan:
     columns: Tuple[ReleasedColumn, ...]
     #: ``reasons`` is released: at least two tracked columns.
     with_reasons: bool
+    #: The tracked columns that are foreign keys into a published table, with the domain each is
+    #: read in: their values are spelled as the exact path spells them before they meet a level.
+    followed: Tuple[Tuple[str, str], ...] = ()
+    #: The table each of those columns is followed into, by column: a value that is none of its
+    #: keys refuses, naming the table.
+    followed_into: Tuple[Tuple[str, str], ...] = ()
 
     @property
     def read(self) -> Tuple[str, ...]:
@@ -198,6 +210,7 @@ def plan_history(
     asked: RequestHistory,
     structure: Callable[[str], Tuple[Optional[ReleasedColumn], str]],
     backend: StatisticsBackend,
+    follow: Optional[Callable[[str], Optional[references.Followed]]] = None,
 ) -> Tuple[Optional[HistoryPlan], List[Tuple[str, str]]]:
     """The history of *table* the release holds, and each ask it leaves out, with why.
 
@@ -205,7 +218,10 @@ def plan_history(
     window, the window's columns are not all read, its start and end are not DATE columns or
     timestamp columns of one type, or its ``openEnd`` is no value of the end column. A candidate
     tracked column the release cannot follow is named, and the history is released without it.
-    *structure* gives a column's public cells (or why it has none).
+    *structure* gives a column's public cells (or why it has none). *follow* gives the foreign key a
+    column is (:meth:`~fluid_build.profiler.references.References.follow`): one whose table the
+    release publishes is tracked by that table's keys, as the exact history tracks it, and one that
+    cannot be followed is named with the reason and left out.
     """
     from fluid_build.forge_datamodel.semantics_builder import version_window
 
@@ -242,28 +258,27 @@ def plan_history(
             notes.append((what, "it is the entity, the start or the end of the window"))
         elif name not in by_name:
             notes.append((what, f"it {history._NOT_READ}"))
-        elif by_name[name].domain != "category":
+        elif by_name[name].domain != "category" and (follow is None or follow(name) is None):
             notes.append((what, _NOT_CATEGORICAL))
     tracked: List[ReleasedColumn] = []
+    keys: List[Tuple[str, str]] = []
     for column in expose_plan.columns:
-        if column.name in taken or column.domain != "category":
+        if column.name in taken:
+            continue
+        key = None if follow is None else follow(column.name)
+        if column.domain != "category" and key is None:
             continue
         if named is not None and column.name not in named:
             continue
-        what = f"history of {table}.{column.name}"
-        made, why = structure(column.name)
+        made, why = _tracked_column(
+            column.name, key, structure, len(tracked) >= history.MOST_COLUMNS
+        )
         if made is None:
-            notes.append((what, why))
-        elif not made.categorical:
-            notes.append((what, _NO_PUBLIC_LEVELS))
-        elif len(made.levels) < 2:
-            notes.append((what, "it declares fewer than two levels"))
-        elif len(made.levels) > history.MOST_LEVELS:
-            notes.append((what, f"it declares more than {history.MOST_LEVELS} levels"))
-        elif len(tracked) >= history.MOST_COLUMNS:
-            notes.append((what, f"a history follows at most {history.MOST_COLUMNS} columns"))
-        else:
-            tracked.append(replace(made, nullable=True))
+            notes.append((f"history of {table}.{column.name}", why))
+            continue
+        tracked.append(made)
+        if key is not None:
+            keys.append((column.name, column.domain))
     # ``reasons`` names a tracked column as a level beside ``several``; a column of that name would
     # make the two levels one, so ``reasons`` is left out.
     reasons = len(tracked) >= 2
@@ -284,6 +299,7 @@ def plan_history(
         open_end=open_end,
         columns=tuple(tracked),
         with_reasons=reasons,
+        followed=tuple(keys),
     )
     return plan, notes
 
@@ -329,22 +345,57 @@ def history_units(plan: HistoryPlan) -> List[Tuple[str, ...]]:
     return units
 
 
+def _tracked_column(
+    name: str,
+    key: Optional[references.Followed],
+    structure: Callable[[str], Tuple[Optional[ReleasedColumn], str]],
+    full: bool,
+) -> Tuple[Optional[ReleasedColumn], str]:
+    """The column a history tracks for *name*, or ``None`` and why it does not. A foreign key
+    (*key*) is tracked by the keys of the table it is followed into, any other column by its own
+    public levels; *full* says the history already tracks as many columns as it may."""
+    if key is not None:
+        if key.why is not None:
+            return None, key.why
+        made: Optional[ReleasedColumn] = ReleasedColumn(
+            name, runner.CATEGORY, levels=key.levels, nullable=True
+        )
+    else:
+        made, why = structure(name)
+        if made is None:
+            return None, why
+        if not made.categorical:
+            return None, _NO_PUBLIC_LEVELS
+        if len(made.levels) < 2:
+            return None, "it declares fewer than two levels"
+        made = replace(made, nullable=True)
+    assert made is not None
+    if len(made.levels) > history.MOST_LEVELS:
+        return None, f"it declares more than {history.MOST_LEVELS} levels"
+    if full:
+        return None, f"a history follows at most {history.MOST_COLUMNS} columns"
+    return made, ""
+
+
 def admitted(plan: HistoryPlan, gone: AbstractSet[str], prefix: str = "") -> Optional[HistoryPlan]:
     """The history that stays when the parts labelled in *gone* (each with *prefix*) are left out.
 
     ``None`` when the core members are. A tracked column stays with both its members, and
-    ``reasons`` only when it was released and is not left out.
+    ``reasons`` only when it was released and is not left out. A foreign key that is left out is no
+    longer followed: the table it was followed into is not written for it.
     """
     if f"{prefix}{member_label(VERSIONS)}" in gone:
         return None
+    columns = tuple(
+        each for each in plan.columns if f"{prefix}{member_label('initial', each.name)}" not in gone
+    )
+    kept = {each.name for each in columns}
     return replace(
         plan,
-        columns=tuple(
-            each
-            for each in plan.columns
-            if f"{prefix}{member_label('initial', each.name)}" not in gone
-        ),
+        columns=columns,
         with_reasons=plan.with_reasons and f"{prefix}{member_label('reasons')}" not in gone,
+        followed=tuple(each for each in plan.followed if each[0] in kept),
+        followed_into=tuple(each for each in plan.followed_into if each[0] in kept),
     )
 
 
@@ -390,6 +441,22 @@ def _instants(
     return found
 
 
+def _spelled(plan: HistoryPlan, name: str, exact: Mapping[str, Sequence[Any]]) -> Sequence[Any]:
+    """The values of a tracked column; a foreign key's are spelled as the table it references
+    spells its keys (:func:`~fluid_build.profiler.references.spell`), so a whole number meets its
+    level as text. A value that cannot be spelled stays as read and meets no level."""
+    domain = dict(plan.followed).get(name)
+    if domain is None:
+        return exact[name]
+    spelled: List[Any] = []
+    for value in exact[name]:
+        try:
+            spelled.append(None if value is None else references.spell(value, domain=domain))
+        except ValueError:
+            spelled.append(value)
+    return spelled
+
+
 def encode_history(
     plan: HistoryPlan,
     exact: Mapping[str, Sequence[Any]],
@@ -414,12 +481,38 @@ def encode_history(
         ends=_instants(plan, plan.end, exact[plan.end], table),
         open_end=plan.open_end,
         tracked={
-            column.name: place_known(
-                column.name, column, exact[column.name], backend, bits, table=table
-            )
+            column.name: _place_tracked(plan, column, exact, backend, bits, table)
             for column in plan.columns
         },
     )
+
+
+def _place_tracked(
+    plan: HistoryPlan,
+    column: ReleasedColumn,
+    exact: Mapping[str, Sequence[Any]],
+    backend: StatisticsBackend,
+    bits: int,
+    table: Optional[str],
+) -> List[int]:
+    """The level of each row of a tracked column. A foreign key's value that is none of the keys of
+    the table it is followed into refuses with what to fix there, naming the column and the row."""
+    try:
+        return place_known(
+            column.name, column, _spelled(plan, column.name, exact), backend, bits, table=table
+        )
+    except ReleaseRefused as exc:
+        into = dict(plan.followed_into).get(column.name)
+        if exc.event != _OUTSIDE or into is None:
+            raise
+        raise ReleaseRefused(
+            exc.event,
+            str(exc),
+            {
+                "next": f"fix the records, or the rows of {into}: every value of the key must be "
+                f"one of the keys {into} publishes, then release"
+            },
+        ) from None
 
 
 # ---------------------------------------------------------------------------
