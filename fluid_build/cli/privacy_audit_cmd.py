@@ -41,15 +41,15 @@ checks, each stated with its threshold and whether it passed:
                          Passes when at most 0.01.
   nearest-record         closerToTrainingExcess: how far the share of synthetic rows whose
                          nearest training row is strictly closer than their nearest holdout
-                         row (a tie counts one half; Gower distance) lies above the share
+                         row (a tie counts b; Gower distance) lies above the share
                          independent rows would give by chance, b = training rows / (training
                          rows + holdout rows): (share - b) / (1 - b). About 0 for rows
                          independent of both tables, 1 for copies of training rows, negative
                          when they sit nearer the holdout. Passes when at most 0.2 (a share
                          of 0.6 at equal sizes). Needs --holdout, with at least a quarter as
                          many rows as the training records: a smaller holdout is refused,
-                         so hold out at least a fifth of the records. It can take minutes at
-                         20,000 rows.
+                         so hold out at least a fifth of the records; and at least 1,000
+                         synthetic rows. It can take minutes at 20,000 rows.
   membership-inference   miaMacroF1: how well a classifier tells training records from
                          holdout records (SynthEval). Passes when at most 0.6.
                          Needs --holdout and --membership, and the [audit] extra.

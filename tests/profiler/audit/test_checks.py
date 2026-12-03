@@ -316,6 +316,12 @@ def test_the_sample_bound_is_twenty_thousand_rows():
     assert checks.SAMPLE_ROWS == 20_000
 
 
+def test_the_synthetic_minimum_is_a_thousand_rows():
+    from tests.profiler.audit.conftest import REAL_MIN_SYNTHETIC_ROWS
+
+    assert REAL_MIN_SYNTHETIC_ROWS == 1_000
+
+
 # ---- the nearest-record excess over what independent rows would give --------------------------
 
 
@@ -395,15 +401,32 @@ def test_the_excess_is_the_share_over_the_baseline_scaled_to_one(share, baseline
     assert checks.training_excess(share, baseline) == expected
 
 
-def test_the_baseline_is_the_training_sample_share_of_the_two_samples(monkeypatch):
+def test_a_tie_is_credited_with_the_baseline_so_ties_alone_state_nothing(monkeypatch):
     monkeypatch.setattr(checks, "SAMPLE_ROWS", 50)
     ws = workspace([BED], [("a",)] * 40, [("c",)] * 4, [("b",)] * 20)
     try:
-        # Every synthetic row ties: the share is one half; the baseline is 40 / 60.
-        assert ws.nearest_record_share() == Fraction(1, 2)
-        assert ws.closer_to_training_excess() == checks.training_excess(
-            Fraction(1, 2), Fraction(2, 3)
-        )
+        # Every synthetic row ties. A tie is credited with the baseline, 40 / 60, so the figure
+        # is 0 whatever the sizes and they cannot be read back from it.
+        assert ws.nearest_record_share() == Fraction(2, 3)
+        assert ws.closer_to_training_excess() == 0
+    finally:
+        ws.close()
+
+
+def test_independent_rows_of_a_few_categories_do_not_fail_when_the_holdout_is_larger(
+    monkeypatch,
+):
+    monkeypatch.setattr(checks, "SAMPLE_ROWS", 5_000)
+    import random
+
+    rng = random.Random(11)
+    levels = ["rose", "fern", "lily"]
+    rows = lambda n: [(rng.choice(levels),) for _ in range(n)]  # noqa: E731
+    ws = workspace([BED], rows(1_000), rows(1_000), rows(2_000))
+    try:
+        # Every distance is 0 or 1 and almost every row ties; credited at one half the figure
+        # was 0.25 here, past the default 0.2, for rows independent of both tables.
+        assert ws.closer_to_training_excess() <= Fraction(1, 20)
     finally:
         ws.close()
 

@@ -7,7 +7,7 @@
 audited column, a missing value equal to a missing value.
 
 ``closerToTrainingExcess``: how far the share of synthetic rows whose nearest training row
-is strictly closer than their nearest holdout row (a tie counting one half) lies above what
+is strictly closer than their nearest holdout row (a tie counting the share independent rows get) lies above what
 independent synthetic rows would give. Independent rows are nearer the larger sample more
 often, by chance alone: with a training sample of ``t`` rows and a holdout sample of ``h`` rows
 the share to expect is ``b = t / (t + h)``, and the figure is ``(share - b) / (1 - b)``: about
@@ -55,6 +55,7 @@ __all__ = [
     "AuditRefused",
     "PreparedTable",
     "MIN_HOLDOUT_SHARE",
+    "MIN_SYNTHETIC_ROWS",
     "OVERLAP_EXCESS_LIMIT",
     "SAMPLE_ROWS",
     "SAMPLE_SEED",
@@ -95,6 +96,12 @@ OVERLAP_EXCESS_LIMIT = Fraction(1, 4)
 #: The fewest holdout rows, as a share of the training rows, the nearest-record figure is
 #: stated for: it divides by one minus the share expected from independent rows. Public.
 MIN_HOLDOUT_SHARE = Fraction(1, 4)
+
+#: The fewest synthetic rows the nearest-record check reads. Under independence its figure
+#: spreads by about sqrt(b / ((1 - b) n)); at the largest b the quarter rule allows (0.8),
+#: 1,000 rows keep the default threshold of 0.2 about three spreads from 0. Synthetic records
+#: are published, so the rule discloses nothing.
+MIN_SYNTHETIC_ROWS = 1_000
 
 
 def _role(role: str) -> str:
@@ -419,7 +426,9 @@ class Workspace:
         """Refuse a holdout of fewer than a quarter as many rows as the training records: the
         nearest-record figure divides by one minus the share independent rows would give, and
         a small holdout would make it noise. No count is stated."""
-        if self.has_holdout and self._rows["holdout"] < self._rows["training"] * MIN_HOLDOUT_SHARE:
+        if not self.has_holdout:
+            return
+        if self._sample_size("holdout") < self._sample_size("training") * MIN_HOLDOUT_SHARE:
             raise AuditRefused(
                 "privacy_audit_holdout_too_small",
                 "the holdout holds too few rows next to the training records for the "
@@ -428,6 +437,17 @@ class Workspace:
                     "written": "nothing",
                     "next": "hold out at least a fifth of the records (at least a quarter as "
                     "many rows as the training records)",
+                },
+            )
+        if self._sample_size("synthetic") < MIN_SYNTHETIC_ROWS:
+            raise AuditRefused(
+                "privacy_audit_synthetic_too_small",
+                f"the nearest-record check needs at least {MIN_SYNTHETIC_ROWS:,} synthetic rows "
+                "to tell copies from chance",
+                {
+                    "written": "nothing",
+                    "next": f"generate at least {MIN_SYNTHETIC_ROWS:,} synthetic rows, or run "
+                    "with --without-holdout",
                 },
             )
 
@@ -496,8 +516,18 @@ class Workspace:
         ]
         return f"round(({' + '.join(terms)}) / {len(terms)}.0, 12)"
 
+    def _baseline(self) -> Fraction:
+        """The share independent rows give: the training sample's part of the two samples."""
+        training = self._sample_size("training")
+        return Fraction(training, training + self._sample_size("holdout"))
+
     def nearest_record_share(self) -> Fraction:
-        """The share of sampled synthetic rows nearer the training sample than the holdout's."""
+        """The share of sampled synthetic rows nearer the training sample than the holdout's.
+
+        A row equally near both is credited with :meth:`_baseline`, the share an independent
+        row gets, not one half: a table of categories ties often, and a tie credited at one
+        half would move the figure by the samples' sizes alone and let them be read back.
+        """
         if not self.has_holdout:
             raise AuditRefused("privacy_audit_no_holdout", "no holdout records were read")
         synth = self._sample("synthetic")
@@ -508,19 +538,18 @@ class Workspace:
                        FROM {synth} s, {train} x GROUP BY s.rid),
                  h AS (SELECT s.rid AS rid, min({self._distance('s', 'x')}) AS dist
                        FROM {synth} s, {hold} x GROUP BY s.rid)
-            SELECT sum(CASE WHEN t.dist < h.dist THEN 2 WHEN t.dist = h.dist THEN 1 ELSE 0 END),
+            SELECT count(*) FILTER (WHERE t.dist < h.dist),
+                   count(*) FILTER (WHERE t.dist = h.dist),
                    count(*)
             FROM t JOIN h USING (rid)
             """).fetchone()
         assert row is not None
-        return Fraction(int(row[0]), 2 * int(row[1]))
+        nearer, tied, rows = (int(each) for each in row)
+        return (nearer + tied * self._baseline()) / rows
 
     def closer_to_training_excess(self) -> Fraction:
         """The nearest-record share above what independent rows give, scaled so copies are 1."""
-        share = self.nearest_record_share()
-        training = min(self._rows["training"], SAMPLE_ROWS)
-        holdout = min(self._rows["holdout"], SAMPLE_ROWS)
-        return training_excess(share, Fraction(training, training + holdout))
+        return training_excess(self.nearest_record_share(), self._baseline())
 
     def sampled_frames(self) -> Dict[str, Dict[str, List[Any]]]:
         """The sampled tables as column name to values, for the membership check: a number

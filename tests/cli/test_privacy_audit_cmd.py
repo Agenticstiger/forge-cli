@@ -17,6 +17,14 @@ from fluid_build.cli import main
 from fluid_build.profiler.audit import checks, membership
 from tests.profiler.audit._extra import need
 
+
+@pytest.fixture(autouse=True)
+def _few_synthetic_rows_are_enough(monkeypatch):
+    # The tables here are small. The minimum is pinned in tests/profiler/audit/test_checks.py,
+    # and the test of its refusal below sets it back.
+    monkeypatch.setattr(checks, "MIN_SYNTHETIC_ROWS", 1)
+
+
 pytest.importorskip("duckdb")
 
 pytestmark = pytest.mark.unit
@@ -782,3 +790,15 @@ def test_the_help_states_the_cost_of_the_nearest_record_check_and_what_repeats()
     assert "a quarter" in text
     assert "above 20,000 training rows" in text
     assert "--without-holdout" in text
+
+
+def test_fewer_synthetic_rows_than_the_minimum_are_refused_by_the_nearest_record_check(
+    workspace, capsys, monkeypatch
+):
+    monkeypatch.setattr(checks, "MIN_SYNTHETIC_ROWS", 1_000)
+    rc = audit("--holdout", "hold.csv")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_synthetic_too_small" in out
+    assert "1,000" in out
+    assert not (workspace / DOCUMENT).exists()
