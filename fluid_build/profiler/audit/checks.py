@@ -19,8 +19,13 @@ when the values are equal and 1 otherwise; a missing value against a missing val
 and against a value 1.
 
 Each table is read whole. The exact match runs over every row. The distance checks run on
-at most :data:`SAMPLE_ROWS` rows of each table, the ones with the smallest hash of their
-position and :data:`SAMPLE_SEED`, so the same tables give the same sample.
+a sample of each table: the rows with the smallest hash of their position and
+:data:`SAMPLE_SEED`. The synthetic sample holds at most :data:`SAMPLE_ROWS` rows. The training
+and holdout samples hold the same number of rows, the least of the two tables' sizes and
+:data:`SAMPLE_ROWS`, so the larger of the two does not look nearer to the synthetic rows only
+because it has more rows to choose from. The sample sizes are never stated. The same rows
+come on every run over the same input in the same order with the same DuckDB version (the
+hash is DuckDB's).
 
 DuckDB is imported inside the functions that open it. A message from here names a column,
 a row number or a table's role, never a value or a count.
@@ -28,6 +33,9 @@ a row number or a table's role, never a value or a count.
 
 from __future__ import annotations
 
+import math
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -58,6 +66,24 @@ _MOST_DIGITS_OUT = 300  # a number's decimal exponent past this is refused, not 
 
 NUMBER, CATEGORY, TIMESTAMP = "number", "category", "timestamp"
 
+#: What a table is called in a message: the records a profile was released from are the
+#: training records.
+_ROLE_NAMES = {"source": "training", "synthetic": "synthetic", "holdout": "holdout"}
+
+#: ASCII number text only: a digit from another script, an underscore or a thousands
+#: separator is refused, not read as a number it might not be.
+_NUMBER_TEXT = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+
+_TRUE_TEXT = frozenset({"true", "1"})
+_FALSE_TEXT = frozenset({"false", "0"})
+
+#: The share of holdout rows equal to a training row above which the holdout is refused.
+_MOST_OVERLAP = Fraction(1, 2)
+
+
+def _role(role: str) -> str:
+    return _ROLE_NAMES.get(role, role)
+
 
 class AuditRefused(Exception):
     """The audit cannot go on. ``event`` is a stable code, ``context`` its details."""
@@ -73,13 +99,16 @@ class AuditColumn:
     """One audited column: its domain and the range the contract declares, if any.
 
     ``low`` and ``high`` are in the unit the distance reads: the number itself, or a
-    timestamp's milliseconds since the epoch. Both are set, or neither.
+    timestamp's milliseconds since the epoch. Both are set, or neither. ``boolean`` is set
+    for a column the contract types as a boolean, which is read as a category whose two
+    levels have several spellings.
     """
 
     name: str
     domain: str
     low: Optional[float] = None
     high: Optional[float] = None
+    boolean: bool = False
 
 
 def audit_columns(
@@ -106,7 +135,10 @@ def audit_columns(
             floor, ceiling = each.extreme_bounds
             if floor is not None and ceiling is not None and floor < ceiling:
                 low, high = float(floor), float(ceiling)
-        columns.append(AuditColumn(each.name, each.domain, low, high))
+        boolean = each.domain == runner.CATEGORY and defaults._is_boolean(
+            entries[each.name].get("type")
+        )
+        columns.append(AuditColumn(each.name, each.domain, low, high, boolean))
     return columns, list(plan.skipped)
 
 
@@ -129,22 +161,33 @@ class PreparedTable:
 def _unreadable(role: str, column: str, row: int, kind: str) -> AuditRefused:
     return AuditRefused(
         "privacy_audit_value_unreadable",
-        f"column {column!r} row {row} of the {role} records is not {kind}",
+        f"column {column!r} row {row} of the {_role(role)} records is not {kind}",
         {"written": "nothing", "next": "fix the value, or leave the column out of the contract"},
     )
 
 
 def _number(value: Any) -> Tuple[str, float]:
+    """The key and the float of a number. The key is exact (its digits and exponent, trailing
+    zeros dropped), so two numbers that differ in any digit have two keys."""
     if isinstance(value, bool):
         raise ValueError
+    text = str(value).strip()
+    if _NUMBER_TEXT.fullmatch(text) is None:
+        raise ValueError
     try:
-        number = Decimal(str(value).strip())
+        number = Decimal(text)
     except InvalidOperation:
         raise ValueError from None
-    if not number.is_finite() or abs(number.adjusted()) > _MOST_DIGITS_OUT:
+    sign, digits, exponent = number.as_tuple()
+    if not any(digits):
+        return "0", 0.0
+    if number.adjusted() > _MOST_DIGITS_OUT:
         raise ValueError
-    key = "0" if number == 0 else format(number.normalize(), "f")
-    return key, float(number)
+    kept = list(digits)
+    while kept[-1] == 0:
+        kept.pop()
+        exponent += 1  # type: ignore[operator]
+    return f"{'-' if sign else ''}{''.join(map(str, kept))}e{exponent}", float(number)
 
 
 def _instant(value: Any) -> Tuple[str, float]:
@@ -163,10 +206,26 @@ def _instant(value: Any) -> Tuple[str, float]:
     return str(micro), micro / 1000.0
 
 
-def _category(value: Any) -> str:
+def _boolean(value: Any) -> str:
+    """``true``, ``false``, ``1`` and ``0`` in any case are the two levels of a boolean."""
     if isinstance(value, bool):
         return "true" if value else "false"
-    return str(value)
+    text = str(value).strip().lower()
+    if text in _TRUE_TEXT:
+        return "true"
+    if text in _FALSE_TEXT:
+        return "false"
+    raise ValueError
+
+
+def _category(value: Any) -> str:
+    """A category's key: its text, composed (NFC), so a letter and its decomposed spelling
+    are one level. Raises :class:`UnicodeEncodeError` for text that cannot be stored."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value)
+    text.encode("utf-8")
+    return unicodedata.normalize("NFC", text)
 
 
 def prepare_table(role: str, read: Any, columns: Sequence[AuditColumn]) -> PreparedTable:
@@ -183,7 +242,15 @@ def prepare_table(role: str, read: Any, columns: Sequence[AuditColumn]) -> Prepa
                 column_keys.append(None)
                 column_values.append(None)
             elif column.domain == CATEGORY:
-                column_keys.append(_category(value))
+                try:
+                    column_keys.append(_boolean(value) if column.boolean else _category(value))
+                except ValueError:  # includes UnicodeEncodeError
+                    raise _unreadable(
+                        role,
+                        column.name,
+                        row,
+                        "true, false, 1 or 0" if column.boolean else "text that can be stored",
+                    ) from None
             else:
                 try:
                     key, number = _number(value) if column.domain == NUMBER else _instant(value)
@@ -204,6 +271,12 @@ def prepare_table(role: str, read: Any, columns: Sequence[AuditColumn]) -> Prepa
 # ---------------------------------------------------------------------------
 # DuckDB
 # ---------------------------------------------------------------------------
+
+
+# No column name, table name or value is ever written into the SQL below: columns are
+# ``k{i}`` and ``d{i}`` by position, the tables have fixed names, and every value reaches
+# DuckDB as a parameter. So ``providers/_sql_safety.py``, which guards identifiers and
+# literals taken from a contract, has nothing to guard here.
 
 
 def _create(con: Any, name: str, columns: Sequence[AuditColumn]) -> None:
@@ -269,12 +342,23 @@ class Workspace:
             if each is not None and each.rows == 0:
                 raise AuditRefused(
                     "privacy_audit_table_empty",
-                    f"the {each.role} records hold no row",
+                    f"the {_role(each.role)} records hold no row",
                     {"written": "nothing", "next": "give a table with records"},
                 )
         self.columns = list(columns)
         self._spans = [self._span(index, column, training) for index, column in enumerate(columns)]
-        self._synthetic_rows = synthetic.rows
+        for column, span in zip(columns, self._spans, strict=True):
+            if not math.isfinite(span):
+                raise AuditRefused(
+                    "privacy_audit_range_unusable",
+                    f"column {column.name!r} spans a range too wide to measure",
+                    {"written": "nothing", "next": "declare a narrower range for the column"},
+                )
+        self._rows = {
+            "training": training.rows,
+            "synthetic": synthetic.rows,
+            "holdout": 0 if holdout is None else holdout.rows,
+        }
         self._con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
         _load(self._con, "training", self.columns, training)
         _load(self._con, "synthetic", self.columns, synthetic)
@@ -295,22 +379,57 @@ class Workspace:
     def close(self) -> None:
         self._con.close()
 
+    def _same(self, a: str, b: str) -> str:
+        return " AND ".join(
+            f"{a}.k{index} IS NOT DISTINCT FROM {b}.k{index}" for index in range(len(self.columns))
+        )
+
     def exact_match_share(self) -> Fraction:
         """The share of synthetic rows that equal a training row on every column."""
-        same = " AND ".join(
-            f"t.k{index} IS NOT DISTINCT FROM s.k{index}" for index in range(len(self.columns))
-        )
         row = self._con.execute(
-            f"SELECT count(*) FROM synthetic s WHERE EXISTS (SELECT 1 FROM training t WHERE {same})"
+            "SELECT count(*) FROM synthetic s "
+            f"WHERE EXISTS (SELECT 1 FROM training t WHERE {self._same('t', 's')})"
         ).fetchone()
         assert row is not None
-        return Fraction(int(row[0]), self._synthetic_rows)
+        return Fraction(int(row[0]), self._rows["synthetic"])
+
+    def require_distinct_holdout(self) -> None:
+        """Refuse a holdout that is mostly the training table: the distance and membership
+        checks would then compare a table with itself. The share is never stated."""
+        if not self.has_holdout:
+            return
+        if self.holdout_overlap_share() > _MOST_OVERLAP:
+            raise AuditRefused(
+                "privacy_audit_holdout_overlaps",
+                "the holdout overlaps the training records, so the checks would compare a "
+                "table with itself",
+                {"written": "nothing", "next": "give real records the profile never read"},
+            )
+
+    def holdout_overlap_share(self) -> Fraction:
+        """The share of holdout rows equal to a training row on every column."""
+        row = self._con.execute(
+            "SELECT count(*) FROM holdout h "
+            f"WHERE EXISTS (SELECT 1 FROM training t WHERE {self._same('t', 'h')})"
+        ).fetchone()
+        assert row is not None
+        return Fraction(int(row[0]), self._rows["holdout"])
+
+    def _sample_size(self, name: str) -> int:
+        """Rows of *name* the distance checks use: the training and holdout samples share one
+        size, so neither is nearer the synthetic rows for having more rows to choose from."""
+        if name == "synthetic":
+            return min(self._rows["synthetic"], SAMPLE_ROWS)
+        sizes = [self._rows["training"], SAMPLE_ROWS]
+        if self.has_holdout:
+            sizes.append(self._rows["holdout"])
+        return min(sizes)
 
     def _sample(self, name: str) -> str:
         sample = f"{name}_sample"
         self._con.execute(
             f"CREATE TABLE IF NOT EXISTS {sample} AS SELECT * FROM {name} "
-            f"ORDER BY hash(rid + {SAMPLE_SEED}), rid LIMIT {SAMPLE_ROWS}"
+            f"ORDER BY hash(rid + {SAMPLE_SEED}), rid LIMIT {self._sample_size(name)}"
         )
         return sample
 

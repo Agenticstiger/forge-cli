@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import random
 from fractions import Fraction
 from types import SimpleNamespace
 
@@ -265,7 +266,7 @@ def test_the_fixed_sample_seed_gives_the_same_figure_and_the_same_rows_twice(mon
 
 
 def test_a_table_under_the_sample_size_is_used_whole():
-    ws = workspace([BED], training=[("a",), ("b",)], synthetic=[("a",)], holdout=[("c",)])
+    ws = workspace([BED], training=[("a",), ("b",)], synthetic=[("a",)], holdout=[("c",), ("d",)])
     try:
         frames = ws.sampled_frames()
         assert sorted(frames["training"]["bed"]) == ["a", "b"]
@@ -305,3 +306,164 @@ def test_the_audited_columns_come_from_the_contract_with_their_declared_ranges()
         ("ratio", "number", None, None),
     ]
     assert [name for name, _ in skipped] == ["weight"]
+
+
+# ---- the sample bound is a public figure ------------------------------------------------------
+
+
+def test_the_sample_bound_is_twenty_thousand_rows():
+    assert checks.SAMPLE_ROWS == 20_000
+
+
+# ---- training and holdout are sampled to one size ---------------------------------------------
+
+
+def _numbers(count):
+    return [AuditColumn(f"c{i}", "number", 0.0, 100.0) for i in range(count)]
+
+
+def _share(columns, training, synthetic, holdout):
+    ws = workspace(columns, training, synthetic, holdout)
+    try:
+        return float(ws.nearest_record_share())
+    finally:
+        ws.close()
+
+
+def _points(rnd, count, width):
+    return [tuple(str(round(rnd.uniform(0, 100), 2)) for _ in range(width)) for _ in range(count)]
+
+
+def _jittered(rnd, rows, spread):
+    return [
+        tuple(str(round(min(100, max(0, float(x) + rnd.gauss(0, spread))), 2)) for x in row)
+        for row in rows
+    ]
+
+
+def test_a_holdout_much_larger_than_the_training_table_does_not_hide_copies():
+    rnd = random.Random(5)
+    columns = _numbers(8)
+    training = _points(rnd, 100, 8)
+    synthetic = _jittered(rnd, training, 20)
+    holdout = _points(rnd, 800, 8)
+    assert _share(columns, training, synthetic, holdout) > 0.65
+
+
+def test_a_training_table_much_larger_than_the_holdout_does_not_flag_independent_records():
+    rnd = random.Random(5)
+    columns = _numbers(8)
+    training = _points(rnd, 800, 8)
+    synthetic = _points(rnd, 100, 8)
+    holdout = _points(rnd, 100, 8)
+    assert _share(columns, training, synthetic, holdout) < 0.65
+
+
+def test_training_and_holdout_are_sampled_to_the_size_of_the_smaller(monkeypatch):
+    monkeypatch.setattr(checks, "SAMPLE_ROWS", 50)
+    columns = [BED, HEIGHT]
+    rows = lambda n, k: [(f"b{i % 4}", str(i * k % 17)) for i in range(n)]  # noqa: E731
+    ws = workspace(columns, rows(40, 3), rows(30, 7), rows(9, 5))
+    try:
+        frames = ws.sampled_frames()
+        assert len(frames["training"]["bed"]) == len(frames["holdout"]["bed"]) == 9
+        assert len(frames["synthetic"]["bed"]) == 30
+    finally:
+        ws.close()
+
+
+# ---- a holdout that is the training table -----------------------------------------------------
+
+
+def test_the_overlap_of_a_holdout_with_the_training_table_is_a_share_of_the_holdout():
+    rows = [("a",), ("b",), ("c",), ("d",)]
+    ws = workspace([BED], rows, [("x",)], [("a",), ("b",), ("z",), ("y",)])
+    try:
+        assert ws.holdout_overlap_share() == Fraction(1, 2)
+    finally:
+        ws.close()
+
+
+# ---- what cannot be stored or measured --------------------------------------------------------
+
+
+def test_a_text_that_cannot_be_stored_is_refused_naming_column_row_and_role():
+    read = SimpleNamespace(row_count=2, values={"bed": ["rose", "\ud800lone"]})
+    with pytest.raises(AuditRefused) as raised:
+        checks.prepare_table("holdout", read, [BED])
+    message = str(raised.value)
+    assert "bed" in message and "row 2" in message and "holdout" in message
+    assert "lone" not in message
+
+
+def test_a_declared_range_too_wide_to_measure_is_refused_before_any_table_is_built():
+    wide = AuditColumn("height", "number", -1e308, 1e308)
+    with pytest.raises(AuditRefused) as raised:
+        workspace([wide], [("1",)], [("2",)])
+    assert "height" in str(raised.value)
+
+
+# ---- how a value is spelled -------------------------------------------------------------------
+
+
+def _flag():
+    return AuditColumn("flag", "category", boolean=True)
+
+
+def _exact(columns, training, synthetic):
+    ws = workspace(columns, training, synthetic)
+    try:
+        return ws.exact_match_share()
+    finally:
+        ws.close()
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [("true", "TRUE"), ("True", "1"), ("false", "0"), ("FALSE", "False"), (True, "true")],
+)
+def test_a_boolean_reads_the_same_in_every_spelling(first, second):
+    assert _exact([_flag()], [(first,)], [(second,)]) == Fraction(1)
+
+
+def test_a_boolean_true_is_not_a_boolean_false():
+    assert _exact([_flag()], [("true",)], [("0",)]) == Fraction(0)
+
+
+def test_a_boolean_spelled_any_other_way_is_refused_naming_column_row_and_role():
+    read = SimpleNamespace(row_count=2, values={"flag": ["true", "maybe-91"]})
+    with pytest.raises(AuditRefused) as raised:
+        checks.prepare_table("synthetic", read, [_flag()])
+    message = str(raised.value)
+    assert "flag" in message and "row 2" in message and "synthetic" in message
+    assert "maybe-91" not in message
+
+
+def test_a_category_is_equal_to_itself_composed_or_decomposed():
+    composed, decomposed = "café", "café"
+    assert _exact([BED], [(composed,)], [(decomposed,)]) == Fraction(1)
+
+
+def test_two_numbers_that_differ_past_the_twenty_eighth_digit_stay_different():
+    a = "123456789012345678901234567890"
+    b = "123456789012345678901234567891"
+    assert _exact([HEIGHT], [(a,)], [(b,)]) == Fraction(0)
+    assert _exact([HEIGHT], [(a,)], [(a + ".0",)]) == Fraction(1)
+
+
+@pytest.mark.parametrize("text", ["1_0", "١٠", "1,5", "0x10", "１"])
+def test_a_number_that_is_not_ascii_number_text_is_refused_naming_column_and_row(text):
+    read = SimpleNamespace(row_count=1, values={"height": [text]})
+    with pytest.raises(AuditRefused) as raised:
+        checks.prepare_table("source", read, [HEIGHT])
+    assert "height" in str(raised.value) and "row 1" in str(raised.value)
+
+
+@pytest.mark.parametrize("text", ["0E-1000", "1e-400", "-0", "+.5e1", "5."])
+def test_a_zero_or_tiny_number_with_a_large_exponent_is_read(text):
+    read = SimpleNamespace(row_count=1, values={"height": [text]})
+    assert checks.prepare_table("source", read, [HEIGHT]).rows == 1
+
+
+def test_zero_is_zero_in_every_spelling():
+    assert _exact([HEIGHT], [("0E-1000",)], [("-0.0",)]) == Fraction(1)

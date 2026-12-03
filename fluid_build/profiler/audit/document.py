@@ -66,6 +66,8 @@ def parse_threshold(text: str) -> Decimal:
     value = Decimal(text)
     if not Decimal(0) <= value <= Decimal(1):
         raise ValueError("is outside 0 to 1")
+    if value != value.quantize(Decimal(1).scaleb(-PLACES)):
+        raise ValueError(f"has more than {PLACES} decimal places, the places a value is stated to")
     return value
 
 

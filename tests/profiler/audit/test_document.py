@@ -129,3 +129,14 @@ def test_every_default_threshold_is_a_decimal_in_range():
     assert set(document.DEFAULT_THRESHOLDS) == set(document.CHECKS)
     for text in document.DEFAULT_THRESHOLDS.values():
         document.parse_threshold(text)
+
+
+@pytest.mark.parametrize("text", ["0.0005", "0.1234", "0.5001"])
+def test_a_threshold_with_more_than_three_places_is_refused(text):
+    with pytest.raises(ValueError, match="3 decimal places"):
+        document.parse_threshold(text)
+
+
+@pytest.mark.parametrize("text", ["0.001", "0.5000", "0.010", "1.000"])
+def test_a_threshold_of_three_places_or_trailing_zeros_is_read(text):
+    assert document.parse_threshold(text) == Decimal(text)

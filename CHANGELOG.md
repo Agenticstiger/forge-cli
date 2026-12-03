@@ -51,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statement: each with its tool, metric, value, threshold, `passesWhen` and result, a value
   rounded to three places in the direction that can only make the check stricter.
   - `exact-match` (always): the share of synthetic rows equal to a row of the records on every
-    column. Passes at most 0.01.
+    column. Passes at most 0.01. A run without `--holdout` is refused unless `--without-holdout`
+    says it is meant, and then only this check runs and the report says the other two did not.
   - `nearest-record` (with `--holdout`, records the release never read): the share of synthetic
     rows nearer to the records than to the holdout, a tie counting one half, by a Gower distance
     over the expose's columns. Passes at most 0.6.
@@ -59,8 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     inference check, its macro F1. Passes at most 0.6. It needs the new `[audit]` extra,
     `pip install 'data-product-forge[audit]'` (SynthEval 1.7.3, pinned), and a missing extra is
     refused before any record is read.
-  - `--threshold NAME=VALUE` sets a threshold from 0 to 1, a public choice. The distance and
-    membership checks read at most 20,000 rows of each table, the same rows on every run.
+  - `--threshold NAME=VALUE` sets a threshold from 0 to 1 with at most three decimal places, a
+    public choice, once per check. The distance and membership checks read a sample of at most
+    20,000 rows: the synthetic table's, and training and holdout samples of one size (the
+    smaller table's), so a larger table does not look nearer for having more rows. The
+    nearest-record check can take minutes at 20,000 rows. The sample is the same rows on every
+    run over the same input in the same order with the same DuckDB version. A holdout that is mostly the training
+    records is refused.
+  - A boolean column reads `true`, `false`, `1` and `0` in any case as one level, a category is
+    compared after Unicode composition, and a number is compared exactly (digits past the
+    twenty-eighth count) and only as ASCII number text. An unexpected error is refused as
+    `privacy_audit_failed`, naming its type only.
   - Exit 0 when every check passed, 2 when one failed (the file is still written: a failed check
     is stated), 1 on a refusal. No row count, value or seed appears in the output, a log, an
     error or the file; a refusal names a column and a row.

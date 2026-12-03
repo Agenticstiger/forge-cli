@@ -9,7 +9,9 @@ cannot. The metric is SynthEval's ``MIAClassifier`` (keyword ``mia``), called di
 rather than through the whole SynthEval pipeline, with the tables prepared here.
 
 NumPy's global random generator is seeded with a fixed public value before the call,
-and the metric's LightGBM runs on one thread, so the same tables give the same figure.
+and the metric's LightGBM runs on one thread (SynthEval 1.7.3 builds it as
+``LGBMClassifier(verbosity=-1, n_jobs=1)``), so the same tables give the same figure.
+The figure must be a share, from 0 to 1; anything else is a failure of the check.
 
 SynthEval, pandas and NumPy come from the ``[audit]`` extra and are imported only
 inside :func:`_run_membership`, the one seam tests replace; ``fluid --help`` and an audit
@@ -114,11 +116,18 @@ def membership_macro_f1(
 
     The seam is reached by module attribute so a test that replaces it is seen here.
     """
+    import math
+
     from fluid_build.profiler.audit import membership as _self
 
-    return float(
+    figure = float(
         _self._run_membership(training, synthetic, holdout, list(categorical), list(numerical))
     )
+    if not (math.isfinite(figure) and 0.0 <= figure <= 1.0):
+        raise MembershipFailed(
+            "the membership inference check returned a figure that is not a share from 0 to 1"
+        )
+    return figure
 
 
 def _run_membership(

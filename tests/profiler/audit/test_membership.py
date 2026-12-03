@@ -17,6 +17,7 @@ from fluid_build.profiler.audit.membership import (
     MembershipUnavailable,
 )
 from tests.ci_guards import extras_alongside_base as g
+from tests.profiler.audit._extra import need
 
 pytestmark = pytest.mark.unit
 
@@ -79,8 +80,8 @@ def test_without_syntheval_the_message_repeats_the_pin_and_the_command(monkeypat
 
 
 def test_a_real_run_gives_a_macro_f1_between_zero_and_one_and_repeats():
-    pytest.importorskip("syntheval")
-    pytest.importorskip("lightgbm")
+    need("syntheval")
+    need("lightgbm")
     import random
 
     rng = random.Random(5)
@@ -139,3 +140,16 @@ def test_require_installed_refuses_a_missing_or_other_syntheval(monkeypatch):
         membership.require_installed()
     monkeypatch.setattr(metadata, "version", lambda _name: membership.SYNTHEVAL_VERSION)
     membership.require_installed()
+
+
+@pytest.mark.parametrize("figure", [float("nan"), float("inf"), -0.1, 1.5])
+def test_a_figure_that_is_not_a_share_is_a_failure_of_the_check(monkeypatch, figure):
+    monkeypatch.setattr(membership, "_run_membership", lambda *_args: figure)
+    with pytest.raises(membership.MembershipFailed) as raised:
+        membership.membership_macro_f1({}, {}, {}, categorical=[], numerical=[])
+    assert "0.1" not in str(raised.value) and "1.5" not in str(raised.value)
+
+
+def test_a_figure_from_zero_to_one_is_returned(monkeypatch):
+    monkeypatch.setattr(membership, "_run_membership", lambda *_args: 0.25)
+    assert membership.membership_macro_f1({}, {}, {}, categorical=[], numerical=[]) == 0.25

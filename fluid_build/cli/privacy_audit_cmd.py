@@ -4,9 +4,10 @@
 """``fluid privacy-audit``: empirical privacy checks of synthetic records.
 
 Reads the records a profile was released from (``--source``, the training set), the
-synthetic records generated from that profile (``--synthetic``) and, optionally, real
-records of the same expose that the profile never read (``--holdout``), where they live,
-and writes the checks as a JSON list of audit entries (``--out``).
+synthetic records generated from that profile (``--synthetic``) and real records of the
+same expose that the profile never read (``--holdout``), where they live, and writes the
+checks as a JSON list of audit entries (``--out``). A run without a holdout is refused
+unless ``--without-holdout`` says it is meant: then only the exact match runs.
 
 Standard library only at module scope, so registering the command loads nothing heavy;
 DuckDB, the profiler and the checks load when the command runs, and SynthEval only
@@ -41,15 +42,18 @@ checks, each stated with its threshold and whether it passed:
   nearest-record         closerToTrainingShare: the share of synthetic rows whose nearest
                          training row is strictly closer than their nearest holdout row
                          (a tie counts one half; Gower distance). Passes when at most 0.6.
-                         Needs --holdout.
+                         Needs --holdout. It can take minutes at 20,000 rows.
   membership-inference   miaMacroF1: how well a classifier tells training records from
                          holdout records (SynthEval). Passes when at most 0.6.
                          Needs --holdout and --membership, and the [audit] extra.
 
 A threshold is a public choice: set one with --threshold <check>=<decimal>.
-The distance checks run on a sample of at most 20,000 rows of each table; the exact match
-runs on every row. Each value is rounded to 3 places in the direction that makes the
-check stricter, and the entry's result is computed from the rounded value.
+The distance checks run on a sample of at most 20,000 rows of the synthetic table, and on
+samples of the training and holdout tables of one size (the smaller table's, at most 20,000
+rows); the exact match runs on every row. The sample is the same rows on every run over the
+same input in the same order with the same DuckDB version. Each value is rounded to 3
+places in the direction that makes the check stricter, and the entry's result is computed
+from the rounded value. A holdout that is mostly the training records is refused.
 
 Exit status: 0 when every check that ran passed, 1 when the audit was refused (nothing is
 written), 2 when a check failed (the file is still written: a failed check is stated).
@@ -60,7 +64,7 @@ examples:
   fluid privacy-audit contract.fluid.yaml --source real.csv --synthetic synth.csv \\
       --holdout holdout.csv --out audits.json
   fluid privacy-audit contract.fluid.yaml --source real.csv --synthetic synth.csv \\
-      --threshold exact-match=0.005
+      --without-holdout --threshold exact-match=0.005
 """
 
 #: The roles a ``--table`` may name, and the flag each one's records come from.
@@ -102,15 +106,25 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         "--holdout",
         help=(
             "real records of the same expose that the profile never read; the nearest-record "
-            "and membership checks compare against them and are not run without it"
+            "and membership checks compare against them, and the nearest-record check can take "
+            "minutes at 20,000 rows. A run needs it or --without-holdout"
+        ),
+    )
+    p.add_argument(
+        "--without-holdout",
+        action="store_true",
+        help=(
+            "run without holdout records: only the exact match runs, and the report says the "
+            "nearest-record and membership-inference checks were not run"
         ),
     )
     p.add_argument(
         "--table",
         action="append",
         help=(
-            "the table of a database source, as name or schema.name: bare for every database "
-            "source, or source=NAME, synthetic=NAME or holdout=NAME for one of them"
+            "the table of records read from a database, as name or schema.name: bare for every "
+            "database, or source=NAME (the training records), synthetic=NAME or holdout=NAME "
+            "for one of them; each at most once"
         ),
     )
     p.add_argument(
@@ -122,8 +136,9 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         action="append",
         metavar="CHECK=DECIMAL",
         help=(
-            "the threshold of one check, a decimal from 0 to 1 (exact-match, nearest-record or "
-            "membership-inference); repeatable. A public choice, never taken from the records"
+            "the threshold of one check, a decimal from 0 to 1 with at most 3 decimal places "
+            "(exact-match, nearest-record or membership-inference); one per check. A public "
+            "choice, never taken from the records"
         ),
     )
     p.add_argument(
@@ -146,14 +161,26 @@ def _refusal(event: str, detail: str, context: Dict[str, str]) -> Any:
 
 
 def _thresholds(given: Optional[Sequence[str]]) -> Dict[str, Decimal]:
-    """Each check's threshold: the default, or the ``--threshold`` given. Refuses a name that
-    is no check, a value that is no decimal, and one outside 0 to 1, before any record is read."""
+    """Each check's threshold: the default, or the ``--threshold`` given. Refuses a form that is
+    not NAME=VALUE, a name that is no check or is given twice, a value that is no decimal, one
+    outside 0 to 1 and one stated to more than 3 places, before any record is read."""
     from fluid_build.profiler.audit import document
 
     chosen = {name: Decimal(text) for name, text in document.DEFAULT_THRESHOLDS.items()}
+    seen: set = set()
     for item in given or []:
         name, sep, text = item.partition("=")
-        if not sep or name not in chosen:
+        if not sep:
+            raise _refusal(
+                "privacy_audit_threshold_invalid",
+                "--threshold is written NAME=VALUE",
+                {
+                    "checks": ", ".join(document.CHECKS),
+                    "read": "nothing: no record was read",
+                    "next": "write it as --threshold <check>=<decimal>",
+                },
+            )
+        if name not in chosen:
             raise _refusal(
                 "privacy_audit_threshold_unknown",
                 f"--threshold {name!r} names no check",
@@ -163,20 +190,44 @@ def _thresholds(given: Optional[Sequence[str]]) -> Dict[str, Decimal]:
                     "next": "write it as --threshold <check>=<decimal>",
                 },
             )
+        if name in seen:
+            raise _refusal(
+                "privacy_audit_threshold_repeated",
+                f"the threshold of {name} is given more than once",
+                {"read": "nothing: no record was read", "next": "give one threshold per check"},
+            )
+        seen.add(name)
         try:
             chosen[name] = document.parse_threshold(text)
         except ValueError as exc:
             raise _refusal(
                 "privacy_audit_threshold_invalid",
                 f"the threshold of {name} {exc}",
-                {"read": "nothing: no record was read", "next": "give a decimal from 0 to 1"},
+                {
+                    "read": "nothing: no record was read",
+                    "next": "give a decimal from 0 to 1 with at most 3 decimal places",
+                },
             ) from None
     return chosen
 
 
 def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
     """The thresholds, after refusing the flag combinations no record needs to be read for."""
-    if getattr(args, "membership", False) and not getattr(args, "holdout", None):
+    holdout = getattr(args, "holdout", None)
+    membership_asked = getattr(args, "membership", False)
+    if getattr(args, "without_holdout", False) and (holdout or membership_asked):
+        raise _refusal(
+            "privacy_audit_without_holdout_conflict",
+            "--without-holdout runs no check that compares with holdout records, and "
+            + ("--holdout names some" if holdout else "--membership needs them"),
+            {
+                "read": "nothing: no record was read",
+                "next": "leave --without-holdout out, or leave "
+                + ("--holdout" if holdout else "--membership")
+                + " out",
+            },
+        )
+    if membership_asked and not holdout:
         raise _refusal(
             "privacy_audit_membership_needs_holdout",
             "--membership compares the training records with holdout records, and --holdout "
@@ -187,7 +238,18 @@ def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
             },
         )
     thresholds = _thresholds(getattr(args, "threshold", None))
-    if getattr(args, "membership", False):
+    _parse_tables(getattr(args, "table", None))
+    if not holdout and not getattr(args, "without_holdout", False):
+        raise _refusal(
+            "privacy_audit_holdout_required",
+            "no --holdout was given, and without holdout records the audit can only run the "
+            "exact match",
+            {
+                "read": "nothing: no record was read",
+                "next": "give --holdout, or give --without-holdout to run the exact match alone",
+            },
+        )
+    if membership_asked:
         from fluid_build.profiler.audit import membership
 
         try:
@@ -201,19 +263,76 @@ def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
     return thresholds
 
 
-def _tables(given: Optional[Sequence[str]], roles: Sequence[str]) -> Dict[str, str]:
-    """The ``--table`` of each role: a bare one is every role's, a ``role=NAME`` one its own."""
+def _parse_tables(given: Optional[Sequence[str]]) -> Tuple[Optional[str], Dict[str, str]]:
+    """The bare ``--table`` and the ``role=NAME`` ones. Refuses a role given twice."""
+    from fluid_build.profiler.audit import checks
+
     bare: Optional[str] = None
     named: Dict[str, str] = {}
     for item in given or []:
         match = _ROLE_TABLE.match(item)
+        role = match.group(1) if match else "bare"
+        if (bare is not None and role == "bare") or role in named:
+            which = (
+                "a bare --table"
+                if role == "bare"
+                else f"a --table for the {checks._role(role)} records"
+            )
+            raise _refusal(
+                "privacy_audit_table_repeated",
+                f"{which} is given more than once",
+                {"read": "nothing: no record was read", "next": "give one --table per role"},
+            )
         if match:
-            named[match.group(1)] = match.group(2)
+            named[role] = match.group(2)
         else:
             bare = item
-    chosen = {role: bare for role in roles if bare is not None}
-    chosen.update({role: name for role, name in named.items() if role in roles})
-    return {role: str(name) for role, name in chosen.items()}
+    return bare, named
+
+
+def _tables(given: Optional[Sequence[str]], located: Dict[str, str]) -> Dict[str, str]:
+    """The table of each role's records. A bare ``--table`` is the table of every database role
+    and of no file; ``role=NAME`` is that role's own. Refuses, naming the role, records in a
+    database with no table, a table named for records in a file, and a bare table when none of
+    the records is in a database."""
+    from fluid_build.profiler import sources
+    from fluid_build.profiler.audit import checks
+
+    bare, named = _parse_tables(given)
+    in_database = {
+        role: location.split("://", 1)[0].lower() in sources.DATABASE_SCHEMES
+        for role, location in located.items()
+        if "://" in location
+    }
+    if bare is not None and not any(in_database.values()):
+        raise checks.AuditRefused(
+            "privacy_audit_table_unused",
+            "--table names a table, and none of the records is read from a database",
+            {"read": "nothing: no record was read", "next": "leave --table out"},
+        )
+    chosen: Dict[str, str] = {}
+    for role in located:
+        name = named.get(role, bare if in_database.get(role) else None)
+        if in_database.get(role) and name is None:
+            raise checks.AuditRefused(
+                "privacy_audit_table_missing",
+                f"the {checks._role(role)} records are in a database, and no table is named "
+                "for them",
+                {
+                    "read": "nothing: no record was read",
+                    "next": f"name it with --table {role}=NAME",
+                },
+            )
+        if name is not None and not in_database.get(role):
+            raise checks.AuditRefused(
+                "privacy_audit_table_unused",
+                f"a table is named for the {checks._role(role)} records, and they are a file, "
+                "which is one table",
+                {"read": "nothing: no record was read", "next": "leave that --table out"},
+            )
+        if name is not None:
+            chosen[role] = str(name)
+    return chosen
 
 
 def _as_refusal(exc: Exception, located: Sequence[str]) -> Any:
@@ -242,17 +361,24 @@ def _as_refusal(exc: Exception, located: Sequence[str]) -> Any:
         return _refusal(
             "privacy_audit_source_unreadable",
             str(exc),
-            {"source": ", ".join(sources.describe_source(each) for each in located)},
+            {"read from": ", ".join(sources.describe_source(each) for each in located)},
         )
-    raise exc
+    # Anything else is a defect, and its text may hold a count or a value: only its type
+    # is named, and nothing is logged.
+    return _refusal(
+        "privacy_audit_failed",
+        f"the audit stopped on an unexpected error ({type(exc).__name__})",
+        {"written": "nothing"},
+    )
 
 
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     """Run the checks and write the entries; return the exit code."""
     thresholds = _refuse_before_reading(args)
     from fluid_build._console import cprint_literal
-    from fluid_build._contract_loader import load_contract_with_overlay
+    from fluid_build._contract_loader import CLIError, load_contract_with_overlay
     from fluid_build._optional import require
+    from fluid_build.cli.core import FluidCLIError
     from fluid_build.cli.profile_cmd import _out_path, _write
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler import runner, sources
@@ -286,14 +412,15 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 {"next": "name the file with --out"},
             )
         out = _out_path(given, expose_id, list(located.values()))
-        tables = _tables(args.table, list(located))
+        _refuse_out(out, contract_path)
+        tables = _tables(args.table, located)
         prepared = {}
         names = [column.name for column in columns]
         for role, location in located.items():
             try:
                 read = sources.read_columns(location, names, table=tables.get(role))
             except sources.SourceError as exc:
-                raise sources.SourceError(f"the {role} records: {exc}") from None
+                raise sources.SourceError(f"the {checks._role(role)} records: {exc}") from None
             prepared[role] = checks.prepare_table(role, read, columns)
             del read
         workspace = checks.Workspace(
@@ -301,19 +428,39 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         )
         entries = _run_checks(workspace, args, thresholds, document, membership)
         _write(out, document.render(entries))
-    except (
-        checks.AuditRefused,
-        membership.MembershipUnavailable,
-        membership.MembershipFailed,
-        runner.ProfileError,
-        sources.SourceError,
-    ) as exc:
+    except (CLIError, FluidCLIError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - named by type only, see _as_refusal
         raise _as_refusal(exc, list(located.values())) from None
     finally:
         if workspace is not None:
             workspace.close()
     _report(cprint_literal, expose_id, entries, columns, skipped, out, bool(args.holdout))
     return 2 if any(each["result"] == "failed" for each in entries) else 0
+
+
+def _refuse_out(out: Path, contract_path: Path) -> None:
+    """Refuse an ``--out`` that is a directory or the contract, before any record is read."""
+    from fluid_build.profiler.runner import ProfileError
+
+    try:
+        if out.is_dir():
+            raise ProfileError(
+                "profile_out_is_a_directory",
+                f"{out} is a directory",
+                {"read": "nothing: no record was read", "next": "name a file with --out"},
+            )
+        if out.exists() and out.samefile(contract_path):
+            raise ProfileError(
+                "profile_out_is_the_contract",
+                f"{out} is the contract",
+                {"read": "nothing: no record was read", "next": "name another file with --out"},
+            )
+    except OSError as exc:
+        raise ProfileError(
+            "profile_out_unusable",
+            f"{out} cannot be used: {exc.strerror or type(exc).__name__}",
+        ) from None
 
 
 def _run_checks(
@@ -329,6 +476,7 @@ def _run_checks(
     from fluid_build import __version__
 
     own = {"name": "data-product-forge", "version": __version__}
+    workspace.require_distinct_holdout()
     entries = [
         document.entry(
             "exact-match",
@@ -364,7 +512,7 @@ def _run_checks(
                 "membership-inference",
                 tool={"name": "syntheval", "version": membership.SYNTHEVAL_VERSION},
                 metric="miaMacroF1",
-                value=Fraction(Decimal(f"{macro_f1:.12f}")),
+                value=Fraction(macro_f1),
                 threshold=thresholds["membership-inference"],
                 passes_when=document.AT_MOST,
             )
@@ -393,7 +541,7 @@ def _report(
     if not holdout_given:
         say(
             "  Not run: nearest-record and membership-inference compare with holdout "
-            "records, and no --holdout was given"
+            "records, and --without-holdout was given"
         )
     elif "membership-inference" not in ran:
         say("  Not run: membership-inference (ask for it with --membership)")

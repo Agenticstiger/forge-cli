@@ -15,6 +15,7 @@ import pytest
 
 from fluid_build.cli import main
 from fluid_build.profiler.audit import checks, membership
+from tests.profiler.audit._extra import need
 
 pytest.importorskip("duckdb")
 
@@ -93,7 +94,7 @@ def squashed(text):
 
 
 def test_a_failed_check_exits_2_and_the_file_still_states_it(workspace, capsys):
-    rc = audit()
+    rc = audit("--without-holdout")
     out = capsys.readouterr().out
     assert rc == 2
     (only,) = entries(workspace)
@@ -131,11 +132,11 @@ def test_the_entries_are_sorted_by_name(workspace):
 def test_without_a_holdout_the_distance_checks_are_not_run_and_the_report_says_why(
     workspace, capsys
 ):
-    audit()
+    audit("--without-holdout")
     out = squashed(capsys.readouterr().out)
     assert [each["name"] for each in entries(workspace)] == ["exact-match"]
     assert "Not run: nearest-record and membership-inference" in out
-    assert "no --holdout was given" in out
+    assert "--without-holdout was given" in out
 
 
 def test_the_report_states_the_sample_bound_and_the_columns_it_did_not_audit(workspace, capsys):
@@ -147,12 +148,17 @@ def test_the_report_states_the_sample_bound_and_the_columns_it_did_not_audit(wor
 
 
 def test_out_names_where_the_entries_go(workspace):
-    assert audit("--out", "audits/a.json") == 2
+    assert audit("--without-holdout", "--out", "audits/a.json") == 2
     assert (workspace / "audits" / "a.json").is_file()
 
 
 def test_a_threshold_sets_the_threshold_and_the_result_follows_it(workspace):
-    assert audit("--threshold", "exact-match=0.5", "--threshold", "nearest-record=1") == 0
+    assert (
+        audit(
+            "--without-holdout", "--threshold", "exact-match=0.5", "--threshold", "nearest-record=1"
+        )
+        == 0
+    )
     (only,) = entries(workspace)
     assert only["threshold"] == "0.5"
     assert only["result"] == "passed"
@@ -241,7 +247,7 @@ def test_a_membership_check_that_stops_inside_syntheval_is_named_by_type_only(
     "flag, event",
     [
         ("nonsense=0.5", "privacy_audit_threshold_unknown"),
-        ("exact-match", "privacy_audit_threshold_unknown"),
+        ("exact-match", "privacy_audit_threshold_invalid"),
         ("exact-match=abc", "privacy_audit_threshold_invalid"),
         ("exact-match=.5", "privacy_audit_threshold_invalid"),
         ("exact-match=1.5", "privacy_audit_threshold_invalid"),
@@ -292,7 +298,7 @@ def test_a_value_that_is_no_number_is_refused_naming_column_and_row_not_the_valu
         workspace / "synth.csv",
         [("rose", "10", "2024-03-01"), ("lily", "mulch-5530", "2024-03-02")],
     )
-    rc = audit()
+    rc = audit("--without-holdout")
     out = squashed(capsys.readouterr().out)
     assert rc == 1
     assert "'height' row 2" in out
@@ -300,7 +306,7 @@ def test_a_value_that_is_no_number_is_refused_naming_column_and_row_not_the_valu
 
 
 def test_an_out_that_is_a_source_is_refused(workspace, capsys):
-    rc = audit("--out", "real.csv")
+    rc = audit("--without-holdout", "--out", "real.csv")
     out = squashed(capsys.readouterr().out)
     assert rc == 1
     assert "privacy_audit_out_is_the_source" in out
@@ -308,15 +314,15 @@ def test_an_out_that_is_a_source_is_refused(workspace, capsys):
 
 
 def test_an_expose_the_contract_lacks_is_refused(workspace, capsys):
-    rc = audit("--expose", "nope")
+    rc = audit("--without-holdout", "--expose", "nope")
     assert rc == 1
     assert "privacy_audit_expose_not_found" in squashed(capsys.readouterr().out)
 
 
-def test_a_table_of_a_file_source_is_refused(workspace, capsys):
-    rc = audit("--table", "plots")
+def test_a_table_when_no_records_are_in_a_database_is_refused(workspace, capsys):
+    rc = audit("--without-holdout", "--table", "plots")
     assert rc == 1
-    assert "privacy_audit_source_unreadable" in squashed(capsys.readouterr().out)
+    assert "privacy_audit_table_unused" in squashed(capsys.readouterr().out)
 
 
 # ---- disclosure -------------------------------------------------------------------------------
@@ -375,7 +381,7 @@ def test_a_refusal_for_a_bad_value_names_no_count_and_no_value(workspace, capsys
         workspace / "synth.csv",
         [(f"b{i}", "5", "2024-03-01") for i in range(41)] + [("b", "oops-3319", "2024-03-01")],
     )
-    rc = audit()
+    rc = audit("--without-holdout")
     captured = capsys.readouterr()
     shown = squashed(captured.out + captured.err)
     assert rc == 1
@@ -384,8 +390,8 @@ def test_a_refusal_for_a_bad_value_names_no_count_and_no_value(workspace, capsys
 
 
 def test_a_real_membership_check_shows_no_count_and_no_value(workspace, capfd, caplog, recwarn):
-    pytest.importorskip("syntheval")
-    pytest.importorskip("lightgbm")
+    need("syntheval")
+    need("lightgbm")
     # The holdout is more than twice the training table, so SynthEval warns with both sizes.
     write_csv(
         workspace / "real.csv",
@@ -414,3 +420,271 @@ def test_a_real_membership_check_shows_no_count_and_no_value(workspace, capfd, c
         assert secret not in shown
     names = [each["name"] for each in entries(workspace)]
     assert names == ["exact-match", "membership-inference", "nearest-record"]
+
+
+# ---- a run without a holdout, and a holdout that is the training table --------------------------
+
+
+def test_a_run_without_a_holdout_is_refused_before_any_record_is_read(workspace, capsys):
+    (workspace / "real.csv").unlink()
+    rc = audit()
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_holdout_required" in out
+    assert "--without-holdout" in out
+    assert "no record was read" in out
+    assert not list(workspace.glob("*.privacy-audit.json"))
+
+
+@pytest.mark.parametrize("extra", [("--holdout", "hold.csv"), ("--membership",)])
+def test_without_holdout_with_a_holdout_or_a_membership_check_is_refused(workspace, capsys, extra):
+    (workspace / "real.csv").unlink()
+    rc = audit("--without-holdout", *extra)
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_without_holdout_conflict" in out
+    assert "no record was read" in out
+
+
+def test_a_holdout_that_is_the_training_table_is_refused_with_no_figure(workspace, capsys):
+    (workspace / "hold.csv").write_text(
+        (workspace / "real.csv").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    rc = audit("--holdout", "hold.csv")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_holdout_overlaps" in out
+    assert "compare a table with itself" in out
+    assert not list(workspace.glob("*.privacy-audit.json"))
+
+
+def test_a_holdout_sharing_half_its_rows_with_the_training_table_is_read(workspace, capsys):
+    write_csv(
+        workspace / "hold.csv",
+        [("rose", "10.0", "2024-03-01"), ("lily", "90", "2024-06-02")],
+    )
+    rc = audit("--holdout", "hold.csv")
+    capsys.readouterr()
+    assert rc in (0, 2)
+    assert (workspace / DOCUMENT).is_file()
+
+
+# ---- the unexpected ---------------------------------------------------------------------------
+
+
+def test_an_unexpected_error_in_a_check_is_refused_naming_its_type_only(
+    workspace, monkeypatch, capsys, caplog
+):
+    def breaks(self):
+        raise RuntimeError("table of 37 rows, quince")
+
+    monkeypatch.setattr(checks.Workspace, "exact_match_share", breaks)
+    caplog.set_level(logging.DEBUG)
+    rc = audit("--without-holdout")
+    captured = capsys.readouterr()
+    shown = captured.out + captured.err + caplog.text
+    assert rc == 1
+    assert "privacy_audit_failed" in squashed(shown)
+    assert "RuntimeError" in shown
+    assert "37" not in shown and "quince" not in shown
+    assert "Traceback" not in shown
+    assert not (workspace / DOCUMENT).exists()
+
+
+def test_an_unexpected_error_while_the_tables_are_loaded_is_refused_the_same_way(
+    workspace, monkeypatch, capsys
+):
+    def breaks(*_args, **_kwargs):
+        raise OSError("disk full, 37")
+
+    monkeypatch.setattr(checks.Workspace, "__init__", breaks)
+    rc = audit("--without-holdout")
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "privacy_audit_failed" in out and "OSError" in out and "37" not in out
+
+
+def test_a_text_that_cannot_be_stored_is_refused_naming_column_row_and_role(workspace, capsys):
+    (workspace / "real.ndjson").write_text(
+        '{"bed": "rose", "height": 1, "planted": "2024-03-01"}\n'
+        '{"bed": "\\ud800", "height": 2, "planted": "2024-03-01"}\n',
+        encoding="utf-8",
+    )
+    rc = main(
+        [
+            "privacy-audit",
+            "contract.fluid.yaml",
+            "--source",
+            "real.ndjson",
+            "--synthetic",
+            "synth.csv",
+            "--without-holdout",
+        ]
+    )
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_value_unreadable" in out
+    assert "'bed' row 2" in out and "training records" in out
+
+
+# ---- flags ------------------------------------------------------------------------------------
+
+
+def test_a_repeated_threshold_is_refused_before_any_record_is_read(workspace, capsys):
+    (workspace / "real.csv").unlink()
+    rc = audit(
+        "--without-holdout", "--threshold", "exact-match=0.1", "--threshold", "exact-match=0.2"
+    )
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_threshold_repeated" in out and "exact-match" in out
+    assert "no record was read" in out
+
+
+def test_a_repeated_table_role_is_refused_before_any_record_is_read(workspace, capsys):
+    (workspace / "real.csv").unlink()
+    rc = audit("--without-holdout", "--table", "source=a", "--table", "source=b")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_table_repeated" in out and "training records" in out
+    assert "no record was read" in out
+
+
+def test_a_threshold_without_an_equals_sign_says_the_form(workspace, capsys):
+    rc = audit("--without-holdout", "--threshold", "exact-match")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "NAME=VALUE" in out
+
+
+def test_a_threshold_stated_to_more_than_three_places_is_refused(workspace, capsys):
+    rc = audit("--without-holdout", "--threshold", "exact-match=0.0125")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_threshold_invalid" in out
+    assert "3 decimal places" in out
+
+
+def _database(workspace):
+    import sqlite3
+
+    con = sqlite3.connect(workspace / "db.sqlite")
+    con.execute("create table plots(bed text, height real, planted text)")
+    con.execute(
+        "insert into plots values('rose', 10.0, '2024-03-01'), ('fern', 20.0, '2024-03-02')"
+    )
+    con.commit()
+    con.close()
+    return "sqlite:///" + str(workspace / "db.sqlite")
+
+
+def test_a_bare_table_applies_to_the_database_records_only(workspace, capsys):
+    uri = _database(workspace)
+    rc = main(
+        [
+            "privacy-audit",
+            "contract.fluid.yaml",
+            "--source",
+            uri,
+            "--synthetic",
+            "synth.csv",
+            "--table",
+            "plots",
+            "--without-holdout",
+        ]
+    )
+    capsys.readouterr()
+    assert rc == 2  # the audit ran; one of two synthetic rows is a training row
+    assert entries(workspace)[0]["value"] == "0.5"
+
+
+def test_a_database_without_a_table_is_refused_naming_its_role_not_a_flag(workspace, capsys):
+    uri = _database(workspace)
+    rc = main(
+        [
+            "privacy-audit",
+            "contract.fluid.yaml",
+            "--source",
+            uri,
+            "--synthetic",
+            "synth.csv",
+            "--without-holdout",
+        ]
+    )
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "training records" in out
+    assert "--source" not in out and "the source" not in out
+
+
+def test_a_table_named_for_records_in_a_file_is_refused_naming_its_role(workspace, capsys):
+    rc = audit("--without-holdout", "--table", "synthetic=plots")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "synthetic records" in out
+    assert "--source" not in out
+
+
+# ---- where the entries go -----------------------------------------------------------------------
+
+
+def test_an_out_that_is_a_directory_is_refused_before_any_record_is_read(workspace, capsys):
+    (workspace / "adir").mkdir()
+    (workspace / "real.csv").unlink()
+    rc = audit("--without-holdout", "--out", "adir")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_out_is_a_directory" in out
+    assert "no record was read" in out
+
+
+def test_an_out_that_is_the_contract_is_refused_and_leaves_it_alone(workspace, capsys):
+    rc = audit("--without-holdout", "--out", "contract.fluid.yaml")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_out_is_the_contract" in out
+    assert "fluidVersion" in (workspace / "contract.fluid.yaml").read_text(encoding="utf-8")
+
+
+# ---- the membership figure ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("figure", [float("nan"), 1.5, -0.25])
+def test_a_membership_figure_that_is_not_a_share_is_a_failure_of_the_check(
+    workspace, monkeypatch, capsys, figure
+):
+    monkeypatch.setattr(membership, "require_installed", lambda: None)
+    monkeypatch.setattr(membership, "_run_membership", lambda *_args: figure)
+    rc = audit("--holdout", "hold.csv", "--membership")
+    out = squashed(capsys.readouterr().out)
+    assert rc == 1
+    assert "privacy_audit_membership_failed" in out
+    assert not (workspace / DOCUMENT).exists()
+
+
+def test_the_membership_figure_is_taken_exactly_and_rounded_up(workspace, monkeypatch):
+    monkeypatch.setattr(membership, "require_installed", lambda: None)
+    monkeypatch.setattr(membership, "_run_membership", lambda *_args: 0.1)
+    audit("--holdout", "hold.csv", "--membership")
+    by_name = {each["name"]: each for each in entries(workspace)}
+    # The float 0.1 is a little above one tenth, and the strict direction rounds it up.
+    assert by_name["membership-inference"]["value"] == "0.101"
+
+
+# ---- the help ---------------------------------------------------------------------------------
+
+
+def test_the_help_states_the_cost_of_the_nearest_record_check_and_what_repeats():
+    from fluid_build.cli import build_parser
+
+    parser = build_parser()
+    action = next(
+        each
+        for each in parser._actions
+        if isinstance(getattr(each, "choices", None), dict) and "privacy-audit" in each.choices
+    )
+    text = squashed(action.choices["privacy-audit"].format_help())
+    assert "can take minutes at 20,000 rows" in text
+    assert "same rows on every run over the same input in the same order" in text
+    assert "same DuckDB version" in text
+    assert "--without-holdout" in text
