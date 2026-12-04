@@ -1159,3 +1159,56 @@ def test_a_record_that_sets_aside_or_names_request_weights_the_request_lacks_ref
     assert main(_again()) == 1
     assert "profile_release_record_mismatch" in _out(capsys)
     assert not (workspace / "orders.profile.json").exists()
+
+
+@pytest.mark.parametrize(
+    "owner, value",
+    [(None, True), (None, "1"), ("cliques=1,columns=1", True), ("cliques=1,columns=1", 1.0)],
+)
+def test_a_record_weight_that_is_not_a_plain_whole_number_refuses(
+    workspace, registry, selected, capsys, owner, value
+):
+    _weigh(workspace, {"cliques": 1, "columns": 1})
+    assert main(_argv(*(["--class-weights", owner] if owner else []))) == 0
+    (workspace / "orders.profile.json").unlink()
+    path = workspace / "rec.json"
+    text = path.read_text(encoding="utf-8")
+    stored = json.loads(text)
+    stored["weights"]["classes"][0]["weight"] = value
+    text = json.dumps(stored)
+    if isinstance(value, float):
+        text = text.replace('"weight": 1.0', '"weight": 1')  # the reader takes no float
+        stored = json.loads(text)
+        stored["weights"]["classes"][0]["weight"] = True
+        text = json.dumps(stored)
+    path.write_text(text, encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
+    assert "profile_release_record_mismatch" in _out(capsys)
+
+
+def test_owner_weights_take_spaces_around_names_and_numbers(workspace, registry, selected):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", " cliques = 1 , columns= 3 ")) == 0
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert [each["weight"] for each in stored["weights"]["classes"]] == [1, 3]
+
+
+@pytest.mark.parametrize("number", ["01", "0000001", "+1", "1_0"])
+def test_owner_weights_with_a_leading_zero_or_a_sign_are_refused_with_the_rule(
+    workspace, registry, selected, capsys, number
+):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", f"cliques=1,columns={number}")) == 1
+    out = " ".join(_out(capsys).split())
+    assert "profile_release_class_weights" in out
+    assert "without a leading zero" in out
+
+
+def test_the_help_says_how_the_weight_flags_behave():
+    from fluid_build.cli._profile_release import HELP
+
+    text = " ".join(HELP.split())
+    assert "--class-weights takes one list" in text
+    assert "on a request that holds no weights changes nothing" in text
+    assert all(len(line) <= 100 for line in HELP.splitlines()[:240] if "class" in line)

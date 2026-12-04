@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -195,16 +196,20 @@ nullCounts, queries, rankCorrelations, relationships). The release then gives ea
 noisy statistics it plans, before any record is read, its weight's part of rho over the weights
 of those classes, floored to 12 decimal places; a class it plans none of gets nothing. Within a
 class a tenth chooses the cliques when a selection serves it (a table's cliques and the
-histograms of its clique columns are cliques when its request lists cliqueColumns, columns
-otherwise), split over the tables whose selection does, and the rest is split equally over the
-statistics of the class once the cliques are chosen, before the cell cap leaves any out. A
-statistic the cell cap leaves out keeps its share unspent: the others of its class do not grow,
-and nothing moves to another class. Without weights the release splits as before: the rest of rho
-is split over the statistics the cap keeps. --class-weights CLASS=N[,CLASS=N...] replaces the request's weights with your own (every
-class the request asks, once), and --ignore-request-weights sets them aside so rho is split as
-without weights; neither goes with the other or with --rederive, which takes the weights from the
-record. The report names each class's share and where the weights came from, and the release
-record states them. A request without weights and neither flag splits rho as before.
+histograms of its clique columns are cliques when its request lists cliqueColumns and two or
+more of them join cliques, columns otherwise, and cliques then has no part), split over the tables
+whose selection does, and the rest is split equally over the statistics of the class once the
+cliques are chosen, before the cell cap leaves any out. A statistic the cell cap leaves out keeps
+its share unspent: the others of its class do not grow, and nothing moves to another class.
+Without weights the release splits as before: the rest of rho is split over the statistics the
+cap keeps. --class-weights CLASS=N[,CLASS=N...] replaces the request's weights with your own
+(every class the request asks, once, each N written in digits without a leading zero or a sign;
+spaces around a name or a number are ignored). --class-weights takes one list: given twice, the
+last one counts. --ignore-request-weights sets the request's weights aside so rho is split as
+without weights; --ignore-request-weights on a request that holds no weights changes nothing.
+Neither flag goes with the other or with --rederive, which takes the weights from the record.
+The report names each class's share and where the weights came from, and the release record
+states them. A request without weights and neither flag splits rho as before.
 
 What the guarantee rests on: the noise is pseudorandom, drawn from HMAC-SHA256 keyed by the
 recorded seed, so the guarantee holds as long as HMAC-SHA256 behaves as a pseudorandom
@@ -651,6 +656,10 @@ def _follows_from_record(unit: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+#: A weight as ``--class-weights`` takes it: digits, no leading zero, no sign.
+_WEIGHT_TEXT = re.compile(r"[1-9][0-9]*")
+
+
 def _owner_weights(text: str, asked: Any) -> Tuple[Tuple[str, int], ...]:
     """``--class-weights``: every class the request asks, once, with a whole number from 1 to the
     most a class may weigh, as ``(class, weight)`` in class name order.
@@ -676,7 +685,8 @@ def _owner_weights(text: str, asked: Any) -> Tuple[Tuple[str, int], ...]:
 
     found: Dict[str, int] = {}
     for entry in text.split(","):
-        name, sep, number = entry.strip().partition("=")
+        name, sep, number = entry.partition("=")
+        name, number = name.strip(), number.strip()
         if not sep:
             raise refuse("is a list of CLASS=N[,CLASS=N...]")
         if name not in WEIGHT_CLASSES:
@@ -684,13 +694,13 @@ def _owner_weights(text: str, asked: Any) -> Tuple[Tuple[str, int], ...]:
         if name in found:
             raise refuse(f"names the class {name} twice")
         if (
-            not (number.isascii() and number.isdigit())
+            not _WEIGHT_TEXT.fullmatch(number)
             or len(number) > len(str(MOST_CLASS_WEIGHT))
             or not 1 <= int(number) <= MOST_CLASS_WEIGHT
         ):
             raise refuse(
                 f"gives the class {name} a weight that is not a whole number from 1 to "
-                f"{MOST_CLASS_WEIGHT}"
+                f"{MOST_CLASS_WEIGHT}, written in digits without a leading zero or a sign"
             )
         if name not in wanted:
             raise refuse(f"weighs the class {name}, which the request asks nothing of")
@@ -741,26 +751,31 @@ def _weights_from_record(stated: Any, asked: Any) -> Any:
     source = stated.get("source") if isinstance(stated, dict) else None
     if source not in release.WEIGHT_SOURCES or (source != "owner" and not asked.weights):
         raise differ
+    # for every source, the classes a record lists each hold a class, a plain whole number and a
+    # share (``True == 1``, so a bool would otherwise compare equal to a weight of 1)
+    listed = stated.get("classes", [])
+    if not set(stated) <= {"source", "classes"} or not isinstance(listed, list):
+        raise differ
+    found: Dict[str, int] = {}
+    for entry in listed:
+        if not isinstance(entry, dict) or set(entry) != {"class", "weight", "rho"}:
+            raise differ
+        name, weight = entry["class"], entry["weight"]
+        if (
+            name not in WEIGHT_CLASSES
+            or name in found
+            or type(weight) is not int
+            or not 1 <= weight <= MOST_CLASS_WEIGHT
+            or not isinstance(entry["rho"], str)
+        ):
+            raise differ
+        found[name] = weight
     if source == "none":
         return release.Weights("none")
     if source == "request":
         return release.Weights("request", tuple(asked.weights))
-    listed = stated.get("classes")
-    if not isinstance(listed, list):
+    if "classes" not in stated:
         raise differ
-    found: Dict[str, int] = {}
-    for entry in listed:
-        name = entry.get("class") if isinstance(entry, dict) else None
-        weight = entry.get("weight") if isinstance(entry, dict) else None
-        if (
-            name not in WEIGHT_CLASSES
-            or name in found
-            or isinstance(weight, bool)
-            or not isinstance(weight, int)
-            or not 1 <= weight <= MOST_CLASS_WEIGHT
-        ):
-            raise differ
-        found[name] = weight
     return release.Weights("owner", tuple(sorted(found.items())))
 
 

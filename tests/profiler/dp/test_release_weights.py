@@ -507,3 +507,98 @@ def test_a_class_the_weights_do_not_weigh_names_a_next_step_that_fits_a_rederiva
         lambda: release.weighted_split(F(1), _owner({"columns": 1}), ("columns", "linked"))
     )
     assert "--ignore-request-weights" not in refused.context["next"]
+
+
+# ---- clique columns that choose no cliques ------------------------------------------------------
+
+
+def test_clique_columns_that_choose_no_cliques_leave_their_histograms_in_columns():
+    from tests.profiler import test_release_dates_nulls as loans
+
+    asked = loans._request()
+    asked["tables"]["loan"]["cliqueColumns"] = ["kind", "shelf"]  # shelf may hold a null
+    backend = FakeBackend()
+    plan = release.plan_release(
+        loans.CONTRACT,
+        loans._asked(asked, backend),
+        backend,
+        unit="loan",
+        rho=F(1),
+        weights=_owner({"cliques": 1, "columns": 9, "dates": 10}),
+    )
+    assert plan.clique_listed and not plan.selects
+    kind = release.Part(release.LEVELS, "noise/kind", ("kind",), (2,))
+    assert release.part_class(plan, kind) == "columns"
+    assert [name for name, _, _ in plan.split.classes] == ["columns", "dates"]
+    assert dict((name, rho) for name, _, rho in plan.split.classes) == {
+        "columns": F(9, 19) // F(1, 10**12) * F(1, 10**12),
+        "dates": F(10, 19) // F(1, 10**12) * F(1, 10**12),
+    }
+
+
+# ---- exact shares -------------------------------------------------------------------------------
+
+
+def _expected_shares(plan: fr.FollowReleasePlan, drawn: fr.FollowRelease) -> Dict[str, Fraction]:
+    """Each part's share computed from the class shares the plan states: floor((S - spent) / N)."""
+    parts = {each.part.label: each for each in fr.follow_parts(plan, drawn.cliques)}
+    classes = {label: fr._class_of(plan, each) for label, each in parts.items()}
+    counts = Counter(classes.values())
+    served = {release.selection_class(each.plan) for each in plan.tables if each.plan.selects}
+    found: Dict[str, Fraction] = {}
+    for label, name in classes.items():
+        share = plan.split.share(name)
+        spent = share / 10 if name in served else F(0)
+        found[label] = release._floor_places((share - spent) / counts[name], 12)
+    return found
+
+
+def _all_together(
+    rows: Any, names: Sequence[str], *_: Any, **__: Any
+) -> Tuple[Tuple[str, ...], ...]:
+    """A selection that joins every column that may join cliques into one clique."""
+    return (tuple(names),)
+
+
+def test_each_follow_part_states_exactly_its_class_share_over_its_parts():
+    weights = _owner(
+        {"cliques": 2, "columns": 3, "linked": 1, "rankCorrelations": 1, "relationships": 3}
+    )
+    plan = _accounts_plan(weights, account_cliques=True)
+    drawn = fd.draw(plan, fd.tables(), select=_all_together, structure=run.keep)
+    assert set(drawn.cliques) == {"account", "invoice"}
+    expected = _expected_shares(plan, drawn)
+    assert {each.label: F(each.share) for each in drawn.tables} == expected
+    cliques = plan.split.share("cliques")
+    for each in plan.tables:
+        if each.plan.selects:
+            assert release.selection_share(each.plan) == release._floor_places(cliques / 10 / 2, 12)
+
+
+def test_each_history_part_states_exactly_its_class_share_over_its_parts():
+    asked = gym.request(history={}, null_counts=("access",))
+    plan = _gym_plan(asked, _owner({"columns": 1, "history": 6, "nullCounts": 1}))
+    drawn, _ = gym.draw(plan)
+    assert {each.label: F(each.share) for each in drawn.tables} == _expected_shares(plan, drawn)
+
+
+# ---- the selection's share ----------------------------------------------------------------------
+
+
+def test_a_single_table_selection_share_is_floored_to_12_places():
+    split = release.weighted_split(
+        F(1), _owner({"cliques": 1, "columns": 2}), ("cliques", "columns")
+    )
+    assert split.share("cliques") == F(333333333333, 10**12)
+    assert release.class_selection(split, "cliques") == F(33333333333, 10**12)
+    plan = release.plan_release(
+        run.contract("orders"),
+        run.request("orders"),
+        FakeBackend(),
+        unit="orders",
+        rho=F(1, 3) // F(1, 10**12) * F(1, 10**12),
+        unit_key=("customer_id",),
+        max_rows_per_unit=3,
+        weights=_owner({"columns": 1}),
+    )
+    assert release.selection_share(plan) == F(33333333333, 10**12)

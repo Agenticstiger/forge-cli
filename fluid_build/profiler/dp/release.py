@@ -399,15 +399,16 @@ def part_class(plan: Optional["ReleasePlan"], part: "Part") -> str:
     """The class of statistics a part is of, decided by the plan alone.
 
     A clique is of ``cliques`` when its table's request lists ``cliqueColumns`` and of ``columns``
-    otherwise (the profiler chose cliques to measure the columns' histograms); a level histogram
-    or a histogram of a column that may join the cliques of such a table is of ``cliques`` too, and
-    any other is of ``columns``. The other kinds have one class each. *plan* is the table's plan,
-    needed for a clique or a histogram only.
+    otherwise (the profiler chose cliques to measure the columns' histograms). A level histogram
+    or a histogram of a column that may join the cliques of such a table is of ``cliques`` too when
+    the table chooses cliques; when it does not (fewer than two columns may join them) every
+    histogram is of ``columns``, and ``cliques`` then has no part. The other kinds have one class
+    each. *plan* is the table's plan, needed for a clique or a histogram only.
     """
     kind = part.kind
     if kind in (CLIQUE, LEVELS, BINS):
         assert plan is not None
-        if not plan.clique_listed:
+        if not (plan.clique_listed and plan.selects):
             return "columns"
         if kind == CLIQUE:
             return "cliques"
@@ -456,11 +457,12 @@ def weighted_split(total: Fraction, weights: Weights, classes: Sequence[str]) ->
 
 
 def class_selection(split: ClassSplit, name: str) -> Fraction:
-    """The share choosing the cliques spends of the class *name*: a tenth of its share.
+    """The share choosing the cliques spends of the class *name*: a tenth of its share, floored to
+    12 decimal places.
 
     Refused, naming the class and rho, when it is below the smallest positive float.
     """
-    spent = split.share(name) / 10
+    spent = _floor_places(split.share(name) / 10, _SHARE_PLACES)
     _float_share(spent, split.total, name)
     return spent
 

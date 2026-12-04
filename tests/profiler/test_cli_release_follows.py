@@ -445,21 +445,21 @@ def test_a_follows_release_splits_rho_by_the_request_weights_and_draws_again(
     written = (workspace / "account.profile.json").read_bytes()
     _read(written)
     stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
-    by_class = {"relationship": "relationships", "link": "linked"}
-    totals = {}
-    for entry in stored["tables"]:
-        name = by_class.get(entry.get("kind"), "columns")
-        totals.setdefault(name, set()).add(entry["share"])
-    assert all(len(shares) == 1 for shares in totals.values())
+    # no table chooses cliques here, so each part of a class states floor(S_c / N_c, 12)
+    by_kind = {"relationship": "relationships", "link": "linked"}
     rho = {each["class"]: Fraction(each["rho"]) for each in stored["weights"]["classes"]}
-    spent = Fraction(0)
-    for name, (share,) in totals.items():
-        count = sum(1 for e in stored["tables"] if by_class.get(e.get("kind"), "columns") == name)
-        assert Fraction(share) * count <= rho[name]
-        spent += Fraction(share) * count
-    assert spent <= 1
-    shares = {Fraction(block["privacyLoss"]["rho"]) for block in _blocks(json.loads(written))}
-    assert shares == {Fraction(share) for (share,) in totals.values()}
+    assert rho == {
+        "columns": Fraction(1, 4),
+        "linked": Fraction(1, 4),
+        "relationships": Fraction(1, 2),
+    }
+    classes = [by_kind.get(entry.get("kind"), "columns") for entry in stored["tables"]]
+    counts = {name: classes.count(name) for name in rho}
+    unit = Fraction(1, 10**12)
+    expected = [(rho[name] / counts[name]) // unit * unit for name in classes]
+    assert [Fraction(entry["share"]) for entry in stored["tables"]] == expected
+    stated = sorted(Fraction(block["privacyLoss"]["rho"]) for block in _blocks(json.loads(written)))
+    assert stated == sorted(expected)
     (workspace / "account.profile.json").unlink()
     assert main(_again()) == 0
     assert (workspace / "account.profile.json").read_bytes() == written

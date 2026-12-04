@@ -8,9 +8,9 @@ of the release (the privacy unit, the privacy loss, the selection, each noisy
 part and the options that shape them: the clique method and the row floor of the
 rank correlations; and, when the request or the data owner gave weights, where they
 came from and each class's weight and share), so the release can be re-derived
-inside the data owner's boundary. Whoever holds the record and the profile can take the noise off, so
-the record is written readable by its owner alone and must stay where the data
-is. It is never part of the profile.
+inside the data owner's boundary. Whoever holds the record and the profile can
+take the noise off, so the record is written readable by its owner alone and
+must stay where the data is. It is never part of the profile.
 
 The file is created exclusively and never through a link, so a seed is not used
 for a second release. A refusal names the problem and the file; it never quotes
