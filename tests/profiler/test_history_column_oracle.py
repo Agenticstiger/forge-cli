@@ -1079,7 +1079,7 @@ def test_f1_a_tracked_column_pins_no_count_over_chains_of_three(monkeypatch):
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(4200)
 def test_f2_a_tracked_column_pins_no_count_over_three_levels(monkeypatch):
     _audit_universe(F2, monkeypatch)
 

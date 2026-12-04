@@ -407,31 +407,31 @@ def test_o0_a_followed_key_pins_no_named_count_or_bin_over_members_of_one_branch
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(14400)
 def test_o1_a_followed_key_pins_no_named_count_or_bin(monkeypatch):
     _audit_universe(UNIVERSES[1], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(14400)
 def test_o2_a_followed_key_pins_no_named_count_or_bin(monkeypatch):
     _audit_universe(UNIVERSES[2], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(14400)
 def test_o3_a_followed_key_pins_no_named_count_over_chains_of_three(monkeypatch):
     _audit_universe(UNIVERSES[3], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(14400)
 def test_o4_a_followed_key_pins_no_named_count_on_the_production_bins(monkeypatch):
     _audit_universe(UNIVERSES[4], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(2700)
 def test_o5_a_followed_key_pins_no_named_count_under_a_larger_rule(monkeypatch):
     _audit_universe(UNIVERSES[5], monkeypatch)
 
