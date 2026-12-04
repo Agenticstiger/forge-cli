@@ -362,9 +362,9 @@ def _column_errors(
         if column in known:
             continue
         near = folded.get(column.casefold())
-        hint = f" (did you mean {near!r}?)" if near else ""
+        hint = f" (did you mean {echoed(near)}?)" if near else ""
         errors.append(
-            f"{where}: {column!r} is not a column of {expose_path}{hint}. "
+            f"{where}: {echoed(column)} is not a column of {expose_path}{hint}. "
             f"Name a column its contract.schema declares."
         )
     return errors
@@ -442,7 +442,8 @@ def _min_children_errors(where: str, relationship: Mapping[str, Any]) -> List[st
     whole = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
     if isinstance(value, bool) or not whole or value < 0:
         return [
-            f"{where}.minChildren: {value!r} is not a count. Write a whole number of 0 or more."
+            f"{where}.minChildren: {echoed(value)} is not a count. Write a whole number of 0 "
+            "or more."
         ]
     if relationship.get("cardinality") == "one_to_one" and value > 1:
         return [
@@ -475,7 +476,7 @@ def _relationship_findings(exposes: Sequence[Any]) -> Tuple[List[str], List[str]
             if isinstance(name, str):
                 if name in first_with_name:
                     errors.append(
-                        f"{where}: the name {name!r} is relationships[{first_with_name[name]}]'s "
+                        f"{where}: the name {echoed(name)} is relationships[{first_with_name[name]}]'s "
                         f"too. A relationship is referred to by its name, so the names in one "
                         f"expose must differ."
                     )
@@ -486,8 +487,8 @@ def _relationship_findings(exposes: Sequence[Any]) -> Tuple[List[str], List[str]
             target = by_id.get(target_id) if isinstance(target_id, str) else None
             if isinstance(target_id, str) and target is None:
                 found.append(
-                    f"{where}.to: {target_id!r} is not an exposeId of this contract "
-                    f"({', '.join(sorted(by_id)) or 'none'}). A relationship joins two exposes "
+                    f"{where}.to: {echoed(target_id)} is not an exposeId of this contract "
+                    f"({_listed_names(sorted(by_id)) or 'none'}). A relationship joins two exposes "
                     f"of one contract."
                 )
             from_columns = _column_list(relationship.get("fromColumns"))
@@ -514,8 +515,9 @@ def _relationship_findings(exposes: Sequence[Any]) -> Tuple[List[str], List[str]
                         declared_columns(target_expose),
                     )
                 )
-            found.extend(_min_children_errors(where, relationship))
             errors.extend(found)
+            # A wrong count says nothing about the keys, so the drift check still runs.
+            errors.extend(_min_children_errors(where, relationship))
             if found or target is None or len(from_columns) != 1 or len(to_columns) != 1:
                 continue
             target_expose, target_path = target
@@ -533,8 +535,8 @@ def _relationship_findings(exposes: Sequence[Any]) -> Tuple[List[str], List[str]
             warnings.append(
                 f"{where}: no entity pair matches this relationship, and the dbt MetricFlow "
                 f"export joins by entity name, so it will not follow the relationship. Declare "
-                f"an entity with expr {from_columns[0]!r} on {path} (type foreign) and one of "
-                f"the same name with expr {to_columns[0]!r} on {target_path} (type "
+                f"an entity with expr {echoed(from_columns[0])} on {path} (type foreign) and one of "
+                f"the same name with expr {echoed(to_columns[0])} on {target_path} (type "
                 f"{' or '.join(sorted(target_types))})."
             )
     return errors, warnings
@@ -944,9 +946,43 @@ def _lifecycle_errors(
     return errors
 
 
+#: The most characters of a value a message echoes.
+_MOST_ECHOED = 80
+#: One character of ``repr`` text: an escape whole, or one plain character.
+_REPR_TOKEN = re.compile(r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|.)|.", re.DOTALL)
+
+
+def echoed(value: Any) -> str:
+    """``value`` as a message shows it: escaped, and cut after a few dozen characters.
+
+    A contract is input, so a value it holds can be as long as the file. A message names
+    the value only to say which one is wrong; the rest of it adds nothing.
+    """
+    text = repr(value)
+    if len(text) <= _MOST_ECHOED:
+        return text
+    # Cut between whole escapes, so no lone backslash is left.
+    end = 0
+    for token in _REPR_TOKEN.finditer(text):
+        if token.end() > _MOST_ECHOED:
+            break
+        end = token.end()
+    return f"{text[:end]}... ({len(text)} characters)"
+
+
+def _listed_names(names: Sequence[str], limit: int = 10) -> str:
+    """The first *limit* names, each as written when short and printable, else escaped and cut."""
+    shown = ", ".join(
+        name if name.isprintable() and len(name) <= _MOST_ECHOED else echoed(name)
+        for name in names[:limit]
+    )
+    rest = len(names) - limit
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
 def _shown_levels(levels: Sequence[str], limit: int = 10) -> str:
     """The first *limit* levels of an enum, each escaped, and how many more there are."""
-    shown = ", ".join(repr(level) for level in levels[:limit])
+    shown = ", ".join(echoed(level) for level in levels[:limit])
     rest = len(levels) - limit
     return f"{shown} and {rest} more" if rest > 0 else shown
 
@@ -985,13 +1021,13 @@ def _transition_column_errors(at: str, column: str, scope: _TransitionScope) -> 
         return found
     if column in scope.marked:
         return [
-            f"{at}.column: {column!r} is the column {scope.marked[column]} names, which holds its "
+            f"{at}.column: {echoed(column)} is the column {scope.marked[column]} names, which holds its "
             f"value on one version alone, so a move rule for it contradicts the marker. "
             f"Remove the transition, or name another column."
         ]
     if not scope.levels(column)[0]:
         return [
-            f"{at}.column: {column!r} declares no enum, so the levels of a transition "
+            f"{at}.column: {echoed(column)} declares no enum, so the levels of a transition "
             f"cannot be checked. Declare the column's enum in its validationRules."
         ]
     return []
@@ -1012,7 +1048,7 @@ def _transition_ends(
             ends.append(nfc(level))
         else:
             errors.append(
-                f"{at}.{member}: {level!r} is not a value of the enum of {column!r} "
+                f"{at}.{member}: {echoed(level)} is not a value of the enum of {echoed(column)} "
                 f"({_shown_levels(levels)}). Name one of its values."
             )
     return ends, errors
@@ -1024,7 +1060,7 @@ def _transition_move_errors(
     """A move changes the value, and each move is listed once."""
     if ends[0] == ends[1]:
         return [
-            f"{at}: from and to are both {ends[0]!r}, and staying at its value is "
+            f"{at}: from and to are both {echoed(ends[0])}, and staying at its value is "
             f"always allowed. List only the moves that change the value."
         ]
     key = (column, ends[0], ends[1])
@@ -1032,7 +1068,7 @@ def _transition_move_errors(
     if first == index:
         return []
     return [
-        f"{at}: the move {ends[0]!r} to {ends[1]!r} of {column!r} is "
+        f"{at}: the move {echoed(ends[0])} to {echoed(ends[1])} of {echoed(column)} is "
         f"transitions[{first}]'s too. List each move once."
     ]
 

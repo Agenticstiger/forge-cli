@@ -375,3 +375,104 @@ class TestJsonSchema:
         _transitions(contract).append(dict(_transitions(contract)[0]))
         assert self._messages(manager, contract) == []
         assert any("List each move once" in e for e in _errors(contract))
+
+
+class TestLongValuesAndDrift:
+    def test_a_long_min_children_is_cut_in_its_message(self):
+        contract = _contract()
+        _relationship(contract)["minChildren"] = "x" * 100_000
+        errors, _ = validate_semantics_block(contract)
+        [error] = [e for e in errors if "minChildren" in e]
+        assert len(error) < 300
+        assert "... (100002 characters)" in error
+
+    def test_a_long_level_is_cut_in_its_message(self):
+        contract = _contract()
+        _transitions(contract)[0]["to"] = "P" * 100_000
+        errors, _ = validate_semantics_block(contract)
+        [error] = [e for e in errors if ".to:" in e]
+        assert len(error) < 400
+
+    def test_a_short_value_is_echoed_whole(self):
+        contract = _contract()
+        _relationship(contract)["minChildren"] = -1
+        errors, _ = validate_semantics_block(contract)
+        assert any("minChildren: -1 is not a count" in e for e in errors), errors
+
+    def test_a_wrong_count_keeps_the_entity_drift_warning(self):
+        contract = _contract()
+        contract["exposes"][2]["semantics"]["entities"][1]["name"] = "member"
+        _relationship(contract)["minChildren"] = -1
+        errors, warnings = validate_semantics_block(contract)
+        assert any("minChildren: -1 is not a count" in e for e in errors), errors
+        assert any("no entity pair matches this relationship" in w for w in warnings), warnings
+
+    @pytest.mark.parametrize("value", [1.0, 0.0])
+    def test_a_whole_number_written_with_a_point_is_a_count(self, value):
+        contract = _contract()
+        _relationship(contract)["minChildren"] = value
+        assert validate_semantics_block(contract) == ([], [])
+
+
+class TestEveryEchoIsCut:
+    LONG = "q" * 100_000
+
+    def _short(self, contract, needle):
+        errors, warnings = validate_semantics_block(contract)
+        found = [m for m in errors + warnings if needle in m]
+        assert found, (errors, warnings)
+        assert all(len(m) < 600 for m in found), [len(m) for m in found]
+
+    def test_a_long_relationship_name_repeated(self):
+        contract = _contract()
+        rels = contract["exposes"][2]["semantics"]["relationships"]
+        rels[0]["name"] = self.LONG
+        rels.append({**rels[0]})
+        self._short(contract, "the name")
+
+    def test_a_long_target(self):
+        contract = _contract()
+        _relationship(contract)["to"] = self.LONG
+        self._short(contract, "is not an exposeId")
+
+    def test_a_long_from_column(self):
+        contract = _contract()
+        _relationship(contract)["fromColumns"] = [self.LONG]
+        self._short(contract, "is not a column of")
+
+    def test_a_long_column_in_a_transition(self):
+        contract = _contract()
+        _transitions(contract)[0]["column"] = self.LONG
+        self._short(contract, "is not a column of")
+
+    def test_a_long_level_that_stays(self):
+        contract = _contract()
+        tier = contract["exposes"][0]["contract"]["schema"][4]
+        tier["validationRules"] = [{"type": "enum", "constraint": f"BASIC,{self.LONG}"}]
+        _transitions(contract)[0].update({"from": self.LONG, "to": self.LONG})
+        self._short(contract, "staying at its value")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["a" * 78 + "‮", "a" * 78 + "\\" * 3, "a" * 79 + "\n", "a" * 77 + "\U0001f600" * 2],
+)
+def test_a_cut_never_splits_an_escape(value):
+    from fluid_build.forge_datamodel.semantics_builder import echoed
+
+    shown = echoed(value)
+    head = shown.rsplit("... (", 1)[0]
+    assert head.endswith("a") or head.endswith("\\\\") or head.endswith("\U0001f600")
+    assert not head.endswith("\\u") and "‮" not in shown and "\n" not in shown
+
+
+def test_a_long_list_of_exposes_is_cut():
+    contract = _contract()
+    contract["exposes"] += [
+        {"exposeId": f"shelf_{i:02d}", "kind": "table", "contract": {"schema": []}}
+        for i in range(20)
+    ]
+    _relationship(contract)["to"] = "nowhere"
+    errors, _ = validate_semantics_block(contract)
+    [error] = [e for e in errors if ".to:" in e]
+    assert "and 13 more" in error
