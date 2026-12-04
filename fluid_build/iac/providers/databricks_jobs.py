@@ -54,6 +54,7 @@ from __future__ import annotations
 import base64
 import functools
 import json
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -806,9 +807,42 @@ def _upload_files(
     """The selected files' bytes, within the workspace upload's limits."""
     from ...build_runners.dbt.project_files import DbtProjectFilesError, read_project_file
 
-    files = []
+    files: List[Tuple[str, bytes]] = []
     total = 0
+
+    def too_big(limit: str) -> List[Tuple[str, bytes]]:
+        refusals.append(
+            _refusal(
+                "project-size",
+                f"{where} the dbt project uploads more than {limit}; the workspace upload "
+                f"takes {MAX_PROJECT_FILES} files and {MAX_PROJECT_BYTES} bytes at most, "
+                "since each is a resource in the module.",
+                _too_big(rules),
+            )
+        )
+        return []
+
     for rel, path in selected.items():
+        # The size comes from the file's entry, so a file over the cap is never read.
+        try:
+            size = os.stat(path, follow_symlinks=False).st_size
+        except OSError as exc:
+            reason = getattr(exc, "strerror", None) or type(exc).__name__
+            refusals.append(
+                _refusal(
+                    "project-unreadable",
+                    f"{where} {rel} could not be read ({reason}).",
+                    f"Fix the file, {_or_instead(rules)}.",
+                )
+            )
+            continue
+        if size > MAX_FILE_BYTES:
+            refusals.append(_file_size_refusal(where, rel, size, rules))
+            continue
+        if len(files) + 1 > MAX_PROJECT_FILES:
+            return too_big(f"{MAX_PROJECT_FILES} files")
+        if total + size > MAX_PROJECT_BYTES:
+            return too_big(f"{MAX_PROJECT_BYTES} bytes")
         try:
             data = read_project_file(path, rel)
         except DbtProjectFilesError as exc:
@@ -820,29 +854,22 @@ def _upload_files(
                 )
             )
             continue
-        if len(data) > MAX_FILE_BYTES:
-            refusals.append(
-                _refusal(
-                    "file-size",
-                    f"{where} {rel} is {len(data)} bytes; a workspace file holds "
-                    f"{MAX_FILE_BYTES} at most here.",
-                    f"Load data that size as a table, not a dbt seed; {_or_instead(rules)}.",
-                )
-            )
+        if len(data) > MAX_FILE_BYTES:  # grown since the size was taken
+            refusals.append(_file_size_refusal(where, rel, len(data), rules))
             continue
         total += len(data)
+        if total > MAX_PROJECT_BYTES:
+            return too_big(f"{MAX_PROJECT_BYTES} bytes")
         files.append((rel, data))
-    if total > MAX_PROJECT_BYTES or len(files) > MAX_PROJECT_FILES:
-        refusals.append(
-            _refusal(
-                "project-size",
-                f"{where} the dbt project uploads {len(files)} files, {total} bytes; the "
-                f"workspace upload takes {MAX_PROJECT_FILES} files and {MAX_PROJECT_BYTES} "
-                "bytes at most, since each is a resource in the module.",
-                _too_big(rules),
-            )
-        )
     return files
+
+
+def _file_size_refusal(where: str, rel: str, size: int, rules: bool) -> UnsupportedBindingError:
+    return _refusal(
+        "file-size",
+        f"{where} {rel} is {size} bytes; a workspace file holds {MAX_FILE_BYTES} at most here.",
+        f"Load data that size as a table, not a dbt seed; {_or_instead(rules)}.",
+    )
 
 
 def _commands(build: Mapping[str, Any], where: str, refusals: List[UnsupportedBindingError]):

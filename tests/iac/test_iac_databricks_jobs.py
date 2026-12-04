@@ -463,6 +463,43 @@ class TestWorkspaceRefusals:
         _project(tmp_path, {"models/a.sql": "a" * 20, "models/b.sql": "b" * 20})
         _refused(_contract("./dbt"), "project-size", tmp_path)
 
+    def test_a_file_over_the_per_file_cap_is_never_read(self, tmp_path, monkeypatch):
+        from fluid_build.build_runners.dbt import project_files
+
+        read: List[str] = []
+        real = project_files.read_project_file
+
+        def recording(path, rel):
+            read.append(rel)
+            return real(path, rel)
+
+        monkeypatch.setattr(project_files, "read_project_file", recording)
+        _project(tmp_path, {"seeds/small.csv": "a\n1\n"})
+        with open(tmp_path / "dbt" / "seeds" / "big.csv", "wb") as handle:
+            handle.truncate(3 * 1024 * 1024)  # a sparse 3 MiB file
+        compiled = _compile(_contract("./dbt"), tmp_path)
+        assert "databricks-job-file-size" in _kinds(compiled)
+        assert "seeds/big.csv" not in read
+
+    def test_a_project_over_the_file_cap_stops_reading_and_is_refused_once(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.build_runners.dbt import project_files
+
+        read: List[str] = []
+        real = project_files.read_project_file
+
+        def recording(path, rel):
+            read.append(rel)
+            return real(path, rel)
+
+        monkeypatch.setattr(project_files, "read_project_file", recording)
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", 5)
+        _project(tmp_path, {f"models/m{i}.sql": "select 1\n" for i in range(10)})
+        compiled = _compile(_contract("./dbt"), tmp_path)
+        assert _kinds(compiled).count("databricks-job-project-size") == 1
+        assert len([rel for rel in read if rel.startswith("models/")]) <= 5
+
     def test_a_directory_without_dbt_project_yml_is_refused(self, tmp_path):
         (tmp_path / "dbt").mkdir()
         (tmp_path / "dbt" / "models").mkdir()
