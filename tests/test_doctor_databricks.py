@@ -51,6 +51,17 @@ def test_profile_host_mismatch_warns_with_fix(monkeypatch, tmp_path):
     assert SECRET not in str(row)
 
 
+def test_no_part_of_the_details_ends_its_period_before_the_semicolon(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.write_text("[work]\nhost = https://other.cloud.databricks.com\ntoken = " + SECRET + "\n")
+    monkeypatch.setenv("DATABRICKS_HOST", HOST)
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "work")
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
+    row = _check_databricks_readiness()
+    assert "credential refused" in row["details"]
+    assert ".;" not in row["details"]
+
+
 def test_missing_warehouse_warns(monkeypatch):
     monkeypatch.setenv("DATABRICKS_HOST", HOST)
     monkeypatch.setenv("DATABRICKS_TOKEN", SECRET)
