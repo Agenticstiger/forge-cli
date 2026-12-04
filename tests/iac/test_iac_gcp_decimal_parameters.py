@@ -99,11 +99,11 @@ def test_the_limits_are_bigquerys():
 def test_a_precision_past_int_s_digit_limit_is_classified_not_raised(declared, status):
     """``int()`` refuses a string of more than 4300 digits; such a decimal is out of any
     BigQuery range, so validate warns or refuses it instead of failing with a ValueError."""
-    from fluid_build.engines.dbt import _types as dbt_types
+    from fluid_build.util import type_table
 
     assert gcp._bq_outcome(declared).status == status
     assert "precision" not in _bq_field({"name": "amt", "type": declared})
-    assert dbt_types.sql_type(declared, "bigquery")
+    assert type_table.sql_type(declared, "bigquery")
 
 
 @pytest.mark.parametrize(

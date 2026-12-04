@@ -8,7 +8,8 @@ its model contract's types. When the two disagree, each run undoes the other: db
 wrote ``string`` for an ``int16`` the BigQuery emitter writes as INT64, and the
 Snowflake emitter wrote VARCHAR for a ``smallint`` dbt writes as NUMBER. Now each
 adapter has one table: BigQuery's is the IaC emitter's (``gcp._bq_sql_type``),
-Snowflake's and Databricks' are the dbt engine's (``engines/dbt/_types.py``). This
+Snowflake's and Databricks' are the type table the dbt engine reads too
+(``util/type_table.py``). This
 test types every FLUID column type the 0.7.7 schema admits, and the parameterised
 forms, both ways and fails on the first disagreement.
 
@@ -27,9 +28,9 @@ from typing import Callable, Dict, List, Optional, Tuple
 import pytest
 
 import fluid_build
-from fluid_build.engines.dbt import _types as dbt
 from fluid_build.iac import column_types
 from fluid_build.iac.providers import databricks, gcp, snowflake
+from fluid_build.util import type_table
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
 
@@ -127,7 +128,7 @@ def disagreements(adapter: str) -> List[Tuple[str, str, str]]:
         iac = iac_type(fluid_type)
         if iac is None:
             continue
-        model = dbt.sql_type(fluid_type, adapter)
+        model = type_table.sql_type(fluid_type, adapter)
         if canonical(model) != canonical(iac):
             found.append((fluid_type, model, iac))
     return found
@@ -139,7 +140,7 @@ def test_the_dbt_engine_and_the_iac_emitter_type_every_column_alike(adapter):
 
 
 def test_the_test_finds_a_dbt_type_that_drifts_on_bigquery(monkeypatch):
-    monkeypatch.setattr(dbt, "_bigquery_type", lambda fluid_type: "string")
+    monkeypatch.setattr(type_table, "bigquery_type", lambda fluid_type: "string")
     drift = disagreements("bigquery")
     assert ("integer", "string", "INT64") in drift
 
@@ -180,5 +181,5 @@ def test_every_type_is_typed_on_every_adapter():
 )
 def test_the_agreed_types(fluid_type, bigquery, snowflake_type):
     """What both write now, for the types that disagreed before."""
-    assert dbt.sql_type(fluid_type, "bigquery") == bigquery
+    assert type_table.sql_type(fluid_type, "bigquery") == bigquery
     assert snowflake._sf_type(fluid_type) == snowflake_type

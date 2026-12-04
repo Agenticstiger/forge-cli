@@ -208,6 +208,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`fluid plan --estimate-cost` is hidden and says so.** No provider implements cost estimation,
   so the flag never produced an estimate and, when the provider could not be built, said nothing.
   It is still accepted and now prints that cost estimation is not available.
+- **Dialect column types map to native types in a dbt build on Redshift, DuckDB and Databricks.**
+  Names the schema admits, such as `int64`, `float64`, `datetime2`, `varchar2` and
+  `uniqueidentifier`, used to become `varchar` or `string` there without a word. They now map to the
+  native type (`int64` to `bigint`, `float64` to `double`, `datetime2` to `timestamp_ntz` on
+  Databricks) and never to a narrower one. The Unity Catalog table `fluid apply` provisions reads
+  the same mapping, so such a column is now created (`BIGINT`, `TIMESTAMP_NTZ`) where it used to be
+  refused. `fluid validate` and `fluid generate transformation` now refuse a column whose type
+  has no mapping on the adapter of a dbt build that types it, naming the column and what it would
+  become: `bit` and `bignumeric` on Redshift, DuckDB and Databricks, `interval` on Redshift and
+  Databricks, the geometry family and `hll` on DuckDB and Databricks, and `row` on BigQuery. A
+  hybrid-reference build types its columns; with `--model-contracts`, `fluid generate
+  transformation` also judges an embedded-logic or multi-stage build. Only the exposes a build
+  writes count: those its `outputs` name, less any bound to another warehouse. A Snowflake dbt
+  build is left as it was: it is not judged, and a spelling its table does not know is still
+  written as `varchar`. BigQuery keeps its mapping, and only `row` is refused on it.
+- **`fluid validate` and `fluid generate transformation` refuse a dbt build for a Databricks
+  expose that sets no `execution.runtime.platform`.** Such a build is not a Databricks job build,
+  so the local dbt runner ran it, on DuckDB unless the dbt project had its own `profiles.yml`,
+  while its models were typed for Databricks, and nothing said so. The error names the build and
+  the field: set `builds[].execution.runtime.platform` to `databricks` to run it as a Databricks
+  job, or to `local` to keep running it on this machine. `fluid import dbt` writes `local` on the
+  build it makes for a Databricks project.
 
 ### Deprecated
 

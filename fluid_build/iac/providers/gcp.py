@@ -66,7 +66,7 @@ from . import gcp_governance as _gov
 # takes; ``_bq_outcome`` classifies the rest. A ``decimal(p,s)`` is a NUMERIC(P,S), or a
 # BIGNUMERIC(P,S) when a NUMERIC cannot hold its range (:func:`_bq_decimal`); a bare
 # ``number`` or ``decimal`` is a bare NUMERIC. This table is also the dbt engine's for
-# BigQuery (``engines/dbt/_types.py`` reads :func:`_bq_sql_type`), so a dbt model and
+# BigQuery (``util/type_table.py`` reads :func:`_bq_sql_type`), so a dbt model and
 # the table it builds into agree.
 _BQ_TYPES = column_types.expand(
     {
@@ -186,7 +186,7 @@ def _bq_outcome(raw: Any) -> column_types.TypeOutcome:
         )
     if (base in _BQ_DECIMAL_FAMILY or base == "bignumeric") and rest not in ("", "()"):
         # A precision and an optional scale in digits, and nothing else: the dbt engine
-        # writes a decimal's arguments into SQL (engines/dbt/_types.py reads this rule).
+        # writes a decimal's arguments into SQL (util/type_table.py reads this rule).
         match = _BQ_DECIMAL_ARGS_RE.fullmatch(rest)
         if match is None:
             return column_types.refused(

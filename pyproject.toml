@@ -1309,3 +1309,18 @@ forbidden_modules = ["fluid_build.cli"]
 # not just a direct ``copilot -> cli`` import.
 allow_indirect_imports = false
 as_packages = true
+
+[[tool.importlinter.contracts]]
+name = "IaC emitters and providers must not depend on the dbt engine"
+type = "forbidden"
+source_modules = ["fluid_build.iac", "fluid_build.providers"]
+forbidden_modules = ["fluid_build.engines"]
+# The column type table the Snowflake and Databricks emitters share with the dbt
+# engine lives in the leaf ``fluid_build.util.type_table``, which both import, so a
+# dbt model and the table it builds into still map a type the same way while an
+# emitter never loads the project generator to write a table. Direct imports only:
+# the Databricks job emitter reads the dbt runner's selectors and project path, the
+# runner's profiles reach the engine's Glue text rule, and the schedulers build on the
+# engine base class.
+allow_indirect_imports = true
+as_packages = true

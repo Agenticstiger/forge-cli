@@ -14,8 +14,8 @@ resources, with no new schema field (fluid-schema 0.7.6):
 * ``binding.location.schema`` is a ``databricks_schema`` the product owns,
   never ``force_destroy``: removing a schema that still holds tables fails.
 * ``binding.location.table`` is a managed Delta ``databricks_sql_table``. Its
-  columns come from ``exposes[].contract.schema``, typed through the table the
-  dbt engine uses (``engines/dbt/_types.py``), so the table and a dbt model
+  columns come from ``exposes[].contract.schema``, typed through the type table
+  the dbt engine reads too (``util/type_table.py``), so the table and a dbt model
   contract agree on every type. ``delta.columnMapping.mode=name`` is always
   set: Delta drops and renames columns only under column mapping.
 * ``accessPolicy.grants[]`` and ``policy.authz.readers`` / ``writers`` become
@@ -504,28 +504,25 @@ def _ident(
 
 
 def _column_type(raw: Any, where: str, refusals: List[UnsupportedBindingError]) -> Optional[str]:
-    """FLUID column type → Databricks SQL type, through the dbt engine's table.
-
-    Imported here, not at module scope: ``fluid_build.engines`` loads every
-    engine package, and the IaC package is imported by every ``fluid apply``.
-    """
-    from ...engines.dbt import _types as dbt_types
+    """FLUID column type to Databricks SQL type, through the type table the dbt
+    engine reads too (:mod:`fluid_build.util.type_table`)."""
+    from ...util import type_table
 
     declared = str(raw or "string")
-    resolved = dbt_types.sql_type(declared, "databricks")
+    resolved = type_table.sql_type(declared, "databricks")
     fix = (
         "Declare a FLUID type such as string, integer, bigint, decimal(12,2), double, "
         "boolean, date, timestamp, array or object."
     )
     # A decimal Databricks cannot hold as declared (``decimal(40,2)``, ``decimal(1,x)``):
     # ``sql_type`` writes such a declaration as a bare DECIMAL, which would narrow it.
-    decimal = dbt_types.decimal_argument_problem(declared, "databricks")
+    decimal = type_table.decimal_argument_problem(declared, "databricks")
     if decimal is not None:
         problem, fix = decimal
-    elif not dbt_types.known_type(declared, "databricks"):
+    elif not type_table.known_type(declared, "databricks"):
         problem = f"which the Databricks emitter does not map: it would become {resolved!r}"
     else:
-        problem = _type_problem(resolved, dbt_types.split_parameterized(resolved))
+        problem = _type_problem(resolved, type_table.split_parameterized(resolved))
     if problem is None:
         return _canonical_type(resolved)
     refusals.append(_refusal("column-type", f"{where} has type {declared!r}, {problem}.", fix))
@@ -543,7 +540,7 @@ def _type_problem(resolved: str, parts: Tuple[str, Optional[str]]) -> Optional[s
     except ValueError:
         return f"which does not render to a Databricks column type (got {resolved!r})"
     # A decimal's precision and scale are checked on the declaration, before this
-    # (``dbt_types.decimal_argument_problem``): ``resolved`` keeps only ones in range.
+    # (``type_table.decimal_argument_problem``): ``resolved`` keeps only ones in range.
     return None
 
 
@@ -561,7 +558,7 @@ def _canonical_type(resolved: str) -> str:
 def _scale_zero_warnings(tables: Sequence[_Table]) -> List[str]:
     """Columns declared as a DECIMAL with no scale, which Databricks creates with
     scale 0 (a bare DECIMAL is DECIMAL(10,0))."""
-    from ...engines.dbt import _types as dbt_types
+    from ...util import type_table
 
     default = _PROVIDER_TYPE_ALIASES["decimal"].upper()
     out = []
@@ -572,8 +569,8 @@ def _scale_zero_warnings(tables: Sequence[_Table]) -> List[str]:
             for column in schema
             if isinstance(column, Mapping)
             # A decimal refused as declared is written bare, and is no scale warning.
-            and dbt_types.decimal_argument_problem(str(column.get("type")), "databricks") is None
-            and _SCALE_ZERO_RE.match(dbt_types.sql_type(str(column.get("type")), "databricks"))
+            and type_table.decimal_argument_problem(str(column.get("type")), "databricks") is None
+            and _SCALE_ZERO_RE.match(type_table.sql_type(str(column.get("type")), "databricks"))
         ]
         if bare:
             out.append(
@@ -2564,7 +2561,7 @@ def _changed_columns(
     Same pairing as the provider: by position when the count is unchanged, by
     name otherwise. Types compare as the provider normalises them.
     """
-    from ...engines.dbt import _types as dbt_types
+    from ...util import type_table
 
     if len(live) == len(declared):
         pairs = list(zip(live, declared, strict=True))
@@ -2574,7 +2571,7 @@ def _changed_columns(
     out = []
     for old, new in pairs:
         old_type = _norm_type(old.get("type"))
-        new_type = _norm_type(dbt_types.sql_type(str(new.get("type") or ""), "databricks"))
+        new_type = _norm_type(type_table.sql_type(str(new.get("type") or ""), "databricks"))
         if old_type != new_type:
             out.append(f"{new['name']}: {old_type} in the live table, {new_type} in the contract")
         if bool(old.get("nullable", True)) != bool(new.get("nullable", True)):

@@ -694,9 +694,9 @@ def _number(value: float) -> str:
 def _databricks_type(fluid_type: str) -> str:
     """The type Databricks reports for a column the contract declares as ``fluid_type``,
     lower case, no spaces: the type table the table and the model share
-    (``engines/dbt/_types.py``) in the table emitter's spelling (``decimal(12)`` is
+    (``util/type_table.py``) in the table emitter's spelling (``decimal(12)`` is
     ``decimal(12,0)``), ``decimal`` at Databricks' default ``decimal(10,0)``."""
-    from ...engines.dbt._types import sql_type
+    from ...util.type_table import sql_type
     from .databricks import _canonical_type
 
     resolved = _canonical_type(sql_type(fluid_type, "databricks").lower().replace(" ", ""))
