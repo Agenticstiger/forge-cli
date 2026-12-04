@@ -196,9 +196,11 @@ noisy statistics it plans, before any record is read, its weight's part of rho o
 of those classes, floored to 12 decimal places; a class it plans none of gets nothing. Within a
 class a tenth chooses the cliques when a selection serves it (a table's cliques and the
 histograms of its clique columns are cliques when its request lists cliqueColumns, columns
-otherwise), split over the tables whose selection does, and the rest is split equally over its
-statistics. A statistic the cell cap leaves out keeps its share unspent; nothing moves to another
-class. --class-weights CLASS=N[,CLASS=N...] replaces the request's weights with your own (every
+otherwise), split over the tables whose selection does, and the rest is split equally over the
+statistics of the class once the cliques are chosen, before the cell cap leaves any out. A
+statistic the cell cap leaves out keeps its share unspent: the others of its class do not grow,
+and nothing moves to another class. Without weights the release splits as before: the rest of rho
+is split over the statistics the cap keeps. --class-weights CLASS=N[,CLASS=N...] replaces the request's weights with your own (every
 class the request asks, once), and --ignore-request-weights sets them aside so rho is split as
 without weights; neither goes with the other or with --rederive, which takes the weights from the
 record. The report names each class's share and where the weights came from, and the release
@@ -720,9 +722,12 @@ def _weights_given(args: argparse.Namespace, asked: Any) -> Any:
 def _weights_from_record(stated: Any, asked: Any) -> Any:
     """The weights a record states, read strictly: a record is not trusted.
 
-    A record without weights is a release whose request held none; the request's own weights are
-    taken from the request, never from the record, and the owner's from the record. The record's
-    classes and shares are compared with what the plan computes later (``check_record``).
+    A record without weights is a release whose request held none and whose owner gave none. A
+    record whose source is ``request`` or ``none`` (the request's weights set aside) needs a request
+    that holds weights, and the request's own weights are taken from the request, never from the
+    record. A record whose source is ``owner`` gives the owner's weights, with or without weights in
+    the request. The record's classes and shares are compared with what the plan computes later
+    (``check_record``).
     """
     from flux_stats.request import MOST_CLASS_WEIGHT, WEIGHT_CLASSES
 
@@ -734,9 +739,7 @@ def _weights_from_record(stated: Any, asked: Any) -> Any:
             raise differ
         return None
     source = stated.get("source") if isinstance(stated, dict) else None
-    if source not in release.WEIGHT_SOURCES or (source != "none") != bool(
-        asked.weights or source == "owner"
-    ):
+    if source not in release.WEIGHT_SOURCES or (source != "owner" and not asked.weights):
         raise differ
     if source == "none":
         return release.Weights("none")

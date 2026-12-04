@@ -1108,3 +1108,54 @@ def test_no_true_count_appears_in_what_a_weighted_release_prints_logs_or_writes(
     test_no_true_count_appears_in_what_a_release_prints_logs_or_writes_beyond_the_noise(
         workspace, registry, selected, capsys, caplog
     )
+
+
+def test_a_release_with_the_request_weights_set_aside_is_drawn_again(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--ignore-request-weights")) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0, _out(capsys)
+    assert (workspace / "orders.profile.json").read_bytes() == first
+
+
+def test_a_release_with_the_request_weights_is_drawn_again(workspace, registry, selected, capsys):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv()) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0, _out(capsys)
+    assert (workspace / "orders.profile.json").read_bytes() == first
+
+
+def test_a_release_with_owner_weights_on_a_request_without_weights_is_drawn_again(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", "cliques=1,columns=3")) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0, _out(capsys)
+    assert (workspace / "orders.profile.json").read_bytes() == first
+
+
+@pytest.mark.parametrize("weights", [{"source": "none"}, {"source": "request", "classes": []}])
+def test_a_record_that_sets_aside_or_names_request_weights_the_request_lacks_refuses(
+    workspace, registry, selected, capsys, weights
+):
+    _weigh(workspace)
+    assert main(_argv()) == 0
+    (workspace / "orders.profile.json").unlink()
+    path = workspace / "rec.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["weights"] = weights
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
+    assert "profile_release_record_mismatch" in _out(capsys)
+    assert not (workspace / "orders.profile.json").exists()

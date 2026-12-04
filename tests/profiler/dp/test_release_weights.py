@@ -394,3 +394,116 @@ def test_the_follow_record_states_the_weights_and_its_check_refuses_a_changed_cl
     tampered["classes"][0]["rho"] = "0.3"
     refused = _event(lambda: fr.check_follow_record(plan, replace(record, weights=tampered)))
     assert refused.event == "profile_release_record_mismatch"
+
+
+# ---- what the records withhold keeps its share unspent ------------------------------------------
+
+
+def _loans_plan(weights: Optional[release.Weights]) -> release.ReleasePlan:
+    from tests.profiler import test_release_dates_nulls as loans
+
+    backend = FakeBackend()
+    return release.plan_release(
+        loans.CONTRACT,
+        loans._asked(None, backend),
+        backend,
+        unit="loan",
+        rho=F(1),
+        weights=weights,
+    )
+
+
+def _loans_draw(plan: release.ReleasePlan) -> release.Release:
+    from tests.profiler import test_release_dates_nulls as loans
+
+    backend = FakeBackend()
+    encoded = release.encode_rows(plan, loans._columns(loans.loans(), loans.LOAN_COLUMNS), backend)
+    return release.draw(plan, encoded, run.SEED, backend, cliques=())
+
+
+def test_a_part_the_cap_leaves_out_keeps_its_share_and_the_others_do_not_grow(monkeypatch):
+    from fluid_build.profiler.dp import selection
+
+    weights = _owner({"columns": 1, "dates": 1})
+    whole = _loans_draw(_loans_plan(weights))
+    assert whole.left_out == ()
+    gone = next(each for each in whole.tables if each.label == "noise/returned_on")
+    monkeypatch.setattr(
+        selection, "MOST_RELEASE_CELLS", sum(each.cells for each in whole.tables) - gone.cells
+    )
+    cut = _loans_draw(_loans_plan(weights))
+    assert [label for label, _ in cut.left_out] == ["noise/returned_on"]
+    before = {each.label: each.share for each in whole.tables}
+    assert {each.label: each.share for each in cut.tables} == {
+        label: share for label, share in before.items() if label != "noise/returned_on"
+    }
+    assert cut.measurement_rho + cut.selection_rho <= 1 - F(gone.share)
+
+
+def test_without_weights_a_part_left_out_still_gives_its_share_to_the_others(monkeypatch):
+    from fluid_build.profiler.dp import selection
+
+    whole = _loans_draw(_loans_plan(None))
+    gone = next(each for each in whole.tables if each.label == "noise/returned_on")
+    monkeypatch.setattr(
+        selection, "MOST_RELEASE_CELLS", sum(each.cells for each in whole.tables) - gone.cells
+    )
+    cut = _loans_draw(_loans_plan(None))
+    assert cut.share == release.split_budget(F(1), False, len(cut.tables))[1] > whole.share
+
+
+def _gym_plan(asked: Mapping[str, Any], weights: release.Weights) -> fr.FollowReleasePlan:
+    from fluid_build.profiler.dp.follows import parse_follow
+
+    backend = FakeBackend()
+    return fr.plan_follow_release(
+        gym.CONTRACT,
+        backend.read_request(json.dumps(asked), name="gym.profile-request.yml"),
+        backend,
+        unit="member",
+        rho=F(1),
+        follows=(parse_follow(gym.FOLLOW),),
+        weights=weights,
+    )
+
+
+def test_a_follow_part_the_cap_leaves_out_keeps_its_share(monkeypatch):
+    from fluid_build.profiler.dp import selection
+
+    weights = _owner({"columns": 1, "history": 2, "nullCounts": 1})
+    asked = gym.request(history={}, null_counts=("access",))
+    whole, _ = gym.draw(_gym_plan(asked, weights))
+    assert whole.left_out == ()
+    monkeypatch.setattr(
+        selection, "MOST_RELEASE_CELLS", sum(each.cells for each in whole.tables) - 1
+    )
+    cut, _ = gym.draw(_gym_plan(asked, weights))
+    assert cut.left_out
+    before = {each.label: each.share for each in whole.tables}
+    for each in cut.tables:
+        assert each.share == before[each.label]
+    left = sum((F(before[label]) for label, _ in cut.left_out), F(0))
+    assert left > 0
+    assert cut.measurement_rho + cut.selection_rho <= 1 - left
+
+
+# ---- refusals after the read --------------------------------------------------------------------
+
+
+def test_a_zero_class_share_after_the_read_does_not_say_nothing_was_read():
+    split = release.weighted_split(
+        F(1, 10**11), _owner({"columns": 1, "relationships": 1_000_000}), ("columns",)
+    )
+    counts = Counter({"columns": 10**6})
+    after = _event(lambda: release.class_part_shares(split, set(), counts))
+    assert after.event == "profile_release_rho_too_small"
+    assert "read" not in after.context
+    before = _event(lambda: release.class_part_shares(split, set(), counts, read=True))
+    assert before.context["read"] == "nothing: no record was read"
+
+
+def test_a_class_the_weights_do_not_weigh_names_a_next_step_that_fits_a_rederivation():
+    refused = _event(
+        lambda: release.weighted_split(F(1), _owner({"columns": 1}), ("columns", "linked"))
+    )
+    assert "--ignore-request-weights" not in refused.context["next"]

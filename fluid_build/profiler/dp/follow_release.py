@@ -52,7 +52,8 @@ list of parts (:func:`follow_parts`). With weights that apply (the request's or 
 PROFILE-REQUEST-SPEC section 9) each class of the parts receives its weight's share of the budget
 first (:func:`~fluid_build.profiler.dp.release.weighted_split`), and the class divides it the same
 way: a tenth for choosing the cliques when a table's selection serves it, split over the tables
-whose selection does, and the rest equally over its parts.
+whose selection does, and the rest equally over its parts once the cliques are chosen, before the
+cell cap leaves any out: a part the cap leaves out keeps its share unspent.
 """
 
 from __future__ import annotations
@@ -1250,7 +1251,7 @@ def _with_class_shares(plan: FollowReleasePlan) -> FollowReleasePlan:
     assert plan.weights is not None
     classes = [_class_of(plan, each) for each in follow_parts(plan, {})]
     split = weighted_split(plan.rho, plan.weights, classes)
-    class_part_shares(split, _served(plan), Counter(classes))
+    class_part_shares(split, _served(plan), Counter(classes), read=True)
     choosing = Counter(selection_class(each.plan) for each in plan.tables if each.plan.selects)
     shares: Dict[str, Fraction] = {}
     for name, count in choosing.items():
@@ -1554,8 +1555,10 @@ def describe(
     """The share of each part and the parts, checked against the cells a release may hold.
 
     The added parts are fitted into the cap first (:func:`admit`); the parts the release always
-    held are refused when they alone hold too many.
+    held are refused when they alone hold too many. With weights each class's share is split over
+    its parts before the cap leaves any out, so a part left out keeps its share unspent.
     """
+    whole = plan
     plan, _ = admit(plan, cliques)
     parts = follow_parts(plan, cliques)
     cells = sum(each.part.cells for each in parts)
@@ -1574,9 +1577,11 @@ def describe(
             "zero character",
             "rename a column of the contract",
         )
+    weighted = plan.split is not None
     uniform, shares = _part_shares(
         plan.split,
-        [_class_of(plan, each) for each in parts] if plan.split is not None else [""] * len(parts),
+        [_class_of(plan, each) for each in parts] if weighted else [""] * len(parts),
+        [_class_of(whole, each) for each in follow_parts(whole, cliques)] if weighted else [],
         _served(plan),
         lambda: split_budget(plan.rho, plan.selects, len(parts))[1],
     )
@@ -2060,8 +2065,11 @@ def draw_follow(
             released[each.table] = tuple(tuple(c) for c in joined)
     if chosen is not None and not chosen:
         chosen = None
-    plan, left_out = admit(plan, released)
+    # the shares are described from the plan before the cap: with weights a part left out keeps
+    # its share unspent
+    admitted, left_out = admit(plan, released)
     share, tables = describe(plan, released)
+    plan = admitted
     measured = measure_counts(plan, rows, kept, tables, backend)
     # The consumer queries run over the rows kept; a failure that depends on the records withholds
     # every one of them and leaves the other parts as they were.
@@ -2494,7 +2502,13 @@ def check_follow_record(
 
     Nothing in the record is trusted: the unit and its follows, the selection shares and every
     part's label, table, columns, scale and share are computed again from the plan, the record's
-    rho and its cliques, and each must equal what the record states.
+    rho and its cliques, and each must equal what the record states; so are the weights' source,
+    classes, weights and shares.
+
+    The record is the owner's own, and it is where the owner's weights come from: an edit that
+    keeps their ratios, or one that calls owner weights equal to the request's ``request``,
+    changes no share and no byte of the profile, so a re-derivation does not and need not tell
+    them apart.
     """
     if dict(record.unit) != unit_block(plan):
         raise _mismatch("its privacy unit differs")

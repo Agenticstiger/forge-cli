@@ -441,8 +441,7 @@ def weighted_split(total: Fraction, weights: Weights, classes: Sequence[str]) ->
                 "profile_release_class_weights",
                 f"the release holds a noisy statistic of the class {name}, and the weights give "
                 "that class no weight",
-                "weigh every class the request asks, or set the request's weights aside with "
-                "--ignore-request-weights",
+                "weigh every class the request asks",
                 read=True,
             )
     whole = sum(given[name] for name in present)
@@ -483,13 +482,19 @@ def _float_share(spent: Fraction, total: Fraction, name: str) -> None:
 
 
 def class_part_shares(
-    split: ClassSplit, served: AbstractSet[str], counts: Mapping[str, int]
+    split: ClassSplit,
+    served: AbstractSet[str],
+    counts: Mapping[str, int],
+    *,
+    read: bool = False,
 ) -> Dict[str, Fraction]:
     """The share of each part of each class of *counts* (the parts of each class).
 
     A class whose selection runs (*served*) spends a tenth of its share choosing the cliques; the
     rest is split equally over its parts, floored to 12 decimal places. Refused, naming the class
-    and rho and never a count, when a share is zero at that precision.
+    and rho and never a count, when a share is zero at that precision. *read* says the refusal
+    comes before any record is read (the plan's check); after the read and the selection it does
+    not say so.
     """
     found: Dict[str, Fraction] = {}
     for name in WEIGHT_CLASSES:
@@ -505,7 +510,7 @@ def class_part_shares(
                 f"--rho {decimal_text(split.total)} leaves each statistic of the class {name} a "
                 f"share of zero at {_SHARE_PLACES} decimal places",
                 f"raise --rho, or give the class {name} more weight",
-                read=True,
+                read=read,
             )
         found[name] = part
     return found
@@ -531,14 +536,21 @@ def weights_block(
 def _part_shares(
     plan_split: Optional[ClassSplit],
     classes: Sequence[str],
+    chosen: Sequence[str],
     served: AbstractSet[str],
     equal: Callable[[], Fraction],
 ) -> Tuple[Optional[Fraction], List[Fraction]]:
-    """The share of each part: the equal one of *equal* without weights, else its class's."""
+    """The share of each part: the equal one of *equal* without weights, else its class's.
+
+    *classes* are the classes of the parts released and *chosen* those of every part once the
+    cliques are chosen, before the cell cap leaves any out: with weights a class's share is split
+    over *chosen*, so a part the cap leaves out keeps its share unspent and the others of its class
+    do not grow. Without weights *equal* splits over the parts released, as it always has.
+    """
     if plan_split is None:
         share = equal()
         return share, [share] * len(classes)
-    by_class = class_part_shares(plan_split, served, Counter(classes))
+    by_class = class_part_shares(plan_split, served, Counter(chosen))
     return None, [by_class[name] for name in classes]
 
 
@@ -1217,7 +1229,7 @@ def _with_weights(plan: ReleasePlan, weights: Optional[Weights]) -> ReleasePlan:
     classes = [part_class(plan, part) for part in release_parts(plan, ())]
     split = weighted_split(plan.rho, weights, classes)
     served = {selection_class(plan)} if plan.selects else set()
-    class_part_shares(split, served, Counter(classes))
+    class_part_shares(split, served, Counter(classes), read=True)
     chosen = class_selection(split, selection_class(plan)) if plan.selects else None
     return replace(plan, split=split, selection_rho=chosen)
 
@@ -2053,7 +2065,9 @@ def _describe(
 
     The added parts are fitted into the cap first (:func:`admit`). The cells are then added up,
     and refused when the parts the release always held are too many, before any table is allocated.
+    With weights each class's share is split over its parts before the cap leaves any out.
     """
+    whole = plan
     plan, _ = admit(plan, cliques)
     parts = release_parts(plan, cliques)
     cells = sum(part.cells for part in parts)
@@ -2072,9 +2086,11 @@ def _describe(
             "holds a zero character",
             "rename a column of the contract",
         )
+    weighted = plan.split is not None
     uniform, shares = _part_shares(
         plan.split,
-        [part_class(plan, part) for part in parts] if plan.split is not None else [""] * len(parts),
+        [part_class(plan, part) for part in parts] if weighted else [""] * len(parts),
+        [part_class(whole, part) for part in release_parts(whole, cliques)] if weighted else [],
         {selection_class(plan)} if plan.selects else set(),
         lambda: split_budget(plan.rho, plan.selects, len(parts))[1],
     )
@@ -2355,7 +2371,9 @@ def draw(
     else:
         released = ()
     try:
-        plan, left_out = admit(plan, released)
+        # the shares are described from the plan before the cap: with weights a part left out
+        # keeps its share unspent
+        admitted, left_out = admit(plan, released)
         share, tables = _describe(plan, released)
     except ReleaseRefused as refused:
         if chosen is None or refused.event != "profile_release_too_many_cells":
@@ -2368,6 +2386,7 @@ def draw(
             "was written",
             dict(refused.context),
         ) from None
+    plan = admitted
     # The consumer queries run over the rows kept; a failure that depends on the records withholds
     # every one of them and leaves the other parts as they were.
     answered: Optional[Dict[str, List[int]]] = {}
@@ -2737,7 +2756,13 @@ def check_record(plan: ReleasePlan, record: ReleaseRecord) -> Tuple[Tuple[str, .
 
     Nothing in the record is trusted: the unit, the selection share and every table's label,
     columns, scale and share are computed again from the plan, the record's rho and its
-    cliques, and each must equal what the record states.
+    cliques, and each must equal what the record states; so are the weights' source, classes,
+    weights and shares.
+
+    The record is the owner's own, and it is where the owner's weights come from: an edit that
+    keeps their ratios, or one that calls owner weights equal to the request's ``request``,
+    changes no share and no byte of the profile, so a re-derivation does not and need not tell
+    them apart.
     """
     if dict(record.unit) != _unit_block(plan):
         raise _mismatch("its privacy unit differs")
