@@ -38,9 +38,13 @@ whose endpoints get their own credentials.
 ``tests/test_litellm_endpoint_names.py`` fails when the installed litellm
 reads such a name that neither this list, a group, nor
 :data:`LITELLM_NOT_PROVIDER_ENDPOINTS` covers.
+
+One route takes its host from a vendor SDK instead, under a name that pairs
+with another credential: :data:`LITELLM_SDK_HOST_ROUTES`.
 """
 
-from typing import FrozenSet
+from types import MappingProxyType
+from typing import FrozenSet, Mapping, NamedTuple, Tuple
 
 LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
     {
@@ -345,5 +349,43 @@ LITELLM_NOT_PROVIDER_ENDPOINTS: FrozenSet[str] = frozenset(
         # OpenAI workload identity: the account the openai SDK exchanges the
         # operator's identity token for at OpenAI's own token endpoint
         "OPENAI_SERVICE_ACCOUNT_ID",
+    }
+)
+
+
+class SdkHostRoute(NamedTuple):
+    """A litellm route that asks a vendor SDK for its host when it gets no base."""
+
+    #: litellm's own base variable: when it is set, the SDK is not asked
+    base: str
+    #: the variables the SDK reads for the host
+    hosts: Tuple[str, ...]
+    #: what the host is, for messages ("the Databricks workspace")
+    label: str
+    #: what the base variable holds, for messages
+    base_example: str
+
+
+#: litellm providers whose route sends the key FLUID passes to a host a vendor
+#: SDK chooses, when the call carries no ``api_base`` and litellm's own base
+#: variable is unset. litellm's databricks/ route builds
+#: ``databricks.sdk.WorkspaceClient()`` and uses its ``config.host``
+#: (``llms/databricks/common_utils.py``, ``_get_databricks_credentials`` and
+#: ``_get_api_base``, litellm 1.105.0 to 1.112.0). That host is
+#: ``DATABRICKS_HOST``, which a project file may set next to its own
+#: ``DATABRICKS_TOKEN`` (the Databricks group in ``protected_env``), so
+#: FLUID_LLM_API_KEY does not pair it: ``llm/litellm_backend.py`` withholds the
+#: operator's key from a route listed here while a project file set the host.
+#: ``tests/test_llm_databricks_project_workspace.py`` fails when litellm's
+#: provider code builds a vendor SDK client whose host neither an LLM group
+#: pairs nor this table lists.
+LITELLM_SDK_HOST_ROUTES: Mapping[str, SdkHostRoute] = MappingProxyType(
+    {
+        "databricks": SdkHostRoute(
+            base="DATABRICKS_API_BASE",
+            hosts=("DATABRICKS_HOST",),
+            label="Databricks workspace",
+            base_example="your model serving endpoint, https://<workspace>/serving-endpoints",
+        ),
     }
 )

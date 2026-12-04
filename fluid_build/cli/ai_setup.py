@@ -258,6 +258,15 @@ def _validate_api_key(provider: Any, api_key: str) -> Optional[str]:
         if "/" in (provider.default_model or "")
         else f"{prefix}/{provider.default_model}"
     )
+    # The check forge's other litellm call makes: a route whose host a vendor
+    # SDK picks may not take the key to a workspace a project file set.
+    from fluid_build.llm.litellm_backend import withhold_key_from_project_host
+    from fluid_build.llm.providers import CopilotGenerationError
+
+    try:
+        withhold_key_from_project_host({"model": model, "api_key": api_key})
+    except CopilotGenerationError as exc:
+        return f"not checked: {exc.message}"
     try:
         litellm.completion(
             model=model,

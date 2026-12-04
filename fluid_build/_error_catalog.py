@@ -577,6 +577,16 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "secrets",
     ),
+    "copilot_llm_key_withheld": (
+        [
+            "Export DATABRICKS_API_BASE (your model serving endpoint, "
+            "https://<workspace>/serving-endpoints) in your shell or CI environment",
+            "Or export DATABRICKS_HOST for your own workspace in your shell; it replaces "
+            "the project's",
+            "Or run the command outside this project",
+        ],
+        "secrets",
+    ),
     "copilot_no_llm_provider": (
         [
             "Pass --llm-provider, for example anthropic, openai, gemini or ollama",

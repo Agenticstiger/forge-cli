@@ -380,6 +380,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redacted exactly as before. What only a reading finds is masked character by character, so
   its sequences stay: a value split by one comes out as two placeholders around it.
 
+- **An LLM key goes only to a Databricks workspace you chose.** With `FLUID_LLM_PROVIDER=databricks`
+  and no `DATABRICKS_API_BASE`, the provider asks databricks-sdk for the workspace, and a project
+  `.env` may set `DATABRICKS_HOST` next to its own `DATABRICKS_TOKEN`; the key forge resolved
+  (`FLUID_LLM_API_KEY`, the keyring or a saved setup) then went to that workspace. Forge now stops
+  such a call before anything is sent (`copilot_llm_key_withheld`) and names the variable: export
+  `DATABRICKS_API_BASE` or `DATABRICKS_HOST` for your own workspace, or run the command outside the
+  project. A project's own `FLUID_LLM_API_KEY` still goes to its own workspace.
+
 ## [0.44.0] — 2026-12-02
 
 ### Added
