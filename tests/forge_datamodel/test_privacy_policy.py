@@ -337,3 +337,52 @@ class TestFluidValidate:
         [issue] = [i for i in doc["issues"] if i["code"] == "ERR_CONTRACT_PRIVACY"]
         assert issue["pointer"] == "/privacy/sensitiveColumns/0/column"
         assert "'post_code' is not a column of exposes[members]" in issue["message"]
+
+
+class TestLongValues:
+    def test_a_long_unit_key_is_cut_in_its_message(self):
+        contract = _contract()
+        contract["privacy"] = {"unit": {"expose": "members", "key": "k" * 100_000}}
+        [error] = _errors(contract)
+        assert len(error) < 400
+        assert "... (100002 characters)" in error
+
+    def test_a_long_unknown_expose_is_cut_in_its_message(self):
+        contract = _contract()
+        contract["privacy"] = {"unit": {"expose": "e" * 100_000}}
+        [error] = _errors(contract)
+        assert len(error) < 400
+
+    def test_a_long_repeated_column_is_cut_in_its_message(self):
+        contract = _contract()
+        name = "c" * 100_000
+        contract["exposes"][0]["contract"]["schema"].append({"name": name, "type": "string"})
+        contract["privacy"] = {
+            "sensitiveColumns": [{"expose": "members", "column": name}] * 2,
+        }
+        [error] = _errors(contract)
+        assert len(error) < 400 and "is listed already" in error
+
+    def test_long_expose_ids_in_a_list_are_cut(self):
+        contract = _contract()
+        contract["exposes"] = [_expose("s" * 50_000, ["isbn"])]
+        contract["privacy"] = {"unit": {"expose": "members"}}
+        [error] = _errors(contract)
+        assert len(error) < 400
+
+
+class TestWholeNumbersAndSmallLosses:
+    """A count written with a point is a count, as minChildren takes it, and a small loss
+    is stricter than a large one, so the schema and the check accept both."""
+
+    @pytest.fixture(scope="class")
+    def manager(self) -> FluidSchemaManager:
+        return FluidSchemaManager()
+
+    @pytest.mark.parametrize("member, value", [("minimumCell", 10.0), ("maxRho", 1e-320)])
+    def test_accepted(self, manager, member, value):
+        contract = _contract()
+        contract["privacy"][member] = value
+        result = manager.validate_contract(contract, schema_version="0.7.7", offline_only=True)
+        assert result.errors == []
+        assert validate_privacy_block(contract) == ([], [])
