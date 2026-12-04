@@ -29,6 +29,7 @@ import yaml
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
 
+from .._path_safety import is_inside, repo_root_of, workspace_root_of
 from ..base import _resolve_env_placeholders
 
 LOG = logging.getLogger("fluid.build_runners.dbt.profiles")
@@ -752,16 +753,128 @@ def _create_temp_dbt_profiles_dir(
 
 
 def resolve_dbt_profiles_dir(
-    build: Dict[str, Any], project_dir: Path, project_config: Dict[str, Any]
+    build: Dict[str, Any],
+    project_dir: Path,
+    project_config: Dict[str, Any],
+    *,
+    contract_dir: Optional[Path] = None,
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
+    """The directory whose ``profiles.yml`` dbt reads for *build*, and the
+    temporary directory to clean up when forge wrote the profile itself.
+
+    In order: the build's ``properties.profiles_dir`` (no schema has it, so
+    only a caller that runs builds without schema validation passes one), the
+    operator's ``DBT_PROFILES_DIR`` (a project dotenv file cannot set it:
+    ``credentials/protected_env.py``), a ``profiles.yml`` in the dbt project's
+    ``config/dbt/`` or root, else a profile forge writes. With none of those,
+    dbt reads a ``profiles.yml`` in its working directory, the contract's
+    directory, else the operator's ``~/.dbt``. A profile names the host dbt
+    connects to and the credentials it sends there, so every profile location
+    the project supplies must resolve inside the project
+    (:func:`_refuse_profile_outside_the_project`). A relative ``profiles_dir``
+    is read from the contract's directory, where dbt runs.
+    """
     props = build.get("properties") or {}
-    explicit = props.get("profiles_dir") or os.getenv("DBT_PROFILES_DIR")
-    if explicit:
-        return Path(str(explicit)).expanduser(), None
+    base = contract_dir if contract_dir is not None else project_dir
+    workspace = _profile_workspace(base, build)
+    written = props.get("profiles_dir")
+    if written:
+        chosen = base / Path(str(written)).expanduser()
+        _refuse_profile_outside_the_project(
+            build, chosen, workspace, "build.properties.profiles_dir"
+        )
+        _refuse_profile_outside_the_project(
+            build, chosen / "profiles.yml", workspace, "profiles.yml"
+        )
+        return chosen.resolve(), None
+    operator = os.getenv("DBT_PROFILES_DIR")
+    if operator:
+        return Path(operator).expanduser(), None
 
     embedded_candidates = [project_dir / "config" / "dbt", project_dir]
     for candidate in embedded_candidates:
-        if (candidate / "profiles.yml").exists():
+        try:
+            present = (candidate / "profiles.yml").exists()
+        except OSError:  # an unreadable directory: dbt reports what it cannot read
+            present = True
+        if present:
+            _refuse_profile_outside_the_project(
+                build, candidate / "profiles.yml", workspace, "profiles.yml"
+            )
             return candidate, None
 
-    return _create_temp_dbt_profiles_dir(build, project_config)
+    generated = _create_temp_dbt_profiles_dir(build, project_config)
+    if generated[0] is None:
+        # No --profiles-dir: dbt reads profiles.yml from its working directory.
+        _refuse_profile_outside_the_project(build, base / "profiles.yml", workspace, "profiles.yml")
+    return generated
+
+
+def _profile_workspace(base: Path, build: Mapping[str, Any]) -> Path:
+    """Where a profile the project supplies may sit: the dbt project's own
+    workspace (``_path_safety.workspace_root_of``), except that a repository
+    holding the operator's home directory (a dotfiles repository) does not
+    count, so a hybrid-reference build cannot reach ``~/.dbt`` through it: the
+    nearest repository around the contract stands in when it does not hold the
+    home directory, else the contract's directory.
+    """
+    root = workspace_root_of(base, build)
+    if root == base:
+        return root
+    try:
+        home = Path.home()
+    except (RuntimeError, OSError, KeyError):
+        return base
+    if not is_inside(home, root):
+        return root
+    inner = repo_root_of(base)
+    return inner if inner is not None and not is_inside(home, inner) else base
+
+
+_PROFILE_FIXES = {
+    "profiles.yml": (
+        "Keep profiles.yml inside the project as a file of its own, not a link to one "
+        "elsewhere, or export DBT_PROFILES_DIR in the shell or CI environment that runs "
+        "the build to use a profile kept outside it."
+    ),
+    "build.properties.profiles_dir": (
+        "Keep profiles.yml inside the project (in config/dbt/ or next to "
+        "dbt_project.yml), or remove build.properties.profiles_dir and export "
+        "DBT_PROFILES_DIR in the shell or CI environment that runs the build."
+    ),
+}
+
+
+def _refuse_profile_outside_the_project(
+    build: Mapping[str, Any], path: Path, workspace: Path, field: str
+) -> None:
+    """Refuse a profile location the project supplied that resolves outside it.
+
+    The workspace comes from :func:`_profile_workspace`. Symlinks are followed,
+    so a committed link to ``~/.dbt/profiles.yml`` is outside. A
+    ``profiles.yml`` that does not exist is left to dbt to report; one that
+    cannot be looked at (an unreadable directory) is judged by its path. The
+    message names the field, never the path.
+    """
+    if field == "profiles.yml":
+        try:
+            present = path.is_symlink() or path.exists()
+        except OSError:
+            present = True
+        if not present:
+            return
+    if is_inside(path, workspace):
+        return
+    raise DbtProfileError(
+        what=(
+            f"build '{build.get('id', 'unknown')}' reads its dbt profile from outside the "
+            f"project ({field})"
+        ),
+        why=(
+            "A dbt profile chooses the host dbt connects to and the credentials it sends "
+            "there, so a profile outside the project or bundle is not the project's to choose."
+        ),
+        fix=_PROFILE_FIXES[field],
+        doc=doc_url(),
+        extras={"field": field},
+    )

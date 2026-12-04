@@ -47,7 +47,10 @@ credentials, which is what they are for. They may not carry a setting that:
   ``OPENLINEAGE_URL``, ``OTEL_EXPORTER_OTLP_*ENDPOINT``, ``AWS_ENDPOINT_URL*``,
   ``VAULT_ADDR``, ``OLLAMA_HOST``, every endpoint variable a catalog backend
   reads (``DATAHUB_GMS_URL``, ``OPENMETADATA_SERVER_URL`` ...), and
-  ``SNOWFLAKE_OAUTH_TOKEN_REQUEST_URL``, ``BIGQUERY_EMULATOR_HOST`` ...), and
+  ``SNOWFLAKE_OAUTH_TOKEN_REQUEST_URL``, ``BIGQUERY_EMULATOR_HOST`` ...), dbt's
+  profile, target and project (``DBT_PROFILES_DIR``, ``DBT_PROFILE``,
+  ``DBT_TARGET``, ``DBT_PROJECT_DIR`` and their ``DBT_ENGINE_*`` forms) and its
+  artifact upload switch (``DBT_UPLOAD_TO_ARTIFACTS_INGEST_API``), and
   every setting of the embedded Debezium Server, which inherits this
   environment and reads it over its ``application.properties``
   (``DEBEZIUM_*``, ``QUARKUS_*``, ``SMALLRYE_*``, ``MP_CONFIG_*``, in the forms
@@ -465,6 +468,29 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # and ducklake destinations, dbt-postgres, psycopg itself. So no
         # pairing rule can make it safe, and only the operator may set it.
         "PGHOSTADDR",
+        # dbt's profile, target and project. A profile names the host dbt
+        # connects to and the credentials it sends there, so, as with libpq's
+        # service files, a project may not pick one of the operator's
+        # (~/.dbt/profiles.yml holds every profile they use) nor point dbt at a
+        # profile outside itself. build_runners/dbt reads the first three
+        # (profiles.py, runner.py) and dbt reads every one whenever forge leaves
+        # its flag out; dbt 1.11 and later read the DBT_ENGINE_ form first
+        # (dbt/cli/params.py). A contract may still name a profile and a target.
+        "DBT_PROFILES_DIR",
+        "DBT_ENGINE_PROFILES_DIR",
+        "DBT_PROFILE",
+        "DBT_ENGINE_PROFILE",
+        "DBT_TARGET",
+        "DBT_ENGINE_TARGET",
+        "DBT_PROJECT_DIR",
+        "DBT_ENGINE_PROJECT_DIR",
+        # dbt's artifact upload: after each command dbt posts the manifest and
+        # run results, with the DBT_CLOUD_TOKEN in the environment, to the
+        # dbt_cloud.tenant_hostname the project's own dbt_project.yml names
+        # (dbt/utils/artifact_upload.py). dbt_project.yml cannot turn it on, so
+        # only the operator's shell or CI may.
+        "DBT_UPLOAD_TO_ARTIFACTS_INGEST_API",
+        "DBT_ENGINE_UPLOAD_TO_ARTIFACTS_INGEST_API",
         # ── what program or library runs (after sudo's badenv table) ─────
         "FLUID_DBT_MCP_COMMAND",
         "FLUID_DBT_MCP_ARGS",
