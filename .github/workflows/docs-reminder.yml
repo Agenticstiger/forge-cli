@@ -12,8 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read  # check out the base revision's script
-      pull-requests: read  # list the changed files
-      issues: write  # add or remove the needs-docs label and post the reminder
+      # List the changed files, add or remove the needs-docs label and post the reminder.
+      # On a pull request the issues API needs this one: issues: write alone gets a 403.
+      pull-requests: write
     steps:
       # The reminder runs the script as it is on the base revision, never a copy the pull
       # request changed. A pull request from a fork gets a read-only token on this event,

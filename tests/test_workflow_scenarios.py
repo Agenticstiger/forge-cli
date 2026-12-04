@@ -337,6 +337,19 @@ class WorkflowTriggerTests(unittest.TestCase):
                         f"{relative_path}: {uses} has no fork check",
                     )
 
+    def test_jobs_that_label_or_comment_on_a_pull_request_can_write_to_it(self):
+        # The issues API labels and comments on a pull request only with
+        # pull-requests: write; issues: write alone gets 403 "Resource not accessible
+        # by integration".
+        for relative_path in self.PR_WRITE_WORKFLOWS:
+            workflow = load_yaml(relative_path)
+            for name, job in workflow["jobs"].items():
+                self.assertEqual(
+                    job.get("permissions", {}).get("pull-requests"),
+                    "write",
+                    f"{relative_path}: job {name}",
+                )
+
     def test_label_sync_has_manual_and_push_triggers(self):
         workflow = load_yaml(".github/workflows/sync-labels.yml")
         self.assertIn("workflow_dispatch", workflow["on"])
