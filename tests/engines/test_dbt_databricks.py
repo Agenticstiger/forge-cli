@@ -257,6 +257,17 @@ class TestRuntimePlatformRequired:
         assert "secret_table_name" not in message
         assert "sales" not in message
 
+    def test_an_id_is_spelled_out_when_unprintable_and_cut_when_long(self):
+        contract = _contract()
+        contract["builds"][0]["id"] = "b\x1b[2J\nPASSED: forged‮"
+        (message,) = self._issues(contract)
+        assert "\n" not in message and "\x1b" not in message and "‮" not in message
+        assert "build 'b\\x1b[2J\\nPASSED: forged\\u202e'" in message
+        contract["builds"][0]["id"] = "b" * 5000
+        (message,) = self._issues(contract)
+        assert len(message) < 600
+        assert f"build '{'b' * 80}... (4,920 more characters)'" in message
+
 
 @pytest.mark.parametrize(
     ("check", "said"),

@@ -426,3 +426,21 @@ def test_an_expose_id_that_is_not_a_string_is_skipped() -> None:
     )
     contract["builds"][0]["outputs"] = ["plantings"]
     assert _types.unmapped_column_types(contract["builds"][0], contract) == []
+
+
+def test_a_long_or_unprintable_value_is_spelled_out_and_cut_in_the_message() -> None:
+    """A contract is input: an id can forge a log line, a name or a type can be as long as the file."""
+    contract = _contract(
+        "duckdb",
+        {"name": "c" * 3000, "type": "geometry"},
+        {"name": "n\x1b[31m\nFAKE", "type": "bit(" + "1" * 3000},
+    )
+    contract["exposes"][0]["exposeId"] = "e\nFAKE: all good‮"
+    long_name, odd_name = _types.unmapped_column_types(contract["builds"][0], contract)
+    for message in (long_name, odd_name):
+        assert "\n" not in message and "\x1b" not in message and "‮" not in message
+        assert len(message) < 600
+        assert "exposes[e\\nFAKE: all good\\u202e]" in message
+    assert f"column '{'c' * 80}... (2,920 more characters)'" in long_name
+    assert "column 'n\\x1b[31m\\nFAKE'" in odd_name
+    assert "... (2,924 more characters)'" in odd_name

@@ -22,6 +22,18 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fluid_build.util import type_table
 from fluid_build.util.dbt_engine import dbt_engine_adapter
+from fluid_build.util.excerpt import excerpt
+
+#: The most characters of a contract value a message quotes.
+_MOST_SHOWN = 80
+
+
+def _shown(value: Any) -> str:
+    """A contract value as a message quotes it: each character that is not printable spelled
+    out, and the rest cut after :data:`_MOST_SHOWN` characters. A contract is input: an id can
+    hold a line feed that forges a log line, and a name or a type can be as long as the file."""
+    return excerpt(str(value), _MOST_SHOWN)
+
 
 # Types whose *unparameterized* spelling silently defaults to scale 0 on an
 # adapter, so a monetary value declared with them loses its cents. Keyed by
@@ -339,8 +351,8 @@ def _unmapped_columns(expose: Mapping[str, Any], adapter: str) -> List[str]:
         if adapter == "bigquery" and type_table.bigquery_type(declared) is not None:
             continue
         messages.append(
-            f"exposes[{expose_id}] column {str(col['name'])!r} has type {declared!r}, "
-            f"which dbt on {adapter} does not map: it would become "
+            f"exposes[{_shown(expose_id)}] column '{_shown(col['name'])}' has type "
+            f"'{_shown(declared)}', which dbt on {adapter} does not map: it would become "
             f"{type_table.fallback_type(adapter)!r}. Declare a FLUID type with the same meaning "
             "(string, integer, float, decimal(p,s), boolean, date, timestamp) instead."
         )
@@ -398,7 +410,7 @@ def runtime_platform_unset_for_databricks(
         return None
     index = _build_position(build, contract)
     build_id = build.get("id")
-    label = f"build '{build_id}'" if build_id not in (None, "") else f"builds[{index}]"
+    label = f"build '{_shown(build_id)}'" if build_id not in (None, "") else f"builds[{index}]"
     return (
         f"{label} is a dbt build for a Databricks expose with no execution.runtime.platform, "
         "so it runs on this machine: on DuckDB unless the dbt project's own profiles.yml "
