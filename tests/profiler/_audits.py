@@ -1,3 +1,6 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
 """The tests that run the history release's integer-program audits at their full size.
 
 Each reads a whole budget of integer programs, so the default test run skips them; the profiler's
