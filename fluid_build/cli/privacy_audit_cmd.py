@@ -54,7 +54,9 @@ checks, each stated with its threshold and whether it passed:
                          holdout records (SynthEval). Passes when at most 0.6.
                          Needs --holdout and --membership, and the [audit] extra.
 
-A threshold is a public choice: set one with --threshold <check>=<decimal>.
+A threshold is a public choice: set one with --threshold <check>=<decimal>. When
+the contract has a privacy block, a threshold above the default is refused: the
+audit is held to the defaults or stricter.
 The distance checks run on a sample of at most 20,000 rows of each table, each sampled on its
 own; the exact match runs on every row. So above 20,000 training rows the nearest-record check
 sees a sample of them and finds near copies of the sampled share only. The sample is the
@@ -75,6 +77,13 @@ examples:
   fluid privacy-audit contract.fluid.yaml --source real.csv --synthetic synth.csv \\
       --without-holdout --threshold exact-match=0.005
 """
+
+#: The direction each check's threshold holds: the value passes when at most the threshold.
+PASSES_WHEN: Dict[str, str] = {
+    "exact-match": "atMost",
+    "membership-inference": "atMost",
+    "nearest-record": "atMost",
+}
 
 #: A ``--table`` that names the role it is for: ``source``, ``synthetic`` or ``holdout``.
 _ROLE_TABLE = re.compile(r"(source|synthetic|holdout)=(.+)\Z", re.DOTALL)
@@ -401,6 +410,57 @@ def _as_refusal(exc: Exception, located: Sequence[str]) -> Any:
     )
 
 
+def _refuse_weaker_than_policy(
+    contract: Any, given: Optional[Sequence[str]], thresholds: Dict[str, Decimal]
+) -> None:
+    """Under the contract's ``privacy`` block, refuse a threshold weaker than the default.
+
+    The block sets no threshold of its own for these checks, so a contract that has one holds
+    the audit to forge's defaults or stricter: each check passes when its value is at most the
+    threshold (:data:`PASSES_WHEN`), so a larger threshold is weaker. Without the block a threshold is the operator's
+    choice, as before. A block that cannot be read as written refuses the audit. Both refusals
+    come before any record is read.
+    """
+    from fluid_build.forge_datamodel.privacy_policy import PolicyBroken, read_policy
+    from fluid_build.profiler.audit import document
+
+    try:
+        rules = read_policy(contract)
+    except PolicyBroken as exc:
+        raise _refusal(
+            "privacy_audit_privacy_policy_invalid",
+            f"the contract's privacy block cannot be enforced: {exc}",
+            {
+                "read": "nothing: no record was read",
+                "next": "correct the block (`fluid validate` names what is wrong), then audit",
+            },
+        ) from None
+    if rules is None:
+        return
+    for item in given or []:
+        name = item.partition("=")[0]
+        floor = Decimal(document.DEFAULT_THRESHOLDS[name])
+        weaker = (
+            thresholds[name] > floor
+            if PASSES_WHEN[name] == document.AT_MOST
+            else thresholds[name] < floor
+        )
+        if weaker:
+            raise _refusal(
+                "privacy_audit_threshold_weaker_than_policy",
+                f"--threshold {item} is weaker than {floor}, the threshold an audit of a "
+                "contract with a privacy block is held to",
+                {
+                    "read": "nothing: no record was read",
+                    "next": (
+                        f"give --threshold {name}={floor} or "
+                        + ("less" if PASSES_WHEN[name] == document.AT_MOST else "more")
+                        + ", or leave it out"
+                    ),
+                },
+            )
+
+
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     """Run the checks and write the entries; return the exit code."""
     thresholds = _refuse_before_reading(args)
@@ -408,7 +468,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build._contract_loader import CLIError, load_contract_with_overlay
     from fluid_build._optional import require
     from fluid_build.cli.core import FluidCLIError
-    from fluid_build.cli.profile_cmd import _out_path, _write
+    from fluid_build.cli.profile_cmd import _out_path, _write, refuse_policy_overlay
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler import runner, sources
     from fluid_build.profiler.audit import checks, document, membership
@@ -419,6 +479,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         located["holdout"] = args.holdout
     contract_path = validate_cli_path(args.contract, mode="read", file_type="contract")
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
+    refuse_policy_overlay("privacy_audit", args.env, contract_path, contract, logger)
+    _refuse_weaker_than_policy(contract, getattr(args, "threshold", None), thresholds)
     workspace = None
     try:
         expose_id = runner.resolve_expose_id(contract, args.expose_id)
@@ -514,7 +576,7 @@ def _run_checks(
             metric="exactMatchShare",
             value=workspace.exact_match_share(),
             threshold=thresholds["exact-match"],
-            passes_when=document.AT_MOST,
+            passes_when=PASSES_WHEN["exact-match"],
         )
     ]
     if workspace.has_holdout:
@@ -525,7 +587,7 @@ def _run_checks(
                 metric="closerToTrainingExcess",
                 value=workspace.closer_to_training_excess(),
                 threshold=thresholds["nearest-record"],
-                passes_when=document.AT_MOST,
+                passes_when=PASSES_WHEN["nearest-record"],
             )
         )
     if args.membership:
@@ -544,7 +606,7 @@ def _run_checks(
                 metric="miaMacroF1",
                 value=Fraction(macro_f1),
                 threshold=thresholds["membership-inference"],
-                passes_when=document.AT_MOST,
+                passes_when=PASSES_WHEN["membership-inference"],
             )
         )
     return entries

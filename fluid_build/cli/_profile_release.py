@@ -631,7 +631,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build._contract_loader import load_contract_with_overlay
     from fluid_build.cli import _profile_follow, profile_cmd
     from fluid_build.cli.security import validate_cli_path
-    from fluid_build.profiler import _stats, runner, sources
+    from fluid_build.profiler import _stats, policy, runner, sources
     from fluid_build.profiler import request as asked_for
     from fluid_build.profiler.document import DocumentError
     from fluid_build.profiler.dp import bounding, follow_release, randomness, release, selection
@@ -709,6 +709,17 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             }
             rho = release.parse_rho(args.rho)
         contract = load_contract_with_overlay(str(contract_path), args.env, logger)
+        # The contract's privacy block: a loss above its maxRho, or another unit, is refused
+        # here, before any record is read, for a new release and a re-derived one alike.
+        policy.check_release(
+            policy.policy_of(contract),
+            rho=rho,
+            unit=stated["unit"],
+            unit_key=stated["unit_key"],
+            release_table=stated["release_table"],
+            follows=bool(stated["follows"]),
+            rederive=rederive,
+        )
         follows = stated["follows"]
         plan: Any
         if follows:

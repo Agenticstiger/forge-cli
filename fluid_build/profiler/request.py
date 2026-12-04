@@ -59,6 +59,7 @@ __all__ = [
     "not_measured",
     "read_request_file",
     "refuse_asks",
+    "refuse_bundle_contract",
     "refuse_unformed",
     "relationship_asks",
     "relationship_dates_asks",
@@ -236,6 +237,17 @@ def read_request_file(path: Path, backend: StatisticsBackend) -> Request:
         raise _refuse("profile_request_refused", f"{path.name}: {exc}", next_step) from None
 
 
+def refuse_bundle_contract(path: Path) -> None:
+    """Refuse a stage-1 bundle (a gzip archive) as the contract of a request:
+    ``fluxsim init`` reads a YAML contract."""
+    if path.name.endswith((".tgz", ".tar.gz", ".tar")) or _is_gzip(path):
+        raise _refuse(
+            "profile_request_contract_is_a_bundle",
+            f"{path.name} is an archive, and a request is made from a YAML contract",
+            "give the contract file `fluxsim init` read",
+        )
+
+
 def check_contract_file(path: Path, request: Request, backend: StatisticsBackend) -> Optional[bool]:
     """Refuse a contract the request was not made from; say whether its digest matched.
 
@@ -243,12 +255,7 @@ def check_contract_file(path: Path, request: Request, backend: StatisticsBackend
     Returns ``True`` when the request names a contract digest and it is this contract's,
     and ``None`` when the request names none, which is accepted.
     """
-    if path.name.endswith((".tgz", ".tar.gz", ".tar")) or _is_gzip(path):
-        raise _refuse(
-            "profile_request_contract_is_a_bundle",
-            f"{path.name} is an archive, and a request is made from a YAML contract",
-            "give the contract file `fluxsim init` read",
-        )
+    refuse_bundle_contract(path)
     if request.contract_digest is None:
         return None
     again = "run `fluxsim init` again on this contract, then profile with the request it writes"
