@@ -1,0 +1,158 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""A release whose request holds no weights is the release it was before weights were read.
+
+Each case draws a release of the fixtures with a fixed seed and builds its record, and the sha256
+of the profile's bytes and of the record's bytes (as :func:`~fluid_build.profiler.dp.record.
+write_record` writes them) must equal the digests the release made before the budget could be
+split by weights. The versions a record names are those of the installed packages, so they are
+set to fixed text before the digest is taken; every other byte is the release's own.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from typing import Any, Callable, Dict, Tuple
+
+import pytest
+
+from fluid_build.profiler.dp import follow_release as fr
+from fluid_build.profiler.dp import release
+from fluid_build.profiler.dp.record import ReleaseRecord
+from tests.profiler._fake_backend import FakeBackend
+from tests.profiler.dp import _follow_data as fd
+from tests.profiler.dp import _garden_data as garden
+from tests.profiler.dp import _gym_data as gym
+from tests.profiler.dp import _release_data as data
+from tests.profiler.dp import _release_run as run
+
+pytestmark = pytest.mark.unit
+
+pytest.importorskip("flux_stats.noise")
+
+PRODUCER = "https://example.test/producer"
+REQUEST_BYTES = b"the request a release was made from\n"
+VERSIONS = {"forge-cli": "pinned", "flux-stats": "pinned", "opendp": None}
+
+
+def _record_bytes(record: ReleaseRecord) -> bytes:
+    pinned = replace(record, versions=VERSIONS)
+    text = json.dumps(pinned.to_document(), sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    return text.encode("utf-8")
+
+
+def _digests(canonical: bytes, record: ReleaseRecord) -> Tuple[str, str]:
+    return (
+        hashlib.sha256(canonical).hexdigest(),
+        hashlib.sha256(_record_bytes(record)).hexdigest(),
+    )
+
+
+def _single(plan: release.ReleasePlan, drawn: release.Release) -> Tuple[str, str]:
+    record = release.build_record(
+        plan, drawn, run.SEED, request_bytes=REQUEST_BYTES, contract_digest=None
+    )
+    return _digests(drawn.canonical, record)
+
+
+def _follow(plan: fr.FollowReleasePlan, drawn: fr.FollowRelease, seed: bytes) -> Tuple[str, str]:
+    record = fr.build_follow_record(
+        plan, drawn, seed, request_bytes=REQUEST_BYTES, contract_digest=None
+    )
+    return _digests(drawn.canonical, record)
+
+
+def _orders_keyed() -> Tuple[str, str]:
+    plan = run.keyed_plan()
+    drawn = run.draw(
+        plan,
+        data.orders(),
+        cliques=None,
+        select=run.choose,
+        structure=run.keep,
+        producer=PRODUCER,
+    )
+    return _single(plan, drawn)
+
+
+def _orders_rows() -> Tuple[str, str]:
+    plan = run.rows_plan(rho="0.25")
+    drawn = run.draw(plan, data.orders(), producer=PRODUCER)
+    return _single(plan, drawn)
+
+
+def _loans_dates_and_nulls() -> Tuple[str, str]:
+    from tests.profiler import test_release_dates_nulls as loans
+
+    plan = loans._plan()
+    backend = FakeBackend()
+    encoded = release.encode_rows(plan, loans._columns(loans.loans(), loans.LOAN_COLUMNS), backend)
+    drawn = release.draw(plan, encoded, run.SEED, backend, cliques=(), producer=PRODUCER)
+    return _single(plan, drawn)
+
+
+def _accounts_followed() -> Tuple[str, str]:
+    backend = FakeBackend()
+    plan = fd.plan(backend, asked=fd.request(backend, rich=True))
+    drawn = fd.draw(
+        plan, fd.tables(), backend, select=run.choose, structure=run.keep, producer=PRODUCER
+    )
+    return _follow(plan, drawn, fd.SEED)
+
+
+def _gym_history() -> Tuple[str, str]:
+    plan = gym.follow_plan(gym.request(history={}, null_counts=("access",)))
+    drawn, _ = gym.draw(plan)
+    return _follow(plan, drawn, gym.SEED)
+
+
+def _garden_references() -> Tuple[str, str]:
+    plan = garden.follow_plan()
+    drawn, _ = garden.draw(plan)
+    return _follow(plan, drawn, garden.SEED)
+
+
+CASES: Dict[str, Callable[[], Tuple[str, str]]] = {
+    "orders keyed, cliques chosen": _orders_keyed,
+    "orders by row": _orders_rows,
+    "loans with date pairs and nullable columns": _loans_dates_and_nulls,
+    "accounts followed, with relationships, links, ranks and clique columns": _accounts_followed,
+    "gym history with a null count": _gym_history,
+    "garden history that writes a public table whole": _garden_references,
+}
+
+#: The digests the release made before any weight was read: ``(profile, record)``.
+PINNED: Dict[str, Tuple[str, str]] = {
+    "accounts followed, with relationships, links, ranks and clique columns": (
+        "fbf4ed9010222a3b3f29f0ac3324e50b56c812d64e942c2a1501bc18bd94660b",
+        "4383b312f24cffa6eb14692262903de8d1d9f860c32601c77c7694c4b2aef783",
+    ),
+    "garden history that writes a public table whole": (
+        "516de799c25afb9cb0a12ec8439cec399d2b5931ec5e922bb1a031fce5e6fb7a",
+        "3631355eadab24ae22c648791466c6b073db2494870bdcdf4127ae06b55f0c1a",
+    ),
+    "gym history with a null count": (
+        "c35f5ab7e9e97926d1378d939d57e28083fcff54096940c6a7e6be74101493f4",
+        "3b8f466ad2da26c7c1a2444461ee4fd1db01814780a4f1c79ed75fda3ce9bc7c",
+    ),
+    "loans with date pairs and nullable columns": (
+        "bb1456489a0a3c85c2fbed22feccbd39c9a77f020700d9473874abfa90b9ba1f",
+        "055ece64bf093511b32d8e406524bf867ed7e9a8fa499338a840aaad0e38a85f",
+    ),
+    "orders by row": (
+        "05e1982129d98146c659691d69ef56d377d147006f4b23b6080430e56243eff0",
+        "abb3cae0a8e98f0964671b0ec716bd8b4d51123b6b8dd6091bf46135af66cf3b",
+    ),
+    "orders keyed, cliques chosen": (
+        "ad108823f478d7923d969aef921142b6ae46600bf5060b475a7b3e7af59959ac",
+        "8c854765b52ecc27367b760cc23ebc41fabe00203eb3bd447d976b72c8d33399",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_a_release_without_weights_writes_the_bytes_it_wrote_before(case: str) -> Any:
+    assert CASES[case]() == PINNED[case]
