@@ -542,10 +542,10 @@ def _refusal(
     """Why a table marked public is not published, else its names and its rows, sorted."""
     if not reaching:
         return "no relationship this profile counts reaches it", None
-    held = sorted(sensitive | {name for name, why in plan.skipped if is_withheld_reason(why)})
-    if held:
+    withheld = sorted(sensitive | {name for name, why in plan.skipped if is_withheld_reason(why)})
+    if withheld:
         return (
-            f"column {_columns_named(held)} is sensitive under the contract's privacy block, or the "
+            f"column {_columns_named(withheld)} is sensitive under the contract's privacy block, or the "
             "contract ties it to one that is, and a table that holds one is never copied whole"
         ), None
     if any(each.entity for each in reaching):
