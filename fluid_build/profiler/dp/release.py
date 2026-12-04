@@ -57,6 +57,7 @@ import itertools
 import math
 import re
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_CEILING, Decimal, localcontext
 from fractions import Fraction
@@ -105,6 +106,7 @@ __all__ = [
     "PAIR_ORDER",
     "PAIRS",
     "QUERY",
+    "ClassSplit",
     "Part",
     "PublicStructures",
     "RANK",
@@ -117,12 +119,17 @@ __all__ = [
     "ReleasedColumn",
     "ReleasedTable",
     "SCHEMA_URL_1_2_0",
+    "WEIGHT_CLASSES",
+    "WEIGHT_SOURCES",
+    "Weights",
     "added_units",
     "admit",
     "build_record",
     "check_rho_ceiling",
     "check_record",
     "check_selection_available",
+    "class_part_shares",
+    "class_selection",
     "decimal_text",
     "draw",
     "encode_rows",
@@ -134,10 +141,14 @@ __all__ = [
     "null_count_label",
     "pair_label",
     "parse_rho",
+    "part_class",
     "plan_release",
     "release_parts",
     "scale_units",
+    "selection_class",
     "split_budget",
+    "weighted_split",
+    "weights_block",
 ]
 
 #: Format 1-2-0 (``flux_stats.profile.SCHEMA_URL_1_2_0``; a test keeps the two equal).
@@ -329,6 +340,208 @@ def split_budget(total: Fraction, selects: bool, tables: int) -> Tuple[Fraction,
     return spent, share
 
 
+#: The classes of statistics a request's ``weights`` may weigh, in name order
+#: (``flux_stats.request.WEIGHT_CLASSES``; a test keeps the two equal).
+WEIGHT_CLASSES: Tuple[str, ...] = (
+    "cliques",
+    "columns",
+    "dates",
+    "history",
+    "linked",
+    "nullCounts",
+    "queries",
+    "rankCorrelations",
+    "relationships",
+)
+#: Where the weights a release splits its budget by come from: none (the request's weights set
+#: aside), the request's ``weights``, or the data owner's own.
+WEIGHT_SOURCES = ("none", "request", "owner")
+
+
+@dataclass(frozen=True)
+class Weights:
+    """The weights a release splits its budget by, and where they come from.
+
+    ``source`` is one of :data:`WEIGHT_SOURCES`. ``pairs`` are ``(class, weight)`` in class name
+    order, every class the request asks with its weight; none when the source is ``none``, whose
+    budget is split as a total without weights.
+    """
+
+    source: str
+    pairs: Tuple[Tuple[str, int], ...] = ()
+
+    @property
+    def applies(self) -> bool:
+        """Whether the budget is split by the weights: not when they are set aside."""
+        return self.source != "none"
+
+
+@dataclass(frozen=True)
+class ClassSplit:
+    """Each class of the noisy statistics a release plans, with its weight and its share of rho.
+
+    ``classes`` are ``(class, weight, share)`` in class name order, only the classes of which the
+    plan releases a noisy statistic; a class outside them receives nothing.
+    """
+
+    source: str
+    classes: Tuple[Tuple[str, int, Fraction], ...]
+    total: Fraction
+
+    def share(self, name: str) -> Fraction:
+        for each, _, share in self.classes:
+            if each == name:
+                return share
+        raise KeyError(name)
+
+
+def part_class(plan: Optional["ReleasePlan"], part: "Part") -> str:
+    """The class of statistics a part is of, decided by the plan alone.
+
+    A clique is of ``cliques`` when its table's request lists ``cliqueColumns`` and of ``columns``
+    otherwise (the profiler chose cliques to measure the columns' histograms); a level histogram
+    or a histogram of a column that may join the cliques of such a table is of ``cliques`` too, and
+    any other is of ``columns``. The other kinds have one class each. *plan* is the table's plan,
+    needed for a clique or a histogram only.
+    """
+    kind = part.kind
+    if kind in (CLIQUE, LEVELS, BINS):
+        assert plan is not None
+        if not plan.clique_listed:
+            return "columns"
+        if kind == CLIQUE:
+            return "cliques"
+        joining = {each.name for each in plan.eligible}
+        return "cliques" if part.columns[0] in joining else "columns"
+    return _KIND_CLASS[kind]
+
+
+def selection_class(plan: "ReleasePlan") -> str:
+    """The class whose share pays for choosing the cliques of *plan*'s table."""
+    return "cliques" if plan.clique_listed else "columns"
+
+
+def weighted_split(total: Fraction, weights: Weights, classes: Sequence[str]) -> ClassSplit:
+    """Each class of *classes* (those the plan releases a noisy statistic of) with its share of
+    *total*: its weight over the sum of their weights, floored to 12 decimal places.
+
+    The proportional split follows the pattern of PipelineDP's NaiveBudgetAccountant, which gives
+    each mechanism a weight, and of OpenDP's compositor, under which rho adds up under zCDP. It
+    differs on purpose: the numbers are exact fractions, each class share is floored at 12
+    places so the shares never add up to more than the total, the weights are per class of
+    statistic and not per mechanism, and a release that no weights apply to keeps the equal split
+    of :func:`split_budget` untouched. A class of *classes* the weights do not weigh is refused,
+    naming the class.
+    """
+    present = [name for name in WEIGHT_CLASSES if name in set(classes)]
+    given = dict(weights.pairs)
+    for name in present:
+        if name not in given:
+            raise _refuse(
+                "profile_release_class_weights",
+                f"the release holds a noisy statistic of the class {name}, and the weights give "
+                "that class no weight",
+                "weigh every class the request asks, or set the request's weights aside with "
+                "--ignore-request-weights",
+                read=True,
+            )
+    whole = sum(given[name] for name in present)
+    return ClassSplit(
+        weights.source,
+        tuple(
+            (name, given[name], _floor_places(Fraction(given[name]) * total / whole, _SHARE_PLACES))
+            for name in present
+        ),
+        total,
+    )
+
+
+def class_selection(split: ClassSplit, name: str) -> Fraction:
+    """The share choosing the cliques spends of the class *name*: a tenth of its share.
+
+    Refused, naming the class and rho, when it is below the smallest positive float.
+    """
+    spent = split.share(name) / 10
+    _float_share(spent, split.total, name)
+    return spent
+
+
+def _float_share(spent: Fraction, total: Fraction, name: str) -> None:
+    try:
+        if spent <= 0:
+            raise ValueError("a share of zero")
+        selection.largest_float_not_above(spent)
+    except ValueError:
+        raise _refuse(
+            "profile_release_rho_too_small",
+            f"--rho {decimal_text(total)} leaves choosing the cliques for the class {name} a "
+            "share below the smallest positive number a float holds, or zero at "
+            f"{_SHARE_PLACES} decimal places",
+            f"raise --rho, or give the class {name} more weight",
+            read=True,
+        ) from None
+
+
+def class_part_shares(
+    split: ClassSplit, served: AbstractSet[str], counts: Mapping[str, int]
+) -> Dict[str, Fraction]:
+    """The share of each part of each class of *counts* (the parts of each class).
+
+    A class whose selection runs (*served*) spends a tenth of its share choosing the cliques; the
+    rest is split equally over its parts, floored to 12 decimal places. Refused, naming the class
+    and rho and never a count, when a share is zero at that precision.
+    """
+    found: Dict[str, Fraction] = {}
+    for name in WEIGHT_CLASSES:
+        count = counts.get(name, 0)
+        if not count:
+            continue
+        share = split.share(name)
+        spent = share / 10 if name in served else Fraction(0)
+        part = _floor_places((share - spent) / count, _SHARE_PLACES)
+        if part <= 0:
+            raise _refuse(
+                "profile_release_rho_too_small",
+                f"--rho {decimal_text(split.total)} leaves each statistic of the class {name} a "
+                f"share of zero at {_SHARE_PLACES} decimal places",
+                f"raise --rho, or give the class {name} more weight",
+                read=True,
+            )
+        found[name] = part
+    return found
+
+
+def weights_block(
+    weights: Optional[Weights], split: Optional[ClassSplit]
+) -> Optional[Dict[str, Any]]:
+    """The weights as the release record states them: ``None`` when no weights were given."""
+    if weights is None:
+        return None
+    if not weights.applies or split is None:
+        return {"source": "none"}
+    return {
+        "source": split.source,
+        "classes": [
+            {"class": name, "weight": weight, "rho": decimal_text(share)}
+            for name, weight, share in split.classes
+        ],
+    }
+
+
+def _part_shares(
+    plan_split: Optional[ClassSplit],
+    classes: Sequence[str],
+    served: AbstractSet[str],
+    equal: Callable[[], Fraction],
+) -> Tuple[Optional[Fraction], List[Fraction]]:
+    """The share of each part: the equal one of *equal* without weights, else its class's."""
+    if plan_split is None:
+        share = equal()
+        return share, [share] * len(classes)
+    by_class = class_part_shares(plan_split, served, Counter(classes))
+    return None, [by_class[name] for name in classes]
+
+
 def epsilon_at_delta(rho: Fraction) -> Decimal:
     """``rho + 2 sqrt(rho ln(1/delta))`` at delta = 1e-6, rounded up to 3 decimal places.
 
@@ -449,6 +662,13 @@ class ReleasePlan:
     history: Optional["HistoryPlan"] = None
     #: The consumer queries the release answers (and names), ``None`` when the request has none.
     queries: Optional["QueryRelease"] = None
+    #: Whether the table's request lists ``cliqueColumns``: its cliques are then of the class
+    #: ``cliques`` (:func:`part_class`).
+    clique_listed: bool = False
+    #: The weights the budget is split by, ``None`` when neither the request nor the owner gives
+    #: any, and the split they make (``None`` when they are set aside or there are none).
+    weights: Optional[Weights] = None
+    split: Optional[ClassSplit] = None
 
     @property
     def read_names(self) -> Tuple[str, ...]:
@@ -824,11 +1044,13 @@ def plan_release(
     max_rows_per_cell: Optional[int] = None,
     row_floor: Optional[int] = None,
     clique_method: str = "aim",
+    weights: Optional[Weights] = None,
 ) -> ReleasePlan:
     """Plan a release of one table's requested statistics. Reads no record.
 
     Every refusal that does not need a record is made here: the unit, the table, what is
-    released, the cells and the budget.
+    released, the cells and the budget. With *weights* that apply the budget is split by class
+    (:func:`weighted_split`), and each class's parts are checked as the plan lists them.
     """
     from fluid_build.profiler import policy
 
@@ -898,16 +1120,17 @@ def plan_release(
         if any(each[0] == definition for each in rank_pairs)
     )
     # At most one part per released column and rank pair, so no part gets a share below the least
-    # check.
-    split_budget(
-        rho,
-        selects,
-        len(released)
-        + len(rank_pairs)
-        + 2 * len(found.date_pairs)
-        + len(found.null_counts)
-        + (0 if queries is None else len(queries.queries)),
-    )
+    # check. Weights that apply are checked by class once the plan is made.
+    if weights is None or not weights.applies:
+        split_budget(
+            rho,
+            selects,
+            len(released)
+            + len(rank_pairs)
+            + 2 * len(found.date_pairs)
+            + len(found.null_counts)
+            + (0 if queries is None else len(queries.queries)),
+        )
 
     read_names = (
         {each.name for each in released}
@@ -940,7 +1163,7 @@ def plan_release(
             if column.name in other
         )
         others.append((each.expose_id, domains))
-    return ReleasePlan(
+    made = ReleasePlan(
         unit=unit_plan,
         table=table,
         columns=tuple(released),
@@ -975,7 +1198,28 @@ def plan_release(
         date_required=found.date_required,
         null_counts=found.null_counts,
         queries=queries,
+        clique_listed=bool(asked.clique_columns),
     )
+    return _with_weights(made, weights)
+
+
+def _with_weights(plan: ReleasePlan, weights: Optional[Weights]) -> ReleasePlan:
+    """*plan* with the split its weights make, checked before any record is read.
+
+    The classes and the count of each come from the parts the plan lists before any added part is
+    fitted in; the share choosing the cliques is a tenth of the share of the class it serves.
+    """
+    if weights is None:
+        return plan
+    plan = replace(plan, weights=weights)
+    if not weights.applies:
+        return plan
+    classes = [part_class(plan, part) for part in release_parts(plan, ())]
+    split = weighted_split(plan.rho, weights, classes)
+    served = {selection_class(plan)} if plan.selects else set()
+    class_part_shares(split, served, Counter(classes))
+    chosen = class_selection(split, selection_class(plan)) if plan.selects else None
+    return replace(plan, split=split, selection_rho=chosen)
 
 
 def _joiners(eligible: Sequence[ReleasedColumn]) -> str:
@@ -1491,6 +1735,17 @@ PAIRS = (PAIR_DAYS, PAIR_ORDER)
 #: The two kinds a unit that follows its child rows adds: a relationship's children-per-parent
 #: histogram and a statistic grouped through a link.
 RELATION, LINK = "relationship", "link"
+#: The class of each kind of part that has one class whatever its table (:func:`part_class`).
+_KIND_CLASS = {
+    RANK: "rankCorrelations",
+    PAIR_DAYS: "dates",
+    PAIR_ORDER: "dates",
+    NULLCOUNT: "nullCounts",
+    HISTORY: "history",
+    QUERY: "queries",
+    RELATION: "relationships",
+    LINK: "linked",
+}
 
 
 @dataclass(frozen=True)
@@ -1571,8 +1826,9 @@ class Release:
     #: The cliques the selection chose, ``None`` when no selection ran.
     selected: Optional[Tuple[Tuple[str, ...], ...]]
     selection_rho: Fraction
-    #: Each part's share.
-    share: Fraction
+    #: Each part's share when every part has the same one; ``None`` when the budget is split by
+    #: weights and each part states its own.
+    share: Optional[Fraction]
     #: Each count table's noisy values before the tables are made to agree, then after, exact.
     noisy: Tuple[Tuple[Fraction, ...], ...] = field(default=(), repr=False)
     consistent: Tuple[Tuple[Fraction, ...], ...] = field(default=(), repr=False)
@@ -1591,7 +1847,7 @@ class Release:
 
     @property
     def measurement_rho(self) -> Fraction:
-        return self.share * len(self.tables)
+        return sum((Fraction(each.share) for each in self.tables), Fraction(0))
 
     @property
     def count_tables(self) -> Tuple[ReleasedTable, ...]:
@@ -1792,7 +2048,7 @@ def agrees(plan: ReleasePlan, table: "ReleasedTable") -> bool:
 
 def _describe(
     plan: ReleasePlan, cliques: Sequence[Sequence[str]]
-) -> Tuple[Fraction, Tuple[ReleasedTable, ...]]:
+) -> Tuple[Optional[Fraction], Tuple[ReleasedTable, ...]]:
     """The share of each part and the parts, checked against the cells a release may hold.
 
     The added parts are fitted into the cap first (:func:`admit`). The cells are then added up,
@@ -1816,10 +2072,15 @@ def _describe(
             "holds a zero character",
             "rename a column of the contract",
         )
-    _, share = split_budget(plan.rho, plan.selects, len(parts))
-    count_units = scale_units(share, plan.sensitivity)
+    uniform, shares = _part_shares(
+        plan.split,
+        [part_class(plan, part) for part in parts] if plan.split is not None else [""] * len(parts),
+        {selection_class(plan)} if plan.selects else set(),
+        lambda: split_budget(plan.rho, plan.selects, len(parts))[1],
+    )
+    count_units: Dict[Fraction, int] = {}
     tables: List[ReleasedTable] = []
-    for part in parts:
+    for part, share in zip(parts, shares, strict=True):
         if part.kind == RANK:
             delta = plan.delta(part.definition)
             units = rank_noise.scale_units(share, delta * delta)
@@ -1830,7 +2091,9 @@ def _describe(
                 "delta": delta,
             }
         else:
-            units, extra = count_units, {}
+            if share not in count_units:
+                count_units[share] = scale_units(share, plan.sensitivity)
+            units, extra = count_units[share], {}
         tables.append(
             ReleasedTable(
                 label=part.label,
@@ -1843,7 +2106,7 @@ def _describe(
                 **extra,
             )
         )
-    return share, tuple(tables)
+    return uniform, tuple(tables)
 
 
 def selection_share(plan: ReleasePlan) -> Fraction:
@@ -2445,7 +2708,20 @@ def build_record(
             "flux-stats": _version("flux-stats"),
             "opendp": _version("opendp") if release.selected is not None else None,
         },
+        weights=weights_block(plan.weights, plan.split),
     )
+
+
+def _plain_weights(value: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A record's weights as plain values, to compare with what the plan computes."""
+    if value is None:
+        return None
+    found: Dict[str, Any] = dict(value)
+    if isinstance(found.get("classes"), (list, tuple)):
+        found["classes"] = [
+            dict(each) if isinstance(each, Mapping) else each for each in found["classes"]
+        ]
+    return found
 
 
 def _mismatch(what: str) -> ReleaseRefused:
@@ -2479,6 +2755,8 @@ def check_record(plan: ReleasePlan, record: ReleaseRecord) -> Tuple[Tuple[str, .
         raise _mismatch("it states a selection, and this release chooses no cliques")
     if dict(record.options) != _options_block(plan):
         raise _mismatch("its options differ")
+    if _plain_weights(record.weights) != weights_block(plan.weights, plan.split):
+        raise _mismatch("its weights differ")
     cliques: List[Tuple[str, ...]] = []
     for each in record.tables:
         columns = each.get("columns") if isinstance(each, Mapping) else None

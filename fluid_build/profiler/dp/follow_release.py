@@ -48,7 +48,11 @@ The guarantee protects the unit's rows, not theirs, and the report says so.
 
 Each part is one equal share of the budget (a tenth is spent choosing cliques when a table chooses
 them, split over the tables that do), and the document, the report and the record read the one
-list of parts (:func:`follow_parts`).
+list of parts (:func:`follow_parts`). With weights that apply (the request's or the data owner's,
+PROFILE-REQUEST-SPEC section 9) each class of the parts receives its weight's share of the budget
+first (:func:`~fluid_build.profiler.dp.release.weighted_split`), and the class divides it the same
+way: a tenth for choosing the cliques when a table's selection serves it, split over the tables
+whose selection does, and the rest equally over its parts.
 """
 
 from __future__ import annotations
@@ -110,6 +114,7 @@ from fluid_build.profiler.dp.release import (
     RELATION,
     RULE_NAME,
     WORKLOAD_UNUSED,
+    ClassSplit,
     EncodedRows,
     Part,
     Placement,
@@ -118,10 +123,13 @@ from fluid_build.profiler.dp.release import (
     ReleasedTable,
     ReleasePlan,
     ReleaseRefused,
+    Weights,
     _agree,
     _floor_places,
     _mismatch,
     _noise_block,
+    _part_shares,
+    _plain_weights,
     _plan_columns,
     _refuse,
     _selected,
@@ -132,6 +140,8 @@ from fluid_build.profiler.dp.release import (
     added_units,
     agrees,
     check_rho_ceiling,
+    class_part_shares,
+    class_selection,
     decimal_text,
     fit_prefix,
     left_out_reason,
@@ -142,14 +152,18 @@ from fluid_build.profiler.dp.release import (
     pair_cells,
     pair_label,
     paired_columns,
+    part_class,
     place_known,
     place_values,
     public_structures,
     release_parts,
     scale_units,
+    selection_class,
     selection_share,
     split_budget,
     table_cells,
+    weighted_split,
+    weights_block,
 )
 from fluid_build.profiler.references import Followed
 
@@ -344,6 +358,10 @@ class FollowReleasePlan:
     reference_candidates: Tuple[str, ...] = ()
     #: The candidates whose records were not handed in (no ``--source``).
     reference_unread: Tuple[str, ...] = ()
+    #: The weights the budget is split by, ``None`` when neither the request nor the owner gives
+    #: any, and the split they make (``None`` when they are set aside or there are none).
+    weights: Optional[Weights] = None
+    split: Optional[ClassSplit] = None
 
     @property
     def selects(self) -> bool:
@@ -666,6 +684,7 @@ def plan_follow_release(
     clique_method: str = "aim",
     read_reference: Optional[follow_references.ReferenceReader] = None,
     reference_reads: Optional[Mapping[str, sources.SourceColumns]] = None,
+    weights: Optional[Weights] = None,
 ) -> FollowReleasePlan:
     """Plan the release of a unit that follows its child rows. Reads no record of the unit.
 
@@ -678,6 +697,8 @@ def plan_follow_release(
     handed in as *reference_reads* (the columns of each, by ``exposeId``; a candidate missing from
     it is named and its key left out), or asked of *read_reference*, which gives the named columns
     of a table's records or ``None``. With neither, no key is followed into a public table.
+
+    With *weights* that apply the budget is split by class (:func:`_with_class_shares`).
     """
     from fluid_build.profiler import policy
 
@@ -1113,6 +1134,7 @@ def plan_follow_release(
             date_required=found.date_required,
             null_counts=found.null_counts,
             history=histories.get(table),
+            clique_listed=asked is not None and bool(asked.clique_columns),
         )
         tables.append(TablePlan(table, m, table_plan, asked is not None))
         if asked is not None:
@@ -1162,7 +1184,8 @@ def plan_follow_release(
             (table, tuple(column for column in expose_plan.columns if column.name in names))
         )
 
-    chosen = _with_selection_shares(tables, rho)
+    weighted = weights is not None and weights.applies
+    chosen = list(tables) if weighted else _with_selection_shares(tables, rho)
     plan = FollowReleasePlan(
         unit=unit,
         follows=tree,
@@ -1187,6 +1210,7 @@ def plan_follow_release(
         references=published,
         reference_candidates=keyed_to.candidates,
         reference_unread=keyed_to.unread,
+        weights=weights,
     )
     parts = follow_parts(plan, {})
     if not parts:
@@ -1198,8 +1222,62 @@ def plan_follow_release(
             "relationship's marginalHistogram/1 the unit's reach allows",
             read=True,
         )
+    if weighted:
+        return _with_class_shares(plan)
     split_budget(rho, plan.selects, len(parts))
     return plan
+
+
+def _class_of(plan: FollowReleasePlan, each: "FollowPart") -> str:
+    """The class of statistics of one part of the release (:func:`part_class`)."""
+    inner = next((table.plan for table in plan.tables if table.table == each.table), None)
+    return part_class(inner, each.part)
+
+
+def _served(plan: FollowReleasePlan) -> Set[str]:
+    """The classes a table's selection of cliques serves."""
+    return {selection_class(each.plan) for each in plan.tables if each.plan.selects}
+
+
+def _with_class_shares(plan: FollowReleasePlan) -> FollowReleasePlan:
+    """*plan* with the split its weights make and each choosing table's share of its class.
+
+    The classes and the count of each come from the parts the plan lists before any added part is
+    fitted in. A class whose selection runs spends a tenth of its share choosing the cliques, split
+    over the tables whose selection serves it, each share floored to 12 decimal places. Refused,
+    before any record is read, naming a class and rho, when a share is zero or too small.
+    """
+    assert plan.weights is not None
+    classes = [_class_of(plan, each) for each in follow_parts(plan, {})]
+    split = weighted_split(plan.rho, plan.weights, classes)
+    class_part_shares(split, _served(plan), Counter(classes))
+    choosing = Counter(selection_class(each.plan) for each in plan.tables if each.plan.selects)
+    shares: Dict[str, Fraction] = {}
+    for name, count in choosing.items():
+        share = _floor_places(class_selection(split, name) / count, 12)
+        try:
+            if share <= 0:
+                raise ValueError("a share of zero")
+            selection.largest_float_not_above(share)
+        except ValueError:
+            raise _refuse(
+                "profile_release_rho_too_small",
+                f"--rho {decimal_text(plan.rho)} leaves choosing the cliques of each table for "
+                f"the class {name} a share below the smallest positive number a float holds, or "
+                "zero at 12 decimal places",
+                f"raise --rho, or give the class {name} more weight",
+                read=True,
+            ) from None
+        shares[name] = share
+    tables = tuple(
+        (
+            replace(each, plan=replace(each.plan, selection_rho=shares[selection_class(each.plan)]))
+            if each.plan.selects
+            else each
+        )
+        for each in plan.tables
+    )
+    return replace(plan, tables=tables, split=split)
 
 
 def _structure_of(
@@ -1472,7 +1550,7 @@ def _admitted_history(
 
 def describe(
     plan: FollowReleasePlan, cliques: Mapping[str, Sequence[Sequence[str]]]
-) -> Tuple[Fraction, Tuple[ReleasedTable, ...]]:
+) -> Tuple[Optional[Fraction], Tuple[ReleasedTable, ...]]:
     """The share of each part and the parts, checked against the cells a release may hold.
 
     The added parts are fitted into the cap first (:func:`admit`); the parts the release always
@@ -1496,9 +1574,14 @@ def describe(
             "zero character",
             "rename a column of the contract",
         )
-    _, share = split_budget(plan.rho, plan.selects, len(parts))
+    uniform, shares = _part_shares(
+        plan.split,
+        [_class_of(plan, each) for each in parts] if plan.split is not None else [""] * len(parts),
+        _served(plan),
+        lambda: split_budget(plan.rho, plan.selects, len(parts))[1],
+    )
     tables: List[ReleasedTable] = []
-    for each in parts:
+    for each, share in zip(parts, shares, strict=True):
         part = each.part
         extra: Dict[str, Any] = {"table": each.table, "sensitivity": each.sensitivity}
         if part.kind == RANK:
@@ -1522,7 +1605,7 @@ def describe(
                 **extra,
             )
         )
-    return share, tuple(tables)
+    return uniform, tuple(tables)
 
 
 # ---------------------------------------------------------------------------
@@ -1752,7 +1835,9 @@ class FollowRelease:
     #: The cliques the selection chose, by table; ``None`` when no selection ran.
     selected: Optional[Mapping[str, Tuple[Tuple[str, ...], ...]]]
     selection_rho: Fraction
-    share: Fraction
+    #: Each part's share when every part has the same one; ``None`` when the budget is split by
+    #: weights and each part states its own.
+    share: Optional[Fraction]
     #: The plan of what was released: the plan without the added parts that did not fit.
     plan: Optional[FollowReleasePlan] = None
     #: Each added part left out, ``(label, reason)``, in the order they were to be fitted in.
@@ -1768,7 +1853,7 @@ class FollowRelease:
 
     @property
     def measurement_rho(self) -> Fraction:
-        return self.share * len(self.tables)
+        return sum((Fraction(each.share) for each in self.tables), Fraction(0))
 
 
 def _children_cells(
@@ -2381,6 +2466,7 @@ def build_follow_record(
             "flux-stats": _version("flux-stats"),
             "opendp": _version("opendp") if release.selected is not None else None,
         },
+        weights=weights_block(plan.weights, plan.split),
     )
 
 
@@ -2452,6 +2538,8 @@ def check_follow_record(
         if len(columns) >= 2:
             by_table[owner] = (*by_table.get(owner, ()), tuple(columns))
     _check_references_read(plan, record)
+    if _plain_weights(record.weights) != weights_block(plan.weights, plan.split):
+        raise _mismatch("its weights differ")
     if dict(record.options) != _options_block(admit(plan, by_table)[0]):
         raise _mismatch("its options differ")
     _, expected = describe(plan, by_table)

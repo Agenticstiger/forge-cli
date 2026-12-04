@@ -6,8 +6,9 @@
 The record holds the seed of the release's randomness source and the parameters
 of the release (the privacy unit, the privacy loss, the selection, each noisy
 part and the options that shape them: the clique method and the row floor of the
-rank correlations), so the release can be re-derived inside the data owner's
-boundary. Whoever holds the record and the profile can take the noise off, so
+rank correlations; and, when the request or the data owner gave weights, where they
+came from and each class's weight and share), so the release can be re-derived
+inside the data owner's boundary. Whoever holds the record and the profile can take the noise off, so
 the record is written readable by its owner alone and must stay where the data
 is. It is never part of the profile.
 
@@ -41,6 +42,9 @@ _DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 #: Present only when the release has an option to state; a record without it is a release with
 #: the defaults, so a record written before the key existed is still read.
 _OPTIONS = "options"
+#: Present only when the request holds weights or the data owner gave some: a record without it
+#: is a release whose budget no weights split, and its bytes are those of a record before the key.
+_WEIGHTS = "weights"
 _KEYS = frozenset(
     (
         "format",
@@ -160,6 +164,10 @@ class ReleaseRecord:
     #: What shapes the parts besides the request and the unit: ``cliqueMethod`` (when it is not
     #: ``aim``) and ``rowFloor`` (when the release holds a rank correlation).
     options: Mapping[str, Any] = field(default_factory=dict)
+    #: Where the weights that split the budget came from (``source``: ``request``, ``owner`` or
+    #: ``none`` when the request's are set aside) and each class's ``weight`` and ``rho``;
+    #: ``None`` when neither the request nor the owner gave weights.
+    weights: Optional[Mapping[str, Any]] = None
 
     def __repr__(self) -> str:
         return "ReleaseRecord(seed=<withheld>, ...)"
@@ -193,6 +201,8 @@ class ReleaseRecord:
         }
         if options:
             found[_OPTIONS] = options
+        if self.weights is not None:
+            found[_WEIGHTS] = _object(_plain(dict(self.weights), "weights"), "weights")
         return found
 
     @classmethod
@@ -201,7 +211,7 @@ class ReleaseRecord:
         doc = _object(value, "the document")
         if doc.get("format") != RECORD_FORMAT:
             raise RecordRefused("profile_record_wrong_format", "it is of another format")
-        if set(doc) - {_OPTIONS} != _KEYS:
+        if set(doc) - {_OPTIONS, _WEIGHTS} != _KEYS:
             _invalid("the keys are not the expected ones")
         seed = doc["seed"]
         if not isinstance(seed, str) or not _SEED_HEX.fullmatch(seed):
@@ -229,6 +239,7 @@ class ReleaseRecord:
             tables=tuple(tables),
             versions=versions,
             options=_option_values(doc[_OPTIONS]) if _OPTIONS in doc else {},
+            weights=_object(doc[_WEIGHTS], "weights") if _WEIGHTS in doc else None,
         )
 
 

@@ -334,7 +334,11 @@ class Request:
     """A profile request as the registry reads it: what a profile may measure and publish.
 
     ``contract_digest`` is ``None`` when the request names none. ``queries`` are the consumers'
-    queries a request of format 1-1-0 asks a rate of, each kept whole.
+    queries a request of format 1-1-0 asks a rate of, each kept whole. ``weights`` are the
+    relative weights a request of format 1-4-0 gives the classes of statistics, as
+    ``(class, weight)`` in class name order, and ``asked_classes`` the classes it asks something
+    of, in name order: both as flux-stats reads them (PROFILE-REQUEST-SPEC section 9), never
+    parsed here.
     """
 
     contract_digest: Optional[str]
@@ -343,6 +347,8 @@ class Request:
     relationships: Tuple[RequestRelationship, ...] = ()
     facts: Tuple[RequestFact, ...] = ()
     queries: Tuple[RequestQuery, ...] = ()
+    weights: Tuple[Tuple[str, int], ...] = ()
+    asked_classes: Tuple[str, ...] = ()
 
     def table(self, expose_id: str) -> Optional[RequestTable]:
         return next((each for each in self.tables if each.expose_id == expose_id), None)
@@ -1035,6 +1041,8 @@ class _FluxStatsBackend:
                 )
                 for query in _asked(asked, "queries")
             ),
+            weights=tuple((str(name), int(weight)) for name, weight in _asked(asked, "weights")),
+            asked_classes=_asked_classes(asked),
         )
 
     def contract_digest(self, text: str, *, name: str) -> str:
@@ -1643,6 +1651,19 @@ def _unavailable(error: ImportError) -> StatisticsUnavailable:
         f"FLUX shares with its fidelity check, and flux-stats {state}. It needs "
         f"{FLUX_STATS_REQUIREMENT}; install it with: {FLUX_STATS_INSTALL_COMMAND}"
     )
+
+
+def _asked_classes(request: Any) -> Tuple[str, ...]:
+    """The classes of statistics *request* asks something of, as flux-stats names them.
+
+    A reader older than request format 1-4-0 has no classes to name, and a request it accepts
+    holds no weights, so it gives none.
+    """
+    try:
+        from flux_stats.request import asked_classes
+    except ImportError:
+        return ()
+    return tuple(asked_classes(request))
 
 
 def _asked(owner: Any, name: str) -> Tuple[Any, ...]:
