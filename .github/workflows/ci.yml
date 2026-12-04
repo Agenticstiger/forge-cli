@@ -721,6 +721,9 @@ jobs:
       - name: Run the profiler's tests with OpenDP
         env:
           FLUID_REQUIRE_OPENDP: "1"
+          # The tests that run the history release's audits at their full size: the default test
+          # run skips them (tests/profiler/_audits.py).
+          FLUID_PROFILE_AUDITS: "1"
         run: python -m pytest tests/profiler -q -p no:randomly
 
   # ──────────────────────────────────────────────────────────────

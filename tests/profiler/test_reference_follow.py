@@ -41,6 +41,8 @@ pytestmark = pytest.mark.unit
 pytest.importorskip("flux_stats.profile")
 from flux_stats.profile import load_profile_text  # noqa: E402
 
+from tests.profiler._audits import needs_audits
+
 RULE = disclosure.ACRO_DEFAULT
 BRANCHES = library.keys(12)
 
@@ -109,6 +111,7 @@ MOVING = [
 ]
 
 
+@needs_audits
 def test_a_key_that_moves_is_counted_by_its_transitions(tmp_path):
     result = library.profile(
         tmp_path, library.contract(), library.branches(BRANCHES), library.cards(MOVING)
@@ -118,6 +121,7 @@ def test_a_key_that_moves_is_counted_by_its_transitions(tmp_path):
     assert set(groups) == set(BRANCHES)
 
 
+@needs_audits
 def test_the_published_cells_of_a_key_are_its_entities_by_their_first_branch(tmp_path):
     keys = library.keys(12)
     extra = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
@@ -649,6 +653,7 @@ HISTORY_DIGESTS = {
 
 
 @pytest.mark.parametrize("skew", ["uniform", "zipf"])
+@needs_audits
 def test_ten_branches_of_ten_thousand_members_write_the_key_by_the_rule_and_withhold_the_relationship(
     tmp_path, skew
 ):
@@ -679,6 +684,7 @@ def test_thirty_branches_of_a_thousand_members_withhold_the_key_whole_beside_a_s
     assert [group["status"] for group in follow["initial"]["groups"]] == ["C"]
 
 
+@needs_audits
 def test_the_note_of_a_withheld_relationship_holds_no_count_and_no_key(tmp_path):
     result, _ = _drawn(tmp_path, 10, 2_000, "uniform")
     notes = [why for what, why in result.not_measured if what.startswith("children per parent")]

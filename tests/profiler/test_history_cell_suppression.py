@@ -28,6 +28,7 @@ import pytest
 from fluid_build.profiler import cell_suppression, disclosure, history
 from fluid_build.profiler._stats import load_backend
 from fluid_build.profiler.runner import ExposeSource, profile_exposes
+from tests.profiler._audits import needs_audits
 
 pytestmark = pytest.mark.unit
 
@@ -247,6 +248,7 @@ def _assert_safe(bounds: Dict[Tuple[str, int, int], Tuple[int, int, int]]) -> No
             assert largest >= RULE.minimum_cell, key
 
 
+@needs_audits
 def test_a_rare_change_among_large_counts_withholds_both_members_whole(tmp_path):
     # Each count of the gym's table could take values that would give the rare change away, so
     # whether a count is withheld may not depend on its value: every count is withheld whatever it
@@ -283,6 +285,7 @@ def test_a_rare_change_among_large_counts_withholds_both_members_whole(tmp_path)
     ],
 )
 @pytest.mark.parametrize("zeros", [True, False])
+@needs_audits
 def test_short_histories_give_no_withheld_cell_away(tmp_path, chains, zeros):
     rule = replace(EXACT, zeros_disclosive=zeros)
     rows = _rows("plan", chains)
@@ -522,6 +525,7 @@ def _released(cells: Sequence[int], rule: disclosure.DisclosureRule) -> Tuple[An
     ],
     ids=["threshold", "zeros"],
 )
+@needs_audits
 def test_a_reader_who_knows_the_release_pins_no_protected_cell(rule):
     """Every 2 by 2 table of cells up to 5, released; the tables a document cannot tell apart.
 
