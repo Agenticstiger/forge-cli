@@ -1,0 +1,127 @@
+# Northwind Telecom, contract, as it ran in the lab on 4 October 2026
+# (FLUID Spec 0.7.6, forge-cli 0.18.0). See docs/lab/2026-12-northwind.md.
+# Comments removed; every other line is unchanged.
+fluidVersion: "0.7.6"
+kind: DataProduct
+id: silver.subscription_status_summary
+name: Subscription Status Summary
+description: |
+  Aggregated data product (Silver / ADP) over the Subscriptions Bronze
+  product. Counts live subscriptions by product and lifecycle status, so a
+  consumer gets "how many subscriptions of each product are in each state"
+  without touching the source-aligned row-level data directly.
+
+  This is the second product in the workspace, added deliberately to prove
+  the first one generalises: `fluid`'s own composition rules (see
+  `fluid_build/forge/product_types.py` in the forge-cli source) forbid an SDP
+  from declaring `consumes` at all — only an ADP or CDP may depend on an
+  upstream product — so this had to be a genuine Silver aggregate, not a
+  second Bronze product with a lineage arrow bolted on. Discovered by running
+  `fluid validate` against a first draft that put `consumes` on an SDP; see
+  docs/OPEN-QUESTIONS.md.
+
+  The `sql` below reads the Subscriptions expose by its exposeId,
+  `subscriptions`, as a view that forge-cli resolves from the `consumes[]`
+  entry: the upstream contract's own binding under the same `--env`, so its
+  local Parquet on the local target and its S3 prefix on aws. There is one
+  SQL for every target; only the binding it reads differs.
+domain: Customer
+
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: data-platform
+    email: data-platform@northwind.example
+  classification: confidential
+
+retention:
+  runState: P30D
+  runLogs: P90D
+  lineage: P365D
+  dlq: P180D
+
+sovereignty:
+  jurisdiction: EU
+  allowedRegions: [eu-north-1, eu-west-1, europe-west1]
+  deniedRegions: [us-east-1, us-west-2]
+  dataResidency: true
+  crossBorderTransfer: false
+  regulatoryFramework: [GDPR]
+  enforcementMode: strict
+  validationRequired: true
+
+accessPolicy:
+  grants:
+    - principal: group:data-platform@northwind.example
+      permissions: [read, select, query]
+      resources:
+        - "$.exposes[?(@.exposeId=='status_summary')]"
+    - principal: group:data-stewards@northwind.example
+      permissions: [read, select, query]
+      resources:
+        - "$.exposes[?(@.exposeId=='status_summary')]"
+    - principal: serviceAccount:fluid-pipeline@northwind.example
+      permissions: [read, write, insert]
+      resources:
+        - "$.exposes[?(@.exposeId=='status_summary')]"
+
+consumes:
+  - productId: bronze.customer_subscriptions
+    exposeId: subscriptions
+    qosExpectations:
+      maxStaleness: PT4H
+      minCompleteness: 0.99
+
+builds:
+  - id: summarize_subscription_status
+    description: Group the Subscriptions expose by product and status.
+    pattern: embedded-logic
+    engine: duckdb
+    properties:
+      sql: |
+        SELECT
+          product_id,
+          status,
+          COUNT(*) AS subscription_count
+        FROM subscriptions
+        GROUP BY product_id, status
+      language: sql
+    execution:
+      trigger:
+        type: schedule
+        schedule: "15 */4 * * *"
+    outputs:
+      - status_summary
+
+exposes:
+  - exposeId: status_summary
+    kind: table
+    qos:
+      availability: "99.5%"
+      freshnessSLO: PT4H
+      dataLossSLO: "0 rows"
+      completenessTarget: 0.99
+    lifecycle:
+      retention: P365D
+      expire: true
+    binding:
+      platform: local
+      format: parquet
+      location:
+        path: "{{ env.FLUID_DATA_DIR }}/subscription_status_summary/subscription_status_summary.parquet"
+    contract:
+      schema:
+        - name: product_id
+          type: VARCHAR
+          required: true
+          description: Subscribed product offering, SID Product
+        - name: status
+          type: VARCHAR
+          required: true
+          description: Lifecycle state of the subscription
+        - name: subscription_count
+          type: BIGINT
+          required: true
+          description: Count of subscriptions in this product/status pair
+      schemaPolicy: strict

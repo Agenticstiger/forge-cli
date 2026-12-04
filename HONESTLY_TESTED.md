@@ -4,6 +4,10 @@ Status of `forge-cli`'s IaC test coverage on `feat/opentofu-iac-autogen`.
 Written so a reviewer can pick up cold: what's covered, what's NOT
 covered, and where the upstream limitations live.
 
+What forge-cli did with whole data products on real cloud accounts, run by the
+maintainers and dated, is in the lab reports: [Northwind, September to November
+2026](docs/lab/2026-12-northwind.md).
+
 **Suite size, pinned at the release tag.** `v0.14.1` (`f41b57bd`) collects
 **17,434** tests:
 

@@ -1,0 +1,161 @@
+# Northwind Telecom, contract, as it ran in the lab on 4 October 2026
+# (FLUID Spec 0.7.6, forge-cli 0.18.0). See docs/lab/2026-12-northwind.md.
+# Comments removed; every other line is unchanged.
+fluidVersion: "0.7.6"
+kind: DataProduct
+id: gold.retention_candidates
+name: Retention Candidates
+description: |
+  Consumption-aligned data product (Gold / CDP) joining the Bronze
+  subscriptions row-level data to the Silver status cohorts, so a consumer
+  gets one flat list of subscriptions worth an outreach call: suspended or
+  expired, in a product/status cohort of at least 10.
+
+  The third product in the chain, and the first CDP in the workspace:
+  `consumes` names both upstream exposes (bronze.customer_subscriptions'
+  `subscriptions`, silver.subscription_status_summary's `status_summary`),
+  and the `sql` below reads them by the same names, as views, rather than by
+  a file path — the `subscriptions` and `status_summary` identifiers in the
+  FROM/JOIN are `consumes[].exposeId`, not a hand-picked alias.
+
+  forge-cli resolves each `consumes[]` entry the SQL reads into a view over
+  the upstream contract's own binding, under the same `--env` as this run
+  (0.16.5; docs/apply.md, "What a DuckDB embedded-SQL build reads"). There is
+  deliberately no `parameters.inputs` block and no file path in the SQL: the
+  lineage edge and the input are the same declaration. lab/README.md, "Known
+  limits", has what was measured.
+
+  `msisdn` arrives here already hashed: Bronze's expose masks it at landing
+  (`policy.privacy.masking`, strategy hash), so this product carries the
+  salted SHA-256, never the number.
+domain: Retention
+
+metadata:
+  layer: Gold
+  productType: CDP
+  owner:
+    team: data-platform
+    email: data-platform@northwind.example
+  classification: restricted
+
+retention:
+  runState: P30D
+  runLogs: P90D
+  lineage: P365D
+  dlq: P180D
+
+sovereignty:
+  jurisdiction: EU
+  allowedRegions: [eu-north-1, eu-west-1, europe-west1]
+  deniedRegions: [us-east-1, us-west-2]
+  dataResidency: true
+  crossBorderTransfer: false
+  regulatoryFramework: [GDPR]
+  enforcementMode: strict
+  validationRequired: true
+
+accessPolicy:
+  grants:
+    - principal: group:data-platform@northwind.example
+      permissions: [read, select, query]
+      resources:
+        - "$.exposes[?(@.exposeId=='candidates')]"
+    - principal: group:data-stewards@northwind.example
+      permissions: [read, select, query]
+      resources:
+        - "$.exposes[?(@.exposeId=='candidates')]"
+    - principal: serviceAccount:fluid-pipeline@northwind.example
+      permissions: [read, write, insert]
+      resources:
+        - "$.exposes[?(@.exposeId=='candidates')]"
+
+consumes:
+  - productId: bronze.customer_subscriptions
+    exposeId: subscriptions
+    qosExpectations:
+      maxStaleness: PT4H
+      minCompleteness: 0.99
+  - productId: silver.subscription_status_summary
+    exposeId: status_summary
+    qosExpectations:
+      maxStaleness: PT4H
+      minCompleteness: 0.99
+
+builds:
+  - id: identify_retention_candidates
+    description: >-
+      Join Bronze subscriptions to their Silver product/status cohort and
+      keep the suspended-or-expired rows whose cohort is at least 10.
+    pattern: embedded-logic
+    engine: duckdb
+    properties:
+      sql: |
+        SELECT
+          s.customer_id,
+          s.subscription_id,
+          s.product_id,
+          s.status,
+          s.msisdn,
+          t.subscription_count AS cohort_size
+        FROM subscriptions s
+        JOIN status_summary t ON s.product_id = t.product_id AND s.status = t.status
+        WHERE s.status IN ('suspended', 'expired') AND t.subscription_count >= 10
+      language: sql
+    execution:
+      trigger:
+        type: schedule
+        schedule: "45 */4 * * *"
+    outputs:
+      - candidates
+
+exposes:
+  - exposeId: candidates
+    kind: table
+    qos:
+      availability: "99.5%"
+      freshnessSLO: PT4H
+      dataLossSLO: "0 rows"
+      completenessTarget: 0.99
+    lifecycle:
+      retention: P90D
+      expire: true
+    policy:
+      authz:
+        columnRestrictions:
+        - principal: group:data-platform@northwind.example
+          columns: [customer_id, msisdn]
+          access: deny
+    binding:
+      platform: local
+      format: parquet
+      location:
+        path: "{{ env.FLUID_DATA_DIR }}/retention_candidates/retention_candidates.parquet"
+    contract:
+      schema:
+        - name: customer_id
+          type: VARCHAR
+          required: true
+          description: Owning customer, SID Customer
+          sensitivity: pseudonymized
+        - name: subscription_id
+          type: VARCHAR
+          required: true
+          description: Subscription identifier, SID ProductSubscription
+        - name: product_id
+          type: VARCHAR
+          required: true
+          description: Subscribed product offering, SID Product
+        - name: status
+          type: VARCHAR
+          required: true
+          description: Lifecycle state of the subscription (suspended or expired, by construction)
+        - name: msisdn
+          type: VARCHAR
+          required: false
+          description: Mobile number as Bronze lands it, a salted SHA-256 (64 hex characters), never the number itself
+          sensitivity: pseudonymized
+        - name: cohort_size
+          type: BIGINT
+          required: true
+          description: subscription_count from the Silver cohort this row belongs to (>= 10, by construction)
+      schemaPolicy: strict
