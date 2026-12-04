@@ -10,6 +10,13 @@ PATH`` releases one table's requested statistics under differential privacy
 release, :func:`run` checks the flags, plans the release before any record is read, reads the
 table once, draws the release, writes the record and then the profile, and reports.
 
+The budget is split by class when weights apply: a request of format 1-4-0 may weigh the classes
+of statistics it asks (PROFILE-REQUEST-SPEC section 9), ``--class-weights`` gives the data owner's
+own weights instead, and ``--ignore-request-weights`` sets the request's aside. The weights are read
+through flux-stats only; the owner's are checked against the classes flux-stats names and the
+classes the request asks, and an unknown class is never repeated in a message. The report says
+each class's share of rho and where the weights came from, and the release record states them.
+
 Only the standard library is imported at module scope, so ``fluid --help`` loads nothing
 heavy. Nothing printed, logged or written outside the noise depends on the records: the
 report names the plan (unit, bounds, privacy loss and its split), the tables and their
@@ -40,6 +47,8 @@ _FLAGS = (
     "rederive",
     "clique_method",
     "follow",
+    "class_weights",
+    "ignore_request_weights",
 )
 
 HELP = """\
@@ -179,6 +188,21 @@ The total privacy loss: --rho is at most 1, and a release above it is refused be
 record is read, with no flag that lets it through (a --rederive from a record above 1 too);
 0.25 or less is the usual choice for a profile that seeds generated data. An epsilon-DP
 release is (epsilon^2/2)-zCDP, so epsilon 1 is rho 0.5.
+
+How rho is split by class: a request of format 1-4-0 may hold weights, a whole number from 1 to
+1000000 for each class of statistics it asks (cliques, columns, dates, history, linked,
+nullCounts, queries, rankCorrelations, relationships). The release then gives each class of the
+noisy statistics it plans, before any record is read, its weight's part of rho over the weights
+of those classes, floored to 12 decimal places; a class it plans none of gets nothing. Within a
+class a tenth chooses the cliques when a selection serves it (a table's cliques and the
+histograms of its clique columns are cliques when its request lists cliqueColumns, columns
+otherwise), split over the tables whose selection does, and the rest is split equally over its
+statistics. A statistic the cell cap leaves out keeps its share unspent; nothing moves to another
+class. --class-weights CLASS=N[,CLASS=N...] replaces the request's weights with your own (every
+class the request asks, once), and --ignore-request-weights sets them aside so rho is split as
+without weights; neither goes with the other or with --rederive, which takes the weights from the
+record. The report names each class's share and where the weights came from, and the release
+record states them. A request without weights and neither flag splits rho as before.
 
 What the guarantee rests on: the noise is pseudorandom, drawn from HMAC-SHA256 keyed by the
 recorded seed, so the guarantee holds as long as HMAC-SHA256 behaves as a pseudorandom
@@ -324,6 +348,20 @@ def add_flags(parser: "argparse.ArgumentParser") -> None:
         ),
     )
     group.add_argument(
+        "--class-weights",
+        metavar="CLASS=N[,CLASS=N...]",
+        help=(
+            "split rho among the classes of statistics by these weights instead of the "
+            "request's: every class the request asks, once, each a whole number from 1 to "
+            "1000000 (a new release)"
+        ),
+    )
+    group.add_argument(
+        "--ignore-request-weights",
+        action="store_true",
+        help=("set the request's weights aside and split rho as without weights (a new release)"),
+    )
+    group.add_argument(
         "--release-record",
         metavar="PATH",
         help=(
@@ -387,7 +425,25 @@ def check_flags(args: argparse.Namespace) -> None:
                 f"{clashes[0]} says the rows it contributes in another way",
                 next=f"leave out {', '.join(clashes)}, or leave out --follow",
             )
+    owner, aside = getattr(args, "class_weights", None), getattr(
+        args, "ignore_request_weights", False
+    )
+    if owner is not None and aside:
+        raise _refusal(
+            "profile_release_weights_conflict",
+            "--class-weights gives the owner's weights and --ignore-request-weights sets weights "
+            "aside: a release takes one of the two",
+            next="leave out one of them",
+        )
     if args.rederive:
+        if owner is not None or aside:
+            flag = "--class-weights" if owner is not None else "--ignore-request-weights"
+            raise _refusal(
+                "profile_release_rederive_disagrees",
+                f"{flag} says how to split rho, and the release record holds the release's own "
+                "weights",
+                next=f"leave {flag} out: --rederive takes the weights from the record",
+            )
         return
     if args.privacy_unit is None:
         raise _refusal(
@@ -593,6 +649,145 @@ def _follows_from_record(unit: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _owner_weights(text: str, asked: Any) -> Tuple[Tuple[str, int], ...]:
+    """``--class-weights``: every class the request asks, once, with a whole number from 1 to the
+    most a class may weigh, as ``(class, weight)`` in class name order.
+
+    The classes are flux-stats' own (PROFILE-REQUEST-SPEC section 9). A name that is not one of
+    them is never repeated in the refusal, which lists the classes instead.
+    """
+    from flux_stats.request import MOST_CLASS_WEIGHT, WEIGHT_CLASSES
+
+    wanted = tuple(asked.asked_classes)
+
+    def refuse(detail: str) -> Any:
+        return _refusal(
+            "profile_release_class_weights",
+            f"--class-weights {detail}",
+            next=(
+                "give every class the request asks ("
+                + (", ".join(wanted) or "none")
+                + ") once, as CLASS=N[,CLASS=N...], each N a whole number from 1 to "
+                f"{MOST_CLASS_WEIGHT}"
+            ),
+        )
+
+    found: Dict[str, int] = {}
+    for entry in text.split(","):
+        name, sep, number = entry.strip().partition("=")
+        if not sep:
+            raise refuse("is a list of CLASS=N[,CLASS=N...]")
+        if name not in WEIGHT_CLASSES:
+            raise refuse("names a class that is not one of " + ", ".join(WEIGHT_CLASSES))
+        if name in found:
+            raise refuse(f"names the class {name} twice")
+        if (
+            not (number.isascii() and number.isdigit())
+            or len(number) > len(str(MOST_CLASS_WEIGHT))
+            or not 1 <= int(number) <= MOST_CLASS_WEIGHT
+        ):
+            raise refuse(
+                f"gives the class {name} a weight that is not a whole number from 1 to "
+                f"{MOST_CLASS_WEIGHT}"
+            )
+        if name not in wanted:
+            raise refuse(f"weighs the class {name}, which the request asks nothing of")
+        found[name] = int(number)
+    for name in wanted:
+        if name not in found:
+            raise refuse(f"does not weigh the class {name}, which the request asks")
+    return tuple(sorted(found.items()))
+
+
+def _weights_given(args: argparse.Namespace, asked: Any) -> Any:
+    """The weights a new release splits rho by: the owner's, the request's, or none.
+
+    ``--ignore-request-weights`` on a request that holds no weights has nothing to set aside, and
+    the release is the one without weights.
+    """
+    from fluid_build.profiler.dp import release
+
+    owner = getattr(args, "class_weights", None)
+    if owner is not None:
+        return release.Weights("owner", _owner_weights(owner, asked))
+    if not asked.weights:
+        return None
+    if getattr(args, "ignore_request_weights", False):
+        return release.Weights("none")
+    return release.Weights("request", tuple(asked.weights))
+
+
+def _weights_from_record(stated: Any, asked: Any) -> Any:
+    """The weights a record states, read strictly: a record is not trusted.
+
+    A record without weights is a release whose request held none; the request's own weights are
+    taken from the request, never from the record, and the owner's from the record. The record's
+    classes and shares are compared with what the plan computes later (``check_record``).
+    """
+    from flux_stats.request import MOST_CLASS_WEIGHT, WEIGHT_CLASSES
+
+    from fluid_build.profiler.dp import release
+
+    differ = release._mismatch("its weights differ")
+    if stated is None:
+        if asked.weights:
+            raise differ
+        return None
+    source = stated.get("source") if isinstance(stated, dict) else None
+    if source not in release.WEIGHT_SOURCES or (source != "none") != bool(
+        asked.weights or source == "owner"
+    ):
+        raise differ
+    if source == "none":
+        return release.Weights("none")
+    if source == "request":
+        return release.Weights("request", tuple(asked.weights))
+    listed = stated.get("classes")
+    if not isinstance(listed, list):
+        raise differ
+    found: Dict[str, int] = {}
+    for entry in listed:
+        name = entry.get("class") if isinstance(entry, dict) else None
+        weight = entry.get("weight") if isinstance(entry, dict) else None
+        if (
+            name not in WEIGHT_CLASSES
+            or name in found
+            or isinstance(weight, bool)
+            or not isinstance(weight, int)
+            or not 1 <= weight <= MOST_CLASS_WEIGHT
+        ):
+            raise differ
+        found[name] = weight
+    return release.Weights("owner", tuple(sorted(found.items())))
+
+
+def budget_words(plan: Any) -> Optional[str]:
+    """The line that says how rho is split among the classes, or ``None`` with no weights.
+
+    Names, the source and shares only: no count of anything.
+    """
+    from fluid_build.profiler.dp import release
+
+    weights = getattr(plan, "weights", None)
+    if weights is None:
+        return None
+    split = getattr(plan, "split", None)
+    if not weights.applies or split is None:
+        return (
+            "Budget by class: the request's weights are set aside (--ignore-request-weights), "
+            "and rho is split as it is without weights."
+        )
+    whose = (
+        "the request's weights"
+        if split.source == "request"
+        else "the owner's weights, --class-weights"
+    )
+    shares = ", ".join(
+        f"{name} rho {release.decimal_text(share)}" for name, _, share in split.classes
+    )
+    return f"Budget by class ({whose}): {shares}."
+
+
 def _disagreements(args: argparse.Namespace, stated: Dict[str, Any], rho: Any) -> None:
     """Refuse a flag that says something other than the record does."""
     from fluid_build.profiler.dp import release
@@ -696,6 +891,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             }
             rho = release.parse_rho(str(recorded.privacy_loss.get("rho")), recorded=True)
             _disagreements(args, stated, rho)
+            stated["weights"] = _weights_from_record(recorded.weights, asked)
         else:
             stated = {
                 "unit": args.privacy_unit,
@@ -706,6 +902,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 "row_floor": getattr(args, "row_floor", None),
                 "clique_method": args.clique_method or "aim",
                 "follows": tuple(args.follow or ()),
+                "weights": _weights_given(args, asked),
             }
             rho = release.parse_rho(args.rho)
         contract = load_contract_with_overlay(str(contract_path), args.env, logger)
@@ -732,6 +929,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 follows=follows,
                 row_floor=stated["row_floor"],
                 clique_method=stated["clique_method"],
+                weights=stated["weights"],
             )
             read_tables = list(plan.read_tables)
             named = plan.unit
@@ -748,6 +946,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 max_rows_per_cell=stated["max_rows_per_cell"],
                 row_floor=stated["row_floor"],
                 clique_method=stated["clique_method"],
+                weights=stated["weights"],
             )
             read_tables = [plan.table]
             named = plan.table
@@ -926,6 +1125,7 @@ def _plan_with_references(
         row_floor=stated["row_floor"],
         clique_method=stated["clique_method"],
         reference_reads=reference_reads,
+        weights=stated.get("weights"),
     )
     if strict:
         _refuse_unformed_asks(made)
@@ -1163,6 +1363,9 @@ def _report(
     if drawn.selection_rho:
         spent = f"{release.decimal_text(drawn.selection_rho)} choosing the cliques, " + spent
     say(f"Privacy loss: rho {total} in all (zero-concentrated): {spent}.", soft_wrap=True)
+    budget = budget_words(plan)
+    if budget is not None:
+        say(budget, soft_wrap=True)
     epsilon = release.epsilon_at_delta(plan.rho)
     say(
         f"For information, rho {total} is epsilon {epsilon} at delta {release.DELTA_TEXT} "

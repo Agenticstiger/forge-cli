@@ -1659,6 +1659,8 @@ def _asked_classes(request: Any) -> Tuple[str, ...]:
     A reader older than request format 1-4-0 has no classes to name, and a request it accepts
     holds no weights, so it gives none.
     """
+    if not hasattr(request, "weights"):
+        return ()
     try:
         from flux_stats.request import asked_classes
     except ImportError:

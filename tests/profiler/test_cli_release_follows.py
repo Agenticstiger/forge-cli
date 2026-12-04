@@ -421,3 +421,45 @@ def test_cliques_and_ranks_of_a_reached_table_are_released_and_drawn_again(
     (rich_workspace / "account.profile.json").unlink()
     assert main(_again()) == 0
     assert (rich_workspace / "account.profile.json").read_bytes() == written
+
+
+# ---------------------------------------------------------------------------
+# Weights
+# ---------------------------------------------------------------------------
+
+
+def test_a_follows_release_splits_rho_by_the_request_weights_and_draws_again(
+    workspace, registry, capsys
+):
+    path = workspace / "billing.profile-request.yml"
+    asked = yaml.safe_load(path.read_text(encoding="utf-8"))
+    asked["_schemaURL"] = asked["_schemaURL"].replace("1-2-0", "1-4-0")
+    asked["weights"] = {"columns": 1, "linked": 1, "relationships": 2}
+    path.write_text(yaml.safe_dump(asked, sort_keys=False), encoding="utf-8")
+    assert main(_argv()) == 0
+    out = _out(capsys)
+    assert (
+        "Budget by class (the request's weights): columns rho 0.25, linked rho 0.25, "
+        "relationships rho 0.5." in out
+    )
+    written = (workspace / "account.profile.json").read_bytes()
+    _read(written)
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    by_class = {"relationship": "relationships", "link": "linked"}
+    totals = {}
+    for entry in stored["tables"]:
+        name = by_class.get(entry.get("kind"), "columns")
+        totals.setdefault(name, set()).add(entry["share"])
+    assert all(len(shares) == 1 for shares in totals.values())
+    rho = {each["class"]: Fraction(each["rho"]) for each in stored["weights"]["classes"]}
+    spent = Fraction(0)
+    for name, (share,) in totals.items():
+        count = sum(1 for e in stored["tables"] if by_class.get(e.get("kind"), "columns") == name)
+        assert Fraction(share) * count <= rho[name]
+        spent += Fraction(share) * count
+    assert spent <= 1
+    shares = {Fraction(block["privacyLoss"]["rho"]) for block in _blocks(json.loads(written))}
+    assert shares == {Fraction(share) for (share,) in totals.values()}
+    (workspace / "account.profile.json").unlink()
+    assert main(_again()) == 0
+    assert (workspace / "account.profile.json").read_bytes() == written
