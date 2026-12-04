@@ -724,8 +724,8 @@ jobs:
           # The tests that run the history release's audits at their full size: the default test
           # run skips them (tests/profiler/_audits.py).
           FLUID_PROFILE_AUDITS: "1"
-        # One worker per core, a module to a worker, as the test matrix runs.
-        run: python -m pytest tests/profiler -q -p no:randomly -n auto --dist loadscope
+        # One worker per core, test by test, so no module chains its slow tests onto one worker.
+        run: python -m pytest tests/profiler -q -p no:randomly -n auto --dist load
 
   # ──────────────────────────────────────────────────────────────
   # fluid privacy-audit's membership inference check, with the [audit] extra

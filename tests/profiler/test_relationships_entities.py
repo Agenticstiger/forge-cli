@@ -30,7 +30,7 @@ from fluid_build.profiler._stats import (
     load_backend,
 )
 from fluid_build.profiler.runner import CHILDREN_EDGES, ExposeSource, ProfileError, profile_exposes
-from tests.profiler._audits import needs_audits
+from tests.profiler._audits import FULL_AUDITS
 
 pytestmark = pytest.mark.unit
 
@@ -39,12 +39,9 @@ pytestmark = pytest.mark.unit
 def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tracked column here fails the rule, and its audits read their whole budget before
     withholding it whole. These tests read something else, so the column is withheld whole
-    without the audits, as it is after them. One test below runs the release in full."""
-    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
-
-
-#: The release, as the test that runs it in full puts it back.
-_RELEASE = history._released_entries
+    without the audits, as it is after them; the profiler's own job runs them."""
+    if not FULL_AUDITS:
+        monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
 
 
 pytest.importorskip("flux_stats.profile")
@@ -255,25 +252,6 @@ def test_children_are_counted_per_entity_and_not_per_version(tmp_path):
     assert group["binCounts"][:3] == [20, 30, 20]
     (counted,) = result.relationships
     assert counted.relationship.name == "station" and counted.cells == 7
-
-
-@needs_audits
-def test_children_are_counted_per_entity_beside_a_tracked_history_through_the_full_release(
-    tmp_path, monkeypatch
-):
-    released: List[str] = []
-
-    def counted(context: Any, column: Any, *args: Any, **kwargs: Any) -> Any:
-        released.append(column.name)
-        return _RELEASE(context, column, *args, **kwargs)
-
-    monkeypatch.setattr(history, "_released_entries", counted)
-    result = _profile(tmp_path)
-    assert released  # the stations' tracked columns went through the release and its audits
-    assert not result.relationships_left_out
-    (statistic,) = _entry(result)["statistics"]
-    (group,) = statistic["groups"]
-    assert group["k"] == STATIONS
 
 
 def test_the_audit_is_given_the_entities_and_their_children(tmp_path, monkeypatch):

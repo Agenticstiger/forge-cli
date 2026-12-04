@@ -77,7 +77,6 @@ import pytest
 
 from fluid_build.profiler import disclosure, history, runner, sources
 from fluid_build.profiler._stats import load_backend
-from tests.profiler._audits import needs_audits
 
 pytestmark = [pytest.mark.unit, pytest.mark.slow]
 
@@ -1052,12 +1051,14 @@ def _audit_universe(universe: Universe, monkeypatch: pytest.MonkeyPatch) -> None
         assert done["mutants"][mutant], f"the {mutant} mutant gives no count away"
 
 
-@needs_audits
+@needs_full
+@pytest.mark.timeout(1800)
 def test_d1_a_tracked_column_pins_no_count_when_zeros_are_disclosive(monkeypatch):
     _audit_universe(D1, monkeypatch)
 
 
-@needs_audits
+@needs_full
+@pytest.mark.timeout(1800)
 def test_d1_a_tracked_column_pins_no_count_under_a_cap_inside_its_chains(monkeypatch):
     # The public cap at two, below the chains of three: a world with one is withheld whole, and a
     # reader of a released column knows that none holds three versions.
@@ -1065,7 +1066,8 @@ def test_d1_a_tracked_column_pins_no_count_under_a_cap_inside_its_chains(monkeyp
     _audit_universe(replace(D1, mutants=()), monkeypatch)
 
 
-@needs_audits
+@needs_full
+@pytest.mark.timeout(1800)
 def test_d2_a_tracked_column_pins_no_count_over_two_levels_of_chains_of_two(monkeypatch):
     _audit_universe(D2, monkeypatch)
 
