@@ -19,10 +19,19 @@ from typing import Any, Dict
 import pytest
 
 from fluid_build.forge_datamodel.privacy_policy import PolicyBroken, read_policy
-from fluid_build.profiler import disclosure, policy, runner
+from fluid_build.profiler import disclosure, history, policy, runner
 from tests.profiler import _library as library
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tracked column here fails the rule, and its audits read their whole budget before
+    withholding it whole. These tests read something else, so the column is withheld whole
+    without the audits, as it is after them."""
+    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
+
 
 BRANCHES = library.keys(12)
 MEMBERS = library.spread(BRANCHES, [20] * 12)

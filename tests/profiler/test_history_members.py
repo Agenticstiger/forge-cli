@@ -336,6 +336,7 @@ def test_a_marked_column_whose_zero_cells_disclose_withholds_them_with_no_note(t
     assert f"history of {TABLE}.tier" not in dict(result.not_measured)
 
 
+@needs_audits
 def test_a_marked_column_where_every_membership_ends_marked_is_withheld_whole(tmp_path):
     # Every last version holds the marked value, so the entities beside the marked records bound
     # the last versions at every other level below minimumCell: no count is released.
@@ -726,6 +727,7 @@ def _yearly_cohorts(later: Dict[int, int]) -> List[Dict[str, Any]]:
 
 
 @pytest.mark.parametrize("renewed_in_2021", [3, 0])
+@needs_audits
 def test_a_small_cell_of_later_versions_starts_is_not_formed_from_the_first_starts(
     tmp_path, renewed_in_2021
 ):
@@ -770,6 +772,7 @@ def test_the_later_versions_starts_are_a_series_the_first_starts_link():
     assert ("L", 0, 1) not in fewer and ("L", 0, 3) in fewer
 
 
+@needs_audits
 def test_first_starts_stay_published_where_every_entity_has_one_version(tmp_path, monkeypatch):
     # With one version each, no later version starts: L is 0 at every edge, which the versions per
     # entity already show, so a reader forms no cell of it that the first starts reveal.

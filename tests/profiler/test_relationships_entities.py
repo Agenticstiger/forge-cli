@@ -16,8 +16,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
+from fluid_build.profiler import history, runner, sources
 from fluid_build.profiler import request as asked_for
-from fluid_build.profiler import runner, sources
 from fluid_build.profiler._stats import (
     Request,
     RequestColumn,
@@ -32,6 +32,15 @@ from fluid_build.profiler._stats import (
 from fluid_build.profiler.runner import CHILDREN_EDGES, ExposeSource, ProfileError, profile_exposes
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tracked column here fails the rule, and its audits read their whole budget before
+    withholding it whole. These tests read something else, so the column is withheld whole
+    without the audits, as it is after them."""
+    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
+
 
 pytest.importorskip("flux_stats.profile")
 
