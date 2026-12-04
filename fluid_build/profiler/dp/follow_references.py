@@ -185,6 +185,8 @@ def form(
         return FollowReferences(candidates=ordered, barred=barred, parents=parents)
     plans, reads, unread = _read_candidates(contract, ordered, reader)
     read = {plan.expose_id for plan in plans}
+    from fluid_build.profiler import policy
+
     forms = references.form_references(
         references.Stage(
             exposes,
@@ -193,6 +195,7 @@ def form(
             [each for each in counting if each.parent in read],
             backend,
             {},
+            policy.withheld_columns(policy.policy_of(contract), contract),
         )
     )
     return FollowReferences(

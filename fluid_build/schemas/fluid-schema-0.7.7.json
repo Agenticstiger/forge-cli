@@ -8782,7 +8782,7 @@
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
-      "description": "NEW in v0.7.7 (preview): The owner's privacy rules for releases of this product's records. Each member tightens a default, except `formalDpRequired: false`, which opts in to an output-checked release. The rules name exposes and columns only, never a count of records. fluid validate checks the exposes and columns the block names; fluid profile does not read the block yet.",
+      "description": "NEW in v0.7.7 (preview): The owner's privacy rules for releases of this product's records. Each member tightens a default, except `formalDpRequired: false`, which opts in to an output-checked release. The rules name exposes and columns only, never a count of records. fluid validate checks the exposes and columns the block names. fluid profile enforces it, refusing a release that breaks a rule before any record is read, and fluid privacy-audit holds an audit of the product to its default thresholds or stricter.",
       "properties": {
         "unit": {
           "type": "object",

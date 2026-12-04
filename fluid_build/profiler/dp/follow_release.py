@@ -679,6 +679,18 @@ def plan_follow_release(
     it is named and its key left out), or asked of *read_reference*, which gives the named columns
     of a table's records or ``None``. With neither, no key is followed into a public table.
     """
+    from fluid_build.profiler import policy
+
+    # The contract's privacy block holds a library caller to it as it holds the command.
+    policy.check_release(
+        policy.policy_of(contract),
+        rho=rho,
+        unit=unit,
+        unit_key=None,
+        release_table=None,
+        follows=True,
+        rederive=False,
+    )
     from fluid_build.profiler import request as asked_for
 
     check_rho_ceiling(rho)

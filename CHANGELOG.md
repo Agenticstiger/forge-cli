@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the owner's explicit opt-in to an output-checked release. `fluid validate`
   checks that every expose and column the block names is declared, that a sensitive column is
   listed once and that `maxRho` is not NaN, and tells a 0.7.6 contract that uses the block to declare 0.7.7. `fluid profile`
-  does not read the block yet.
+  and `fluid privacy-audit` enforce it (below).
 - **`fluid privacy-audit` checks synthetic records against the records they were made from.**
   It runs where the records live and writes the checks as the audit entries of a privacy
   statement: each with its tool, metric, value, threshold, `passesWhen` and result, a value
@@ -129,6 +129,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Exit 0 when every check passed, 2 when one failed (the file is still written: a failed check
     is stated), 1 on a refusal. No row count, value or seed appears in the output, a log, an
     error or the file; a refusal names a column and a row.
+- **`fluid profile` and `fluid privacy-audit` enforce the contract's `privacy` block.** Every
+  refusal comes before any record is read and names the block's member and the flag, never a
+  count of records.
+  - An output-checked profile needs two opt-ins when the contract has the block: the data
+    owner's `formalDpRequired: false`, which permits it, and `--allow-non-dp-release`, which asks
+    for it; the report names both. A block that leaves `formalDpRequired` out, or sets it true,
+    refuses the profile (`profile_policy_needs_formal_privacy`) whatever the flags say. A
+    contract without the block keeps the `--allow-non-dp-release` opt-in alone.
+  - An `--env` overlay that changes, adds or removes the block is refused
+    (`profile_privacy_policy_overlay`, `privacy_audit_privacy_policy_overlay`): only the contract
+    itself sets it. So is one that takes away a tie to a listed column while leaving the block
+    alone, such as a rewritten relationship key. `fluid bundle --env` refuses such an overlay
+    before it writes (`bundle_privacy_policy_overlay`), and a profile of a bundle built with an
+    environment is refused when the contract carries the block, since the merged overlay cannot
+    be told from the contract's own.
+  - `minimumCell` raises the output check's threshold of 10: the document states the raised
+    rule under the name `contract-privacy`.
+  - A sensitive column is taken out of the contract the output-checked profile is planned from,
+    so no statistic, relationship, fact, consumer query, history or table released whole reads
+    it; the report names the columns the block leaves out, an ask that reads one is not measured,
+    and a fidelity block (`--bundle`) that names one is refused naming the block. An expose whose
+    every column is sensitive is refused (`profile_policy_withholds_every_column`). A column the
+    contract ties to a sensitive one is withheld with it, and named: the other side of a
+    relationship key, a column a relationship's `sharedColumns` copies, the columns that carry
+    one `sharedAttribute`, the other end of a validity chain, the entity's `lifecycle.activation`
+    column and the window's start, the `to` columns of a functional dependency whose `from`
+    column is listed (and the reverse with `bothWays`), the target of a `derive` that reads it
+    (an expression that cannot be read counts as reading every column of the expose and of the
+    exposes its relationships reach), and the column a bare `derive` or a named aggregate
+    copies. Correlation the contract does not declare is not followed. A public
+    table that holds a sensitive column is never copied whole, by an output-checked profile or
+    by a private release that follows a key into it.
+  - A private release above `maxRho` is refused (`profile_release_rho_above_policy`), and so is
+    one re-derived from a record that states more. When the block names `unit`, a release names
+    that expose as `--privacy-unit` (`profile_release_unit_not_policy`); when it also names a
+    `key`, the release takes the unit's own rows by `--unit-key` with that one column. Without a
+    key, a unit of several rows of the expose, or one that follows its child rows, is taken: it
+    is larger than one row. The release planners hold a library caller to the same limits.
+  - `fluid privacy-audit` of a contract with the block refuses a `--threshold` above the check's
+    default (`privacy_audit_threshold_weaker_than_policy`); a lower one is taken. Without the
+    block a threshold stays the operator's choice.
+  - A block that cannot be enforced as written (a member the schema does not have, a value of
+    the wrong type or range, an expose or column the contract does not declare) refuses the
+    profile (`profile_privacy_policy_invalid`) and the audit
+    (`privacy_audit_privacy_policy_invalid`).
 
 ### Changed
 

@@ -491,6 +491,33 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         sys.stderr.write(f"❌ Compilation failed: {e}\n")
         return 1
 
+    # The overlay is merged into the bundle for good, so a change to the contract's privacy
+    # block (the data owner's rules for a release, which only the contract itself sets) is
+    # refused here, before anything is written.
+    if env:
+        from fluid_build.cli import _privacy_overlay
+
+        try:
+            base, _ = materialize_contract(
+                contract_path, None, logger, compile_logger=_compile_logger
+            )
+        except Exception as e:
+            sys.stderr.write(f"❌ Compilation failed: {e}\n")
+            return 1
+        if _privacy_overlay.block_changed(base, compiled):
+            raise CLIError(
+                1,
+                "bundle_privacy_policy_overlay",
+                {
+                    "detail": (
+                        f"--env {env} changes the contract's privacy block, which only the "
+                        "contract itself sets"
+                    ),
+                    "next": "move the change into the contract's own privacy block, or leave "
+                    "--env out",
+                },
+            )
+
     # The loader logs a warning the block took at DEBUG only: say it here, once.
     for warning in overlay_warnings:
         logger.warning("%s", warning.message, extra={"event": warning.event})

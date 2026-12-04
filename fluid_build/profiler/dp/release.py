@@ -830,6 +830,18 @@ def plan_release(
     Every refusal that does not need a record is made here: the unit, the table, what is
     released, the cells and the budget.
     """
+    from fluid_build.profiler import policy
+
+    # The contract's privacy block holds a library caller to it as it holds the command.
+    policy.check_release(
+        policy.policy_of(contract),
+        rho=rho,
+        unit=unit,
+        unit_key=None if unit_key is None else tuple(unit_key),
+        release_table=release_table,
+        follows=False,
+        rederive=False,
+    )
     check_rho_ceiling(rho)
     if clique_method not in selection.METHODS:
         raise _refuse(

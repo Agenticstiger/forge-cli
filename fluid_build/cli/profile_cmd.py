@@ -21,7 +21,8 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 COMMAND = "profile"
 
@@ -32,6 +33,19 @@ A profile leaves the data owner, so by default it is a release under differentia
 privacy (--privacy-unit, below). The output-checked profile this section describes
 holds no such guarantee: it is written only with --allow-non-dp-release, which the
 report names.
+
+A contract with a privacy block must also permit it: the output-checked profile
+is written only when the block says formalDpRequired: false, the data owner's
+opt-in, beside --allow-non-dp-release, and is refused otherwise, whatever the
+flags say. Its minimumCell raises the count threshold below (the rule is then
+named "contract-privacy"), and a column it lists in sensitiveColumns, or one the
+contract ties to it (a relationship key or shared column, a shared attribute,
+a validity chain or lifecycle activation, a dependency, a derive), is not
+profiled: nothing in the document reads it, and a public table that holds one is
+not published whole. A private release states at most its maxRho, for its unit.
+An --env overlay, or a bundle built with one, may not change the block or its ties. A refusal comes before any record is
+read.
+
 Several exposes of the data product go into one document: give each one its
 records as --source <exposeId>=<location> (and a database's table as --table
 <exposeId>=<table>); the document is then named after the contract's id.
@@ -385,7 +399,8 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         help=(
             "write the output-checked profile, which holds no differential privacy guarantee; "
             "without it, a profile is a private release (--privacy-unit) and a call without "
-            "one is refused before any record is read. Not with the private release's flags"
+            "one is refused before any record is read. Not with the private release's flags. "
+            "A contract with a privacy block must also permit it with formalDpRequired: false"
         ),
     )
     from fluid_build.cli import _profile_release
@@ -464,11 +479,31 @@ def _refuse_without_formal_privacy(args: argparse.Namespace) -> None:
         )
 
 
-def _refuse_non_dp_unless_allowed(args: argparse.Namespace) -> None:
-    """Refuse the output-checked profile unless --allow-non-dp-release asks for it: a profile
-    leaves the data owner, so it is a release under differential privacy by default."""
+#: The opt-in an output-checked profile is written under, as the report names it.
+_FLAG_OPT_IN = "--allow-non-dp-release"
+_BOTH_OPT_IN = (
+    "--allow-non-dp-release, which the contract's privacy.formalDpRequired: false permits"
+)
+
+
+def _refuse_non_dp_unless_allowed(args: argparse.Namespace, contract: Any) -> str:
+    """Refuse the output-checked profile unless it is opted in to; return the opt-in.
+
+    A profile leaves the data owner, so it is a release under differential privacy by default,
+    and --allow-non-dp-release asks for the output-checked profile instead. A contract with a
+    ``privacy`` block must also permit it: ``formalDpRequired: false`` is the owner's opt-in,
+    and anything else refuses the profile, whatever the flags say. Both are needed: the owner
+    permits, the operator asks.
+    """
+    from fluid_build.profiler import policy
+
+    try:
+        rules = policy.policy_of(contract)
+        policy.refuse_output_checked(rules)
+    except policy.PolicyRefused as exc:
+        raise _as_refusal(exc, args.source) from None
     if getattr(args, "allow_non_dp_release", False):
-        return
+        return _FLAG_OPT_IN if rules is None else _BOTH_OPT_IN
     raise _refusal(
         "profile_needs_formal_privacy",
         "a profile leaves the data owner, so it is a release under differential privacy "
@@ -536,7 +571,14 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 "next": "give --request, or leave --row-floor out",
             },
         )
-    _refuse_non_dp_unless_allowed(args)
+    contract_path = validate_cli_path(args.contract, mode="read", file_type="contract")
+    if getattr(args, "request", None) is not None:
+        try:
+            asked_for.refuse_bundle_contract(contract_path)
+        except runner.ProfileError as exc:
+            raise _as_refusal(exc, args.source) from None
+    contract = load_contract_with_overlay(str(contract_path), args.env, logger)
+    privacy = _privacy_gate(args, contract_path, contract, logger)
     try:
         backend = _stats.load_backend()
     except _stats.StatisticsUnavailable as exc:
@@ -549,11 +591,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             },
         ) from None
 
-    contract_path = validate_cli_path(args.contract, mode="read", file_type="contract")
     bundle_dir = _bundle_dir(args.bundle)
     request_file = getattr(args, "request", None)
     asked, digest_matched = _read_request(args, request_file, contract_path, backend)
-    contract = load_contract_with_overlay(str(contract_path), args.env, logger)
     try:
         if asked is not None:
             exposes = _request_sources(contract, asked, args.source, args.table)
@@ -604,6 +644,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         out,
         answered_block=blocks is not None,
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
+        privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
     _report_timings(cprint_literal, result, timings)
     return 0
@@ -1013,6 +1054,116 @@ def _named_partly(statistics: Any) -> List[str]:
     ]
 
 
+class _Privacy(NamedTuple):
+    """What the contract's privacy block decided for an output-checked profile."""
+
+    #: The opt-in the profile is written under, as the report names it.
+    opt_in: str
+    #: Why each ``(exposeId, column)`` is left out, as ``policy.withheld_reasons`` says it.
+    reasons: Mapping[Tuple[str, str], str] = MappingProxyType({})
+    #: The exposes the profile reads, in order.
+    exposes: Tuple[str, ...] = ()
+
+
+def refuse_policy_overlay(
+    event_prefix: str, env: Optional[str], contract_path: Any, contract: Any, logger: Any
+) -> None:
+    """Refuse an ``--env`` overlay that changes, adds or removes the ``privacy`` block, or that
+    takes away a tie to a column the block lists.
+
+    The block is the data owner's rules for a release, so only the contract itself sets it: an
+    overlay that rewrote it could loosen it (``formalDpRequired``, ``sensitiveColumns``), and
+    one that rewrote a relationship's ``fromColumns`` could publish a column the block would
+    have withheld. A bundle holds its overlay already merged, so one built with an environment
+    whose contract carries the block is refused: what the overlay changed cannot be told.
+    """
+    from fluid_build.cli import _privacy_overlay as overlay
+
+    event = f"{event_prefix}_privacy_policy_overlay"
+    nothing = {"read": "nothing: no record was read"}
+    built = overlay.bundle_built_with_env(contract_path)
+    if built is not None and isinstance(contract, Mapping) and "privacy" in contract:
+        raise _refusal(
+            event,
+            f"the bundle was built with --env {built}, which merged an overlay the bundle does "
+            "not record, and the contract carries a privacy block that only the contract "
+            "itself sets",
+            {
+                **nothing,
+                "next": "bundle the contract without --env, or profile the contract itself",
+            },
+        )
+    if not env:
+        return
+    from fluid_build._contract_loader import load_contract_with_overlay
+
+    base = load_contract_with_overlay(str(contract_path), None, logger)
+    if overlay.block_changed(base, contract):
+        raise _refusal(
+            event,
+            f"--env {env} changes the contract's privacy block, which only the contract itself "
+            "sets",
+            {
+                **nothing,
+                "next": "move the change into the contract's own privacy block, or leave --env out",
+            },
+        )
+    dropped = overlay.withholding_dropped(base, contract)
+    if dropped is not None:
+        raise _refusal(
+            event,
+            f"--env {env} takes away what ties {dropped} to a column the contract's privacy "
+            "block lists, so the overlay would publish it",
+            {
+                **nothing,
+                "next": "leave the tie in the contract, or leave --env out",
+            },
+        )
+
+
+def _privacy_gate(
+    args: argparse.Namespace, contract_path: Any, contract: Any, logger: Any
+) -> _Privacy:
+    """The contract's privacy block, applied before anything else is read: an overlay that
+    changes it is refused, the output-checked profile needs its opt-ins, and the columns it
+    leaves out are named."""
+    refuse_policy_overlay("profile", args.env, contract_path, contract, logger)
+    opt_in = _refuse_non_dp_unless_allowed(args, contract)
+    from fluid_build.profiler import policy
+
+    return _Privacy(opt_in, policy.withheld_reasons(policy.policy_of(contract), contract))
+
+
+def _report_privacy(say: Any, privacy: _Privacy) -> None:
+    """The opt-in, then the columns the privacy block leaves out: those it lists, then those
+    the contract ties to them."""
+    from fluid_build.forge_datamodel.privacy_policy import SENSITIVE_REASON
+
+    say(
+        f"Released without differential privacy ({privacy.opt_in}): the output checks "
+        "alone stand between the records and this profile.",
+        soft_wrap=True,
+    )
+    named = sorted(
+        (why != SENSITIVE_REASON, f"{expose_id}.{column}")
+        for (expose_id, column), why in privacy.reasons.items()
+        if expose_id in privacy.exposes
+    )
+    listed = [name for tied, name in named if not tied]
+    tied = [name for tied, name in named if tied]
+    if not named:
+        return
+    text = ", ".join(listed)
+    if tied:
+        follows = f"tied to them by the contract: {', '.join(tied)}"
+        text = f"{text}, and {follows}" if text else follows
+    say(
+        "Left out under the contract's privacy block (sensitiveColumns): "
+        f"{text}; an ask that reads one is not measured.",
+        soft_wrap=True,
+    )
+
+
 def _report(
     say: Any,
     result: Any,
@@ -1020,17 +1171,16 @@ def _report(
     *,
     answered_block: bool = False,
     request: Optional[Tuple[str, Optional[bool]]] = None,
+    privacy: Optional["_Privacy"] = None,
 ) -> None:
     """Tell the owner what the document holds, then print the pin.
 
     A profile of several exposes names each line about a table by its expose. *request* is
-    the file name of the request the profile answers and whether its contract digest matched.
+    the file name of the profile request it answers and whether its contract digest matched;
+    *privacy* is the opt-in the profile is written under and the columns the contract's
+    privacy block leaves out (:func:`_report_privacy`).
     """
-    say(
-        "Released without differential privacy (--allow-non-dp-release): the output checks "
-        "alone stand between the records and this profile.",
-        soft_wrap=True,
-    )
+    _report_privacy(say, privacy or _Privacy(_FLAG_OPT_IN))
     if request is not None:
         say(
             f"The profile answers the request {request[0]}: "
