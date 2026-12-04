@@ -321,6 +321,35 @@ LIBRARY = (
 MARKED = {"endMarker": {"column": "status", "value": "CLOSED"}}
 
 
+def _passing_gym() -> List[Dict[str, Any]]:
+    chains = [chain for chain in GYM if chain[0] != ("plus", "premium")]
+    chains.append((("plus", "premium"), 30))
+    return _rows("plan", chains)
+
+
+def _withheld_whole(entry: Dict[str, Any]) -> bool:
+    groups = [*entry["initial"]["groups"], *entry["transitions"]["groups"]]
+    return all(group["status"] != "F" for group in groups)
+
+
+def test_audits_used_up_before_the_first_count_withhold_both_members_whole(tmp_path, monkeypatch):
+    # A table every count of which passes, so that only the budget decides: with none, the audits
+    # stop before the first count and both members are withheld whole.
+    monkeypatch.setattr(cell_suppression, "MOST_WORK", 0)
+    result = _profile(tmp_path, _contract("plan", PLANS), _passing_gym())
+    assert _withheld_whole(result.document["tables"][TABLE]["history"]["columns"]["plan"])
+
+
+def test_an_integer_program_that_ends_unsolved_withholds_both_members_whole(tmp_path, monkeypatch):
+    def unsolved(*args: Any, **kwargs: Any) -> Any:
+        raise cell_suppression.SolverFailure("the program ended unsolved")
+
+    monkeypatch.setattr(cell_suppression._Solver, "table", unsolved)
+    monkeypatch.setattr(cell_suppression, "_MEMO", type(cell_suppression._MEMO)())  # solve afresh
+    result = _profile(tmp_path, _contract("plan", PLANS), _passing_gym())
+    assert _withheld_whole(result.document["tables"][TABLE]["history"]["columns"]["plan"])
+
+
 def test_an_end_marker_column_publishes_its_moves_with_none_out_of_the_marked_level(tmp_path):
     rows = _rows("status", LIBRARY)
     result = _profile(tmp_path, _contract("status", STATUSES, lifecycle=MARKED), rows)
