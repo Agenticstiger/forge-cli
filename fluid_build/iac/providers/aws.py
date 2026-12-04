@@ -872,6 +872,8 @@ class AwsIacPlugin:
         # carry by value. See :func:`_wire_aws_deps`.
         _wire_aws_deps(resources, cid)
         _stamp_attribution(resources, attribution)
+        # An unset operator setting is refused last, after every refusal the contract decides.
+        spark.raise_deferred()
         return resources
 
     def emit_data(
@@ -930,7 +932,9 @@ class AwsIacPlugin:
         _emit_existing_key_data(data, storage)
         emit_schema_registry_data(data, contract, cid)
         # The data half of the same Spark blocks: policy documents, MSK and EKS lookups.
-        aws_ingest.merge(data, aws_ingest.spark_blocks(contract, cid).data)
+        spark = aws_ingest.spark_blocks(contract, cid)
+        aws_ingest.merge(data, spark.data)
+        spark.raise_deferred()
         return data
 
     def credential_env(self, env: Mapping[str, str]) -> Dict[str, str]:

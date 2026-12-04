@@ -614,6 +614,57 @@ def test_the_aws_unset_jar_prefix_refusal_is_listed():
     assert aws_glue_jars.JARS_URL_ENV in needs
 
 
+def _aws_glue_avro_contract(monkeypatch) -> Dict[str, Any]:
+    """A Glue build that decodes Confluent Avro, with every operator list set but the jar
+    prefix: the one setting left for apply."""
+    from test_iac_aws_spark_infra import CONTRACT
+
+    from fluid_build.streaming.policy import HOST_ALLOWLIST_ENV
+
+    registry = "aws-sm://commerce/registry-secret"  # pragma: allowlist secret
+    _spark_operator(monkeypatch)
+    monkeypatch.setenv(HOST_ALLOWLIST_ENV, "example.internal")
+    monkeypatch.setenv(
+        "FLUID_ACQUISITION_SECRET_REF_ALLOWLIST", f"{registry}@registry.example.internal"
+    )
+    document = copy.deepcopy(CONTRACT)
+    properties = document["builds"][0]["properties"]
+    spark = properties["parameters"]["spark"]
+    spark["runtime"] = "glue"
+    del spark["applicationId"]
+    properties["stream"]["format"] = "avro-confluent"
+    properties["stream"]["registry"] = {
+        "kind": "confluent",
+        "url": "https://registry.example.internal",
+        "auth": {"secretRef": registry},
+    }
+    return document
+
+
+def test_an_unset_aws_jar_prefix_alone_is_a_warning(tmp_path, capfd, monkeypatch, connects):
+    path = _write(tmp_path, _aws_glue_avro_contract(monkeypatch))
+    code, output = _plan(capfd, path, tmp_path / "plan.json")
+    assert code == 0, output
+    assert (tmp_path / "plan.json").exists()
+    assert "apply refuses unless FLUID_SPARK_GLUE_JARS_URL names the jar prefix" in output
+
+
+def test_a_hard_refusal_wins_over_an_unset_aws_jar_prefix(tmp_path, capfd, monkeypatch, connects):
+    document = _aws_glue_avro_contract(monkeypatch)
+    other = copy.deepcopy(document["exposes"][0])
+    other["exposeId"] = "order_returns"
+    other["binding"]["location"].update(
+        table="order_returns", path="iceberg/commerce/order_returns/", catalog="glu"
+    )
+    document["exposes"].append(other)
+    path = _write(tmp_path, document)
+    code, output = _plan(capfd, path, tmp_path / "plan.json")
+    assert code == 1, output
+    assert not (tmp_path / "plan.json").exists()
+    assert "unknown-iceberg-catalog" in output
+    assert "plan_emitter_refusal_depends_on_environment" not in output
+
+
 # ── refusals no operator list or variable clears ─────────────────────────────
 
 

@@ -102,6 +102,16 @@ class SparkBlocks:
     #: The ``aws_lakeformation_data_lake_settings`` data source that decides, at plan, whether
     #: a job role is granted its own table where the binding declares no lakeFormation block.
     lf_settings: Optional[str] = None
+    #: Refusals only the operator's environment clears (the jar prefix of a Glue Avro build).
+    #: The build goes on and the emit raises them last (:meth:`raise_deferred`), so that every
+    #: refusal the contract decides comes first: a check that reports the first refusal then
+    #: never calls a contract fixable by setting a variable while the contract is refused.
+    deferred: List[UnsupportedBindingError] = field(default_factory=list)
+
+    def raise_deferred(self) -> None:
+        """Raise the first refusal an unset operator setting caused, if there is one."""
+        if self.deferred:
+            raise self.deferred[0]
 
 
 def _escape(text: str) -> str:
@@ -594,18 +604,22 @@ def _glue_jars(blocks: SparkBlocks, b: _Build, bucket_ref: Any) -> Tuple[TofuExp
     except ValueError as exc:
         raise UnsupportedBindingError("spark-glue-jars-url", f"{b.where}: {exc}.", ()) from exc
     if location is None:
-        raise UnsupportedBindingError(
-            "spark-glue-jars-unset",
-            f"{b.where} decodes Confluent Avro on Glue, which ships no ABRiS: the job loads "
-            f"the pinned jars from the platform's prefix, and {aws_glue_jars.JARS_URL_ENV} "
-            "names none.",
-            (
-                f"Have the operator set {aws_glue_jars.JARS_URL_ENV}=s3://<bucket>/<prefix>/ "
-                "and upload the pinned jars there, each single-part with "
-                "--checksum-algorithm SHA256 (aws_glue_jars.AVRO_JARS lists them).",
-                "Or run the build on emr-serverless, which resolves its jars from Maven.",
-            ),
+        # Raised by the emit once every refusal the contract decides has been (SparkBlocks).
+        blocks.deferred.append(
+            UnsupportedBindingError(
+                "spark-glue-jars-unset",
+                f"{b.where} decodes Confluent Avro on Glue, which ships no ABRiS: the job loads "
+                f"the pinned jars from the platform's prefix, and {aws_glue_jars.JARS_URL_ENV} "
+                "names none.",
+                (
+                    f"Have the operator set {aws_glue_jars.JARS_URL_ENV}=s3://<bucket>/<prefix>/ "
+                    "and upload the pinned jars there, each single-part with "
+                    "--checksum-algorithm SHA256 (aws_glue_jars.AVRO_JARS lists them).",
+                    "Or run the build on emr-serverless, which resolves its jars from Maven.",
+                ),
+            )
         )
+        return ()
     uris = []
     for index, jar in enumerate(needed):
         name = f"{b.key}_jar_{index}"

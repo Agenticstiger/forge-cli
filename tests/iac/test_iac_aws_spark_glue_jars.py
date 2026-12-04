@@ -104,6 +104,36 @@ def test_an_avro_build_on_glue_needs_the_operators_jar_prefix():
     assert any(aws_glue_jars.JARS_URL_ENV in w for w in aws_identity.validation_warnings(contract))
 
 
+def test_a_refusal_the_contract_decides_comes_before_the_unset_jar_prefix():
+    # Only the operator's variable clears the jar prefix, so it is raised last: a check that
+    # reports the first refusal must not call a contract fixable by setting a variable when
+    # the contract itself is refused.
+    contract = glue(avro=True)
+    other = copy.deepcopy(contract["exposes"][0])
+    other["exposeId"] = "order_returns"
+    other["binding"]["location"].update(
+        table="order_returns", path="iceberg/commerce/order_returns/", catalog="glu"
+    )
+    contract["exposes"].append(other)
+    with pytest.raises(UnsupportedBindingError) as caught:
+        emit(contract)
+    assert caught.value.kind == "unknown-iceberg-catalog"
+    del contract["exposes"][1]["binding"]["location"]["catalog"]
+    with pytest.raises(UnsupportedBindingError) as caught:
+        emit(contract)
+    assert caught.value.kind == "spark-glue-jars-unset"
+
+
+def test_a_later_builds_refusal_comes_before_the_unset_jar_prefix():
+    contract = glue(avro=True)
+    clash = copy.deepcopy(contract["builds"][0])
+    clash["id"] = "ingest_orders"
+    contract["builds"].append(clash)
+    with pytest.raises(UnsupportedBindingError) as caught:
+        emit(contract)
+    assert caught.value.kind == "spark-build-id-clash"
+
+
 def test_a_malformed_prefix_is_refused(monkeypatch):
     monkeypatch.setenv(aws_glue_jars.JARS_URL_ENV, "https://example.com/jars/")
     with pytest.raises(UnsupportedBindingError) as caught:
