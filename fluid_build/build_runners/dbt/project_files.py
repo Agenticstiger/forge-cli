@@ -105,6 +105,35 @@ MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_PROJECT_BYTES = 128 * 1024 * 1024
 
 
+class _TypeName(str):
+    """The name of a value's type, shown as written (a ``repr`` adds no quotes)."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
+def _shown(value: Any) -> str:
+    """A configuration value for a message: text as it is, any other value by its type, so a
+    large nested value is never echoed."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return _TypeName("nothing")
+    if isinstance(value, bool):
+        return _TypeName("a boolean")
+    if isinstance(value, int):
+        return _TypeName("an integer")
+    if isinstance(value, float):
+        return _TypeName("a number")
+    if isinstance(value, Mapping):
+        return _TypeName("a mapping")
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return _TypeName("a list")
+    return _TypeName(f"a value of type {type(value).__name__}")
+
+
 class DbtProjectFilesError(ValueError):
     """A dbt project whose files cannot be read as one tree: what is wrong, and what to do."""
 
@@ -144,7 +173,9 @@ def select_project_files(project: Path, config: Mapping[str, Any]) -> ProjectSel
     for key, default in PATH_KEYS.items():
         used, entries = _path_entries(config, key, default)
         if entries is None:
-            selection.bad_paths.append((used, str(config.get(used)), "not a list of directories"))
+            selection.bad_paths.append(
+                (used, _shown(config.get(used)), "not a list of directories")
+            )
             continue
         for entry in entries:
             rel = PurePosixPath(entry)
@@ -232,7 +263,7 @@ def _output_dirs(
         value = config.get(key)
         value = default if value is None else value
         if not isinstance(value, str) or not value:
-            bad.append((key, str(value), "not a directory name"))
+            bad.append((key, _shown(value), "not a directory name"))
             continue
         if "{{" in value or "{%" in value:
             bad.append((key, value, _JINJA))
@@ -457,22 +488,23 @@ def binds_dbt_project(build: Mapping[str, Any]) -> bool:
 
     if not isinstance(build, Mapping):
         return False
-    engine, pattern = build.get("engine"), build.get("pattern")
+    engine = build.get("engine")
     repository = build.get("repository", "./")
-    properties = build.get("properties")
     if not isinstance(engine, str) or not isinstance(repository, str):
-        return False
-    if (pattern is not None and not isinstance(pattern, str)) or not isinstance(
-        properties if properties is not None else {}, Mapping
-    ):
         return False
     if "://" in repository or repository.strip().startswith("git@"):
         return False
     as_dict = dict(build)
     # A Databricks job's upload reads the project on disk whatever the build's pattern
-    # or inline SQL (``iac/providers/databricks_jobs.py``), so it is bound as any is.
+    # or inline SQL (``iac/providers/databricks_jobs.py``), so it is bound as any is,
+    # whatever the types of its pattern and properties.
     if is_databricks_job_build(as_dict):
         return True
+    pattern, properties = build.get("pattern"), build.get("properties")
+    if (pattern is not None and not isinstance(pattern, str)) or not isinstance(
+        properties if properties is not None else {}, Mapping
+    ):
+        return False
     if not is_dbt_build(as_dict) or is_embedded_sql_build(as_dict):
         return False
     return not is_externally_run_build(build)
@@ -511,7 +543,7 @@ def _read_build_project(
     from ...util.contract import is_databricks_job_build
     from .runner import resolve_dbt_project_path
 
-    repository = str(build.get("repository", "./"))
+    repository = _shown(build.get("repository", "./"))
     if "{{" in repository or "{%" in repository:
         raise DbtProjectFilesError(
             f"build {build_id!r}: repository {repository!r} is a template, so the dbt "
