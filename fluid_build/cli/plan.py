@@ -1329,7 +1329,6 @@ def _quiet_logger() -> logging.Logger:
 
 def _check_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) -> None:
     import copy
-    import re
 
     # Function-local: ``iac`` pulls every provider plugin, off the ``fluid --help`` cold path.
     from fluid_build.iac import get_iac_plugin
