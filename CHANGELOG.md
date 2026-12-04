@@ -323,6 +323,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and prints the model properties that keep the constraint (an enforced dbt contract listing
   each column with its data type, `not_null` on the required ones). The JSON report carries them
   as `dimensions.constraints.hint` and `dbt_model_yaml`. The check's grade is unchanged.
+- **Smaller CLI fixes around Databricks.** Each of these corrects a message or an order of
+  checks; none changes what a valid contract does.
+  - A Databricks job's dbt project upload sizes each file before reading it: a file over the
+    limit is refused unread, and a project over the file or byte cap stops at the first file
+    past it with one refusal.
+  - `fluid test --results-alert` checks the permissions of the nearest existing parent before it
+    makes a missing folder, so a refused folder is no longer left behind.
+  - The shared-folder refusal no longer advises taking edit rights away from the users groups,
+    which cannot work for `/Workspace/Shared`.
+  - A project dotenv file's ignored `DATABRICKS_HOST` over an operator's
+    `DATABRICKS_CONFIG_PROFILE` now says the profile can be unset for the run, with any other
+    Databricks credential the operator holds.
+  - `fluid doctor` no longer prints a period before the semicolon in the Databricks row, and a
+    preflight failure repeats only an upper-case API error code, as the failure `fluid diff`
+    prints for a table it cannot read does.
+  - A `dbt_project.yml` value that is not text is named by its type in refusals instead of
+    being echoed, and a Databricks job build is decided by its own rule before its pattern and
+    properties types are read.
 
 ### Security
 
