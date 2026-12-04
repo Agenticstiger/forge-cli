@@ -8,7 +8,7 @@ What is read, and what it costs:
 - **Columns**: ``GET /api/2.1/unity-catalog/tables/{catalog.schema.table}``, a
   metadata call that starts no compute. A 404 means the table does not exist.
   The contract's types go through the emitter's own FLUID → Databricks type
-  table (``engines/dbt/_types.sql_type``) and both sides through the
+  table (``util/type_table.sql_type``) and both sides through the
   provider's normaliser, so ``VARCHAR`` matches the ``string`` that
   ``fluid apply`` created.
 - **Row count and data-quality rules**: SQL on ``DATABRICKS_WAREHOUSE_ID``
@@ -292,7 +292,7 @@ class DatabricksValidationProvider(ValidationProvider):
     @staticmethod
     def _expected_fields(resource_spec: Dict[str, Any]) -> List[FieldSchema]:
         """The contract's columns, typed as ``fluid apply`` creates them."""
-        from fluid_build.engines.dbt._types import sql_type
+        from fluid_build.util.type_table import sql_type
 
         fields: List[FieldSchema] = []
         for col in expose_columns(resource_spec):

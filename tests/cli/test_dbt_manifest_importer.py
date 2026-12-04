@@ -348,6 +348,34 @@ class TestEveryContractValidates:
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+class TestDatabricksRuntimePlatform:
+    """A dbt build that writes a Databricks table names where it runs, or fluid validate
+    refuses it (``contract_dbt_runtime_platform``)."""
+
+    @staticmethod
+    def _import(tmp_path: Path, adapter: str) -> tuple[Dict[str, Any], Any]:
+        manifest = json.loads((FIXTURES / "manifest_v12.json").read_text(encoding="utf-8"))
+        manifest["metadata"]["adapter_type"] = adapter
+        path = tmp_path / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return DbtManifestImporter().import_to_contract(str(path))
+
+    def test_a_databricks_project_runs_on_this_machine_and_says_so(self, tmp_path):
+        from fluid_build.engines.dbt import _types
+
+        contract, report = self._import(tmp_path, "databricks")
+        build = contract["builds"][0]
+        assert build["execution"] == {"runtime": {"platform": "local"}}
+        assert _types.runtime_platform_unset_for_databricks(build, contract) is None
+        assert any("execution.runtime.platform is local" in note for note in report.notes)
+
+    @pytest.mark.parametrize("adapter", ["snowflake", "bigquery", "redshift", "duckdb"])
+    def test_another_adapter_gets_no_execution_block(self, tmp_path, adapter):
+        contract, report = self._import(tmp_path, adapter)
+        assert "execution" not in contract["builds"][0]
+        assert not any("runtime.platform" in note for note in report.notes)
+
+
 # ── legacy directory-scan routing (single dbt path, no fidelity split) ──
 
 

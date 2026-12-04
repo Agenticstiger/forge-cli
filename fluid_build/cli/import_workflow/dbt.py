@@ -475,6 +475,15 @@ def _assemble_bucket_contract(
     }
     if consumes:
         contract["consumes"] = consumes
+    if adapter == "databricks" and exposes:
+        # A dbt build that writes a Databricks table has to say where it runs, or fluid validate
+        # refuses it. "local" is what it did before: dbt on this machine, with the project's
+        # own profile. "databricks" would run it as a Databricks job instead.
+        contract["builds"][0]["execution"] = {"runtime": {"platform": "local"}}
+        report.notes.append(
+            "builds[0].execution.runtime.platform is local: dbt runs on this machine, with "
+            "the project's own profile; set it to databricks to run the build as a Databricks job"
+        )
     return contract
 
 

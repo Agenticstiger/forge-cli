@@ -62,6 +62,11 @@ def _contract(engine: str, platform: Optional[str] = None) -> Dict[str, Any]:
                 "pattern": "hybrid-reference",
                 "engine": engine,
                 "properties": {"model": "plantings"},
+                **(
+                    {"execution": {"runtime": {"platform": platform}}}
+                    if platform == "databricks"
+                    else {}
+                ),
             }
         ],
     }

@@ -20,6 +20,7 @@ import pytest
 
 from fluid_build.engines.dbt import _types
 from fluid_build.iac.providers import snowflake
+from fluid_build.util import type_table
 
 pytestmark = [pytest.mark.unit]
 
@@ -39,7 +40,7 @@ pytestmark = [pytest.mark.unit]
         ("varchar2(20)", "duckdb", "varchar(20)"),
         ("nvarchar2(20)", "snowflake", "varchar(20)"),
         ("nchar(1000)", "redshift", "varchar(1000)"),
-        ("bytea(10)", "redshift", "varchar(10)"),
+        ("bytea(10)", "redshift", "varbyte"),
         ("binary(16)", "snowflake", "binary(16)"),
         ("varchar(25)", "snowflake", "varchar(25)"),
         ("timestamp(3)", "snowflake", "timestamp_ntz(3)"),
@@ -53,12 +54,12 @@ pytestmark = [pytest.mark.unit]
     ],
 )
 def test_arguments_carry_over_only_within_their_family(declared, adapter, expected):
-    assert _types.sql_type(declared, adapter) == expected
+    assert type_table.sql_type(declared, adapter) == expected
 
 
 def test_a_length_too_long_for_int_is_not_parsed():
     huge = "9" * 5000
-    assert _types.sql_type(f"varchar({huge})", "snowflake") == f"varchar({huge})"
+    assert type_table.sql_type(f"varchar({huge})", "snowflake") == f"varchar({huge})"
 
 
 @pytest.mark.parametrize(
@@ -71,7 +72,7 @@ def test_a_length_too_long_for_int_is_not_parsed():
 )
 def test_snowflake_holds_any_json_value_and_the_cents_of_money(declared, dbt, iac):
     """OBJECT holds only a key-value map, and a bare NUMBER is NUMBER(38,0)."""
-    assert _types.sql_type(declared, "snowflake") == dbt
+    assert type_table.sql_type(declared, "snowflake") == dbt
     assert snowflake._sf_type(declared) == iac
 
 
@@ -112,7 +113,7 @@ def test_an_integer_column_gets_no_precision_warning_on_snowflake():
     ],
 )
 def test_a_decimal_keeps_only_a_precision_and_scale_its_adapter_holds(declared, adapter, expected):
-    assert _types.sql_type(declared, adapter) == expected
+    assert type_table.sql_type(declared, adapter) == expected
 
 
 @pytest.mark.parametrize(
@@ -130,7 +131,7 @@ def test_a_decimal_keeps_only_a_precision_and_scale_its_adapter_holds(declared, 
     ],
 )
 def test_a_decimal_its_adapter_cannot_take_is_named_with_the_reason(declared, adapter, why):
-    problem = _types.decimal_argument_problem(declared, adapter)
+    problem = type_table.decimal_argument_problem(declared, adapter)
     assert problem is not None
     assert why in problem[0] and problem[1].startswith("Declare decimal(p")
 
@@ -153,7 +154,7 @@ def test_a_decimal_its_adapter_cannot_take_is_named_with_the_reason(declared, ad
     ],
 )
 def test_a_held_decimal_a_bare_one_or_another_type_is_no_problem(declared, adapter):
-    assert _types.decimal_argument_problem(declared, adapter) is None
+    assert type_table.decimal_argument_problem(declared, adapter) is None
 
 
 def test_the_bigquery_fallback_drops_what_the_emitter_refuses():
@@ -163,8 +164,11 @@ def test_the_bigquery_fallback_drops_what_the_emitter_refuses():
 
     outcome = _bq_outcome("decimal(2,5)")
     assert outcome.target is None
-    assert _types.sql_type("decimal(2,5)", "bigquery") == "numeric"
-    assert _types.decimal_argument_problem("decimal(2,5)", "bigquery") == (outcome.why, outcome.fix)
+    assert type_table.sql_type("decimal(2,5)", "bigquery") == "numeric"
+    assert type_table.decimal_argument_problem("decimal(2,5)", "bigquery") == (
+        outcome.why,
+        outcome.fix,
+    )
 
 
 def test_dbt_refuses_a_column_type_it_would_write_into_a_skeleton_model():
