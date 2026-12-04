@@ -1,0 +1,195 @@
+# CLI timing: the fluid commands a user runs most, timed on a Linux runner against a base
+# revision (the latest v* tag by default), with pyperf's command benchmark (a fresh process per
+# value, a warm-up, the spread). Both trees are installed side by side and timed alternately,
+# base first and then head first, so drift on the runner falls on both. Also measures the wall
+# time and peak memory of `fluid profile` on a wide table of DATE columns.
+#
+# tests/perf/test_startup_budget.py holds the absolute budgets of the cold path and gates in
+# ci.yml; here it runs on both trees so its module counts read as head against base, beside the
+# timings. This workflow measures and reports, in the job summary and an artifact; it does not
+# gate. It runs on request and on a pull request that touches the cold path or the commands it
+# times. Not on a schedule, and not a required check.
+
+name: CLI timing
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - fluid_build/__init__.py
+      - fluid_build/__main__.py
+      - fluid_build/cli/**
+      - fluid_build/schema_manager.py
+      - fluid_build/profiler/**
+      - pyproject.toml
+      - tests/perf/test_startup_budget.py
+      - .github/workflows/cli-timing.yml
+  workflow_dispatch:
+    inputs:
+      base_rev:
+        description: "Base revision to compare with (empty: the latest v* tag)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  PYTHONUNBUFFERED: "1"
+  FLUID_FORGE_NO_WELCOME: "1"
+  FLUID_FORGE_NO_PICKER: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  VECLIB_MAXIMUM_THREADS: "1"
+  NUMEXPR_NUM_THREADS: "1"
+  POLARS_MAX_THREADS: "1"
+  RAYON_NUM_THREADS: "1"
+  PYPERF_VERSION: "2.11.0"
+  # pyperf starts each timed process with a cleaned environment; these pass through
+  KEEP_ENV: "FLUID_FORGE_NO_WELCOME,FLUID_FORGE_NO_PICKER,OMP_NUM_THREADS,MKL_NUM_THREADS,OPENBLAS_NUM_THREADS,VECLIB_MAXIMUM_THREADS,NUMEXPR_NUM_THREADS,POLARS_MAX_THREADS,RAYON_NUM_THREADS"
+
+jobs:
+  timing:
+    name: CLI timing against the base revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # the base revision is read from the tags and their history
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Check out the base revision beside the head
+        env:
+          BASE_REV: ${{ inputs.base_rev }}
+        run: |
+          if [ -z "$BASE_REV" ]; then
+            BASE_REV=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          fi
+          git rev-parse --verify --quiet "$BASE_REV^{commit}" > /dev/null
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_REV"
+          echo "BASE_REV=$BASE_REV" >> "$GITHUB_ENV"
+      - name: Install both trees and pyperf, each in its own environment
+        env:
+          PIP_TIMEOUT: "30"
+        run: |
+          command -v /usr/bin/time > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q time; }
+          python -m venv "$RUNNER_TEMP/v-head"
+          python -m venv "$RUNNER_TEMP/v-base"
+          python -m venv "$RUNNER_TEMP/v-pyperf"
+          "$RUNNER_TEMP/v-pyperf/bin/pip" install -q "pyperf==$PYPERF_VERSION"
+          "$RUNNER_TEMP/v-head/bin/pip" install -q -e ".[dev,local,profile]"
+          (cd "$RUNNER_TEMP/base" && "$RUNNER_TEMP/v-base/bin/pip" install -q -e ".[dev,local,profile]")
+      - name: A table of 200 DATE columns and 20,000 rows
+        run: |
+          mkdir -p "$RUNNER_TEMP/dates"
+          python - "$RUNNER_TEMP/dates" <<'PY'
+          import datetime as d, pathlib, random, sys
+          out, rng, base = pathlib.Path(sys.argv[1]), random.Random(7), d.date(2015, 1, 1)
+          names = [f"d{i:03d}" for i in range(200)]
+          with open(out / "events.csv", "w") as f:
+              f.write("event_id," + ",".join(names) + "\n")
+              for r in range(20000):
+                  days = (base + d.timedelta(days=rng.randrange(3650)) for _ in names)
+                  f.write(f"{r}," + ",".join(x.isoformat() for x in days) + "\n")
+          cols = "".join(f"          - name: {c}\n            type: date\n            required: false\n" for c in names)
+          (out / "contract.fluid.yaml").write_text(
+              "fluidVersion: 0.7.3\nkind: DataProduct\nid: bench.dates\nname: Dates benchmark\n"
+              "domain: bench\nmetadata:\n  owner:\n    team: bench\nexposes:\n  - exposeId: events\n"
+              "    kind: table\n    binding:\n      platform: local\n      format: csv\n      location:\n"
+              "        path: events.csv\n    contract:\n      schema:\n          - name: event_id\n"
+              "            type: integer\n            required: true\n" + cols
+          )
+          PY
+      - name: Time the commands, trees alternating
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          time_tree() {  # $1 label, $2 tree, $3 environment
+            local F="$3/bin/fluid" T="$2" O="$RUNNER_TEMP/out"
+            local -a names=(python_floor help validate_hello validate_c360 plan_c360 iac_aws)
+            local -a cmds=(
+              "$3/bin/python -c pass"
+              "$F --help"
+              "$F validate $T/fluid_build/templates/hello-world/contract.fluid.yaml"
+              "$F validate $T/fluid_build/templates/customer-360/contract.fluid.yaml"
+              "$F plan $T/fluid_build/templates/customer-360/contract.fluid.yaml --out $O/plan-$1.json"
+              "/usr/bin/env AWS_ACCOUNT_ID=123456789012 $F generate iac $T/examples/aws-s3-glue-athena/contract.fluid.yaml --out $O/iac-$1"
+            )
+            for i in "${!names[@]}"; do
+              # shellcheck disable=SC2086 # each command is a word list on purpose
+              "$RUNNER_TEMP/v-pyperf/bin/python" -m pyperf command -q -p 10 -n 1 -w 1 \
+                --inherit-environ "$KEEP_ENV" --append "$O/$1.json" --name "${names[$i]}" -- ${cmds[$i]} > /dev/null
+            done
+          }
+          time_tree base "$RUNNER_TEMP/base" "$RUNNER_TEMP/v-base"
+          time_tree head "$GITHUB_WORKSPACE" "$RUNNER_TEMP/v-head"
+          time_tree head "$GITHUB_WORKSPACE" "$RUNNER_TEMP/v-head"
+          time_tree base "$RUNNER_TEMP/base" "$RUNNER_TEMP/v-base"
+          {
+            echo "## CLI timing on $(nproc) CPUs: $BASE_REV against $(git rev-parse --short HEAD)"
+            echo
+            echo "The table lists the significant changes only; every command's numbers follow it."
+            echo
+            "$RUNNER_TEMP/v-pyperf/bin/python" -m pyperf compare_to --table --table-format md \
+              "$RUNNER_TEMP/out/base.json" "$RUNNER_TEMP/out/head.json"
+            echo
+            echo '```'
+            for label in base head; do
+              echo "$label:"
+              "$RUNNER_TEMP/v-pyperf/bin/python" -m pyperf show -q "$RUNNER_TEMP/out/$label.json"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Startup budget on both trees (module counts, head against base)
+        run: |
+          {
+            echo "## tests/perf/test_startup_budget.py"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          for label in base head; do
+            if [ "$label" = base ]; then tree="$RUNNER_TEMP/base"; else tree="$GITHUB_WORKSPACE"; fi
+            rc=0
+            (cd "$tree" && "$RUNNER_TEMP/v-$label/bin/python" -m pytest tests/perf/test_startup_budget.py \
+              -q -s -p no:randomly -p no:cacheprovider) > "$RUNNER_TEMP/out/startup-$label.txt" 2>&1 || rc=$?
+            {
+              echo "$label (exit $rc):"
+              echo '```'
+              grep -F '[startup-budget]' "$RUNNER_TEMP/out/startup-$label.txt" || tail -n 20 "$RUNNER_TEMP/out/startup-$label.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            # a run that printed no budget line did not measure: fail rather than report nothing
+            grep -qF '[startup-budget]' "$RUNNER_TEMP/out/startup-$label.txt"
+          done
+      - name: Profile wall time and peak memory, trees alternating
+        run: |
+          cd "$RUNNER_TEMP/dates"
+          {
+            echo "## fluid profile, 200 DATE columns x 20,000 rows"
+            echo
+            echo "| tree | round | wall s | peak RSS MiB |"
+            echo "|---|--:|--:|--:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for round in 1 2 3; do
+            if [ "$round" = 2 ]; then order="head base"; else order="base head"; fi
+            for label in $order; do
+              /usr/bin/time -f "%e %M" -o "$RUNNER_TEMP/out/time-$label-$round.txt" \
+                "$RUNNER_TEMP/v-$label/bin/fluid" profile contract.fluid.yaml --source events=events.csv \
+                --out "$RUNNER_TEMP/out/dates-$label.profile.json" --allow-non-dp-release > /dev/null
+              read -r wall kib < "$RUNNER_TEMP/out/time-$label-$round.txt"
+              echo "| $label | $round | $wall | $((kib / 1024)) |" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cli-timing-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: warn
+          retention-days: 30
