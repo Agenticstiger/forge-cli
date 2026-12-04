@@ -29,7 +29,12 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from fluid_build.forge_datamodel.semantics_builder import _exposes_by_id, declared_columns, nfc
+from fluid_build.forge_datamodel.semantics_builder import (
+    _exposes_by_id,
+    declared_columns,
+    echoed,
+    nfc,
+)
 
 #: The most names an error lists before "and N more", and the most errors the check reports.
 _MOST_NAMED = 10
@@ -40,7 +45,7 @@ def _named(names: Sequence[str]) -> str:
     """``names`` as a short list of escaped names, or "none"."""
     if not names:
         return "none"
-    shown = ", ".join(repr(name) for name in names[:_MOST_NAMED])
+    shown = ", ".join(echoed(name) for name in names[:_MOST_NAMED])
     rest = len(names) - _MOST_NAMED
     return f"{shown} and {rest} more" if rest > 0 else shown
 
@@ -70,7 +75,7 @@ class _Exposes:
         if self._listed is None:
             self._listed = _named(sorted(self._by_id))
         return [
-            f"{where}: {expose_id!r} is not an exposeId of this contract (exposes: "
+            f"{where}: {echoed(expose_id)} is not an exposeId of this contract (exposes: "
             f"{self._listed}). Name one of its exposes."
         ]
 
@@ -86,15 +91,15 @@ class _Exposes:
         path = f"exposes[{_plain(expose_id)}]"
         if not declared:
             return [
-                f"{where}: {path} declares no contract.schema columns, so {column!r} cannot be "
+                f"{where}: {path} declares no contract.schema columns, so {echoed(column)} cannot be "
                 "checked. Declare the expose's columns."
             ]
         if column in declared:
             return []
         near = folded.get(column.casefold())
-        hint = f" (did you mean {near!r}?)" if near else ""
+        hint = f" (did you mean {echoed(near)}?)" if near else ""
         return [
-            f"{where}: {column!r} is not a column of {path}{hint}. "
+            f"{where}: {echoed(column)} is not a column of {path}{hint}. "
             "Name a column its contract.schema declares."
         ]
 
@@ -150,8 +155,8 @@ def _pair(expose_id: str, column: str) -> str:
 
 
 def _plain(name: str) -> str:
-    """``name`` as it is when it is printable, else escaped."""
-    return name if name.isprintable() else repr(name)
+    """``name`` as it is when it is short and printable, else escaped and cut."""
+    return name if name.isprintable() and len(name) <= 80 else echoed(name)
 
 
 def validate_privacy_block(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:

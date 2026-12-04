@@ -235,6 +235,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of asking for the owner to be a workspace user. This resolves the known issue listed
   for 0.44.0: the permanent delete it gave as a workaround is no longer needed.
 
+- **A value that a relationship, transition or `privacy` message echoes is cut after 80
+  characters.** The message names the value only to say which one is wrong, so a name, a key,
+  a column or a level as long as the contract no longer comes back whole, and the cut never
+  splits an escape; an expose name in a path is cut the same way. A wrong `minChildren` no
+  longer hides the relationship's dbt MetricFlow entity warning, which reads the keys and not
+  the count.
+
 ### Security
 
 - **Log redaction reads text with terminal control sequences as a terminal shows it.** A colour
