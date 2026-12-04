@@ -134,6 +134,7 @@ Nothing here names a value: a note names a table, columns and a reason.
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -765,10 +766,34 @@ class _Published:
         )
 
 
-def _number(text: Any) -> Optional[int]:
+#: A number as a level or a document spells it: a decimal, its exponent at most
+#: :data:`_MOST_EXPONENT` either way, or a ratio of two integers, in at most :data:`_MOST_DIGITS`
+#: characters. Anything else is no number: reading ``1e12345678`` exactly builds an integer of
+#: twelve million digits.
+_NUMBER_TEXT = re.compile(
+    r"\s*[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE](?P<exponent>[+-]?\d+))?|\d+\s*/\s*\d+)\s*"
+)
+_MOST_DIGITS = 64
+_MOST_EXPONENT = 64
+
+
+def _fraction(text: str) -> Optional[Fraction]:
+    """*text* read exactly as a number (:data:`_NUMBER_TEXT`), or ``None``."""
+    found = _NUMBER_TEXT.fullmatch(text) if len(text) <= _MOST_DIGITS else None
+    if found is None:
+        return None
+    exponent = found.group("exponent")
+    if exponent is not None and abs(int(exponent)) > _MOST_EXPONENT:
+        return None
     try:
-        value = Fraction(str(text))
+        return Fraction(text)
     except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _number(text: Any) -> Optional[int]:
+    value = _fraction(str(text))
+    if value is None:
         return None
     return int(value) if value.denominator == 1 else None
 
@@ -1635,9 +1660,10 @@ def _same_value(value: Any, level: str) -> bool:
     if str(value) == level:
         return True
     if isinstance(value, (int, float, Fraction)):
+        read = _fraction(level)
         try:
-            return Fraction(level) == Fraction(value)
-        except (ValueError, ZeroDivisionError, TypeError, OverflowError):
+            return read is not None and read == Fraction(value)
+        except (ValueError, OverflowError):  # a float that is not finite
             return False
     return False
 
