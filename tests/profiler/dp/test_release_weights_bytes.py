@@ -115,7 +115,64 @@ def _garden_references() -> Tuple[str, str]:
     return _follow(plan, drawn, garden.SEED)
 
 
+def _capped(cap: int, case: Callable[[], Tuple[str, str]]) -> Tuple[str, str]:
+    """*case* drawn with a cell cap of *cap*, which leaves the last added parts out."""
+    from fluid_build.profiler.dp import selection
+
+    held = selection.MOST_RELEASE_CELLS
+    selection.MOST_RELEASE_CELLS = cap
+    try:
+        return case()
+    finally:
+        selection.MOST_RELEASE_CELLS = held
+
+
+def _gym_queries_single() -> Tuple[str, str]:
+    pytest.importorskip("sqlglot")
+    pytest.importorskip("duckdb")
+    from fluid_build.profiler import sources
+    from tests.profiler.dp import _gym_queries as gq
+
+    backend = FakeBackend()
+    asked = gq.asked(gq.PLUS_ROWS, gq.FULL_PLUS_VIEW, gq.FULL_BY_TIER_QUERY)
+    plan = release.plan_release(
+        gym.CONTRACT,
+        backend.read_request(json.dumps(asked), name="gym.profile-request.yml"),
+        backend,
+        unit=gym.TABLE,
+        rho=release.parse_rho("1"),
+    )
+    rows = gym.versions()
+    read = sources.SourceColumns(
+        description="rows",
+        row_count=len(rows),
+        values={name: [row[name] for row in rows] for name in gym.VERSION_COLUMNS},
+    )
+    encoded = release.encode_rows(plan, read, backend)
+    drawn = release.draw(plan, encoded, gym.SEED, backend, cliques=(), producer=PRODUCER)
+    record = release.build_record(
+        plan, drawn, gym.SEED, request_bytes=REQUEST_BYTES, contract_digest=None
+    )
+    return _digests(drawn.canonical, record)
+
+
+def _gym_queries_followed() -> Tuple[str, str]:
+    pytest.importorskip("sqlglot")
+    pytest.importorskip("duckdb")
+    from tests.profiler.dp import _gym_queries as gq
+
+    plan = gym.follow_plan(gq.asked(*gq.EVERY, history={}))
+    drawn, _ = gym.draw(plan)
+    return _follow(plan, drawn, gym.SEED)
+
+
 CASES: Dict[str, Callable[[], Tuple[str, str]]] = {
+    "loans with the cell cap leaving a column out": lambda: _capped(232, _loans_dates_and_nulls),
+    "gym queries of one table": _gym_queries_single,
+    "gym history and queries followed": _gym_queries_followed,
+    "gym history and queries followed, the cap leaving queries out": lambda: _capped(
+        249, _gym_queries_followed
+    ),
     "orders keyed, cliques chosen": _orders_keyed,
     "orders by row": _orders_rows,
     "loans with date pairs and nullable columns": _loans_dates_and_nulls,
@@ -126,6 +183,22 @@ CASES: Dict[str, Callable[[], Tuple[str, str]]] = {
 
 #: The digests the release made before any weight was read: ``(profile, record)``.
 PINNED: Dict[str, Tuple[str, str]] = {
+    "gym history and queries followed": (
+        "273e93c4ef7ebaa7967dd4097c9fc7015885366465c864703c8ce399d9567190",
+        "a6ebf3d9b92a02e45699f3007a7df8d7bdad6f8fef5c7423c60e0b729cb6a8bb",
+    ),
+    "gym history and queries followed, the cap leaving queries out": (
+        "a9c8953258270b1524a4c3b0eb9c8c9b9c6c57fb996391bd3301270959847dcc",
+        "78ef309597ab241ea3485bb3333b4f5ec750a27c25a542add6aaf1d4ca030ed7",
+    ),
+    "gym queries of one table": (
+        "92191cdb9c7b73316f4832447416f8936a91513db40c10e717f2ca7df85cf0c5",
+        "6d0b58404e8918c3606446773aabe1a876c2868466642ae37f534f0b3bcce2d0",
+    ),
+    "loans with the cell cap leaving a column out": (
+        "0f7f40ca48e1d688091046573d8c0a0ead47f7a91637f772176b5b8a3491fe46",
+        "dff1f1bf53c0371678daeb305788d16eeb05d5aa1b02afce00dadb112bd085ac",
+    ),
     "accounts followed, with relationships, links, ranks and clique columns": (
         "fbf4ed9010222a3b3f29f0ac3324e50b56c812d64e942c2a1501bc18bd94660b",
         "4383b312f24cffa6eb14692262903de8d1d9f860c32601c77c7694c4b2aef783",
