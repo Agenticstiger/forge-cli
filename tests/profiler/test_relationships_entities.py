@@ -30,6 +30,7 @@ from fluid_build.profiler._stats import (
     load_backend,
 )
 from fluid_build.profiler.runner import CHILDREN_EDGES, ExposeSource, ProfileError, profile_exposes
+from tests.profiler._audits import FULL_AUDITS
 
 pytestmark = pytest.mark.unit
 
@@ -38,8 +39,9 @@ pytestmark = pytest.mark.unit
 def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tracked column here fails the rule, and its audits read their whole budget before
     withholding it whole. These tests read something else, so the column is withheld whole
-    without the audits, as it is after them."""
-    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
+    without the audits, as it is after them; the profiler's own job runs them."""
+    if not FULL_AUDITS:
+        monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
 
 
 pytest.importorskip("flux_stats.profile")

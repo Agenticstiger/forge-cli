@@ -21,6 +21,7 @@ import pytest
 from fluid_build.forge_datamodel.privacy_policy import PolicyBroken, read_policy
 from fluid_build.profiler import disclosure, history, policy, runner
 from tests.profiler import _library as library
+from tests.profiler._audits import FULL_AUDITS
 
 pytestmark = pytest.mark.unit
 
@@ -29,8 +30,9 @@ pytestmark = pytest.mark.unit
 def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tracked column here fails the rule, and its audits read their whole budget before
     withholding it whole. These tests read something else, so the column is withheld whole
-    without the audits, as it is after them."""
-    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
+    without the audits, as it is after them; the profiler's own job runs them."""
+    if not FULL_AUDITS:
+        monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
 
 
 BRANCHES = library.keys(12)
