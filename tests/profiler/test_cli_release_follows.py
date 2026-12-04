@@ -429,14 +429,26 @@ def test_cliques_and_ranks_of_a_reached_table_are_released_and_drawn_again(
 
 
 def test_a_follows_release_splits_rho_by_the_request_weights_and_draws_again(
-    workspace, registry, capsys
+    workspace, registry, capsys, monkeypatch
 ):
     path = workspace / "billing.profile-request.yml"
     asked = yaml.safe_load(path.read_text(encoding="utf-8"))
     asked["_schemaURL"] = asked["_schemaURL"].replace("1-2-0", "1-4-0")
     asked["weights"] = {"columns": 1, "linked": 1, "relationships": 2}
     path.write_text(yaml.safe_dump(asked, sort_keys=False), encoding="utf-8")
+    from fluid_build.profiler import sources
+
+    seen = []
+    real = sources.read_columns
+
+    def read(*args, **kwargs):
+        if not seen:
+            seen.append(capsys.readouterr().err)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "read_columns", read)
     assert main(_argv()) == 0
+    assert "Budget by class (the request's weights): columns rho 0.25" in " ".join(seen[0].split())
     out = _out(capsys)
     assert (
         "Budget by class (the request's weights): columns rho 0.25, linked rho 0.25, "

@@ -1212,3 +1212,59 @@ def test_the_help_says_how_the_weight_flags_behave():
     assert "--class-weights takes one list" in text
     assert "on a request that holds no weights changes nothing" in text
     assert all(len(line) <= 100 for line in HELP.splitlines()[:240] if "class" in line)
+
+
+def _stderr_at_read(monkeypatch, capsys):
+    """What was written to stderr when the first record is read."""
+    from fluid_build.profiler import sources
+
+    seen = []
+    real = sources.read_columns
+
+    def read(*args, **kwargs):
+        if not seen:
+            seen.append(capsys.readouterr().err)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "read_columns", read)
+    return seen
+
+
+def test_the_budget_by_class_is_on_stderr_before_a_record_is_read(
+    workspace, registry, selected, capsys, monkeypatch
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    seen = _stderr_at_read(monkeypatch, capsys)
+    assert main(_argv()) == 0
+    (before,) = seen
+    line = "Budget by class (the request's weights): cliques rho 0.75, columns rho 0.25."
+    assert line in " ".join(before.split())
+    assert _numbers(before, workspace) == set()
+
+
+def test_a_release_without_weights_writes_nothing_to_stderr_before_the_read(
+    workspace, registry, selected, capsys, monkeypatch
+):
+    seen = _stderr_at_read(monkeypatch, capsys)
+    assert main(_argv()) == 0
+    assert seen == [""]
+
+
+def test_an_owner_record_that_lists_too_few_classes_is_a_record_mismatch(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--class-weights", "cliques=2,columns=1")) == 0
+    path = workspace / "rec.json"
+    original = path.read_text(encoding="utf-8")
+    for classes in ([], lambda listed: listed[:1]):
+        (workspace / "orders.profile.json").unlink(missing_ok=True)
+        stored = json.loads(original)
+        listed = stored["weights"]["classes"]
+        stored["weights"]["classes"] = classes if isinstance(classes, list) else classes(listed)
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        capsys.readouterr()
+        assert main(_again()) == 1
+        out = _out(capsys)
+        assert "profile_release_record_mismatch" in out
+        assert "profile_release_class_weights" not in out

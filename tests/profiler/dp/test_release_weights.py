@@ -602,3 +602,10 @@ def test_a_single_table_selection_share_is_floored_to_12_places():
         weights=_owner({"columns": 1}),
     )
     assert release.selection_share(plan) == F(33333333333, 10**12)
+
+
+def test_weights_with_no_class_planned_are_set_aside():
+    weights = _owner({"columns": 1})
+    split = release.weighted_split(F(1), weights, ())
+    assert split.source == "none" and split.classes == ()
+    assert release.weights_block(weights, split) == {"source": "none"}

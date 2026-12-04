@@ -432,9 +432,13 @@ def weighted_split(total: Fraction, weights: Weights, classes: Sequence[str]) ->
     places so the shares never add up to more than the total, the weights are per class of
     statistic and not per mechanism, and a release that no weights apply to keeps the equal split
     of :func:`split_budget` untouched. A class of *classes* the weights do not weigh is refused,
-    naming the class.
+    naming the class. With no class planned there is nothing to split and the weights are set
+    aside: the split has the source ``none`` and no class. A plan always holds a part (a release
+    of nothing is refused first), so this is not reached by a release.
     """
     present = [name for name in WEIGHT_CLASSES if name in set(classes)]
+    if not present:
+        return ClassSplit("none", (), total)
     given = dict(weights.pairs)
     for name in present:
         if name not in given:
@@ -524,7 +528,7 @@ def weights_block(
     """The weights as the release record states them: ``None`` when no weights were given."""
     if weights is None:
         return None
-    if not weights.applies or split is None:
+    if not weights.applies or split is None or not split.classes:
         return {"source": "none"}
     return {
         "source": split.source,

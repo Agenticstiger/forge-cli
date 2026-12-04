@@ -27,12 +27,14 @@ rows, entities, dropped rows, distinct values or nulls, and never the seed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import logging
 import os
 import re
+import sys
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = ["HELP", "add_flags", "run", "wanted"]
 
@@ -937,40 +939,18 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         )
         follows = stated["follows"]
         plan: Any
+        with _recorded_weights(rederive):
+            plan = _plan(contract, asked, backend, stated, rho)
         if follows:
-            plan = follow_release.plan_follow_release(
-                contract,
-                asked,
-                backend,
-                unit=stated["unit"],
-                rho=rho,
-                follows=follows,
-                row_floor=stated["row_floor"],
-                clique_method=stated["clique_method"],
-                weights=stated["weights"],
-            )
             read_tables = list(plan.read_tables)
             named = plan.unit
         else:
-            plan = release.plan_release(
-                contract,
-                asked,
-                backend,
-                unit=stated["unit"],
-                rho=rho,
-                release_table=stated["release_table"],
-                unit_key=stated["unit_key"],
-                max_rows_per_unit=stated["max_rows_per_unit"],
-                max_rows_per_cell=stated["max_rows_per_cell"],
-                row_floor=stated["row_floor"],
-                clique_method=stated["clique_method"],
-                weights=stated["weights"],
-            )
             read_tables = [plan.table]
             named = plan.table
         if getattr(args, "strict", False):
             _refuse_unformed_asks(plan)
             _refuse_left_out_before_reading(plan, follows)
+        _say_budget_before_reading(plan)
         aside = _set_aside_unread_sources(
             args.source,
             args.table,
@@ -1101,6 +1081,70 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         unread=aside.notes,
     )
     return 0
+
+
+def _plan(contract: Any, asked: Any, backend: Any, stated: Dict[str, Any], rho: Any) -> Any:
+    """The plan of the release the flags or the record state. Reads no record."""
+    from fluid_build.profiler.dp import follow_release, release
+
+    if stated["follows"]:
+        return follow_release.plan_follow_release(
+            contract,
+            asked,
+            backend,
+            unit=stated["unit"],
+            rho=rho,
+            follows=stated["follows"],
+            row_floor=stated["row_floor"],
+            clique_method=stated["clique_method"],
+            weights=stated["weights"],
+        )
+    return release.plan_release(
+        contract,
+        asked,
+        backend,
+        unit=stated["unit"],
+        rho=rho,
+        release_table=stated["release_table"],
+        unit_key=stated["unit_key"],
+        max_rows_per_unit=stated["max_rows_per_unit"],
+        max_rows_per_cell=stated["max_rows_per_cell"],
+        row_floor=stated["row_floor"],
+        clique_method=stated["clique_method"],
+        weights=stated["weights"],
+    )
+
+
+@contextlib.contextmanager
+def _recorded_weights(rederive: bool) -> Iterator[None]:
+    """On a re-derivation, a class the record's weights do not weigh is the record's mismatch.
+
+    The owner's weights come from the record there, so a class of the plan they leave out says
+    the record is not the one this release wrote, not that the owner should weigh the class.
+    """
+    from fluid_build.profiler.dp import release
+
+    try:
+        yield
+    except release.ReleaseRefused as refused:
+        if rederive and refused.event == "profile_release_class_weights":
+            raise release._mismatch("its weights differ") from None
+        raise
+
+
+def _say_budget_before_reading(plan: Any) -> None:
+    """Write how rho is split by class to stderr before any record is read, when weights apply.
+
+    It comes from the plan alone: names, the source and shares, never a count. A release with
+    no weights, or with the request's set aside, writes nothing here.
+    """
+    weights = getattr(plan, "weights", None)
+    if weights is None or not weights.applies:
+        return
+    words = budget_words(plan)
+    if words is not None:
+        sys.stderr.write(words + "\n")
+        sys.stderr.flush()
 
 
 def _plan_with_references(
