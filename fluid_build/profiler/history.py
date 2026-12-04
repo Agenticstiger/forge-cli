@@ -1978,9 +1978,6 @@ def _version_model(
     out_of = [
         Sum((size + at, *(_pair_cell(size, at, k) for k in range(size)))) for at in range(size)
     ]
-    changes = [
-        Sum(tuple(_pair_cell(size, at, k) for k in range(size) if k != at)) for at in range(size)
-    ]
     entities = len(walks)
     versions = sum(len(walk) for walk in walks)
     firsts, lasts = tuple(range(size)), tuple(range(size, 2 * size))

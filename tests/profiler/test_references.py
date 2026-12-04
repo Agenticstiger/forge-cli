@@ -17,7 +17,7 @@ from typing import Any, Dict, Tuple
 
 import pytest
 
-from fluid_build.profiler import references, runner
+from fluid_build.profiler import cell_suppression, references, runner
 from fluid_build.profiler._stats import Request, RequestColumn, RequestTable, load_backend
 from fluid_build.profiler.runner import ExposeSource, profile_exposes
 from tests.profiler import _library as library
@@ -330,6 +330,14 @@ def _cases() -> Dict[str, Dict[str, Any]]:
         "expect": False,
     }
     return cases
+
+
+@pytest.fixture(autouse=True)
+def _history_audits_stop_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The library's tracked column fails the rule, and its audits read their whole budget before
+    withholding it whole. These tests read the references, so the audits stop at once: the column
+    is withheld whole all the same."""
+    monkeypatch.setattr(cell_suppression, "MOST_WORK", 0)
 
 
 def _outcomes(tmp_path: Path, only: Tuple[str, ...] = ()) -> Dict[str, bool]:

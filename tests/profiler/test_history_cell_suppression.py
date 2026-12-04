@@ -759,9 +759,10 @@ def test_two_tables_a_document_tells_alike_are_decided_alike_whatever_their_long
         return {getattr(model, "weight", 1) for model in (reader, *told, *doc)}
 
     longer, shorter = [[0, 1, 0], [1]], [[0, 1], [1, 0]]
-    assert decided(longer, 3) == decided(shorter, 3) is not None
-    assert decided(longer, 7) is decided(shorter, 7) is None  # past the cap the document allows
-    assert decided(longer, None) is decided(shorter, None) is None  # the public cap, too large
+    alike = decided(longer, 3)
+    assert alike is not None and alike == decided(shorter, 3)
+    assert decided(longer, 7) is None and decided(shorter, 7) is None  # past the document's cap
+    assert decided(longer, None) is None and decided(shorter, None) is None  # cap too large here
     # A program's weight is read from the bound too, where it is more than one.
     monkeypatch.setattr(cell_suppression, "SOLVE_SIZE", 100)
     assert decided(longer, 3) == decided(shorter, 3) == {6}
