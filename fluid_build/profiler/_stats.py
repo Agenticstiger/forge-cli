@@ -799,7 +799,8 @@ class StatisticsBackend(Protocol):
         """The digest a request names its contract by, of the contract in *text*.
 
         As ``fluxsim init`` takes it: ``sha256:`` and the hex of the RFC 8785 bytes of the
-        canonical form of the one FLUID contract the exact YAML reader finds. Raises
+        canonical form of the one FLUID contract the exact YAML reader finds, each decimal
+        written as the number the specification's validator reads for it. Raises
         :class:`RequestRefused` for text that holds no such contract, or not exactly one.
         """
 
@@ -1062,7 +1063,11 @@ class _FluxStatsBackend:
                     "FLX-3105",
                     f"{name} holds {len(contracts)} FLUID contracts; a request names exactly one",
                 )
-            canonical = rfc8785.dumps(self._canonical.canonicalise(contracts[0]))
+            # A decimal is written as the number the specification's validator reads, as
+            # `fluxsim init` writes the digest; every other document keeps the string form.
+            canonical = rfc8785.dumps(
+                self._canonical.canonicalise(contracts[0], decimals_as_numbers=True)
+            )
         except self._refused as error:
             raise RequestRefused(error.code.code, error.detail or error.code.title) from None
         return "sha256:" + hashlib.sha256(canonical).hexdigest()
