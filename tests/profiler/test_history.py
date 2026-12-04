@@ -36,6 +36,8 @@ pytestmark = pytest.mark.unit
 pytest.importorskip("flux_stats.profile")
 from flux_stats.profile import load_profile_text  # noqa: E402
 
+from tests.profiler._audits import needs_audits
+
 DAY = 86_400_000
 RULE = disclosure.ACRO_DEFAULT
 STATUS = ("active", "maintenance", "retired")
@@ -551,6 +553,7 @@ def test_reasons_count_the_changes_by_the_column_that_moves(stations):
     assert min(want["reasons"].values()) >= 10
 
 
+@needs_audits
 def test_reasons_are_withheld_whole_when_a_transitions_group_is_withheld(tmp_path):
     rows = _stations()
     for row in rows:
@@ -957,6 +960,7 @@ def test_a_few_first_starts_apart_from_the_rest_are_coded_into_the_bin_beside_th
     load_profile_text(result.canonical.decode("utf-8"))
 
 
+@needs_audits
 def test_version_lengths_with_no_span_are_written_on_the_ladder_withheld_whole(tmp_path):
     from fluid_build.profiler import dates
 

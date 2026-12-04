@@ -33,6 +33,8 @@ pytestmark = pytest.mark.unit
 pytest.importorskip("flux_stats.profile")
 from flux_stats.profile import load_profile_text  # noqa: E402
 
+from tests.profiler._audits import needs_audits
+
 RULE = disclosure.ACRO_DEFAULT
 TABLE = "membership_version"
 TIERS = ("basic", "closed", "plus")
@@ -204,6 +206,7 @@ def test_coded_edges_and_cells_follow_the_runs():
 # -- versions per entity and version lengths ----------------------------------------------------
 
 
+@needs_audits
 def test_versions_per_entity_is_published_on_the_bins_that_hold_members(tmp_path):
     # Three members with a dozen versions: too few for a top bin, so they join the one below it.
     result = _profile(tmp_path, _contract(), _cards({1: 120, 2: 90, 3: 60, 5: 40, 12: 3}))
@@ -215,6 +218,7 @@ def test_versions_per_entity_is_published_on_the_bins_that_hold_members(tmp_path
     assert _shown(group, "binCounts") == [120, 90, 60, disclosure.round_count(43, RULE)]
 
 
+@needs_audits
 def test_a_single_zero_cell_withholds_that_cell_not_the_member(tmp_path):
     # No member holds three or four versions: that cell is withheld (and the cells the check needs
     # beside it), and the group with its entities stays published.
@@ -227,6 +231,7 @@ def test_a_single_zero_cell_withholds_that_cell_not_the_member(tmp_path):
     assert group["cellStatus"].count("F") >= 2
 
 
+@needs_audits
 def test_version_lengths_with_small_end_bins_are_coded_and_published(tmp_path):
     # A few one-day versions and a few of three years sit in end bins of their own: they are
     # folded inward, and the histogram is published rather than withheld whole.
@@ -242,6 +247,7 @@ def test_version_lengths_with_small_end_bins_are_coded_and_published(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [{7: 1}, {7: 3}, {15: 2}])
+@needs_audits
 def test_one_extreme_entity_does_not_move_an_outer_edge(tmp_path, extra):
     plain = _table(_profile(tmp_path, _contract(), _cards({2: 100, 3: 50})))["history"]
     more = _table(_profile(tmp_path, _contract(), _cards({2: 100, 3: 50, **extra})))["history"]
@@ -250,6 +256,7 @@ def test_one_extreme_entity_does_not_move_an_outer_edge(tmp_path, extra):
     assert edges[-1] in (plain["versionsPerEntity"]["bins"][-1], str(disclosure.MAX_COUNT))
 
 
+@needs_audits
 def test_one_extreme_version_length_does_not_set_an_outer_edge(tmp_path):
     rows = _cards({3: 200}, gaps=(40, 100, 200))
     lone = _cards({3: 200}, gaps=(40, 100, 200) * 133 + (1100,))
@@ -262,6 +269,7 @@ def test_one_extreme_version_length_does_not_set_an_outer_edge(tmp_path):
 # -- zeros the contract states ------------------------------------------------------------------
 
 
+@needs_audits
 def test_an_end_marker_publishes_no_closed_last_version_as_zero(tmp_path):
     rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
@@ -280,38 +288,66 @@ def test_an_end_marker_the_records_break_is_checked_like_any_cell(tmp_path):
     assert group.get("cellStatus", ["F", "F"])[0] == "C" or group["status"] != "F"
 
 
-def test_a_column_an_end_marker_names_is_withheld_whole_even_where_zeros_are_allowed(tmp_path):
-    # The plan decides it: the marked value is on a last version alone, so its group of changes is
-    # empty by the contract and its column's version table holds a group of none. Both members are
-    # withheld whole whatever the records hold, and one note says so without a count.
+def test_a_column_an_end_marker_names_publishes_no_move_out_of_the_marked_value(tmp_path):
+    # The marked value is on a last version alone, so no change leaves it: its group of changes is
+    # zero by the contract, published as zeros and never checked. The rest of the column is checked
+    # as any tracked column is, and no note names it.
     rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
     result = _profile(tmp_path, marked, rows, ZEROS_ALLOWED)
     entry = _table(result)["history"]["columns"]["tier"]
-    assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
-    assert _group(entry["transitions"], "closed")["status"] == "C"
-    assert {g["status"] for g in entry["transitions"]["groups"]} == {"C"}
+    assert [g["status"] for g in entry["initial"]["groups"]] == ["F"]
+    closed = _group(entry["transitions"], "closed")
+    assert closed["status"] == "F" and closed["levelCounts"] == [0, 0, 0]
+    assert {g["status"] for g in entry["transitions"]["groups"]} == {"F"}
     said = dict(result.not_measured)
-    assert "endMarker" in said[f"history of {TABLE}.tier"]
-    assert not any(ch.isdigit() for ch in said[f"history of {TABLE}.tier"])
-    # no other column is named: the rule that publishes a column is its own
+    assert f"history of {TABLE}.tier" not in said
     assert f"history of {TABLE}.is_current" not in said
 
 
-def test_the_marker_names_the_column_so_a_group_of_no_versions_is_withheld_under_any_rule(
-    tmp_path,
-):
-    # The marker names the column and its value is not read: under the default rule, as under one
-    # that allows zeros, both members are withheld whole and one note says why.
-    rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
+@needs_audits
+def test_a_marked_column_whose_zero_cells_disclose_withholds_them_with_no_note(tmp_path):
+    # Under the default rule its zero cells are disclosive: the release withholds them and the
+    # cells that would give them back, and publishes the rest. The moves out of the marked value
+    # are the contract's zeros, published. The check decides, so no note says so. Some
+    # memberships are still open, at another tier.
+    still_open = [
+        {**row, "member_id": row["member_id"] + 1000}
+        for row in _cards({3: 40}, start=date(2019, 6, 1))
+    ]
+    rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True) + still_open
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
     result = _profile(tmp_path, marked, rows)
     entry = _table(result)["history"]["columns"]["tier"]
-    assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
-    assert [g["status"] for g in entry["transitions"]["groups"]] == ["C", "C", "C"]
-    assert "endMarker" in dict(result.not_measured)[f"history of {TABLE}.tier"]
+    (initial,) = entry["initial"]["groups"]
+    assert initial["status"] == "F" and "C" in initial["cellStatus"]
+    closed = _group(entry["transitions"], "closed")
+    assert closed["status"] == "F" and closed["levelCounts"] == [0, 0, 0]
+    levels = entry["transitions"]["levels"]
+    for group in (initial, *entry["transitions"]["groups"]):
+        if group is closed:
+            continue
+        statuses = group.get("cellStatus", ["F"] * len(group.get("levelCounts", ())))
+        cells = zip(group.get("levelCounts", ()), statuses, strict=True)
+        for at, (count, status) in enumerate(cells):
+            if group is not initial and levels[at] == group["group"]:
+                continue  # a group's own level counts no change: zero by the definition
+            assert status != "F" or count != 0  # no disclosive zero is shown
+    assert f"history of {TABLE}.tier" not in dict(result.not_measured)
 
 
+@needs_audits
+def test_a_marked_column_where_every_membership_ends_marked_is_withheld_whole(tmp_path):
+    # Every last version holds the marked value, so the entities beside the marked records bound
+    # the last versions at every other level below minimumCell: no count is released.
+    rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
+    marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
+    entry = _table(_profile(tmp_path, marked, rows))["history"]["columns"]["tier"]
+    assert [group["status"] for group in entry["initial"]["groups"]] == ["C"]
+    assert {group["status"] for group in entry["transitions"]["groups"]} == {"C"}
+
+
+@needs_audits
 def test_a_column_a_current_flag_names_is_withheld_whole_even_where_zeros_are_allowed(tmp_path):
     rows = _cards({1: 60, 2: 60, 3: 40})
     flagged = _contract(lifecycle={"currentFlag": {"column": "is_current", "value": "Y"}})
@@ -321,9 +357,10 @@ def test_a_column_a_current_flag_names_is_withheld_whole_even_where_zeros_are_al
     assert {g["status"] for g in entry["transitions"]["groups"]} == {"C"}
     assert "currentFlag" in dict(result.not_measured)[f"history of {TABLE}.is_current"]
     assert f"history of {TABLE}.tier" not in dict(result.not_measured)
-    # without the flag the same column is checked, and the default rule withholds its transitions
+    # without the flag the same column is checked, and the default rule withholds a group of its
+    # transitions
     plain = _table(_profile(tmp_path, _contract(), rows))["history"]["columns"]["is_current"]
-    assert [group["status"] for group in plain["transitions"]["groups"]] == ["C", "C"]
+    assert "C" in [group["status"] for group in plain["transitions"]["groups"]]
 
 
 @pytest.mark.parametrize("value", [1, 1.0, "TRUE", True])
@@ -340,22 +377,39 @@ def test_a_flag_spelled_unlike_the_level_still_names_a_boolean_column(tmp_path, 
     assert "currentFlag" in dict(result.not_measured)[f"history of {TABLE}.is_current"]
 
 
-@pytest.mark.parametrize("value", ["2", 2, 2.0])
-def test_an_end_marker_spelled_unlike_the_level_still_names_the_column(tmp_path, value):
+def _numbered(value: Any) -> Tuple[Any, Dict[str, Any]]:
     names = {"basic": "1", "closed": "2", "plus": "3"}
     rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
     for row in rows:
         row["tier"] = names[row["tier"]]
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": value}})
     marked["exposes"][0]["contract"]["schema"][3]["type"] = "enum('1','2','3')"
+    return rows, marked
+
+
+@pytest.mark.parametrize("value", ["2", 2, 2.0])
+def test_an_end_marker_spelled_unlike_the_level_still_names_its_level(tmp_path, value):
+    rows, marked = _numbered(value)
+    result = _profile(tmp_path, marked, rows, ZEROS_ALLOWED)
+    entry = _table(result)["history"]["columns"]["tier"]
+    assert [g["status"] for g in entry["initial"]["groups"]] == ["F"]
+    marked_group = _group(entry["transitions"], "2")
+    # no version follows the marked level: its moves are zeros the contract states
+    assert marked_group["status"] == "F" and marked_group["levelCounts"] == [0, 0, 0]
+    assert f"history of {TABLE}.tier" not in dict(result.not_measured)
+
+
+def test_an_end_marker_that_holds_no_level_withholds_the_column_whole(tmp_path):
+    rows, marked = _numbered("two")
     result = _profile(tmp_path, marked, rows, ZEROS_ALLOWED)
     entry = _table(result)["history"]["columns"]["tier"]
     assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
     assert {g["status"] for g in entry["transitions"]["groups"]} == {"C"}
     said = dict(result.not_measured)[f"history of {TABLE}.tier"]
-    assert "endMarker" in said and not any(ch.isdigit() for ch in said)
+    assert "endMarker" in said and "two" not in said
 
 
+@needs_audits
 def test_a_few_rows_with_no_member_and_no_end_withhold_the_open_last_versions(tmp_path):
     # The end column's NULLs less the open last versions would count those few rows.
     rows = _cards({1: 60, 2: 60, 3: 40}, closed_every=4)
@@ -398,6 +452,7 @@ def test_a_marked_value_the_records_move_from_is_withheld_whole_as_any_other(tmp
 # -- first starts beside the start and end columns ----------------------------------------------
 
 
+@needs_audits
 def test_first_starts_are_published_on_the_years_that_hold_them(tmp_path):
     result = _profile(tmp_path, _contract(), _cards({1: 100, 2: 100, 3: 100, 4: 60}))
     entry = _table(result)["history"]["firstStart"]
@@ -581,6 +636,7 @@ def test_no_small_cell_can_be_formed_with_the_first_starts_beside_the_columns(tm
 
 
 @pytest.mark.parametrize("closed", [0, 3, 12, 25, -4, -9])
+@needs_audits
 def test_no_small_cell_is_formed_against_the_strongest_reader_of_the_columns(
     tmp_path, monkeypatch, closed
 ):
@@ -671,6 +727,7 @@ def _yearly_cohorts(later: Dict[int, int]) -> List[Dict[str, Any]]:
 
 
 @pytest.mark.parametrize("renewed_in_2021", [3, 0])
+@needs_audits
 def test_a_small_cell_of_later_versions_starts_is_not_formed_from_the_first_starts(
     tmp_path, renewed_in_2021
 ):
@@ -715,6 +772,7 @@ def test_the_later_versions_starts_are_a_series_the_first_starts_link():
     assert ("L", 0, 1) not in fewer and ("L", 0, 3) in fewer
 
 
+@needs_audits
 def test_first_starts_stay_published_where_every_entity_has_one_version(tmp_path, monkeypatch):
     # With one version each, no later version starts: L is 0 at every edge, which the versions per
     # entity already show, so a reader forms no cell of it that the first starts reveal.
@@ -731,6 +789,7 @@ def test_first_starts_stay_published_where_every_entity_has_one_version(tmp_path
     assert guarded["status"] != "F" or "C" in guarded.get("cellStatus", ())
 
 
+@needs_audits
 def test_rows_with_no_entity_make_a_negative_link_and_withhold_the_first_starts(tmp_path):
     # Rows that start and have no entity are starts no first start or later version counts, so
     # N - S + F goes negative. A negative count is never a cell a reader may form: it is treated
@@ -788,6 +847,7 @@ def test_the_audit_reads_a_trimmed_top_edge():
     )
 
 
+@needs_audits
 def test_versions_per_entity_goes_through_the_audit(tmp_path, monkeypatch):
     seen: List[Sequence[int]] = []
 
@@ -865,6 +925,7 @@ def _row(member: int, start: str, end: Optional[str]) -> Dict[str, Any]:
     }
 
 
+@needs_audits
 def test_coded_ends_reach_the_bounds_the_start_column_publishes(tmp_path):
     # Three hundred members join from 2019 and renew a year or so later; three renew only in
     # 2025, beside nine who join that year, so the start column publishes its extremes. The long
@@ -887,6 +948,7 @@ def test_coded_ends_reach_the_bounds_the_start_column_publishes(tmp_path):
     assert firsts[-1] == _ms("2026-01-01")
 
 
+@needs_audits
 def test_one_entity_in_a_small_table_does_not_place_the_top_edge(tmp_path):
     edges = [
         _table(_profile(tmp_path, _contract(), _cards({1: 9, n: 1})))["history"][
@@ -895,3 +957,23 @@ def test_one_entity_in_a_small_table_does_not_place_the_top_edge(tmp_path):
         for n in (2, 7)
     ]
     assert edges == [str(disclosure.MAX_COUNT)] * 2
+
+
+def test_a_level_or_a_written_number_with_a_huge_exponent_is_read_as_no_number():
+    # Reading a number with an exponent of eight digits exactly builds an integer of millions of
+    # digits: a level of the records, or a number a document writes, is no number past a small
+    # exponent.
+    import subprocess
+    import sys
+
+    code = (
+        "from fluid_build.profiler import history\n"
+        "huge = '1e' + '9' * 8\n"
+        "print(history._same_value(5, huge), history._number(huge),\n"
+        "      history._same_value(5, '5'), history._same_value(5, '5.0'),\n"
+        "      history._same_value(5, '5e0'), history._number('20'), history._number('1/2'))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert done.stdout.split() == ["False", "None", "True", "True", "True", "20", "None"]

@@ -18,7 +18,12 @@ through the real profiler once, and groups the worlds by the document they publi
 reader holding that document cannot tell apart. A count is *pinned* when every world of its group
 gives it one value. The audit fails on a count that the rule protects (fewer than ``minimumCell``
 records, or none where zeros are disclosive) that the document pins and the table's history-less
-document (the same document with the history removed) does not.
+document (the same document with the history removed) does not. It also fails on a count the rule
+protects in a world that a reader of the published counts can bound below ``minimumCell``: the
+reader holds the world's baseline document and every count the members publish (no withheld count
+and no decision), and its worlds are those that share the baseline and give each of those counts
+the published value. The count fails when its largest value over them is below ``minimumCell`` and
+the baseline's worlds alone do not bound it so.
 
 Every baseline is a transform of the one document each world produces:
 
@@ -38,8 +43,10 @@ version alone; the profile withholds such a column whole, decided by the plan. T
 (``marker``) enumerate only the worlds that keep to the declaration.
 
 Each universe also names the mutants that must pin a count, so the audit is known to see what it is
-for: the per-cell publication the profile had before (``per_cell``), the check beside one of the
-two directions alone (``one_direction``), no NULL gate (``no_null_gate``), a NULL gate that takes
+for: the per-cell publication the profile had before (``per_cell``), a release whose model leaves out
+the versions position by position, wider than what a reader knows (``no_walks``), no NULL gate
+(``no_null_gate``), a release that writes the band of a withheld small change count
+(``small_band``), a NULL gate that takes
 the contract's word that a column is ``required`` over the records (``trusts_required``), the joint
 check applied to a column a marker names (``joint_on_marker``), that check with the group a
 marker empties left out of it (``exempt_structural``), and the decision that matches a marker's
@@ -84,6 +91,8 @@ FULL = os.environ.get("FLUID_PROFILE_ORACLE") == "full"
 needs_full = pytest.mark.skipif(not FULL, reason="set FLUID_PROFILE_ORACLE=full to run it")
 
 TABLE = "card"
+#: The mark of a row outside the history in a world: a one-row chain of ``OUTSIDE + level``.
+OUTSIDE = "~"
 SECOND = ("X", "Y")
 
 
@@ -115,11 +124,14 @@ class Universe:
     published: int = 1
     #: The mutants that must pin a count in this universe.
     mutants: Tuple[str, ...] = ()
+    #: Rows outside the history (no start): a world may hold single rows at each level that no
+    #: entity's version holds.
+    outside: bool = False
 
 
 D1 = Universe("d1", ("A", "B"), 3, 5, 2, 1, True, published=0, mutants=("per_cell",))
-D2 = Universe("d2", ("A", "B"), 2, 7, 3, 1, False, published=15, mutants=("per_cell",))
-F1 = Universe("f1", ("A", "B"), 3, 8, 3, 1, False, published=40, mutants=("one_direction",))
+D2 = Universe("d2", ("A", "B"), 2, 7, 3, 1, False, published=15, mutants=("per_cell", "small_band"))
+F1 = Universe("f1", ("A", "B"), 3, 8, 3, 1, False, published=40, mutants=("no_walks",))
 F2 = Universe("f2", ("A", "B", "C"), 2, 7, 3, 1, False, published=30)
 F3 = Universe("f3", ("A", "B"), 3, 13, 2, 1, True, only_rows=12, published=5)
 F4 = Universe(
@@ -150,7 +162,7 @@ M2 = Universe(
     only_rows=12,
     published=0,
     marker="endMarker",
-    mutants=("exempt_structural",),
+    mutants=("exempt_structural", "credited_cap"),
 )
 M3 = replace(M1, name="m3", marker="currentFlag")
 M4 = replace(
@@ -160,6 +172,12 @@ M4 = replace(
     marker_value=2.0,
     mutants=("spelled_marker",),
 )
+#: A second tracked column beside a column of three levels.
+F7 = Universe("f7", ("A", "B", "C"), 2, 5, 2, 1, False, second=SECOND, only_rows=4, published=1)
+#: Counts that pass the threshold but round to zero under base 5 (1 and 2).
+Z1 = Universe("z1", ("A", "B"), 2, 11, 2, 5, False, published=300)
+#: Rows that no entity's version holds, beside the history's.
+O1 = Universe("o1", ("A", "B"), 2, 7, 3, 1, False, outside=True, published=40)
 F6 = Universe(
     "f6",
     ("A", "B"),
@@ -186,6 +204,8 @@ def _worlds(universe: Universe) -> List[World]:
         for size in range(1, universe.maxlen + 1)
         for each in itertools.product(alphabet, repeat=size)
     ]
+    if universe.outside:
+        types += [(OUTSIDE + level,) for level in universe.levels]
     found: List[World] = []
 
     def extend(at: int, left: int, held: Tuple[Tuple[Value, ...], ...]) -> None:
@@ -210,7 +230,7 @@ def _enum(levels: Sequence[str]) -> str:
 def _contract(universe: Universe) -> Dict[str, Any]:
     schema: List[Dict[str, Any]] = [
         {"name": "member_id", "type": "integer", "required": True},
-        {"name": "valid_from", "type": "date", "required": True},
+        {"name": "valid_from", "type": "date", **({} if universe.outside else {"required": True})},
         {"name": "valid_to", "type": "date"},
         {
             "name": "tier",
@@ -291,6 +311,17 @@ class _Audit:
         rows: List[Dict[str, Any]] = []
         for member, chain in enumerate(self.current["world"]):
             begins = date(2020, 1, 1) + timedelta(days=member % 90)
+            if _is_outside(chain):
+                rows.append(
+                    {
+                        "member_id": member,
+                        "valid_from": None,
+                        "valid_to": None,
+                        "tier": chain[0][len(OUTSIDE) :],
+                        "plan": "X",
+                    }
+                )
+                continue
             for place, held in enumerate(chain):
                 last = place == len(chain) - 1
                 tier, plan = held if self.universe.second else (held, "X")
@@ -323,6 +354,14 @@ class _Audit:
 # -- the counts a reader can form -----------------------------------------------------------------
 
 
+def _is_outside(chain: Sequence[Any]) -> bool:
+    return isinstance(chain[0], str) and chain[0].startswith(OUTSIDE)
+
+
+def _outside_rows(world: World, level: str) -> int:
+    return sum(1 for chain in world if _is_outside(chain) and chain[0] == OUTSIDE + level)
+
+
 def _pairs(chain: Sequence[Any]) -> Sequence[Tuple[Any, Any]]:
     return list(zip(chain, chain[1:], strict=False))
 
@@ -330,14 +369,26 @@ def _pairs(chain: Sequence[Any]) -> Sequence[Tuple[Any, Any]]:
 def _column_queries(
     prefix: str, levels: Sequence[str], nulls: bool, project: Callable[[World], List[List[Any]]]
 ) -> List[Query]:
-    """Every count of one tracked column's version table that a world has, by name."""
+    """Every count of one tracked column's version table that a world has, by name.
+
+    A level's rows count the rows outside the history too; every other count is of the versions.
+    """
     found: List[Query] = []
 
     def add(name: str, count: Callable[[List[List[Any]]], int]) -> None:
         found.append((prefix + name, lambda w, count=count: count(project(w))))
 
+    def add_rows(name: str, held: Sequence[str]) -> None:
+        found.append(
+            (
+                prefix + name,
+                lambda w, held=held: sum(c.count(k) for c in project(w) for k in held)
+                + sum(_outside_rows(w, k) for k in held),
+            )
+        )
+
     for k in levels:
-        add(f"rows@{k}", lambda p, k=k: sum(c.count(k) for c in p))
+        add_rows(f"rows@{k}", (k,))
         add(f"first@{k}", lambda p, k=k: sum(1 for c in p if c[0] == k))
         add(f"last@{k}", lambda p, k=k: sum(1 for c in p if c[-1] == k))
         add(f"stay@{k}", lambda p, k=k: sum(1 for c in p for a, b in _pairs(c) if a == b == k))
@@ -358,10 +409,7 @@ def _column_queries(
                     ),
                 )
     for first, second in itertools.combinations(levels, 2):
-        add(
-            f"rows@{first}+{second}",
-            lambda p, a=first, b=second: sum(c.count(a) + c.count(b) for c in p),
-        )
+        add_rows(f"rows@{first}+{second}", (first, second))
         add(
             f"first@{first}+{second}",
             lambda p, a=first, b=second: sum(1 for c in p if c[0] in (a, b)),
@@ -392,7 +440,10 @@ def _column_queries(
 def _queries(universe: Universe) -> List[Query]:
     if not universe.second:
         return _column_queries(
-            "", universe.levels, universe.nulls, lambda w: [list(chain) for chain in w]
+            "",
+            universe.levels,
+            universe.nulls,
+            lambda w: [list(chain) for chain in w if not _is_outside(chain)],
         )
 
     def part(at: int) -> Callable[[World], List[List[Any]]]:
@@ -457,6 +508,22 @@ def _published(document: Dict[str, Any]) -> int:
     )
 
 
+def _versions_bound(document: Dict[str, Any]) -> int:
+    """The most versions an entity holds in a world whose tracked column is released: the bound
+    the document's ``versionsPerEntity`` writes, or the public cap where it writes none."""
+    entry = document["tables"][TABLE].get("history", {}).get("versionsPerEntity")
+    bound = None if entry is None else history._published_longest(entry)
+    return history.MOST_VERSIONS if bound is None else bound
+
+
+def _longest(world: World) -> int:
+    return max((len(chain) for chain in world), default=0)
+
+
+def _protected(value: int, rule: Any) -> bool:
+    return value < rule.minimum_cell and (value > 0 or rule.zeros_disclosive)
+
+
 def _pins(
     worlds: Sequence[World],
     shown: Dict[World, bytes],
@@ -488,10 +555,98 @@ def _pins(
             if len(seen) != 1:
                 continue
             (value,) = seen
-            if not (value < rule.minimum_cell and (value > 0 or rule.zeros_disclosive)):
+            if not _protected(value, rule):
                 continue  # not a count the rule protects
             if not all(baseline_pins(baseline[world], at) for world in group):
                 found.append(f"{name} = {value} in worlds like {group[0]}")
+    return found
+
+
+#: A count a history's members publish: its column, member, group and place in the group.
+Place = Tuple[str, ...]
+
+
+def _member_counts(document: Dict[str, Any]) -> Dict[Place, Any]:
+    """Every count the tracked columns' members publish with status ``F``, by its place.
+
+    The cells of ``initial`` and ``transitions``, each published group's size, and each member's
+    ``sampleSize`` band. What is withheld, and why, is left out.
+    """
+    found: Dict[Place, Any] = {}
+    columns = document["tables"][TABLE].get("history", {}).get("columns", {})
+    for column, entry in columns.items():
+        for member in ("initial", "transitions"):
+            held = entry[member]
+            band = held.get("sampleSize")
+            if band is not None and band != {"min": 0}:
+                found[(column, member, "sampleSize")] = json.dumps(band, sort_keys=True)
+            for group in held.get("groups", ()):
+                if group.get("status") != "F":
+                    continue
+                key = (column, member, str(group.get("group")))
+                found[(*key, "k")] = group.get("k")
+                counts = group.get("levelCounts", ())
+                statuses = group.get("cellStatus") or ["F"] * len(counts)
+                for at, (count, status) in enumerate(zip(counts, statuses, strict=True)):
+                    if status == "F":
+                        found[(*key, str(at))] = count
+    return found
+
+
+def _bounds_small(
+    worlds: Sequence[World],
+    shown: Dict[World, Dict[Place, Any]],
+    revealed: Dict[World, Dict[Place, Any]],
+    baseline: Dict[World, bytes],
+    queries: Sequence[Query],
+    values: Dict[World, Tuple[int, ...]],
+    rule: Any,
+    rows: int,
+    bounds: Dict[World, int],
+) -> List[str]:
+    """Each protected count a reader of the published counts can bound below ``minimumCell``.
+
+    The reader of world W holds W's baseline document and every count the members publish with
+    status ``F``; it knows nothing of what is withheld or why. Its worlds are those that share the
+    baseline and give each of those counts the value W's document writes (*revealed*: each world's
+    counts as its members would write them were each published, by the profile that wrote
+    *shown*). A count the rule protects in W
+    fails when its largest value over them is below ``minimumCell`` and the baseline's worlds alone
+    do not bound it so. A reader who knows the rule knows too that a released column holds no
+    entity past the bound its document writes, or past the public cap (*bounds*): its worlds are
+    only those that hold none. (The worlds' revealed counts are written by the same profile, so a
+    world past the cap reveals none and agrees with no released document either way.)
+    """
+    by_baseline: Dict[bytes, List[World]] = defaultdict(list)
+    for world in worlds:
+        by_baseline[baseline[world]].append(world)
+    small: Dict[Tuple[bytes, int], bool] = {}
+
+    def baseline_small(key: bytes, at: int) -> bool:
+        if (key, at) not in small:
+            small[(key, at)] = _protected(max(values[w][at] for w in by_baseline[key]), rule)
+        return small[(key, at)]
+
+    found: List[str] = []
+    for world in worlds:
+        told = shown[world]
+        reader = [
+            other
+            for other in by_baseline[baseline[world]]
+            if all(revealed[other].get(place) == value for place, value in told.items())
+            and (not told or _longest(other) <= bounds[world])
+        ]
+        # a profile writes each count it publishes as it would with every count published, so
+        # the world agrees with itself; one that does not is read by the wrong profile
+        assert world in reader, f"the revealed counts of {world} disagree with its document"
+        if any(sum(len(chain) for chain in each) > rows - rule.rounding_base for each in reader):
+            continue  # a larger world, outside the universe, may agree too
+        for at, (name, _) in enumerate(queries):
+            if not _protected(values[world][at], rule):
+                continue
+            largest = max(values[other][at] for other in reader)
+            if largest < rule.minimum_cell and not baseline_small(baseline[world], at):
+                found.append(f"{name} <= {largest} in world {world}")
     return found
 
 
@@ -540,19 +695,93 @@ def _final_levels(window: Any, column: Any) -> FrozenSet[int]:
     return frozenset(found)
 
 
+def _unmarked(window: Any) -> Any:
+    """*window* with no ``endMarker`` and no ``currentFlag``."""
+    return replace(window, end_marker=None, current_flag=None)
+
+
+def _unmarked_entries(
+    context: Any, window: Any, column: Any, stations: Any
+) -> Dict[str, Any]:  # pragma: no cover - the mutant
+    """The check of a tracked column that leaves out what a declared marker says of it."""
+    return history._checked_entries(context, _unmarked(window), column, stations)
+
+
 def _spelled_entries(
     context: Any, window: Any, column: Any, stations: Any
 ) -> Dict[str, Any]:  # pragma: no cover - the mutant
-    """The decision that matches a marker's value to a level by its spelling."""
+    """The decision that matches a marker's value to a level by its spelling.
+
+    A marker spelled as its level names that level; one spelled another way is read as naming
+    none, and the column is checked as if no marker were declared.
+    """
     if _final_levels(window, column):
-        return history._withheld_entries(context, column)
-    return history._checked_entries(context, window, column, stations)
+        return history._checked_entries(context, window, column, stations)
+    return history._checked_entries(context, _unmarked(window), column, stations)
+
+
+def _grouped_by(name: str, levels: Sequence[str], group_by: str) -> Any:
+    return history.DeclaredStatistic(
+        identifier="levelHistogram/1",
+        kind="levelHistogram",
+        column=name,
+        group_by=group_by,
+        shape={"levels": list(levels)},
+        columns=(),
+        read_as={},
+    )
+
+
+def _level_tables(context: Any, column: Any, table: Any) -> List[Tuple[Any, Any]]:
+    """The versions of *column* as two groupBy level histograms, each beside its own histogram.
+
+    One groups the versions by what came before them (the entity's start, or a level, the unchanged
+    versions included), the other by what follows them (a level, or the entity's end). The versions
+    after, or followed by, a NULL, and the values of rows outside the history, are the rows no
+    group holds. Every count of the version table is a cell of one of them. The group keys are
+    internal and never written.
+    """
+    backend = context.stage.backend
+    levels = list(column.levels)
+    size = len(levels)
+
+    def keyed(label: str, at: int) -> str:
+        return f"\x00{label}:{at}"
+
+    def left_out(counts: Sequence[int]) -> Optional[Any]:
+        return backend.count_levels(counts, levels) if any(counts) else None
+
+    before = [backend.count_levels(table.first, levels, keyed("start", 0))]
+    before += [
+        backend.count_levels(table.pairs[j], levels, keyed("before", j)) for j in range(size)
+    ]
+    after = [
+        backend.count_levels([table.pairs[k][j] for k in range(size)], levels, keyed("after", j))
+        for j in range(size)
+    ]
+    after.append(backend.count_levels(table.last, levels, keyed("end", 0)))
+    return [
+        (
+            _grouped_by(column.name, levels, "\x00before"),
+            history.MeasuredStatistic(
+                groups=tuple(before),
+                left_out=left_out([table.from_null[k] + table.outside[k] for k in range(size)]),
+            ),
+        ),
+        (
+            _grouped_by(column.name, levels, "\x00after"),
+            history.MeasuredStatistic(
+                groups=tuple(after),
+                left_out=left_out([table.to_null[k] + table.outside[k] for k in range(size)]),
+            ),
+        ),
+    ]
 
 
 def _exempt_passes(
     context: Any, window: Any, column: Any, stations: Any
 ) -> bool:  # pragma: no cover - the mutant
-    """:func:`history._passes` with a level the contract empties left out of the check.
+    """The check every count of the version table passed before cell-level release, with a level the contract empties left out of the check.
 
     The group of versions that follow a marked value is empty by the contract, and where the
     records leave it empty the mutant drops it from the check and lets a cell of none pass.
@@ -569,9 +798,7 @@ def _exempt_passes(
         return False
     table = history._version_table(column, stations)
     final = {at for at in _final_levels(window, column) if sum(table.pairs[at]) == 0}
-    (before, before_measured), (after, after_measured) = history._level_tables(
-        context, column, table
-    )
+    (before, before_measured), (after, after_measured) = _level_tables(context, column, table)
     dropped = {f"\x00before:{at}" for at in final}
     before_measured = replace(
         before_measured,
@@ -673,20 +900,70 @@ def _exempt_entries(
     return history._withheld_entries(context, column)
 
 
+_RELEASED = history._released_entries
+
+
+def _small_band_entries(
+    context: Any, column: Any, stations: Any, marker: Any
+) -> Any:  # pragma: no cover - the mutant
+    """A release that writes the band of a withheld change count the rule protects.
+
+    The band every small count shares pins no value, yet tells a reader the count is small.
+    """
+    found = _RELEASED(context, column, stations, marker)
+    if found is None:
+        return found
+    table = history._version_table(column, stations)
+    size = len(table.first)
+    moved = sum(table.pairs[j][k] for j in range(size) for k in range(size) if j != k)
+    rule = context.stage.rule
+    held = found["transitions"]
+    if held.get("sampleSize") == {"min": 0} and not disclosure.check_count(moved, rule).published:
+        held["sampleSize"] = disclosure.sample_size(moved, rule)
+    return found
+
+
+_BUILT = history._version_model
+
+
+def _credited_model(table: Any, walks: Any, structural: Any, published: Any) -> Any:
+    """The models of a version table, with its readers told that no walk holds a second version."""  # pragma: no cover - the mutant
+    from fluid_build.profiler import cell_suppression
+
+    found = _BUILT(table, walks, structural, published)
+    if found is None:
+        return found
+    reader, targets, told, doc = found
+    size = len(table.first)
+    pairs = cell_suppression.Sum(tuple(range(2 * size, 2 * size + size * size)))
+    none = cell_suppression.Fact(pairs, 0, 0)
+    return reader.holding(none), targets, told, tuple(each.holding(none) for each in doc)
+
+
 def _mutate(monkeypatch: pytest.MonkeyPatch, mutant: str) -> None:
     if mutant == "per_cell":
         monkeypatch.setattr(history, "_entries", _per_cell)
-    elif mutant == "one_direction":
-        both = history._level_tables
-        monkeypatch.setattr(history, "_level_tables", lambda *args: both(*args)[:1])
+    elif mutant == "no_walks":
+        # the release's model without the versions position by position: wider than a reader
+        monkeypatch.setattr(history, "_by_position", lambda facts, cells, walks, size: cells)
+    elif mutant == "credited_cap":
+        # the public cap inside the ladder, at two, and the release's readers credited with a
+        # tighter one: walks of one version, no pair at all, known before anything is released.
+        # The gap is deliberate: crediting them with the cap itself changes no decision here, as
+        # the release's own model holds each walk; the credit is what gives counts away.
+        monkeypatch.setattr(history, "MOST_VERSIONS", 2)
+        monkeypatch.setattr(history, "_version_model", _credited_model)
     elif mutant == "no_null_gate":
         monkeypatch.setattr(history, "_holds_no_null", lambda context, column: True)
     elif mutant == "joint_on_marker":
-        monkeypatch.setattr(history, "_entries", history._checked_entries)
+        # the column a marker names, checked as if no marker were declared
+        monkeypatch.setattr(history, "_entries", _unmarked_entries)
     elif mutant == "spelled_marker":
         monkeypatch.setattr(history, "_entries", _spelled_entries)
     elif mutant == "exempt_structural":
         monkeypatch.setattr(history, "_entries", _exempt_entries)
+    elif mutant == "small_band":
+        monkeypatch.setattr(history, "_released_entries", _small_band_entries)
     elif mutant == "trusts_required":
         monkeypatch.setattr(history, "_holds_no_null", _trusts_required)
     else:  # pragma: no cover - a typo in a universe
@@ -698,32 +975,63 @@ def _run(universe: Universe, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     worlds = _worlds(universe)
     queries = _queries(universe)
     values = {world: tuple(count(world) for _, count in queries) for world in worlds}
+    rule, rows = audit.rule, universe.rows
 
-    def form() -> Tuple[Dict[str, Dict[World, bytes]], int]:
-        kept: Dict[str, Dict[World, bytes]] = {"full": {}, "H0": {}, "H1": {}}
+    def form() -> Tuple[Dict[str, Dict[World, Any]], int]:
+        kept: Dict[str, Dict[World, Any]] = {
+            "full": {},
+            "H0": {},
+            "H1": {},
+            "counts": {},
+            "bounds": {},
+        }
         published = 0
         for world in worlds:
             document = audit.profile(world)
             published += _published(document)
             for name, digest in _variants(document).items():
                 kept[name][world] = digest
+            kept["counts"][world] = _member_counts(document)
+            kept["bounds"][world] = _versions_bound(document)
         return kept, published
 
+    def reveal() -> Dict[World, Any]:
+        # every count of the members written, as a reader's worlds would hold it, by the same
+        # profile that wrote the documents read beside it
+        with monkeypatch.context() as patched:
+            patched.setattr(history, "_passes_whole", lambda targets, cells, rule: True)
+            revealed, _ = form()
+        return revealed["counts"]
+
     kept, published = form()
-    pins = {
-        f"{name} vs {base}": _pins(
-            worlds, kept[name], kept[base], queries, values, audit.rule, universe.rows
+    revealed = reveal()
+
+    def given(
+        shown: Dict[str, Dict[World, Any]], base: str, revealed: Dict[World, Any]
+    ) -> List[str]:
+        return _pins(worlds, shown["full"], kept[base], queries, values, rule, rows) + (
+            _bounds_small(
+                worlds,
+                shown["counts"],
+                revealed,
+                kept[base],
+                queries,
+                values,
+                rule,
+                rows,
+                shown["bounds"],
+            )
         )
-        for name, base in (("full", "H0"), ("full", "H1"), ("H1", "H0"))
-    }
+
+    pins = {f"full vs {base}": given(kept, base, revealed) for base in ("H0", "H1")}
+    pins["H1 vs H0"] = _pins(worlds, kept["H1"], kept["H0"], queries, values, rule, rows)
     mutants: Dict[str, List[str]] = {}
     for mutant in universe.mutants:
         with monkeypatch.context() as patched:
             _mutate(patched, mutant)
             changed, _ = form()
-        mutants[mutant] = _pins(
-            worlds, changed["full"], kept["H0"], queries, values, audit.rule, universe.rows
-        )
+            changed_revealed = reveal()
+        mutants[mutant] = given(changed, "H0", changed_revealed)
     return {"worlds": len(worlds), "published": published, "pins": pins, "mutants": mutants}
 
 
@@ -743,10 +1051,23 @@ def _audit_universe(universe: Universe, monkeypatch: pytest.MonkeyPatch) -> None
         assert done["mutants"][mutant], f"the {mutant} mutant gives no count away"
 
 
+@needs_full
+@pytest.mark.timeout(1800)
 def test_d1_a_tracked_column_pins_no_count_when_zeros_are_disclosive(monkeypatch):
     _audit_universe(D1, monkeypatch)
 
 
+@needs_full
+@pytest.mark.timeout(1800)
+def test_d1_a_tracked_column_pins_no_count_under_a_cap_inside_its_chains(monkeypatch):
+    # The public cap at two, below the chains of three: a world with one is withheld whole, and a
+    # reader of a released column knows that none holds three versions.
+    monkeypatch.setattr(history, "MOST_VERSIONS", 2)
+    _audit_universe(replace(D1, mutants=()), monkeypatch)
+
+
+@needs_full
+@pytest.mark.timeout(1800)
 def test_d2_a_tracked_column_pins_no_count_over_two_levels_of_chains_of_two(monkeypatch):
     _audit_universe(D2, monkeypatch)
 
@@ -758,7 +1079,7 @@ def test_f1_a_tracked_column_pins_no_count_over_chains_of_three(monkeypatch):
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(4200)
 def test_f2_a_tracked_column_pins_no_count_over_three_levels(monkeypatch):
     _audit_universe(F2, monkeypatch)
 
@@ -779,6 +1100,18 @@ def test_f4_a_nullable_tracked_column_pins_no_count(monkeypatch):
 @pytest.mark.timeout(2400)
 def test_f6_a_required_column_the_records_leave_null_pins_no_count(monkeypatch):
     _audit_universe(F6, monkeypatch)
+
+
+@needs_full
+@pytest.mark.timeout(3600)
+def test_z1_a_tracked_column_pins_no_count_that_rounds_to_zero(monkeypatch):
+    _audit_universe(Z1, monkeypatch)
+
+
+@needs_full
+@pytest.mark.timeout(2400)
+def test_o1_a_tracked_column_pins_no_count_beside_rows_outside_the_history(monkeypatch):
+    _audit_universe(O1, monkeypatch)
 
 
 @needs_full
@@ -809,3 +1142,9 @@ def test_m4_a_column_a_marker_names_pins_no_count_whatever_the_marker_s_spelling
 @pytest.mark.timeout(2400)
 def test_f5_two_tracked_columns_pin_no_count_or_joint_count(monkeypatch):
     _audit_universe(F5, monkeypatch)
+
+
+@needs_full
+@pytest.mark.timeout(2400)
+def test_f7_two_tracked_columns_pin_no_count_beside_three_levels(monkeypatch):
+    _audit_universe(F7, monkeypatch)
