@@ -857,6 +857,15 @@ def test_a_folder_in_shared_is_refused_before_any_call(folder):
     assert api.calls == []
 
 
+def test_the_shared_folder_refusal_does_not_suggest_taking_edit_away():
+    from fluid_build import _error_catalog
+
+    with pytest.raises(CLIError) as ei:
+        alert.parse_alert_folder("/Workspace/Shared/x")
+    text = " ".join(_error_catalog.suggestions_for(ei.value.event))
+    assert "CAN_EDIT" not in text and "away from" not in text
+
+
 @pytest.mark.parametrize(
     "folder", ["/Workspace/SharedStuff/x", "/Users/ci@example.org/Shared", "/Workspace/shared/x"]
 )

@@ -1290,8 +1290,6 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             "Use a folder only that identity can edit, e.g. --results-alert "
             + "'/Workspace/Users/<ci identity>/fluid alerts'; every user holds CAN_MANAGE on "
             + "/Workspace/Shared",
-            "Or take CAN_EDIT and CAN_MANAGE on the folder away from the users and account users "
-            + "groups; reading who may change it needs CAN_MANAGE on it",
         ],
         None,
     ),
