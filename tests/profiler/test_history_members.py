@@ -256,6 +256,7 @@ def test_one_extreme_entity_does_not_move_an_outer_edge(tmp_path, extra):
     assert edges[-1] in (plain["versionsPerEntity"]["bins"][-1], str(disclosure.MAX_COUNT))
 
 
+@needs_audits
 def test_one_extreme_version_length_does_not_set_an_outer_edge(tmp_path):
     rows = _cards({3: 200}, gaps=(40, 100, 200))
     lone = _cards({3: 200}, gaps=(40, 100, 200) * 133 + (1100,))
@@ -634,6 +635,7 @@ def test_no_small_cell_can_be_formed_with_the_first_starts_beside_the_columns(tm
 
 
 @pytest.mark.parametrize("closed", [0, 3, 12, 25, -4, -9])
+@needs_audits
 def test_no_small_cell_is_formed_against_the_strongest_reader_of_the_columns(
     tmp_path, monkeypatch, closed
 ):

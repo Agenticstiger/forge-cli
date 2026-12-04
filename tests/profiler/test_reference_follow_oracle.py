@@ -62,6 +62,7 @@ import pytest
 from fluid_build.profiler import disclosure, history, references, runner, sources
 from fluid_build.profiler._stats import load_backend
 from tests.profiler import _library as library
+from tests.profiler._audits import needs_audits
 
 pytestmark = [pytest.mark.unit, pytest.mark.slow]
 
@@ -400,6 +401,7 @@ def _audit_universe(universe: Universe, monkeypatch: pytest.MonkeyPatch) -> None
     )
 
 
+@needs_audits
 def test_o0_a_followed_key_pins_no_named_count_or_bin_over_members_of_one_branch(monkeypatch):
     _audit_universe(UNIVERSES[0], monkeypatch)
 
@@ -442,6 +444,7 @@ def test_o7_a_followed_key_publishes_and_pins_no_named_count_where_zeros_are_not
     _audit_universe(UNIVERSES[6], monkeypatch)
 
 
+@needs_audits
 def test_o8_a_followed_key_pins_no_named_count_in_tables_of_four_rows_and_the_mutant_does(
     monkeypatch,
 ):
