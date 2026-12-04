@@ -498,7 +498,11 @@ class TestPlanNeverFailsOverAProject:
         (ws / "contract.fluid.yaml").write_text(text, encoding="utf-8")
         plan = _plan()
         reason = plan["dbtProjects"]["transform"]["unbound"]
-        assert reason.startswith("its dbt project could not be read (")
+        # Python 3.13 and later meet the loop while the repository path is looked up, earlier
+        # versions when the project is read: the plan is written and the build unbound either way.
+        assert reason.startswith(
+            ("its dbt project could not be read (", "repository './loop' is not a usable path (")
+        )
         assert str(ws) not in reason
 
     def test_a_directory_that_cannot_be_entered(self, ws: Path) -> None:
