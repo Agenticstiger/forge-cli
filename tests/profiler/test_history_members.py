@@ -955,14 +955,16 @@ def test_one_entity_in_a_small_table_does_not_place_the_top_edge(tmp_path):
 
 
 def test_a_level_or_a_written_number_with_a_huge_exponent_is_read_as_no_number():
-    # Reading "1e12345678" as an exact number builds an integer of twelve million digits: a level
-    # of the records, or a number a document writes, is no number past a small exponent.
+    # Reading a number with an exponent of eight digits exactly builds an integer of millions of
+    # digits: a level of the records, or a number a document writes, is no number past a small
+    # exponent.
     import subprocess
     import sys
 
     code = (
         "from fluid_build.profiler import history\n"
-        "print(history._same_value(5, '1e12345678'), history._number('1e12345678'),\n"
+        "huge = '1e' + '9' * 8\n"
+        "print(history._same_value(5, huge), history._number(huge),\n"
         "      history._same_value(5, '5'), history._same_value(5, '5.0'),\n"
         "      history._same_value(5, '5e0'), history._number('20'), history._number('1/2'))\n"
     )
