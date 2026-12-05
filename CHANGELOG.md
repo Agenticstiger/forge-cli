@@ -175,6 +175,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     profile (`profile_privacy_policy_invalid`) and the audit
     (`privacy_audit_privacy_policy_invalid`).
 
+- **An example Databricks contract, `examples/databricks-unity-catalog/`.** One Unity Catalog
+  table with a reader group. Its README names the environment it needs (`DATABRICKS_HOST`, a
+  credential, `DATABRICKS_WAREHOUSE_ID`), the `USE CATALOG` grant a catalog admin runs once for
+  the reader group (`fluid apply` never grants on a catalog), and the commands from `validate`
+  to `verify`. The iac-tests stand-in lane runs every `examples/databricks-*` contract through
+  those commands.
+
 ### Changed
 
 - **What the keys add to a resource, and what they leave alone.**
@@ -372,6 +379,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passed as an argument, get the same treatment. A text without an ESC or a C1 control is
   redacted exactly as before. What only a reading finds is masked character by character, so
   its sequences stay: a value split by one comes out as two placeholders around it.
+
+- **An LLM key goes only to a Databricks workspace you chose.** With `FLUID_LLM_PROVIDER=databricks`
+  and no `DATABRICKS_API_BASE`, the provider asks databricks-sdk for the workspace, and a project
+  `.env` may set `DATABRICKS_HOST` next to its own `DATABRICKS_TOKEN`; the key forge resolved
+  (`FLUID_LLM_API_KEY`, the keyring or a saved setup) then went to that workspace. Forge now stops
+  such a call before anything is sent (`copilot_llm_key_withheld`) and names the variable: export
+  `DATABRICKS_API_BASE` or `DATABRICKS_HOST` for your own workspace, or run the command outside the
+  project. A project's own `FLUID_LLM_API_KEY` still goes to its own workspace.
+
+- **dbt's profile comes from inside the project, or from you.** A project `.env` may no longer set
+  `DBT_PROFILES_DIR`, `DBT_PROFILE`, `DBT_TARGET` or `DBT_PROJECT_DIR`, nor the `DBT_ENGINE_*` forms
+  dbt 1.11 and later read first: each is ignored with the usual warning, and your shell or CI may
+  still set them. A project picks its target with `build.properties.target` instead. Nor may a
+  project `.env` turn on dbt's artifact upload (`DBT_UPLOAD_TO_ARTIFACTS_INGEST_API` and its
+  `DBT_ENGINE_` form), which posts the run's artifacts with the `DBT_CLOUD_TOKEN` in the environment
+  to the host the project's own `dbt_project.yml` names. A `profiles.yml` the project supplies (in
+  the dbt project's `config/dbt/` or root, or, when forge writes no profile for the platform, in the
+  contract's directory, where dbt runs) must resolve inside the project, symlinks followed: the
+  contract's directory, a bundle's root, or the repository for a hybrid-reference build, never a
+  repository that holds your home directory. A committed link to a profile elsewhere is refused
+  before dbt starts, with the fix: keep the profile in the project, or export `DBT_PROFILES_DIR`.
 
 ## [0.44.0] — 2026-12-02
 

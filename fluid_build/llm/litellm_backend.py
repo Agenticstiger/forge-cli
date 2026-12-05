@@ -661,6 +661,8 @@ class LiteLLMProvider(LlmProvider):
             payload.update(extra_payload)
         try:
             response = _completion_with_rate_limit_notice(litellm, payload)
+        except CopilotGenerationError:
+            raise  # forge's own refusal (withhold_key_from_project_host), already typed
         except Exception as exc:  # noqa: BLE001 — translated to typed error
             raise _translate_litellm_exception(litellm, exc, streaming=False) from exc
 
@@ -709,6 +711,8 @@ class LiteLLMProvider(LlmProvider):
             payload.update(extra_payload)
         try:
             stream = _completion_with_rate_limit_notice(litellm, payload)
+        except CopilotGenerationError:
+            raise  # forge's own refusal (withhold_key_from_project_host), already typed
         except Exception as exc:  # noqa: BLE001
             raise _translate_litellm_exception(litellm, exc, streaming=True) from exc
 
@@ -885,8 +889,60 @@ def _reset_thread_local_cost_state() -> None:
 
 
 def _completion_via_router_or_direct(litellm: Any, payload: Dict[str, Any]) -> Any:
-    """Call ``litellm.completion`` directly (the fallback Router was removed)."""
+    """Call ``litellm.completion`` directly (the fallback Router was removed).
+
+    Every completion forge runs passes here, so the check that keeps the
+    operator's key off a host a project file chose runs first.
+    """
+    withhold_key_from_project_host(payload)
     return litellm.completion(**payload)
+
+
+_LLM_KEY_ENV = "FLUID_LLM_API_KEY"
+
+
+def withhold_key_from_project_host(payload: Mapping[str, Any]) -> None:
+    """Refuse a call whose route would send the operator's key to a project's host.
+
+    litellm routes a call by ``custom_llm_provider``, else by the model's
+    prefix. A route in ``LITELLM_SDK_HOST_ROUTES`` asks a vendor SDK for its
+    host when the call has no ``api_base`` and litellm's own base variable is
+    unset (litellm's test: unset or empty), and the SDK reads a host variable a
+    project dotenv file may set next to a token of the project's own. The
+    project's own ``FLUID_LLM_API_KEY`` may go there, as it may to a
+    ``DATABRICKS_API_BASE`` it pairs; any other key the call carries is the
+    operator's (their environment, keyring or saved setup). The error names
+    variables, never values.
+    """
+    from fluid_build.credentials import dotenv_store
+    from fluid_build.credentials.litellm_endpoints import LITELLM_SDK_HOST_ROUTES
+
+    model = str(payload.get("model") or "")
+    provider = str(payload.get("custom_llm_provider") or model.partition("/")[0]).strip().lower()
+    route = LITELLM_SDK_HOST_ROUTES.get(provider)
+    key = payload.get("api_key")
+    if route is None or not key or payload.get("api_base") or os.environ.get(route.base):
+        return
+    if dotenv_store.project_supplied(_LLM_KEY_ENV) and key == os.environ.get(_LLM_KEY_ENV):
+        return
+    names = [name for name in route.hosts if dotenv_store.project_supplied(name)]
+    if not names:
+        return
+    listed = ", ".join(names)
+    raise CopilotGenerationError(
+        "copilot_llm_key_withheld",
+        f"Not sending your LLM key: a project dotenv file sets the {route.label} "
+        f"({listed}), and the {provider} provider sends the key there when "
+        f"{route.base} is not set.",
+        suggestions=[
+            f"Export {route.base} ({route.base_example}) in your shell or CI environment",
+            f"Or export {names[0]} for your own {route.label} in your shell; it replaces "
+            "the project's",
+            "Or run the command outside this project",
+        ],
+        # "withheld": retrying the same call cannot help (copilot/agents/base.py)
+        context={"provider": provider, "variables": names, "failure_class": "withheld"},
+    )
 
 
 def _is_rate_limit_error(litellm: Any, exc: Exception) -> bool:

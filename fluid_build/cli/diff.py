@@ -694,15 +694,18 @@ def _finish_live(
     nothing, so a contract with no reachable state gates as it always did.
     """
     from fluid_build.cli.console import cprint
+    from fluid_build.util.excerpt import printable
 
     from . import _diff_live as live
     from . import _diff_state
 
     # Expose ids and paths come from the contract, column names and inspector
-    # errors from the target, so they are printed as plain text (never Rich
-    # markup) with control characters replaced.
+    # errors from the target, which someone other than the contract's author can
+    # change: a column named with a newline or an ANSI escape would forge lines
+    # (``... match``) in the CI log under the gate's own output. So they are
+    # printed as plain text (never Rich markup) with control characters replaced.
     def _say(text: str) -> None:
-        cprint(live.printable(text), markup=False, soft_wrap=True)
+        cprint(printable(text), markup=False, soft_wrap=True)
 
     _say(f"Live drift check: {len(report.exposes)} expose(s)")
     labels = {

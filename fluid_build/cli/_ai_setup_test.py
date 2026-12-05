@@ -545,6 +545,9 @@ def _classify_ai_test_error(error_code: str, status_code: Optional[int]) -> int:
     """
     if error_code in {"copilot_llm_auth_failed", "copilot_llm_permission_denied"}:
         return _AI_TEST_EXIT_AUTH
+    if error_code == "copilot_llm_key_withheld":
+        # refused before any request: the fix is a setting, not a key or the network
+        return _AI_TEST_EXIT_CONFIG
     if error_code == "copilot_litellm_request_failed":
         # A provider "not found" (a model it does not have) is a resource problem;
         # timeouts, connection errors and the rest stay network.

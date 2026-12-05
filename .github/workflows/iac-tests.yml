@@ -55,6 +55,8 @@ on:
       - "fluid_build/util/cron.py"
       - "fluid_build/providers/databricks/**"
       - "tests/iac/**"
+      # A Databricks example runs through its README's commands in the stand-in lane.
+      - "examples/databricks-*/**"
       - ".github/workflows/iac-tests.yml"
   push:
     branches: [main]
@@ -314,14 +316,19 @@ jobs:
               tests/iac/test_iac_databricks_genie_fake_e2e.py
               tests/iac/test_iac_databricks_genie_estate_fake_e2e.py
               tests/iac/test_iac_databricks_metrics_fake_e2e.py
+              tests/iac/test_iac_databricks_examples_fake_e2e.py
             pytest-args: "-p no:randomly"
             junit: databricks-fake.xml
+            # The examples' README runs `fluid doctor --live` and `fluid verify`, which
+            # read the workspace through databricks-sdk, as their users install it.
+            extras: "dev,test-emulators,databricks"
             require: |
               Databricks fake tier=tests/iac/test_iac_databricks_fake_e2e.py
               Databricks jobs fake tier=tests/iac/test_iac_databricks_jobs_fake_e2e.py
               Databricks Genie fake tier=tests/iac/test_iac_databricks_genie_fake_e2e.py
               Databricks Genie estate fake tier=tests/iac/test_iac_databricks_genie_estate_fake_e2e.py
               Databricks metric views fake tier=tests/iac/test_iac_databricks_metrics_fake_e2e.py
+              Databricks examples fake tier=tests/iac/test_iac_databricks_examples_fake_e2e.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -337,10 +344,12 @@ jobs:
           checksums: ${{ matrix.tofu.sha256 }}
 
       - name: Install Python deps
+        env:
+          LANE_EXTRAS: ${{ matrix.lane.extras || 'dev,test-emulators' }}
         run: |
           python -m venv .venv
           .venv/bin/pip install --quiet --upgrade pip
-          .venv/bin/pip install --quiet -e '.[dev,test-emulators]'
+          .venv/bin/pip install --quiet -e ".[${LANE_EXTRAS}]"
 
       # One provider download per lane. tests/_infrastructure/tofu_cache.py gives every
       # test the TF_PLUGIN_CACHE_DIR that is already set, and makes a cache of its own in

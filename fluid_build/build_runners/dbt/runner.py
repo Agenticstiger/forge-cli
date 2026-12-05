@@ -931,8 +931,9 @@ def build_dbt_command(
         dbt_args += ["--profile", str(profile_name)]
 
     # Target selection: contract override > DBT_TARGET env > profile default.
-    # We DON'T blindly forward DBT_TARGET because operator labs commonly set
-    # ``DBT_TARGET=snowflake`` in their .env, but ``fluid generate`` emits
+    # DBT_TARGET is the operator's (a project dotenv file cannot set it). We
+    # DON'T blindly forward it because operator labs commonly export
+    # ``DBT_TARGET=snowflake`` in their shell, but ``fluid generate`` emits
     # dbt projects with the conventional ``target: dev`` profile. Forwarding
     # ``--target snowflake`` against a dev-only profile makes dbt fail with
     # ``does not have a target named 'snowflake'``. Resolve the profile
@@ -1346,7 +1347,7 @@ def execute_dbt_build(
     project_config = _load_dbt_project_config(project_dir)
     try:
         profiles_dir, temp_profiles_dir = resolve_dbt_profiles_dir(
-            build, project_dir, project_config
+            build, project_dir, project_config, contract_dir=contract_dir
         )
     except (DbtProfileError, EnvTemplateError) as exc:
         # Refused before the profile is written, and before dbt starts.

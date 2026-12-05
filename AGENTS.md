@@ -359,6 +359,30 @@ The `AgentPolicyValidator` in `fluid_build/policy/agent_policy.py` checks for:
 - Use case validity against the FLUID schema
 - Token limit sanity checks
 
+### A Databricks contract's shape
+
+A table on Databricks is an expose with `binding.platform: databricks` and `binding.format:
+delta_table`. `examples/databricks-unity-catalog/` is the smallest complete one.
+
+- `location.database` is the Unity Catalog **catalog**, and `location.schema` and
+  `location.table` the schema and table in it. The catalog must exist (it is the workspace's,
+  not the product's); `fluid apply` creates the schema and the table. A reader group also needs
+  USE CATALOG on the catalog, which an admin of the catalog grants: `fluid apply` never grants
+  on a catalog (it prints the GRANT as a notice), and `fluid verify --strict` fails while a
+  reader lacks it.
+- The workspace and the credential come from the environment only, never the contract:
+  `DATABRICKS_HOST` (https), then `DATABRICKS_TOKEN`, or `DATABRICKS_CLIENT_ID` and
+  `DATABRICKS_CLIENT_SECRET`, or `DATABRICKS_CONFIG_PROFILE` naming a `databricks auth login`
+  profile for that host (`iac/providers/databricks_auth.py` decides which, and refuses two at
+  once). `DATABRICKS_WAREHOUSE_ID` names the SQL warehouse the table statements run on;
+  `fluid validate` refuses a Databricks table without it.
+- `policy.authz.readers` become SELECT grants. A dbt build (`engine: dbt` or `dbt-databricks`)
+  with `execution.runtime.platform: databricks` becomes a Databricks job; a Lakeflow pipeline
+  is the other build shape (see the 2026-11-12 Databricks job runs notes in CLAUDE.md).
+- `fluid doctor --contract ... --live` checks the identity read-only (`current_user.me()`),
+  and `fluid diff` and `fluid verify` read the live table.
+- There is no `fluid forge` template for Databricks; the example is the shape to start from.
+
 ### A Databricks Genie space for a product
 
 A Databricks product can ask for an AI/BI Genie space, where people ask the product's own
