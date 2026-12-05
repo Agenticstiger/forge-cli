@@ -491,9 +491,10 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         sys.stderr.write(f"❌ Compilation failed: {e}\n")
         return 1
 
-    # The overlay is merged into the bundle for good, so a change to the contract's privacy
-    # block (the data owner's rules for a release, which only the contract itself sets) is
-    # refused here, before anything is written. The base is composed without the
+    # The overlay is merged into the bundle for good, so an overlay that changes the contract's
+    # privacy block (the data owner's rules for a release, which only the contract itself sets),
+    # takes away a tie to a column it lists, or adds an expose or column it was not written for
+    # is refused here, in every format, before anything is written. The base is composed without the
     # compile_start/compile_done events: a bundle reports one compile, the one it writes.
     # The bundle records when the overlay left the block and every tie to a column it lists
     # alone, so ``fluid profile`` and ``fluid privacy-audit`` can take it.
@@ -507,19 +508,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         except Exception as e:
             sys.stderr.write(f"❌ Compilation failed: {e}\n")
             return 1
-        if _privacy_overlay.block_changed(base, compiled):
-            raise CLIError(
-                1,
-                "bundle_privacy_policy_overlay",
-                {
-                    "detail": (
-                        f"--env {env} changes the contract's privacy block, which only the "
-                        "contract itself sets"
-                    ),
-                    "next": "move the change into the contract's own privacy block, or leave "
-                    "--env out",
-                },
-            )
+        refused = _privacy_overlay.overlay_privacy_refusal(env, base, compiled)
+        if refused is not None:
+            raise CLIError(1, "bundle_privacy_policy_overlay", refused)
         privacy_unchanged = _privacy_overlay.privacy_left_alone(base, compiled)
 
     # The loader logs a warning the block took at DEBUG only: say it here, once.

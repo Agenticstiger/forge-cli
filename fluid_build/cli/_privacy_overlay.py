@@ -50,9 +50,37 @@ def withholding_dropped(base: Mapping[str, Any], overlaid: Mapping[str, Any]) ->
     return None
 
 
+def overlay_added(base: Mapping[str, Any], overlaid: Mapping[str, Any]) -> Optional[str]:
+    """The first expose (``exposeId``) or column (``expose.column``) the overlay declares that the
+    contract alone does not, or ``None``.
+
+    The block names exposes and columns, so it was written for the ones the contract declares: an
+    expose or column an overlay adds could carry what the block withholds under a name it does
+    not list.
+    """
+    from fluid_build.forge_datamodel.semantics_builder import declared_columns
+    from fluid_build.policy._common import iter_exposes
+
+    def _declared(contract: Mapping[str, Any]) -> dict:
+        return {
+            str(each["exposeId"]): set(declared_columns(each))
+            for each in iter_exposes(dict(contract))
+            if isinstance(each.get("exposeId"), str)
+        }
+
+    before, after = _declared(base), _declared(overlaid)
+    for expose_id in sorted(after):
+        if expose_id not in before:
+            return expose_id
+        for column in sorted(after[expose_id] - before[expose_id]):
+            return f"{expose_id}.{column}"
+    return None
+
+
 def privacy_left_alone(base: Mapping[str, Any], overlaid: Mapping[str, Any]) -> bool:
-    """Whether the overlay left a contract's ``privacy`` block, and every tie to a column it
-    lists, as the contract has them; ``False`` for a contract without the block.
+    """Whether the overlay left a contract's ``privacy`` block, every tie to a column it lists
+    and the exposes and columns it was written for as the contract has them; ``False`` for a
+    contract without the block.
 
     ``False`` too when the block cannot be enforced on either contract: then what the overlay
     did to the ties cannot be told.
@@ -66,15 +94,46 @@ def privacy_left_alone(base: Mapping[str, Any], overlaid: Mapping[str, Any]) -> 
         policy.withheld_columns(policy.policy_of(overlaid), overlaid)
     except policy.PolicyRefused:
         return False
-    return withholding_dropped(base, overlaid) is None
+    return withholding_dropped(base, overlaid) is None and overlay_added(base, overlaid) is None
 
 
-def bundle_built_with_env(path: Any) -> Optional[str]:
-    """The environment a ``.tgz`` bundle records it was built with, or ``None``.
+def overlay_privacy_refusal(
+    env: str, base: Mapping[str, Any], overlaid: Mapping[str, Any]
+) -> Optional[dict]:
+    """``{"detail", "next"}`` of the first thing the ``env`` overlay may not do to a contract with
+    a privacy block (change the block, take a tie away, add an expose or column), or ``None``."""
+    if block_changed(base, overlaid):
+        return {
+            "detail": f"--env {env} changes the contract's privacy block, which only the "
+            "contract itself sets",
+            "next": "move the change into the contract's own privacy block, or leave --env out",
+        }
+    if "privacy" not in base:
+        return None
+    dropped = withholding_dropped(base, overlaid)
+    if dropped is not None:
+        return {
+            "detail": f"--env {env} takes away what ties {dropped} to a column the contract's "
+            "privacy block lists, so the overlay would publish it",
+            "next": "leave the tie in the contract, or leave --env out",
+        }
+    added = overlay_added(base, overlaid)
+    if added is not None:
+        return {
+            "detail": f"--env {env} adds {added}, which the contract does not declare, so its "
+            "privacy block was not written for it",
+            "next": "declare it in the contract itself, or leave --env out",
+        }
+    return None
 
-    A bundle holds the contract with its overlay merged in, so the contract inside cannot be compared with
-    the one the overlay was applied to.
-    """
+
+#: What :func:`_bundle_source` returns for a ``.tgz`` it cannot read.
+_UNREADABLE: Mapping[str, Any] = {}
+
+
+def _bundle_source(path: Any) -> Optional[Mapping[str, Any]]:
+    """The MANIFEST ``source`` record of a ``.tgz`` bundle; ``None`` for a path that is not one,
+    and an empty record for one that cannot be read."""
     from fluid_build._contract_loader import _is_bundle_path
 
     if not _is_bundle_path(str(path)):
@@ -85,33 +144,30 @@ def bundle_built_with_env(path: Any) -> Optional[str]:
     from fluid_build.forge.core.bundle import read_bundle_source
 
     try:
-        source = read_bundle_source(Path(str(path)))
+        return read_bundle_source(Path(str(path))) or _UNREADABLE
     except (tarfile.TarError, OSError, ValueError):
-        return None
-    built = source.get("env") if source else None
+        return _UNREADABLE
+
+
+def bundle_built_with_env(path: Any) -> Optional[str]:
+    """The environment a ``.tgz`` bundle records it was built with, or ``None``.
+
+    A bundle holds the contract with its overlay merged in, so the contract inside cannot be compared with
+    the one the overlay was applied to.
+    """
+    built = (_bundle_source(path) or _UNREADABLE).get("env")
     return built if isinstance(built, str) and built else None
 
 
 def bundle_privacy_unchanged(path: Any) -> bool:
-    """Whether a ``.tgz`` bundle records that its ``--env`` overlay left the privacy block, and
-    every tie to a column the block lists, as the contract has them.
+    """Whether a ``.tgz`` bundle records that its ``--env`` overlay left the privacy block alone
+    (:func:`privacy_left_alone`).
 
     ``fluid bundle --env`` writes the record after it compared the overlaid contract with the
-    contract alone (:func:`block_changed`, :func:`withholding_dropped`). Like the ``env`` it sits
-    beside, it is a MANIFEST field outside the bundle's digest: a bundle without it, from an
-    earlier forge or with a tie dropped, reads as ``False``.
+    contract alone. Like the ``env`` it sits beside, it is a MANIFEST field outside the bundle's
+    digest: a bundle without it, from an earlier forge or one that cannot be read, reads as
+    ``False``.
     """
-    from fluid_build._contract_loader import _is_bundle_path
+    from fluid_build.forge.core.bundle import PRIVACY_UNCHANGED
 
-    if not _is_bundle_path(str(path)):
-        return False
-    import tarfile
-    from pathlib import Path
-
-    from fluid_build.forge.core.bundle import PRIVACY_UNCHANGED, read_bundle_source
-
-    try:
-        source = read_bundle_source(Path(str(path)))
-    except (tarfile.TarError, OSError, ValueError):
-        return False
-    return bool(source) and source.get("privacyBlock") == PRIVACY_UNCHANGED
+    return (_bundle_source(path) or _UNREADABLE).get("privacyBlock") == PRIVACY_UNCHANGED

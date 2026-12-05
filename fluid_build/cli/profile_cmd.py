@@ -1068,8 +1068,9 @@ class _Privacy(NamedTuple):
 def refuse_policy_overlay(
     event_prefix: str, env: Optional[str], contract_path: Any, contract: Any, logger: Any
 ) -> None:
-    """Refuse an ``--env`` overlay that changes, adds or removes the ``privacy`` block, or that
-    takes away a tie to a column the block lists.
+    """Refuse an ``--env`` overlay that changes, adds or removes the ``privacy`` block, that
+    takes away a tie to a column the block lists, or that adds an expose or column the contract
+    does not declare (:func:`overlay.overlay_privacy_refusal`).
 
     The block is the data owner's rules for a release, so only the contract itself sets it: an
     overlay that rewrote it could loosen it (``formalDpRequired``, ``sensitiveColumns``), and
@@ -1106,27 +1107,9 @@ def refuse_policy_overlay(
     from fluid_build._contract_loader import load_contract_with_overlay
 
     base = load_contract_with_overlay(str(contract_path), None, logger)
-    if overlay.block_changed(base, contract):
-        raise _refusal(
-            event,
-            f"--env {env} changes the contract's privacy block, which only the contract itself "
-            "sets",
-            {
-                **nothing,
-                "next": "move the change into the contract's own privacy block, or leave --env out",
-            },
-        )
-    dropped = overlay.withholding_dropped(base, contract)
-    if dropped is not None:
-        raise _refusal(
-            event,
-            f"--env {env} takes away what ties {dropped} to a column the contract's privacy "
-            "block lists, so the overlay would publish it",
-            {
-                **nothing,
-                "next": "leave the tie in the contract, or leave --env out",
-            },
-        )
+    refused = overlay.overlay_privacy_refusal(env, base, contract)
+    if refused is not None:
+        raise _refusal(event, refused["detail"], {**nothing, "next": refused["next"]})
 
 
 def _privacy_gate(
