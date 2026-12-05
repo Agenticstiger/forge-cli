@@ -247,6 +247,17 @@ jobs:
           # distribution whose emitter differences are not what this tests.
           pip install "dbt-core<2" dbt-duckdb
 
+      # tests/fragments/test_compat_gate.py compares this checkout's output with the
+      # v0.24.0 release, extracted with `git archive`. The checkout is shallow, so the
+      # tag is not there and the gate used to skip on every leg. One leg fetches the
+      # tag alone (depth 1: its tree, no history) and makes the gate required, so a
+      # missing tag fails the leg instead of skipping it.
+      - name: Fetch the compatibility gate's release tag
+        if: matrix.python-version == '3.12'
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/tags/v0.24.0:refs/tags/v0.24.0
+          echo "FLUID_COMPAT_GATE_REQUIRED=1" >> "$GITHUB_ENV"
+
       # ── Tests (all Python versions, no coverage) ────────────────
       - name: Run tests
         run: |

@@ -379,6 +379,19 @@ def test_a_bundle_whose_overlay_changes_the_privacy_block_is_not_written(workspa
     assert not (workspace / "out.tgz").exists()
 
 
+def test_a_bundle_built_with_an_env_reports_one_compile(workspace, caplog):
+    _library_contract(workspace)
+    (workspace / "overlays").mkdir()
+    (workspace / "overlays" / "dev.yaml").write_text(
+        json.dumps({"name": "Library in dev"}), encoding="utf-8"
+    )
+    with caplog.at_level("INFO", logger="test.bundle"):
+        assert _bundle(workspace, "dev") == 0
+    events = [r.getMessage() for r in caplog.records if r.name == "test.bundle"]
+    assert events.count("compile_start") == 1
+    assert events.count("compile_done") == 1
+
+
 def test_a_bundle_built_with_an_env_is_refused_by_the_profile_when_the_contract_has_a_block(
     workspace,
 ):

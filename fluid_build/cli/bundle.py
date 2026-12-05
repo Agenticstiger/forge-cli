@@ -493,14 +493,14 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     # The overlay is merged into the bundle for good, so a change to the contract's privacy
     # block (the data owner's rules for a release, which only the contract itself sets) is
-    # refused here, before anything is written.
+    # refused here, before anything is written. The base is composed without the
+    # compile_start/compile_done events: a bundle reports one compile, the one it writes.
     if env:
         from fluid_build.cli import _privacy_overlay
+        from fluid_build.loader import compose_contract
 
         try:
-            base, _ = materialize_contract(
-                contract_path, None, logger, compile_logger=_compile_logger
-            )
+            base = compose_contract(contract_path, None, logger=logger).document
         except Exception as e:
             sys.stderr.write(f"❌ Compilation failed: {e}\n")
             return 1
