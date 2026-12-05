@@ -10,7 +10,9 @@ The byte-for-byte scenarios (M-01, M-08, M-09, M-15, M-18) are differential:
 the same files go through the CLI of the v0.24.0 release (``git archive
 v0.24.0 fluid_build`` into a temp directory, nothing checked out) and through
 this checkout, and the masked outputs are compared. They skip when the tag is
-not in the checkout's history (a shallow clone). The corpus is every contract
+not in the checkout's history (a shallow clone), and fail instead when
+``FLUID_COMPAT_GATE_REQUIRED=1`` is set, as in the CI leg that fetches the tag
+for them. The corpus is every contract
 under ``examples/`` and ``fluid_build/templates/`` that holds no ``$ref``. An
 ODCS export may differ by the one line the 0.7.6 promotion (#752) moved, and
 only as the default moved (see ``_ODCS_OUTPUTS``), and by its expose's version
@@ -97,7 +99,10 @@ def release_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
         text=True,
     )
     if probe.returncode != 0:
-        pytest.skip(f"{RELEASE_TAG} is not in this checkout's history (a shallow clone?)")
+        missing = f"{RELEASE_TAG} is not in this checkout's history (a shallow clone?)"
+        if os.environ.get("FLUID_COMPAT_GATE_REQUIRED") == "1":
+            pytest.fail(f"{missing}; fetch the tag, the gate is required here", pytrace=False)
+        pytest.skip(missing)
     archive = subprocess.run(
         [git, "-C", str(REPO_ROOT), "archive", "--format=tar", RELEASE_TAG, "fluid_build"],
         capture_output=True,
