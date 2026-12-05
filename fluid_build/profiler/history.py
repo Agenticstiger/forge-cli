@@ -71,30 +71,30 @@ withholds its group: its bins then say nothing of where records lie.
   most 64 levels each): ``initial``, the value on each entity's first version, and
   ``transitions``, grouped by the column itself. Group ``a`` counts, over the levels ``b``, each
   change from ``a`` to ``b`` between consecutive versions. The diagonal (``a`` to ``a``) is zero by
-  definition: it is written 0, status ``F``, and is not in the check. The check sees each group on
-  the levels except its own (one cell fewer, in a placeholder order), which is exactly the cells a
-  reader can form of the changes, and the group sizes and their total as it sees any grouped level
-  histogram. The two members are written together or not at all. A
-  reader holding both beside the column's own statistics and the table's counts forms every count
+  definition: it is written 0, status ``F``, and is not one of the counts decided. A reader
+  holding both members beside the column's own statistics and the table's counts forms every count
   of the column's version table: the versions at a level by the level before them (the unchanged
   ones, on the diagonal, included, or the entity's start) and by the level after them (or the
-  entity's end), and the sums of those. So both are published only where no value of the column is
-  NULL and the plan or the document shows it (the contract declares it ``required``, or its
-  published ``count`` is ``F`` and equals the table's published ``rowCount``), and where one call
-  of the output check over the column's own statistics, as the table forms them, and the two
-  groupBy histograms of the versions by the level before and after them (the versions after or
-  before a NULL, and the column's values outside the history, are the rows no group holds)
-  publishes every group and every cell of both, and leaves the column's own statistics as the
-  table wrote them. At a rounding base above 1 the published counts do not show a few NULLs, so a
-  published history also tells a reader that the column holds none: under a rule that holds zeros
-  disclosive that is a count the column's own ``nullCount`` withholds, and the only one.
-  Otherwise both members are written withheld whole,
-  and no note says why: the check decides, not the plan. A column that a declared ``endMarker`` or
-  ``currentFlag`` names has that value on a last version alone, so no change leaves it and its
-  version table holds a group of none: both members are written withheld whole, whatever the
-  records hold and whatever value the marker declares (the marker names the column; its value is
-  not read), a decision of the plan, and one note names the column and the reason, with no
-  count.
+  entity's end), and the sums of those. So the members are written only where no value of the
+  column is NULL and the plan or the document shows it (the contract declares it ``required``, or
+  its published ``count`` is ``F`` and equals the table's published ``rowCount``). At a rounding
+  base above 1 the published counts do not show a few NULLs, so a published history also tells a
+  reader that the column holds none: under a rule that holds zeros disclosive that is a count the
+  column's own ``nullCount`` withholds, and the only one. The counts the members publish (each
+  level's first versions, each change, each group's size, each member's ``sampleSize``) are then
+  released one at a time, in a fixed order (:func:`_released_entries`,
+  :mod:`fluid_build.profiler.cell_suppression`): a count is published only when the rule does not
+  protect it and no count of the version table that the rule protects can then be worked out, and
+  every decision reads only what the document publishes by then and the count it decides, so a
+  withheld count tells a reader nothing it could not work out alone. A group none of whose changes
+  is published is withheld whole; when no count is published, both members are written withheld
+  whole, and no note says why: the release decides, not the plan. A column that a declared
+  ``endMarker`` names has the marked value on a last version alone, so no change leaves it: its
+  group of changes out of that level is written as zeros the contract states and not decided. The
+  marker's value is matched to a level by its text, as a number or as a boolean; records that hold
+  a change out of the marked level withhold the column whole. A marker that holds no level of the
+  column, and a ``currentFlag``, withhold both members whole whatever the records hold, a decision
+  of the plan, and one note names the column and the reason, with no count.
   A column that a counted relationship keys on its own (a foreign key) is tracked too, where
   the profile releases the table it references whole
   (:mod:`fluid_build.profiler.references`): its levels are that table's keys, in the order it
@@ -134,6 +134,7 @@ Nothing here names a value: a note names a table, columns and a reason.
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -141,6 +142,7 @@ from fractions import Fraction
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     FrozenSet,
     List,
@@ -183,6 +185,12 @@ __all__ = [
 #: The most tracked columns a history holds, and the most levels one of them has (public caps).
 MOST_COLUMNS = 32
 MOST_LEVELS = 64
+#: The most versions an entity may hold for a tracked column to be released count by count where
+#: the history's ``versionsPerEntity`` bounds none (its top bin coded to the ladder's end, or
+#: withheld): a public cap, never read from the records. Past it the column is withheld whole. A
+#: release tells a reader that no entity holds more; at the top finite edge of the ladder of
+#: ``versionsPerEntity`` (20), that pins no bin of it, so the cap is never below that edge.
+MOST_VERSIONS = 20
 
 _MS_PER_DAY = 86_400_000
 _FREE = disclosure.FREE
@@ -191,8 +199,6 @@ _LAST_LEVELS: Tuple[str, ...] = ("closed", "open")
 _SEVERAL = "several"
 #: Internal names of what the check is given beside a tracked column's versions; never written.
 _NONE_MOVES = "\x00none"
-_BEFORE = "\x00before"
-_AFTER = "\x00after"
 _EMPTIED: Mapping[str, FrozenSet[str]] = {
     "nextStart": frozenset({"dayBefore", "gap", "overlap"}),
     "dayBefore": frozenset({"nextStart", "gap", "overlap"}),
@@ -202,8 +208,8 @@ _PINNED = "the entities' and the versions' counts would give a withheld cell bac
 _NO_WINDOW = "its semantics declare no validity window that is well formed"
 _NOT_READ = "is not a column fluid profile reads"
 _NAMED_BY_LIFECYCLE = (
-    "a declared endMarker or currentFlag names it, so its history is withheld whatever the "
-    "records hold"
+    "a declared currentFlag names it, or an endMarker that holds none of its levels, so its "
+    "history is withheld whatever the records hold"
 )
 _NOT_DATES = "its start and end are not DATE columns, or timestamp columns, of one type"
 #: Why a table whose entity is a counted relationship's foreign key forms no history.
@@ -292,6 +298,12 @@ class _Context:
     plan: "ExposePlan"
     read: sources.SourceColumns
     expose_id: str
+    #: The band of the entities the history's ``versionsPerEntity`` publishes, once it is
+    #: written; ``None`` while it is not, or where it is withheld.
+    entities: Optional[Dict[str, int]] = None
+    #: The most versions an entity may hold, as the history's ``versionsPerEntity`` bounds it
+    #: (:func:`_published_longest`); ``None`` while it is not written, or where it tells none.
+    longest: Optional[int] = None
 
     @property
     def timed(self) -> Tuple[Optional["StageTimings"], str]:
@@ -684,6 +696,19 @@ def _ordered(
 # ---------------------------------------------------------------------------
 
 
+def _published_longest(entry: Mapping[str, Any]) -> Optional[int]:
+    """The most versions an entity may hold, as a written ``versionsPerEntity`` bounds it.
+
+    One below the top edge it writes, its bins being half open; ``None`` where it writes no edges
+    or its top bin runs to the ladder's end, which bounds nothing.
+    """
+    bins = entry.get("bins") if isinstance(entry, Mapping) else None
+    if not bins:
+        return None
+    top = int(bins[-1])
+    return None if top >= _version_edges()[-1] else top - 1
+
+
 def _versions_per_entity(
     context: _Context, stations: Mapping[Tuple[Any, ...], Sequence[_Version]], versions: int
 ) -> Dict[str, Any]:
@@ -741,10 +766,34 @@ class _Published:
         )
 
 
-def _number(text: Any) -> Optional[int]:
+#: A number as a level or a document spells it: a decimal, its exponent at most
+#: :data:`_MOST_EXPONENT` either way, or a ratio of two integers, in at most :data:`_MOST_DIGITS`
+#: characters. Anything else is no number: reading ``1e12345678`` exactly builds an integer of
+#: twelve million digits.
+_NUMBER_TEXT = re.compile(
+    r"\s*[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE](?P<exponent>[+-]?\d+))?|\d+\s*/\s*\d+)\s*"
+)
+_MOST_DIGITS = 64
+_MOST_EXPONENT = 64
+
+
+def _fraction(text: str) -> Optional[Fraction]:
+    """*text* read exactly as a number (:data:`_NUMBER_TEXT`), or ``None``."""
+    found = _NUMBER_TEXT.fullmatch(text) if len(text) <= _MOST_DIGITS else None
+    if found is None:
+        return None
+    exponent = found.group("exponent")
+    if exponent is not None and abs(int(exponent)) > _MOST_EXPONENT:
+        return None
     try:
-        value = Fraction(str(text))
+        return Fraction(text)
     except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _number(text: Any) -> Optional[int]:
+    value = _fraction(str(text))
+    if value is None:
         return None
     return int(value) if value.denominator == 1 else None
 
@@ -1327,18 +1376,6 @@ def _moved(
     return before, after
 
 
-def _named_by_lifecycle(window: Any, column: _Tracked) -> bool:
-    """Whether a declared ``endMarker`` or ``currentFlag`` names *column*, whatever its value.
-
-    The marker names the column and its value is not read: a value spelled another way than the
-    column's level (``2.0`` for ``'2'``, ``1`` for a boolean) names the column all the same.
-    """
-    return any(
-        declared is not None and declared[0] == column.name
-        for declared in (window.end_marker, window.current_flag)
-    )
-
-
 def _move_counts(
     column: _Tracked, stations: Mapping[Tuple[Any, ...], Sequence[_Version]]
 ) -> Tuple[List[List[int]], int]:
@@ -1524,66 +1561,6 @@ def _version_table(
     return _VersionTable(first, last, pairs, from_null, to_null, outside)
 
 
-def _grouped_by(name: str, levels: Sequence[str], group_by: str) -> DeclaredStatistic:
-    return DeclaredStatistic(
-        identifier="levelHistogram/1",
-        kind="levelHistogram",
-        column=name,
-        group_by=group_by,
-        shape={"levels": list(levels)},
-        columns=(),
-        read_as={},
-    )
-
-
-def _level_tables(
-    context: _Context, column: _Tracked, table: _VersionTable
-) -> List[Tuple[DeclaredStatistic, MeasuredStatistic]]:
-    """The versions of *column* as two groupBy level histograms, each beside its own histogram.
-
-    One groups the versions by what came before them (the entity's start, or a level, the unchanged
-    versions included), the other by what follows them (a level, or the entity's end). The versions
-    after, or followed by, a NULL, and the values of rows outside the history, are the rows no
-    group holds. Every count of the version table is a cell of one of them. The group keys are
-    internal and never written.
-    """
-    backend = context.stage.backend
-    levels = list(column.levels)
-    size = len(levels)
-
-    def keyed(label: str, at: int) -> str:
-        return f"\x00{label}:{at}"
-
-    def left_out(counts: Sequence[int]) -> Optional[MeasuredGroup]:
-        return backend.count_levels(counts, levels) if any(counts) else None
-
-    before = [backend.count_levels(table.first, levels, keyed("start", 0))]
-    before += [
-        backend.count_levels(table.pairs[j], levels, keyed("before", j)) for j in range(size)
-    ]
-    after = [
-        backend.count_levels([table.pairs[k][j] for k in range(size)], levels, keyed("after", j))
-        for j in range(size)
-    ]
-    after.append(backend.count_levels(table.last, levels, keyed("end", 0)))
-    return [
-        (
-            _grouped_by(column.name, levels, _BEFORE),
-            MeasuredStatistic(
-                groups=tuple(before),
-                left_out=left_out([table.from_null[k] + table.outside[k] for k in range(size)]),
-            ),
-        ),
-        (
-            _grouped_by(column.name, levels, _AFTER),
-            MeasuredStatistic(
-                groups=tuple(after),
-                left_out=left_out([table.to_null[k] + table.outside[k] for k in range(size)]),
-            ),
-        ),
-    ]
-
-
 def _required(context: _Context, name: str) -> bool:
     """Whether the contract declares the column ``required``."""
     body = context.stage.exposes[context.expose_id].get("contract")
@@ -1625,58 +1602,6 @@ def _formed_block(context: _Context) -> Optional[DeclaredBlock]:
     return None
 
 
-def _passes(
-    context: _Context,
-    column: _Tracked,
-    stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
-) -> bool:
-    """Whether every count of the column's version table passes the output check.
-
-    One call of the check holds the column's own statistics, as the table's were formed, and the
-    two groupBy histograms of the versions (:func:`_level_tables`), over the column's non-null
-    values. Every group and every cell of both must be published, and the column's own statistics
-    must come out as the table wrote them.
-    """
-    from fluid_build.profiler import runner
-
-    stage = context.stage
-    if not _holds_no_null(context, column):
-        return False
-    formed = runner.column_edge_statistics(
-        _formed_block(context), context.read, stage.backend, column.name
-    )
-    if any(measured.left_out_unread for _, measured in formed):
-        return False
-    table = _version_table(column, stations)
-    grouped = _level_tables(context, column, table)
-    total = runner._column_total(*formed[0]) if formed else table.records
-    name = f"{context.expose_id}.{column.name} versions"
-    decisions = dates.checked(
-        [*formed, *grouped],
-        name=name,
-        total=total,
-        rule=stage.rule,
-        backend=stage.backend,
-        timed=context.timed,
-        what="the history of",
-    )
-    written = runner._edge_decisions(formed, stage.backend, stage.rule)
-    for at in range(len(formed)):
-        now, then = decisions[at], written[at]
-        if dict(now.group_status) != dict(then.group_status) or dict(now.cell_status) != dict(
-            then.cell_status
-        ):
-            return False
-    return all(
-        status == _FREE
-        for decision in decisions[len(formed) :]
-        for status in (
-            *decision.group_status.values(),
-            *(s for each in decision.cell_status.values() for s in each),
-        )
-    )
-
-
 def _withheld_entries(context: _Context, column: _Tracked) -> Dict[str, Any]:
     """``initial`` and ``transitions`` of *column*, withheld whole: ``D`` with the open band."""
     levels = list(column.levels)
@@ -1694,25 +1619,649 @@ def _checked_entries(
     column: _Tracked,
     stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
 ) -> Dict[str, Any]:
-    """The ``initial`` and the ``transitions`` of one tracked column, both or neither.
+    """The ``initial`` and the ``transitions`` of one tracked column, cell by cell or withheld.
 
-    A column that holds no NULL, as the records and the plan or the document show, is written when
-    every count of its version table passes the output check (:func:`_passes`), each member checked
-    as it always was; otherwise both members are withheld whole. The check decides, not the plan,
-    so no note says why.
+    A column that holds no NULL, as the records and the plan or the document show, is released
+    count by count (:func:`_released_entries`); a column that a declared ``endMarker`` names has
+    the moves out of the marked level published as the zeros the contract states. When the
+    release publishes no count, or the column holds a NULL, both members are withheld whole. The
+    release decides, not the plan, so no note says why.
     """
-    if _passes(context, column, stations):
-        tallies = tuple(Counter(each) for each in context.stage.tallies)
-        entries = {
-            "initial": _initial(context, column, stations),
-            "transitions": _transitions(context, window, column, stations),
-        }
-        if all(_written_in_full(entry) for entry in entries.values()):
-            return entries
-        for kept, held in zip(tallies, context.stage.tallies, strict=True):
-            held.clear()
-            held.update(kept)
+    tallies = tuple(Counter(each) for each in context.stage.tallies)
+    found = _released_entries(context, column, stations, _marker_level(window, column))
+    if found is not None:
+        return found
+    for kept, held in zip(tallies, context.stage.tallies, strict=True):
+        held.clear()
+        held.update(kept)
     return _withheld_entries(context, column)
+
+
+def _marker_level(window: Any, column: _Tracked) -> Optional[int]:
+    """The level of *column* a declared ``endMarker`` holds, when the marker names the column.
+
+    The marker's value is matched to a level as a value of the column reads: by its text, as a
+    number (``2.0`` is the level ``'2'``), or as a boolean. ``None`` when the marker names another
+    column or holds no level of this one.
+    """
+    declared = window.end_marker
+    if declared is None or declared[0] != column.name:
+        return None
+    value = declared[1]
+    for at, level in enumerate(column.levels):
+        if _same_value(value, level):
+            return at
+    return None
+
+
+def _same_value(value: Any, level: str) -> bool:
+    if isinstance(value, bool):
+        return level.lower() == ("true" if value else "false")
+    if str(value) == level:
+        return True
+    if isinstance(value, (int, float, Fraction)):
+        read = _fraction(level)
+        try:
+            return read is not None and read == Fraction(value)
+        except (ValueError, OverflowError):  # a float that is not finite
+            return False
+    return False
+
+
+def _withheld_by_lifecycle(window: Any, column: _Tracked) -> bool:
+    """Whether the plan withholds *column* whole for the lifecycle that names it.
+
+    A declared ``currentFlag`` names it, or an ``endMarker`` names it and holds no level of it.
+    Neither reads a count.
+    """
+    if window.current_flag is not None and window.current_flag[0] == column.name:
+        return True
+    return (
+        window.end_marker is not None
+        and window.end_marker[0] == column.name
+        and _marker_level(window, column) is None
+    )
+
+
+#: Why the release of a version table withholds a cell of a member.
+_COMPLEMENT = "a reader could work out a withheld count of the version table from it"
+
+
+def _released_entries(
+    context: _Context,
+    column: _Tracked,
+    stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
+    marker: Optional[int],
+) -> Optional[Dict[str, Any]]:
+    """``initial`` and ``transitions`` of *column* released count by count, or ``None``.
+
+    When every count of the column's version table passes the rule, each is published, as before,
+    unless the model is not built (a level cell withheld beside another statistic of the column, an
+    entity past the versions ``versionsPerEntity`` bounds or past :data:`MOST_VERSIONS` where it
+    bounds none, or a model past :data:`cell_suppression.MOST_CELLS`): then both members are
+    withheld whole.
+    Otherwise the counts the members publish (each level's first versions, each change from one
+    level to another, each group's size and each member's ``sampleSize``) are decided one at a
+    time, in a fixed order, by :func:`cell_suppression.release` over the column's version table
+    (:func:`_version_model`), whose model holds how the table fails the rule: a count is published
+    only when the rule does not protect it and no count of the table the rule protects can then be
+    worked out, and a count's own value decides only where every value the rule leaves unprotected
+    could be published, so a withheld count says no more than that the rule protects it. With *marker*, no version follows the marked level,
+    which the contract says: those changes are zeros a reader knows, published as such. ``None``
+    when the column holds a NULL, when the records break the marker's rule, when a count of the
+    table the rule protects can be worked out before any count is published, or when no count is
+    published. A count that a reader could work out from knowing that the table fails the rule
+    withholds the column whole whether the records pass or not, so that publishing a table whole
+    does not tell it from one that fails.
+
+    Each of those is decided by the plan, the model and whether the table passes, never by which
+    count fails: a table withheld whole tells a reader that some count of it may fail, as the
+    members told before they were released count by count, and the exhaustive audit of
+    ``tests/profiler/test_history_column_oracle.py`` reads every world of its universes, these
+    included. The audits read at most :data:`cell_suppression.MOST_SOLVES` integer programs in
+    all, before the first count and after it, a program over a large model counting as several
+    (:data:`cell_suppression.SOLVE_SIZE`); one that uses them up before the first count, or an
+    integer program that ends unsolved, withholds both members whole.
+    """
+    from fluid_build.profiler import cell_suppression, runner
+
+    stage = context.stage
+    if not _holds_no_null(context, column):
+        return None
+    formed = runner.column_edge_statistics(
+        _formed_block(context), context.read, stage.backend, column.name
+    )
+    if any(measured.left_out_unread for _, measured in formed):
+        return None
+    # With another statistic between the column's edges, the joint check may withhold a level
+    # cell that the rule does not protect, for that statistic's sake; what a withheld level cell
+    # tells is then not read here, and a column with one is withheld whole. Which cells are
+    # withheld is in the document, and which statistics are formed is in the plan.
+    levels_formed = sum(
+        1
+        for statistic, _ in formed
+        if statistic.kind == "levelHistogram" and not statistic.group_by
+    )
+    alone = len(formed) == levels_formed
+    table = _version_table(column, stations)
+    size = len(column.levels)
+    if marker is not None and any(table.pairs[marker]):
+        return None
+    walks: List[List[int]] = []
+    for held in stations.values():
+        walk = [column.values[version.position] for version in held]
+        walks.append([level for level in walk if level is not None])
+    structural = frozenset() if marker is None else frozenset({marker})
+    rule = stage.rule
+    items, keys = _release_items(table, size, structural, rule)
+    cells = [
+        *table.first,
+        *table.last,
+        *(count for row in table.pairs for count in row),
+        *table.outside,
+    ]
+    zeros = {_pair_cell(size, j, k) for j in structural for k in range(size)}
+    checked = [each for each in _version_targets(size) if not set(each.cells) <= zeros]
+    try:
+        passes = _passes_whole(checked, cells, rule)
+        published = _published_facts(context, column, size)
+        published["histogram"] = levels_formed > 0
+        unread = published["histogram"] and not alone and None in published["levels"]
+        if published["histogram"] and not _withheld_levels_protect(table, published, rule):
+            return None  # the model would not hold the records: withheld whole
+        built = None if unread else _version_model(table, walks, structural, published)
+        if built is None:
+            # No model to audit what a reader learns from a table published whole: both members
+            # are withheld whole, whether the table passes or not.
+            return None
+        else:
+            reader, targets, told, doc = built
+            spent = cell_suppression.fresh_budget(reader.weight)
+            # Every table of the model that fails the rule, read from the model alone (a union,
+            # one model for each withheld level cell that may be the one the rule protects). A
+            # table that passes is published whole and one that fails is not, so a reader of
+            # either learns which; where the tables that fail pin a count the rule protects,
+            # every table of the model is withheld whole, the one that passes too.
+            state = tuple(
+                piece
+                for each in told
+                for piece in (cell_suppression.fails(each, checked, rule, spent) or ())
+            )
+            exempt = cell_suppression.pinned(reader, targets, rule, spent)
+            if exempt is None:
+                return None
+            known = cell_suppression.pinned(state, targets, rule, spent) if state else frozenset()
+            if known is None or known - exempt:
+                return None
+            if passes:
+                shown = {key: True for key in keys}  # every count passes: published whole
+            else:
+                if not state:
+                    # The withheld level cells hold one the rule protects
+                    # (:func:`_withheld_levels_protect`), so the model holds the table.
+                    return None  # pragma: no cover
+                # The counts a reader of the document alone cannot bound below minimumCell, read
+                # from what the document says (never from what the release's model fixes beyond
+                # it); the release keeps each of them so against a reader that knows more.
+                watch = cell_suppression.watched(doc, targets, exempt, rule, spent)
+                if set(watch) - set(cell_suppression.watched(told, targets, exempt, rule, spent)):
+                    return None
+                # Released from every table of the model that fails the rule, so that each of
+                # them is released alike and none is published whole.
+                released = cell_suppression.release(
+                    state, items, targets, exempt, rule, told=told, watch=watch, spent=spent
+                )
+                shown = dict(zip(keys, released, strict=True))
+    except cell_suppression.SolverFailure:
+        return None  # the model could not be read: withheld whole
+    if not any(shown.values()):
+        return None
+    moves = [[table.pairs[j][k] if j != k else 0 for k in range(size)] for j in range(size)]
+    initial_statistic = _level_statistic(
+        f"{context.expose_id}.{column.name} initial", column.levels, None
+    )
+    initial = context.entry(
+        initial_statistic,
+        MeasuredStatistic(groups=(stage.backend.count_levels(table.first, column.levels),)),
+        _with_cells(column.levels, [""], lambda _key, k: not shown[("first", k)], frozenset()),
+    )
+    transitions_statistic = _level_statistic(
+        f"{context.expose_id}.{column.name} transitions", column.levels, column.name
+    )
+    transitions = context.entry(
+        transitions_statistic,
+        MeasuredStatistic(
+            groups=tuple(
+                stage.backend.count_levels(moves[at], column.levels, level)
+                for at, level in enumerate(column.levels)
+            )
+        ),
+        _with_cells(
+            column.levels,
+            list(column.levels),
+            lambda key, k: (
+                column.levels.index(key) != k
+                and not shown.get(("pair", column.levels.index(key), k), False)
+            ),
+            frozenset(column.levels[at] for at in structural),
+            diagonal=True,
+        ),
+    )
+    for entry, key in ((initial, ("size", 0)), (transitions, ("size", 1))):
+        if not shown[key]:
+            entry["sampleSize"] = {"min": 0}
+    return {"initial": initial, "transitions": transitions}
+
+
+def _passes_whole(
+    targets: Sequence[Any], cells: Sequence[int], rule: disclosure.DisclosureRule
+) -> bool:
+    """Whether every count of a version table passes the rule: the members are then published.
+
+    A count passes when neither its size nor its rounding withholds it (a positive count that
+    rounds to zero would be written as a zero).
+    """
+    from fluid_build.profiler import cell_suppression
+
+    return not any(cell_suppression.is_protected(each.of(cells), rule) for each in targets)
+
+
+def _pair_cell(size: int, before: int, after: int) -> int:
+    """The cell of the version model that counts the pairs of versions at *before* then *after*."""
+    return 2 * size + before * size + after
+
+
+def _published_facts(context: _Context, column: _Tracked, size: int) -> Dict[str, Any]:
+    """What the document already says of the column's records and the table's entities.
+
+    ``levels``: per level, the interval its published level histogram cell holds (``None`` where
+    the cell or its group is withheld); ``records``: the interval of the column's published
+    ``count``; ``entities``: the ``sampleSize`` band of the entities the history's
+    ``versionsPerEntity`` publishes (``None`` where it is withheld); ``longest``: the most
+    versions an entity may hold, as ``versionsPerEntity`` bounds it (``None``: it tells none);
+    ``support``: whether the column's ``distinctCount`` is published.
+    """
+    rule = context.stage.rule
+    table = context.stage.tables_doc.get(context.expose_id, {})
+    entry = table.get("columns", {}).get(column.name, {})
+
+    def interval(count: Any) -> Optional[Tuple[int, int]]:
+        if not isinstance(count, int) or isinstance(count, bool):
+            return None
+        return disclosure._rounding_interval(count, rule.rounding_base)
+
+    levels: List[Optional[Tuple[int, int]]] = [None] * size
+    for statistic in entry.get("statistics", ()):
+        if statistic.get("definition") != "levelHistogram/1" or statistic.get("groupBy"):
+            continue
+        if list(statistic.get("levels", ())) != list(column.levels):
+            continue
+        for group in statistic.get("groups", ()):
+            if group.get("group") != "" or group.get("status") != _FREE:
+                continue
+            statuses = group.get("cellStatus") or [_FREE] * size
+            for at, (count, status) in enumerate(
+                zip(group.get("levelCounts", ()), statuses, strict=False)
+            ):
+                if status == _FREE:
+                    levels[at] = interval(count)
+    metrics = entry.get("metrics", {})
+    count = metrics.get("count", {})
+    records = interval(count.get("value")) if count.get("status") == _FREE else None
+    support = metrics.get("distinctCount", {}).get("status") == _FREE
+    return {
+        "levels": levels,
+        "records": records,
+        "support": support,
+        "rule": rule,
+        "entities": context.entities,
+        "longest": context.longest,
+    }
+
+
+def _withheld_levels_protect(
+    table: _VersionTable, published: Mapping[str, Any], rule: disclosure.DisclosureRule
+) -> bool:
+    """Whether the withheld cells of the column's level histogram, where it withholds any, hold one
+    the rule protects.
+
+    The release's model reads a withheld level cell as one the rule protects or one withheld
+    beside it (one model for each, :func:`_version_model`), which holds the records only where
+    one of them is protected. Where none is, the column is withheld whole, and no note says why:
+    that the withheld cells are not protected is the records', not the plan's.
+    """
+    from fluid_build.profiler import cell_suppression
+
+    size = len(table.first)
+    withheld = [at for at in range(size) if published["levels"][at] is None]
+    return not withheld or any(
+        cell_suppression.is_protected(
+            table.first[at] + sum(table.pairs[j][at] for j in range(size)) + table.outside[at],
+            rule,
+        )
+        for at in withheld
+    )
+
+
+def _version_model(
+    table: _VersionTable,
+    walks: Sequence[Sequence[int]],
+    structural: FrozenSet[int],
+    published: Mapping[str, Any],
+) -> Optional[Tuple[Any, List[Any], Any, Any]]:
+    """The model of what a reader knows outright, the targets, the models a release reads (a
+    reader of what is published beside what the release's model fixes), and those of a reader of
+    the document alone. ``None`` when an entity holds more versions than the document bounds
+    (``versionsPerEntity``'s top edge, or :data:`MOST_VERSIONS` where it bounds none), or when the
+    model at that bound would exceed :data:`cell_suppression.MOST_CELLS`.
+
+    The cells are the entities' first versions by level (``0 .. L-1``), their last versions by
+    level (``L .. 2L-1``), the pairs of consecutive versions by level before and after
+    (:func:`_pair_cell`), the unchanged pairs included, and the records of each level that no
+    entity's version holds. Beside them, cells that no count names follow the versions position
+    by position: the pairs from each version to the next by level, and the entities that end at
+    each version by level.
+
+    The release's model fixes what no count of the members concerns: how many entities hold each
+    number of versions, the records outside the history, and, where the column's ``distinctCount``
+    is published, which levels hold a record. Every table of it is one a reader cannot tell from
+    the records (the same entities and versions, levels moved between them), and it holds what the
+    document publishes of the column's levels: of a withheld level cell, only that one of the
+    withheld cells is one the rule protects, never which (one model for each, a union). The
+    reader's model holds only what the document
+    publishes: a reader with it pins a count before anything is released, and no release gives
+    such a count away.
+
+    The targets are every cell of the version table and the sums a reader may form of them: a
+    level's records, its changes in and out, its versions after the first, the changes between
+    two levels either way, two levels' first versions and records, and the changes and the
+    unchanged pairs in all.
+    """
+    from fluid_build.profiler import cell_suppression
+
+    Fact, Sum = cell_suppression.Fact, cell_suppression.Sum
+    size = len(table.first)
+    longest = max((len(walk) for walk in walks), default=1)
+    named = 2 * size + size * size
+    # The model's size and the weight of its programs are read from what the document tells of the
+    # longest walk, never from the walks: a reader who cannot tell two tables apart learns nothing
+    # from how either is decided. (The release's own model still follows each walk to its end, so
+    # how long a program runs is the records'.) Where the document bounds no walk, the public cap
+    # does, and a table with a walk past it is withheld whole: a reader of a release learns only
+    # that no walk passes the cap. A bound the document publishes holds every walk, as
+    # ``versionsPerEntity`` and the walks read the same stations.
+    bound = published.get("longest")
+    if bound is None:
+        bound = MOST_VERSIONS
+    if longest > bound:
+        return None
+    most = named + size + (bound - 1) * size * size + bound * size
+    if most > cell_suppression.MOST_CELLS:
+        return None
+    weight = cell_suppression.weight_of(most)
+    outside_at = list(range(named, named + size))
+    into = [Sum((at, *(_pair_cell(size, j, at) for j in range(size)))) for at in range(size)]
+    out_of = [
+        Sum((size + at, *(_pair_cell(size, at, k) for k in range(size)))) for at in range(size)
+    ]
+    entities = len(walks)
+    versions = sum(len(walk) for walk in walks)
+    firsts, lasts = tuple(range(size)), tuple(range(size, 2 * size))
+    # The document tells the entities as a band (the sampleSize of versionsPerEntity, where it is
+    # published), and that each has one first and one last version; the release's model holds
+    # them exactly.
+    band = published.get("entities")
+    common: List[Any] = [Fact(Sum(firsts, lasts), 0, 0)]
+    exact: List[Any] = [
+        Fact(Sum(firsts), entities, entities),
+        Fact(Sum(tuple(range(2 * size, named))), versions - entities, versions - entities),
+    ]
+    if band is not None:
+        common.append(Fact(Sum(firsts), band["min"], None if band["max"] == 0 else band["max"]))
+    for at in range(size):
+        common.append(Fact(Sum(into[at].cells, out_of[at].cells), 0, 0))
+        records = Sum((*into[at].cells, outside_at[at]))
+        if published["levels"][at] is not None:
+            low, high = published["levels"][at]
+            common.append(Fact(records, low, high))
+    for j in structural:
+        common.append(Fact(Sum(tuple(_pair_cell(size, j, k) for k in range(size))), 0, 0))
+    if published["records"] is not None:
+        low, high = published["records"]
+        common.append(Fact(Sum((*range(size), *range(2 * size, named), *outside_at)), low, high))
+    reader = cell_suppression.Model(named + size, tuple(common), weight)
+    fixed = list(common) + exact
+    held = [
+        table.first[at] + sum(table.pairs[j][at] for j in range(size)) + table.outside[at]
+        for at in range(size)
+    ]
+    withheld: List[Any] = []
+    for at in range(size):
+        fixed.append(Fact(Sum((outside_at[at],)), table.outside[at], table.outside[at]))
+        if published["levels"][at] is None and published.get("histogram", True):
+            # A withheld cell of the level histogram tells a reader its check failed, or that it
+            # was withheld beside one that did, never which.
+            withheld.append(Sum((*into[at].cells, outside_at[at])))
+        if published["support"]:
+            records = Sum((*into[at].cells, outside_at[at]))
+            fixed.append(Fact(records, 0, 0) if not held[at] else Fact(records, 1, None))
+    cells = named + size
+    cells = _by_position(fixed, cells, walks, size)
+    # A reader of what is published knows of the withheld level cells only that one of them is
+    # one the rule protects: one model for each. ``told`` holds that beside what the release's
+    # model fixes; ``doc`` beside what the document says alone.
+    rule = published["rule"]
+    protected = cell_suppression.protected_range(rule)
+    pieces = [Fact(each, *protected) for each in withheld] if protected is not None else []
+    bare = cell_suppression.Model(cells, tuple(fixed), weight)
+    told = tuple(bare.holding(piece) for piece in pieces) or (bare,)
+    doc = tuple(reader.holding(piece) for piece in pieces) or (reader,)
+    return reader, _version_targets(size), told, doc
+
+
+def _version_targets(size: int) -> List[Any]:
+    """The counts of a version table a reader may try to work out, over its named cells.
+
+    Every cell (first and last versions by level, pairs of versions by level before and after),
+    and the sums a reader may form of them: a level's versions, its changes in and out, its
+    versions after the first, the changes between two levels either way, two levels' first
+    versions and versions, and the changes and the unchanged pairs in all; and a level's records
+    and two levels' records, with the rows no entity's version holds (the cells after the named).
+    """
+    from fluid_build.profiler import cell_suppression
+
+    Sum = cell_suppression.Sum
+    named = 2 * size + size * size
+    into = [Sum((at, *(_pair_cell(size, j, at) for j in range(size)))) for at in range(size)]
+    changes = [
+        Sum(tuple(_pair_cell(size, at, k) for k in range(size) if k != at)) for at in range(size)
+    ]
+    targets: List[Any] = [Sum((at,)) for at in range(named)]
+    records = [Sum((*into[at].cells, named + at)) for at in range(size)]
+    for at in range(size):
+        targets += [
+            into[at],
+            records[at],
+            changes[at],
+            Sum(tuple(_pair_cell(size, j, at) for j in range(size) if j != at)),
+            Sum(tuple(_pair_cell(size, j, at) for j in range(size))),
+        ]
+    for a in range(size):
+        for b in range(a + 1, size):
+            targets += [
+                Sum((_pair_cell(size, a, b), _pair_cell(size, b, a))),
+                Sum((a, b)),
+                Sum((*into[a].cells, *into[b].cells)),
+                Sum((*records[a].cells, *records[b].cells)),
+            ]
+    targets += [
+        Sum(tuple(cell for each in changes for cell in each.cells)),
+        Sum(tuple(_pair_cell(size, at, at) for at in range(size))),
+    ]
+    return targets
+
+
+def _by_position(facts: List[Any], cells: int, walks: Sequence[Sequence[int]], size: int) -> int:
+    """Add the cells that follow the versions position by position, and their facts.
+
+    For a longest walk of ``M`` versions: ``step[t][j][k]``, the entities whose version ``t`` is at
+    ``j`` and version ``t + 1`` at ``k`` (``t`` from 1 to ``M - 1``), and ``stop[t][j]``, the
+    entities whose last version is version ``t``, at ``j``. Version 1 holds the first versions,
+    each version's entities go on or stop, the steps add up to the pairs and the stops to the last
+    versions, and the stops at ``t`` add up to the entities of ``t`` versions, which the model
+    fixes. Every table of these is a set of walks: the model holds no pair that no entity makes.
+    Returns the number of cells with them.
+    """
+    from fluid_build.profiler import cell_suppression
+
+    Fact, Sum = cell_suppression.Fact, cell_suppression.Sum
+    longest = max((len(walk) for walk in walks), default=1)
+    lengths: Counter[int] = Counter(len(walk) for walk in walks)
+    step_at: Dict[Tuple[int, int, int], int] = {}
+    stop_at: Dict[Tuple[int, int], int] = {}
+    for t in range(1, longest):
+        for j in range(size):
+            for k in range(size):
+                step_at[(t, j, k)] = cells
+                cells += 1
+    for t in range(1, longest + 1):
+        for j in range(size):
+            stop_at[(t, j)] = cells
+            cells += 1
+    for t in range(1, longest + 1):
+        for j in range(size):
+            arriving = (j,) if t == 1 else tuple(step_at[(t - 1, i, j)] for i in range(size))
+            leaving = (
+                *(step_at[(t, j, k)] for k in range(size) if t < longest),
+                stop_at[(t, j)],
+            )
+            facts.append(Fact(Sum(arriving, leaving), 0, 0))
+        stops = Sum(tuple(stop_at[(t, j)] for j in range(size)))
+        facts.append(Fact(stops, lengths[t], lengths[t]))
+    for j in range(size):
+        for k in range(size):
+            steps = tuple(step_at[(t, j, k)] for t in range(1, longest))
+            facts.append(Fact(Sum((_pair_cell(size, j, k),), steps), 0, 0))
+        ends = tuple(stop_at[(t, j)] for t in range(1, longest + 1))
+        facts.append(Fact(Sum((size + j,), ends), 0, 0))
+    return cells
+
+
+def _release_items(
+    table: _VersionTable,
+    size: int,
+    structural: FrozenSet[int],
+    rule: disclosure.DisclosureRule,
+) -> Tuple[List[Any], List[Tuple[Any, ...]]]:
+    """The counts the members publish, in the order they are released, and a key for each.
+
+    Each level's first versions (``initial``), then each change from one level to another
+    (``transitions``, level by level), each told with its group's size beside the first of the
+    group that is published, and last each member's ``sampleSize`` band. A count published is
+    told as the document writes it: rounded, an interval.
+    """
+    from fluid_build.profiler import cell_suppression
+
+    Fact, Sum, Item = cell_suppression.Fact, cell_suppression.Sum, cell_suppression.Item
+
+    def told(shown: Any, value: int) -> Tuple[Any, ...]:
+        low, high = disclosure._rounding_interval(
+            disclosure.round_count(value, rule), rule.rounding_base
+        )
+        return (Fact(shown, low, high),)
+
+    def band(shown: Any, value: int) -> Tuple[Any, ...]:
+        found = disclosure.sample_size(value, rule)
+        return (Fact(shown, found["min"], found["max"]),)
+
+    items: List[Any] = []
+    keys: List[Tuple[Any, ...]] = []
+    firsts = Sum(tuple(range(size)))
+    entities = sum(table.first)
+    for k in range(size):
+        shown = Sum((k,))
+        items.append(
+            Item(
+                shown,
+                table.first[k],
+                told(shown, table.first[k]),
+                "",
+                told(firsts, entities),
+                rule.rounding_base,
+            )
+        )
+        keys.append(("first", k))
+    for j in range(size):
+        if j in structural:
+            continue
+        group = Sum(tuple(_pair_cell(size, j, k) for k in range(size) if k != j))
+        out = sum(table.pairs[j][k] for k in range(size) if k != j)
+        for k in range(size):
+            if k == j:
+                continue
+            shown = Sum((_pair_cell(size, j, k),))
+            value = table.pairs[j][k]
+            items.append(
+                Item(
+                    shown,
+                    value,
+                    told(shown, value),
+                    f"from {j}",
+                    told(group, out),
+                    rule.rounding_base,
+                )
+            )
+            keys.append(("pair", j, k))
+    items.append(Item(firsts, entities, band(firsts, entities), band=rule))
+    keys.append(("size", 0))
+    moved = Sum(tuple(_pair_cell(size, j, k) for j in range(size) for k in range(size) if j != k))
+    total = sum(table.pairs[j][k] for j in range(size) for k in range(size) if j != k)
+    items.append(Item(moved, total, band(moved, total), band=rule))
+    keys.append(("size", 1))
+    return items, keys
+
+
+def _with_cells(
+    levels: Sequence[str],
+    keys: Sequence[str],
+    withheld: Callable[[str, int], bool],
+    structural: FrozenSet[str],
+    *,
+    diagonal: bool = False,
+) -> EdgeDecision:
+    """A decision that withholds the cells *withheld* names, and a group none of whose cells is shown.
+
+    A group of *structural* is published whole. With *diagonal*, a group's cell at its own level
+    counts no change: it is zero by the definition, published, and not one of the group's cells
+    that decide whether the group is shown.
+    """
+    group_status: Dict[str, str] = {}
+    group_reason: Dict[str, str] = {}
+    cell_status: Dict[str, Tuple[str, ...]] = {}
+    cell_reason: Dict[str, Tuple[str, ...]] = {}
+    size = len(levels)
+    for key in keys:
+        own = levels.index(key) if diagonal else -1
+        if key in structural:
+            group_status[key], group_reason[key] = _FREE, ""
+            cell_status[key], cell_reason[key] = (_FREE,) * size, ("",) * size
+            continue
+        shown = [
+            disclosure.WITHHELD if (k != own and withheld(key, k)) else _FREE for k in range(size)
+        ]
+        if all(shown[k] != _FREE for k in range(size) if k != own):
+            group_status[key], group_reason[key] = disclosure.WITHHELD, "differencing"
+            continue
+        group_status[key], group_reason[key] = _FREE, ""
+        cell_status[key] = tuple(shown)
+        cell_reason[key] = tuple(_COMPLEMENT if each != _FREE else "" for each in shown)
+    return EdgeDecision(
+        group_status=group_status,
+        cell_status=cell_status,
+        group_reason=group_reason,
+        cell_reason=cell_reason,
+        rounded={},
+    )
 
 
 def _entries(
@@ -1723,11 +2272,11 @@ def _entries(
 ) -> Dict[str, Any]:
     """The ``initial`` and the ``transitions`` of one tracked column, both or neither.
 
-    A column that a declared ``endMarker`` or ``currentFlag`` names is withheld whole, a decision
-    of the plan that reads no count and not the marker's value (:func:`_named_by_lifecycle`); any
-    other is written by the output check (:func:`_checked_entries`).
+    A column that a declared ``currentFlag`` names, or an ``endMarker`` that holds no level of it,
+    is withheld whole, a decision of the plan that reads no count (:func:`_withheld_by_lifecycle`);
+    any other is written by the output check (:func:`_checked_entries`).
     """
-    if _named_by_lifecycle(window, column):
+    if _withheld_by_lifecycle(window, column):
         return _withheld_entries(context, column)
     return _checked_entries(context, window, column, stations)
 
@@ -1790,6 +2339,9 @@ def _history(
         "end": window.end_column,
         "versionsPerEntity": _versions_per_entity(context, stations, versions),
     }
+    band = found["versionsPerEntity"].get("sampleSize")
+    context.entities = dict(band) if isinstance(band, dict) and "max" in band else None
+    context.longest = _published_longest(found["versionsPerEntity"])
     found["firstStart"] = _first_start(context, window, stations, found["versionsPerEntity"])
     found["versionLength"] = _version_length(context, window, lengths)
     found["chain"] = _chain(context, window, stations)
@@ -1800,7 +2352,7 @@ def _history(
         notes.extend(
             (f"history of {context.expose_id}.{column.name}", _NAMED_BY_LIFECYCLE)
             for column in tracked
-            if _named_by_lifecycle(window, column)
+            if _withheld_by_lifecycle(window, column)
         )
         columns = {column.name: _entries(context, window, column, stations) for column in tracked}
         found["columns"] = columns

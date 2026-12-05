@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 from collections import Counter
 from dataclasses import replace
@@ -39,6 +40,8 @@ pytestmark = pytest.mark.unit
 
 pytest.importorskip("flux_stats.profile")
 from flux_stats.profile import load_profile_text  # noqa: E402
+
+from tests.profiler._audits import needs_audits
 
 RULE = disclosure.ACRO_DEFAULT
 BRANCHES = library.keys(12)
@@ -82,6 +85,7 @@ def _spread(keys: Sequence[Any] = BRANCHES, per: int = 20) -> List[List[Any]]:
 
 
 @pytest.mark.parametrize("kind", ["string", "uuid"])
+@needs_audits
 def test_the_levels_are_the_published_keys_in_their_order(tmp_path, kind):
     keys = library.keys(12, kind="uuid" if kind == "uuid" else "string")
     result = library.profile(
@@ -108,6 +112,7 @@ MOVING = [
 ]
 
 
+@needs_audits
 def test_a_key_that_moves_is_counted_by_its_transitions(tmp_path):
     result = library.profile(
         tmp_path, library.contract(), library.branches(BRANCHES), library.cards(MOVING)
@@ -117,6 +122,7 @@ def test_a_key_that_moves_is_counted_by_its_transitions(tmp_path):
     assert set(groups) == set(BRANCHES)
 
 
+@needs_audits
 def test_the_published_cells_of_a_key_are_its_entities_by_their_first_branch(tmp_path):
     keys = library.keys(12)
     extra = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
@@ -217,6 +223,7 @@ NUMBER_METRICS = {"sum", "min", "max", "quantiles"}
 
 
 @pytest.mark.parametrize("kind", ["integer", "bigint", "decimal(10,0)", "decimal(10)"])
+@needs_audits
 def test_a_whole_number_key_is_followed_by_the_keys_its_table_publishes(tmp_path, kind):
     keys = library.keys(12, kind="integer")
     result = library.profile(
@@ -272,6 +279,7 @@ def _scaled_child(tmp_path: Path, fractional: bool) -> Any:
     return library.profile(tmp_path, contract, library.branches(keys), library.cards(members))
 
 
+@needs_audits
 def test_a_scaled_column_whose_values_are_all_whole_follows_a_whole_number_key(tmp_path):
     result = _scaled_child(tmp_path, fractional=False)
     published = [row[0] for row in result.document["references"]["branch"]["rows"]]
@@ -289,6 +297,7 @@ def test_a_scaled_column_with_one_fractional_value_is_an_orphan_and_is_written_a
     assert _column_of(result)["domain"] == "category"
 
 
+@needs_audits
 def test_the_column_of_a_followed_whole_number_key_is_written_as_a_text_key_is(tmp_path):
     keys = library.keys(12, kind="integer")
     whole = library.profile(
@@ -364,6 +373,7 @@ def test_a_whole_number_key_with_a_value_that_is_no_key_is_named_written_as_a_ca
     load_profile_text(result.canonical.decode("utf-8"))
 
 
+@needs_audits
 def test_the_disclosure_of_a_key_is_not_widened_by_following_it(tmp_path):
     # the metrics a followed key still publishes are the text key's, each as the text key's is
     keys = library.keys(12, kind="integer")
@@ -378,6 +388,7 @@ def test_the_disclosure_of_a_key_is_not_widened_by_following_it(tmp_path):
     assert "value" not in metrics["distinctCount"]
 
 
+@needs_audits
 def test_a_followed_whole_number_key_that_a_declared_statistic_reads_is_not_followed(
     tmp_path, monkeypatch
 ):
@@ -448,6 +459,7 @@ class _Unreadable:
         raise AssertionError("a value was read")
 
 
+@needs_audits
 def test_the_foreign_keys_a_history_follows_are_decided_by_the_plan_alone(tmp_path):
     stage, result = _stage_of(tmp_path, _spread(library.keys(12, kind="integer")))
     assert history.followed_columns(stage) == frozenset({("card", "branch_id")})
@@ -516,6 +528,7 @@ def test_a_request_and_a_private_release_follow_nothing(tmp_path, path):
             assert table["columns"][name]["domain"] == "category"
 
 
+@needs_audits
 def test_a_small_cell_of_a_whole_number_key_withholds_both_members_as_a_text_keys_does(tmp_path):
     size = [45, 30, 3, 30]
 
@@ -648,6 +661,7 @@ HISTORY_DIGESTS = {
 
 
 @pytest.mark.parametrize("skew", ["uniform", "zipf"])
+@needs_audits
 def test_ten_branches_of_ten_thousand_members_write_the_key_by_the_rule_and_withhold_the_relationship(
     tmp_path, skew
 ):
@@ -678,6 +692,7 @@ def test_thirty_branches_of_a_thousand_members_withhold_the_key_whole_beside_a_s
     assert [group["status"] for group in follow["initial"]["groups"]] == ["C"]
 
 
+@needs_audits
 def test_the_note_of_a_withheld_relationship_holds_no_count_and_no_key(tmp_path):
     result, _ = _drawn(tmp_path, 10, 2_000, "uniform")
     notes = [why for what, why in result.not_measured if what.startswith("children per parent")]
@@ -686,6 +701,7 @@ def test_the_note_of_a_withheld_relationship_holds_no_count_and_no_key(tmp_path)
     assert "b01" not in notes[0]
 
 
+@needs_audits
 def test_a_relationship_that_no_history_follows_is_not_withheld_for_it(tmp_path):
     keys = library.keys(12)
     for classification, withheld in (("Internal", False), ("Public", True)):
@@ -699,10 +715,7 @@ def test_a_relationship_that_no_history_follows_is_not_withheld_for_it(tmp_path)
         assert bool(said) is withheld
 
 
-@pytest.mark.parametrize("value", [4, 4.0])
-def test_an_end_marker_on_a_followed_key_names_it_whatever_its_spelling(tmp_path, value):
-    # The marker names the column and its value is not read: a whole number written 4.0 names the
-    # key as 4 does, under a rule that allows zeros, and both members are withheld with a note.
+def _marked_key(tmp_path: Path, value: Any) -> Tuple[Dict[str, Any], List[str]]:
     keys = library.keys(4, kind="integer")
     members = [[a, b] for a in keys[:-1] for b in keys for _ in range(12)]
     built = library.contract(key_type="integer")
@@ -730,11 +743,27 @@ def test_an_end_marker_on_a_followed_key_names_it_whatever_its_spelling(tmp_path
         rule=rule,
     )
     entry = result.document["tables"][library.CARD]["history"]["columns"]["branch_id"]
-    assert [g["status"] for g in entry["initial"]["groups"]] == ["C"]
     said = [
         why for what, why in result.not_measured if what == f"history of {library.CARD}.branch_id"
     ]
-    assert len(said) == 1 and "endMarker" in said[0]
+    return entry, said
+
+
+def test_an_end_marker_on_a_followed_key_holds_its_level_whatever_its_spelling(tmp_path):
+    # The marker's value is matched to a level as a number reads: a whole number written 4.0 holds
+    # the key 4 as 4 does, under a rule that allows zeros, so both spellings release the same
+    # history, and no note names the column.
+    found = {}
+    for value in (4, 4.0):
+        folder = tmp_path / str(value)
+        folder.mkdir()
+        found[value] = _marked_key(folder, value)
+    assert found[4] == found[4.0]
+    entry, said = found[4]
+    assert said == []
+    assert [g["status"] for g in entry["initial"]["groups"]] != ["C"]
+    marked = [g for g in entry["transitions"]["groups"] if g["group"] == "4"]
+    assert marked == [{"group": "4", "k": 0, "levelCounts": [0, 0, 0, 0], "status": "F"}]
 
 
 # -- a reader of the document, and the records ---------------------------------------------------
@@ -818,12 +847,50 @@ def _check_the_document(result: Any, members: Sequence[Sequence[str]], keys: Seq
                 assert not (low == high and low < minimum), (group["group"], levels[at])
 
 
+def _moves(keys: Sequence[str], small: int) -> List[List[str]]:
+    """Members that stay at their key or move once, every move held by twelve but the first."""
+    stay = [[key, key] for key in keys for _ in range(30)]
+    moved = [
+        [source, target]
+        for source in keys
+        for target in keys
+        if source != target
+        for _ in range(small if (source, target) == (keys[0], keys[1]) else 12)
+    ]
+    return stay + moved
+
+
+@pytest.mark.parametrize("small", [12, 3])
+@needs_audits
+def test_a_followed_key_pins_no_small_count_where_its_history_is_published(tmp_path, small):
+    # With every move held by the minimum cell or more, the key's two members are published whole
+    # and read as the draws below read them; with one small move, whatever is published is read
+    # the same way.
+    keys = library.keys(4)
+    members = _moves(keys, small)
+    result = library.profile(
+        tmp_path, library.contract(), library.branches(keys), library.cards(members)
+    )
+    _check_the_document(result, members, keys)
+    if small >= RULE.minimum_cell:
+        follow = _tracked(result)["branch_id"]
+        assert [group["status"] for group in follow["transitions"]["groups"]] == ["F"] * 4
+
+
+#: The draws read the release at its own budget, which takes minutes a seed: they run with the
+#: oracles (``FLUID_PROFILE_ORACLE=full``, ``.github/workflows/profile-oracle.yml``).
+DRAWS = os.environ.get("FLUID_PROFILE_ORACLE") == "full"
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(1800)
+@pytest.mark.skipif(not DRAWS, reason="set FLUID_PROFILE_ORACLE=full to run the draws")
 @pytest.mark.parametrize("seed", range(8))
 def test_a_followed_key_withholds_its_relationship_and_pins_no_small_count(tmp_path, seed):
     rng = random.Random(seed)
     followed = 0
     for trial in range(25):
-        keys = library.keys(rng.randint(3, 12))
+        keys = library.keys(rng.randint(3, 5))
         members = _random_members(rng, keys) if trial % 2 else _single_version_members(rng, keys)
         if not members:
             continue

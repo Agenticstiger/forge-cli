@@ -17,7 +17,7 @@ from typing import Any, Dict, Tuple
 
 import pytest
 
-from fluid_build.profiler import references, runner
+from fluid_build.profiler import history, references, runner
 from fluid_build.profiler._stats import Request, RequestColumn, RequestTable, load_backend
 from fluid_build.profiler.runner import ExposeSource, profile_exposes
 from tests.profiler import _library as library
@@ -330,6 +330,16 @@ def _cases() -> Dict[str, Dict[str, Any]]:
         "expect": False,
     }
     return cases
+
+
+@pytest.fixture(autouse=True)
+def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The library's tracked column fails the rule, and its audits read their whole budget before
+    withholding it whole. These tests read the references, so the column is withheld whole
+    without the audits, as it is after them, in every job: each test profiles the library well
+    over a hundred times. A followed key's history is released through its audits in
+    test_reference_follow.py and in the followed-key oracle."""
+    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
 
 
 def _outcomes(tmp_path: Path, only: Tuple[str, ...] = ()) -> Dict[str, bool]:

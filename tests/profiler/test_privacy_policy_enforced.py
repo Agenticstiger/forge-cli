@@ -14,15 +14,29 @@ import json
 import math
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 
 from fluid_build.forge_datamodel.privacy_policy import PolicyBroken, read_policy
-from fluid_build.profiler import disclosure, policy, runner
+from fluid_build.profiler import disclosure, history, policy, runner
 from tests.profiler import _library as library
+from tests.profiler._audits import needs_audits
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tracked column here fails the rule, and its audits read their whole budget before
+    withholding it whole. These tests read something else, so the column is withheld whole
+    without the audits, as it is after them. One test below runs the release in full."""
+    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
+
+
+#: The release, as the test that runs it in full puts it back.
+_RELEASE = history._released_entries
+
 
 BRANCHES = library.keys(12)
 MEMBERS = library.spread(BRANCHES, [20] * 12)
@@ -178,6 +192,23 @@ def test_a_sensitive_column_is_named_as_not_profiled_and_nothing_about_it_is_pub
     assert "branch" not in found.document.get("references", {})
     branch = next(table for table in found.tables if table.plan.expose_id == "branch")
     assert ("city", policy.SENSITIVE_REASON) in branch.plan.skipped
+
+
+@needs_audits
+def test_a_raised_minimum_cell_holds_through_the_full_release_of_a_tracked_history(
+    tmp_path, monkeypatch
+):
+    released: List[str] = []
+
+    def counted(context: Any, column: Any, *args: Any, **kwargs: Any) -> Any:
+        released.append(column.name)
+        return _RELEASE(context, column, *args, **kwargs)
+
+    monkeypatch.setattr(history, "_released_entries", counted)
+    found = _profile(tmp_path, _with_block({"formalDpRequired": False, "minimumCell": 21}))
+    assert released  # the followed key's history went through the release and its audits
+    rules = found.document["disclosureRules"]
+    assert policy.RAISED_RULE_NAME in rules and disclosure.ACRO_DEFAULT.name not in rules
 
 
 def test_a_public_table_that_holds_a_sensitive_column_is_never_copied_whole(tmp_path):
