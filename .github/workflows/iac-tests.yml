@@ -319,6 +319,9 @@ jobs:
               tests/iac/test_iac_databricks_examples_fake_e2e.py
             pytest-args: "-p no:randomly"
             junit: databricks-fake.xml
+            # The examples' README runs `fluid doctor --live` and `fluid verify`, which
+            # read the workspace through databricks-sdk, as their users install it.
+            extras: "dev,test-emulators,databricks"
             require: |
               Databricks fake tier=tests/iac/test_iac_databricks_fake_e2e.py
               Databricks jobs fake tier=tests/iac/test_iac_databricks_jobs_fake_e2e.py
@@ -341,10 +344,12 @@ jobs:
           checksums: ${{ matrix.tofu.sha256 }}
 
       - name: Install Python deps
+        env:
+          LANE_EXTRAS: ${{ matrix.lane.extras || 'dev,test-emulators' }}
         run: |
           python -m venv .venv
           .venv/bin/pip install --quiet --upgrade pip
-          .venv/bin/pip install --quiet -e '.[dev,test-emulators]'
+          .venv/bin/pip install --quiet -e ".[${LANE_EXTRAS}]"
 
       # One provider download per lane. tests/_infrastructure/tofu_cache.py gives every
       # test the TF_PLUGIN_CACHE_DIR that is already set, and makes a cache of its own in
