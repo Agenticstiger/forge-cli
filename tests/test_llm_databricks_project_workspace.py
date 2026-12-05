@@ -29,7 +29,7 @@ import pytest
 
 pytest.importorskip("dotenv")
 
-import fluid_build.llm.providers as providers  # noqa: E402
+import fluid_build.llm.providers as providers  # before litellm_backend (_backend())  # noqa: E402
 from fluid_build.cli._common import hydrate_dotenv  # noqa: E402
 from fluid_build.credentials.dotenv_store import reset_dotenv_load_log  # noqa: E402
 from fluid_build.credentials.litellm_endpoints import (  # noqa: E402
