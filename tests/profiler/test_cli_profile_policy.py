@@ -392,15 +392,71 @@ def test_a_bundle_built_with_an_env_reports_one_compile(workspace, caplog):
     assert events.count("compile_done") == 1
 
 
-def test_a_bundle_built_with_an_env_is_refused_by_the_profile_when_the_contract_has_a_block(
-    workspace,
-):
+def _manifest_source(workspace):
+    import tarfile
+
+    with tarfile.open(workspace / "out.tgz", "r:gz") as tar:
+        return json.loads(tar.extractfile("MANIFEST.json").read())["source"]
+
+
+def test_a_bundle_whose_overlay_leaves_the_block_and_its_ties_alone_is_profiled(workspace):
     _library_contract(workspace)
     (workspace / "overlays").mkdir()
     (workspace / "overlays" / "dev.yaml").write_text(
         json.dumps({"name": "Library in dev"}), encoding="utf-8"
     )
     assert _bundle(workspace, "dev") == 0
+    assert _manifest_source(workspace)["privacyBlock"] == "unchanged"
+    assert _refused_event(workspace, None, "out.tgz") is None
+
+
+def test_a_bundle_whose_overlay_takes_a_tie_away_is_refused_by_the_profile(workspace):
+    _library_contract(workspace)
+    (workspace / "overlays").mkdir()
+    (workspace / "overlays" / "dev.yaml").write_text(
+        json.dumps(
+            {
+                "exposes": [
+                    {
+                        "exposeId": "card",
+                        "semantics": {
+                            "relationships": [{"name": "home_branch", "fromColumns": ["member_id"]}]
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _bundle(workspace, "dev") == 0
+    assert "privacyBlock" not in _manifest_source(workspace)
+    refused = _refused_event(workspace, None, "out.tgz")
+    assert refused is not None
+    assert refused.event == "profile_privacy_policy_overlay"
+    assert "--env dev" in str(refused.context)
+
+
+def test_a_bundle_built_with_an_env_that_records_no_check_is_refused_by_the_profile(workspace):
+    """A bundle from an earlier forge holds its overlay merged and says nothing of the block."""
+    import io
+    import tarfile
+
+    _library_contract(workspace)
+    (workspace / "overlays").mkdir()
+    (workspace / "overlays" / "dev.yaml").write_text(
+        json.dumps({"name": "Library in dev"}), encoding="utf-8"
+    )
+    assert _bundle(workspace, "dev") == 0
+    with tarfile.open(workspace / "out.tgz", "r:gz") as tar:
+        members = [(m, tar.extractfile(m).read()) for m in tar.getmembers()]
+    with tarfile.open(workspace / "out.tgz", "w:gz") as tar:
+        for member, data in members:
+            if member.name == "MANIFEST.json":
+                manifest = json.loads(data)
+                del manifest["source"]["privacyBlock"]
+                data = json.dumps(manifest).encode("utf-8")
+                member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
     refused = _refused_event(workspace, None, "out.tgz")
     assert refused is not None
     assert refused.event == "profile_privacy_policy_overlay"

@@ -1075,22 +1075,30 @@ def refuse_policy_overlay(
     overlay that rewrote it could loosen it (``formalDpRequired``, ``sensitiveColumns``), and
     one that rewrote a relationship's ``fromColumns`` could publish a column the block would
     have withheld. A bundle holds its overlay already merged, so one built with an environment
-    whose contract carries the block is refused: what the overlay changed cannot be told.
+    whose contract carries the block is refused unless the bundle records that ``fluid bundle``
+    found the block and its ties unchanged (:func:`overlay.bundle_privacy_unchanged`): without
+    that record, what the overlay changed cannot be told.
     """
     from fluid_build.cli import _privacy_overlay as overlay
 
     event = f"{event_prefix}_privacy_policy_overlay"
     nothing = {"read": "nothing: no record was read"}
     built = overlay.bundle_built_with_env(contract_path)
-    if built is not None and isinstance(contract, Mapping) and "privacy" in contract:
+    if (
+        built is not None
+        and isinstance(contract, Mapping)
+        and "privacy" in contract
+        and not overlay.bundle_privacy_unchanged(contract_path)
+    ):
         raise _refusal(
             event,
             f"the bundle was built with --env {built}, which merged an overlay the bundle does "
-            "not record, and the contract carries a privacy block that only the contract "
-            "itself sets",
+            "not record as leaving the privacy block and its ties alone, and the contract "
+            "carries a privacy block that only the contract itself sets",
             {
                 **nothing,
-                "next": "bundle the contract without --env, or profile the contract itself",
+                "next": "rebuild the bundle with this version of fluid bundle, bundle the "
+                "contract without --env, or profile the contract itself",
             },
         )
     if not env:

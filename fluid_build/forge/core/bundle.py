@@ -685,6 +685,11 @@ def read_bundle_provenance(tgz_path: Path) -> Optional[Dict[str, Optional[str]]]
     }
 
 
+#: The MANIFEST ``source`` value ``fluid bundle --env`` records for a contract whose privacy
+#: block, and every tie to a column it lists, the overlay left as they were.
+PRIVACY_UNCHANGED = "unchanged"
+
+
 def make_bundle_source(
     contract_path: Path,
     out_path: Path,
@@ -692,6 +697,7 @@ def make_bundle_source(
     env: Optional[str] = None,
     overlay_path: Optional[Path] = None,
     overlay_warnings: Sequence[str] = (),
+    privacy_unchanged: bool = False,
 ) -> Dict[str, Any]:
     """Build the ``source`` record for a bundle written to ``out_path``.
 
@@ -710,6 +716,10 @@ def make_bundle_source(
     when there are any, lists the overlay merge warnings ``fluid validate
     --strict`` fails on (:func:`fluid_build.loader.collect_overlay_warnings`):
     a bundle is never re-overlaid, so validating it cannot see them otherwise.
+    ``privacyBlock: "unchanged"``, present only when ``privacy_unchanged``, says
+    ``fluid bundle --env`` checked that the overlay left the contract's privacy block
+    and every tie to a column it lists as they were
+    (:func:`fluid_build.cli._privacy_overlay.bundle_privacy_unchanged` reads it).
 
     Downstream stages use it to anchor relative ``binding.location.path``
     values at the source contract's directory, to refuse an ``--env`` that
@@ -736,6 +746,8 @@ def make_bundle_source(
     source: Dict[str, Any] = {"contract": contract_rel, "env": env or None, "overlay": overlay_rel}
     if overlay_warnings:
         source["overlayWarnings"] = list(overlay_warnings)
+    if privacy_unchanged:
+        source["privacyBlock"] = PRIVACY_UNCHANGED
     return source
 
 

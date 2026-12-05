@@ -495,6 +495,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # block (the data owner's rules for a release, which only the contract itself sets) is
     # refused here, before anything is written. The base is composed without the
     # compile_start/compile_done events: a bundle reports one compile, the one it writes.
+    # The bundle records when the overlay left the block and every tie to a column it lists
+    # alone, so ``fluid profile`` and ``fluid privacy-audit`` can take it.
+    privacy_unchanged = False
     if env:
         from fluid_build.cli import _privacy_overlay
         from fluid_build.loader import compose_contract
@@ -517,6 +520,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     "--env out",
                 },
             )
+        privacy_unchanged = _privacy_overlay.privacy_left_alone(base, compiled)
 
     # The loader logs a warning the block took at DEBUG only: say it here, once.
     for warning in overlay_warnings:
@@ -583,6 +587,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             env=env,
             overlay_path=overlay_path,
             overlay_warnings=[warning.message for warning in overlay_warnings],
+            privacy_unchanged=privacy_unchanged,
         )
         packed = _dbt_projects(compiled, Path(contract_path))
         if packed is None:

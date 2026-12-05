@@ -50,6 +50,25 @@ def withholding_dropped(base: Mapping[str, Any], overlaid: Mapping[str, Any]) ->
     return None
 
 
+def privacy_left_alone(base: Mapping[str, Any], overlaid: Mapping[str, Any]) -> bool:
+    """Whether the overlay left a contract's ``privacy`` block, and every tie to a column it
+    lists, as the contract has them; ``False`` for a contract without the block.
+
+    ``False`` too when the block cannot be enforced on either contract: then what the overlay
+    did to the ties cannot be told.
+    """
+    if "privacy" not in base or block_changed(base, overlaid):
+        return False
+    from fluid_build.profiler import policy
+
+    try:
+        policy.withheld_columns(policy.policy_of(base), base)
+        policy.withheld_columns(policy.policy_of(overlaid), overlaid)
+    except policy.PolicyRefused:
+        return False
+    return withholding_dropped(base, overlaid) is None
+
+
 def bundle_built_with_env(path: Any) -> Optional[str]:
     """The environment a ``.tgz`` bundle records it was built with, or ``None``.
 
@@ -71,3 +90,28 @@ def bundle_built_with_env(path: Any) -> Optional[str]:
         return None
     built = source.get("env") if source else None
     return built if isinstance(built, str) and built else None
+
+
+def bundle_privacy_unchanged(path: Any) -> bool:
+    """Whether a ``.tgz`` bundle records that its ``--env`` overlay left the privacy block, and
+    every tie to a column the block lists, as the contract has them.
+
+    ``fluid bundle --env`` writes the record after it compared the overlaid contract with the
+    contract alone (:func:`block_changed`, :func:`withholding_dropped`). Like the ``env`` it sits
+    beside, it is a MANIFEST field outside the bundle's digest: a bundle without it, from an
+    earlier forge or with a tie dropped, reads as ``False``.
+    """
+    from fluid_build._contract_loader import _is_bundle_path
+
+    if not _is_bundle_path(str(path)):
+        return False
+    import tarfile
+    from pathlib import Path
+
+    from fluid_build.forge.core.bundle import PRIVACY_UNCHANGED, read_bundle_source
+
+    try:
+        source = read_bundle_source(Path(str(path)))
+    except (tarfile.TarError, OSError, ValueError):
+        return False
+    return bool(source) and source.get("privacyBlock") == PRIVACY_UNCHANGED
