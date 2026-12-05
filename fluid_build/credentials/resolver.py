@@ -10,9 +10,11 @@ import os
 import re
 import time
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 
 from fluid_build._errors import FluidUserError, doc_url
 
@@ -117,6 +119,24 @@ def refuse_contract_login_settings(section: Any, path: str) -> None:
         )
 
 
+#: Set by :func:`env_only_credentials`: an offline caller (``fluid plan``'s check of the
+#: OpenTofu module) builds providers that resolve credentials, and must not reach the OS
+#: keyring, the operator's secret store, a provider default or a prompt while doing so.
+_ENV_ONLY: ContextVar[bool] = ContextVar("fluid_credentials_env_only", default=False)
+
+
+@contextmanager
+def env_only_credentials() -> Iterator[None]:
+    """Within the block, credentials resolve from the CLI argument, the process environment
+    and the project's .env files only: no keyring, no secret store, no provider default, no
+    prompt and no cache (the chain's ``pinned`` mode)."""
+    token = _ENV_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _ENV_ONLY.reset(token)
+
+
 class BaseCredentialResolver(ABC):
     """
     Base credential resolver with common resolution logic.
@@ -192,7 +212,7 @@ class BaseCredentialResolver(ABC):
         # the project's credentials: the CLI argument, the environment and
         # those files. Nothing from the operator's stores below, and nothing
         # cached, which may have come from them.
-        pinned = pin_to_project or self._project_endpoint_in_effect()
+        pinned = pin_to_project or _ENV_ONLY.get() or self._project_endpoint_in_effect()
 
         # Check cache first — honor the configured TTL.
         cache_key = f"{self.provider}.{key}"

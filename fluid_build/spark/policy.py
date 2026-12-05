@@ -27,6 +27,10 @@ class SparkPolicyError(FluidUserError):
     """
 
     code: str = "SparkPolicyError"
+    #: Whether the operator's lists alone can clear the refusal. ``False`` when it also
+    #: names what no list admits (a Spark setting that loads code, a malformed role, a
+    #: link-local host): ``fluid plan`` then fails as apply does, instead of warning.
+    listable: bool = True
 
 
 def refuse_unless_package_allowed(

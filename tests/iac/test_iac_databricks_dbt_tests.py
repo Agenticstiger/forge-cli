@@ -384,7 +384,101 @@ class TestRefusals:
         _project(tmp_path)
         contract = _contract()
         contract["builds"][0]["properties"] = {"select": ["other_model"]}
-        assert "leaves the model out" in self._refused(tmp_path, contract, "not-selected")
+        text = self._refused(tmp_path, contract, "not-selected")
+        assert "leaves the model out" in text
+        # properties.model is missing: a hybrid-reference build needs it, so the fix sets it.
+        assert (
+            "Set properties.model to 'orders' (a hybrid-reference build requires it), and add "
+            "'orders' to properties.select or drop properties.select." in text
+        )
+
+    def test_with_the_model_named_the_fix_only_widens_the_selection(self, tmp_path):
+        _project(tmp_path)
+        contract = _contract()
+        contract["builds"][0]["properties"] = {"model": "orders", "select": ["other_model"]}
+        text = self._refused(tmp_path, contract, "not-selected")
+        assert "Add 'orders' to properties.select, or drop properties.select." in text
+        assert "Set properties.model" not in text
+
+    @pytest.mark.parametrize(
+        "properties",
+        [
+            {"model": "orders", "select": ["other_model", "orders"]},  # first fix
+            {"model": "orders"},  # second fix: properties.model alone selects it
+        ],
+    )
+    def test_each_not_selected_fix_alone_clears_the_refusal(self, tmp_path, properties):
+        _project(tmp_path)
+        contract = _contract()
+        contract["builds"][0]["properties"] = properties
+        assert "databricks-job-dq-not-selected" not in _kinds(_compile(contract, tmp_path))
+
+    def test_a_project_too_big_once_its_tests_are_added_names_what_works(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        files = sum(1 for f in (tmp_path / "dbt").rglob("*") if f.is_file())
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", files)  # the project fits alone
+        compiled = _compile(_contract(), tmp_path)
+        assert "databricks-job-project-size" in _kinds(compiled), _kinds(compiled)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "fewer files" in text and "the project fits without their tests" in text
+        assert "GIT source" not in text
+
+    def test_removing_the_rules_alone_clears_a_project_too_big_with_its_tests(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        files = sum(1 for f in (tmp_path / "dbt").rglob("*") if f.is_file())
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", files)
+        assert "databricks-job-project-size" not in _kinds(_compile(_contract(rules=[]), tmp_path))
+
+    def test_a_project_too_big_alone_with_rules_names_what_works(self, tmp_path, monkeypatch):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", 1)
+        compiled = _compile(_contract(), tmp_path)
+        assert _kinds(compiled).count("databricks-job-project-size") == 1, _kinds(compiled)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "fewer files" in text
+        assert "use a GIT source and remove the contract rules" in text
+        assert "Use a GIT source for a project this size" not in text
+
+    def test_a_git_source_without_the_rules_clears_a_project_too_big_alone(
+        self, tmp_path, monkeypatch
+    ):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(tmp_path)
+        monkeypatch.setattr(jobs, "MAX_PROJECT_FILES", 1)
+        assert "databricks-job-project-size" in _kinds(_compile(_contract(rules=[]), tmp_path))
+        compiled = _compile(_contract(GIT, rules=[]), tmp_path)
+        assert not {"databricks-job-project-size", "databricks-job-dq-git-source"} & set(
+            _kinds(compiled)
+        ), _kinds(compiled)
+
+    def test_with_rules_no_upload_fix_points_at_a_git_source(self, tmp_path, monkeypatch):
+        from fluid_build.iac.providers import databricks_jobs as jobs
+
+        _project(
+            tmp_path,
+            files={
+                "models/orders.sql": "select 1 as id\n",
+                "models/sources.yml": SOURCES,
+                "models/big.sql": "x" * 5000,
+            },
+        )
+        monkeypatch.setattr(jobs, "MAX_FILE_BYTES", 4000)
+        compiled = _compile(_contract(), tmp_path)
+        assert "databricks-job-file-size" in _kinds(compiled), _kinds(compiled)
+        text = " ".join(" ".join(r.remediation) for r in compiled.refusals)
+        assert "or use a GIT source." not in text
+        assert "or use a GIT source and remove the contract rules" in text
 
     def test_a_selection_it_cannot_evaluate_is_left_to_the_runs_report(self, tmp_path):
         _project(tmp_path)
@@ -771,3 +865,54 @@ def test_the_keys_task_runs_once_dbt_has_ended_whatever_its_outcome():
     task = jobs._keys_task(item)
     assert task["depends_on"] == [{"task_key": jobs.DBT_TASK_KEY}]
     assert task["run_if"] == "ALL_DONE"
+
+
+# dbt-core's own lines (``format_fancy_output_line``: the message, a space, dots to the printer
+# width, then ``[STATUS]``) for nodes that are not a test: a model, a seed, a snapshot, a skipped
+# relation, a source's freshness.
+NOT_A_TEST = [
+    "12:00:01  5 of 9 SKIP relation main.downstream .......................... [SKIP]",
+    "12:00:01  1 of 9 ERROR creating sql table model main.orders ............ [ERROR in 1.20s]",
+    "12:00:01  2 of 9 OK created sql view model main.orders_v ................ [OK in 0.40s]",
+    "12:00:01  3 of 9 ERROR loading seed file main.countries ................. [ERROR in 0.10s]",
+    "12:00:01  4 of 9 ERROR snapshotting main.orders_snapshot ................ [ERROR in 0.30s]",
+    "12:00:01  6 of 9 SKIP relation main.orders due to ephemeral model status 'error' [SKIP]",
+    "12:00:01  1 of 2 PASS freshness of library.loans ........................ [PASS in 0.50s]",
+    "12:00:01  2 of 2 WARN freshness of library.loans ........................ [WARN in 0.50s]",
+    "12:00:01  2 of 2 ERROR STALE freshness of library.loans ................. [ERROR STALE in 0.5s]",
+]
+
+
+@pytest.mark.parametrize("line", NOT_A_TEST)
+def test_a_line_about_a_node_that_is_not_a_test_is_no_result(line):
+    assert dq.results(line) == {}
+    assert dq.results(f"\x1b[0m{line}\n") == {}
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("1 of 4 PASS id_unique ........ [PASS in 1.02s]", {"id_unique": ("PASS", None)}),
+        ("2 of 4 FAIL 3 id_complete .... [FAIL 3 in 0.88s]", {"id_complete": ("FAIL", 3)}),
+        ("3 of 4 WARN 1 id_fresh ....... [WARN 1 in 0.51s]", {"id_fresh": ("WARN", 1)}),
+        ("4 of 4 SKIP test id_schema ... [SKIP]", {"id_schema": ("SKIP", None)}),
+        ("4 of 4 ERROR id_typed ........ [ERROR in 0.20s]", {"id_typed": ("ERROR", None)}),
+        (
+            "1 of 2 PASS fluid_dq_amount_positive [PASS]",
+            {"fluid_dq_amount_positive": ("PASS", None)},
+        ),
+        (
+            "1 of 1 PASS " + "x" * 90 + "  [PASS in 0.10s]",
+            {"x" * 90: ("PASS", None)},
+        ),
+    ],
+)
+def test_each_test_line_shape_is_still_read(line, expected):
+    assert dq.results(line) == expected
+
+
+def test_a_model_line_never_reports_a_rule_named_like_its_words():
+    """A rule whose test is named ``main`` (a schema) or ``creating`` is not reported with a
+    status dbt printed for a model."""
+    logs = "\n".join(NOT_A_TEST[:2]) + "\n"
+    assert "main" not in dq.results(logs) and "creating" not in dq.results(logs)

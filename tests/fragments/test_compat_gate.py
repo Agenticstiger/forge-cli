@@ -604,7 +604,64 @@ def _warning_names_the_fix(lines: int) -> _Registered:
     )
 
 
+_DBT_PROJECT_BOUND = "fluid plan binds each dbt build's project files (planDigest covers them)"
+_UNBOUND_WHY = (
+    "no dbt_project.yml for repository '{repo}', or it resolves outside the contract's "
+    "workspace. fluid plan binds the dbt project a build runs: check it out beside the "
+    "contract, or point repository at it"
+)
+
+
+def _dbt_project_unbound(first_action: str, build: str, repo: str) -> Dict[str, _Registered]:
+    """The corpus contracts with a dbt build whose project is not beside them: ``fluid plan``
+    now says so on stdout and stderr and records ``dbtProjects`` (with the reason) in plan.json.
+    The reason text is the one the plan carries, so each registration names the same words."""
+    why = _UNBOUND_WHY.format(repo=repo)
+    stdout_old = f"\n{first_action}"
+    warning = (
+        '{"time": "<TIME>", "level": "WARNING", "name": "fluid.cli", "message": '
+        f"\"fluid plan could not bind the dbt project of build '{build}': {why}. "
+        "fluid apply of this plan will refuse it until fluid plan runs where the project "
+        'is.", "event": "plan_dbt_project_unbound", "build": "' + build + '"}\n'
+    )
+    block = '  },\n  "dependency_graph": {\n'
+    return {
+        "stdout": _Registered(
+            _DBT_PROJECT_BOUND,
+            stdout_old,
+            f"\ndbt project NOT bound: {build} ({why})\n{stdout_old}",
+        ),
+        "stderr": _Registered(_DBT_PROJECT_BOUND, "", warning),
+        "plan.json": _Registered(
+            _DBT_PROJECT_BOUND,
+            block,
+            f'  }},\n  "dbtProjects": {{\n    "{build}": {{\n      "unbound": {json.dumps(why)}\n'
+            f'    }}\n  }},\n  "dependency_graph": {{\n',
+        ),
+    }
+
+
+#: contracts whose plan.json gains ``dbtProjects``; their planDigest may differ only by that key
+_DBT_UNBOUND_PLANS: Dict[str, Dict[str, _Registered]] = {
+    "examples/customer360/contract.fluid.yaml": _dbt_project_unbound(
+        "1. provision_customer360_table (provisionDataset)",
+        "customer360_build",
+        "./examples/customer360/dbt_project",
+    ),
+    "examples/snowflake/billing_history/contract.fluid.yaml": _dbt_project_unbound(
+        "1. provision_billing_history_table (provisionDataset)",
+        "billing_history_aggregation",
+        "./models/billing_history",
+    ),
+}
+
 _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
+    # ── plan: a dbt build whose project is not beside the contract (2 contracts x 3 outputs) ──
+    **{
+        (name, "plan", output): (reg,)
+        for name, regs in _DBT_UNBOUND_PLANS.items()
+        for output, reg in regs.items()
+    },
     # ── odcs.yaml (11) ──
     ("examples/customer360/contract.fluid.yaml", "odcs", "odcs.yaml"): (
         _full_share("completeness", "completeness check on customer_id"),
@@ -682,14 +739,15 @@ def _apply_registered(
     and a problem for each registration that does not match it exactly."""
     problems: List[str] = []
     for reg in _REGISTERED_DIFFERENCES.get(key, ()):
-        found = (text or "").count(reg.old)
+        # An empty ``old`` is "v0.24.0 wrote nothing" (an empty stderr), not "" everywhere.
+        found = (1 if not text else 0) if reg.old == "" else (text or "").count(reg.old)
         if found != reg.count:
             problems.append(
                 f"registered difference ({reg.change}) expects {reg.count} of {reg.old!r} in "
                 f"v0.24.0's {key[2]}, found {found}: update or remove the registration"
             )
             continue
-        text = (text or "").replace(reg.old, reg.new)
+        text = reg.new if reg.old == "" else (text or "").replace(reg.old, reg.new)
     return text, problems
 
 
@@ -745,6 +803,44 @@ def _masked(side: Any, normalise: Any, directory: str, filename: str) -> Optiona
     return None if raw is None else side.mask(normalise(raw))
 
 
+def _plan_digest_moved_only_by_dbt_projects(old: str, new: str) -> bool:
+    """Whether the checkout's plan digests, without its ``dbtProjects`` key, to v0.24.0's.
+
+    ``dbtProjects`` sits under ``planDigest``, so recording it moves the digest. Everything
+    else in the plan must still hash to what v0.24.0 wrote: both plans are read without the
+    attribution keys (:func:`_plan_without_attribution`), and the checkout's with the key
+    taken out is digested the way ``fluid apply`` digests it.
+    """
+    from fluid_build.forge.core.plan_digest import compute_plan_digest
+
+    old_plan, new_plan = json.loads(_plan_without_attribution(old) or old), json.loads(
+        _plan_without_attribution(new) or new
+    )
+    without = {k: v for k, v in new_plan.items() if k != "dbtProjects"}
+    return "dbtProjects" in new_plan and compute_plan_digest(without) == old_plan.get("planDigest")
+
+
+def _plan_digest_of(text: str) -> str:
+    """The ``planDigest`` of a plan read without the attribution keys, as the gate compares it."""
+    return str(json.loads(_plan_without_attribution(text) or text).get("planDigest"))
+
+
+def _with_the_checkouts_plan_digest(
+    diff: Differential, directory: str, filename: str, name: str, old_file: Optional[str]
+) -> Optional[str]:
+    """v0.24.0's masked plan.json with the checkout's ``planDigest``, when recording
+    ``dbtProjects`` is the only thing that moved it; ``old_file`` unchanged otherwise."""
+    if name not in _DBT_UNBOUND_PLANS or filename != "plan.json":
+        return old_file
+    raw_old = diff.old.raw_out_file(directory, filename)
+    raw_new = diff.new.raw_out_file(directory, filename)
+    if raw_old is None or raw_new is None:
+        return old_file
+    if not _plan_digest_moved_only_by_dbt_projects(raw_old, raw_new):
+        return old_file
+    return (old_file or "").replace(_plan_digest_of(raw_old), _plan_digest_of(raw_new))
+
+
 def mismatches(
     diff: Differential,
     job: str,
@@ -766,8 +862,8 @@ def mismatches(
     command = job.split(".", 1)[-1]
     for key in ("rc", "exc", "stdout", "stderr"):
         a, b = old[key], new[key]
-        if key == "stderr" and name:
-            a, problems = _apply_registered(a, (name, command, "stderr"))
+        if key in ("stdout", "stderr") and name:
+            a, problems = _apply_registered(a, (name, command, key))
             found += [f"{job}: {p}" for p in problems]
         if key == "stderr" and stderr_in_any_order:
             a, b = "\n".join(sorted(a.splitlines())), "\n".join(sorted(b.splitlines()))
@@ -783,6 +879,7 @@ def mismatches(
         if name:
             old_file, problems = _apply_registered(old_file, (name, command, filename))
             found += [f"{job}: {p}" for p in problems]
+            old_file = _with_the_checkouts_plan_digest(diff, directory, filename, name, old_file)
         if filename in _ODCS_OUTPUTS:
             old_file = _expose_versions_promoted(old_file)
             old_file, new_file, moved = _recorded_version_moved_with_the_default(old_file, new_file)
@@ -975,6 +1072,35 @@ def test_m01_a_contract_without_refs_and_an_overlay_exports_as_v0_24_0_did(
 # ── M-08 ────────────────────────────────────────────────────────────────
 
 
+def test_the_dbt_projects_digest_check_reads_past_the_attribution_keys_only() -> None:
+    """The checkout's plan carries the attribution keys and ``dbtProjects``: the check that
+    lets its ``planDigest`` differ from v0.24.0's sets the keys aside and nothing else, so
+    the record and every other difference still count."""
+    from fluid_build.forge.core.plan_digest import compute_plan_digest
+
+    def signed(plan: Dict[str, Any]) -> str:
+        return json.dumps({**plan, "planDigest": compute_plan_digest(plan)})
+
+    def action(team: str, **keys: str) -> List[Dict[str, Any]]:
+        return [{"op": "provisionDataset", "labels": {"team": team, **keys}}]
+
+    old = {"actions": action("garden"), "mode": "amend"}
+    new = {
+        "actions": action("garden", fluid_product_id="garden.beds"),
+        "mode": "amend",
+        "attribution": {"keys": ["fluid_product_id"]},
+        "dbtProjects": {"transform": {"digest": "sha256:" + "0" * 64, "files": {}}},
+    }
+    assert _plan_digest_moved_only_by_dbt_projects(signed(old), signed(new))
+    without_record = {k: v for k, v in new.items() if k != "dbtProjects"}
+    assert not _plan_digest_moved_only_by_dbt_projects(signed(old), signed(without_record))
+    assert not _plan_digest_moved_only_by_dbt_projects(
+        signed(old), signed({**new, "mode": "replace"})
+    )
+    relabelled = {**new, "actions": action("orchard", fluid_product_id="garden.beds")}
+    assert not _plan_digest_moved_only_by_dbt_projects(signed(old), signed(relabelled))
+
+
 @pytest.mark.slow
 def test_m08_the_plan_digests_of_contracts_without_refs_are_unchanged(
     differential: Differential,
@@ -993,6 +1119,12 @@ def test_m08_the_plan_digests_of_contracts_without_refs_are_unchanged(
         compared += 1
         for key in ("planDigest", "bundleDigest"):
             if old_plan.get(key) != new_plan.get(key):
+                if (
+                    key == "planDigest"
+                    and name in _DBT_UNBOUND_PLANS
+                    and _plan_digest_moved_only_by_dbt_projects(old, new)
+                ):
+                    continue
                 changed.append(f"{name}: {key} {old_plan.get(key)} -> {new_plan.get(key)}")
 
     assert not changed, "\n".join(changed)
@@ -1170,6 +1302,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
         r"carry a versioned `attribution` block",
         "tests/attribution/test_describe_and_plan.py",
         r"^test_plan_json_carries_the_attribution_block_under_the_plan_digest",
+    ),
+    _DBT_PROJECT_BOUND: (
+        r"binds each dbt build's project files",
+        "tests/cli/test_plan_dbt_project_binding.py",
+        r"^test_the_plan_says_what_it_bound",
     ),
     "fluid docs reads a contract whole, and the output changes": (
         r"fluid docs|`docs`",

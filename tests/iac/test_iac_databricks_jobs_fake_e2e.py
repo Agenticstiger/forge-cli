@@ -170,6 +170,26 @@ def test_a_dbt_build_runs_as_a_serverless_job_with_its_project_uploaded(workspac
     assert "tofu plan: +0 ~0 -0" in apply_contract(capfd, path, "--mode", "dry-run")[1]
 
 
+def test_a_model_edited_after_the_plan_is_refused_and_not_uploaded(workspace, fake, capfd):
+    path = write_contract(workspace, job_contract())
+    rc, out = apply_contract(capfd, path)
+    assert rc == 0, out
+    rc, out = run_fluid(capfd, "plan", path, "--out", "plan.json")
+    assert rc == 0, out
+    plan = json.loads((workspace / "plan.json").read_text())
+    recorded = plan["dbtProjects"]
+    assert sorted(recorded["dbt_daily"]["files"]) == ["dbt_project.yml", "models/orders.sql"]
+    # The plan carries the attribution keys on the job as well; the check still sees the edit.
+    jobs = [r for r in plan["attribution"]["resources"] if r["provider"] == "databricks"]
+    assert jobs and all("fluid_product_id" in r["tags"] for r in jobs), plan["attribution"]
+
+    (workspace / "dbt" / "models" / "orders.sql").write_text("select 2 as id\n")
+    rc, out = run_fluid(capfd, "apply", "plan.json", "--yes")
+    assert rc != 0
+    assert "changed models/orders.sql" in out, out
+    assert fake.file_content(f"{ROOT}/models/orders.sql") == b"select 1 as id\n"
+
+
 def test_a_changed_model_updates_its_file_in_place(workspace, fake, capfd):
     path = write_contract(workspace, job_contract())
     rc, out = apply_contract(capfd, path)

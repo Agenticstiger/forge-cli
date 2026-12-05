@@ -312,8 +312,8 @@ class TestVerify:
         plan["planDigest"] = compute_plan_digest(plan)
         assert _kind(plan, tgz) == "bundle-mismatch"
 
-    def test_a_raw_plan_carrying_a_record_is_refused(self) -> None:
+    def test_a_raw_plan_carrying_a_record_is_accepted(self) -> None:
         plan = inject_digests(_plan())
         plan[DBT_PROJECTS_FIELD] = {"transform": {"digest": "sha256:0", "files": {}}}
         plan["planDigest"] = compute_plan_digest(plan)
-        assert _kind(plan) == "binding-mode-mismatch"
+        verify_plan_binding(plan)

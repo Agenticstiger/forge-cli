@@ -996,7 +996,7 @@ def _check_databricks_readiness() -> Dict[str, any]:
         "category": "providers",
         "status": "⚠️  Needs attention" if problems else "✅ Configured",
         "ok": True,
-        "details": f"{who}; {warehouse}; {sdk}",
+        "details": "; ".join(part.rstrip(".") for part in (who, warehouse, sdk)),
     }
 
 

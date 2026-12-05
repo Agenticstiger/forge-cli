@@ -324,6 +324,22 @@ def _warn_unpaired_endpoints(
         advice += ", or put the credential in the same project file"
     elif pairable:
         advice += f", or, for {', '.join(pairable)}, put the credential in the same project file"
+    # Names only. Unsetting the profile helps only when it is the one credential held, so every
+    # other credential the operator holds for the same endpoint is named with it.
+    held = sorted(
+        {
+            name
+            for key in new
+            if "DATABRICKS_CONFIG_PROFILE" in refused[key].operator_credentials
+            for name in refused[key].operator_credentials
+        }
+    )
+    if held:
+        unset = held[0] if len(held) == 1 else ", ".join(held[:-1]) + " and " + held[-1]
+        advice += (
+            f", or unset {unset} for this run, so the project file's own host and credential "
+            "are used"
+        )
     logger.warning(
         "Ignored %s from project dotenv files: %s. A project file may not point a credential "
         "you hold outside the project at a host the project chose. %s.",

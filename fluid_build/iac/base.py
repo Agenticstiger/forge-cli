@@ -84,6 +84,18 @@ class IacProviderPlugin(Protocol):
       plans it again with the hold's attributes in ``ignore_changes`` and refuses a plan
       that still updates it, unless ``--allow-iceberg-update``. ``None`` (or no
       capability) lets the plan update it.
+    * ``emit_refusals(contract)``: the :class:`UnsupportedBindingError` s that ``emit``
+      would raise for ``contract``, as a list (empty when none), without reaching any
+      network or credential. ``fluid plan`` asks for it (through ``emit_module``'s
+      ``offline`` option) so it can refuse what ``fluid apply`` refuses before a plan.json
+      is written; a plugin whose ``emit`` is pure needs none, since the plan builds the
+      module with ``build_module`` instead. List first the refusals that hold whatever
+      the environment is, and last the ones that name ``environment_refusals``, so the
+      first one raised is the one that cannot be fixed by setting a variable.
+    * ``environment_refusals``: ``{kind: "<what the operator must set>"}`` for the refusal
+      kinds that depend on the environment alone (a warehouse id, an operator allowlist).
+      The plan warns, "apply refuses unless <text>", instead of failing: the plan and the
+      apply may run with different variables. Optional.
     * ``review_table_adoption(change, declared)``: ``(differences, updates)`` of
       one table the saved plan imports (a ``tofu show -json`` resource change,
       and the table's body in the module); any difference refuses the run.

@@ -156,7 +156,10 @@ OWN_FOLDER_ACL = acl_of(
 class FakeApi:
     """Lists ``pages`` of alerts (token = next page index) and records every call."""
 
-    def __init__(self, pages=None, by_id=None, fail=None, status=None, acl=OWN_FOLDER_ACL):
+    def __init__(
+        self, pages=None, by_id=None, fail=None, status=None, acl=OWN_FOLDER_ACL, missing=()
+    ):
+        self.missing = set(missing)  # folders (as the workspace reads them) that do not exist
         self.pages = pages if pages is not None else [[]]
         self.by_id = by_id or {}
         self.fail = fail or {}
@@ -177,8 +180,11 @@ class FakeApi:
         if method == "GET" and path.startswith(alert.ALERTS_PATH + "/"):
             return self.by_id[path.rsplit("/", 1)[1]]
         if (method, path) == ("POST", alert.MKDIRS_PATH):
+            self.missing.discard(body["path"])
             return {}
         if (method, path) == ("GET", "/api/2.0/workspace/get-status"):
+            if (query or {}).get("path") in self.missing:
+                raise NotFound("RESOURCE_DOES_NOT_EXIST")
             return self.status
         if (method, path) == ("GET", ACL_PATH):
             return self.acl
@@ -231,15 +237,16 @@ def test_missing_alert_is_created_after_the_folder(capsys):
     assert result["action"] == "created"
     assert api.verbs() == [
         ("GET", alert.ALERTS_PATH),
+        ("GET", "/api/2.0/workspace/get-status"),
         ("POST", alert.MKDIRS_PATH),
         ("GET", "/api/2.0/workspace/get-status"),
         ("GET", ACL_PATH),
         ("POST", alert.ALERTS_PATH),
     ]
-    assert api.calls[1][3] == {"path": BARE}
-    assert api.calls[2][2] == {"path": BARE}
+    assert api.calls[2][3] == {"path": BARE}
+    assert api.calls[3][2] == {"path": BARE}
     assert api.calls[0][2] == {"page_size": 100}
-    assert api.calls[4][3] == alert.alert_body(TABLE, PRODUCT, OWNER, "wh", FOLDER)
+    assert api.calls[5][3] == alert.alert_body(TABLE, PRODUCT, OWNER, "wh", FOLDER)
     err = capsys.readouterr()
     assert err.out == "" and f"Alert created: {FOLDER}/{NAME}" in err.err
 
@@ -850,6 +857,15 @@ def test_a_folder_in_shared_is_refused_before_any_call(folder):
     assert api.calls == []
 
 
+def test_the_shared_folder_refusal_does_not_suggest_taking_edit_away():
+    from fluid_build import _error_catalog
+
+    with pytest.raises(CLIError) as ei:
+        alert.parse_alert_folder("/Workspace/Shared/x")
+    text = " ".join(_error_catalog.suggestions_for(ei.value.event))
+    assert "CAN_EDIT" not in text and "away from" not in text
+
+
 @pytest.mark.parametrize(
     "folder", ["/Workspace/SharedStuff/x", "/Users/ci@example.org/Shared", "/Workspace/shared/x"]
 )
@@ -984,6 +1000,57 @@ def test_permissions_this_identity_cannot_read_are_refused_with_what_to_do(faili
     assert ("POST", alert.ALERTS_PATH) not in api.verbs()
 
 
+def test_a_missing_folder_under_one_every_user_can_edit_is_refused_before_it_is_made():
+    api = FakeApi(acl=acl_of(group("users", "CAN_EDIT")), missing={BARE})
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.exit_code == 1 and ei.value.event == UNSAFE
+    context = ei.value.context
+    assert context["results_alert"] == FOLDER and context["level"] == "CAN_EDIT"
+    assert "/Workspace/Users/ci@example.org" in context["why"] and "inherit" in context["why"]
+    assert ("POST", alert.MKDIRS_PATH) not in api.verbs()
+    assert ("POST", alert.ALERTS_PATH) not in api.verbs()
+
+
+def test_a_missing_folder_under_a_safe_one_is_made_as_before():
+    api = FakeApi(missing={BARE + "/deeper", BARE + "/deeper/still"})
+    assert ensure(api, folder=FOLDER + "/deeper/still")["action"] == "created"
+    verbs = api.verbs()
+    assert verbs.index(("GET", ACL_PATH)) < verbs.index(("POST", alert.MKDIRS_PATH))
+    made = [c[3] for c in api.calls if c[1] == alert.MKDIRS_PATH]
+    assert made == [{"path": BARE + "/deeper/still"}]
+
+
+class _ParentUnreadable(FakeApi):
+    """The first permissions read, the nearest existing parent's, is refused; the folder this
+    identity makes after that is readable."""
+
+    def do(self, method, path, query=None, body=None, **kw):
+        if (method, path) == ("GET", ACL_PATH) and ("GET", ACL_PATH) not in self.verbs():
+            self.calls.append((method, path, query, body))
+            raise Denied("PERMISSION_DENIED: may not read the parent's permissions")
+        return super().do(method, path, query=query, body=body, **kw)
+
+
+def test_a_parent_this_identity_cannot_read_does_not_stop_the_folder_being_made():
+    # Reading a folder's permissions is for its managers; an identity that may create a folder
+    # need not manage its parent, and the check after the folder is made reads its own.
+    api = _ParentUnreadable(missing={BARE})
+    assert ensure(api)["action"] == "created"
+    verbs = api.verbs()
+    assert verbs.count(("GET", ACL_PATH)) == 2
+    assert verbs.index(("POST", alert.MKDIRS_PATH)) < verbs.index(("POST", alert.ALERTS_PATH))
+
+
+def test_a_folder_made_under_an_unreadable_parent_is_still_refused_when_it_is_unsafe():
+    api = _ParentUnreadable(acl=acl_of(group("users", "CAN_EDIT")), missing={BARE})
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    assert ei.value.exit_code == 1 and ei.value.event == UNSAFE
+    assert ("POST", alert.MKDIRS_PATH) in api.verbs()
+    assert ("POST", alert.ALERTS_PATH) not in api.verbs()
+
+
 # ------------------------------------------------- the real SDK, the stand-in
 
 
@@ -1054,3 +1121,15 @@ def test_the_real_sdk_refuses_a_folder_every_user_can_change(stand_in, folder, g
         )
     assert ei.value.event == UNSAFE and ei.value.context["level"] == level
     assert fake.alerts == {}
+
+
+def test_the_real_sdk_does_not_make_a_folder_under_one_every_user_can_change(stand_in):
+    fake = stand_in
+    fake.workspace_dirs.add("/fluid")
+    fake.folder_acl["/fluid"] = {("group_name", "users"): "CAN_MANAGE"}
+    with pytest.raises(CLIError) as ei:
+        alert.ensure_alert(
+            "/Workspace/fluid/garden/alerts", TABLE, CONTRACT, product_id=PRODUCT, warehouse_id="w"
+        )
+    assert ei.value.event == UNSAFE and "/Workspace/fluid" in ei.value.context["why"]
+    assert "/fluid/garden/alerts" not in fake.workspace_dirs and fake.alerts == {}

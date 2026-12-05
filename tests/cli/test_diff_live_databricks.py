@@ -184,6 +184,29 @@ def test_a_read_that_fails_names_the_error_code_not_the_message(
     assert rc != 0
 
 
+def test_a_read_that_fails_with_a_token_shaped_error_code_names_the_class_only(
+    fake, tmp_path, monkeypatch
+) -> None:
+    from databricks.sdk.errors import PermissionDenied
+
+    from fluid_build.iac.providers import databricks_enforce
+
+    # An error code is repeated only as upper-case words joined by underscores, here as in
+    # fluid doctor: a server can put any text in it. Built at runtime so no credential-shaped
+    # literal is committed.
+    shaped = "".join(["dapi", "0123456789", "abcdef", "0123456789", "abcdef"])
+
+    def denied(client, name):
+        raise PermissionDenied("the table is not readable", error_code=shaped)
+
+    monkeypatch.setattr(databricks_enforce, "read_table", denied)
+    rc, _event, expose, report = _diff(tmp_path, _contract())
+    assert expose["status"] == "error"
+    assert "PermissionDenied" in expose["detail"]
+    assert shaped not in json.dumps(report)
+    assert rc != 0
+
+
 def test_a_refused_contract_names_the_kind_and_never_the_message(tmp_path) -> None:
     # The emitter's message repeats values resolved from the environment, so a refusal
     # at plan time is named by its kind only, with fluid validate for the reason.

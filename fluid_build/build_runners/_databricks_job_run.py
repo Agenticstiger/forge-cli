@@ -603,12 +603,12 @@ def _report_end(
     LOG.debug("databricks_job_run_ended run_id=%s result=%s", run_id, code)
     if code == "SUCCESS":
         for task_key, task in _latest_attempts(run):
-            output, _unread = _task_output(api, task["run_id"])
+            output, unread = _task_output(api, task["run_id"])
             summary = _dbt_summary(output)
             if summary:
                 say(f"   task '{task_key}': {summary}")
             if task_key == DBT_TASK_KEY:
-                for line in _rule_lines(output, dq_checks):
+                for line in _rule_lines(output, dq_checks, task_key, unread):
                     say(line)
         say(f"✅ Build '{build_id}' - Databricks run {run_id} succeeded in {_duration(elapsed)}")
         return 0
@@ -621,11 +621,11 @@ def _report_end(
         if not failed and task_key != DBT_TASK_KEY:
             continue
         output, unread = _task_output(api, task["run_id"])
-        rules = _rule_lines(output, dq_checks) if task_key == DBT_TASK_KEY else []
         if failed:
+            rules = _rule_lines(output, dq_checks) if task_key == DBT_TASK_KEY else []
             _report_task(task_key, output, unread, say, rules)
         else:  # dbt passed and a later task failed: its tests still ran
-            for line in rules:
+            for line in _rule_lines(output, dq_checks, task_key, unread):
                 say(line)
     if url:
         say(f"   run page: {url}")
@@ -677,10 +677,21 @@ def _dbt_summary(output: Mapping[str, Any]) -> str:
     return " ".join(_DBT_TIMESTAMP_RE.sub("", done[-1]).split()) if done else ""
 
 
-def _rule_lines(output: Mapping[str, Any], dq_checks: Sequence[Any]) -> List[str]:
-    """What dbt found for each contract rule the dbt task ran as a test."""
+def _rule_lines(
+    output: Mapping[str, Any],
+    dq_checks: Sequence[Any],
+    task_key: str = "",
+    unread: Optional[BaseException] = None,
+) -> List[str]:
+    """What dbt found for each contract rule the dbt task ran as a test. When the task's output
+    could not be read, that is what is said: nothing then tells whether dbt ran them."""
     if not dq_checks:
         return []
+    if unread is not None:
+        return [
+            f"   task '{task_key}': its output could not be read ({_failure(unread)}); "
+            "the run page lists each rule"
+        ]
     from fluid_build.iac.providers.databricks_dbt_tests import report
 
     logs = clean(output.get("logs") or "")
