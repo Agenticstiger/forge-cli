@@ -1,0 +1,28 @@
+# Northwind Telecom, AWS overlay, as it ran in the lab on 4 October 2026
+# (FLUID Spec 0.7.6, forge-cli 0.18.0). See docs/lab/2026-12-northwind.md.
+# Comments removed; every other line is unchanged.
+exposes:
+  - binding:
+      platform: aws
+      format: parquet
+      location:
+        database: demo_gold
+        table: retention_candidates
+        bucket: northwind-demo-lake-gold
+        path: gold/retention_candidates/
+        region: eu-north-1
+      encryption:
+        kms: product
+      principals:
+        "group:data-stewards@northwind.example": "arn:aws:iam::{{ env.FLUID_DEMO_ACCOUNT_ID }}:role/fluid-demo-lab-steward"
+        "group:data-platform@northwind.example": "arn:aws:iam::{{ env.FLUID_DEMO_ACCOUNT_ID }}:role/fluid-demo-lab-analyst"
+        "serviceAccount:fluid-pipeline@northwind.example": "arn:aws:iam::{{ env.FLUID_DEMO_ACCOUNT_ID }}:role/fluid-demo-lab-box"
+      governance:
+        lakeFormation:
+          registerLocation: true
+          bucketPolicy: none
+          grants:
+            - principal: "arn:aws:iam::{{ env.FLUID_DEMO_ACCOUNT_ID }}:role/fluid-demo-lab-steward"
+              permissions: [SELECT, DESCRIBE]
+            - principal: "arn:aws:iam::{{ env.FLUID_DEMO_ACCOUNT_ID }}:role/fluid-demo-lab-analyst"
+              permissions: [SELECT, DESCRIBE]
