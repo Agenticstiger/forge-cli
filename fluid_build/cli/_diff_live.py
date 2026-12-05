@@ -94,12 +94,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-# What diff and verify print of a live target goes through ``printable``: column names
-# come from the live target, which is exactly what someone other than the contract can
-# change, and a column named with a newline or an ANSI escape would otherwise forge extra
-# lines (``... match``) in the CI log under the gate's own output.
-from fluid_build.util.excerpt import printable  # noqa: F401 - diff.py and verify.py read it here
-
 MATCH = "match"
 EVOLVED = "evolved"
 PENDING = "pending"

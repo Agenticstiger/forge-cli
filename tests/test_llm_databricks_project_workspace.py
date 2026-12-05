@@ -37,7 +37,6 @@ from fluid_build.credentials.litellm_endpoints import (  # noqa: E402
     LITELLM_SDK_HOST_ROUTES,
 )
 from fluid_build.credentials.protected_env import ENDPOINT_CREDENTIAL_GROUPS  # noqa: E402
-from fluid_build.llm.providers import CopilotGenerationError  # noqa: E402
 from tests._dotenv_pairing_support import (  # noqa: E402
     OPERATOR_KEY,
     PROJECT_KEY,
@@ -109,12 +108,12 @@ def _backend() -> Any:
     return litellm_backend
 
 
-def _withheld(payload: Dict[str, Any]) -> Optional[CopilotGenerationError]:
+def _withheld(payload: Dict[str, Any]) -> Optional[providers.CopilotGenerationError]:
     """Hand *payload* to forge's one litellm call; the error, or None once sent."""
     fake = _Recorder()
     try:
         _backend()._completion_via_router_or_direct(fake, payload)
-    except CopilotGenerationError as exc:
+    except providers.CopilotGenerationError as exc:
         assert fake.calls == [], "the call went out before the refusal"
         return exc
     assert len(fake.calls) == 1
@@ -140,7 +139,7 @@ def test_the_operator_s_key_never_reaches_a_project_workspace(
 
         config = providers.resolve_llm_config(_args())
         provider = providers.get_llm_provider(config.provider)
-        with pytest.raises(CopilotGenerationError) as caught:
+        with pytest.raises(providers.CopilotGenerationError) as caught:
             providers.call_llm(provider, config, "sys", "hi")
 
         assert listener.saw(OPERATOR_KEY) == []
@@ -201,9 +200,9 @@ def test_the_operator_s_key_is_withheld_wherever_it_came_from(
     fake = _Recorder()
     monkeypatch.setattr(_backend(), "_get_litellm", lambda: fake)
 
-    with pytest.raises(CopilotGenerationError) as caught:
+    with pytest.raises(providers.CopilotGenerationError) as caught:
         provider.invoke_blocking(config, "sys", "hi")
-    with pytest.raises(CopilotGenerationError) as streamed:
+    with pytest.raises(providers.CopilotGenerationError) as streamed:
         list(provider.invoke_streaming(config, "sys", "hi"))
 
     assert caught.value.event == WITHHELD  # not re-wrapped as a failed request
@@ -265,7 +264,7 @@ def test_a_withheld_key_is_not_retried(tmp_path: Path) -> None:
         calls.append(1)
         return _backend()._completion_via_router_or_direct(_Recorder(), _payload())
 
-    with pytest.raises(CopilotGenerationError) as caught:
+    with pytest.raises(providers.CopilotGenerationError) as caught:
         retry_with_backoff(_call, sleep=sleeps.append)
 
     assert caught.value.event == WITHHELD
