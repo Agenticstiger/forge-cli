@@ -1048,6 +1048,45 @@ def _plan_profile(
     )
 
 
+def _refuse_without_audit_solver(
+    contract: Mapping[str, Any],
+    plans: Sequence["ExposePlan"],
+    blocks: Mapping[str, Any],
+    history_asks: Optional[Mapping[str, Any]],
+) -> None:
+    """Refuse, before a record is read, a profile that may form a history without the solver.
+
+    A history's tracked columns are released count by count under an audit of integer programs
+    (:mod:`fluid_build.profiler.cell_suppression`), which needs the ``profile`` extra. Whether an
+    audit runs depends on the records, so the solver is looked for whenever a table may form a
+    history: its contract declares a validity window, and, with a request (*history_asks* not
+    ``None``), that request asks for its history. A missing extra then stops every such profile
+    alike, before anything is read.
+    """
+    from fluid_build.data_rules._model import declares_validity_window
+    from fluid_build.profiler import cell_suppression
+
+    exposes = {
+        str(item.get("exposeId")): item
+        for item in iter_exposes(dict(contract))
+        if item.get("exposeId")
+    }
+    histories = any(
+        plan.expose_id not in blocks
+        and (history_asks is None or plan.expose_id in history_asks)
+        and plan.expose_id in exposes
+        and declares_validity_window(exposes[plan.expose_id])
+        for plan in plans
+    )
+    if histories and not cell_suppression.available():
+        raise ProfileError(
+            "profile_audit_solver_missing",
+            "a history's counts are released under an audit that needs the HiGHS solver, "
+            "and highspy is not installed",
+            {"next": "pip install 'data-product-forge[profile]'"},
+        )
+
+
 def profile_exposes(
     contract: Mapping[str, Any],
     exposes: Sequence[ExposeSource],
@@ -1125,6 +1164,9 @@ def profile_exposes(
     relationships, held, unfiltered = planned.relationships, planned.held, planned.unfiltered
     keys, fractional_bits = planned.keys, planned.fractional_bits
     relationships_left_out = planned.relationships_left_out
+    _refuse_without_audit_solver(
+        contract, plans, blocks, None if request is None else planned.history_asks
+    )
     reads: List[sources.SourceColumns] = []
     for exposed, plan in zip(exposes, plans, strict=True):
         with _timed(timings, "read", plan.expose_id):
