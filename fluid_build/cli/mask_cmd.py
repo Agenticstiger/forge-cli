@@ -114,10 +114,22 @@ def _locate(in_dir: Path, expose_id: str) -> Path:
     return found[0]
 
 
-def _reader(path: Path) -> str:
+def _literal(path: Path) -> str:
+    """A DuckDB string literal of a file path (DuckDB reads a backslash as itself)."""
     from fluid_build.providers._sql_safety import quote_string_literal
 
-    literal = quote_string_literal(str(path))
+    return quote_string_literal(path.as_posix(), backslash_escapes=False)
+
+
+def _rel(prefix: str, expose_id: str) -> str:
+    """The quoted name of a relation this command makes for an expose."""
+    from fluid_build.providers._sql_safety import quote_identifier_for
+
+    return quote_identifier_for("duckdb", f"{prefix}_{expose_id}")
+
+
+def _reader(path: Path) -> str:
+    literal = _literal(path)
     if path.suffix == ".parquet":
         return f"SELECT * FROM read_parquet({literal})"
     if path.suffix == ".csv":
@@ -125,27 +137,10 @@ def _reader(path: Path) -> str:
     return f"SELECT * FROM read_json({literal}, format = 'newline_delimited', auto_detect = true)"
 
 
-def _holds(band: Any, value: Any) -> bool:
-    """Whether a measured figure is within the rule's band."""
-    from decimal import Decimal
-
-    figure = Decimal(str(value if value is not None else 0))
-    op, bound = band.operator, band.value
-    if op == "mustBeBetween":
-        low, high = (Decimal(str(b)) for b in bound)
-        return low <= figure <= high
-    limit = Decimal(str(bound))
-    return {
-        "mustBe": figure == limit,
-        "mustBeLessThan": figure < limit,
-        "mustBeLessOrEqualTo": figure <= limit,
-        "mustBeGreaterThan": figure > limit,
-        "mustBeGreaterOrEqualTo": figure >= limit,
-    }[op]
-
-
 def _needed(plan: Any, chosen: Sequence[str]) -> List[str]:
-    """The chosen exposes and the child exposes their summaries read, transitively."""
+    """The chosen exposes and every expose a distortion forces to be written with them: the
+    exposes of a summary's rows or total, and those that hold a column of a family the chosen
+    ones distort or recompute, transitively."""
     out: List[str] = []
     pending = list(chosen)
     while pending:
@@ -154,17 +149,8 @@ def _needed(plan: Any, chosen: Sequence[str]) -> List[str]:
             continue
         out.append(expose_id)
         if plan is not None:
-            pending += plan.summary_children(expose_id)
+            pending += sorted(plan.companions(expose_id))
     return out
-
-
-def _measure(con: Any, rule: Any, table: Any) -> Optional[bool]:
-    """Whether the rule's band holds, or ``None`` when it could not be measured."""
-    try:
-        row = con.execute(rule.measure(table)).fetchone()
-    except Exception:  # noqa: BLE001 - named by the rule's id only, never the engine's message
-        return None
-    return _holds(rule.band, row[0] if row else 0) if rule.band is not None else None
 
 
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
@@ -202,7 +188,7 @@ def _mask(
         masking_rules,
     )
     from fluid_build.data_rules import _compile
-    from fluid_build.distortion._apply import DistortionPlan
+    from fluid_build.distortion._apply import DistortionPlan, measure_rule, safe_message
     from fluid_build.distortion._keys import DistortionError
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
 
@@ -224,21 +210,30 @@ def _mask(
 
     try:
         plan = DistortionPlan.build(contract)
-        maskers: Dict[str, Any] = {}
-        for expose_id in chosen:
-            masker = LandingMasker.for_expose(exposes[expose_id])
-            if masker is not None:
-                maskers[expose_id] = masker
     except (DistortionError, MaskingPolicyError) as exc:
         raise _refusal("mask_rule_refused", str(exc)) from None
     needed = _needed(plan, chosen)
     unknown = [i for i in needed if i not in exposes]
     if unknown:
         raise _refusal("mask_expose_unknown", f"the contract has no expose {', '.join(unknown)}")
+    # Every expose that is written gets its whole masking policy, the string strategies too.
+    try:
+        maskers: Dict[str, Any] = {}
+        for expose_id in needed:
+            masker = LandingMasker.for_expose(exposes[expose_id])
+            if masker is not None:
+                maskers[expose_id] = masker
+    except (DistortionError, MaskingPolicyError) as exc:
+        raise _refusal("mask_rule_refused", str(exc)) from None
     files = {i: _locate(in_dir, i) for i in needed}
     for path in in_dir.iterdir():  # exposes the rules may read but nothing masks
         stem = path.stem
-        if stem in exposes and stem not in files and path.suffix[1:] in EXTENSIONS:
+        if (
+            stem in exposes
+            and stem not in files
+            and path.suffix[1:] in EXTENSIONS
+            and _FILE_SAFE.fullmatch(stem)
+        ):
             files[stem] = path
     order = [i for i in (plan.order if plan is not None else list(exposes)) if i in needed]
     order += [i for i in needed if i not in order]
@@ -251,8 +246,8 @@ def _mask(
         for masker in maskers.values():
             masker.install(con)
         for expose_id, path in files.items():
-            con.execute(f'CREATE TEMP VIEW "in_{expose_id}" AS {_reader(path)}')
-        rules = [r for r in _compile.compile_rules(contract, dialect="duckdb")]
+            con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(path)}")
+        rules = list(_compile.compile_rules(contract, dialect="duckdb"))
         runnable = [
             r
             for r in rules
@@ -261,21 +256,28 @@ def _mask(
             and r.expose in files
             and all(read in files for read in r.reads)
         ]
-        before = {(r.expose, r.id): _measure(con, r, lambda e: f'"in_{e}"') for r in runnable}
+        unmeasured: List[Dict[str, str]] = []
+        for r in rules:
+            if r.expose in files and r not in runnable:
+                unmeasured.append({"id": r.id, "reason": _why_not_measured(r, files, _compile)})
+        before = {(r.expose, r.id): measure_rule(con, r, lambda e: _rel("in", e)) for r in runnable}
 
         views: Dict[str, str] = {}
-        records: Dict[str, List[Dict[str, str]]] = {}
+        records: Dict[str, List[Dict[str, Any]]] = {}
         for expose_id in order:
-            if expose_id not in needed:
-                continue
-            base = f'SELECT * FROM "in_{expose_id}"'
+            base = f"SELECT * FROM {_rel('in', expose_id)}"
             sql = base
             try:
                 if plan is not None and plan.applies_to(expose_id):
                     sql = plan.layer(con, expose_id, base, views)
-                    records[expose_id] = plan.records(expose_id)
-                con.execute(f'CREATE TEMP VIEW "d_{expose_id}" AS {sql}')
-                views[expose_id] = f'SELECT * FROM "d_{expose_id}"'
+                    counts_unchanged = plan.unchanged_counts(con, expose_id)
+                    records[expose_id] = [dict(r) for r in plan.records(expose_id)]
+                    for entry in records[expose_id]:
+                        column = entry["column"].split(".", 1)[1]
+                        if entry["kind"] == "scale" and column in counts_unchanged:
+                            entry["unchanged"] = counts_unchanged[column]
+                con.execute(f"CREATE TEMP VIEW {_rel('d', expose_id)} AS {sql}")
+                views[expose_id] = f"SELECT * FROM {_rel('d', expose_id)}"
                 masker = maskers.get(expose_id)
                 if masker is not None:
                     columns = masker.landed_columns(con, views[expose_id], expose_id)
@@ -287,34 +289,33 @@ def _mask(
                     )
                 else:
                     sql = views[expose_id]
-                con.execute(f'CREATE TEMP VIEW "out_{expose_id}" AS {sql}')
+                con.execute(f"CREATE TEMP VIEW {_rel('out', expose_id)} AS {sql}")
             except (DistortionError, MaskingPolicyError) as exc:
                 raise _refusal("mask_rule_refused", str(exc)) from None
             except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
                 raise _refusal(
                     "mask_failed",
-                    f"masking expose {expose_id} failed ({type(exc).__name__}); no value is "
-                    "shown here, and nothing was written",
+                    f"masking expose {expose_id} failed ({safe_message(exc)}); nothing was "
+                    "written",
                 ) from None
 
         def after_table(e: str) -> str:
-            return f'"out_{e}"' if e in needed else f'"in_{e}"'
+            return _rel("out", e) if e in needed else _rel("in", e)
 
         broken: List[str] = []
         failing: List[str] = []
-        skipped: List[str] = []
         held: List[str] = []
         for r in runnable:
             was = before[(r.expose, r.id)]
             if was is None:
-                skipped.append(r.id)
+                unmeasured.append({"id": r.id, "reason": "the rule could not be measured"})
                 continue
             if not was:
                 failing.append(r.id)
                 continue
-            now = _measure(con, r, after_table)
+            now = measure_rule(con, r, after_table)
             if now is None:
-                skipped.append(r.id)
+                broken.append(r.id)  # held on the input and cannot be shown to hold now
             elif now:
                 held.append(r.id)
             else:
@@ -329,17 +330,21 @@ def _mask(
             )
 
         counts: Dict[str, int] = {}
-        for expose_id in needed:
-            temp = out_dir / f".{expose_id}.parquet.{uuid.uuid4().hex}.tmp"
-            temps.append(temp)
-            from fluid_build.providers._sql_safety import quote_string_literal
-
-            row = con.execute(
-                f'COPY (SELECT * FROM "out_{expose_id}") TO {quote_string_literal(str(temp))} '
-                "(FORMAT parquet)"
-            ).fetchone()
-            counts[expose_id] = int(row[0]) if row else 0
-        document = _document(needed, records, counts, held, failing, skipped, len(runnable))
+        try:
+            for expose_id in needed:
+                temp = out_dir / f".{expose_id}.parquet.{uuid.uuid4().hex}.tmp"
+                temps.append(temp)
+                row = con.execute(
+                    f"COPY (SELECT * FROM {_rel('out', expose_id)}) TO {_literal(temp)} "
+                    "(FORMAT parquet)"
+                ).fetchone()
+                counts[expose_id] = int(row[0]) if row else 0
+        except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
+            raise _refusal(
+                "mask_failed",
+                f"writing the masked records failed ({safe_message(exc)}); nothing was written",
+            ) from None
+        document = _document(needed, records, counts, held, failing, unmeasured, len(runnable))
         mask_temp = out_dir / f".masking.json.{uuid.uuid4().hex}.tmp"
         temps.append(mask_temp)
         mask_temp.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", "utf-8")
@@ -359,23 +364,36 @@ def _mask(
         con.close()
 
 
+def _why_not_measured(rule: Any, files: Mapping[str, Path], compiled: Any) -> str:
+    if rule.status != compiled.EXECUTABLE:
+        return rule.reason or f"the compiler marks the rule {rule.status}"
+    missing = [read for read in rule.reads if read not in files]
+    if missing:
+        return f"it reads {', '.join(missing)}, which has no record file in --in"
+    return "the rule has no SQL to run"
+
+
 def _document(
     needed: Sequence[str],
-    records: Mapping[str, List[Dict[str, str]]],
+    records: Mapping[str, List[Dict[str, Any]]],
     counts: Mapping[str, int],
     held: Sequence[str],
     failing: Sequence[str],
-    skipped: Sequence[str],
+    skipped: Sequence[Mapping[str, str]],
     checked: int,
 ) -> Dict[str, Any]:
-    """The record of a run: expose, column, kind, family, row counts and rule ids."""
+    """The record of a run: expose, column, kind, family, row counts, rule ids and, for a rule
+    that was not measured, the reason."""
     return {
         "exposes": {e: {"rows": counts.get(e, 0), "columns": records.get(e, [])} for e in needed},
         "rules": {
             "checked": checked,
             "held": sorted(set(held)),
             "alreadyFailing": sorted(set(failing)),
-            "notMeasured": sorted(set(skipped)),
+            "notMeasured": sorted(
+                ({"id": r["id"], "reason": r["reason"]} for r in skipped),
+                key=lambda r: (r["id"], r["reason"]),
+            ),
         },
     }
 
@@ -392,6 +410,8 @@ def _report(say: Any, record: Mapping[str, Any], out_dir: Path) -> None:
     )
     if rules["alreadyFailing"]:
         say("  already failing: " + ", ".join(rules["alreadyFailing"]))
+    for entry in rules["notMeasured"]:
+        say(f"  not measured: {entry['id']} ({entry['reason']})")
 
 
 __all__ = ["COMMAND", "register", "run"]

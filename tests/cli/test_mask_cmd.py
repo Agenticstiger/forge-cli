@@ -14,7 +14,7 @@ import yaml
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.cli import main  # noqa: E402
-from fluid_build.distortion import _draws, _keys  # noqa: E402
+from fluid_build.distortion import _keys  # noqa: E402
 from tests.distortion import _gym, _world  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -80,11 +80,10 @@ def test_the_record_holds_columns_kinds_families_and_counts_only(workspace, caps
     document = json.loads((workspace / "masked" / "masking.json").read_text("utf-8"))
     assert document["exposes"]["dues"]["rows"] == len(_world.DUES)
     columns = {c["column"]: c for c in document["exposes"]["dues"]["columns"]}
-    assert columns["dues.amount"] == {
-        "column": "dues.amount",
-        "kind": "scale",
-        "family": "club.dues_total",
-    }
+    assert columns["dues.amount"]["kind"] == "scale"
+    assert columns["dues.amount"]["family"] == "dues.amount"
+    assert isinstance(columns["dues.amount"]["unchanged"], int)
+    assert set(columns["dues.amount"]) == {"column", "kind", "family", "unchanged"}
     assert columns["dues.total"]["kind"] == "derived"
     assert document["rules"]["alreadyFailing"] == []
 
@@ -114,7 +113,7 @@ def test_a_rule_that_held_and_would_break_refuses_the_write_naming_it(workspace,
     doc = _world.contract()
     dues = _gym.expose(doc, "dues")
     dues["contract"]["schema"].append({"name": "cap", "type": "DECIMAL(10,2)"})
-    dues["contract"]["invariants"].append({"id": "cap_matches_amount", "check": "amount = cap"})
+    dues["contract"]["invariants"].append({"id": "cap_matches_amount", "check": "amount <= cap"})
     (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
     _records(
         workspace / "records",
@@ -123,6 +122,17 @@ def test_a_rule_that_held_and_would_break_refuses_the_write_naming_it(workspace,
     )
     assert _mask() == 1
     assert "cap_matches_amount" in capsys.readouterr().out
+    assert not (workspace / "masked").exists() or not list((workspace / "masked").glob("*.parquet"))
+
+
+def test_a_literal_bound_that_held_and_would_break_refuses_the_write_naming_it(workspace, capsys):
+    doc = _world.contract()
+    _gym.expose(doc, "dues")["contract"]["invariants"].append(
+        {"id": "amount_in_the_price_list", "check": "amount BETWEEN 12.25 AND 80"}
+    )
+    (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+    assert _mask() == 1
+    assert "amount_in_the_price_list" in capsys.readouterr().out
     assert not (workspace / "masked").exists() or not list((workspace / "masked").glob("*.parquet"))
 
 
@@ -140,7 +150,8 @@ def test_a_rule_that_already_failed_is_reported_and_does_not_block(workspace, ca
 def test_string_strategies_apply_through_the_same_command(workspace, capsys):
     doc = _world.contract()
     _gym.expose(doc, "account")["policy"]["privacy"]["masking"] = [
-        {"column": "plan_tier", "strategy": "hash"}
+        {"column": "plan_tier", "strategy": "hash"},
+        {"column": "joined_on", "strategy": "shift"},
     ]
     _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = "string"
     (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")

@@ -1,0 +1,255 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid mask`` writes every expose a distortion forces it to write with its whole masking
+policy, reads paths literally, and shows no engine message."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+duckdb = pytest.importorskip("duckdb")
+
+from fluid_build.cli import (
+    main,  # noqa: E402
+    mask_cmd,  # noqa: E402
+)
+from fluid_build.distortion import _keys  # noqa: E402
+from tests.distortion import _gym, _world  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _secret(monkeypatch):
+    monkeypatch.setenv(_keys.DEFAULT_SECRET_ENV, _world.SECRET)
+    monkeypatch.setenv("FLUID_PII_HASH_SECRET", "member-hash-salt-0123456789abcdef")
+
+
+def _records(directory: Path) -> None:
+    directory.mkdir(exist_ok=True)
+    con = duckdb.connect()
+    _world.load(con)
+    for expose in ("club", "account", "dues"):
+        con.execute(f"COPY {expose} TO '{directory / (expose + '.parquet')}' (FORMAT parquet)")
+    con.close()
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(_world.contract()), "utf-8")
+    _records(tmp_path / "records")
+    return tmp_path
+
+
+def _mask(*extra, source="records", out="masked"):
+    return main(["mask", "contract.fluid.yaml", "--in", source, "--out", out, *extra])
+
+
+def _document(workspace: Path, out="masked"):
+    return json.loads((workspace / out / "masking.json").read_text("utf-8"))
+
+
+def _rows(path: Path):
+    con = duckdb.connect()
+    try:
+        return con.execute(f"SELECT * FROM read_parquet('{path.as_posix()}')").fetchall()
+    finally:
+        con.close()
+
+
+class TestExposeSelection:
+    @pytest.mark.parametrize("chosen", ["dues", "club", "account"])
+    def test_choosing_one_expose_writes_the_ones_the_distortion_forces(self, workspace, chosen):
+        assert _mask("--expose", chosen) == 0
+        written = {p.stem for p in (workspace / "masked").glob("*.parquet")}
+        assert written == {"club", "account", "dues"}
+        document = _document(workspace)
+        assert set(document["exposes"]) == written
+        assert document["rules"]["alreadyFailing"] == []
+
+    def test_the_epilog_example_runs(self, workspace):
+        assert _mask("--expose", "dues", "--json") == 0
+
+    def test_an_expose_with_no_masking_rule_and_no_family_is_not_pulled_in(self, workspace):
+        doc = _world.contract()
+        doc["exposes"].append(
+            {
+                "exposeId": "towel",
+                "kind": "table",
+                "binding": {
+                    "platform": "local",
+                    "format": "parquet",
+                    "location": {"path": "./out/towel.parquet"},
+                },
+                "contract": {"schema": [{"name": "towel_id", "type": "INT"}]},
+            }
+        )
+        (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+        assert _mask("--expose", "dues") == 0
+        assert not (workspace / "masked" / "towel.parquet").exists()
+
+
+class TestWholePolicyOnEveryWrittenExpose:
+    def _hashed(self, workspace):
+        doc = _world.contract()
+        dues = _gym.expose(doc, "dues")
+        dues["policy"]["privacy"]["masking"].append({"column": "dues_id", "strategy": "hash"})
+        dues["contract"]["schema"][0]["type"] = "string"
+        (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+
+    def test_a_summary_childs_string_rule_is_applied_when_only_the_parent_is_chosen(
+        self, workspace
+    ):
+        self._hashed(workspace)
+        assert _mask("--expose", "club") == 0
+        ids = [str(r[0]) for r in _rows(workspace / "masked" / "dues.parquet")]
+        assert ids and all(len(i) == 64 for i in ids)
+
+    def test_the_record_lists_every_written_exposes_rules(self, workspace):
+        self._hashed(workspace)
+        assert _mask("--expose", "club") == 0
+        document = _document(workspace)
+        kinds = {
+            (c["column"], c["kind"])
+            for entry in document["exposes"].values()
+            for c in entry["columns"]
+        }
+        assert ("dues.dues_id", "hash") in kinds
+        assert ("dues.amount", "scale") in kinds
+        assert ("club.dues_total", "derived") in kinds
+        assert ("account.plan_tier", "permute") in kinds
+
+
+class TestPathsAndErrors:
+    def test_a_backslash_in_a_directory_name_is_read_as_itself(self, workspace):
+        (workspace / "records").rename(workspace / "rec\\in")
+        assert _mask(source="rec\\in") == 0
+        assert (workspace / "masked" / "dues.parquet").is_file()
+
+    def test_a_quote_in_a_directory_name_is_read_as_itself(self, workspace):
+        (workspace / "records").rename(workspace / "o'hara")
+        assert _mask(source="o'hara", out="out'x") == 0
+
+    def test_relation_names_quote_what_they_hold(self):
+        assert mask_cmd._rel("in", 'a"b') == '"in_a""b"'
+
+    def test_a_float_overflow_shows_no_value(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "in").mkdir()
+        con = duckdb.connect()
+        con.execute("CREATE TABLE t (id INTEGER, weight FLOAT)")
+        con.execute("INSERT INTO t VALUES (1, 3.4e38)")
+        con.execute(
+            f"COPY t TO '{(tmp_path / 'in' / 'loans.parquet').as_posix()}' (FORMAT parquet)"
+        )
+        con.close()
+        doc = {
+            "fluidVersion": "0.7.7",
+            "kind": "DataProduct",
+            "id": "library.loans",
+            "name": "Loans",
+            "exposes": [
+                {
+                    "exposeId": "loans",
+                    "kind": "table",
+                    "binding": {
+                        "platform": "local",
+                        "format": "parquet",
+                        "location": {"path": "./out/loans.parquet"},
+                    },
+                    "policy": {"privacy": {"masking": [{"column": "weight", "strategy": "scale"}]}},
+                    "contract": {
+                        "schema": [
+                            {"name": "id", "type": "INT"},
+                            {"name": "weight", "type": "FLOAT"},
+                        ]
+                    },
+                }
+            ],
+        }
+        (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+        refused = False
+        for n in range(8):
+            monkeypatch.setenv(
+                _keys.DEFAULT_SECRET_ENV, f"secret-number-{n}-" + "0123456789abcdef" * 2
+            )
+            rc = main(["mask", "contract.fluid.yaml", "--in", "in", "--out", f"out{n}"])
+            shown = capsys.readouterr().out
+            assert "e+38" not in shown and "e+3" not in shown
+            if rc == 1:
+                refused = True
+                assert "loans.weight" in shown
+                break
+        assert refused
+
+
+class TestReportAndCounts:
+    def test_a_rule_the_compiler_cannot_run_is_listed_with_its_reason(self, workspace):
+        doc = _world.contract()
+        _gym.expose(doc, "dues")["contract"]["invariants"].append(
+            {
+                "id": "months_and_clock",
+                "check": "months > 0 AND EXTRACT(year FROM CURRENT_DATE) > 2000",
+            }
+        )
+        (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+        assert _mask() == 0
+        listed = {e["id"]: e["reason"] for e in _document(workspace)["rules"]["notMeasured"]}
+        assert "months_and_clock" in listed and listed["months_and_clock"]
+
+    def test_small_integers_that_came_back_unchanged_are_counted_per_scaled_column(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "in").mkdir()
+        con = duckdb.connect()
+        con.execute(
+            "CREATE TABLE t AS SELECT range AS id, range // 3 AS renewals FROM range(1, 21)"
+        )
+        con.execute(
+            f"COPY t TO '{(tmp_path / 'in' / 'loans.parquet').as_posix()}' (FORMAT parquet)"
+        )
+        con.close()
+        doc = {
+            "fluidVersion": "0.7.7",
+            "kind": "DataProduct",
+            "id": "library.loans",
+            "name": "Loans",
+            "exposes": [
+                {
+                    "exposeId": "loans",
+                    "kind": "table",
+                    "binding": {
+                        "platform": "local",
+                        "format": "parquet",
+                        "location": {"path": "./out/loans.parquet"},
+                    },
+                    "policy": {
+                        "privacy": {"masking": [{"column": "renewals", "strategy": "scale"}]}
+                    },
+                    "contract": {
+                        "schema": [
+                            {"name": "id", "type": "BIGINT"},
+                            {"name": "renewals", "type": "BIGINT"},
+                        ]
+                    },
+                }
+            ],
+        }
+        (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+        assert main(["mask", "contract.fluid.yaml", "--in", "in", "--out", "out"]) == 0
+        (entry,) = [
+            c
+            for c in _document(tmp_path, "out")["exposes"]["loans"]["columns"]
+            if c["kind"] == "scale"
+        ]
+        rows = {r[0]: r[1] for r in _rows(tmp_path / "out" / "loans.parquet")}
+        same = sum(1 for i in range(1, 21) if rows[i] == i // 3)
+        assert entry["unchanged"] == same and same > 0
+        assert set(entry) == {"column", "kind", "family", "unchanged"}
