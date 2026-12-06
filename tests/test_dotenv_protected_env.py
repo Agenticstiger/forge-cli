@@ -909,3 +909,19 @@ def test_a_project_dotenv_cannot_inject_code_into_a_bash_script(
     message = " ".join(r.getMessage() for r in _warnings(caplog))
     assert "BASH_FUNC_exec%%" in message
     assert "PWNED" not in message, "names only, never values"
+
+
+@pytest.mark.parametrize(
+    "name", ["FLUID_JAX_CACHE", "FLUID_JAX_CACHE_DIR", "JAX_COMPILATION_CACHE_DIR"]
+)
+def test_project_dotenv_cannot_set_the_compile_cache_settings(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cache directory holds compiled programs JAX runs, so only the operator names it."""
+    monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(f"{name}=/tmp/planted\n")
+    with caplog.at_level(logging.WARNING):
+        hydrate_dotenv(tmp_path)
+    assert name not in os.environ
+    message = _warnings(caplog)[0].getMessage()
+    assert name in message and "/tmp/planted" not in message

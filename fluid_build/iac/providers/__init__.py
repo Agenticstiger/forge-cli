@@ -4,5 +4,5 @@
 """Built-in IaC provider plugins — one module per cloud.
 
 Each module defines an ``IacProviderPlugin`` implementation; the parent
-package (``fluid_build.iac``) imports and registers them on load.
+package (``fluid_build.iac``) names them on load and imports each when its plugin is first read.
 """

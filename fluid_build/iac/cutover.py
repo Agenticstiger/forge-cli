@@ -47,8 +47,8 @@ def default_engine(provider: str) -> str:
     """
     if provider in OPENTOFU_DEFAULT_PROVIDERS:
         return "opentofu"
-    # Local import: ``iac/__init__`` pulls every provider plugin, and this
-    # module is imported on the apply cold path.
+    # Local import: ``iac/__init__`` registers every provider plugin by name
+    # (none is imported until read), and this module is imported on the apply cold path.
     try:
         from .registry import IAC_ENTRYPOINT_PLUGINS, get_iac_plugin
 
