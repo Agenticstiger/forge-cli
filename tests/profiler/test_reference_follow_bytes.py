@@ -97,6 +97,15 @@ def _date_key(tmp_path: Path) -> str:
     return _plain(tmp_path, key_type="date", key_kind="date")
 
 
+def _no_window(tmp_path: Path) -> str:
+    keys = library.keys(12)
+    built = library.contract()
+    del built["exposes"][1]["semantics"]["dimensions"]
+    return _digest(
+        library.profile(tmp_path, built, library.branches(keys), library.cards(_spread(keys)))
+    )
+
+
 def _over_the_cap(tmp_path: Path) -> str:
     keys = library.keys(65)
     return _digest(
@@ -162,6 +171,7 @@ SCENARIOS: Dict[str, Callable[[Path], str]] = {
     "composite": _composite,
     "scaled_number": _scaled_number,
     "date_key": _date_key,
+    "no_window": _no_window,
     "over_the_cap": _over_the_cap,
     "two_relationships": _two_relationships,
     "request": _request,
@@ -172,6 +182,9 @@ SCENARIOS: Dict[str, Callable[[Path], str]] = {
 PINNED: Dict[str, str] = {
     "composite": "06c04aceec71ef1859f79baee5e5c6416692cea59a70508669d0feeae6363821",  # pragma: allowlist secret
     "date_key": "906870a163e3962fbb78bb64217147b28f44060ff6f19cb7e89459c31dea843f",  # pragma: allowlist secret
+    # No window: the key is counted by the public table's keys, so this scenario now carries a
+    # level histogram of the key. Recorded on the commit that added it, not before the change.
+    "no_window": "e6a4ee79ea1ed6eafe641f9cd2739b2633374b64d6414c9a104a5079ffa7ec62",  # pragma: allowlist secret
     "not_public": "6ac7d7852839e6cd924a8eac2b07866563b548485c2e1f5e9f615edfb515ca13",  # pragma: allowlist secret
     "not_public_whole": "b597883a65d9ce3c6f2d1667c8bef28106dad4d1b0c7c4373a220995695e99ee",  # pragma: allowlist secret
     "over_the_cap": "50d943712d518f6d9dc6833d5f971fa11916568019611d08536124bf2cb8315a",  # pragma: allowlist secret

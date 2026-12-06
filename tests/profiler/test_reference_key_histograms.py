@@ -36,8 +36,8 @@ PLANT = "plant"
 
 #: The note of a relationship that no count is read for, as the profile words it.
 KEYED_BY_TABLE = (
-    "its rows are counted per key of the table it references, which is published whole, "
-    "so it is withheld whatever the records hold"
+    "its key is a key of a table published whole, so its rows may be counted per key; "
+    "it is withheld whatever the records hold"
 )
 FOLLOWED_BY_HISTORY = "its key is one a history may follow"
 CHILDREN = "children per parent of plant(species_id) to catalogue"

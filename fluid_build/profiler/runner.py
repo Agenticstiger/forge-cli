@@ -2741,11 +2741,12 @@ _FOLLOWED_KEY = (
 )
 
 
-#: Why a relationship whose key is counted by the keys of a table released whole publishes no
-#: children per parent.
+#: Why a relationship whose key is one of a table released whole publishes no children per parent:
+#: the plan decides it, before the records are read, so the note holds whether or not a histogram
+#: of the key is published.
 _KEY_COUNTED_BY_TABLE = (
-    "its rows are counted per key of the table it references, which is published whole, "
-    "so it is withheld whatever the records hold"
+    "its key is a key of a table published whole, so its rows may be counted per key; "
+    "it is withheld whatever the records hold"
 )
 
 
