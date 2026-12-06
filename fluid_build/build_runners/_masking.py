@@ -999,6 +999,18 @@ class LandingMasker:
         except DistortionError as exc:
             raise MaskingPolicyError(str(exc)) from None
 
+    def check_before_landing(self, con: Any, select_sql: str, stream: str) -> None:
+        """Refuse what the stream's records cannot take (a missing column, a type a distortion
+        cannot keep), so a run with several streams refuses before the first one lands. Nothing
+        it builds outlives the call."""
+        if self._plan is None:
+            return
+        self.landed_columns(con, select_sql, stream)
+        try:
+            self.distorted(con, select_sql)
+        finally:
+            self._plan.close(con)
+
     def projection(self, select_sql: str, columns: Mapping[str, str], con: Any = None) -> str:
         """``select_sql`` with every masked column replaced by its treated value.
 

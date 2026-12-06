@@ -242,3 +242,38 @@ def test_string_and_distortion_rules_land_together(tmp_path, monkeypatch):
     assert rc == 0, record
     rows, types = _landed(tmp_path)
     assert types[3] == "DECIMAL(10,2)" and len(rows[0][4]) == 64
+
+
+def _two_streams(tmp_path: Path, second_fee_type: str) -> Dict[str, Any]:
+    paths = []
+    for index, fee_type in enumerate(("DECIMAL(10,2)", second_fee_type)):
+        path = tmp_path / f"loans_{index}.parquet"
+        con = duckdb.connect()
+        con.execute(f"CREATE TABLE loans (loan_id INTEGER, fee {fee_type})")
+        con.execute("INSERT INTO loans VALUES (1, 2)")
+        con.execute(f"COPY loans TO '{path}' (FORMAT parquet)")
+        con.close()
+        paths.append(str(path))
+    contract = _contract(tmp_path, [{"column": "fee", "strategy": "scale"}])
+    contract["exposes"][0]["contract"]["invariants"] = []
+    source = contract["builds"][0]["properties"]["source"]
+    source["connection"] = {}
+    source["streams"] = paths
+    contract["exposes"][0]["binding"]["location"] = {}
+    return contract
+
+
+def test_a_wrong_type_in_a_later_stream_refuses_before_any_stream_lands(tmp_path):
+    contract = _two_streams(tmp_path, "VARCHAR")
+    rc, record, _ = _run(tmp_path, contract)
+    assert rc != 0
+    assert "fee" in json.dumps(record)
+    assert not list(tmp_path.rglob("*.parquet.tmp*"))
+    sources = {"loans.parquet", "loans_0.parquet", "loans_1.parquet"}
+    assert {p.name for p in tmp_path.rglob("*.parquet")} <= sources
+
+
+def test_two_well_typed_streams_land(tmp_path):
+    contract = _two_streams(tmp_path, "DECIMAL(10,2)")
+    rc, record, _ = _run(tmp_path, contract)
+    assert rc == 0, record

@@ -2396,6 +2396,20 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     try:
         if masker is not None:
             masker.install(con)
+            # Every stream's records are described before the first COPY, so a refusal
+            # (a column a distortion cannot take) never follows a stream that landed.
+            try:
+                for stream in streams_to_run:
+                    try:
+                        described_sel = _select_for_stream(con, ctx, stream)
+                        described_sel, _ = _apply_incremental_filter(
+                            ctx, stream, described_sel, con
+                        )
+                    except Exception:  # noqa: BLE001 - the stream's own run reports it
+                        continue
+                    masker.check_before_landing(con, described_sel, stream)
+            except MaskingPolicyError as exc:
+                return _refused_run(ctx, streams_to_run, started_at, t_start, f"masking: {exc}")
         for stream in streams_to_run:
             t_stream = time.time()
             try:
