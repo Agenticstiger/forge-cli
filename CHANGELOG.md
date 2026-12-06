@@ -191,6 +191,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `masking.json`. `fluid verify` reports `scale` and `shift` columns as kept-type and counts
   the values of a `permute` column that are not a declared level. A run records the strategy,
   the column and the family, never a factor, an offset, a permutation or the secret.
+  By default every `scale` value moves by 5 % to 15 % and every `shift` date by 3 to 60 days;
+  `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands and never narrow
+  them, and the columns of one family state one band. A landing with several streams describes
+  every stream before the first one lands, so a column a rule cannot take refuses the run
+  before any file is written. The redaction of logs and run records masks `distortion_key`
+  and `distortionKey` in assignments, YAML and mappings.
 
 - **An example Databricks contract, `examples/databricks-unity-catalog/`.** One Unity Catalog
   table with a reader group. Its README names the environment it needs (`DATABRICKS_HOST`, a
