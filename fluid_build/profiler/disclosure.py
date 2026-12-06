@@ -98,15 +98,16 @@ What the group checks leave readable, on purpose:
   one record.
 * A grouped mean or support publishes some groups and withholds others only where the
   ``groupBy`` column's own level histogram is published in the same table and counts the
-  records each group holds (the group's ``k`` is that histogram's cell). When a group fails
+  records each group holds (the group's ``k`` is that histogram's cell). Every level whose
+  histogram cell is withheld is withheld here too, whether or not any group passes its own
+  checks (so no group's ``k`` says more than the histogram does, and the groups of two
+  statistics by one column withhold the same levels beside their own). When a group fails
   its own checks, or the records a ``groupBy`` null leaves out of every group (one more
-  group, never written) do, the groups withheld are the ones that fail, every level whose
-  histogram cell is withheld (so no group's ``k`` says more than the histogram does, and
-  the groups of two statistics by one column withhold the same levels beside their own),
-  those left-out records when there are any, and, under ``D``, as few other groups as it
-  takes, in the column's level order, for the withheld groups together to number at least
-  two and to pass the statistic's own checks as one group: what differencing against the
-  ungrouped figures gives back (:func:`suppress_complements`, the complementary
+  group, never written) do, the groups withheld are also the ones that fail, those
+  left-out records when there are any, and, under ``D``, as few other groups as it takes,
+  in the column's level order, for the withheld groups together to number at least two and
+  to pass the statistic's own checks as one group: what differencing against the ungrouped
+  figures gives back (:func:`suppress_complements`, the complementary
   suppression of the Handbook on Statistical Disclosure Control, 2nd edition, section
   4.3). Where the column's histogram is not published, or counts other records than the
   groups do, or no such complements exist, or the records a null leaves out cannot be
@@ -698,25 +699,26 @@ def suppress_complements(
     column, which is declared and so independent of the records. *hidden* is the verdict
     of the records no group holds, or ``None`` when no record is left out. *held* marks the
     groups another published count already withholds (a level the ``groupBy`` column's own
-    histogram withholds): where a group or the hidden records fail, each starts withheld
-    too, under ``D`` where its own check passed, and is never a complement. *size* and
+    histogram withholds): each starts withheld, under ``D`` where its own check passed, and
+    is never a complement, whether or not any group or the hidden records fail, so no group
+    size is published that the histogram withholds. *size* and
     *union* give the verdict of the groups at the given positions merged into one group,
     without and with the hidden records. The groups that failed keep their own verdicts.
     Complements are taken from the groups that are left, in level order, one at a time,
     until the withheld groups number at least two and both *size* and *union* pass for
     them; each is withheld with ``D``. When no such set exists short of every group, every
-    group is withheld, under ``D``. A statistic whose groups and hidden records all pass,
-    or whose groups all fail, is unchanged.
+    group is withheld, under ``D``. A statistic whose groups and hidden records all pass
+    and none of whose groups is held, or whose groups all fail, is unchanged.
     """
     withheld = Verdict(SECONDARY, "another group of the statistic is withheld")
-    hidden_fails = hidden is not None and not hidden.published
-    if all(verdict.published for verdict in verdicts) and not hidden_fails:
-        return tuple(verdicts)
     if held is not None:
         verdicts = [
             withheld if verdict.published and held[at] else verdict
             for at, verdict in enumerate(verdicts)
         ]
+    hidden_fails = hidden is not None and not hidden.published
+    if all(verdict.published for verdict in verdicts) and not hidden_fails:
+        return tuple(verdicts)
     failed = [at for at, verdict in enumerate(verdicts) if not verdict.published]
     if len(failed) == len(verdicts):
         return tuple(verdicts)

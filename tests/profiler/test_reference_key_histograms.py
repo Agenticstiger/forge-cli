@@ -8,6 +8,8 @@ contract marks public. The catalogue is published whole, so its keys are the lev
 ``species_id``: a level histogram over them, declared from the plan, goes through the same output
 check as any level histogram, so a small cell is withheld with its complements. The relationship
 that key keys publishes no children per parent, and the plan decides that, never the counts.
+The records whose key is none of those keys are counted as one more cell that is never written, so
+the histogram is there whatever the records hold and no figure says whether any such record exists.
 """
 
 from __future__ import annotations
@@ -205,9 +207,12 @@ def test_the_levels_are_the_published_keys_in_their_order_and_the_counts_are_rou
     assert entry["levels"] == published_keys(result)
     (group,) = entry["groups"]
     assert group["status"] == "F"
-    assert group["levelCounts"] == [25, 20, 20, 25, 25, 25, 30, 30]
-    assert all(count % RULE.rounding_base == 0 for count in group["levelCounts"])
-    assert "cellStatus" not in group
+    # the cell of the records outside the keys is never written, and is held beside the others as a
+    # cell of none (zeros are disclosive): the last cell is withheld with it, as a reader would
+    # otherwise work the held cell out from the total
+    assert group["levelCounts"] == [25, 20, 20, 25, 25, 25, 30, None]
+    assert group["cellStatus"] == ["F"] * 7 + ["C"]
+    assert all(count % RULE.rounding_base == 0 for count in group["levelCounts"][:-1])
     assert said(result, "key histogram of plant.species_id") == ""
     load_profile_text(result.canonical.decode("utf-8"))  # the registry reads the document back
 
@@ -331,20 +336,93 @@ def test_two_record_sets_of_one_shape_withhold_the_relationship_alike(tmp_path):
 # -- a record whose key is no key ----------------------------------------------------------------
 
 
-def test_a_plant_whose_key_is_not_published_leaves_the_histogram_out_and_refuses_nothing(
+def _outside_audit(result: Any, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """What a reader of the histogram and the column's count knows of the cell of the outside rows.
+
+    The cells are the levels and, last, the records outside them. Each published cell and the
+    column's count tell the counts that round to them; the outside cell is the target.
+    """
+    cells = len(entry["levels"]) + 1
+    (group,) = entry["groups"]
+    base = RULE.rounding_base
+    facts = [
+        cell_suppression.Fact(
+            cell_suppression.Sum((at,)), max(count - base // 2, 0), count + base // 2
+        )
+        for at, count in enumerate(group["levelCounts"])
+        if count is not None
+    ]
+    counted = species_column(result)["metrics"]["count"]["value"]
+    facts.append(
+        cell_suppression.Fact(
+            cell_suppression.Sum(tuple(range(cells))), counted - base // 2, counted + base // 2
+        )
+    )
+    model = cell_suppression.Model(cells, tuple(facts))
+    targets = [cell_suppression.Sum((cells - 1,))]
+    return {
+        "pinned": cell_suppression.pinned(model, targets, RULE),
+        "watched": cell_suppression.watched(model, targets, frozenset(), RULE),
+    }
+
+
+def test_a_plant_whose_key_is_not_published_is_a_cell_never_written_and_refuses_nothing(
     tmp_path,
 ):
+    pytest.importorskip("highspy")
     keys = species(8)
     rows = plant_rows(keys, [20] * 8) + [{"plant_id": 999, "species_id": "zz-missing"}]
     result = profile(tmp_path, contract(), catalogue_rows(keys), rows)
-    assert histogram(result) is None
-    why = said(result, "key histogram of plant.species_id")
-    assert why == "a value of it is not a key of the table it references"
-    assert "zz-missing" not in " ".join(text for _, text in result.not_measured)
+    entry = histogram(result)
+    assert entry is not None and entry["levels"] == keys  # the plan alone decides the histogram
+    (group,) = entry["groups"]
+    assert group["status"] == "F"
+    assert "zz-missing" not in json.dumps(result.document) + " ".join(
+        text for _, text in result.not_measured
+    )
+    # the outside row is no cell of the levels: the cells are the ones the keys hold, and the
+    # published ones do not let a reader work out the one row
+    assert len(group["levelCounts"]) == len(keys)
+    assert "key histogram of plant.species_id" not in dict(result.not_measured)
+    audited = _outside_audit(result, entry)
+    assert audited["pinned"] == frozenset()
+    assert audited["watched"] == (0,)
     # the plan decided the relationship, so it stays withheld whole
     assert _withheld_whole(result)
     assert said(result, CHILDREN) == KEYED_BY_TABLE
     load_profile_text(result.canonical.decode("utf-8"))
+
+
+@pytest.mark.parametrize("outside", [0, 1, 2])
+def test_the_column_says_nothing_of_whether_a_few_rows_hold_no_published_key(tmp_path, outside):
+    keys = species(8)
+    extra = [{"plant_id": 900 + n, "species_id": "zz-missing"} for n in range(outside)]
+    (tmp_path / "none").mkdir()
+    base = profile(tmp_path / "none", contract(), catalogue_rows(keys), plant_rows(keys, [20] * 8))
+    result = profile(tmp_path, contract(), catalogue_rows(keys), plant_rows(keys, [20] * 8) + extra)
+    assert species_column(result)["statistics"] == species_column(base)["statistics"]
+    assert not any("key histogram" in what for what, _ in result.not_measured)
+
+
+def test_rows_outside_the_keys_that_are_many_leave_the_last_cell_published(tmp_path):
+    keys = species(8)
+    extra = [{"plant_id": 900 + n, "species_id": "zz-missing"} for n in range(40)]
+    result = profile(tmp_path, contract(), catalogue_rows(keys), plant_rows(keys, [20] * 8) + extra)
+    entry = histogram(result)
+    assert entry is not None
+    (group,) = entry["groups"]
+    assert group["levelCounts"] == [20] * 8
+    assert "cellStatus" not in group
+    assert group["k"] == 200  # the column's count: the rows outside are in it, and never written
+
+
+def test_a_whole_number_key_with_a_row_outside_the_keys_is_a_cell_never_written(tmp_path):
+    keys = species(8, whole=True)
+    rows = plant_rows(keys, [20] * 8) + [{"plant_id": 999, "species_id": 99}]
+    result = profile(tmp_path, contract(key_type="integer"), catalogue_rows(keys), rows)
+    entry = histogram(result)
+    assert entry is not None and entry["levels"] == published_keys(result)
+    assert "99" not in json.dumps(species_column(result))
 
 
 # -- a whole-number key --------------------------------------------------------------------------
@@ -368,7 +446,7 @@ def test_a_whole_number_key_is_read_as_text_and_counted_by_the_keys_the_table_pu
     assert species_column(result)["domain"] == "category"
     assert not {"sum", "min", "max", "quantiles"} & set(species_column(result)["metrics"])
     (group,) = entry["groups"]
-    assert group["levelCounts"] == [20] * 12
+    assert group["levelCounts"] == [20] * 11 + [None]
     assert _withheld_whole(result)
     load_profile_text(result.canonical.decode("utf-8"))
 
@@ -384,7 +462,7 @@ def test_a_whole_number_key_of_scaled_values_is_matched_by_its_spelling(tmp_path
     )
     entry = histogram(result)
     assert entry is not None and entry["levels"] == published_keys(result)
-    assert entry["groups"][0]["levelCounts"] == [20] * 8
+    assert entry["groups"][0]["levelCounts"] == [20] * 7 + [None]
 
 
 # -- no histogram --------------------------------------------------------------------------------

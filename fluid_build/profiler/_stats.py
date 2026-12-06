@@ -406,8 +406,17 @@ class DeclaredStatistic:
     #: The groups the profiler forms itself (:class:`Grouping`); ``None`` for a statistic the
     #: registry groups, or none.
     grouping: Optional[Grouping] = field(default=None, repr=False, compare=False)
+    #: For the level histogram of a foreign key, the positions of the rows whose key is none of its
+    #: levels (the registry refuses a value outside the levels it is declared with). They are read
+    #: as none, and counted as one more cell, never written, that the output check holds.
+    outside: Optional[FrozenSet[int]] = field(default=None, repr=False, compare=False)
     #: The registry's parsed declaration; only the registry's own seam reads it.
     _declaration: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def outside_count(self) -> Optional[int]:
+        """The records outside the levels of a key histogram (:attr:`outside`), else ``None``."""
+        return None if self.outside is None else len(self.outside)
 
     @property
     def description(self) -> str:
@@ -506,7 +515,10 @@ class EdgeStatistic:
     ``left_out`` the rows a ``groupBy`` null leaves out of every group, measured as one
     more group that is checked and never written. ``group_status`` and ``cell_status``
     hold what the profiler's own checks already withheld, by group key and per cell:
-    ``F`` or :data:`WITHHELD_ROUNDING`.
+    ``F`` or :data:`WITHHELD_ROUNDING`. ``outside`` is, for a level histogram, the number of
+    records (possibly none) whose value is none of its levels: the check counts them as one more
+    cell of each group, after the declared levels, that is never written, and its decision has
+    only the declared levels' cells.
     """
 
     identifier: str
@@ -518,6 +530,7 @@ class EdgeStatistic:
     left_out: Any = None
     group_status: Mapping[str, str] = field(default_factory=dict)
     cell_status: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
+    outside: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -1449,21 +1462,25 @@ class _FluxStatsBackend:
         for each in statistics:
             groups = tuple(each.groups)
             group_status = dict(each.group_status)
+            levels = each.levels
+            cell_status = dict(each.cell_status)
             if each.left_out is not None:
                 # The row a groupBy null leaves out: counted, never published, and under a
                 # key no declared level can be.
                 groups += (replace(each.left_out, group=_LEFT_OUT_KEY),)
                 group_status[_LEFT_OUT_KEY] = _LEFT_OUT_STATUS
+            if each.outside is not None:
+                levels, groups, cell_status = _with_outside_cell(each, groups, cell_status)
             asked.append(
                 edges.EdgeStatistic(
                     identifier=each.identifier,
                     edges=each.edges,
-                    levels=each.levels,
+                    levels=levels,
                     groups=groups,
                     group_by=each.group_by,
                     level=each.level,
                     group_status=group_status,
-                    cell_status=dict(each.cell_status),
+                    cell_status=cell_status,
                 )
             )
         try:
@@ -1484,17 +1501,29 @@ class _FluxStatsBackend:
 
     @staticmethod
     def _decided(grammar: Any, each: EdgeStatistic, decision: Any) -> EdgeDecision:
-        """The registry's decision without the row left out, with each quantile group spelled."""
+        """The registry's decision without the row left out, with each quantile group spelled.
+
+        A level histogram's cell for the records outside its levels (:attr:`EdgeStatistic.outside`)
+        is dropped too: it is the last cell of each group, and never written.
+        """
         definition = grammar.definition_named(each.identifier)
+        drop = each.outside is not None
 
         def kept(values: Mapping[str, Any]) -> Dict[str, Any]:
             return {key: value for key, value in values.items() if key != _LEFT_OUT_KEY}
 
+        def cells(values: Mapping[str, Any]) -> Dict[str, Any]:
+            return {
+                key: value[:-1] if drop else value
+                for key, value in values.items()
+                if key != _LEFT_OUT_KEY
+            }
+
         return EdgeDecision(
             group_status=kept(decision.group_status),
-            cell_status=kept(decision.cell_status),
+            cell_status=cells(decision.cell_status),
             group_reason=kept(decision.group_reason),
-            cell_reason=kept(decision.cell_reason),
+            cell_reason=cells(decision.cell_reason),
             rounded={
                 key: _spelled(group, definition)
                 for key, group in decision.rounded.items()
@@ -1507,6 +1536,34 @@ class _FluxStatsBackend:
 #: declared level can start with a NUL, and the status is never ``F``.
 _LEFT_OUT_KEY = "\x00left out"
 _LEFT_OUT_STATUS = "left out"
+
+#: The level and status of the cell that counts the records outside a level histogram's levels.
+_OUTSIDE_LEVEL = "\x00outside"
+_OUTSIDE_STATUS = "outside the levels"
+
+
+def _with_outside_cell(
+    each: EdgeStatistic, groups: Tuple[Any, ...], cell_status: Dict[str, Tuple[str, ...]]
+) -> Tuple[Tuple[str, ...], Tuple[Any, ...], Dict[str, Tuple[str, ...]]]:
+    """The levels, groups and cell statuses of *each* with one more cell for the records outside.
+
+    The cell comes last in the group, and is withheld before the check, which then withholds the
+    cells that would give it back, as it does for any withheld cell. It is there whether or not a
+    record is outside, a cell of none when none is, so the check's decision never depends on
+    whether there is one beyond what its count says.
+    """
+    count = each.outside or 0
+    extended = []
+    for group in groups:
+        if group.group == _LEFT_OUT_KEY:
+            extended.append(group)
+            continue
+        extended.append(
+            replace(group, k=group.k + count, level_counts=(*group.level_counts, count))
+        )
+        shown = cell_status.get(group.group, ("F",) * len(each.levels))
+        cell_status[group.group] = (*shown, _OUTSIDE_STATUS)
+    return (*each.levels, _OUTSIDE_LEVEL), tuple(extended), cell_status
 
 
 def _spelled(group: Any, definition: Any) -> Dict[str, Any]:

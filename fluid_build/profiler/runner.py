@@ -1246,7 +1246,6 @@ def profile_exposes(
     stage: Optional[history.HistoryStage] = None
     followed: FrozenSet[Tuple[str, str]] = frozenset()
     followed_as_text: Dict[str, FrozenSet[str]] = {}
-    key_notes: List[Tuple[str, str]] = []
     withheld_keys = followed
     measured, measured_uncovered = list(declared), list(uncovered)
     if request is None:  # a bundle's table has its own history, and a request asks for one
@@ -1270,7 +1269,7 @@ def profile_exposes(
         followed_as_text = history.read_as_text(plans, withheld_keys)
         # The stage's own blocks stay as they were: a history reads those, and follows none of
         # these keys.
-        key_notes = _declare_key_histograms(
+        _declare_key_histograms(
             contract, plans, reads, keyed, backend, fractional_bits, held, spans,
             measured, measured_uncovered,
         )  # fmt: skip
@@ -1346,7 +1345,6 @@ def profile_exposes(
     if stage is not None:
         date_notes.extend(history.form_histories(stage))
         date_notes.extend(released.notes)
-        date_notes.extend(key_notes)
         date_notes.extend(_withheld_children_notes(relationships, followed, withheld_keys))
     counted = list(counted_entries.values())
     calendars.withhold_beside_relationships(tables_doc, [entry for entry, _ in counted], tallies)
@@ -1478,16 +1476,16 @@ def _declare_key_histograms(
     spans: Mapping[str, Mapping[str, Sequence[str]]],
     measured: List[Optional[DeclaredBlock]],
     measured_uncovered: List[Tuple[Tuple[str, str], ...]],
-) -> List[Tuple[str, str]]:
-    """Replace, in place, the block of each table that holds a key histogram; the keys left out.
+) -> None:
+    """Replace, in place, the block of each table that holds a key histogram.
 
-    The notes returned name the foreign keys whose histogram the records do not allow
-    (:func:`_key_histograms`).
+    The histogram of a key is in the block whatever the records hold, and carries the rows
+    outside the keys it counts (:func:`_key_histograms`).
     """
-    key_histograms, notes = _key_histograms(plans, reads, keyed, backend)
+    key_histograms, outside = _key_histograms(plans, reads, keyed, backend)
     for position, plan in enumerate(plans):
         if key_histograms.get(plan.expose_id):
-            measured[position], measured_uncovered[position] = _default_block(
+            block, measured_uncovered[position] = _default_block(
                 contract,
                 plan,
                 backend,
@@ -1496,7 +1494,21 @@ def _declare_key_histograms(
                 spans.get(plan.expose_id),
                 key_histograms[plan.expose_id],
             )
-    return notes
+            if block is not None:
+                block = replace(
+                    block,
+                    statistics=tuple(
+                        (
+                            replace(each, outside=outside[(plan.expose_id, each.column)])
+                            if each.kind == "levelHistogram"
+                            and each.group_by is None
+                            and each.column in key_histograms[plan.expose_id]
+                            else each
+                        )
+                        for each in block.statistics
+                    ),
+                )
+            measured[position] = block
 
 
 def _hold_published_cells(
@@ -3015,20 +3027,24 @@ def _keys_typed_as_text(
     return copied
 
 
-def _holds_only_keys(
+def _outside_keys(
     column: ColumnPlan, values: Sequence[Any], published: FrozenSet[str], backend: StatisticsBackend
-) -> bool:
-    """Whether every value of *column* is none, or one of the *published* keys, as they are spelled."""
-    try:
-        for position, raw in enumerate(values):
+) -> FrozenSet[int]:
+    """The positions of the values of *column* that are none of the *published* keys, as spelled.
+
+    A none is no value, and a value the registry refuses to read is outside as well.
+    """
+    found: Set[int] = set()
+    for position, raw in enumerate(values):
+        try:
             value = backend.read_value(column.domain, raw, column=column.name, row_index=position)
             if value is not None and (
                 references.spell(value, domain=column.domain) not in published
             ):
-                return False
-    except (ReadRefused, ValueError):
-        return False
-    return True
+                found.add(position)
+        except (ReadRefused, ValueError):
+            found.add(position)
+    return frozenset(found)
 
 
 def _key_histograms(
@@ -3036,31 +3052,30 @@ def _key_histograms(
     reads: Sequence[sources.SourceColumns],
     keyed: Mapping[Tuple[str, str], Tuple[str, ...]],
     backend: StatisticsBackend,
-) -> Tuple[Dict[str, Dict[str, Tuple[str, ...]]], List[Tuple[str, str]]]:
-    """The foreign keys whose level histogram the records allow, by table, and why the rest do not.
+) -> Tuple[Dict[str, Dict[str, Tuple[str, ...]]], Dict[Tuple[str, str], FrozenSet[int]]]:
+    """The foreign keys that get a level histogram, by table, and the rows outside their keys.
 
     A key in *keyed* (:func:`fluid_build.profiler.references.key_levels`) is counted by the keys
-    of the table it references. A record with a value that is none of them is no reason to refuse
-    the profile: the key is left out, and named, with a reason that holds neither the value nor a
-    count. A whole number is read as text, spelled as the table spells its keys.
+    of the table it references, whatever the records hold: the plan decides that, so the document
+    never says whether a record holds a value that is none of those keys. Those records, which
+    the registry cannot count in a cell of a level, are counted as one more cell that is never
+    written, and the output check holds it as it holds any other
+    (:attr:`fluid_build.profiler._stats.DeclaredStatistic.outside`). A whole number is read as
+    text, spelled as the table spells its keys. The second mapping gives, for each key, the
+    positions of the rows outside.
     """
     found: Dict[str, Dict[str, Tuple[str, ...]]] = {}
-    notes: List[Tuple[str, str]] = []
+    outside: Dict[Tuple[str, str], FrozenSet[int]] = {}
     for plan, read in zip(plans, reads, strict=True):
         for column in plan.columns:
             levels = keyed.get((plan.expose_id, column.name))
             if levels is None:
                 continue
-            if not _holds_only_keys(column, read.values[column.name], frozenset(levels), backend):
-                notes.append(
-                    (
-                        f"key histogram of {plan.expose_id}.{column.name}",
-                        "a value of it is not a key of the table it references",
-                    )
-                )
-                continue
+            outside[(plan.expose_id, column.name)] = _outside_keys(
+                column, read.values[column.name], frozenset(levels), backend
+            )
             found.setdefault(plan.expose_id, {})[column.name] = levels
-    return found, notes
+    return found, outside
 
 
 def _default_block(
@@ -3654,14 +3669,15 @@ def _declare_statistics(
     count the values and the histogram cells the checks withhold, by the check.
     """
     _check_declared_ranges(declared, read, backend)
-    rows: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
+    rows: Dict[Tuple[Tuple[str, ...], bool], List[Dict[str, Any]]] = {}
     left_out: List[Tuple[str, str]] = []
     formed: List[Tuple[DeclaredStatistic, MeasuredStatistic]] = []
     for statistic in declared.statistics:
-        if statistic.columns not in rows:
-            rows[statistic.columns] = _statistic_rows(read, statistic)
+        which = (statistic.columns, statistic.outside is not None)
+        if which not in rows:
+            rows[which] = _statistic_rows(read, statistic)
         try:
-            measured = _measure_declared(declared, statistic, rows[statistic.columns], backend)
+            measured = _measure_declared(declared, statistic, rows[which], backend)
         except MeasureRefused as exc:
             if declared.every_declared_group:  # the block the contract's declarations give
                 raise ProfileError(
@@ -3773,12 +3789,18 @@ def _published_level_cells(
 def _statistic_rows(
     read: sources.SourceColumns, statistic: DeclaredStatistic
 ) -> List[Dict[str, Any]]:
-    """The records a declared statistic reads: one mapping of its columns' values per row."""
+    """The records a declared statistic reads: one mapping of its columns' values per row.
+
+    A key histogram reads its rows outside its levels as none (:attr:`DeclaredStatistic.outside`).
+    """
     names = statistic.columns
-    return [
+    found = [
         dict(zip(names, record, strict=True))
         for record in zip(*(read.values[name] for name in names), strict=True)
     ]
+    for position in statistic.outside or ():
+        found[position][statistic.column] = None
+    return found
 
 
 def _measure_declared(
@@ -3913,9 +3935,10 @@ def _column_total(statistic: DeclaredStatistic, measured: MeasuredStatistic) -> 
     """The records a column's statistics count: its non-null values.
 
     An ungrouped statistic counts them in its one group, and a grouped one in its groups
-    and the rows a null ``groupBy`` key leaves out.
+    and the rows a null ``groupBy`` key leaves out. A key histogram counts the rows outside its
+    levels too.
     """
-    held = sum(group.k for group in measured.groups)
+    held = sum(group.k for group in measured.groups) + (statistic.outside_count or 0)
     if statistic.group_by is not None and measured.left_out is not None:
         held += measured.left_out.k
     return held
@@ -3929,10 +3952,11 @@ def _edge_statistic(
     What the profiler's own rounding check already withholds (a positive count that
     rounds to zero) is passed as withheld; the check decides every other withholding.
     """
+    outside = statistic.outside_count
     group_status = {
         group.key: WITHHELD_ROUNDING
         for group in measured.groups
-        if not disclosure.check_rounding(group.k, rule).published
+        if not disclosure.check_rounding(group.k + (outside or 0), rule).published
     }
     cell_status: Dict[str, Tuple[str, ...]] = {}
     if statistic.kind != "quantile":
@@ -3957,6 +3981,7 @@ def _edge_statistic(
         left_out=measured.left_out.statistic if measured.left_out is not None else None,
         group_status=group_status,
         cell_status=cell_status,
+        outside=outside,
     )
 
 
@@ -4000,6 +4025,7 @@ def _declared_entry(
     else:
         written = _own_checked_groups(statistic, measured, rule, tallies[0], fractional_bits, cells)
     held = sum(group.k for group in groups) if records is None else records
+    held += statistic.outside_count or 0
     entry: Dict[str, Any] = {
         "definition": statistic.identifier,
         "sampleSize": disclosure.sample_size(held, rule),
@@ -4104,7 +4130,7 @@ def _published_edge_group(
     if statistic.kind == "quantile":
         return dict(decision.rounded[group.key])
     published = dict(group.document)
-    published["k"] = disclosure.round_count(group.k, rule)
+    published["k"] = disclosure.round_count(group.k + (statistic.outside_count or 0), rule)
     statuses = decision.cell_status[group.key]
     reasons = decision.cell_reason[group.key]
     field_name = "binCounts" if statistic.kind == "marginalHistogram" else "levelCounts"

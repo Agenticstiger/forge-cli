@@ -544,5 +544,39 @@ def test_groups_another_count_withholds_start_withheld_and_are_never_complements
     ]
 
 
-def test_held_groups_change_nothing_while_every_group_passes():
-    assert _complements([30, 30, 30], held=[False, True, False]) == ["F", "F", "F"]
+def test_groups_another_count_withholds_are_withheld_while_every_group_passes():
+    # the second is a level the histogram withholds: its size is never published by a group,
+    # and the first, in order, joins it so that the withheld groups number two
+    assert _complements([30, 30, 30], held=[False, True, False]) == ["D", "D", "F"]
+
+
+def test_no_group_is_held_when_none_is_withheld_and_every_group_passes():
+    assert _complements([30, 30, 30], held=[False, False, False]) == ["F", "F", "F"]
+
+
+def test_a_level_the_histogram_withholds_is_withheld_from_the_mean_while_every_plot_passes(
+    tmp_path,
+):
+    # no bed grows in the roses plot: the zero cell and the cell after it are withheld by the
+    # plots' histogram, and so is the squash plot's group in the mean, though its own checks pass
+    rows = _rows({"beans": 20, "herbs": 20, "roses": 0, "squash": 20, "tomatoes": 20})
+    result = _profile(tmp_path, rows, [MEAN, MEAN_BY_PLOT, PLOTS_BY_LEVEL])
+    (counted,) = [
+        each
+        for each in result.document["tables"][EXPOSE]["columns"]["plot"]["statistics"]
+        if each["definition"] == "levelHistogram/1"
+    ]
+    (group,) = counted["groups"]
+    published = {
+        level
+        for level, status in zip(counted["levels"], group["cellStatus"], strict=True)
+        if status == "F"
+    }
+    shown = {
+        each["group"]: each["k"]
+        for each in _entry(result, "yield_kg", "mean/1", "plot")["groups"]
+        if each["status"] == "F"
+    }
+    assert shown and set(shown) <= published
+    assert "squash" not in shown
+    assert all(count == 20 for count in shown.values())
