@@ -70,6 +70,9 @@ Ask, in the chat, before any of these, and say what each one risks:
 |---|---|---|
 | `apply_plan_mode_mismatch` | the plan was made for another mode | plan again with the mode you will apply |
 | `apply_plan_digest_bundle_mismatch` | the bundle changed after the plan | bundle and plan again; never bypass |
+| `apply_plan_digest_dbt_project_unbound` | the plan binds no dbt project for a dbt build (an older fluid made it, or `fluid plan` ran where the project was not) | plan again where the dbt project is |
+| `apply_plan_digest_dbt_project_missing` | the dbt project the plan binds is not where the build runs it | apply in the checkout `fluid plan` ran in, or restore the project |
+| `apply_plan_digest_dbt_project_changed` | a dbt file changed after `fluid plan` bound it | plan again to bind the files as they are, or restore them; never bypass |
 | `apply_plan_digest_packet_mismatch` | the bundle holds the planned contract in other bytes (rebuilt) | apply the bundle the plan was made from, or plan again |
 | `apply_plan_digest_packet_missing` | the plan records no packet digest (an older fluid made it) | plan again on the bundle |
 | `apply_plan_digest_plan_tamper` | the plan file was edited | plan again; never edit `plan.json` |

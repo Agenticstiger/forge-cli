@@ -143,6 +143,43 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "apply_plan_digest_dbt_project_unbound": (
+        [
+            (
+                "The plan binds no dbt project for a dbt build: it was made by an older fluid, "
+                "or fluid plan could not bind the project where it ran. Run fluid plan "
+                "again where the dbt project is, then apply that plan"
+            ),
+            (
+                "The refusal names the build and why; a project needs its dbt_project.yml, a "
+                "literal repository path and no symbolic link"
+            ),
+        ],
+        None,
+    ),
+    "apply_plan_digest_dbt_project_missing": (
+        [
+            (
+                "The dbt project a plan binds is not where the build runs it. Run fluid "
+                "apply in the checkout fluid plan ran in, or restore the project"
+            ),
+            (
+                "The refusal names the build and the directory it looked in; the plan "
+                "records where its contract file was"
+            ),
+        ],
+        None,
+    ),
+    "apply_plan_digest_dbt_project_changed": (
+        [
+            (
+                "A dbt file changed after fluid plan bound it. The refusal names the "
+                "files; run fluid plan again to bind the files as they are now, or restore them"
+            ),
+            ("Never bypass with --no-verify-plan-binding to run dbt code nobody reviewed"),
+        ],
+        None,
+    ),
     "apply_local_plan_failed": (
         [
             (
@@ -1253,8 +1290,6 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             "Use a folder only that identity can edit, e.g. --results-alert "
             + "'/Workspace/Users/<ci identity>/fluid alerts'; every user holds CAN_MANAGE on "
             + "/Workspace/Shared",
-            "Or take CAN_EDIT and CAN_MANAGE on the folder away from the users and account users "
-            + "groups; reading who may change it needs CAN_MANAGE on it",
         ],
         None,
     ),

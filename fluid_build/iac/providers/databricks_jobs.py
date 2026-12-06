@@ -54,11 +54,13 @@ from __future__ import annotations
 import base64
 import functools
 import json
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -79,8 +81,11 @@ from ...util.cron import unix_to_quartz
 from ..base import UnsupportedBindingError
 from ..naming import TofuExpr, digest_ident, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
-from .databricks_dbt_tests import written_tables
+from .databricks_dbt_tests import runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
+
+if TYPE_CHECKING:
+    from ...build_runners.dbt.project_files import ProjectSelection
 
 #: The serverless environment the dbt task runs in: client version 2 and the
 #: dbt adapter, installed per run (Phase 0b ran exactly this against the provider).
@@ -636,14 +641,52 @@ def _git_source(
     return {"url": url, "provider": provider, ref: value}, project
 
 
+def _or_instead(rules: bool) -> str:
+    """How the fix of a local project's refusal ends: a GIT source, and when the build runs
+    contract rules as dbt tests, without those rules, since a Git checkout cannot take their
+    tests (``dq-git-source``)."""
+    if rules:
+        return (
+            "or use a GIT source and remove the contract rules from the tables this build "
+            "writes, since a GIT source cannot take their tests"
+        )
+    return "or use a GIT source"
+
+
+def _too_big(rules: bool) -> str:
+    """The fix of a project over the workspace upload's caps."""
+    if rules:
+        return (
+            "Upload fewer files (keep out what dbt does not need for this build), "
+            f"{_or_instead(True)}."
+        )
+    return "Use a GIT source for a project this size."
+
+
+#: The fix of a project within the upload's caps that passes them with its rules' tests.
+_TOO_BIG_WITH_TESTS = (
+    "Upload fewer files (keep out what dbt does not need for this build), or remove the "
+    "contract rules from the tables this build writes: the project fits without their tests."
+)
+
+
 def _project_files(
-    project: Path, where: str, refusals: List[UnsupportedBindingError]
+    project: Path,
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    rules: bool = False,
+    build_id: Optional[str] = None,
 ) -> List[Tuple[str, bytes]]:
     """``(path relative to the project, bytes)`` for every file dbt reads, sorted.
 
+    While a ``fluid apply`` binds the build's project (``bound_project(build_id)``),
+    the bytes read here must be the bound ones, and nothing may be added or missing:
+    the module is emitted after the apply's gate, so a file edited since is refused
+    (``project-changed``) instead of uploaded.
+
     The selection is the one ``fluid bundle`` packs
     (``build_runners/dbt/project_files.py``): the files a bundle binds are the
-    files uploaded here.
+    files uploaded here. ``rules``: the build runs contract rules (:func:`_or_instead`).
     """
     from ...build_runners.dbt.project_files import (
         DbtProjectFilesError,
@@ -664,13 +707,32 @@ def _project_files(
         )
         return []
     selection = select_project_files(project, config)
+    _refuse_unselectable(selection, where, refusals, rules)
+    # A hidden file dbt would read (selection.hidden) is left out of the upload, so
+    # the job's dbt does not read it either.
+    before = len(refusals)
+    files = _upload_files(selection.files, where, refusals, rules)
+    if build_id is not None and len(refusals) == before:
+        _check_bound_upload(files, build_id, where, refusals)
+    return files
+
+
+def _refuse_unselectable(
+    selection: "ProjectSelection",
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    rules: bool,
+) -> None:
+    """Refuse what the upload cannot take from a project's selection: a ``*-paths``
+    entry that is no plain directory inside the project, a symbolic link, and a
+    directory that could not be listed."""
     for key, entry, problem in selection.bad_paths:
         refusals.append(
             _refusal(
                 "project-path",
                 f"{where} dbt_project.yml {key} names {entry!r}, {problem}; only "
                 "the directories dbt reads, inside the project, are uploaded.",
-                "Name a plain directory inside the project, or use a GIT source.",
+                f"Name a plain directory inside the project, {_or_instead(rules)}.",
             )
         )
     for name in selection.links:
@@ -679,7 +741,7 @@ def _project_files(
                 "project-link",
                 f"{where} {name} in the dbt project is a symbolic link; the upload follows no "
                 "link, so it could not reach a file outside the project.",
-                "Replace the link with the file itself, or use a GIT source.",
+                f"Replace the link with the file itself, {_or_instead(rules)}.",
             )
         )
     for name in selection.unlisted:
@@ -688,23 +750,99 @@ def _project_files(
                 "project-unreadable",
                 f"{where} {name} in the dbt project could not be listed, so its files would "
                 "not be uploaded.",
-                "Make it readable, or use a GIT source.",
+                f"Make it readable, {_or_instead(rules)}.",
             )
         )
-    # A hidden file dbt would read (selection.hidden) is left out of the upload, so
-    # the job's dbt does not read it either.
-    return _upload_files(selection.files, where, refusals)
+
+
+def _check_bound_upload(
+    files: Sequence[Tuple[str, bytes]],
+    build_id: str,
+    where: str,
+    refusals: List[UnsupportedBindingError],
+) -> None:
+    """Refuse an upload that is not the project ``fluid apply`` bound for ``build_id``.
+
+    Nothing is bound outside an apply (validate, generate and diff emit unchecked)."""
+    from ...build_runners.dbt.project_files import (
+        binding_active,
+        bound_project,
+        diff_trees,
+        file_digests,
+    )
+
+    if not binding_active():
+        return
+    bound = bound_project(build_id)
+    if bound is None:
+        refusals.append(
+            _refusal(
+                "project-unbound",
+                f"{where} the dbt project is not bound by the plan or bundle this apply "
+                "verified.",
+                "Re-run fluid plan (and fluid bundle for a bundle).",
+            )
+        )
+        return
+    difference = diff_trees(bound.files, file_digests(dict(files)))
+    if difference:
+        route = "fluid plan" if bound.source == "plan" else "fluid bundle"
+        refusals.append(
+            _refusal(
+                "project-changed",
+                f"{where} the dbt project changed since {route} bound it: "
+                f"{difference.describe()}.",
+                "Re-run fluid plan (and fluid bundle for a bundle) to bind the files as they "
+                "are now, or restore them.",
+            )
+        )
 
 
 def _upload_files(
-    selected: Mapping[str, Path], where: str, refusals: List[UnsupportedBindingError]
+    selected: Mapping[str, Path],
+    where: str,
+    refusals: List[UnsupportedBindingError],
+    rules: bool = False,
 ) -> List[Tuple[str, bytes]]:
     """The selected files' bytes, within the workspace upload's limits."""
     from ...build_runners.dbt.project_files import DbtProjectFilesError, read_project_file
 
-    files = []
+    files: List[Tuple[str, bytes]] = []
     total = 0
+
+    def too_big(limit: str) -> List[Tuple[str, bytes]]:
+        refusals.append(
+            _refusal(
+                "project-size",
+                f"{where} the dbt project uploads more than {limit}; the workspace upload "
+                f"takes {MAX_PROJECT_FILES} files and {MAX_PROJECT_BYTES} bytes at most, "
+                "since each is a resource in the module.",
+                _too_big(rules),
+            )
+        )
+        return []
+
     for rel, path in selected.items():
+        # The size comes from the file's entry, so a file over the cap is never read.
+        try:
+            size = os.stat(path, follow_symlinks=False).st_size
+        except OSError as exc:
+            reason = getattr(exc, "strerror", None) or type(exc).__name__
+            refusals.append(
+                _refusal(
+                    "project-unreadable",
+                    f"{where} {rel} could not be read ({reason}).",
+                    f"Fix the file, {_or_instead(rules)}.",
+                )
+            )
+            continue
+        if size > MAX_FILE_BYTES:
+            refusals.append(_file_size_refusal(where, rel, size, rules))
+            continue
+        if len(files) + 1 > MAX_PROJECT_FILES:
+            return too_big(f"{MAX_PROJECT_FILES} files")
+        if total + size > MAX_PROJECT_BYTES:
+            return too_big(f"{MAX_PROJECT_BYTES} bytes")
         try:
             data = read_project_file(path, rel)
         except DbtProjectFilesError as exc:
@@ -712,33 +850,26 @@ def _upload_files(
                 _refusal(
                     "project-unreadable",
                     f"{where} {exc}.",
-                    "Fix the file, or use a GIT source.",
+                    f"Fix the file, {_or_instead(rules)}.",
                 )
             )
             continue
-        if len(data) > MAX_FILE_BYTES:
-            refusals.append(
-                _refusal(
-                    "file-size",
-                    f"{where} {rel} is {len(data)} bytes; a workspace file holds "
-                    f"{MAX_FILE_BYTES} at most here.",
-                    "Load data that size as a table, not a dbt seed; or use a GIT source.",
-                )
-            )
+        if len(data) > MAX_FILE_BYTES:  # grown since the size was taken
+            refusals.append(_file_size_refusal(where, rel, len(data), rules))
             continue
         total += len(data)
+        if total > MAX_PROJECT_BYTES:
+            return too_big(f"{MAX_PROJECT_BYTES} bytes")
         files.append((rel, data))
-    if total > MAX_PROJECT_BYTES or len(files) > MAX_PROJECT_FILES:
-        refusals.append(
-            _refusal(
-                "project-size",
-                f"{where} the dbt project uploads {len(files)} files, {total} bytes; the "
-                f"workspace upload takes {MAX_PROJECT_FILES} files and {MAX_PROJECT_BYTES} "
-                "bytes at most, since each is a resource in the module.",
-                "Use a GIT source for a project this size.",
-            )
-        )
     return files
+
+
+def _file_size_refusal(where: str, rel: str, size: int, rules: bool) -> UnsupportedBindingError:
+    return _refusal(
+        "file-size",
+        f"{where} {rel} is {size} bytes; a workspace file holds {MAX_FILE_BYTES} at most here.",
+        f"Load data that size as a table, not a dbt seed; {_or_instead(rules)}.",
+    )
 
 
 def _commands(build: Mapping[str, Any], where: str, refusals: List[UnsupportedBindingError]):
@@ -901,10 +1032,11 @@ def compile_dbt_jobs(
         )
         before = len(compiled.refusals)
         settings = _job_settings(item, compiled, validating=validating)
-        table = _target_table(
-            item, written_tables(item.build, builds, tables), compiled.refusals, validating
+        written = written_tables(item.build, builds, tables)
+        table = _target_table(item, written, compiled.refusals, validating)
+        source = _project_source(
+            item, compiled.refusals, validating=validating, rules=runs_rules(contract, written)
         )
-        source = _project_source(item, compiled.refusals, validating=validating)
         if source is not None:
             source = _with_tests(contract, item, builds, tables, source, compiled.refusals)
         if len(compiled.refusals) == before and table is not None and source is not None:
@@ -939,14 +1071,15 @@ def _with_tests(
     if not compiled.files:
         return source
     files = tuple(sorted((*source.files, *compiled.files)))
-    if len(files) > MAX_PROJECT_FILES:
+    # A project over the caps alone is refused once, by the upload (_upload_files).
+    if len(source.files) <= MAX_PROJECT_FILES < len(files):
         refusals.append(
             _refusal(
                 "project-size",
                 f"{item.where} the dbt project and the {len(compiled.files)} tests of its "
                 f"contract rules upload {len(files)} files; the workspace upload takes "
                 f"{MAX_PROJECT_FILES} at most, since each is a resource in the module.",
-                "Use a GIT source for a project this size.",
+                _TOO_BIG_WITH_TESTS,
             )
         )
     tests = tuple(test.name for test in compiled.tests)
@@ -1034,9 +1167,10 @@ def _target_table(
 
 
 def _project_source(
-    item: _Build, refusals: List[UnsupportedBindingError], *, validating: bool
+    item: _Build, refusals: List[UnsupportedBindingError], *, validating: bool, rules: bool = False
 ) -> Optional[_Source]:
-    """The build's ``repository`` as a Git source or the files to upload; ``None`` if refused."""
+    """The build's ``repository`` as a Git source or the files to upload; ``None`` if refused.
+    ``rules``: the build runs contract rules as dbt tests, so no fix points at a Git source."""
     repository = str(item.build.get("repository") or "").strip()
     if not repository:
         refusals.append(
@@ -1079,7 +1213,11 @@ def _project_source(
             )
         )
         return None
-    return _Source(files=tuple(_project_files(project, item.where, refusals)))
+    return _Source(
+        files=tuple(
+            _project_files(project, item.where, refusals, rules=rules, build_id=item.build_id)
+        )
+    )
 
 
 def _emit_job(

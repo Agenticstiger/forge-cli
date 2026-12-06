@@ -125,10 +125,13 @@ _LIVE_IDENTITY = ("aws", "gcp", "databricks")
 
 _MAX_TEXT = 2000
 
-#: A failure code forge repeats: a refusal kind (``databricks-host-unset``) or an API
-#: error code (``PERMISSION_DENIED``). databricks-sdk takes ``error_code`` from the
-#: response body, so any other text (a message, an escape sequence) is not repeated.
-_FIXED_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+#: A refusal kind forge repeats: its own lower-case words joined by ``-``
+#: (``databricks-host-unset``).
+_FIXED_KIND = re.compile(r"[a-z][a-z0-9]{0,31}(?:-[a-z0-9]{1,31}){0,15}")
+#: An API error code forge repeats: upper-case words joined by ``_`` (``PERMISSION_DENIED``).
+#: databricks-sdk takes ``error_code`` from the response body, so any other text (a message,
+#: an escape sequence, a lower-case token) is not repeated.
+_FIXED_ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
 
 
@@ -1276,9 +1279,9 @@ def _failure(exc: BaseException) -> str:
     code: Any = None
     # A refused Databricks credential (``databricks-host-unset``), a Databricks API
     # error (``PERMISSION_DENIED``): a code only when it has the shape of one.
-    for attr in ("kind", "error_code"):
+    for attr, shape in (("kind", _FIXED_KIND), ("error_code", _FIXED_ERROR_CODE)):
         value = getattr(exc, attr, None)
-        if isinstance(value, str) and _FIXED_CODE.fullmatch(value) and code is None:
+        if isinstance(value, str) and shape.fullmatch(value) and code is None:
             code = value
     response = getattr(exc, "response", None)
     if isinstance(response, dict):

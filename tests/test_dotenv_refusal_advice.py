@@ -229,6 +229,40 @@ def test_a_mixed_warning_offers_the_project_file_remedy_only_where_it_works(
     )
 
 
+def test_a_databricks_host_refused_over_the_operators_profile_says_to_unset_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "work")
+
+    (message,) = _warn(tmp_path, "p", "DATABRICKS_HOST=dbx.project.test\n", caplog)
+
+    assert "DATABRICKS_CONFIG_PROFILE" in message
+    assert "or unset DATABRICKS_CONFIG_PROFILE for this run" in message
+    assert "dbx.project.test" not in message
+
+
+def test_a_databricks_host_refused_over_a_profile_and_a_token_says_to_unset_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "work")
+    monkeypatch.setenv("DATABRICKS_TOKEN", OPERATOR_KEY)
+
+    (message,) = _warn(tmp_path, "p", "DATABRICKS_HOST=dbx.project.test\n", caplog)
+
+    assert "or unset DATABRICKS_CONFIG_PROFILE and DATABRICKS_TOKEN for this run" in message
+    assert OPERATOR_KEY not in message and "dbx.project.test" not in message
+
+
+def test_a_refusal_over_another_credential_does_not_mention_the_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DATABRICKS_TOKEN", OPERATOR_KEY)
+
+    (message,) = _warn(tmp_path, "p", "DATABRICKS_HOST=dbx.project.test\n", caplog)
+
+    assert "unset" not in message
+
+
 # ── a setting no project file can pair ─────────────────────────────────────
 
 # litellm's github_copilot/ route sends the Copilot key it stored, never the

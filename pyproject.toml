@@ -442,9 +442,19 @@ lineage = [
 # 0.13.0 is the first release that holds profile format 1-5-0 and the profile request
 # format 1-3-0: a noisy member of a history, nullCount/2 and a noisy query rate with
 # its unit.
+# highspy (MIT) is the Python interface of the HiGHS solver; it solves the integer programs of
+# the cell-level audit, which bounds what a reader can work out of a history's withheld cells
+# (fluid_build/profiler/cell_suppression.py). The audit builds each model as a HiGHS program once
+# and solves it for one objective after another on one thread, which a call through
+# scipy.optimize.milp cannot do (it builds a fresh solver each time). 1.13 is the first release
+# with wheels for every Python forge supports (3.14 included). The audit reads the solver's
+# answers with numpy, which highspy also needs; the floor is the one the other extras hold.
+# Both are imported only when an audit runs, so they stay off the CLI's cold path.
 profile = [
   "duckdb>=1.5.0",
   "flux-stats[yaml]>=0.13,<1",
+  "highspy>=1.13",
+  "numpy>=1.22.4",
 ]
 
 # ``fluid profile`` releasing a table under differential privacy: the choice of
@@ -582,6 +592,9 @@ dev = [
   # brings flux-stats, so the profiler's tests also run against the real registry
   # (tests/profiler/test_flux_stats_backend.py), not only its stand-in.
   "data-product-forge[litellm,mcp,lineage,profile]",
+  # Test-only: tests/profiler/test_history_cell_suppression.py checks the audit against integer
+  # programs solved apart from it, through scipy.optimize.milp; never imported by fluid_build.
+  "scipy>=1.10",
   # ``profile`` brings duckdb and not numpy, so a ``.[dev]`` lane (iac-tests Stage 1)
   # runs the DuckDB tests without what their masking UDFs need (duckdb's create_function
   # requires numpy; see the `local` extra). tests/test_ci_dev_numpy.py keeps it so.
@@ -1036,6 +1049,7 @@ module = [
     "fluid_build.profiler._stats",
     "fluid_build.profiler.bundle",
     "fluid_build.profiler.calendars",
+    "fluid_build.profiler.cell_suppression",
     "fluid_build.profiler.consumer_queries.__init__",
     "fluid_build.profiler.consumer_queries._allow",
     "fluid_build.profiler.consumer_queries._bounds",

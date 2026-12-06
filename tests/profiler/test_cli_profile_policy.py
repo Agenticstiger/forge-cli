@@ -317,24 +317,25 @@ def _refused_event(workspace, env, contract_path="contract.fluid.yaml"):
     return None
 
 
+#: An overlay that rewrites the relationship tying card.branch_id to branch.branch_id.
+_TIE_AWAY = {
+    "exposes": [
+        {
+            "exposeId": "card",
+            "semantics": {"relationships": [{"name": "home_branch", "fromColumns": ["member_id"]}]},
+        }
+    ]
+}
+
+
+def _overlay(workspace, document) -> None:
+    (workspace / "overlays").mkdir()
+    (workspace / "overlays" / "dev.yaml").write_text(json.dumps(document), encoding="utf-8")
+
+
 def test_an_overlay_that_takes_a_tie_away_without_touching_the_block_is_refused(workspace):
     _library_contract(workspace)
-    (workspace / "overlays").mkdir()
-    (workspace / "overlays" / "dev.yaml").write_text(
-        json.dumps(
-            {
-                "exposes": [
-                    {
-                        "exposeId": "card",
-                        "semantics": {
-                            "relationships": [{"name": "home_branch", "fromColumns": ["member_id"]}]
-                        },
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
+    _overlay(workspace, _TIE_AWAY)
     refused = _refused_event(workspace, "dev")
     assert refused is not None
     assert refused.event == "profile_privacy_policy_overlay"
@@ -350,12 +351,12 @@ def test_an_overlay_that_leaves_every_tie_in_place_is_taken(workspace):
     assert _refused_event(workspace, "dev") is None
 
 
-def _bundle(workspace, env=None):
+def _bundle(workspace, env=None, fmt="tgz"):
     import logging
 
     from fluid_build.cli import bundle as bundle_cmd
 
-    argv = ["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "out.tgz"]
+    argv = ["bundle", "contract.fluid.yaml", "--format", fmt, "--out", f"out.{fmt}"]
     parser = __import__("argparse").ArgumentParser(prog="fluid")
     parser.add_argument("--provider", default=None)
     parser.add_argument("--project", default=None)
@@ -379,15 +380,141 @@ def test_a_bundle_whose_overlay_changes_the_privacy_block_is_not_written(workspa
     assert not (workspace / "out.tgz").exists()
 
 
-def test_a_bundle_built_with_an_env_is_refused_by_the_profile_when_the_contract_has_a_block(
-    workspace,
-):
+def test_a_bundle_built_with_an_env_reports_one_compile(workspace, caplog):
+    _library_contract(workspace)
+    (workspace / "overlays").mkdir()
+    (workspace / "overlays" / "dev.yaml").write_text(
+        json.dumps({"name": "Library in dev"}), encoding="utf-8"
+    )
+    with caplog.at_level("INFO", logger="test.bundle"):
+        assert _bundle(workspace, "dev") == 0
+    events = [r.getMessage() for r in caplog.records if r.name == "test.bundle"]
+    assert events.count("compile_start") == 1
+    assert events.count("compile_done") == 1
+
+
+def _manifest_source(workspace):
+    import tarfile
+
+    with tarfile.open(workspace / "out.tgz", "r:gz") as tar:
+        return json.loads(tar.extractfile("MANIFEST.json").read())["source"]
+
+
+def test_a_bundle_whose_overlay_leaves_the_block_and_its_ties_alone_is_profiled(workspace):
     _library_contract(workspace)
     (workspace / "overlays").mkdir()
     (workspace / "overlays" / "dev.yaml").write_text(
         json.dumps({"name": "Library in dev"}), encoding="utf-8"
     )
     assert _bundle(workspace, "dev") == 0
+    assert _manifest_source(workspace)["privacyBlock"] == "unchanged"
+    assert _refused_event(workspace, None, "out.tgz") is None
+
+
+@pytest.mark.parametrize("fmt", ["tgz", "yaml", "json"])
+def test_a_bundle_whose_overlay_takes_a_tie_away_is_not_written(workspace, fmt):
+    from fluid_build._contract_loader import CLIError
+
+    _library_contract(workspace)
+    _overlay(workspace, _TIE_AWAY)
+    with pytest.raises(CLIError) as refused:
+        _bundle(workspace, "dev", fmt)
+    assert refused.value.event == "bundle_privacy_policy_overlay"
+    assert "card.branch_id" in str(refused.value.context)
+    assert not (workspace / f"out.{fmt}").exists()
+
+
+def _an_expose_copied_under_a_new_name(workspace) -> None:
+    from tests.profiler import _library as library
+
+    branch = next(e for e in library.contract()["exposes"] if e["exposeId"] == "branch")
+    _overlay(workspace, {"exposes": [{**branch, "exposeId": "branch_copy"}]})
+
+
+def test_an_overlay_that_adds_an_expose_is_refused_by_the_profile(workspace):
+    _library_contract(workspace)
+    _an_expose_copied_under_a_new_name(workspace)
+    refused = _refused_event(workspace, "dev")
+    assert refused is not None
+    assert refused.event == "profile_privacy_policy_overlay"
+    assert "branch_copy" in str(refused.context)
+
+
+def test_a_bundle_whose_overlay_adds_an_expose_is_not_written(workspace):
+    from fluid_build._contract_loader import CLIError
+
+    _library_contract(workspace)
+    _an_expose_copied_under_a_new_name(workspace)
+    with pytest.raises(CLIError) as refused:
+        _bundle(workspace, "dev")
+    assert refused.value.event == "bundle_privacy_policy_overlay"
+    assert "branch_copy" in str(refused.value.context)
+
+
+def _a_column_added_to_an_expose(workspace) -> None:
+    import copy
+
+    from tests.profiler import _library as library
+
+    branch = copy.deepcopy(
+        next(e for e in library.contract()["exposes"] if e["exposeId"] == "branch")
+    )
+    branch["contract"]["schema"].append({"name": "branch_alt", "type": "string"})
+    _overlay(workspace, {"exposes": [branch]})
+
+
+def test_an_overlay_that_adds_a_column_is_refused_by_the_profile(workspace):
+    _library_contract(workspace)
+    _a_column_added_to_an_expose(workspace)
+    refused = _refused_event(workspace, "dev")
+    assert refused is not None
+    assert refused.event == "profile_privacy_policy_overlay"
+    assert "branch.branch_alt" in str(refused.context)
+
+
+@pytest.mark.parametrize("fmt", ["tgz", "yaml", "json"])
+def test_a_bundle_whose_overlay_adds_a_column_is_not_written(workspace, fmt):
+    from fluid_build._contract_loader import CLIError
+
+    _library_contract(workspace)
+    _a_column_added_to_an_expose(workspace)
+    with pytest.raises(CLIError) as refused:
+        _bundle(workspace, "dev", fmt)
+    assert refused.value.event == "bundle_privacy_policy_overlay"
+    assert "branch.branch_alt" in str(refused.value.context)
+    assert not (workspace / f"out.{fmt}").exists()
+
+
+def test_a_bundle_of_a_contract_without_a_block_records_no_privacy_check(workspace):
+    from tests.profiler import _library as library
+
+    (workspace / "contract.fluid.yaml").write_text(json.dumps(library.contract()), encoding="utf-8")
+    _overlay(workspace, {"name": "Library in dev"})
+    assert _bundle(workspace, "dev") == 0
+    assert "privacyBlock" not in _manifest_source(workspace)
+
+
+def test_a_bundle_built_with_an_env_that_records_no_check_is_refused_by_the_profile(workspace):
+    """A bundle from an earlier forge holds its overlay merged and says nothing of the block."""
+    import io
+    import tarfile
+
+    _library_contract(workspace)
+    (workspace / "overlays").mkdir()
+    (workspace / "overlays" / "dev.yaml").write_text(
+        json.dumps({"name": "Library in dev"}), encoding="utf-8"
+    )
+    assert _bundle(workspace, "dev") == 0
+    with tarfile.open(workspace / "out.tgz", "r:gz") as tar:
+        members = [(m, tar.extractfile(m).read()) for m in tar.getmembers()]
+    with tarfile.open(workspace / "out.tgz", "w:gz") as tar:
+        for member, data in members:
+            if member.name == "MANIFEST.json":
+                manifest = json.loads(data)
+                del manifest["source"]["privacyBlock"]
+                data = json.dumps(manifest).encode("utf-8")
+                member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
     refused = _refused_event(workspace, None, "out.tgz")
     assert refused is not None
     assert refused.event == "profile_privacy_policy_overlay"

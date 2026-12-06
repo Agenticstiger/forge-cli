@@ -170,6 +170,7 @@ def pair_statistics(
     backend: StatisticsBackend,
     fractional_bits: int,
     held: FrozenSet[str] = frozenset(),
+    withheld: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[DeclaredStatistic], List[Tuple[str, str]]]:
     """The two-way statistics answering a table's ``cliqueColumns``, and what is left out.
 
@@ -193,7 +194,7 @@ def pair_statistics(
     for position, first in enumerate(used):
         for second in used[position + 1 :]:
             what = f"{first} grouped by {second} of {table.expose_id}"
-            reason = _pair_unavailable(first, second, domains, held, structures)
+            reason = _pair_unavailable(first, second, domains, held, structures, withheld)
             if reason is not None:
                 left_out.append((what, reason))
                 continue
@@ -226,16 +227,26 @@ def pair_statistics(
     return found, left_out
 
 
+def not_read(name: str, withheld: Optional[Mapping[str, str]] = None) -> str:
+    """Why fluid profile does not read the column *name*: the privacy block's reason when
+    *withheld* (the columns it withholds, each with why) names it, else that it reads no such
+    column."""
+    if withheld and name in withheld:
+        return withheld[name]
+    return _NOT_READ
+
+
 def _pair_unavailable(
     first: str,
     second: str,
     domains: Mapping[str, str],
     held: FrozenSet[str],
     structures: Optional[DeclaredBlock],
+    withheld: Optional[Mapping[str, str]] = None,
 ) -> Optional[str]:
     for name in (first, second):
         if name not in domains:
-            return f"{name}: {_NOT_READ}"
+            return f"{name}: {not_read(name, withheld)}"
         if name in held:
             return f"{name}: {_KEY}"
         if histogram_of(structures, name) is None:
@@ -252,6 +263,7 @@ def parent_groupings(
     structures: Optional[DeclaredBlock],
     backend: StatisticsBackend,
     fractional_bits: int,
+    withheld: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[Tuple[str, Grouping]], List[Tuple[str, str]]]:
     """The groupings of a relationship's parents by the columns *names*, and each one left out.
 
@@ -264,7 +276,7 @@ def parent_groupings(
         structure = histogram_of(structures, name)
         what = f"grouped by {parent}.{name}"
         if name not in domains:
-            left_out.append((what, f"{name}: {_NOT_READ}"))
+            left_out.append((what, f"{name}: {not_read(name, withheld)}"))
         elif structure is None:
             left_out.append((what, f"{name}: {_NO_STRUCTURE}"))
         else:

@@ -1136,3 +1136,25 @@ def test_cli_provider_scopes_apply_and_leaves_the_global_flag_alone(tmp_path, ca
     assert json.loads(out)["needs"]["clouds"] == ["aws"]
     args = build_parser().parse_args(["--provider", "gcp", "doctor"])
     assert (args.provider, args.preflight_provider) == ("gcp", None)
+
+
+class _Refused(Exception):
+    def __init__(self, kind=None, error_code=None):
+        super().__init__("message")
+        self.kind = kind
+        self.error_code = error_code
+
+
+def test_a_token_shaped_error_code_is_not_repeated():
+    # Built at runtime so no credential-shaped literal is committed.
+    fake = "".join(["dapi", "0123456789", "abcdef", "0123456789", "abcdef"])
+    text = pf._failure(_Refused(error_code=fake))
+    assert fake not in text and "_Refused" in text
+
+
+def test_an_api_error_code_and_a_refusal_kind_are_repeated():
+    assert "PERMISSION_DENIED" in pf._failure(_Refused(error_code="PERMISSION_DENIED"))
+    assert "databricks-host-unset" in pf._failure(_Refused(kind="databricks-host-unset"))
+    # a refusal kind is never an API error code, nor the other way round
+    assert "databricks-host-unset" not in pf._failure(_Refused(error_code="databricks-host-unset"))
+    assert "PERMISSION_DENIED" not in pf._failure(_Refused(kind="PERMISSION_DENIED"))

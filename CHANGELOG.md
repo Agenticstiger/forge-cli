@@ -230,6 +230,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the field: set `builds[].execution.runtime.platform` to `databricks` to run it as a Databricks
   job, or to `local` to keep running it on this machine. `fluid import dbt` writes `local` on the
   build it makes for a Databricks project.
+- **`fluid plan` of a contract file binds each dbt build's project files, and `fluid apply plan.json`
+  refuses a project that is not the one planned.** The plan records the files dbt reads
+  (`dbtProjects`, under `planDigest`), as a bundle already did. Apply refuses a changed, added,
+  removed or missing project before dbt starts, naming the paths, and a plan made by an older
+  fluid for a contract with a dbt build ("re-run `fluid plan`"). A plan made where the project is
+  not is still written, with a warning, and every real apply of that plan is refused until
+  `fluid plan` runs where the project is, whatever the `--mode`, one that runs no dbt included;
+  a dry run warns instead of refusing, since it runs no dbt and the project may come after the
+  plan. The exception is a dbt build that runs as a Databricks job from a local `repository`: the
+  plan reads that project as the upload does, so a missing project, a symbolic link, an
+  unreadable file or a project over the upload's limits fails the plan (exit 1,
+  `unsupported_binding`), as apply would there. The shipped `customer360` and Snowflake
+  `billing_history` examples, which are not Databricks jobs, are planned unbound, with a warning.
+  The dbt runner and the Databricks job upload re-check the files they read.
+  A build with no `id`, a templated `repository`, a symbolic link, a file dbt reads in a hidden
+  directory (of a local dbt build), a project over the size limits, and two dbt builds sharing an
+  id are recorded unbound by `fluid plan` (for a Databricks job build from a local `repository`, a
+  symbolic link or an over-size project fails the plan instead, as above) and refused by
+  `fluid apply plan.json`, as `fluid bundle` already refused them. A plan applied from a checkout
+  at another path than the one `fluid plan` ran in is refused (`dbt-project-missing`). A dbt
+  build that runs as a Databricks job with a local repository is bound whatever its pattern
+  (`embedded-logic` or `flink_sql` included), by the plan and by the bundle, and the upload
+  refuses a project nothing bound.
+- **`fluid plan` exits 1 when the OpenTofu emitter that `fluid apply` uses refuses the contract.**
+  For AWS, GCP, Snowflake, Confluent, Databricks and any other provider that applies through
+  OpenTofu, the plan builds the module in memory, offline, before it writes plan.json, and fails
+  with the same error apply gives (`unsupported_binding` and its kind), so no plan.json is left
+  for a contract that cannot be applied. A refusal that depends on the environment is a warning,
+  not a failure: an unset `DATABRICKS_WAREHOUSE_ID`, an operator allowlist that does not list
+  what the contract names, or any refusal while a `{{ env.* }}` variable is not set where the
+  plan runs. The warning says what apply needs ("apply refuses unless ... is set"). plan.json
+  keeps the placeholders as written. A Spark setting or broker no operator list can allow, and a
+  plan the provider's own validator rejects, fail the plan as they fail apply. A crash in the
+  check is a warning and the plan goes on.
+  The check reads credentials from the environment only (no keyring, no secret store). A
+  `--provider` that does not match the contract also fails the plan, as it does apply. A bundle
+  planned where the checkout it was made in is not gets each refusal as a warning ("apply refuses
+  unless it runs in the checkout this bundle was made in"), since its local files are read there.
+
+- **`fluid profile` releases a tracked column's history count by count.** A tracked column whose
+  version table holds a small count no longer has its `initial` and `transitions` withheld whole.
+  A table that passes the disclosure rule is still published whole; any other is released one
+  count at a time, in a fixed order, each decision read from a model of what a reader of the
+  document holds and solved exactly as integer programs with the HiGHS solver through `highspy`
+  (in the `profile` extra, imported only when a release runs; each model is built once as a
+  program and solved for one objective after another). A withheld count is one the rule protects or one
+  withheld whatever it holds, and no publication lets a reader bound a count below
+  `minimumCell`. Where the tables of the model that fail would give a protected count away, where
+  no model can be built, or where the withheld level cells hold none the rule protects, the
+  column is withheld whole whether its table passes or not. The moves out of a declared
+  `endMarker` level are published as the zeros the contract states. The audits read a fixed
+  budget of integer programs, each weighted by the size of its model, which is read from the
+  longest history `versionsPerEntity` publishes; one used up before the first count withholds the
+  column whole. Where `versionsPerEntity` bounds no history (its top bin coded to the ladder's
+  end, or withheld), the release holds each entity to at most 20 versions, and a column with an
+  entity past 20 versions is withheld whole.
 
 ### Deprecated
 
@@ -263,6 +319,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   splits an escape; an expose name in a path is cut the same way. A wrong `minChildren` no
   longer hides the relationship's dbt MetricFlow entity warning, which reads the keys and not
   the count.
+- **`fluid apply`'s per-rule report after a Databricks dbt job says what it knows.** When the
+  dbt task's output cannot be read after a run that succeeded, or after a later task failed, it
+  now says so ("its output could not be read (...); the run page lists each rule") instead of
+  "dbt stopped before running them". A line about a model, seed, snapshot, skipped relation or
+  source freshness (`ERROR creating sql table model main.orders`, `SKIP relation
+  main.downstream`) is no longer read as a test result, so a rule whose test shares a word with
+  such a line is not given that line's status.
+- **Two Databricks dbt job refusals now name a fix that works.** A local dbt project that is too
+  big, or has a file that cannot be uploaded, was told to use a Git source even when the build
+  runs contract rules as dbt tests, which a Git source cannot take; it is now told to upload fewer
+  files, or to use a Git source and remove the rules from the tables the build writes. A project
+  that passes the upload's limit only with its rules' tests is told it fits without them, and a
+  project over the limit alone is refused once instead of twice. A selection that leaves out the
+  model whose rules run as tests now says to add the model to `properties.select` or drop it,
+  and to set `properties.model` first when it is missing (a hybrid-reference build requires it).
+- **`fluid verify` says where a dbt-built Databricks table's NOT NULL belongs.** dbt's `table`
+  materialization rebuilds the table from the model's SELECT, which carries no NOT NULL, and
+  forge-cli leaves a dbt-written table's columns to dbt, so a `required: true` column of such a
+  table failed the constraints check with no hint. The finding now says so, names the dbt model,
+  and prints the model properties that keep the constraint (an enforced dbt contract listing
+  each column with its data type, `not_null` on the required ones). The JSON report carries them
+  as `dimensions.constraints.hint` and `dbt_model_yaml`. The check's grade is unchanged.
+- **Smaller CLI fixes around Databricks.** Each of these corrects a message or an order of
+  checks; none changes what a valid contract does.
+  - A Databricks job's dbt project upload sizes each file before reading it: a file over the
+    limit is refused unread, and a project over the file or byte cap stops at the first file
+    past it with one refusal.
+  - `fluid test --results-alert` checks the permissions of the nearest existing parent before it
+    makes a missing folder, so a refused folder is no longer left behind.
+  - The shared-folder refusal no longer advises taking edit rights away from the users groups,
+    which cannot work for `/Workspace/Shared`.
+  - A project dotenv file's ignored `DATABRICKS_HOST` over an operator's
+    `DATABRICKS_CONFIG_PROFILE` now says the profile can be unset for the run, with any other
+    Databricks credential the operator holds.
+  - `fluid doctor` no longer prints a period before the semicolon in the Databricks row, and a
+    preflight failure repeats only an upper-case API error code, as the failure `fluid diff`
+    prints for a table it cannot read does.
+  - A `dbt_project.yml` value that is not text is named by its type in refusals instead of
+    being echoed, and a Databricks job build is decided by its own rule before its pattern and
+    properties types are read.
+- **An ask over a column the contract's privacy block withholds names the block's reason.** A
+  consumer query, a rank pair, a grouping, a linked statistic or a history ask over such a column
+  ended under Not measured as a column `fluid profile` does not read; it now names the column and
+  why the block withholds it. A history ask over a withheld column is refused when the profile is
+  planned, so `fluid profile --strict` stops on it before any record is read. `fluid validate`
+  adds a note for each column the block withholds because the contract ties it to a listed one; a
+  note, which `--strict` does not fail.
 
 ### Security
 

@@ -231,6 +231,8 @@ def build_attribution_block(
 ) -> Dict[str, Any]:
     """The ``attribution`` block for ``contract``: what each cloud's emitter would tag.
 
+    Only the emitters of the clouds the contract declares run (:func:`_clouds_to_emit`).
+
     ``actions`` is the native plan, which an emitter uses for its schedule resources; only the
     emitter of ``provider`` receives it (the others would warn about ops that are not theirs).
     ``source`` is the contract file, bundle or plan the command was given, so a relative path in
@@ -246,6 +248,30 @@ def build_attribution_block(
         return _build(contract, list(actions), resolved_env, provider, notes)
 
 
+def _clouds_to_emit(contract: Mapping[str, Any], provider: Optional[str]) -> Tuple[str, ...]:
+    """The clouds whose emitter builds the block, in :data:`attr_keys.CLOUDS` order.
+
+    Those the contract declares (``binding.platform`` or ``provider`` on an expose, the root
+    binding or a build, as ``fluid generate iac`` detects them) and ``provider``. Apply runs no
+    other cloud's emitter, so another one's resources would be listed for a bill that never has
+    them, and its import and emit would be paid on every plan. A contract that declares no
+    platform at all and names no provider gets every cloud's emitter, as the block has no other
+    way to tell what it targets, and so does one whose bindings cannot be read.
+    """
+    from fluid_build.iac.provider_match import detect_clouds
+
+    try:
+        named = set(detect_clouds(contract))
+    except (AttributeError, TypeError):
+        # A binding that is not an object (schema-invalid): each emitter reports it as before.
+        return attr_keys.CLOUDS
+    if provider:
+        named.add(provider)
+    if not named:
+        return attr_keys.CLOUDS
+    return tuple(cloud for cloud in attr_keys.CLOUDS if cloud in named)
+
+
 def _build(
     contract: Mapping[str, Any],
     actions: List[Mapping[str, Any]],
@@ -258,7 +284,7 @@ def _build(
     billable: List[Dict[str, Any]] = []
     uncarried: List[Dict[str, Any]] = []
     unclassified: List[Dict[str, Any]] = []
-    for cloud in attr_keys.CLOUDS:
+    for cloud in _clouds_to_emit(contract, provider):
         emitted, problem = _emit(cloud, contract, actions if cloud == provider else ())
         if emitted is None:
             if problem is None:

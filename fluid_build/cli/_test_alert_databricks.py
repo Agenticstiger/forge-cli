@@ -251,15 +251,52 @@ def _safe_text(exc: BaseException, recipient: str) -> str:
     return scrub(_without_address(str(exc), recipient))
 
 
+def nearest_existing_folder(api: "_Alerts", folder: str) -> Tuple[str, bool]:
+    """The nearest folder that exists, as the workspace reads it: ``folder`` itself or the
+    first of its parents the workspace has, up to the root. The flag is false when a read
+    failed for another reason than a missing path: that path is returned, and the folder is
+    made and checked as before."""
+    from fluid_build.iac.providers import databricks_folders as folders
+
+    key = _folder_key(folder)
+    while True:
+        try:
+            api.do("GET", folders.WORKSPACE_STATUS_PATH, query={"path": key})
+            return key, True
+        except Exception as exc:  # noqa: BLE001 - classified below
+            if not _is_not_found(exc):
+                return key, False
+            if key in ("/", ""):
+                return "/", True
+            key = key.rsplit("/", 1)[0] or "/"
+
+
 def check_folder(
-    api: "_Alerts", folder: str, recipient: str, existing: Optional[str] = None
+    api: "_Alerts",
+    folder: str,
+    recipient: str,
+    existing: Optional[str] = None,
+    inherited_from: Optional[str] = None,
 ) -> None:
     """Refuse ``folder`` when a group of every workspace user may edit or manage it, directly or
     inherited, or when its permissions do not say plainly whether one may: the alert inherits
     them and runs as this identity. Reading them is allowed to the folder's managers; a read
     that fails refuses too. ``existing`` names the alert already in the folder: the refusal
-    says to move it to the trash, since it keeps running as this identity."""
+    says to move it to the trash, since it keeps running as this identity.
+
+    ``inherited_from`` names the nearest existing parent of a folder not made yet: its
+    permissions are read instead, and the refusal names both. This early check refuses only on
+    what those permissions plainly say. A parent that is not a folder, or whose permissions
+    cannot be read here or do not say plainly, passes: an identity that may create a folder
+    need not manage its parent, and the check after the folder is made reads the new folder's
+    own permissions before any alert is created."""
     from fluid_build.iac.providers import databricks_folders as folders
+
+    bare = _folder_key(inherited_from) if inherited_from else _folder_key(folder)
+    place = folder
+    if inherited_from:
+        prefix = "/Workspace" if folder.startswith("/Workspace") and bare != "/" else ""
+        place = (prefix + bare) if bare != "/" else "/"
 
     def _unsafe(why: str, fix: str) -> CLIError:
         context: Dict[str, Any] = {
@@ -275,21 +312,25 @@ def check_folder(
             )
         return CLIError(1, UNSAFE_FOLDER, context)
 
-    bare = _folder_key(folder)
+    inherit = f", which {folder} would inherit" if inherited_from else ""
     try:
         status = api.do("GET", folders.WORKSPACE_STATUS_PATH, query={"path": bare})
         object_id = status.get("object_id")
         kind = str(status.get("object_type") or "").upper()
         if kind != "DIRECTORY" or object_id is None or str(object_id) == "":
+            if inherited_from:
+                return
             what = f"is a {kind.lower()}" if kind and kind != "DIRECTORY" else "has no object id"
             raise _unsafe(
-                f"the workspace says {folder} {what}, so its permissions cannot be read",
+                f"the workspace says {place} {what}, so its permissions cannot be read",
                 "check that the path names a workspace folder",
             )
         acl = api.do("GET", folders.FOLDER_PERMISSIONS_PATH.format(quote(str(object_id), safe="")))
     except CLIError:
         raise
     except Exception as exc:  # noqa: BLE001 - a failed read refuses, with what to do
+        if inherited_from:
+            return
         raise _unsafe(
             f"could not read who may change the folder: {type(exc).__name__}: "
             f"{_safe_text(exc, recipient)}",
@@ -298,24 +339,26 @@ def check_folder(
     try:
         group, level = folders.all_users_level(acl)
     except folders.UnclearPermissions as exc:
+        if inherited_from:
+            return
         raise _unsafe(
-            f"the permissions on {folder} {exc}, so whether every workspace user can edit it "
+            f"the permissions on {place} {exc}, so whether every workspace user can edit it "
             "is unknown",
-            f"check the permissions on {folder}, or " + _ONLY_THIS_IDENTITY,
+            f"check the permissions on {place}, or " + _ONLY_THIS_IDENTITY,
         ) from None
     if level in folders.EDIT_LEVELS:
         error = _unsafe(
-            f"every workspace user holds {level} on {folder} (the {group} group), and the "
+            f"every workspace user holds {level} on {place} (the {group} group){inherit}, and the "
             "alert runs as the identity that runs fluid test: any of them could change what "
             "its query reads and whom it emails",
-            f"take CAN_EDIT and CAN_MANAGE on the folder away from {group}, or "
-            + _ONLY_THIS_IDENTITY,
+            f"take CAN_EDIT and CAN_MANAGE on {'the folder' if place == folder else place} "
+            f"away from {group}, or " + _ONLY_THIS_IDENTITY,
         )
         error.context.update(group=group, level=level)
         raise error
     if level:
         _status(
-            f"Note: every workspace user holds {level} on {folder} (the {group} group): they can "
+            f"Note: every workspace user holds {level} on {place} (the {group} group): they can "
             "see the alert, not change it"
         )
 
@@ -421,6 +464,12 @@ def ensure_alert(
                 },
             )
         if not found:
+            # A folder not made yet inherits its nearest parent's permissions: refuse before
+            # anything is created when they plainly let every workspace user edit it. A parent
+            # this identity cannot read is left to the check after the folder is made.
+            nearest, readable = nearest_existing_folder(api, folder)
+            if readable and nearest != _folder_key(folder):
+                check_folder(api, folder, recipient, inherited_from=nearest)
             api.do("POST", MKDIRS_PATH, body={"path": _folder_key(folder)})
         check_folder(api, folder, recipient, existing=where if found else None)
         if not found:

@@ -283,6 +283,9 @@ class ExposePlan:
     columns: Tuple[ColumnPlan, ...]
     #: Columns left out, each with the reason.
     skipped: Tuple[Tuple[str, str], ...] = ()
+    #: The columns the contract's privacy block withholds, each with the reason; kept when a
+    #: request narrows the plan, so an ask over one names why it is withheld.
+    withheld: Tuple[Tuple[str, str], ...] = ()
 
 
 #: A fidelity statistic as the report names it: column, definition, groupBy and shape
@@ -943,7 +946,13 @@ def _plan_profile(
         asked_for.check_tables(request, declared_contract)
         asked_for.check_sources(request, [each.expose_id for each in exposes])
         fact_plans = _withheld_facts(_plan_facts(declared_contract, request), withheld, why)
-        query_plans = query_rates.plan_queries(contract, request, backend.enum_levels)
+        query_plans = query_rates.plan_queries(
+            contract,
+            request,
+            backend.enum_levels,
+            declared=declared_contract,
+            withheld=_withheld_pairs(withheld, why),
+        )
     if fractional_bits is not None:
         document.check_fractional_bits(fractional_bits)
     if not exposes:
@@ -1007,6 +1016,7 @@ def _plan_profile(
             contract,
             request,
             plans,
+            full,
             declared,
             unfiltered,
             uncovered,
@@ -1046,6 +1056,45 @@ def _plan_profile(
         history_plans=history_plans,
         history_blocks=history_blocks,
     )
+
+
+def _refuse_without_audit_solver(
+    contract: Mapping[str, Any],
+    plans: Sequence["ExposePlan"],
+    blocks: Mapping[str, Any],
+    history_asks: Optional[Mapping[str, Any]],
+) -> None:
+    """Refuse, before a record is read, a profile that may form a history without the solver.
+
+    A history's tracked columns are released count by count under an audit of integer programs
+    (:mod:`fluid_build.profiler.cell_suppression`), which needs the ``profile`` extra. Whether an
+    audit runs depends on the records, so the solver is looked for whenever a table may form a
+    history: its contract declares a validity window, and, with a request (*history_asks* not
+    ``None``), that request asks for its history. A missing extra then stops every such profile
+    alike, before anything is read.
+    """
+    from fluid_build.data_rules._model import declares_validity_window
+    from fluid_build.profiler import cell_suppression
+
+    exposes = {
+        str(item.get("exposeId")): item
+        for item in iter_exposes(dict(contract))
+        if item.get("exposeId")
+    }
+    histories = any(
+        plan.expose_id not in blocks
+        and (history_asks is None or plan.expose_id in history_asks)
+        and plan.expose_id in exposes
+        and declares_validity_window(exposes[plan.expose_id])
+        for plan in plans
+    )
+    if histories and not cell_suppression.available():
+        raise ProfileError(
+            "profile_audit_solver_missing",
+            "a history's counts are released under an audit that needs the HiGHS solver, "
+            "and highspy is not installed",
+            {"next": "pip install 'data-product-forge[profile]'"},
+        )
 
 
 def profile_exposes(
@@ -1125,6 +1174,9 @@ def profile_exposes(
     relationships, held, unfiltered = planned.relationships, planned.held, planned.unfiltered
     keys, fractional_bits = planned.keys, planned.fractional_bits
     relationships_left_out = planned.relationships_left_out
+    _refuse_without_audit_solver(
+        contract, plans, blocks, None if request is None else planned.history_asks
+    )
     reads: List[sources.SourceColumns] = []
     for exposed, plan in zip(exposes, plans, strict=True):
         with _timed(timings, "read", plan.expose_id):
@@ -1469,6 +1521,7 @@ def _measured_for_request(
                 fractional_bits,
                 row_floor=row_floor,
                 held=held.get(plan.expose_id, frozenset()),
+                withheld=dict(plan.withheld),
             )
         if pairs:
             tables_doc[plan.expose_id]["columnPairs"] = pairs
@@ -1542,6 +1595,7 @@ def _refuse_unformable(
     contract: Mapping[str, Any],
     request: Request,
     plans: Sequence[ExposePlan],
+    full: Mapping[str, ExposePlan],
     declared: Sequence[Optional[DeclaredBlock]],
     unfiltered: Mapping[str, Optional[DeclaredBlock]],
     uncovered: Sequence[Tuple[Tuple[str, str], ...]],
@@ -1615,13 +1669,38 @@ def _refuse_unformable(
     for table in request.tables:
         domains = {column.name: column.domain for column in by_plan[table.expose_id].columns}
         found.extend(
-            ranks.contract_unformed(table, domains, held.get(table.expose_id, frozenset()))
+            ranks.contract_unformed(
+                table,
+                domains,
+                held.get(table.expose_id, frozenset()),
+                dict(by_plan[table.expose_id].withheld),
+            )
         )
     found.extend((f"fact {each.name}", each.reason) for each in fact_plans if each.reason)
+    found.extend(_unread_history_asks(request, full))
     found.extend(_unread_date_asks(request, relationships, matched))
     refused = [item for item in dict.fromkeys(found) if not asked_for.decided_by_records(item[1])]
     if refused:
         raise asked_for.refuse_asks(refused)
+
+
+def _unread_history_asks(request: Request, full: Mapping[str, ExposePlan]) -> List[Tuple[str, str]]:
+    """Each history ask of a column the privacy block withholds, with the block's reason.
+
+    The same reason the history names the ask with once the records are read.
+    """
+    found: List[Tuple[str, str]] = []
+    for table in request.tables:
+        if table.history is None or not table.history.columns:
+            continue
+        plan = full.get(table.expose_id)
+        withheld = dict(plan.withheld) if plan is not None else {}
+        found.extend(
+            (f"history of {table.expose_id}.{name}", withheld[name])
+            for name in table.history.columns
+            if name in withheld
+        )
+    return found
 
 
 def _date_pair_tables(
@@ -1848,6 +1927,7 @@ def _answer_groupings(
             backend=backend,
             fractional_bits=fractional_bits,
             held=held.get(plan.expose_id, frozenset()),
+            withheld=dict(plan.withheld),
         )
         added.setdefault(plan.expose_id, []).extend(found)
         result.not_measured.extend(missing)
@@ -1863,6 +1943,7 @@ def _answer_groupings(
                 structures=structures.get(each.parent),
                 backend=backend,
                 fractional_bits=fractional_bits,
+                withheld=dict(by_expose[each.parent][0].withheld),
             )
             result.relationship_groupings[position] = chosen
             grouped_by.setdefault(each.parent, set()).update(name for name, _ in chosen)
@@ -1948,7 +2029,7 @@ def _linked_statistic(
     base = grouped.histogram_of(structures.get(child), column)
     by = grouped.histogram_of(structures.get(parent), parent_column)
     if column not in domains[child]:
-        return f"{column}: it is a column fluid profile does not read"
+        return f"{column}: {grouped.not_read(column, dict(by_expose[child][0].withheld))}"
     if base is None:
         return (
             f"{column}: it has no public levels or bins: it is neither an enum(...) or a "
@@ -1956,7 +2037,8 @@ def _linked_statistic(
             "a date or a timestamp"
         )
     if parent_column not in domains[parent]:
-        return f"{parent_column}: it is a column fluid profile does not read"
+        withheld = dict(by_expose[parent][0].withheld)
+        return f"{parent_column}: {grouped.not_read(parent_column, withheld)}"
     if by is None or by.kind != "levelHistogram":
         return (
             f"{parent_column}: a group is keyed by the parent column's value, and only the "
@@ -3008,6 +3090,21 @@ def _refuse_repeated(exposes: Sequence[ExposeSource]) -> None:
         seen.add(each.expose_id)
 
 
+def _withheld_pairs(
+    withheld: Optional[Mapping[str, FrozenSet[str]]],
+    why: Optional[Mapping[Tuple[str, str], str]] = None,
+) -> Dict[Tuple[str, str], str]:
+    """Each ``(exposeId, column)`` the privacy block withholds, with why."""
+    from fluid_build.profiler.policy import SENSITIVE_REASON
+
+    reasons = why or {}
+    return {
+        (expose_id, name): reasons.get((expose_id, name), SENSITIVE_REASON)
+        for expose_id, names in (withheld or {}).items()
+        for name in names
+    }
+
+
 def _with_withheld(
     plan: ExposePlan,
     withheld: Mapping[str, FrozenSet[str]],
@@ -3024,13 +3121,10 @@ def _with_withheld(
     from fluid_build.profiler.policy import SENSITIVE_REASON
 
     reasons = why or {}
-    return replace(
-        plan,
-        skipped=plan.skipped
-        + tuple(
-            (name, reasons.get((plan.expose_id, name), SENSITIVE_REASON)) for name in sorted(held)
-        ),
+    named = tuple(
+        (name, reasons.get((plan.expose_id, name), SENSITIVE_REASON)) for name in sorted(held)
     )
+    return replace(plan, skipped=plan.skipped + named, withheld=named)
 
 
 def _withheld_facts(

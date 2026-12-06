@@ -186,12 +186,60 @@ def test_only_the_plans_provider_gets_the_planned_actions(monkeypatch):
 
     monkeypatch.setattr(iac, "get_iac_plugin", lambda n: Recorder(n))
     attr_block.build_attribution_block(_contract(), [{"op": "provisionDataset"}], provider="gcp")
-    assert seen == {
-        "aws": [],
-        "gcp": [{"op": "provisionDataset"}],
-        "snowflake": [],
-        "databricks": [],
-    }
+    assert seen == {"aws": [], "gcp": [{"op": "provisionDataset"}]}
+
+
+def _recording_emitters(monkeypatch):
+    ran = []
+
+    class Recorder:
+        def __init__(self, name):
+            self.name = name
+
+        def emit(self, contract, actions=()):
+            ran.append(self.name)
+            return {}
+
+    from fluid_build import iac
+
+    monkeypatch.setattr(iac, "get_iac_plugin", lambda n: Recorder(n))
+    return ran
+
+
+def test_only_the_emitters_of_the_clouds_the_contract_declares_run(monkeypatch):
+    ran = _recording_emitters(monkeypatch)
+    attr_block.build_attribution_block(_contract())
+    assert ran == ["aws", "gcp"]
+
+
+def test_a_contract_on_a_local_engine_runs_no_cloud_emitter(monkeypatch):
+    contract = _contract()
+    for expose in contract["exposes"]:
+        expose["binding"]["platform"] = "local"
+    ran = _recording_emitters(monkeypatch)
+    block = attr_block.build_attribution_block(contract)
+    assert ran == []
+    assert block["clouds"] == {} and block["resources"] == [] and block["uncarried"] == []
+
+
+def test_the_plans_provider_is_emitted_for_a_contract_that_declares_no_platform(monkeypatch):
+    contract = _contract()
+    for expose in contract["exposes"]:
+        del expose["binding"]["platform"]
+    ran = _recording_emitters(monkeypatch)
+    attr_block.build_attribution_block(contract, provider="snowflake")
+    assert ran == ["snowflake"]
+
+
+def test_a_contract_that_declares_no_platform_and_names_no_provider_runs_every_emitter(
+    monkeypatch,
+):
+    contract = _contract()
+    for expose in contract["exposes"]:
+        del expose["binding"]["platform"]
+    ran = _recording_emitters(monkeypatch)
+    attr_block.build_attribution_block(contract)
+    assert ran == list(keys.CLOUDS)
 
 
 def test_the_emitters_run_in_the_commands_contract_source(monkeypatch, tmp_path: Path):
@@ -222,6 +270,9 @@ def test_a_missing_emitter_changes_neither_the_block_nor_the_plan_digest(monkeyp
     from fluid_build.forge.core.plan_digest import compute_plan_digest
 
     contract = _contract()
+    # A contract that declares no platform: every cloud's emitter builds its block.
+    for expose in contract["exposes"]:
+        del expose["binding"]["platform"]
     full = attr_block.build_attribution_block(contract, env="qa")
     real = iac.get_iac_plugin
     # The contract reaches AWS and GCP only: Snowflake and Databricks emit nothing for it.
@@ -239,3 +290,29 @@ def test_a_missing_emitter_changes_neither_the_block_nor_the_plan_digest(monkeyp
         "the snowflake emitter is not installed, so its resources are not in the block",
     ]
     assert all(c in ("aws", "gcp") for c in without["clouds"])
+
+
+def test_the_block_of_a_local_contract_imports_no_cloud_emitter():
+    """``fluid plan`` builds the block on every run: a contract on the local engine must not pay
+    for loading or running the cloud emitters it never uses."""
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from fluid_build.attribution.block import build_attribution_block\n"
+        "import fluid_build.iac.source\n"
+        "before = set(sys.modules)\n"
+        "contract = {'id': 'gold.plots', 'exposes': [{'exposeId': 'plots', "
+        "'binding': {'platform': 'local', 'format': 'csv', 'location': {'path': 'p.csv'}}}]}\n"
+        "build_attribution_block(contract)\n"
+        "print(sorted(m for m in set(sys.modules) - before if 'providers' in m))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.strip() == "[]"
+
+
+def test_a_contract_whose_bindings_cannot_be_read_runs_every_emitter():
+    assert attr_block._clouds_to_emit({"exposes": ["plots"]}, None) == keys.CLOUDS

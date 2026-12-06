@@ -14,15 +14,29 @@ import json
 import math
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 
 from fluid_build.forge_datamodel.privacy_policy import PolicyBroken, read_policy
-from fluid_build.profiler import disclosure, policy, runner
+from fluid_build.profiler import disclosure, history, policy, runner
 from tests.profiler import _library as library
+from tests.profiler._audits import needs_audits
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _history_withheld_without_its_audits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tracked column here fails the rule, and its audits read their whole budget before
+    withholding it whole. These tests read something else, so the column is withheld whole
+    without the audits, as it is after them. One test below runs the release in full."""
+    monkeypatch.setattr(history, "_released_entries", lambda *args, **kwargs: None)
+
+
+#: The release, as the test that runs it in full puts it back.
+_RELEASE = history._released_entries
+
 
 BRANCHES = library.keys(12)
 MEMBERS = library.spread(BRANCHES, [20] * 12)
@@ -178,6 +192,23 @@ def test_a_sensitive_column_is_named_as_not_profiled_and_nothing_about_it_is_pub
     assert "branch" not in found.document.get("references", {})
     branch = next(table for table in found.tables if table.plan.expose_id == "branch")
     assert ("city", policy.SENSITIVE_REASON) in branch.plan.skipped
+
+
+@needs_audits
+def test_a_raised_minimum_cell_holds_through_the_full_release_of_a_tracked_history(
+    tmp_path, monkeypatch
+):
+    released: List[str] = []
+
+    def counted(context: Any, column: Any, *args: Any, **kwargs: Any) -> Any:
+        released.append(column.name)
+        return _RELEASE(context, column, *args, **kwargs)
+
+    monkeypatch.setattr(history, "_released_entries", counted)
+    found = _profile(tmp_path, _with_block({"formalDpRequired": False, "minimumCell": 21}))
+    assert released  # the followed key's history went through the release and its audits
+    rules = found.document["disclosureRules"]
+    assert policy.RAISED_RULE_NAME in rules and disclosure.ACRO_DEFAULT.name not in rules
 
 
 def test_a_public_table_that_holds_a_sensitive_column_is_never_copied_whole(tmp_path):
@@ -360,6 +391,89 @@ def test_strict_refuses_a_request_that_asks_about_a_sensitive_column_before_any_
         _requested(tmp_path, strict=True)
     said = str(refused.value) + json.dumps(refused.value.context)
     assert "city" in said and "town-" not in said
+
+
+def _history_of_a_withheld_column(tmp_path: Path, strict: bool) -> Any:
+    from fluid_build.profiler._stats import (
+        Request,
+        RequestColumn,
+        RequestHistory,
+        RequestTable,
+        load_backend,
+    )
+
+    asked = Request(
+        contract_digest=None,
+        fractional_bits=16,
+        tables=(
+            RequestTable(
+                "card",
+                True,
+                (RequestColumn("member_id", "number"),),
+                history=RequestHistory(("branch_id",)),
+            ),
+        ),
+    )
+    return runner.profile_exposes(
+        _with_block(_sensitive("card.branch_id")),
+        [runner.ExposeSource("card", library.write(tmp_path / "c.ndjson", library.cards(MEMBERS)))],
+        backend=load_backend(),
+        request=asked,
+        strict=strict,
+    )
+
+
+def test_a_history_asked_of_a_withheld_column_is_named_with_the_privacy_reason(tmp_path):
+    result = _history_of_a_withheld_column(tmp_path, strict=False)
+    reasons = dict(result.not_measured)
+    assert reasons["history of card.branch_id"] == policy.SENSITIVE_REASON
+
+
+def test_strict_refuses_a_history_asked_of_a_withheld_column_before_any_read(tmp_path):
+    with pytest.raises(runner.ProfileError) as refused:
+        _history_of_a_withheld_column(tmp_path, strict=True)
+    said = str(refused.value) + json.dumps(refused.value.context)
+    assert "history of card.branch_id" in said
+    assert policy.SENSITIVE_REASON in said
+
+
+def test_a_history_asked_of_a_column_of_an_unread_type_is_as_before_without_a_block(tmp_path):
+    """Only the privacy block changes how a history ask over a column left unread is named."""
+    from fluid_build.profiler._stats import (
+        Request,
+        RequestColumn,
+        RequestHistory,
+        RequestTable,
+        load_backend,
+    )
+
+    built = library.contract()
+    for column in _card(built)["contract"]["schema"]:
+        if column["name"] == "branch_id":
+            column["type"] = "binary"
+    asked = Request(
+        contract_digest=None,
+        fractional_bits=16,
+        tables=(
+            RequestTable(
+                "card",
+                True,
+                (RequestColumn("member_id", "number"),),
+                history=RequestHistory(("branch_id",)),
+            ),
+        ),
+    )
+    for strict in (False, True):
+        result = runner.profile_exposes(
+            built,
+            [runner.ExposeSource("card", library.write(tmp_path / "c.ndjson", library.cards(MEMBERS)))],
+            backend=load_backend(),
+            request=asked,
+            strict=strict,
+        )  # fmt: skip
+        assert dict(result.not_measured)["history of card.branch_id"] == (
+            "it is not a column fluid profile reads"
+        )
 
 
 # -- review round 1 ---------------------------------------------------------------------------------
@@ -754,10 +868,9 @@ def test_a_relationship_that_names_a_list_is_never_a_crash(tmp_path):
     _card(built)["semantics"]["relationships"][0]["to"] = ["branch"]
     built = _with_block(_sensitive("branch.city"), built)
     assert set(_reasons(built)) == {("branch", "city")}
-    try:
-        _profile(tmp_path, built)
-    except runner.ProfileError:
-        pass
+    result = _profile(tmp_path, built)
+    assert [name for _, name, _ in result.relationships_left_out] == ["home_branch"]
+    assert "city" not in json.dumps(result.document, default=str)
 
 
 def test_the_start_of_a_first_version_is_withheld_with_the_validity_window_start():

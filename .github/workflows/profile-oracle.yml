@@ -1,9 +1,11 @@
 # Profile oracle — the exhaustive audits of a history's tracked columns: a categorical column
 # (tests/profiler/test_history_column_oracle.py) and a foreign key it follows
-# (tests/profiler/test_reference_follow_oracle.py).
+# (tests/profiler/test_reference_follow_oracle.py), and the seeded draws of a followed key at the
+# release's own budget (tests/profiler/test_reference_follow.py).
 #
-# The default test run holds the small universes of each audit. The full sets take about an hour,
-# so they run here instead: on a pull request that touches
+# The default test run holds the small universes of each audit. The full sets take hours of
+# runner time, so they run here instead, split into the shards that
+# tests/profiler/oracle_shards.txt names, each on its own runner: on a pull request that touches
 # the modules the audit judges, and on request. Not on a schedule, and not a required check.
 
 name: Profile oracle
@@ -12,26 +14,47 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - fluid_build/profiler/cell_suppression.py
       - fluid_build/profiler/history.py
       - fluid_build/profiler/references.py
       - fluid_build/profiler/runner.py
       - fluid_build/profiler/disclosure.py
       - tests/profiler/test_history_column_oracle.py
       - tests/profiler/test_reference_follow_oracle.py
+      - tests/profiler/test_reference_follow.py
+      - tests/profiler/oracle_shards.txt
       - .github/workflows/profile-oracle.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run on its old head.
+concurrency:
+  group: profile-oracle-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   oracle:
-    name: Full oracle universes
+    name: Full oracle universes (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Each shard's limit is three times the time its job took on this release (rounded up to five
+    # minutes, fifteen at least), above its longest universe's own mark (three times that
+    # universe's time), so a slow universe stops at its mark, with a stack, before the job does.
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {shard: 1, minutes: 80}
+          - {shard: 2, minutes: 65}
+          - {shard: 3, minutes: 35}
+          - {shard: 4, minutes: 35}
+          - {shard: 5, minutes: 35}
+          - {shard: 6, minutes: 15}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -54,7 +77,27 @@ jobs:
             echo "::warning::pip install -e .[dev,local] failed (attempt ${attempt}/3); retrying in 30s."
             sleep 30
           done
-      - name: Run every universe of the oracle
+      - name: Check that the shards name every universe once
         env:
           FLUID_PROFILE_ORACLE: full
-        run: python -m pytest tests/profiler/test_history_column_oracle.py tests/profiler/test_reference_follow_oracle.py -n 3 -q -p no:randomly
+        run: |
+          python -m pytest tests/profiler/test_history_column_oracle.py \
+            tests/profiler/test_reference_follow_oracle.py tests/profiler/test_reference_follow.py \
+            -m "" --collect-only -qq -p no:randomly \
+            | grep -E 'oracle\.py::|pins_no_small_count\[' | sort > collected.txt
+          grep -v '^#' tests/profiler/oracle_shards.txt | cut -d' ' -f2- | sort > listed.txt
+          if ! diff listed.txt collected.txt; then
+            echo "::error::tests/profiler/oracle_shards.txt must name each collected oracle test once."
+            exit 1
+          fi
+      - name: Run the universes of shard ${{ matrix.shard }}
+        env:
+          FLUID_PROFILE_ORACLE: full
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mapfile -t tests < <(awk -v shard="$SHARD" '$1 == shard { print $2 }' tests/profiler/oracle_shards.txt)
+          if [ "${#tests[@]}" -eq 0 ]; then
+            echo "::error::shard ${SHARD} names no test in tests/profiler/oracle_shards.txt."
+            exit 1
+          fi
+          python -m pytest "${tests[@]}" -n 4 -v --durations=0 -p no:randomly

@@ -179,6 +179,22 @@ class TestRefusals:
         assert "model-paths" in text and why in text
 
     @pytest.mark.parametrize(
+        "value, named",
+        [
+            ("{a: {b: {c: {d: [1, 2, 3]}}}}", "a mapping"),
+            ("[[1, 2], [3, 4]]", "a list"),
+            ("7", "an integer"),
+        ],
+    )
+    def test_a_value_that_is_not_text_is_named_by_its_type(
+        self, tmp_path: Path, value: str, named: str
+    ) -> None:
+        for key in ("model-paths", "target-path"):
+            text = _refusal(_project(tmp_path, f"name: p\n{key}: {value}\n"))
+            assert named in text and len(text) < 200
+            assert "'c'" not in text and "[1, 2" not in text
+
+    @pytest.mark.parametrize(
         "entry", ["\"{{ env_var('M', 'models') }}\"", '"{% if 1 %}models{% endif %}"']
     )
     def test_a_path_key_written_as_jinja(self, tmp_path: Path, entry: str) -> None:
@@ -321,6 +337,18 @@ class TestWhichBuildsBindAProject:
             ({"id": "t", "engine": ["dbt"]}, False),
             ({**DBT, "pattern": 3}, False),
             ({**DBT, "properties": ["sql"]}, False),
+            (
+                {**DBT, "pattern": 3, "execution": {"runtime": {"platform": "databricks"}}},
+                True,
+            ),
+            (
+                {
+                    **DBT,
+                    "properties": ["sql"],
+                    "execution": {"runtime": {"platform": "databricks"}},
+                },
+                True,
+            ),
             ({**DBT, "repository": 5}, False),
             ({**DBT, "repository": None}, False),
             ("not a build", False),

@@ -1030,10 +1030,13 @@ def _severity(
     enforcement: Optional[Mapping[str, Any]] = None,
     retention: Optional[Mapping[str, Any]] = None,
     alerts: Optional[Mapping[str, Any]] = None,
+    dbt_hint: str = "",
 ) -> Dict[str, Any]:
     """The shared drift grading, raised to CRITICAL by a missing table, reader, job,
     a workspace outside the declared region, a governance tag that is not there, a row
-    filter or column mask that is not bound, or an owner alert that would tell no one."""
+    filter or column mask that is not bound, or an owner alert that would tell no one.
+    ``dbt_hint`` (:func:`_dbt_not_null_hint`) is the first action: why a dbt-written table
+    lost a NOT NULL and where to declare it."""
     from fluid_build.cli.verify import assess_drift_severity
 
     severity = assess_drift_severity(
@@ -1043,6 +1046,9 @@ def _severity(
         mode_mismatches=diff["mode_mismatches"],
         region_match=True,
     )
+    dbt_actions = [dbt_hint[:1].upper() + dbt_hint[1:]] if dbt_hint else []
+    if dbt_actions:
+        severity = {**severity, "actions": [*dbt_actions, *severity.get("actions", [])]}
     reasons: List[str] = []
     actions: List[str] = []
     if missing_table:
@@ -1059,7 +1065,7 @@ def _severity(
         "symbol": "🔴",
         "remediation": "MANUAL_INTERVENTION_REQUIRED",
         "reason": "; ".join(([severity["reason"]] if already else []) + reasons),
-        "actions": (list(severity["actions"]) if already else []) + actions,
+        "actions": (list(severity["actions"]) if already else dbt_actions) + actions,
     }
 
 
@@ -1109,7 +1115,96 @@ def _add_failed_dimension_reasons(
         actions.append(retention["fix"])
 
 
-def _shape_dimensions(diff: Mapping[str, Any], full_name: str) -> Dict[str, Any]:
+#: dbt's page on model constraints, which a dbt-written table's NOT NULL depends on.
+DBT_CONSTRAINTS_DOCS = "https://docs.getdbt.com/reference/resource-properties/constraints"
+
+
+def _dbt_model_name(contract: Mapping[str, Any], table: Any, tables: Sequence[Any]) -> str:
+    """The dbt model that writes ``table``, as the job's tests find it
+    (``databricks_dbt_tests._model``): the dbt build's ``properties.model`` when that build
+    writes this one table of ``tables``, else the model named after the table (a build without
+    ``outputs`` writes every expose, each through its own model)."""
+    from fluid_build.util.contract import builds_writing_expose
+
+    builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+    for build in builds_writing_expose(table.expose_id, builds):
+        engine = str(build.get("engine") or "").strip().lower()
+        if engine != "dbt" and not engine.startswith("dbt-"):
+            continue
+        props = build.get("properties") if isinstance(build.get("properties"), Mapping) else {}
+        outputs = build.get("outputs") if isinstance(build.get("outputs"), list) else []
+        written = [
+            other
+            for other in tables
+            if any(b is build for b in builds_writing_expose(other.expose_id, builds))
+        ]
+        single = len(written) == 1
+        if props.get("model") and len(outputs) <= 1 and single:
+            return str(props["model"])
+    return str(table.full_name).rsplit(".", 1)[-1]
+
+
+def _dbt_not_null_hint(
+    contract: Mapping[str, Any], table: Any, diff: Any, tables: Sequence[Any]
+) -> Dict[str, str]:
+    """Why a table a dbt build writes lacks a NOT NULL the contract requires, and the dbt model
+    properties that keep it; ``{}`` for any other table or mismatch.
+
+    dbt's ``table`` materialization rebuilds the table from the model's SELECT, which carries no
+    NOT NULL, and the module leaves a dbt-written table's columns to dbt (``_DBT_OWNED``), so
+    nothing puts it back. dbt adds the constraint only under an enforced model contract, which
+    lists every column with its data type (dbt's constraints docs)."""
+    import yaml
+
+    from fluid_build.iac.providers.databricks import normalize_column_type
+
+    if not getattr(table, "dbt_written", False):
+        return {}
+    lost = [
+        str(m["field"])
+        for m in diff["mode_mismatches"]
+        if m.get("expected") == "required" and m.get("actual") == "nullable"
+    ]
+    if not lost:
+        return {}
+    model = _dbt_model_name(contract, table, tables)
+    columns: List[Dict[str, Any]] = []
+    for col in table.columns:
+        entry: Dict[str, Any] = {
+            "name": str(col["name"]),
+            "data_type": normalize_column_type(col.get("type")),
+        }
+        if col.get("nullable", True) is False:
+            entry["constraints"] = [{"type": "not_null"}]
+        columns.append(entry)
+    doc = {
+        "models": [{"name": model, "config": {"contract": {"enforced": True}}, "columns": columns}]
+    }
+    return {
+        "hint": f"a dbt build writes this table, and dbt rebuilds the table from the model's "
+        f"SELECT, so the NOT NULL on {', '.join(lost)} holds only when dbt model {model!r} "
+        f"declares it under an enforced contract ({DBT_CONSTRAINTS_DOCS})",
+        "dbt_model_yaml": yaml.dump(
+            doc, Dumper=_indented_dumper(), sort_keys=False, default_flow_style=False
+        ).rstrip("\n"),
+    }
+
+
+def _indented_dumper() -> Any:
+    import yaml
+
+    class _Indented(yaml.SafeDumper):
+        """Sequences indented under their key, as dbt's docs write a properties file."""
+
+        def increase_indent(self, flow: bool = False, indentless: bool = False) -> Any:
+            return super().increase_indent(flow, False)
+
+    return _Indented
+
+
+def _shape_dimensions(
+    diff: Mapping[str, Any], full_name: str, hint: Optional[Mapping[str, str]] = None
+) -> Dict[str, Any]:
     from fluid_build.cli._verify_dimensions import schema_dimensions
 
     return {
@@ -1117,6 +1212,7 @@ def _shape_dimensions(diff: Mapping[str, Any], full_name: str) -> Dict[str, Any]
         "constraints": {
             "status": "pass" if not diff["mode_mismatches"] else "fail",
             "mismatches": diff["mode_mismatches"],
+            **(hint or {}),
         },
         "location": {"status": "pass", "expected": full_name, "actual": full_name, "message": None},
     }
@@ -1199,7 +1295,8 @@ def verify_databricks_expose(
         }
 
     diff = _compare(_live_columns(live_table), declared)
-    dimensions = _shape_dimensions(diff, target)
+    hint = _dbt_not_null_hint(resolved, table, diff, tables)
+    dimensions = _shape_dimensions(diff, target, hint)
     try:
         access = _access_dimension(client, table)
         residency = _residency_dimension(client, table)
@@ -1254,6 +1351,7 @@ def verify_databricks_expose(
             enforcement=enforcement,
             retention=retention,
             alerts=alerts,
+            dbt_hint=hint.get("hint", ""),
         ),
         "dimensions": dimensions,
         "metadata": {

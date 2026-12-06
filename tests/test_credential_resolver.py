@@ -244,3 +244,45 @@ class TestBaseCredentialResolver:
         assert result == "my-project"
         mock_input.assert_called_once()
         mock_getpass.assert_not_called()
+
+
+class TestEnvironmentOnlyCredentials:
+    """``env_only_credentials`` limits the chain to the environment and the .env files."""
+
+    def _resolver(self, monkeypatch):
+        from fluid_build.credentials.resolver import BaseCredentialResolver
+
+        asked = []
+        monkeypatch.setattr(
+            BaseCredentialResolver, "_get_from_keyring", lambda self, key: asked.append("kr")
+        )
+        monkeypatch.setattr(
+            BaseCredentialResolver, "_get_from_secret_store", lambda self, key: asked.append("st")
+        )
+        monkeypatch.setattr(
+            BaseCredentialResolver, "_get_provider_default", lambda self, key, **kw: None
+        )
+
+        class R(BaseCredentialResolver):
+            def _get_suggestions(self, key):
+                return []
+
+        for name in ("PROBE_SECRET", "PROBEPROV_PROBE_SECRET", "PROBEPROV__PROBE_SECRET"):
+            monkeypatch.delenv(name, raising=False)
+        return R("probeprov"), asked
+
+    def test_without_the_context_the_chain_still_asks_keyring_and_store(self, monkeypatch):
+        resolver, asked = self._resolver(monkeypatch)
+        resolver.get_credential("probe_secret", required=False)
+        assert asked == ["kr", "st"]
+
+    def test_within_the_context_neither_is_asked_but_the_environment_is_read(self, monkeypatch):
+        from fluid_build.credentials.resolver import env_only_credentials
+
+        resolver, asked = self._resolver(monkeypatch)
+        monkeypatch.setenv("PROBEPROV_PROBE_SECRET", "from-env")
+        with env_only_credentials():
+            assert resolver.get_credential("probe_secret", required=False) == "from-env"
+            monkeypatch.delenv("PROBEPROV_PROBE_SECRET")
+            assert resolver.get_credential("probe_secret", required=False) is None
+        assert asked == []

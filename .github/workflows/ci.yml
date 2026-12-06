@@ -247,6 +247,17 @@ jobs:
           # distribution whose emitter differences are not what this tests.
           pip install "dbt-core<2" dbt-duckdb
 
+      # tests/fragments/test_compat_gate.py compares this checkout's output with the
+      # v0.24.0 release, extracted with `git archive`. The checkout is shallow, so the
+      # tag is not there and the gate used to skip on every leg. One leg fetches the
+      # tag alone (depth 1: its tree, no history) and makes the gate required, so a
+      # missing tag fails the leg instead of skipping it.
+      - name: Fetch the compatibility gate's release tag
+        if: matrix.python-version == '3.12'
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/tags/v0.24.0:refs/tags/v0.24.0
+          echo "FLUID_COMPAT_GATE_REQUIRED=1" >> "$GITHUB_ENV"
+
       # ── Tests (all Python versions, no coverage) ────────────────
       - name: Run tests
         run: |
@@ -707,7 +718,7 @@ jobs:
   profile-privacy:
     name: Profile release under differential privacy
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -721,7 +732,11 @@ jobs:
       - name: Run the profiler's tests with OpenDP
         env:
           FLUID_REQUIRE_OPENDP: "1"
-        run: python -m pytest tests/profiler -q -p no:randomly
+          # The tests that run the history release's audits at their full size: the default test
+          # run skips them (tests/profiler/_audits.py).
+          FLUID_PROFILE_AUDITS: "1"
+        # One worker per core, test by test, so no module chains its slow tests onto one worker.
+        run: python -m pytest tests/profiler -q -p no:randomly -n auto --dist load
 
   # ──────────────────────────────────────────────────────────────
   # fluid privacy-audit's membership inference check, with the [audit] extra

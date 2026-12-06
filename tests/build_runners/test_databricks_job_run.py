@@ -886,6 +886,44 @@ def test_rules_are_reported_when_a_later_task_fails(capsys) -> None:
     assert "✓ id_unique: PASS" in out and "task 'fluid_keys': key failed" in out
 
 
+UNREAD = "task 'dbt': its output could not be read (ConnectionError: connection reset)"
+
+
+def test_an_unread_output_after_a_success_is_said_not_blamed_on_dbt(capsys) -> None:
+    api = _Api(
+        [_run("TERMINATED", code="SUCCESS", tasks=[_task("SUCCESS")])],
+        fail={"runs/get-output": ConnectionError("connection reset")},
+    )
+    rc, out = _go_dq(api, capsys)
+    assert rc == 0, out
+    flat = " ".join(out.split())
+    assert UNREAD in flat and "the run page lists each rule" in flat
+    assert "dbt stopped before running them" not in flat
+    assert "Databricks run 77 succeeded" in flat
+
+
+def test_an_unread_output_when_a_later_task_fails_is_said_not_blamed_on_dbt(capsys) -> None:
+    keys = {**_task("RUN_EXECUTION_ERROR", run_id=79), "task_key": "fluid_keys"}
+    api = _Api(
+        [_run("TERMINATED", code="RUN_EXECUTION_ERROR", tasks=[_task("SUCCESS"), keys])],
+        fail={"runs/get-output": ConnectionError("connection reset")},
+    )
+    rc, out = _go_dq(api, capsys)
+    assert rc == 1
+    flat = " ".join(out.split())
+    assert UNREAD in flat and "the run page lists each rule" in flat
+    assert "dbt stopped before running them" not in flat
+
+
+def test_an_unread_output_without_rules_says_nothing_more(capsys) -> None:
+    api = _Api(
+        [_run("TERMINATED", code="SUCCESS", tasks=[_task("SUCCESS")])],
+        fail={"runs/get-output": ConnectionError("connection reset")},
+    )
+    rc, out = _go(api, capsys)
+    assert rc == 0 and "could not be read" not in out and "contract rules" not in out
+
+
 def test_a_contract_without_rules_reports_none(capsys) -> None:
     api = _Api(
         [_run("TERMINATED", code="SUCCESS", tasks=[_task("SUCCESS")])],

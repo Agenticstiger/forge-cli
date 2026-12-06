@@ -60,9 +60,13 @@ _PROJECT_YAML = frozenset(
     {"dbt_project.yml", "packages.yml", "dependencies.yml", "package-lock.yml", "selectors.yml"}
 )
 #: dbt's own line for a finished test: ``12 of 20 PASS name``, ``FAIL 3 name``, ``WARN 1``,
-#: ``ERROR name``, ``SKIP test name`` (``format_fancy_output_line``, dbt-core).
+#: ``ERROR name``, ``SKIP test name`` (``LogTestResult`` and ``SkippingDetails``, dbt-core), padded
+#: by ``format_fancy_output_line``: a space, dots up to the printer width, then ``[STATUS]``. The
+#: name must be followed by that padding, so a line about another node, which carries more words
+#: (``ERROR creating sql table model s.x``, ``SKIP relation s.x``, ``PASS freshness of s.x``), is
+#: never read as a test's.
 _RESULT_RE = re.compile(
-    r"\b\d+ of \d+ (PASS|FAIL|WARN|ERROR|SKIP)(?: (\d+))?(?: (?:test|relation))? ([0-9A-Za-z_]+)"
+    r"\b\d+ of \d+ (PASS|FAIL|WARN|ERROR|SKIP)(?: (\d+))?(?: test)? ([0-9A-Za-z_]+)(?= +[.\[])"
 )
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -107,6 +111,14 @@ def written_tables(build: Mapping[str, Any], builds: Sequence[Any], tables: Sequ
     ]
 
 
+def runs_rules(contract: Mapping[str, Any], tables: Sequence[Any]) -> bool:
+    """Whether the build that writes ``tables`` runs contract rules as dbt tests: then a Git
+    source is refused for it (:func:`compile_tests`), since no file can be added to a
+    checkout."""
+    exposures = [table.exposure for table in tables]
+    return bool(has_rules(exposures) or _invariant_rules(contract, exposures))
+
+
 def compile_tests(
     contract: Mapping[str, Any],
     build: Mapping[str, Any],
@@ -125,7 +137,7 @@ def compile_tests(
     out = CompiledTests()
     exposures = [table.exposure for table in tables]
     invariants = _invariant_rules(contract, exposures)
-    if not has_rules(exposures) and not invariants:
+    if not has_rules(exposures) and not invariants:  # as runs_rules
         return out
     rules = read_rules(contract, exposures)
     out.refusals.extend(_invariant_refusals(invariants, tables, where))
@@ -578,7 +590,13 @@ def _model(
                 f"{where} writes expose {table.expose_id!r} with model {model!r}, but the "
                 f"build's selection ({' '.join(selectors)!r}) leaves the model out, so dbt "
                 "would never run the tests of its contract rules.",
-                f"Select the model: properties.select: [{model!r}] (or properties.model).",
+                (
+                    f"Add {model!r} to properties.select, or drop properties.select."
+                    if named
+                    else f"Set properties.model to {model!r} (a hybrid-reference build "
+                    f"requires it), and add {model!r} to properties.select or drop "
+                    "properties.select."
+                ),
             )
         )
         return None

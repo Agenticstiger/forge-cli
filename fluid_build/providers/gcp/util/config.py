@@ -13,7 +13,25 @@ Handles project/region resolution from various sources:
 """
 
 import os
-from typing import Optional, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator, Optional, Tuple
+
+#: Set by :func:`no_adc_lookup`: an offline caller (``fluid plan``'s check of the OpenTofu
+#: module) must not let a missing project send the resolver to the credential files or the
+#: metadata server.
+_NO_ADC: ContextVar[bool] = ContextVar("fluid_gcp_no_adc", default=False)
+
+
+@contextmanager
+def no_adc_lookup() -> Iterator[None]:
+    """Within the block, a project the explicit value and the environment do not give is
+    unresolved (``ValueError``) instead of read from Application Default Credentials."""
+    token = _NO_ADC.set(True)
+    try:
+        yield
+    finally:
+        _NO_ADC.reset(token)
 
 
 def resolve_project_and_region(
@@ -44,7 +62,7 @@ def resolve_project_and_region(
         )
 
     # Try to get from ADC if still not found
-    if not resolved_project:
+    if not resolved_project and not _NO_ADC.get():
         try:
             resolved_project = _get_adc_project()
         except Exception:

@@ -29,10 +29,13 @@ the bytes it was reviewed against. It is part of the plan body, under
 
 A plan made from a bundle that packs dbt projects also carries
 ``dbtProjects``: each build's project files and their merkle root, read from
-the bundle's MANIFEST (:func:`dbt_projects_record`). It is part of the plan
-body, so ``planDigest`` binds the tree, and :func:`verify_plan_binding`
-refuses a record that is not the bundle's. ``fluid apply`` then compares the
-checkout with it before anything runs (``cli/apply.py``).
+the bundle's MANIFEST (:func:`dbt_projects_record`). A plan made straight from a
+contract file carries one too: ``fluid plan`` reads each dbt build's project in the
+checkout (``collect_plan_projects``), and a build it cannot bind is recorded as
+``{"unbound": <why>}``. It is part of the plan body, so ``planDigest`` binds the
+tree, and :func:`verify_plan_binding` refuses a bundle plan's record that is not
+the bundle's. ``fluid apply`` then compares the checkout with it before anything
+runs (``cli/apply.py``).
 
 Two design decisions baked into the digest algorithm:
 
@@ -437,14 +440,16 @@ def inject_digests(
         out[PACKET_DIGEST_FIELD] = packet_digest(bundle_path)
     else:
         out.pop(PACKET_DIGEST_FIELD, None)
-    # The dbt projects the bundle packs, bound under planDigest. Read after
-    # ``read_bundle_digest`` has verified the MANIFEST; only a bundle binds them,
-    # so a raw plan carries no record.
-    record = dbt_projects_record(bundle_path) if bundle_path else {}
-    if record:
-        out[DBT_PROJECTS_FIELD] = record
-    else:
-        out.pop(DBT_PROJECTS_FIELD, None)
+    # The dbt projects, bound under planDigest. A bundle's come from its MANIFEST,
+    # read after ``read_bundle_digest`` has verified it. A plan with no bundle keeps
+    # the record ``fluid plan`` made from the checkout (re-binding after a later
+    # mutation must not lose it, and must not read the checkout again).
+    if bundle_path:
+        record = dbt_projects_record(bundle_path)
+        if record:
+            out[DBT_PROJECTS_FIELD] = record
+        else:
+            out.pop(DBT_PROJECTS_FIELD, None)
     # bindingMode (J6): make the raw-vs-bound decision explicit and
     # tamper-evident. It is NOT a digest field, so it IS folded into
     # planDigest below — an attacker who blanks ``bundleDigest`` to skip
@@ -551,9 +556,10 @@ def verify_plan_binding(
        plan carrying one is a ``"binding-mode-mismatch"``.
 
     4. A bound plan's ``dbtProjects`` must be the record of the dbt projects the
-       bundle packs (none when it packs none), else ``"bundle-mismatch"``; a raw
-       plan carrying one is a ``"binding-mode-mismatch"``. The checkout itself is
-       compared by ``fluid apply`` (it needs the project on disk).
+       bundle packs (none when it packs none), else ``"bundle-mismatch"``. A raw
+       plan's record is whatever ``fluid plan`` read from its checkout, covered by
+       ``planDigest``. The checkout itself is compared by ``fluid apply`` (it
+       needs the project on disk).
 
     Called from ``cli/apply.py`` before any provider DDL.
     """
@@ -675,15 +681,9 @@ def _verify_packet_digest(plan: Dict[str, Any], bundle_path: Optional[Path]) -> 
 
 
 def _verify_dbt_projects_record(plan: Dict[str, Any], bundle_path: Optional[Path]) -> None:
-    """A bound plan's ``dbtProjects`` is the record of its bundle's; a raw plan has none."""
+    """A bound plan's ``dbtProjects`` is the record of its bundle's; a raw plan's is its own."""
     recorded = plan.get(DBT_PROJECTS_FIELD) or {}
     if bundle_path is None:
-        if recorded:
-            raise PlanBindingError(
-                "binding-mode-mismatch",
-                "plan.json is a raw plan (no bundleDigest) but carries dbtProjects; only a "
-                "plan made from a bundle binds dbt projects. Re-run ``fluid plan``.",
-            )
         return
     bundled = dbt_projects_record(bundle_path)
     if recorded != bundled:

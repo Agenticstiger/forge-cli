@@ -1239,13 +1239,13 @@ def _persist_dbt_run_record(
 def _check_bound_project(build_id: str, project_dir: Path) -> None:
     """Refuse to run dbt on a project whose files are not the ones this ``fluid apply`` bound.
 
-    ``fluid apply`` compared the checkout with the copy the bundle packs before
-    anything ran (``cli/apply.py::_bind_dbt_projects``) and set the bound files for
-    the run. This compares the exact directory dbt is about to read, now: a file
-    changed while the apply provisioned, a project found elsewhere than the gate
-    found it, or a project the bundle did not pack at all, is refused with the
-    gate's event. Nothing is bound outside a ``fluid apply`` of a bundle that
-    packs dbt projects, and then nothing is checked.
+    ``fluid apply`` compared the checkout with the files its bundle packs, or the
+    ones ``fluid plan`` recorded, before anything ran (``cli/apply.py``) and set the
+    bound files for the run. This compares the exact directory dbt is about to read,
+    now: a file changed while the apply provisioned, a project found elsewhere than
+    the gate found it, or a project nothing binds at all, is refused with the gate's
+    event. Nothing is bound outside a ``fluid apply`` of a bundle that packs dbt
+    projects or of a plan that records some, and then nothing is checked.
     """
     from .project_files import binding_active, bound_project, check_project
 
@@ -1253,25 +1253,48 @@ def _check_bound_project(build_id: str, project_dir: Path) -> None:
         return
     bound = bound_project(build_id)
     if bound is None:
-        error = (
-            f"build {build_id!r} runs the dbt project at {project_dir}, which the bundle this "
-            "apply binds does not pack (a repository fluid bundle reads as a Git source is "
-            "not packed). dbt did not run. Name the project's directory in repository, then "
-            "re-run ``fluid bundle`` and ``fluid plan``."
-        )
+        error, kind = _unbound_project_error(build_id, project_dir)
     else:
-        problem = check_project(project_dir, bound.files)
+        problem = check_project(project_dir, bound.files, ignore_hidden=bound.ignore_hidden)
         if problem is None:
             return
-        error = (
-            f"the dbt project of build {build_id!r} at {project_dir} differs from the copy "
-            f"{bound.bundle} packs: {problem}. dbt did not run. Re-run ``fluid bundle`` and "
-            "``fluid plan`` to bind the files as they are now, or restore them."
-        )
+        if bound.source == "plan":
+            kind = "dbt-project-changed"
+            error = (
+                f"the dbt project of build {build_id!r} at {project_dir} changed since fluid "
+                f"plan bound it: {problem}. dbt did not run. Re-run ``fluid plan`` to bind "
+                "the files as they are now, or restore them."
+            )
+        else:
+            kind = "bundle-mismatch"
+            error = (
+                f"the dbt project of build {build_id!r} at {project_dir} differs from the "
+                f"copy {bound.bundle} packs: {problem}. dbt did not run. Re-run ``fluid "
+                "bundle`` and ``fluid plan`` to bind the files as they are now, or restore "
+                "them."
+            )
     from fluid_build._contract_loader import CLIError
 
-    raise CLIError(
-        1, "apply_plan_digest_bundle_mismatch", {"kind": "bundle-mismatch", "error": error}
+    raise CLIError(1, f"apply_plan_digest_{kind.replace('-', '_')}", {"kind": kind, "error": error})
+
+
+def _unbound_project_error(build_id: str, project_dir: Path) -> Tuple[str, str]:
+    """``(message, kind)`` for a dbt build the running apply binds nothing for."""
+    from .project_files import any_bound_from_plan
+
+    if any_bound_from_plan():
+        return (
+            f"build {build_id!r} runs the dbt project at {project_dir}, which the plan this "
+            "apply binds does not bind. dbt did not run. Name the project's directory in "
+            "repository, then re-run ``fluid plan`` and apply that plan.",
+            "dbt-project-unbound",
+        )
+    return (
+        f"build {build_id!r} runs the dbt project at {project_dir}, which the bundle this "
+        "apply binds does not pack (a repository fluid bundle reads as a Git source is "
+        "not packed). dbt did not run. Name the project's directory in repository, then "
+        "re-run ``fluid bundle`` and ``fluid plan``.",
+        "bundle-mismatch",
     )
 
 

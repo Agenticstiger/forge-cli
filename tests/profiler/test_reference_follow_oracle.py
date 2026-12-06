@@ -400,48 +400,52 @@ def _audit_universe(universe: Universe, monkeypatch: pytest.MonkeyPatch) -> None
     )
 
 
+@needs_full
+@pytest.mark.timeout(60)
 def test_o0_a_followed_key_pins_no_named_count_or_bin_over_members_of_one_branch(monkeypatch):
     _audit_universe(UNIVERSES[0], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(1080)
 def test_o1_a_followed_key_pins_no_named_count_or_bin(monkeypatch):
     _audit_universe(UNIVERSES[1], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(1740)
 def test_o2_a_followed_key_pins_no_named_count_or_bin(monkeypatch):
     _audit_universe(UNIVERSES[2], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(2880)
 def test_o3_a_followed_key_pins_no_named_count_over_chains_of_three(monkeypatch):
     _audit_universe(UNIVERSES[3], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(4320)
 def test_o4_a_followed_key_pins_no_named_count_on_the_production_bins(monkeypatch):
     _audit_universe(UNIVERSES[4], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(1440)
 def test_o5_a_followed_key_pins_no_named_count_under_a_larger_rule(monkeypatch):
     _audit_universe(UNIVERSES[5], monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(1440)
 def test_o7_a_followed_key_publishes_and_pins_no_named_count_where_zeros_are_not_disclosive(
     monkeypatch,
 ):
     _audit_universe(UNIVERSES[6], monkeypatch)
 
 
+@needs_full
+@pytest.mark.timeout(120)
 def test_o8_a_followed_key_pins_no_named_count_in_tables_of_four_rows_and_the_mutant_does(
     monkeypatch,
 ):

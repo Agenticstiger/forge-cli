@@ -1130,14 +1130,172 @@ def _verify_plan_digests(
                 lambda: resolve_source_contract(args.contract, plan_data=plan_data),
                 "the plan",
             )
+        else:
+            _bind_contract_plan_dbt_projects(plan_data, args, logger)
     except PlanBindingError as exc:
-        # ``exc.kind`` is either ``bundle-mismatch`` or ``plan-tamper``.
+        # ``exc.kind`` is a ``PlanBindingError`` kind: ``bundle-mismatch``, ``plan-tamper``,
+        # ``dbt-project-unbound``, ``dbt-project-missing``, ``dbt-project-changed``, ...
         # Surface it as the stable event field so CI log parsers can match.
         raise CLIError(
             1,
             f"apply_plan_digest_{exc.kind.replace('-', '_')}",
             context={"kind": exc.kind, "error": str(exc)},
         )
+
+
+#: The dbt project kinds a dry run warns about instead of refusing.
+_DRY_RUN_DBT_PROJECT_KINDS = ("dbt-project-unbound", "dbt-project-missing", "dbt-project-changed")
+
+
+def _bind_contract_plan_dbt_projects(
+    plan_data: Dict[str, Any], args, logger: logging.Logger
+) -> None:
+    """The dbt half of the gate for a plan made from a contract file: the files
+    ``fluid plan`` recorded (:func:`_bind_plan_dbt_projects`).
+
+    A dry run runs no dbt and uploads nothing, and the documented journey makes the
+    dbt project after the plan, so it warns. A real apply refuses, whatever its mode.
+    """
+    from fluid_build._contract_loader import resolve_source_contract
+
+    from ..forge.core.plan_digest import PlanBindingError
+
+    try:
+        _bind_plan_dbt_projects(
+            plan_data,
+            lambda: resolve_source_contract(args.contract, plan_data=plan_data),
+        )
+    except PlanBindingError as exc:
+        if not (getattr(args, "dry_run", False) and exc.kind in _DRY_RUN_DBT_PROJECT_KINDS):
+            raise
+        logger.warning(
+            "dry run: a real apply of this plan refuses its dbt project (%s): %s",
+            exc.kind,
+            exc,
+        )
+
+
+def _bind_plan_dbt_projects(
+    plan_data: Dict[str, Any], locate: Callable[[], Tuple[Optional[Path], str]]
+) -> None:
+    """The dbt half of the binding for a plan made from a contract file.
+
+    ``fluid plan`` recorded, under ``planDigest``, the files each dbt build of the
+    contract reads (``dbtProjects``), or why it could not (``{"unbound": why}``).
+    Every dbt build of the plan's own contract must have a bound record, its project
+    must be where the dbt runner will read it (``locate`` returns the source contract
+    the runner anchors at), and the files dbt reads there must be the recorded ones.
+    A record for a build that is no dbt build of the contract is refused, and a
+    contract with no dbt build and no record binds nothing and looks nothing up.
+    Raises :class:`PlanBindingError` (``dbt-project-unbound``, ``dbt-project-missing``
+    or ``dbt-project-changed``) naming paths, never file contents.
+
+    The bound files are then set for this run, so the dbt runner checks the
+    directory it is about to run again, just before dbt starts.
+    """
+    from fluid_build.build_runners.dbt.project_files import (
+        BoundProject,
+        binds_dbt_project,
+        check_project,
+        set_bound_projects,
+        unnamed_dbt_builds,
+    )
+    from fluid_build.build_runners.dbt.runner import resolve_dbt_project_path
+    from fluid_build.util.contract import is_databricks_job_build
+
+    from ..forge.core.bundle import merkle_root
+    from ..forge.core.plan_digest import DBT_PROJECTS_FIELD, PlanBindingError
+
+    contract = plan_data.get("contract")
+    builds = {
+        build.get("id"): build
+        for build in (contract.get("builds") if isinstance(contract, dict) else None) or []
+        if isinstance(build, dict) and isinstance(build.get("id"), str)
+    }
+    unnamed = unnamed_dbt_builds(contract if isinstance(contract, dict) else {})
+    if unnamed:
+        raise PlanBindingError(
+            "dbt-project-unbound",
+            f"builds[{unnamed[0]}] is a dbt build with no id, so plan.json cannot bind its "
+            "project. Give it an id, re-run ``fluid plan`` and apply that plan.",
+        )
+    dbt_builds = sorted(i for i, b in builds.items() if binds_dbt_project(b))
+    record = plan_data.get(DBT_PROJECTS_FIELD)
+    record = record if isinstance(record, dict) else {}
+    if not dbt_builds and not record:
+        return
+    retry = "Re-run ``fluid plan`` and apply that plan."
+    files_of: Dict[str, Dict[str, str]] = {}
+    for build_id in dbt_builds:
+        entry = record.get(build_id)
+        if entry is None:
+            raise PlanBindingError(
+                "dbt-project-unbound",
+                f"plan.json binds no dbt project for build {build_id!r}: it was made before "
+                f"fluid plan bound dbt projects. {retry}",
+            )
+        if isinstance(entry, dict) and isinstance(entry.get("unbound"), str):
+            raise PlanBindingError(
+                "dbt-project-unbound",
+                f"fluid plan could not bind the dbt project of build {build_id!r}: "
+                f"{entry['unbound']}. Fix that, re-run ``fluid plan`` and apply that plan.",
+            )
+        files = entry.get("files") if isinstance(entry, dict) else None
+        if (
+            not isinstance(files, dict)
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items())
+            or entry.get("digest") != merkle_root(files)
+        ):
+            raise PlanBindingError(
+                "dbt-project-unbound",
+                f"the dbt project record of build {build_id!r} in plan.json is not a file "
+                f"list with its digest. {retry}",
+            )
+        files_of[build_id] = files
+    for build_id in sorted(record):
+        if build_id not in files_of:
+            raise PlanBindingError(
+                "dbt-project-changed",
+                f"plan.json binds a dbt project for build {build_id!r}, which is not a dbt "
+                "build of the contract it carries. Re-run ``fluid plan``.",
+            )
+    anchor, why = locate()
+    bound: Dict[str, BoundProject] = {}
+    for build_id, files in sorted(files_of.items()):
+        if anchor is None:
+            raise PlanBindingError(
+                "dbt-project-missing",
+                f"plan.json binds the dbt project of build {build_id!r}, and the checkout "
+                f"to check it against cannot be found: plan.json {why}. Run ``fluid apply`` "
+                "in the checkout ``fluid plan`` ran in.",
+            )
+        build = builds[build_id]
+        project = resolve_dbt_project_path(anchor, dict(build))
+        if project is None:
+            raise PlanBindingError(
+                "dbt-project-missing",
+                f"build {build_id!r}: no dbt_project.yml for repository "
+                f"{build.get('repository', './')!r} from {anchor.parent}, or it is outside "
+                "the contract's workspace. Run ``fluid apply`` in the checkout ``fluid plan`` "
+                "ran in, or restore the project.",
+            )
+        databricks_job = is_databricks_job_build(build)
+        problem = check_project(project, files, ignore_hidden=databricks_job)
+        if problem is not None:
+            raise PlanBindingError(
+                "dbt-project-changed",
+                f"the dbt project of build {build_id!r} at {project} changed since fluid "
+                f"plan: {problem}. Re-run ``fluid plan`` to bind the files as they are now, "
+                "or restore them.",
+            )
+        bound[build_id] = BoundProject(
+            build_id=build_id,
+            files=dict(files),
+            bundle="plan.json",
+            source="plan",
+            ignore_hidden=databricks_job,
+        )
+    set_bound_projects(bound)
 
 
 def _bind_dbt_projects(
