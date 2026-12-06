@@ -1412,6 +1412,7 @@ def _run_contract_rules(
 
         # --- The owner's privacy rules for a release (0.7.7) ------------------
         _privacy_check(validation_result, contract, args, logger)
+        _distortion_family_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
@@ -1473,6 +1474,44 @@ def _privacy_check(
         validation_result.is_valid = False
         if args.verbose:
             info(logger, f"Privacy policy check failed: {type(exc).__name__}")
+
+
+def _distortion_family_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """One warning for each ``scale``, ``shift`` or ``permute`` rule that names no family.
+
+    A family left unnamed takes its key from its smallest distorted column, so a rule added or
+    removed elsewhere can re-key the release. Read from the raw contract: no masking import.
+    """
+    warnings: List[str] = []
+    for expose in contract.get("exposes") or []:
+        if not isinstance(expose, dict):
+            continue
+        privacy = (expose.get("policy") or {}).get("privacy") or {}
+        rules = privacy.get("masking") if isinstance(privacy, dict) else None
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict) or rule.get("strategy") not in (
+                "scale",
+                "shift",
+                "permute",
+            ):
+                continue
+            params = rule.get("params")
+            if not (isinstance(params, dict) and params.get("family")):
+                warnings.append(
+                    f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
+                    f"{rule.get('column')} ({rule.get('strategy')}) names no params.family; "
+                    "name the family to keep its parameters across edits of the contract"
+                )
+    if warnings:
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_privacy",
+            [],
+            warnings,
+            [],
+            anchor="exposes",
+        )
 
 
 def _privacy_tie_notes(contract: Dict[str, Any]) -> List[str]:

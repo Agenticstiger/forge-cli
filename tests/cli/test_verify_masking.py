@@ -272,14 +272,16 @@ def _levels(contract: Path, rules: List[Dict[str, Any]]) -> None:
     contract.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
-def test_scale_and_shift_are_reported_as_kept_type(contract: Path) -> None:
+def test_scale_and_shift_are_reported_as_not_checkable_from_the_data(contract: Path) -> None:
     _levels(contract, [{"column": "id", "strategy": "scale"}])
     _land(contract, _treated())
 
     assert _verify(contract, "--strict") == 0
     (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
-    assert entry["strategy"] == "scale" and entry["status"] == "pass"
-    assert "keeps the column's type" in entry["message"]
+    assert entry["strategy"] == "scale" and entry["status"] == "info"
+    assert entry["status"] != "pass"
+    assert "not checkable from the data" in entry["message"]
+    assert "verified" not in entry["message"]
 
 
 def test_permuted_values_that_are_declared_levels_or_placeholders_pass(contract: Path) -> None:

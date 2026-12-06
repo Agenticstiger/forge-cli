@@ -13,7 +13,7 @@ not is counted, and one is enough to fail the dimension, CRITICAL, so
 DuckDB runner, a dbt model, or a hand-copied file.
 
 ``scale`` and ``shift`` keep the column's type and have no value shape: the column is
-reported as kept-type and the schema dimensions compare its type. ``permute`` relabels a
+reported at ``info`` level as not checkable from the data, never as a pass. ``permute`` relabels a
 column's declared levels, so every non-null value must be a declared level (an ``enum(...)``
 type's or a ``validationRules`` enum's) or one of the column's placeholders; the values that
 are not are counted, and one is CRITICAL.
@@ -90,12 +90,13 @@ def _unchecked(
         if rule.strategy != "permute":
             return _entry(
                 rule,
-                status="pass",
-                offending=0,
+                status="info",
+                offending=None,
                 non_null=None,
                 message=(
-                    f"{rule.strategy} keeps the column's type, which the schema dimensions "
-                    "compare; there is no value shape to check"
+                    f"not checkable from the data: {rule.strategy} keeps the column's type and "
+                    "leaves no value shape, so a distorted file reads like an untouched one; "
+                    "the run record of the landing says whether it was applied"
                 ),
             )
         if not levels:
@@ -137,7 +138,11 @@ def dimension(
         return {"status": bad, "columns": [], "message": f"masking rules unreadable: {problem}"}
     failed = [e for e in entries if e["status"] == "fail"]
     if not failed:
-        checked = ", ".join(f"{e['column']} ({e['strategy']})" for e in entries)
+        checked = ", ".join(
+            f"{e['column']} ({e['strategy']})" for e in entries if e["status"] != "info"
+        )
+        if not checked:
+            checked = "none of the columns can be checked from the data"
         return {
             "status": ok,
             "columns": list(entries),

@@ -2386,7 +2386,7 @@
                   },
                   "strategy": {
                     "type": "string",
-                    "description": "hash: lowercase hex SHA-256 of salt || value, deterministic so joins work (64 hex characters). mask: every character but the first params.keepFirst and the last params.keepLast replaced by '*', length preserved. tokenize: HMAC-SHA256 token, 32 hex characters, the token the tokenize_pii preLand hook makes. encrypt: AES-GCM, written as 'aesgcm:v1:' + base64url(nonce || ciphertext || tag) with the column name as associated data; reversible with the key, not deterministic. k_anonymity: accepted by the schema but refused at landing: it is a property of a whole table over its quasi-identifiers, not of one value. scale: a number (an integer, a decimal of at most 28 digits or a float) multiplied by a factor drawn from the secret, rounded to the column's scale; the type is kept. shift: a date or timestamp moved by a number of whole days drawn from the secret; the type is kept. permute: the column's declared levels (an enum type's or a validationRules enum's) relabelled by a permutation drawn from the secret; the type is kept. Each distortion is keyed by a secret read from params.secretEnv or params.secretKeyring, shares one parameter with the columns the contract's rules relate to it (its family, or the one params.family names), and recomputes the derived columns and summaries it forces. Nothing records a parameter: a run records the strategy, the column and the family.",
+                    "description": "hash: lowercase hex SHA-256 of salt || value, deterministic so joins work (64 hex characters). mask: every character but the first params.keepFirst and the last params.keepLast replaced by '*', length preserved. tokenize: HMAC-SHA256 token, 32 hex characters, the token the tokenize_pii preLand hook makes. encrypt: AES-GCM, written as 'aesgcm:v1:' + base64url(nonce || ciphertext || tag) with the column name as associated data; reversible with the key, not deterministic. k_anonymity: accepted by the schema but refused at landing: it is a property of a whole table over its quasi-identifiers, not of one value. scale: a number (an integer, a decimal of at most 28 digits or a float) multiplied by a factor drawn from the secret, which moves it by 5 % to 15 % before rounding to the column's scale; a value whose change is below the column's rounding unit stays as it is (small integers); the type is kept. shift: a date or timestamp moved by a number of whole days drawn from the secret; when any date or timestamp column of an expose is shifted, every one of that expose is, by the same offset (a contributor's own offset with policy.privacy.contributorKey); the type is kept. permute: the column's declared levels (an enum type's or a validationRules enum's) relabelled by a permutation drawn from the secret; the type is kept. Each distortion is keyed by a secret read from params.secretEnv or params.secretKeyring, shares one parameter with the columns the contract's rules relate to it (its family, or the one params.family names), and recomputes the derived columns and summaries it forces. Nothing records a parameter: a run records the strategy, the column and the family.",
                     "enum": [
                       "mask",
                       "hash",
@@ -2431,7 +2431,7 @@
                       "family": {
                         "type": "string",
                         "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
-                        "description": "scale, shift and permute only. A name that gives the columns carrying it one parameter, where no rule relates them. Columns the contract's rules relate already share one; two names in one such family are refused."
+                        "description": "scale, shift and permute only. A name that gives the columns carrying it one parameter, where no rule relates them. Columns the contract's rules relate already share one; two names in one such family are refused. Name the family to keep its parameters across edits of the contract: a family left unnamed takes its key from its smallest distorted column, which a rule added or removed elsewhere can change."
                       },
                       "secretEnv": {
                         "type": "string",
@@ -2449,28 +2449,28 @@
                         "minimum": 5,
                         "maximum": 99,
                         "default": 5,
-                        "description": "scale only. The least a value moves, in percent. May widen the default band, never narrow it. Must be below maxPercent."
+                        "description": "scale only. The least a value moves, in percent. The band may widen and never narrow: this is at least 5, maxPercent is at least 15, and maxPercent minus minPercent is at least 10 percentage points."
                       },
                       "maxPercent": {
                         "type": "number",
                         "minimum": 15,
                         "exclusiveMaximum": 100,
                         "default": 15,
-                        "description": "scale only. The most a value moves, in percent. May widen the default band, never narrow it. Must be above minPercent."
+                        "description": "scale only. The most a value moves, in percent. The band may widen and never narrow: this is at least 15, and maxPercent minus minPercent is at least 10 percentage points."
                       },
                       "minDays": {
                         "type": "integer",
                         "minimum": 3,
                         "maximum": 3649,
                         "default": 3,
-                        "description": "shift only. The fewest days a date moves. May widen the default band, never narrow it. Must be below maxDays."
+                        "description": "shift only. The fewest days a date moves. The band may widen and never narrow: this is at least 3, maxDays is at least 60, and maxDays minus minDays is at least 57 days."
                       },
                       "maxDays": {
                         "type": "integer",
                         "minimum": 60,
                         "maximum": 3650,
                         "default": 60,
-                        "description": "shift only. The most days a date moves. May widen the default band, never narrow it. Must be above minDays."
+                        "description": "shift only. The most days a date moves. The band may widen and never narrow: this is at least 60, and maxDays minus minDays is at least 57 days."
                       }
                     }
                   },
@@ -2490,7 +2490,7 @@
               "minItems": 1,
               "maxItems": 8,
               "uniqueItems": true,
-              "description": "Columns of this expose that name the party a record belongs to. A scale rule draws one factor per contributor, so every record of a contributor moves the same way and its trend over time survives while its level is hidden.",
+              "description": "Columns of this expose that name the party a record belongs to. A scale rule draws one factor per contributor and a shift rule one offset per contributor, so every record of a contributor moves the same way and its trend over time survives while its level is hidden.",
               "items": {
                 "type": "string"
               }

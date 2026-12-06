@@ -188,15 +188,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
   applies every masking rule to records already held, measures the contract's rules before and
   after, refuses the write naming a rule that held and now fails, and writes
-  `masking.json`. `fluid verify` reports `scale` and `shift` columns as kept-type and counts
-  the values of a `permute` column that are not a declared level. A run records the strategy,
+  `masking.json`. `fluid verify` counts the values of a `permute` column that are not a
+  declared level. A run records the strategy,
   the column and the family, never a factor, an offset, a permutation or the secret.
-  By default every `scale` value moves by 5 % to 15 % and every `shift` date by 3 to 60 days;
-  `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands and never narrow
-  them, and the columns of one family state one band. A landing with several streams describes
+  By default a `scale` factor moves a value by 5 % to 15 % before rounding, and a value whose
+  change is below the column's rounding unit stays as it is (small integers); every `shift` date
+  moves by 3 to 60 days. When any date or timestamp column of an expose is shifted, every one
+  of that expose is, by the same offset (with `contributorKey`, a contributor's own offset). A
+  column a `derive` or an equality `check` (`column = expression`) ties to a distorted one is
+  recomputed from the distorted inputs; a `check`, `when` or summary `filter` that relates a
+  distorted column to another column of its class that is neither distorted nor recomputed
+  refuses the run before any write, and so does a `permute` column a rule compares by order or
+  with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
+  and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
+  columns of one family state one band. A family left without `params.family` takes its key
+  from its smallest distorted column, so `fluid validate` warns once per such rule: name the
+  family to keep its parameters across edits of the contract. A landing reads the secret of and
+  plans only the families that touch the expose it writes, measures the expose's own rules on
+  the source and on the distorted records before the first file is written, fails the run when
+  a row bound for the dead-letter queue cannot be distorted, and never puts an engine message
+  that could hold a distorted value in the run record. A landing with several streams describes
   every stream before the first one lands, so a column a rule cannot take refuses the run
-  before any file is written. The redaction of logs and run records masks `distortion_key`
-  and `distortionKey` in assignments, YAML and mappings.
+  before any file is written. `fluid mask` writes every expose a distortion forces it to write
+  (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
+  lists every rule it applied and, per scaled column, how many non-null values came back
+  unchanged (a count only), and lists the rules it could not measure with their reason.
+  `fluid verify` reports `scale` and `shift` columns as not checkable from the data. The
+  redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
+  YAML and mappings.
 
 - **An example Databricks contract, `examples/databricks-unity-catalog/`.** One Unity Catalog
   table with a reader group. Its README names the environment it needs (`DATABRICKS_HOST`, a
