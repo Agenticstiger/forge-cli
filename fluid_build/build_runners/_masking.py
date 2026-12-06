@@ -352,11 +352,10 @@ class MaskingRule:
             ]
             but = " and ".join(k for k in kept if k)
             return f"'{MASK_CHAR}' in place of every character" + (f" but {but}" if but else "")
+        if self.strategy == PERMUTE:
+            return "a declared level of the column, or one of its placeholders"
         if self.distorting:
-            return (
-                f"the column's own type kept: {self.strategy} keeps the type, so a value has "
-                "no strategy shape"
-            )
+            return f"the column's own type kept ({self.strategy} keeps the type)"
         return f"no per-value shape: {self.strategy} is not applied to values"
 
     def matches_shape(self, value: Any) -> bool:

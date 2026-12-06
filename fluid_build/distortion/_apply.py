@@ -700,25 +700,33 @@ def _check_declared(expose: Any, req: Request) -> None:
             )
 
 
-def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
-    """The declared levels of a column ``permute`` relabels: an enum type's, else a
-    ``validationRules`` enum's. Refuses a column with none."""
+def declared_levels(expose: Any, column_name: str) -> Tuple[str, ...]:
+    """The declared levels of a column: an ``enum(...)`` type's, else those of a
+    ``validationRules`` enum; ``()`` when it declares none. ``expose`` is a
+    :class:`fluid_build.data_rules._model.Expose`."""
     from fluid_build.util.column_type import read_enum_list, split_type_params
 
-    column = expose.columns[fs_nfc(req.column)][1]
-    base, params = split_type_params(" ".join(str(column.get("type") or "").strip().split()))
-    levels: List[str] = []
+    entry = expose.columns.get(fs_nfc(column_name))
+    if entry is None:
+        return ()
+    base, params = split_type_params(" ".join(str(entry[1].get("type") or "").strip().split()))
     if base.lower() == "enum" and params is not None:
         levels = [fs_nfc(v) for v in read_enum_list(params)]
     else:
-        levels = list(expose.model.columns[fs_nfc(req.column)].enum)
-    distinct = list(dict.fromkeys(levels))
-    if len(distinct) < 2:
+        levels = list(expose.model.columns[fs_nfc(column_name)].enum)
+    return tuple(dict.fromkeys(levels))
+
+
+def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
+    """The declared levels of a column ``permute`` relabels. Refuses a column with fewer
+    than two."""
+    levels = declared_levels(expose, req.column)
+    if len(levels) < 2:
         raise DistortionRefused(
             f"{expose.expose_id}.{req.column} has no declared levels to permute: declare it "
             "enum('a', 'b', ...) or give it a validationRules enum with at least two levels"
         )
-    return tuple(distinct)
+    return levels
 
 
 def _contributors(doc: Mapping[str, Any]) -> Dict[str, Tuple[str, ...]]:
@@ -955,5 +963,6 @@ __all__ = [
     "DERIVED",
     "MAX_SCALE_PRECISION",
     "DistortionPlan",
+    "declared_levels",
     "DistortionRefused",
 ]

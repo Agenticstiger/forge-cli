@@ -258,3 +258,72 @@ def test_what_the_runner_lands_passes_and_a_cleartext_copy_fails(
     )
     assert _verify(path, "--strict") == 1
     assert _report(path)["severity"]["level"] == "CRITICAL"
+
+
+# ── Type-keeping strategies ─────────────────────────────────────────────
+
+
+def _levels(contract: Path, rules: List[Dict[str, Any]]) -> None:
+    doc = yaml.safe_load(contract.read_text(encoding="utf-8"))
+    doc["exposes"][0]["policy"]["privacy"]["masking"] = rules
+    zip_column = doc["exposes"][0]["contract"]["schema"][2]
+    zip_column["validationRules"] = [{"type": "enum", "constraint": "north,south,east"}]
+    zip_column["placeholders"] = {"values": ["unknown"]}
+    contract.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def test_scale_and_shift_are_reported_as_kept_type(contract: Path) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 0
+    (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
+    assert entry["strategy"] == "scale" and entry["status"] == "pass"
+    assert "keeps the column's type" in entry["message"]
+
+
+def test_permuted_values_that_are_declared_levels_or_placeholders_pass(contract: Path) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "unknown"), (2, "c", None)])
+
+    assert _verify(contract, "--strict") == 0
+    (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
+    assert (entry["status"], entry["offending"], entry["non_null"]) == ("pass", 0, 2)
+
+
+def test_a_value_outside_the_levels_fails_as_critical_and_is_only_counted(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "cleartext-value"), (2, "c", "south")])
+
+    assert _verify(contract, "--strict") == 1
+    result = _report(contract)
+    assert result["severity"]["level"] == "CRITICAL"
+    (entry,) = result["dimensions"]["masking"]["columns"]
+    assert (entry["status"], entry["offending"], entry["non_null"]) == ("fail", 1, 3)
+    assert "cleartext-value" not in (contract.parent / "report.json").read_text(encoding="utf-8")
+    assert "cleartext-value" not in capsys.readouterr().out
+
+
+def test_permute_without_declared_levels_fails_the_dimension(contract: Path) -> None:
+    _with_rules(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 1
+    (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
+    assert entry["status"] == "fail" and "declared levels" in entry["message"]
+
+
+def test_the_cloud_plans_count_values_outside_the_levels(contract: Path) -> None:
+    from fluid_build.cli import _verify_masking as vm
+
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    expose = yaml.safe_load(contract.read_text(encoding="utf-8"))["exposes"][0]
+
+    athena, finish = vm.athena_plan(expose, ["id", "msisdn", "zip"])
+    assert "count_if" in athena[1] and "'north'" in athena[1] and "'unknown'" in athena[1]
+    bigquery, params, _ = vm.bigquery_plan(expose, ["id", "msisdn", "zip"])
+    assert "COUNTIF" in bigquery[1] and params == []
+    masking = finish([3, 1])
+    assert masking is not None and masking["status"] == "fail"

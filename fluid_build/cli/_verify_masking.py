@@ -12,6 +12,12 @@ not is counted, and one is enough to fail the dimension, CRITICAL, so
 ``--strict`` fails a pipeline that landed cleartext whatever wrote it: the
 DuckDB runner, a dbt model, or a hand-copied file.
 
+``scale`` and ``shift`` keep the column's type and have no value shape: the column is
+reported as kept-type and the schema dimensions compare its type. ``permute`` relabels a
+column's declared levels, so every non-null value must be a declared level (an ``enum(...)``
+type's or a ``validationRules`` enum's) or one of the column's placeholders; the values that
+are not are counted, and one is CRITICAL.
+
 It is a shape check, not proof: a cleartext value that happens to be 64 hex
 characters passes as a hash. It never reads a value back into the report: only
 counts leave the query, because the values that fail are the cleartext.
@@ -68,8 +74,39 @@ def _entry(rule: Any, **fields: Any) -> Dict[str, Any]:
     return entry
 
 
-def _unchecked(rule: Any, present: bool, where: str) -> Optional[Dict[str, Any]]:
+def _unchecked(
+    rule: Any, present: bool, where: str, levels: Sequence[str] = ()
+) -> Optional[Dict[str, Any]]:
     """The entry for a rule that cannot be queried; ``None`` when it can."""
+    if rule.distorting:
+        if not present:
+            return _entry(
+                rule,
+                status="fail",
+                offending=None,
+                non_null=None,
+                message=f"column {rule.column} is not in {where}, so the rule cannot be checked",
+            )
+        if rule.strategy != "permute":
+            return _entry(
+                rule,
+                status="pass",
+                offending=0,
+                non_null=None,
+                message=(
+                    f"{rule.strategy} keeps the column's type, which the schema dimensions "
+                    "compare; there is no value shape to check"
+                ),
+            )
+        if not levels:
+            return _entry(
+                rule,
+                status="fail",
+                offending=None,
+                non_null=None,
+                message="permute needs declared levels (an enum type or a validationRules enum)",
+            )
+        return None
     if not rule.appliable:
         return _entry(
             rule,
@@ -114,6 +151,25 @@ def dimension(
 
 
 def _counted(rule: Any, non_null: int, offending: int) -> Dict[str, Any]:
+    if rule.distorting and offending:
+        return _entry(
+            rule,
+            status="fail",
+            offending=offending,
+            non_null=non_null,
+            message=(
+                f"{offending:,} of {non_null:,} non-null value(s) are neither a declared level "
+                "nor a placeholder of the column"
+            ),
+        )
+    if rule.distorting:
+        return _entry(
+            rule,
+            status="pass",
+            offending=0,
+            non_null=non_null,
+            message=f"{non_null:,} non-null value(s), all declared levels or placeholders",
+        )
     if offending:
         return _entry(
             rule,
@@ -144,6 +200,7 @@ def _plan(
     *,
     where: str,
     untreated: Callable[[str, Any], str],
+    outside: Callable[[str, "Known"], str],
     ok: str,
     bad: str,
     quote: Callable[[str], str] = _quote,
@@ -157,16 +214,19 @@ def _plan(
     count every row."""
     rules, problem = declared_rules(expose)
     present = {c.lower(): c for c in columns}
+    known = {r.column.lower(): _known(expose, r.column) for r in rules if r.strategy == "permute"}
     entries: List[Optional[Dict[str, Any]]] = []
     queried: List[Tuple[int, Any]] = []
     selects: List[str] = []
     for rule in rules:
         actual = present.get(rule.column.lower())
-        entry = _unchecked(rule, actual is not None, where)
+        levels = known.get(rule.column.lower(), ((), (), ()))
+        entry = _unchecked(rule, actual is not None, where, levels[0])
         entries.append(entry)
         if entry is None and actual is not None:
             ident = quote(actual)
-            selects += [f"count({ident})", untreated(ident, rule)]
+            counted = outside(ident, levels) if rule.distorting else untreated(ident, rule)
+            selects += [f"count({ident})", counted]
             queried.append((len(entries) - 1, rule))
 
     def finish(values: Sequence[int]) -> Optional[Dict[str, Any]]:
@@ -181,6 +241,37 @@ def _plan(
     return selects, finish
 
 
+#: A permuted column's declared levels, placeholder values and placeholder prefixes.
+Known = Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]
+
+
+def _known(expose: Mapping[str, Any], column: str) -> Known:
+    from fluid_build.data_rules import _model
+    from fluid_build.distortion._apply import declared_levels
+
+    try:
+        (model,) = _model.build({"exposes": [dict(expose)]})
+    except ValueError:
+        return ((), (), ())
+    from fluid_build.forge_datamodel.semantics_builder import nfc
+
+    found = model.model.columns.get(nfc(column))
+    values = tuple(found.placeholder_values) if found is not None else ()
+    prefixes = tuple(found.placeholder_prefixes) if found is not None else ()
+    return declared_levels(model, column), values, prefixes
+
+
+def _outside_known(dialect: str, text: str, known: Known) -> str:
+    """A condition that is true for a text that is no declared level and no placeholder."""
+    from fluid_build.fluid_sql import sql_literal
+
+    levels, values, prefixes = known
+    members = ", ".join(sql_literal(dialect, v) for v in dict.fromkeys([*levels, *values]))
+    tests = [f"{text} IN ({members})"] if members else []
+    tests += [f"SUBSTR({text}, 1, {len(p)}) = {sql_literal(dialect, p)}" for p in prefixes]
+    return f"NOT ({' OR '.join(tests)})" if tests else "TRUE"
+
+
 # ── Local files (DuckDB) ────────────────────────────────────────────────
 
 
@@ -192,6 +283,11 @@ def _duckdb_untreated(ident: str, rule: Any) -> str:
     )
 
 
+def _duckdb_outside(ident: str, known: Known) -> str:
+    test = _outside_known("duckdb", f"CAST({ident} AS VARCHAR)", known)
+    return f"count(*) FILTER (WHERE {ident} IS NOT NULL AND {test})"
+
+
 def local_dimension(
     con: Any, relation_sql: str, columns: Sequence[str], expose: Mapping[str, Any]
 ) -> Optional[Dict[str, Any]]:
@@ -200,7 +296,13 @@ def local_dimension(
     ``None`` when the expose declares no masking rule.
     """
     selects, finish = _plan(
-        expose, columns, where="the file", untreated=_duckdb_untreated, ok=LOCAL_OK, bad=LOCAL_BAD
+        expose,
+        columns,
+        where="the file",
+        untreated=_duckdb_untreated,
+        outside=_duckdb_outside,
+        ok=LOCAL_OK,
+        bad=LOCAL_BAD,
     )
     values: List[int] = []
     if selects:
@@ -227,6 +329,11 @@ def _athena_untreated(ident: str, rule: Any) -> str:
     )
 
 
+def _athena_outside(ident: str, known: Known) -> str:
+    test = _outside_known("athena", f"CAST({ident} AS varchar)", known)
+    return f"count_if({ident} IS NOT NULL AND {test})"
+
+
 def athena_plan(
     expose: Mapping[str, Any], table_columns: Sequence[str]
 ) -> Tuple[List[str], Finish]:
@@ -241,6 +348,7 @@ def athena_plan(
         table_columns,
         where="the Glue table",
         untreated=_athena_untreated,
+        outside=_athena_outside,
         ok=ATHENA_OK,
         bad=ATHENA_BAD,
     )
@@ -271,11 +379,16 @@ def bigquery_plan(
             f"REGEXP_CONTAINS(CAST({ident} AS STRING), @{name}))"
         )
 
+    def outside(ident: str, known: Known) -> str:
+        test = _outside_known("bigquery", f"CAST({ident} AS STRING)", known)
+        return f"COUNTIF({ident} IS NOT NULL AND {test})"
+
     selects, finish = _plan(
         expose,
         table_columns,
         where="the BigQuery table",
         untreated=untreated,
+        outside=outside,
         ok=ATHENA_OK,
         bad=ATHENA_BAD,
         quote=quote_bq_ident,
