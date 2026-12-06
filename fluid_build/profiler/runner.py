@@ -39,6 +39,7 @@ import time
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import date
 from fractions import Fraction
@@ -1244,7 +1245,10 @@ def profile_exposes(
     released = references.NONE
     stage: Optional[history.HistoryStage] = None
     followed: FrozenSet[Tuple[str, str]] = frozenset()
+    counted_by_key: FrozenSet[Tuple[str, str]] = frozenset()
     followed_as_text: Dict[str, FrozenSet[str]] = {}
+    key_notes: List[Tuple[str, str]] = []
+    measured, measured_uncovered = list(declared), list(uncovered)
     if request is None:  # a bundle's table has its own history, and a request asks for one
         # Decided before a table is measured, by the plan alone: a foreign key a history follows by
         # the keys of a table released whole is written as the category it is followed as, and the
@@ -1257,8 +1261,27 @@ def profile_exposes(
             tallies, fractional_bits, timings, counted_keys, released,
         )  # fmt: skip
         followed = history.followed_columns(stage)
-        followed_as_text = history.read_as_text(plans, followed)
-    for plan, read, found, missing in zip(plans, reads, declared, uncovered, strict=True):
+        # A foreign key no history follows, into a table released whole, is counted by the keys of
+        # that table. The relationship it keys publishes no children per parent, whatever the
+        # records hold: that too is the plan's decision, as the key a history follows is.
+        keyed = references.key_levels(released, plans, followed)
+        counted_by_key = frozenset(keyed)
+        followed_as_text = history.read_as_text(plans, followed | counted_by_key)
+        key_histograms, key_notes = _key_histograms(plans, reads, keyed, backend)
+        for position, plan in enumerate(plans):
+            if key_histograms.get(plan.expose_id):
+                # The stage's own blocks stay as they were: a history reads those, and follows
+                # none of these keys.
+                measured[position], measured_uncovered[position] = _default_block(
+                    contract,
+                    plan,
+                    backend,
+                    fractional_bits,
+                    held.get(plan.expose_id, frozenset()),
+                    spans.get(plan.expose_id),
+                    key_histograms[plan.expose_id],
+                )
+    for plan, read, found, missing in zip(plans, reads, measured, measured_uncovered, strict=True):
         with _timed(timings, "measure", plan.expose_id):
             table_doc, result = _profile_table(
                 plan,
@@ -1304,7 +1327,7 @@ def profile_exposes(
             fractional_bits,
             answered.relationship_groupings.get(position, ()),
             timings,
-            followed,
+            followed | counted_by_key,
         )
         for position, each in enumerate(relationships)
         if each.counted
@@ -1329,16 +1352,17 @@ def profile_exposes(
     if stage is not None:
         date_notes.extend(history.form_histories(stage))
         date_notes.extend(released.notes)
+        date_notes.extend(key_notes)
         date_notes.extend(
             (f"children per parent of {each.child}({', '.join(each.child_columns)}) to {each.parent}",
-             _FOLLOWED_KEY)
+             _FOLLOWED_KEY if follows_key(each, followed) else _KEY_COUNTED_BY_TABLE)
             for each in relationships
-            if each.counted and follows_key(each, followed)
+            if each.counted and follows_key(each, followed | counted_by_key)
         )  # fmt: skip
     counted = list(counted_entries.values())
     calendars.withhold_beside_relationships(tables_doc, [entry for entry, _ in counted], tallies)
     relationship_docs, relationship_notes = _relationship_dates(
-        dated, relationships, counted_entries, request, followed
+        dated, relationships, counted_entries, request, followed | counted_by_key
     )
     date_notes.extend(relationship_notes)
     unanswered: Tuple[Tuple[str, str], ...] = ()
@@ -2597,7 +2621,8 @@ def _children_counted(
     :func:`fluid_build.profiler.history.followed_columns`) is written withheld whole before any
     count is read: the cells of that history are floors on the children of each parent, which the
     cells of this histogram would give back, so none of its statistics is published, whatever the
-    counts.
+    counts. So is one whose key a level histogram counts by the keys of a table released whole
+    (:func:`fluid_build.profiler.references.key_levels`): *followed* holds both kinds of key.
     """
     if follows_key(relationship, followed):
         return _children_withheld(relationship, groupings, rule, tallies)
@@ -2705,6 +2730,14 @@ def follows_key(relationship: Relationship, followed: FrozenSet[Tuple[str, str]]
 #: Why a relationship whose key a history follows publishes no children per parent.
 _FOLLOWED_KEY = (
     "its key is one a history may follow by the keys of a table published whole, "
+    "so it is withheld whatever the records hold"
+)
+
+
+#: Why a relationship whose key is counted by the keys of a table released whole publishes no
+#: children per parent.
+_KEY_COUNTED_BY_TABLE = (
+    "its rows are counted per key of the table it references, which is published whole, "
     "so it is withheld whatever the records hold"
 )
 
@@ -2915,6 +2948,68 @@ def _keys(
     return found
 
 
+def _keys_typed_as_text(
+    contract: Mapping[str, Any], expose_id: str, names: FrozenSet[str]
+) -> Mapping[str, Any]:
+    """A copy of *contract* in which the columns *names* of one expose are typed ``string``."""
+    copied = deepcopy(dict(contract))
+    for item in iter_exposes(copied):
+        if item.get("exposeId") != expose_id:
+            continue
+        declared = item.get("contract")
+        schema = declared.get("schema") if isinstance(declared, dict) else None
+        for entry in schema if isinstance(schema, list) else ():
+            if isinstance(entry, dict) and entry.get("name") in names:
+                entry["type"] = "string"
+    return copied
+
+
+class _NotAKey(ValueError):
+    """A value of a foreign key that is not one of the keys of the table it references."""
+
+
+def _key_histograms(
+    plans: Sequence[ExposePlan],
+    reads: Sequence[sources.SourceColumns],
+    keyed: Mapping[Tuple[str, str], Tuple[str, ...]],
+    backend: StatisticsBackend,
+) -> Tuple[Dict[str, Dict[str, Tuple[str, ...]]], List[Tuple[str, str]]]:
+    """The foreign keys whose level histogram the records allow, by table, and why the rest do not.
+
+    A key in *keyed* (:func:`fluid_build.profiler.references.key_levels`) is counted by the keys
+    of the table it references. A record with a value that is none of them is no reason to refuse
+    the profile: the key is left out, and named, with a reason that holds neither the value nor a
+    count. A whole number is read as text, spelled as the table spells its keys.
+    """
+    found: Dict[str, Dict[str, Tuple[str, ...]]] = {}
+    notes: List[Tuple[str, str]] = []
+    for plan, read in zip(plans, reads, strict=True):
+        for column in plan.columns:
+            levels = keyed.get((plan.expose_id, column.name))
+            if levels is None:
+                continue
+            published = frozenset(levels)
+            try:
+                for position, raw in enumerate(read.values[column.name]):
+                    value = backend.read_value(
+                        column.domain, raw, column=column.name, row_index=position
+                    )
+                    if value is not None and (
+                        references.spell(value, domain=column.domain) not in published
+                    ):
+                        raise _NotAKey
+            except (ReadRefused, ValueError):
+                notes.append(
+                    (
+                        f"key histogram of {plan.expose_id}.{column.name}",
+                        "a value of it is not a key of the table it references",
+                    )
+                )
+                continue
+            found.setdefault(plan.expose_id, {})[column.name] = levels
+    return found, notes
+
+
 def _default_block(
     contract: Mapping[str, Any],
     plan: ExposePlan,
@@ -2922,15 +3017,19 @@ def _default_block(
     fractional_bits: int,
     keys: FrozenSet[str] = frozenset(),
     spans: Optional[Mapping[str, Sequence[str]]] = None,
+    key_levels: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[Optional[DeclaredBlock], Tuple[Tuple[str, str], ...]]:
     """The block the profiler declares for *plan* from the contract alone, read by the registry.
 
     ``(None, ...)`` when the contract declares nothing to answer. The block is the
     profiler's own, so a grammar refusal of it is a defect, and says so. The *keys* of
-    counted relationships take no statistic in it (:func:`_relationship_keys`). *spans* are
-    the bins of the date spans the records gave (:func:`_date_spans`), which the block holds
-    only once they have been read.
+    counted relationships take no statistic in it (:func:`_relationship_keys`), but for those
+    *key_levels* names: each is a foreign key into a table released whole, and its level
+    histogram counts the keys that table publishes (:func:`defaults.with_key_histograms`).
+    *spans* are the bins of the date spans the records gave (:func:`_date_spans`), which the
+    block holds only once they have been read.
     """
+    levelled = key_levels or {}
     expose = next(
         item for item in iter_exposes(dict(contract)) if item.get("exposeId") == plan.expose_id
     )
@@ -2938,12 +3037,24 @@ def _default_block(
     held = tuple(
         (column.name, "a key of a counted relationship, which its children per parent describe")
         for column in plan.columns
-        if column.name in keys
+        if column.name in keys and column.name not in levelled
     )
     planned = defaults.default_plan(expose, columns, backend.enum_levels, fractional_bits, spans)
+    planned = defaults.with_key_histograms(planned, levelled, fractional_bits)
     if planned.block is None:
         return None, planned.uncovered + held
     extended = defaults.with_timestamp_histograms(planned)
+    if levelled:
+        # A key is counted by the keys of the table it references, which are text: the registry
+        # reads its column as the category those levels are, whatever type the contract gives it.
+        contract = _keys_typed_as_text(contract, plan.expose_id, frozenset(levelled))
+        plan = replace(
+            plan,
+            columns=tuple(
+                replace(column, domain=CATEGORY) if column.name in levelled else column
+                for column in plan.columns
+            ),
+        )
     try:
         declared = backend.read_block(extended, contract, plan.expose_id)
     except BlockRefused as exc:
@@ -3252,14 +3363,15 @@ def _profile_table(
         | {name for name in grouped_by if domains.get(name) != NUMBER}
     )
     rounded: List[Tuple[str, str, str]] = []
+    texts = {
+        column.name: _decimal_texts(column, read.values[column.name], backend)
+        for column in plan.columns
+        if column.name in as_text
+    }
     columns_doc = {
         column.name: _column(
             replace(column, domain=CATEGORY) if column.name in as_text else column,
-            (
-                _decimal_texts(column, read.values[column.name], backend)
-                if column.name in as_text
-                else read.values[column.name]
-            ),
+            texts[column.name] if column.name in as_text else read.values[column.name],
             read.row_count,
             backend,
             rule,
@@ -3278,7 +3390,7 @@ def _profile_table(
         left_out.extend(
             _declare_statistics(
                 declared,
-                read,
+                replace(read, values={**read.values, **texts}, decoded={}) if texts else read,
                 columns_doc,
                 backend,
                 rule,
