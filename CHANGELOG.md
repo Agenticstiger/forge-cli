@@ -176,6 +176,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the wrong type or range, an expose or column the contract does not declare) refuses the
     profile (`profile_privacy_policy_invalid`) and the audit
     (`privacy_audit_privacy_policy_invalid`).
+- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
+  a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
+  moves a date or timestamp by a whole number of days, and a `permute` rule relabels the
+  declared levels of a column. The secret is read from the variable `params.secretEnv` names
+  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
+  never from the contract. Columns the contract's rules relate share one parameter, so a
+  derived total still follows its inputs, a summary still sums its rows and every date order
+  holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
+  gives every contributor its own factor. The DuckDB runner applies the rules at landing and
+  refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
+  applies every masking rule to records already held, measures the contract's rules before and
+  after, refuses the write naming a rule that held and now fails, and writes
+  `masking.json`. `fluid verify` reports `scale` and `shift` columns as kept-type and counts
+  the values of a `permute` column that are not a declared level. A run records the strategy,
+  the column and the family, never a factor, an offset, a permutation or the secret.
 
 - **An example Databricks contract, `examples/databricks-unity-catalog/`.** One Unity Catalog
   table with a reader group. Its README names the environment it needs (`DATABRICKS_HOST`, a

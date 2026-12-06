@@ -2372,7 +2372,7 @@
           "properties": {
             "masking": {
               "type": "array",
-              "description": "Columns to treat before they land. The DuckDB acquisition runner rewrites each named column inside the write, so the file, S3 object or BigQuery load and the DLQ receive the treated value; quality gates judge the source value first. A treated column lands as a string, so declare it with a string type (string, or VARCHAR under a schemaPolicy that compares source type names). A rule the build cannot apply (an unset salt or key, k_anonymity, a column the stream lacks, a non-string declared type, the incremental cursor) refuses the build rather than landing the column untreated. fluid verify checks every non-null value of a masked column for its strategy's shape, on a local file and, through Athena, on an S3+Glue table. The MCP output-port gateway drops masked columns from what it serves.",
+              "description": "Columns to treat before they land. The DuckDB acquisition runner rewrites each named column inside the write, so the file, S3 object or BigQuery load and the DLQ receive the treated value; quality gates judge the source value first. A string strategy (hash, mask, tokenize, encrypt) lands a string, so declare the column with a string type (string, or VARCHAR under a schemaPolicy that compares source type names); a distortion (scale, shift, permute) keeps the column's type and the contract's rules about valid data. A rule the build cannot apply (an unset salt or key, k_anonymity, a column the stream lacks, a non-string declared type, the incremental cursor) refuses the build rather than landing the column untreated. fluid verify checks every non-null value of a masked column for its strategy's shape, on a local file and, through Athena, on an S3+Glue table. The MCP output-port gateway drops masked columns from what it serves.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2386,13 +2386,16 @@
                   },
                   "strategy": {
                     "type": "string",
-                    "description": "hash: lowercase hex SHA-256 of salt || value, deterministic so joins work (64 hex characters). mask: every character but the first params.keepFirst and the last params.keepLast replaced by '*', length preserved. tokenize: HMAC-SHA256 token, 32 hex characters, the token the tokenize_pii preLand hook makes. encrypt: AES-GCM, written as 'aesgcm:v1:' + base64url(nonce || ciphertext || tag) with the column name as associated data; reversible with the key, not deterministic. k_anonymity: accepted by the schema but refused at landing: it is a property of a whole table over its quasi-identifiers, not of one value.",
+                    "description": "hash: lowercase hex SHA-256 of salt || value, deterministic so joins work (64 hex characters). mask: every character but the first params.keepFirst and the last params.keepLast replaced by '*', length preserved. tokenize: HMAC-SHA256 token, 32 hex characters, the token the tokenize_pii preLand hook makes. encrypt: AES-GCM, written as 'aesgcm:v1:' + base64url(nonce || ciphertext || tag) with the column name as associated data; reversible with the key, not deterministic. k_anonymity: accepted by the schema but refused at landing: it is a property of a whole table over its quasi-identifiers, not of one value. scale: a number (an integer, a decimal of at most 28 digits or a float) multiplied by a factor drawn from the secret, rounded to the column's scale; the type is kept. shift: a date or timestamp moved by a number of whole days drawn from the secret; the type is kept. permute: the column's declared levels (an enum type's or a validationRules enum's) relabelled by a permutation drawn from the secret; the type is kept. Each distortion is keyed by a secret read from params.secretEnv or params.secretKeyring, shares one parameter with the columns the contract's rules relate to it (its family, or the one params.family names), and recomputes the derived columns and summaries it forces. Nothing records a parameter: a run records the strategy, the column and the family.",
                     "enum": [
                       "mask",
                       "hash",
                       "tokenize",
                       "encrypt",
-                      "k_anonymity"
+                      "k_anonymity",
+                      "scale",
+                      "shift",
+                      "permute"
                     ]
                   },
                   "params": {
@@ -2424,6 +2427,22 @@
                         "maximum": 64,
                         "default": 4,
                         "description": "NEW in v0.7.6: mask only. Trailing characters left as they are, so +46701234567 lands as ********4567. A value no longer than keepFirst + keepLast is masked entirely."
+                      },
+                      "family": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+                        "description": "scale, shift and permute only. A name that gives the columns carrying it one parameter, where no rule relates them. Columns the contract's rules relate already share one; two names in one such family are refused."
+                      },
+                      "secretEnv": {
+                        "type": "string",
+                        "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
+                        "default": "FLUID_DISTORTION_SECRET",
+                        "description": "scale, shift and permute only. The environment variable holding the secret, at least 32 bytes. Unset, empty or too short, the run is refused. Not with secretKeyring."
+                      },
+                      "secretKeyring": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+                        "description": "scale, shift and permute only. The name of an entry of the fluid-cli OS keyring service that holds the secret. Not with secretEnv."
                       }
                     }
                   },
@@ -2436,6 +2455,16 @@
                     "description": "Privacy masking rule labels."
                   }
                 }
+              }
+            },
+            "contributorKey": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "description": "Columns of this expose that name the party a record belongs to. A scale rule draws one factor per contributor, so every record of a contributor moves the same way and its trend over time survives while its level is hidden.",
+              "items": {
+                "type": "string"
               }
             },
             "rowLevelPolicy": {
