@@ -280,8 +280,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version table holds a small count no longer has its `initial` and `transitions` withheld whole.
   A table that passes the disclosure rule is still published whole; any other is released one
   count at a time, in a fixed order, each decision read from a model of what a reader of the
-  document holds and solved exactly as integer programs with scipy's `milp` (in the `profile`
-  extra, imported only when a release runs). A withheld count is one the rule protects or one
+  document holds and solved exactly as integer programs with the HiGHS solver through `highspy`
+  (in the `profile` extra, imported only when a release runs; each model is built once as a
+  program and solved for one objective after another). A withheld count is one the rule protects or one
   withheld whatever it holds, and no publication lets a reader bound a count below
   `minimumCell`. Where the tables of the model that fail would give a protected count away, where
   no model can be built, or where the withheld level cells hold none the rule protects, the
@@ -365,6 +366,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A `dbt_project.yml` value that is not text is named by its type in refusals instead of
     being echoed, and a Databricks job build is decided by its own rule before its pattern and
     properties types are read.
+- **An ask over a column the contract's privacy block withholds names the block's reason.** A
+  consumer query, a rank pair, a grouping, a linked statistic or a history ask over such a column
+  ended under Not measured as a column `fluid profile` does not read; it now names the column and
+  why the block withholds it. A history ask over a withheld column is refused when the profile is
+  planned, so `fluid profile --strict` stops on it before any record is read. `fluid validate`
+  adds a note for each column the block withholds because the contract ties it to a listed one; a
+  note, which `--strict` does not fail.
 
 ### Security
 

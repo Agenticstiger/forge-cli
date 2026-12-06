@@ -108,6 +108,7 @@ MAX_HELP_WALL_SECONDS = 2.0
 # cold path. NB ``opentelemetry`` itself is intentionally NOT forbidden — the
 # lightweight API + SDK soft-import stays at module scope; only the heavy
 # exporter is deferred.
+HEAVY_NUMERICAL = ("numpy", "scipy", "highspy", "opendp", "jax", "polars", "pyarrow")
 FORBIDDEN_ON_HELP = (
     "mcp",
     "mcp.server.fastmcp",
@@ -130,6 +131,10 @@ FORBIDDEN_ON_HELP = (
     "duckdb",
     "rfc8785",
     "flux_stats",
+    # The profile and privacy extras' numerical stack: the audit's solver (highspy, and the
+    # numpy it needs), the privacy release's selection (OpenDP, with JAX, Polars and PyArrow
+    # under it) and SciPy, which forge no longer imports. Each loads only when its step runs.
+    *HEAVY_NUMERICAL,
 )
 
 _BUILD_PARSER_PROBE = (
@@ -225,6 +230,7 @@ _PROVIDERS_CMD_PROBE = (
 # so the ceiling is one above that.
 MAX_PROFILE_HELP_MODULES = 328
 FORBIDDEN_ON_PROFILE_HELP = (
+    *HEAVY_NUMERICAL,
     "duckdb",
     "rfc8785",
     "flux_engine",

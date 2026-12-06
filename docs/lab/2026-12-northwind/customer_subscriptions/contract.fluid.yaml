@@ -1,0 +1,160 @@
+# Northwind Telecom, contract, as it ran in the lab on 4 October 2026
+# (FLUID Spec 0.7.6, forge-cli 0.18.0). See docs/lab/2026-12-northwind.md.
+# Comments removed; every other line is unchanged.
+fluidVersion: "0.7.6"
+kind: DataProduct
+id: bronze.customer_subscriptions
+name: Customer Subscriptions
+description: |
+  Source-aligned data product over the TM Forum SID subscription domain.
+  Acquires customer subscriptions from the Postgres source through DuckDB and
+  lands them for downstream consumption.
+
+  One contract, three targets. This file is the whole product: schema,
+  quality gate, sovereignty, access policy, QoS. `contracts/customer_subscriptions/overlays/{aws,gcp}.yaml`
+  each patch nothing but the expose's `binding` block onto it via `fluid <verb>
+  --env {aws,gcp}`; the local target is this file with no overlay at all. The
+  binding block is the only thing that knows which platform this runs on, and
+  proving that is the point of the demo.
+domain: Customer
+
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: data-platform
+    email: data-platform@northwind.example
+  classification: confidential
+
+retention:
+  runState: P30D
+  runLogs: P90D
+  lineage: P365D
+  dlq: P180D
+
+sovereignty:
+  jurisdiction: EU
+  allowedRegions: [eu-north-1, eu-west-1, europe-west1]
+  deniedRegions: [us-east-1, us-west-2]
+  dataResidency: true
+  crossBorderTransfer: false
+  regulatoryFramework: [GDPR]
+  enforcementMode: strict
+  validationRequired: true
+
+accessPolicy:
+  grants:
+    - principal: group:data-platform@northwind.example
+      permissions: [read, select, query]
+      resources:
+        - "$.exposes[?(@.exposeId=='subscriptions')]"
+    - principal: group:data-stewards@northwind.example
+      permissions: [read, select, query]
+      resources:
+        - "$.exposes[?(@.exposeId=='subscriptions')]"
+    - principal: serviceAccount:fluid-pipeline@northwind.example
+      permissions: [read, write, insert]
+      resources:
+        - "$.exposes[?(@.exposeId=='subscriptions')]"
+
+builds:
+  - id: ingest_subscriptions
+    description: Full refresh of the subscription view from the SID source.
+    pattern: acquisition
+    engine: duckdb
+    capabilities:
+      - full_refresh
+      - schema_discovery
+    properties:
+      source:
+        kind: postgres
+        connection:
+          host: "{{ env.PGHOST }}"
+          port: "{{ env.PGPORT }}"
+          database: "{{ env.PGDATABASE }}"
+          user: "{{ env.PGUSER }}"
+          password: "{{ env.PGPASSWORD }}"
+        mode: full_refresh
+        streams:
+          - public.product_subscription
+      sink:
+        format: parquet
+      preLand:
+        - quality_gate
+      quality:
+        gates:
+          - rule: not_null
+            columns: [subscription_id]
+            severity: error
+        onError: route_to_dlq
+      lineage:
+        emit: true
+    execution:
+      trigger:
+        type: schedule
+        schedule: "0 */4 * * *"
+    outputs:
+      - subscriptions
+
+exposes:
+  - exposeId: subscriptions
+    kind: table
+    qos:
+      availability: "99.5%"
+      freshnessSLO: PT4H
+      dataLossSLO: "0 rows"
+      completenessTarget: 0.99
+    lifecycle:
+      retention: P90D
+      expire: true
+    policy:
+      privacy:
+        masking:
+          - column: msisdn
+            strategy: hash
+      authz:
+        columnRestrictions:
+        - principal: group:data-platform@northwind.example
+          columns: [msisdn]
+          access: deny
+    binding:
+      platform: local
+      format: parquet
+      location:
+        path: "{{ env.FLUID_DATA_DIR }}/customer_subscriptions/customer_subscriptions.parquet"
+    contract:
+      schema:
+        - name: subscription_id
+          type: VARCHAR
+          required: true
+          description: Subscription identifier, SID ProductSubscription
+        - name: customer_id
+          type: VARCHAR
+          required: true
+          description: Owning customer, SID Customer
+        - name: product_id
+          type: VARCHAR
+          required: true
+          description: Subscribed product offering, SID Product
+        - name: start_date
+          type: DATE
+          required: true
+          description: Date the subscription became active
+        - name: end_date
+          type: DATE
+          required: false
+          description: Date it ended, empty while active
+        - name: status
+          type: VARCHAR
+          required: true
+          description: Lifecycle state of the subscription
+        - name: msisdn
+          type: VARCHAR
+          required: false
+          description: Mobile number, pseudonymised at landing as a salted SHA-256 (64 hex characters)
+          sensitivity: pseudonymized
+        - name: created_at
+          type: TIMESTAMP
+          required: true
+          description: Row creation time in the source system
+      schemaPolicy: strict

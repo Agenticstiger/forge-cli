@@ -41,19 +41,20 @@ jobs:
   oracle:
     name: Full oracle universes (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # The followed-key universes o1 to o4 (shards 1 to 4) are not yet measured at this release's
-    # cost: each runs alone under a four-hour mark, so its shard has room for that and the install.
+    # Each shard's limit is three times the time its job took on this release (rounded up to five
+    # minutes, fifteen at least), above its longest universe's own mark (three times that
+    # universe's time), so a slow universe stops at its mark, with a stack, before the job does.
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {shard: 1, minutes: 255}
-          - {shard: 2, minutes: 255}
-          - {shard: 3, minutes: 255}
-          - {shard: 4, minutes: 255}
-          - {shard: 5, minutes: 120}
-          - {shard: 6, minutes: 120}
+          - {shard: 1, minutes: 80}
+          - {shard: 2, minutes: 65}
+          - {shard: 3, minutes: 35}
+          - {shard: 4, minutes: 35}
+          - {shard: 5, minutes: 35}
+          - {shard: 6, minutes: 15}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

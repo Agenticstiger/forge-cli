@@ -26,9 +26,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pytest
 
 from fluid_build.profiler import cell_suppression, disclosure, history
-from fluid_build.profiler._stats import load_backend
+from fluid_build.profiler._stats import (
+    Request,
+    RequestColumn,
+    RequestHistory,
+    RequestTable,
+    load_backend,
+)
 from fluid_build.profiler.runner import ExposeSource, profile_exposes
-from tests.profiler._audits import needs_audits
+from tests.profiler._audits import needs_audits, square
 
 pytestmark = pytest.mark.unit
 
@@ -353,6 +359,119 @@ def test_an_integer_program_that_ends_unsolved_withholds_both_members_whole(tmp_
     assert _withheld_whole(result.document["tables"][TABLE]["history"]["columns"]["plan"])
 
 
+def test_an_integer_program_that_ends_unsolved_mid_release_withholds_both_members_whole(
+    tmp_path, monkeypatch
+):
+    # The audits before the first count are answered and the gym's table is released count by
+    # count, publishing one; when a program of the release itself ends unsolved, both members are
+    # withheld whole instead, not the counts left only.
+    rule = replace(RULE, zeros_disclosive=False)
+    rows = _rows("plan", GYM)
+    published: List[List[bool]] = []
+    release = cell_suppression.release
+
+    def release_seen(*args: Any, **kwargs: Any) -> Any:
+        published.append(release(*args, **kwargs))
+        return published[-1]
+
+    monkeypatch.setattr(cell_suppression, "release", release_seen)
+    shown = _profile(tmp_path, _contract("plan", PLANS), rows, rule)
+    assert any(published[0])
+    before = shown.document["tables"][TABLE]["history"]["columns"]["plan"]
+
+    def unsolved(*args: Any, **kwargs: Any) -> Any:
+        raise cell_suppression.SolverFailure("the program ended unsolved")
+
+    entered: List[bool] = []
+
+    def release_unsolved(*args: Any, **kwargs: Any) -> Any:
+        entered.append(True)
+        monkeypatch.setattr(cell_suppression._Solver, "table", unsolved)
+        return release(*args, **kwargs)
+
+    monkeypatch.setattr(cell_suppression, "release", release_unsolved)
+    monkeypatch.setattr(cell_suppression, "_MEMO", type(cell_suppression._MEMO)())  # solve afresh
+    result = _profile(tmp_path, _contract("plan", PLANS), rows, rule)
+    assert entered
+    after = result.document["tables"][TABLE]["history"]["columns"]["plan"]
+    assert _withheld_whole(after) and after != before
+
+
+def test_a_profile_that_may_form_a_history_looks_for_the_solver_before_it_reads_a_record(
+    tmp_path, monkeypatch
+):
+    from fluid_build.profiler import runner
+
+    monkeypatch.setattr(cell_suppression, "available", lambda: False)
+
+    def unread(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a record was read")
+
+    monkeypatch.setattr(runner.sources, "read_columns", unread)
+    with pytest.raises(runner.ProfileError) as refused:
+        _profile(tmp_path, _contract("plan", PLANS), _passing_gym())
+    assert refused.value.event == "profile_audit_solver_missing"
+    assert "pip install 'data-product-forge[profile]'" in refused.value.context["next"]
+
+
+def test_a_profile_that_forms_no_history_does_not_need_the_solver(tmp_path, monkeypatch):
+    monkeypatch.setattr(cell_suppression, "available", lambda: False)
+    contract = _contract("plan", PLANS)
+    expose = contract["exposes"][0]
+    expose["semantics"]["dimensions"] = []  # no validity window: no history, no audit
+    result = _profile(tmp_path, contract, _passing_gym())
+    assert "history" not in result.document["tables"][TABLE]
+
+
+def _asked(history: Optional[RequestHistory]) -> Request:
+    return Request(
+        contract_digest=None,
+        fractional_bits=16,
+        tables=(RequestTable(TABLE, True, (RequestColumn("plan", "category"),), history=history),),
+    )
+
+
+def _profile_asked(tmp_path: Path, contract: Dict[str, Any], asked: Request) -> Any:
+    path = tmp_path / "plans.ndjson"
+    path.write_text("".join(json.dumps(row) + "\n" for row in _passing_gym()), encoding="utf-8")
+    return profile_exposes(
+        contract, [ExposeSource(TABLE, str(path))], backend=load_backend(), request=asked
+    )
+
+
+def test_a_request_that_asks_no_history_does_not_need_the_solver(tmp_path, monkeypatch):
+    # with a request, a history forms only for a table that asks for one, whatever the contract
+    # declares, so a table with a validity window and no ask runs no audit
+    monkeypatch.setattr(cell_suppression, "available", lambda: False)
+    result = _profile_asked(tmp_path, _contract("plan", PLANS), _asked(None))
+    assert "history" not in result.document["tables"][TABLE]
+
+
+def test_a_history_asked_of_a_table_with_no_window_does_not_need_the_solver(tmp_path, monkeypatch):
+    # the ask is named as not answered, and no audit runs
+    monkeypatch.setattr(cell_suppression, "available", lambda: False)
+    contract = _contract("plan", PLANS)
+    contract["exposes"][0]["semantics"]["dimensions"] = []
+    result = _profile_asked(tmp_path, contract, _asked(RequestHistory()))
+    assert "history" not in result.document["tables"][TABLE]
+
+
+def test_a_history_a_request_asks_of_a_windowed_table_looks_for_the_solver_first(
+    tmp_path, monkeypatch
+):
+    from fluid_build.profiler import runner
+
+    monkeypatch.setattr(cell_suppression, "available", lambda: False)
+
+    def unread(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a record was read")
+
+    monkeypatch.setattr(runner.sources, "read_columns", unread)
+    with pytest.raises(runner.ProfileError) as refused:
+        _profile_asked(tmp_path, _contract("plan", PLANS), _asked(RequestHistory()))
+    assert refused.value.event == "profile_audit_solver_missing"
+
+
 def test_an_end_marker_column_publishes_its_moves_with_none_out_of_the_marked_level(tmp_path):
     rows = _rows("status", LIBRARY)
     result = _profile(tmp_path, _contract("status", STATUSES, lifecycle=MARKED), rows)
@@ -475,31 +594,13 @@ def test_a_current_flag_still_withholds_its_column_whole(tmp_path):
 # -- the release, against every table of a small universe ----------------------------------------
 
 
-def _square(cells: Sequence[int]) -> Tuple[Any, List[Any], List[Any]]:
-    """A 2 by 2 table ``a b / c d`` with its row and column sums known, its items and targets."""
-    Fact, Sum, Item = cell_suppression.Fact, cell_suppression.Sum, cell_suppression.Item
-    sums = [(0, 1), (2, 3), (0, 2), (1, 3)]
-    model = cell_suppression.Model(
-        4,
-        tuple(
-            Fact(Sum(each), sum(cells[at] for at in each), sum(cells[at] for at in each))
-            for each in sums
-        ),
-    )
-    items = [
-        Item(Sum((at,)), cells[at], (Fact(Sum((at,)), cells[at], cells[at]),)) for at in range(4)
-    ]
-    targets = [Sum((at,)) for at in range(4)]
-    return model, items, targets
-
-
 def _release(
     cells: Sequence[int], rule: disclosure.DisclosureRule, model: Any, items: Any, targets: Any
 ) -> List[bool]:
     """Each item as a profile releases it: whole when every count passes, else count by count."""
-    state = cell_suppression.failing(model, targets, cells, rule)
-    if state is None:
+    if not any(cell_suppression.is_protected(each.of(cells), rule) for each in targets):
         return [True] * len(items)
+    state = cell_suppression.fails(model, targets, rule)
     exempt = cell_suppression.pinned(model, targets, rule)
     assert exempt is not None
     known = cell_suppression.pinned(state, targets, rule)
@@ -510,7 +611,7 @@ def _release(
 
 def _released(cells: Sequence[int], rule: disclosure.DisclosureRule) -> Tuple[Any, ...]:
     """What a reader holds after the release of *cells*: the sums, and each item as published."""
-    model, items, targets = _square(cells)
+    model, items, targets = square(cells)
     shown = _release(cells, rule, model, items, targets)
     sums = tuple(fact.low for fact in model.facts)
     return sums + tuple(cells[at] if published else None for at, published in enumerate(shown))
@@ -542,7 +643,7 @@ def test_a_reader_who_knows_the_release_pins_no_protected_cell(rule):
         published += sum(value is not None for value in document[4:]) * len(group)
         if max(document[:4]) > 5:
             continue  # a table with a cell above 5, outside the universe, may give it too
-        model, _, targets = _square(group[0])
+        model, _, targets = square(group[0])
         exempt = cell_suppression.pinned(model, targets, rule)
         for at in range(4):
             values = {cells[at] for cells in group}
@@ -553,19 +654,19 @@ def test_a_reader_who_knows_the_release_pins_no_protected_cell(rule):
 
 def test_a_table_of_large_counts_is_published_whole():
     cells = (12, 15, 14, 11)
-    model, items, targets = _square(cells)
-    assert cell_suppression.failing(model, targets, cells, RULE) is None
+    model, items, targets = square(cells)
+    assert not any(cell_suppression.is_protected(each.of(cells), RULE) for each in targets)
     assert _release(cells, RULE, model, items, targets) == [True] * 4
 
 
 def test_a_release_with_no_model_of_the_table_withholds_every_item():
-    _, items, targets = _square((12, 15, 14, 11))
+    _, items, targets = square((12, 15, 14, 11))
     assert cell_suppression.release((), items, targets, frozenset(), RULE) == [False] * 4
 
 
 def test_a_small_cell_takes_the_cells_that_would_give_it_back():
     rule = replace(RULE, minimum_cell=10)
-    model, items, targets = _square((3, 12, 15, 14))
+    model, items, targets = square((3, 12, 15, 14))
     exempt = cell_suppression.pinned(model, targets, rule)
     shown = cell_suppression.release(model, items, targets, exempt or frozenset(), rule)
     assert shown == [False, False, False, False]
@@ -602,7 +703,7 @@ def test_a_count_whose_withholding_would_give_it_away_is_withheld_whatever_it_ho
 
 def test_a_rule_that_protects_no_count_publishes_each():
     rule = replace(EXACT, minimum_cell=1, zeros_disclosive=False)
-    model, items, targets = _square((0, 1, 2, 3))
+    model, items, targets = square((0, 1, 2, 3))
     assert cell_suppression.release(model, items, targets, frozenset(), rule) == [True] * 4
 
 
@@ -666,11 +767,12 @@ def test_a_reader_whose_model_holds_no_table_is_one_the_release_cannot_vouch_for
 
 
 def test_an_audit_stops_at_its_allowance_and_is_not_remembered():
-    model, _, targets = _square((3, 12, 15, 14))
+    model, _, targets = square((3, 12, 15, 14))
     state = (model.holding(cell_suppression.Fact(cell_suppression.Sum((0,)), 1, 9)),)
     with pytest.raises(cell_suppression.Exhausted):
         cell_suppression._pins(state, targets, frozenset(), RULE, 1)
-    assert (state, tuple(targets), frozenset(), RULE) not in cell_suppression._MEMO
+    key = cell_suppression._key("pins", state, targets, [], RULE)
+    assert key not in cell_suppression._MEMO
     found, solves = cell_suppression._pins(state, targets, frozenset(), RULE)
     with pytest.raises(cell_suppression.Exhausted):  # remembered, it still needs its solves
         cell_suppression._pins(state, targets, frozenset(), RULE, solves - 1)
@@ -678,11 +780,11 @@ def test_an_audit_stops_at_its_allowance_and_is_not_remembered():
 
 
 def test_the_audits_before_the_first_count_share_the_release_s_budget():
-    model, _, targets = _square((3, 12, 15, 14))
+    model, _, targets = square((3, 12, 15, 14))
     with pytest.raises(cell_suppression.Exhausted):
         cell_suppression.pinned(model, targets, RULE, [1])
     with pytest.raises(cell_suppression.Exhausted):
-        cell_suppression.failing(model, targets, (3, 12, 15, 14), RULE, [1])
+        cell_suppression.fails(model, targets, RULE, [1])
     with pytest.raises(cell_suppression.Exhausted):
         cell_suppression.watched(model, targets, frozenset(), RULE, [1])
     spent = cell_suppression.fresh_budget()

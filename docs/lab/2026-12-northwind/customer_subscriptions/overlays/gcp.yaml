@@ -1,0 +1,19 @@
+# Northwind Telecom, Google Cloud overlay, as it ran in the lab on 4 October 2026
+# (FLUID Spec 0.7.6, forge-cli 0.18.0). See docs/lab/2026-12-northwind.md.
+# Comments removed; every other line is unchanged.
+exposes:
+- binding:
+    platform: gcp
+    format: bigquery_table
+    location:
+      path: gs://northwind-telco-staging/bronze/customer_subscriptions/
+      project: '{{ env.FLUID_GCP_PROJECT }}'
+      dataset: demo_bronze
+      table: customer_subscriptions
+      region: europe-west1
+    encryption:
+      kms: product
+    principals:
+      group:data-stewards@northwind.example: 'serviceAccount:fluid-demo-lab-steward@{{ env.FLUID_GCP_PROJECT }}.iam.gserviceaccount.com'
+      group:data-platform@northwind.example: 'serviceAccount:fluid-demo-lab-analyst@{{ env.FLUID_GCP_PROJECT }}.iam.gserviceaccount.com'
+      serviceAccount:fluid-pipeline@northwind.example: 'serviceAccount:fluid-demo-lab-deploy@{{ env.FLUID_GCP_PROJECT }}.iam.gserviceaccount.com'
