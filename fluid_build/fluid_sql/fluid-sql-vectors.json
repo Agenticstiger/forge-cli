@@ -1,7 +1,7 @@
 {
- "vectorsVersion": "1.2.0",
+ "vectorsVersion": "1.3.0",
  "language": "FLUID SQL/1",
- "description": "FLUID SQL/1 conformance vectors (forge-cli RFC-data-rules.md section 2.9). They define the language: every implementation (forge-cli's validator, flux-expr/2) parses, checks and evaluates every vector and reaches its verdict, tree, canonical text, type, scale and values. Each vector names a model, one expose: models[name] = {columns: {name: {type, enum?, placeholders?: {values?, prefixes?}}}, relationships?: {name: {to: <model>, toColumns?: [columns], asOf?: <date column>}}, validityWindow?: true, naturalKey?: [columns], stableColumns?: [columns]}, where type is the FLUID column type as a contract writes it and validityWindow says the expose declares a validity window, and a path through a relationship into a validityWindow model reads only when the relationship's toColumns equal the target's naturalKey: with asOf (a date column of the model that declares the relationship) every column, without it the naturalKey and the stableColumns; every other path is refused. A vector also names a site: predicate (check, when, aggregate.filter: the text must be a bool, and a NULL result counts as FALSE) or value (expr). With derive, the text is the expr of a derive on that column and must fit it. A refused vector gives one reason from reasonCodes and has exactly one defect. An accepted vector gives its tree (one node per construct; see nodes), its canonical text, its type and, for a number, its static scale (an integer, or unbounded), and eval cases: a row (column -> value), the links (relationship -> the row it reaches, or null for none; a relationship left out reaches none) and the result. A column left out of a row is NULL.",
+ "description": "FLUID SQL/1 conformance vectors (forge-cli RFC-data-rules.md section 2.9). They define the language: every implementation (forge-cli's validator, flux-expr/2) parses, checks and evaluates every vector and reaches its verdict, tree, canonical text, type, scale and values. Each vector names a model, one expose: models[name] = {columns: {name: {type, enum?, placeholders?: {values?, prefixes?}}}, relationships?: {name: {to: <model>, toColumns?: [columns], asOf?: <date column>}}, validityWindow?: true, naturalKey?: [columns], stableColumns?: [columns]}, where type is the FLUID column type as a contract writes it and validityWindow says the expose declares a validity window, and a path through a relationship into a validityWindow model reads only when the relationship's toColumns equal the target's naturalKey: with asOf (a date column of the model that declares the relationship) every column, without it the naturalKey and the stableColumns; every other path is refused. A string column's levels are the ones its enum(...) type lists (each a quoted string, either quote, its own quote doubled, or a list of words; an empty list, or one that does not read, lists none) together with the ones of enum, so a column of type enum('a', 'b') needs no enum list, and a string literal compared with a column that has levels is one of them, or one of the column's placeholders. A vector also names a site: predicate (check, when, aggregate.filter: the text must be a bool, and a NULL result counts as FALSE) or value (expr). With derive, the text is the expr of a derive on that column and must fit it. A refused vector gives one reason from reasonCodes and has exactly one defect. An accepted vector gives its tree (one node per construct; see nodes), its canonical text, its type and, for a number, its static scale (an integer, or unbounded), and eval cases: a row (column -> value), the links (relationship -> the row it reaches, or null for none; a relationship left out reaches none) and the result. A column left out of a row is NULL.",
  "encoding": "No JSON number appears anywhere in this file: numbers, scales and limits are strings. A number is a decimal string; a result of static scale s is written with exactly s digits after the point, and one of unbounded scale as its shortest decimal, or as p/q in lowest terms when no decimal is exact (1/3). Compare numbers by value. A bool is true or false, a string is itself (compared by code points, never normalized), a date is YYYY-MM-DD, a timestamp is ISO 8601 without an offset, a timestamp with time zone ISO 8601 with one (compare instants), and NULL is null. A float column's value is the shortest decimal that converts back to the double.",
  "keywords": [
   "AND",
@@ -52,7 +52,7 @@
   "untyped-column": "a column whose type has no FLUID SQL/1 type",
   "type-mismatch": "operands or arguments of the wrong type, or a predicate position given something other than a bool",
   "null-literal": "the NULL literal where nothing gives it a type: an IN item, an operand of a comparison or BETWEEN, an argument of a date move, or every operand of a construct",
-  "enum-literal": "a string literal compared with a column whose enum does not list it",
+  "enum-literal": "a string literal compared with a column whose levels, the ones its enum(...) type lists and the ones of its enum, do not include it",
   "derive-target": "a derive target with no FLUID SQL/1 type, a float, or a number without a declared scale",
   "derive-type": "a derived value whose type differs from its target's",
   "derive-scale": "a derived value whose static scale exceeds its target's, or is unbounded"
@@ -398,6 +398,25 @@
       "c, d",
       "O'Brien"
      ]
+    }
+   }
+  },
+  "typed_levels": {
+   "columns": {
+    "level_id": {
+     "type": "string"
+    },
+    "grade": {
+     "type": "enum('a (b)', 'c, d', 'O''Brien')"
+    },
+    "stage": {
+     "type": "ENUM(\"x y\", 'z', \"say \"\"hi\"\"\")"
+    },
+    "tier": {
+     "type": "enum(gold, in review)"
+    },
+    "unlisted": {
+     "type": "enum()"
     }
    }
   },
@@ -16445,6 +16464,318 @@
    "expect": {
     "verdict": "refused",
     "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-listed",
+   "text": "grade = 'a (b)'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "column",
+      "name": "grade"
+     },
+     "right": {
+      "node": "string",
+      "value": "a (b)"
+     }
+    },
+    "canonical": "grade = 'a (b)'",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "grade": "a (b)"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "grade": "c, d"
+      },
+      "result": false
+     },
+     {
+      "row": {},
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "enum-type-only-level-typo",
+   "text": "grade = 'a(b)'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-in-list",
+   "text": "grade IN ('c, d', 'O''Brien')",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "in",
+     "left": {
+      "node": "column",
+      "name": "grade"
+     },
+     "items": [
+      {
+       "node": "string",
+       "value": "c, d"
+      },
+      {
+       "node": "string",
+       "value": "O'Brien"
+      }
+     ],
+     "negated": false
+    },
+    "canonical": "grade IN ('c, d', 'O''Brien')",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "grade": "O'Brien"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "grade": "a (b)"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "enum-type-only-half-of-a-level",
+   "text": "grade IN ('c, d', 'c')",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-case-matters",
+   "text": "grade = 'A (B)'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-literal-on-the-left",
+   "text": "'zzz' = grade",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-distinct-from",
+   "text": "grade IS DISTINCT FROM 'nope'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-between-bound",
+   "text": "grade BETWEEN 'a (b)' AND 'zzz'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-double-quoted-level",
+   "text": "stage = 'x y'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "column",
+      "name": "stage"
+     },
+     "right": {
+      "node": "string",
+      "value": "x y"
+     }
+    },
+    "canonical": "stage = 'x y'",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "stage": "x y"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "stage": "z"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "enum-type-only-doubled-double-quote",
+   "text": "stage = 'say \"hi\"'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "column",
+      "name": "stage"
+     },
+     "right": {
+      "node": "string",
+      "value": "say \"hi\""
+     }
+    },
+    "canonical": "stage = 'say \"hi\"'",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "stage": "say \"hi\""
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "stage": "x y"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "enum-type-only-inner-spaces-count",
+   "text": "stage = 'x  y'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-only-word-list-level",
+   "text": "tier = 'in review'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "column",
+      "name": "tier"
+     },
+     "right": {
+      "node": "string",
+      "value": "in review"
+     }
+    },
+    "canonical": "tier = 'in review'",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "tier": "in review"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "tier": "gold"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "enum-type-only-word-list-typo",
+   "text": "tier = 'review'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "refused",
+    "reason": "enum-literal"
+   }
+  },
+  {
+   "id": "enum-type-without-levels-checks-nothing",
+   "text": "unlisted = 'anything'",
+   "site": "predicate",
+   "model": "typed_levels",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "column",
+      "name": "unlisted"
+     },
+     "right": {
+      "node": "string",
+      "value": "anything"
+     }
+    },
+    "canonical": "unlisted = 'anything'",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "unlisted": "anything"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "unlisted": "else"
+      },
+      "result": false
+     }
+    ]
    }
   },
   {

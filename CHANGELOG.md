@@ -587,6 +587,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still refused, and a follow release's re-derivation now also checks the record's options
   against the ones it writes for the document it drew: a record that states a cover or a grade
   the data does not give is refused with the same code, where it was accepted before.
+- **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
+  column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was
+  accepted on a column of type `enum('a (b)', 'c, d')`. The lint now takes the levels from the type
+  as well, read as the FLUID 0.7.7 type pattern writes them (a quoted string with its own quote
+  doubled, or a list of words, each kept as written and NFC-normalized), and refuses a literal
+  only when neither the type nor a rule lists it. A type with an empty list, or one the pattern
+  does not derive, lists no level. The FLUID SQL/1 conformance vectors are 1.3.0, with a model
+  whose columns carry their levels in the type alone.
 
 ### Security
 
