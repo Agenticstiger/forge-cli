@@ -345,3 +345,52 @@ def _with_forms(base, **forms):
 )
 def test_a_form_of_format_1_4_0_never_lowers_a_form_of_format_1_5_0(tables, queries):
     assert schema_url_for(tables, queries=queries) == SCHEMA_URL_1_5_0
+
+
+# -- the cover of a release (format 1-6-0) -------------------------------------------------------
+
+
+def _private(**privacy):
+    return {
+        "_schemaURL": SCHEMA_URL_1_6_0,
+        "privacy": {
+            "measure": "zeroConcentratedDP",
+            "privacyLoss": {"rho": "1"},
+            "privacyUnit": {"expose": "orders"},
+            **privacy,
+        },
+    }
+
+
+def test_a_1_6_0_document_with_a_privacy_block_and_no_cover_is_refused():
+    with pytest.raises(DocumentError, match="covers"):
+        canonical_bytes(_private())
+
+
+@pytest.mark.parametrize(
+    "privacy",
+    [
+        {"covers": "full", "leavesOut": ["the invariants"]},
+        {"covers": "partial"},
+        {"leavesOut": ["the invariants"]},
+        {"covers": "everything"},
+        {"covers": "partial", "leavesOut": []},
+        {"covers": "partial", "leavesOut": ["the invariants", "the invariants"]},
+        {"covers": "partial", "leavesOut": [""]},
+        {"covers": "partial", "leavesOut": ["a\ttab"]},
+        {"covers": "partial", "leavesOut": ["x" * 257]},
+        {"covers": "partial", "leavesOut": [f"part {n}" for n in range(65)]},
+        {"covers": "partial", "leavesOut": "the invariants"},
+    ],
+)
+def test_a_cover_whose_parts_do_not_agree_is_refused(privacy):
+    with pytest.raises(DocumentError):
+        canonical_bytes(_private(**privacy))
+
+
+def test_a_stated_cover_and_a_document_that_holds_no_privacy_block_pass():
+    canonical_bytes(_private(covers="full"))
+    canonical_bytes(_private(covers="partial", leavesOut=["the invariants"]))
+    canonical_bytes({"_schemaURL": SCHEMA_URL_1_6_0})
+    # an earlier format states no cover, and is not asked to
+    canonical_bytes({**_private(), "_schemaURL": SCHEMA_URL_1_5_0})

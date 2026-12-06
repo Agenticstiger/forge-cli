@@ -331,9 +331,50 @@ def _check_scalar(value: Any, here: str) -> None:
         raise DocumentError(f"{here}: a {type(value).__name__} is not a profile value")
 
 
+#: What a ``leavesOut`` text may hold (PROFILE-SPEC section 3a): 1 to 64 distinct texts of 1 to 256
+#: characters, none a control character.
+MOST_LEAVES_OUT = 64
+MOST_LEAVES_OUT_CHARACTERS = 256
+
+
+def _check_cover(document: Mapping[str, Any]) -> None:
+    """Refuse a format 1-6-0 document whose ``privacy`` block does not state its cover.
+
+    The block names ``covers`` as ``full`` or ``partial``, and holds ``leavesOut`` exactly when it
+    is ``partial``. The reader refuses anything else; the profiler refuses it first.
+    """
+    privacy = document.get("privacy")
+    if document.get("_schemaURL") != SCHEMA_URL_1_6_0 or not isinstance(privacy, Mapping):
+        return
+    covers = privacy.get("covers")
+    if covers not in ("full", "partial"):
+        raise DocumentError("privacy.covers is full or partial in a document of format 1-6-0")
+    if (covers == "partial") != ("leavesOut" in privacy):
+        raise DocumentError("privacy.leavesOut is present exactly when privacy.covers is partial")
+    if covers == "full":
+        return
+    left = privacy["leavesOut"]
+    if (
+        not isinstance(left, (list, tuple))
+        or not 1 <= len(left) <= MOST_LEAVES_OUT
+        or not all(
+            isinstance(each, str)
+            and 1 <= len(each) <= MOST_LEAVES_OUT_CHARACTERS
+            and not any(unicodedata.category(char) == "Cc" for char in each)
+            for each in left
+        )
+        or len(set(left)) != len(left)
+    ):
+        raise DocumentError(
+            f"privacy.leavesOut holds 1 to {MOST_LEAVES_OUT} distinct texts of 1 to "
+            f"{MOST_LEAVES_OUT_CHARACTERS} characters, none a control character"
+        )
+
+
 def canonical_bytes(document: Mapping[str, Any]) -> bytes:
     """The RFC 8785 canonical UTF-8 bytes of *document*, after the format's checks."""
     _check(document, [])
+    _check_cover(document)
     import rfc8785  # a base dependency, imported here to keep it off the --help path
 
     # Annotated, not returned bare: where rfc8785 is not installed (the strict
