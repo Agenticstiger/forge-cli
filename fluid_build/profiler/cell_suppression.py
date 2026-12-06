@@ -28,7 +28,7 @@ says no more than that. Where some unprotected value would pin a count, the coun
 whatever it holds. So a withheld count is either one the rule protects or one whose withholding
 says nothing, and every table the model holds decides as the true one does. A count the model
 already holds, unprotected, is published: it tells nothing. A table every count of which passes
-the rule is published whole (:func:`failing`); a release of any other holds how it fails, so that
+the rule is published whole; a release of any other holds how it fails, so that
 it says nothing of the tables published whole: it is released from every table of its model that
 fails, a union of models. What a reader learns beyond the published counts is the residual of any
 cell suppression: that a count withheld by its own value is one the rule protects (below
@@ -41,7 +41,8 @@ threshold rule in the Handbook (section 4.2.2) and in GaussSuppression's protect
 
 **The audit.** A count is pinned when every table of a *model* gives it one value. A model is a
 set of linear facts over nonnegative whole numbers (cells), and the audit solves it exactly, as
-integer programs (scipy's ``milp``, HiGHS, BSD licence). The model holds at least what a reader
+integer programs (HiGHS, through its Python interface ``highspy``, MIT licence; see
+:class:`_Program`). The model holds at least what a reader
 knows, never less: where a reader's knowledge cannot be written as such facts, the model holds
 more (the caller fixes what the counts do not concern, and a withheld count is taken to be one the
 rule protects, which is one of the things it may be). So every table of the model is one a reader
@@ -57,16 +58,20 @@ that package or from any other suppression tool.
 The caller names the counts (*targets*) a reader may try to work out, and those a reader pins
 before anything is released (*exempt*: no release gives those away).
 
-scipy is imported only when a release runs, so ``fluid --help`` and a profile that releases no
-such table never load it. It is part of the ``profile`` extra.
+highspy is imported only when a release runs, so ``fluid --help`` and a profile that releases no
+such table never load it. It is part of the ``profile`` extra, and a profile that may form a
+history looks for it before it reads a record (:func:`available`).
 """
 
 from __future__ import annotations
 
+import hashlib
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
+from fluid_build._optional import is_available, require
 from fluid_build.profiler import disclosure
 
 __all__ = [
@@ -83,8 +88,8 @@ __all__ = [
     "Budget",
     "Exhausted",
     "fresh_budget",
+    "available",
     "fails",
-    "failing",
     "is_protected",
     "protected_range",
     "pinned",
@@ -110,10 +115,14 @@ MOST_NODES = 20000
 #: The most published values a count that cannot be small is tried at (see :func:`release`).
 MOST_VALUES = 64
 
-_INSTALL = (
-    "the cell-level audit of fluid profile needs scipy; install the profile extra: "
-    "pip install 'data-product-forge[profile]'"
-)
+#: What the solver is for, in the message that asks for the ``profile`` extra.
+_FEATURE = "the cell-level audit of fluid profile"
+
+
+def _kept(self: object, name: str, value: Any) -> Any:
+    """Keep *value* on the immutable object *self* under *name*, and return it."""
+    object.__setattr__(self, name, value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -123,8 +132,38 @@ class Sum:
     cells: Tuple[int, ...]
     less: Tuple[int, ...] = ()
 
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    @property
+    def key(self) -> bytes:
+        """The sum written out: the same bytes for equal sums, and for no others."""
+        found = self.__dict__.get("_key")
+        if found is None:
+            found = _kept(self, "_key", _numbers(self.cells) + b";" + _numbers(self.less))
+        return found  # type: ignore[no-any-return]
+
     def of(self, values: Sequence[int]) -> int:
         return sum(values[at] for at in self.cells) - sum(values[at] for at in self.less)
+
+    @property
+    def row(self) -> Tuple[Tuple[int, ...], Tuple[float, ...]]:
+        """The positions the sum reads, in order, and how many times each counts (a position
+        listed twice counts twice; one listed in *cells* and in *less* cancels)."""
+        found = self.__dict__.get("_row")
+        if found is None:
+            counts: Dict[int, int] = {}
+            for cell in self.cells:
+                counts[cell] = counts.get(cell, 0) + 1
+            for cell in self.less:
+                counts[cell] = counts.get(cell, 0) - 1
+            places = tuple(cell for cell in sorted(counts) if counts[cell])
+            found = _kept(self, "_row", (places, tuple(float(counts[at]) for at in places)))
+        return found  # type: ignore[no-any-return]
+
+
+def _numbers(numbers: Sequence[int]) -> bytes:
+    return ",".join(map(str, numbers)).encode("ascii")
 
 
 @dataclass(frozen=True)
@@ -135,10 +174,27 @@ class Fact:
     low: int
     high: Optional[int]
 
+    def __hash__(self) -> int:
+        return hash(self.key)
 
-@dataclass(frozen=True)
+    @property
+    def key(self) -> bytes:
+        """The fact written out on one line: the same bytes for equal facts, and no others."""
+        found = self.__dict__.get("_key")
+        if found is None:
+            high = b"-" if self.high is None else str(self.high).encode("ascii")
+            found = _kept(self, "_key", b"%s|%d|%s\n" % (self.sum.key, self.low, high))
+        return found  # type: ignore[no-any-return]
+
+
+@dataclass(frozen=True, eq=False)
 class Model:
-    """*size* nonnegative whole-number cells and the *facts* a reader knows of them."""
+    """*size* nonnegative whole-number cells and the *facts* a reader knows of them.
+
+    Two models are equal when their size, facts (in order) and weight are: compared by a digest of
+    them (:attr:`digest`), so an audit that meets a model it has met before finds it at once,
+    however large the model.
+    """
 
     size: int
     facts: Tuple[Fact, ...]
@@ -146,8 +202,44 @@ class Model:
     #: from what a reader knows of the model's size (:func:`weight_of`), never from the records.
     weight: int = 1
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Model):
+            return NotImplemented
+        return self is other or self.digest == other.digest
+
+    def __hash__(self) -> int:
+        return hash(self.digest)
+
+    def _hasher(self) -> Any:
+        """The digest's state after the size, the weight and every fact, kept for the models
+        :meth:`holding` builds on this one."""
+        found = self.__dict__.get("_state")
+        if found is None:
+            found = hashlib.blake2b(b"%d|%d\n" % (self.size, self.weight), digest_size=16)
+            for fact in self.facts:
+                found.update(fact.key)
+            _kept(self, "_state", found)
+        return found
+
+    @property
+    def digest(self) -> bytes:
+        """A BLAKE2b digest of the size, the weight and the facts in order (each fact on a line
+        of its own, so the bytes read back one way only)."""
+        found = self.__dict__.get("_digest")
+        if found is None:
+            found = _kept(self, "_digest", self._hasher().digest())
+        return found  # type: ignore[no-any-return]
+
+    def __reduce__(self) -> Tuple[Any, ...]:
+        return (Model, (self.size, self.facts, self.weight))
+
     def holding(self, *more: Fact) -> "Model":
-        return Model(self.size, self.facts + tuple(more), self.weight)
+        held = Model(self.size, self.facts + tuple(more), self.weight)
+        state = self._hasher().copy()
+        for fact in more:
+            state.update(fact.key)
+        _kept(held, "_state", state)
+        return held
 
 
 @dataclass(frozen=True)
@@ -237,86 +329,330 @@ def is_protected(value: int, rule: disclosure.DisclosureRule) -> bool:
 _protected_range, _is_protected = protected_range, is_protected
 
 
-class _Solver:
-    """Tables of one model, each the one at the least or the largest value of a count."""
+def _highspy() -> Any:
+    """The HiGHS module (the ``profile`` extra), imported when the first audit runs."""
+    return require("highspy", "profile", _FEATURE)
 
-    def __init__(self, model: Model, left: Optional[Budget] = None) -> None:
-        try:
-            import numpy as np
-            from scipy.optimize import Bounds, LinearConstraint, milp
-            from scipy.sparse import coo_array
-        except ImportError as error:  # pragma: no cover - the profile extra brings both
-            raise RuntimeError(_INSTALL) from error
-        self._np, self._milp = np, milp
-        rows = [fact for fact in model.facts if fact.sum.cells or fact.sum.less]
-        entries: List[float] = []
-        row_at: List[int] = []
-        column_at: List[int] = []
-        low = np.zeros(len(rows))
-        high = np.full(len(rows), np.inf)
-        for at, fact in enumerate(rows):
-            for weight, members in ((1.0, fact.sum.cells), (-1.0, fact.sum.less)):
-                for cell in members:
-                    entries.append(weight)
-                    row_at.append(at)
-                    column_at.append(cell)
-            low[at] = fact.low
-            if fact.high is not None:
-                high[at] = fact.high
-        # Repeated positions add up, as a cell listed twice in a sum counts twice.
-        matrix = coo_array((entries, (row_at, column_at)), shape=(len(rows), model.size)).tocsr()
-        self._constraints = [LinearConstraint(matrix, low, high)] if rows else []
-        self._bounds = Bounds(np.zeros(model.size), np.full(model.size, np.inf))
-        self._size = model.size
-        self._left = left
-        self._weight = model.weight
-        self.solves = 0
-        self.unbounded = False
 
-    def table(self, objective: Optional[Sum] = None, largest: bool = False) -> Optional[List[int]]:
-        """A table of the model, one at the least (or *largest*) *objective*; ``None``: none.
+def _numpy() -> Any:
+    """numpy, which highspy itself needs."""
+    import numpy
 
-        A count with no upper bound has no largest value: no table is returned, and
-        :attr:`unbounded` says so.
-        """
-        np = self._np
-        weights = np.zeros(self._size)
+    return numpy
+
+
+def available() -> bool:
+    """Whether the solver the audit needs is installed, found without importing it.
+
+    A profile asks this before it reads a table, so that a missing extra stops it at once rather
+    than once some table's counts call for an audit.
+    """
+    return is_available("highspy")
+
+
+class _Program:
+    """One model written as HiGHS reads it, solved for one objective at a time.
+
+    A table at the least value of an objective is looked for first among the vertices of the
+    model's linear relaxation (its cells read as real numbers): the relaxation is solved by the
+    simplex method, and its answer is rounded. When the rounded cells are a table of the model
+    (each fact checked in whole numbers) and their objective is less than a unit above the
+    relaxation's least value, no table has a lower one (the objective of a table is a whole
+    number, and no table is below the relaxation), so the rounded table is one at the least value.
+    A relaxation with no solution means the model holds no table. Otherwise the integer program
+    is solved by branch and bound. Either way the answer is the integer program's own: which
+    tables exist, and the least value, never depend on the route.
+
+    Each solve starts from the model alone (:meth:`highspy.Highs.clearSolver`), so the table found
+    depends only on the model and the objective, never on what was asked of the model before.
+    """
+
+    def __init__(self, model: Model) -> None:
+        highspy = _highspy()
+        numpy = _numpy()
+        size = model.size
+        # A fact whose sum lists a cell is a row, one whose cells cancel too: its bounds alone
+        # then say whether a table exists (the sum is zero).
+        written = [(fact, fact.sum.row) for fact in model.facts if fact.sum.cells or fact.sum.less]
+        starts = numpy.zeros(len(written) + 1, dtype=numpy.int32)
+        index: List[int] = []
+        value: List[float] = []
+        for at, (_, (places, counts)) in enumerate(written):
+            index.extend(places)
+            value.extend(counts)
+            starts[at + 1] = len(index)
+        self._starts = starts
+        self._index = numpy.array(index, dtype=numpy.int32)
+        self._value = numpy.array(value, dtype=float)
+        self._low = numpy.array([float(fact.low) for fact, _ in written])
+        self._high = numpy.array(
+            [highspy.kHighsInf if fact.high is None else float(fact.high) for fact, _ in written]
+        )
+        self._size = size
+        self._columns = numpy.arange(size, dtype=numpy.int32)
+        #: Answers already found, by objective and direction: a solve depends on the model and the
+        #: objective alone, so asking again gives the same answer.
+        self._answers: "OrderedDict[Tuple[bytes, bool], Tuple[str, Optional[Tuple[int, ...]]]]" = (
+            OrderedDict()
+        )
+
+    def _holds(self, cells: Any) -> bool:
+        """Whether *cells* (whole numbers, as an array) are a table of the model: nonnegative,
+        and within every fact the program reads."""
+        if self._size and cells.min() < 0:
+            return False
+        # Each fact's sum, read off the rows as written: whole numbers well below 2**53 are exact
+        # as floating point numbers, and so are their running sums and the differences of those.
+        numpy = _numpy()
+        running = numpy.concatenate(([0.0], numpy.cumsum(self._value * cells[self._index])))
+        found = running[self._starts[1:]] - running[self._starts[:-1]]
+        return bool((found >= self._low).all() and (found <= self._high).all())
+
+    def _run(self, kind: str, weights: List[float]) -> Any:
+        """Load the program (*kind* ``relaxed`` or ``integer``) into this thread's HiGHS for it,
+        set the objective, solve it from the start, and return the solver."""
+        highspy = _highspy()
+        numpy = _numpy()
+        solver = _solver_here(kind)
+        if _HERE.loaded.get(kind) is not self:
+            _HERE.loaded[kind] = None
+            size = self._size
+            # One integrality entry for each cell: highspy reads that many, whatever it is given.
+            sort = highspy.HighsVarType.kInteger
+            if kind == "relaxed":
+                sort = highspy.HighsVarType.kContinuous
+            integrality = numpy.full(size, int(sort), numpy.int32)
+            loaded = solver.passModel(
+                size,
+                len(self._low),
+                len(self._index),
+                int(highspy.MatrixFormat.kRowwise),
+                int(highspy.ObjSense.kMinimize),
+                0.0,
+                numpy.zeros(size),
+                numpy.zeros(size),
+                numpy.full(size, highspy.kHighsInf),
+                self._low,
+                self._high,
+                self._starts,
+                self._index,
+                self._value,
+                integrality,
+            )
+            if loaded == highspy.HighsStatus.kError:
+                raise SolverFailure("the integer program could not be loaded")
+            _HERE.loaded[kind] = self
+        solver.clearSolver()
+        solver.changeColsCost(self._size, self._columns, weights)
+        if solver.run() == highspy.HighsStatus.kError:
+            return None
+        return solver
+
+    def answer(
+        self, objective: Optional[Sum], largest: bool
+    ) -> Tuple[str, Optional[Tuple[int, ...]]]:
+        """``("table", cells)`` at the least (or *largest*) *objective*, ``("none", None)`` (no
+        table) or ``("unbounded", None)``."""
+        key = (b"" if objective is None else objective.key, largest)
+        found = self._answers.get(key)
+        if found is not None:
+            self._answers.move_to_end(key)
+            return found
+        weights = [0.0] * self._size
         if objective is not None:
             sign = -1.0 if largest else 1.0
             for cell in objective.cells:
                 weights[cell] += sign
             for cell in objective.less:
                 weights[cell] -= sign
+        told, cells = self._solve(weights)
+        found = self._answers[key] = (told, None if cells is None else tuple(cells))
+        if len(self._answers) > _ANSWERS:
+            self._answers.popitem(last=False)
+        return found
+
+    def _solve(self, weights: List[float]) -> Tuple[str, Optional[List[int]]]:
+        status = _highspy().HighsModelStatus
+        solver = self._run("relaxed", weights)
+        if solver is not None:
+            found = solver.getModelStatus()
+            if found == status.kInfeasible:
+                return "none", None  # no real solution, so no table
+            if found == status.kOptimal:
+                least = solver.getObjectiveValue()
+                cells = self._rounded(solver, weights, least)
+                # A relaxation's answer may lie between tables (two cells at a half each). The
+                # least value is often reached by a table at a corner of the relaxation nearby,
+                # and the relaxation finds one when the objective leans a little towards it.
+                for lean in self._leans() if cells is None else ():
+                    nudged = self._run("relaxed", [*map(sum, zip(weights, lean, strict=True))])
+                    if nudged is not None and nudged.getModelStatus() == status.kOptimal:
+                        cells = self._rounded(nudged, weights, least)
+                    if cells is not None:
+                        break
+                if cells is not None:
+                    return "table", cells
+        return self._branch(weights)
+
+    def _rounded(self, solver: Any, weights: List[float], least: float) -> Optional[List[int]]:
+        """The solver's answer rounded, when that is a table at the least value of *weights*: it
+        holds every fact in whole numbers, and its objective is within half a unit of *least*, the
+        relaxation's least value (an objective of a table is a whole number, never below it)."""
+        numpy = _numpy()
+        cells = numpy.rint(numpy.asarray(solver.getSolution().col_value, dtype=float))
+        if float(numpy.dot(weights, cells)) - least <= 0.5 and self._holds(cells):
+            return [int(each) for each in cells.tolist()]
+        return None
+
+    def _leans(self) -> List[List[float]]:
+        """Small changes to an objective, to choose among the relaxation's answers near its least
+        value: one rising with a cell's place, one falling, and one the same for every cell, each
+        way. Whatever answer they give is checked against the objective unchanged."""
+        size = self._size
+        rising = [(at + 1) / (4.0 * size * size) for at in range(size)]
+        even = [1.0 / (4.0 * size)] * size
+        return [rising, [-each for each in rising], even, [-each for each in even]]
+
+    def _branch(self, weights: List[float]) -> Tuple[str, Optional[List[int]]]:
+        status = _highspy().HighsModelStatus
+        solver = self._run("integer", weights)
+        if solver is None:
+            raise SolverFailure("the integer program ended with an error")
+        found = solver.getModelStatus()
+        if found == status.kOptimal:
+            cells = [int(round(each)) for each in solver.getSolution().col_value]
+            return "table", cells
+        if found == status.kInfeasible:
+            return "none", None
+        # Every cell is at least zero, so an objective that weighs no cell below zero has a least
+        # value: an answer that it has none contradicts itself, and the program fails.
+        bounded = all(each >= 0 for each in weights)
+        if found == status.kUnbounded:
+            if bounded:
+                raise SolverFailure("the integer program read as unbounded where it cannot be")
+            return "unbounded", None
+        if found == status.kUnboundedOrInfeasible:
+            # Presolve can stop here without saying which; a table at no objective tells.
+            if not any(weights):
+                return "none", None
+            told, _ = self._branch([0.0] * self._size)
+            if told != "table":
+                return "none", None
+            if bounded:
+                raise SolverFailure("the integer program read as unbounded where it cannot be")
+            return "unbounded", None
+        # A limit or a numerical failure is not "no table": the release cannot read the model,
+        # and the caller withholds the table whole.
+        raise SolverFailure(f"the integer program ended with status {int(found)}")
+
+
+#: Each thread's HiGHS instances (one for relaxations, one for integer programs) and the program
+#: each holds. HiGHS runs on one thread: these programs are small, and a pool of threads costs
+#: more than it gives on them (and would take every core of a shared machine).
+_HERE = threading.local()
+
+
+def _solver_here(kind: str) -> Any:
+    solvers = getattr(_HERE, "solvers", None)
+    if solvers is None:
+        solvers = _HERE.solvers = {}
+        _HERE.loaded = {}
+    solver = solvers.get(kind)
+    if solver is None:
+        solver = _highspy().Highs()
+        for option, setting in (
+            ("output_flag", False),
+            ("threads", 1),
+            # A relaxation goes straight to the simplex method: presolve costs more than it saves
+            # on these programs (a third of the time on a model of 500 cells). Branch and bound
+            # keeps it.
+            ("presolve", "off" if kind == "relaxed" else "on"),
+            ("mip_rel_gap", 0.0),
+            ("mip_max_nodes", MOST_NODES),
+        ):
+            solver.setOptionValue(option, setting)
+        solvers[kind] = solver
+    return solver
+
+
+#: Programs already written, by model: an audit meets one model in many questions. At most
+#: :data:`_PROGRAMS_CELLS` cells in all, and :data:`_ANSWERS` answers kept for each.
+_PROGRAMS: "OrderedDict[bytes, _Program]" = OrderedDict()
+_PROGRAMS_CELLS = 40_000
+_ANSWERS = 256
+
+
+def _program(model: Model) -> _Program:
+    global _PROGRAMS_HELD
+    key = model.digest
+    found = _PROGRAMS.get(key)
+    if found is None:
+        found = _PROGRAMS[key] = _Program(model)
+        _PROGRAMS_HELD += model.size
+        while _PROGRAMS_HELD > _PROGRAMS_CELLS and len(_PROGRAMS) > 1:
+            _PROGRAMS_HELD -= _PROGRAMS.popitem(last=False)[1]._size
+    else:
+        _PROGRAMS.move_to_end(key)
+    return found
+
+
+_PROGRAMS_HELD = 0
+
+
+class _Solver:
+    """Tables of one model, each the one at the least or the largest value of a count."""
+
+    def __init__(self, model: Model, left: Optional[Budget] = None) -> None:
+        self._model = model
+        self._size = model.size
+        self._left = left
+        self._weight = model.weight
+        self.solves = 0
+        self.unbounded = False
+        self._program: Optional[_Program] = None
+
+    def table(
+        self, objective: Optional[Sum] = None, largest: bool = False
+    ) -> Optional[Tuple[int, ...]]:
+        """A table of the model, one at the least (or *largest*) *objective*; ``None``: none.
+
+        A count with no upper bound has no largest value: no table is returned, and
+        :attr:`unbounded` says so.
+        """
         if self._left is not None:
             if self._left[0] < self._weight:
                 raise Exhausted("the audit needs more integer programs than the release has left")
             self._left[0] -= self._weight
         self.solves += self._weight
-        result = self._milp(
-            weights,
-            integrality=np.ones(self._size),
-            bounds=self._bounds,
-            constraints=self._constraints,
-            options={"mip_rel_gap": 0.0, "presolve": True, "node_limit": MOST_NODES},
-        )
-        self.unbounded = result.status == 3
-        if result.status not in (0, 2, 3) or (result.status == 0 and result.x is None):
-            # A limit or a numerical failure is not "no table": the release cannot read the
-            # model, and the caller withholds the table whole.
-            raise SolverFailure(f"the integer program ended with status {result.status}")
-        if result.status != 0:
-            return None
-        return [int(round(value)) for value in result.x]
+        if self._program is None:
+            self._program = _program(self._model)
+        told, found = self._program.answer(objective, largest)
+        self.unbounded = told == "unbounded"
+        return found
 
 
-#: Audits already made, by their whole input: an audit is a function of its input alone, so a
-#: profile that meets one model twice reads it once. Each entry keeps the solves it took, so the
-#: budget of a release never depends on what was asked before it.
-_MEMO: "OrderedDict[object, Tuple[Optional[Tuple[int, ...]], int]]" = OrderedDict()
+#: Audits already made, by a digest of their whole input: an audit is a function of its input
+#: alone, so a profile that meets one model twice reads it once. Each entry keeps the solves it
+#: took, so the budget of a release never depends on what was asked before it. An entry holds a
+#: digest and the answer, never the models, so the memory it takes does not grow with them.
+_MEMO: "OrderedDict[bytes, Tuple[Optional[Tuple[int, ...]], int]]" = OrderedDict()
 _MEMO_SIZE = 20000
 
 
-def _recalled(key: object, allowance: Optional[int]) -> bool:
+def _key(kind: str, state: Sequence[Model], sums: Sequence[Sum], *more: object) -> bytes:
+    """A BLAKE2b digest of an audit's input: its kind, its models, its sums and the rest (whole
+    numbers, a rule and flags, written as Python writes them)."""
+    found = hashlib.blake2b(kind.encode("ascii") + b"\n", digest_size=16)
+    for model in state:
+        found.update(model.digest)
+    found.update(b"\n")
+    for each in sums:
+        found.update(each.key + b"\n")
+    found.update(repr(more).encode("utf-8"))
+    return found.digest()
+
+
+def _recalled(key: bytes, allowance: Optional[int]) -> bool:
     """Whether *key* was audited before, within *allowance* solves.
 
     An audit remembered with more solves than *allowance* raises :class:`Exhausted`, as running it
@@ -334,7 +670,7 @@ def _left(allowance: Optional[int]) -> Optional[Budget]:
     return None if allowance is None else [allowance]
 
 
-def _remember(key: object, found: Optional[Tuple[int, ...]], solves: int) -> None:
+def _remember(key: bytes, found: Optional[Tuple[int, ...]], solves: int) -> None:
     _MEMO[key] = (found, solves)
     if len(_MEMO) > _MEMO_SIZE:
         _MEMO.popitem(last=False)
@@ -351,6 +687,10 @@ def _state(model: "Model | Sequence[Model]") -> State:
 
 def _hold(state: State, *facts: Fact) -> State:
     return tuple(model.holding(*facts) for model in state)
+
+
+#: The tables an audit has found so far, each once (a dict keeps them in the order found).
+Witnesses = Dict[Tuple[int, ...], None]
 
 
 def _pins(
@@ -370,17 +710,17 @@ def _pins(
     that the rule protects, and then each model is asked for its largest and least value of it. A
     target with no largest value takes many.
     """
-    key = (state, tuple(targets), exempt, rule)
+    key = _key("pins", state, targets, sorted(exempt), rule)
     if _recalled(key, allowance):
         return _MEMO[key]
     left = _left(allowance)
     solvers = [_Solver(model, left) for model in state]
-    seen: List[List[int]] = []
+    seen: Witnesses = {}
     held: List[_Solver] = []
     for solver in solvers:
         first = solver.table()
         if first is not None:
-            seen.append(first)
+            seen[first] = None
             held.append(solver)
     found: Optional[Tuple[int, ...]] = None
     if held:
@@ -402,7 +742,7 @@ def _pins(
     return found, solves
 
 
-def _moves(solver: _Solver, target: Sum, value: int, seen: List[List[int]]) -> bool:
+def _moves(solver: _Solver, target: Sum, value: int, seen: Witnesses) -> bool:
     """Whether a table of the solver's model gives *target* a value other than *value*."""
     for largest in (True, False):
         other = solver.table(target, largest=largest)
@@ -411,7 +751,7 @@ def _moves(solver: _Solver, target: Sum, value: int, seen: List[List[int]]) -> b
                 return True
             return False  # no answer: read as pinned, the safe side
 
-        seen.append(other)
+        seen[other] = None
         if target.of(other) != value:
             return True
     return False
@@ -424,7 +764,7 @@ def _bounds(
 
     ``None`` when no model holds a table, or when a model gives *shown* no largest value.
     """
-    key = ("bounds", state, shown)
+    key = _key("bounds", state, (shown,))
     if not _recalled(key, allowance):
         left = _left(allowance)
         least: Optional[int] = None
@@ -469,18 +809,18 @@ def _small(
     nothing, or, with *empty*, every target: a reader whose model holds no table is one the release
     cannot vouch for.
     """
-    key = ("small", state, tuple(targets), watch, rule, empty)
+    key = _key("small", state, targets, watch, rule, empty)
     protected = _protected_range(rule)
     clear = rule.minimum_cell if protected is None else protected[1] + 1
     if not _recalled(key, allowance):
         left = _left(allowance)
         solvers = [_Solver(model, left) for model in state]
-        seen: List[List[int]] = []
+        seen: Witnesses = {}
         held: List[_Solver] = []
         for solver in solvers:
             first = solver.table()
             if first is not None:
-                seen.append(first)
+                seen[first] = None
                 held.append(solver)
         found = empty and not held
         for at in watch if held else ():
@@ -495,7 +835,7 @@ def _small(
                     if not solver.unbounded:
                         found = True  # no answer: read as bounded, the safe side
                     break
-                seen.append(top)
+                seen[top] = None
                 largest = max(largest, target.of(top))
                 if largest >= clear:
                     break
@@ -542,7 +882,7 @@ def pinned(
 
 def _feasible(model: Model, allowance: Optional[int] = None) -> Tuple[bool, int]:
     """Whether *model* holds a table, and the solves that took (remembered, as an audit is)."""
-    key = ("feasible", model)
+    key = _key("feasible", (model,), ())
     if not _recalled(key, allowance):
         solver = _Solver(model, _left(allowance))
         found = solver.table()
@@ -569,26 +909,6 @@ def _told(value: int, base: int) -> Tuple[int, int]:
     return disclosure._rounding_interval(quotient * base, base)
 
 
-def failing(
-    model: Model,
-    targets: Sequence[Sum],
-    values: Sequence[int],
-    rule: disclosure.DisclosureRule,
-    spent: Optional[Budget] = None,
-) -> Optional[State]:
-    """The tables of *model* that fail the rule, when the table *values* does; ``None`` otherwise.
-
-    *values* are the table's cells. A table every target of which passes is published whole, and a
-    reader learns only that no count of it is one the rule protects. Any other is released from
-    the union, over the targets, of *model* with that target one the rule protects (the models that
-    hold no table left out): every table of *model* that fails, and no other. Every one of them is
-    released alike, and none is published whole.
-    """
-    if not any(_is_protected(each.of(values), rule) for each in targets):
-        return None
-    return fails(model, targets, rule, spent)
-
-
 def fails(
     model: Model,
     targets: Sequence[Sum],
@@ -606,13 +926,53 @@ def fails(
     if protected is None:
         return None
     pieces: List[Model] = []
+    whole = _Solver(model)
     for target in dict.fromkeys(targets):
         piece = model.holding(Fact(target, *protected))
-        held, solves = _feasible(piece, _allowance(spent))
+        allowance = _allowance(spent)
+        # A target with no cell is no row of the piece's program, so only the piece tells
+        held = _reaches(whole, target, *protected) if target.cells or target.less else None
+        if held is None:
+            held, solves = _feasible(piece, allowance)
+        elif allowance is not None and allowance < piece.weight:
+            raise Exhausted("the audit needs more integer programs than the release has left")
+        else:
+            solves = piece.weight  # what asking the piece itself costs, as the answer is its own
         _charge(spent, solves)
         if held:
             pieces.append(piece)
     return tuple(pieces)
+
+
+def _reaches(whole: _Solver, target: Sum, low: int, high: int) -> Optional[bool]:
+    """Whether a table of the solver's model gives *target* a value from *low* to *high*, read from
+    the model itself: ``None`` when that does not tell.
+
+    A table found is a witness; the least and the largest value of the target bound every other.
+    Only a range strictly between them, which a gap in the target's values might skip, is left to
+    the model that holds the range.
+    """
+    try:
+        first = whole.table()
+        if first is None:
+            return False  # no table at all
+        if low <= target.of(first) <= high:
+            return True
+        least = whole.table(target)
+        if least is None:
+            return None
+        if target.of(least) > high:
+            return False
+        if target.of(least) >= low:
+            return True
+        top = whole.table(target, largest=True)
+        if top is None:
+            return None
+        if target.of(top) < low:
+            return False
+        return True if target.of(top) <= high else None
+    except SolverFailure:
+        return None
 
 
 def release(
