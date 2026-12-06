@@ -5,8 +5,9 @@
 
 A group too small to publish leaves its records in no group the query lays out, and a reader who
 subtracts the published groups' sizes from the table's would read that small cell. Withholding
-one more group's size merges the small cell with that group's records; the group chosen is the one
-whose records are fewest, the first in the column's level order on a tie. Parts of other kinds
+one more group's size merges the small cell with that group's records; the group chosen is the first
+in the column's level order that touches the cell, so that no count decides it and a reader learns
+nothing of the sizes from the choice. Parts of other kinds
 (facts, ungrouped queries) that touch the cell are withheld as before. These tests run a gym's
 visits through two queries and audit what the document publishes as a reader who knows every
 published count would, with the cell-level audit's own integer programs.
@@ -154,19 +155,20 @@ def _audit(result, grouped: str, ungrouped: str, histogram: bool = False) -> int
 SIZES = {"FREE": 100, "KIDS": 4, "LAPS": 100, "SLOW": 96}
 
 
-def test_a_small_lane_is_withheld_with_the_lane_that_holds_the_fewest_visits(tmp_path):
+def test_a_small_lane_is_withheld_with_the_first_lane_in_level_order(tmp_path):
     result = _profile(
         tmp_path,
         _visits(SIZES),
         _query("long", LONG),
         _query("members", MEMBERS_BY_LANE, "lane"),
     )
-    # the kids' lane is small; of the others the slow lane holds the fewest visits
+    # the kids' lane is small; the slow lane holds the fewest visits of the others, and the choice
+    # is the first lane in order all the same
     assert _status(result, "members") == {
-        "FREE": disclosure.FREE,
+        "FREE": disclosure.WITHHELD,
         "KIDS": disclosure.WITHHELD,
         "LAPS": disclosure.FREE,
-        "SLOW": disclosure.WITHHELD,
+        "SLOW": disclosure.FREE,
     }
     assert _status(result, "long") == {"": disclosure.FREE}
     assert [(each.name, each.published) for each in result.queries] == [
@@ -176,21 +178,21 @@ def test_a_small_lane_is_withheld_with_the_lane_that_holds_the_fewest_visits(tmp
     assert _audit(result, "members", "long") == 2
 
 
-def test_lanes_that_hold_as_many_visits_as_each_other_give_way_in_level_order(tmp_path):
-    sizes = {"FREE": 100, "KIDS": 4, "LAPS": 100, "SLOW": 100}
-    result = _profile(
-        tmp_path,
-        _visits(sizes),
-        _query("long", LONG),
-        _query("members", MEMBERS_BY_LANE, "lane"),
-    )
-    assert _status(result, "members") == {
-        "FREE": disclosure.WITHHELD,
-        "KIDS": disclosure.WITHHELD,
-        "LAPS": disclosure.FREE,
-        "SLOW": disclosure.FREE,
-    }
-    assert _audit(result, "members", "long") == 2
+def test_the_lane_withheld_does_not_depend_on_how_many_visits_each_lane_holds(tmp_path):
+    for sizes in (
+        {"FREE": 100, "KIDS": 4, "LAPS": 100, "SLOW": 100},
+        {"FREE": 140, "KIDS": 4, "LAPS": 60, "SLOW": 100},
+    ):
+        folder = tmp_path / str(sizes["FREE"])
+        folder.mkdir()
+        result = _profile(
+            folder,
+            _visits(sizes),
+            _query("long", LONG),
+            _query("members", MEMBERS_BY_LANE, "lane"),
+        )
+        assert _status(result, "members")["FREE"] == disclosure.WITHHELD
+        assert _audit(result, "members", "long") == 2
 
 
 def test_an_ungrouped_query_that_touches_the_small_cell_is_withheld_as_before(tmp_path):
@@ -205,10 +207,10 @@ def test_an_ungrouped_query_that_touches_the_small_cell_is_withheld_as_before(tm
     assert _status(result, "members") == {"": disclosure.WITHHELD}
     # the small group still gives up one group beside it, never more than it must
     assert _status(result, "by_lane") == {
-        "FREE": disclosure.FREE,
+        "FREE": disclosure.WITHHELD,
         "KIDS": disclosure.WITHHELD,
         "LAPS": disclosure.FREE,
-        "SLOW": disclosure.WITHHELD,
+        "SLOW": disclosure.FREE,
     }
 
 

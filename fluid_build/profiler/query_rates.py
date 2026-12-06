@@ -111,16 +111,18 @@ more group, never written, which counts only when it holds a record. A group the
 is written as a fact withheld by it (``D``). A group too small to publish is left out of the
 layout, and its records, with any in no group, form a cell that every other group's size would
 split off. The sizes of one column's groups are parts no record holds together, so merging that
-cell with any one of them is enough: of those that touch it, only the one whose merge partner
-holds the fewest records is withheld in that round, the first in the column's level order on a
-tie, and the check then repeats (complementary suppression, the Handbook on Statistical
-Disclosure Control, 2nd edition, section 4.3). The other parts that touch the cell (facts,
+cell with any one of them is enough: of those that touch it, only the first in the column's
+level order is withheld in that round (the order is declared, so the choice reads no count), and
+the check then repeats (complementary suppression, the Handbook on Statistical Disclosure
+Control, 2nd edition, section 4.3). The other parts that touch the cell (facts,
 ungrouped queries, view units, a query's outcome among a group's records) are withheld as before.
 Where the column's own histogram publishes cells (below), those cells are read first, so the
 group withheld beside the small one is the one whose cell the histogram withholds. So some groups
 of a query may be published and others withheld, and every combination of the published parts is
-empty by the parts' texts or holds at least ``minimumCell`` records. Nothing is published that
-depends on a query's text.
+empty by the parts' texts or holds at least ``minimumCell`` records. A grouped mean or support
+of the table that is grouped by the same column chooses its own complements, so it is withheld
+whole beside such a query (:func:`fluid_build.profiler.disclosure.suppress_secondary`). Nothing is
+published that depends on a query's text.
 
 A column's published cells are held in the same set (:func:`published_cells`): the levels of an
 ungrouped level histogram and the bins of an ungrouped histogram of a number or timestamp

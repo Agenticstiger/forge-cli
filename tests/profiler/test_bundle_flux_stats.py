@@ -676,15 +676,16 @@ def test_a_record_no_group_holds_withholds_a_group_of_a_grouped_mean(tmp_path):
     # column's ungrouped mean and sum still hold it: the groups would give it back.
     rows = _rows()
     rows[6]["market"] = None  # one record, amount 20
-    result = _profile(tmp_path, rows, PROPERTIES[:2], market_null="exclude")
+    result = _profile(tmp_path, rows, [*PROPERTIES[:2], PROPERTIES[3]], market_null="exclude")
     by_market = _entry(result, "amount", "mean/1", "market")
-    # the record in no group and the first group in level order are the two a reader reaches
+    # the record in no group is no cover for a lone withheld group (the market count holds the
+    # groups alone): the group the market histogram withholds goes with the first one in order
     assert [(g["group"], g["status"]) for g in by_market["groups"]] == [
         ("FR", "D"),
-        ("GB", "F"),
+        ("GB", "D"),
         ("IE", "F"),
     ]
-    assert result.withheld["D"] == 1 + 1  # + the groupBy column's distinctCount
+    assert result.withheld["D"] == 2 + 1  # + the groupBy column's distinctCount
     assert _entry(result, "amount", "mean/1")["groups"][0]["status"] == "F"
 
 

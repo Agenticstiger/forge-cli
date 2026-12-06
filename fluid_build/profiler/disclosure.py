@@ -96,16 +96,21 @@ What the group checks leave readable, on purpose:
   A key is always a level the bundle declares (a value outside the declared
   support is refused), so its presence says only that the level holds at least
   one record.
-* When one group of a grouped mean or support is withheld, the groups it is withheld
-  with are chosen so that differencing against the ungrouped figures gives back only
-  what the checks let through: the groups that fail their own checks and, in the
-  ``groupBy`` column's level order, as few of the others (under ``D``) as it takes for
-  the withheld groups together to number at least two and to pass the statistic's own
-  checks as one group (:func:`suppress_complements`, the complementary suppression of
-  the Handbook on Statistical Disclosure Control, 2nd edition, section 4.3). The
-  records a ``groupBy`` null leaves out of every group count as one more group there,
-  never written. Where no such complements exist, or those records cannot be read,
-  every group is withheld (:func:`suppress_secondary`).
+* A grouped mean or support publishes some groups and withholds others only where the
+  ``groupBy`` column's own level histogram is published in the same table and counts the
+  records each group holds (the group's ``k`` is that histogram's cell). When a group fails
+  its own checks, or the records a ``groupBy`` null leaves out of every group (one more
+  group, never written) do, the groups withheld are the ones that fail, every level whose
+  histogram cell is withheld (so no group's ``k`` says more than the histogram does, and
+  the groups of two statistics by one column withhold the same levels beside their own),
+  those left-out records when there are any, and, under ``D``, as few other groups as it
+  takes, in the column's level order, for the withheld groups together to number at least
+  two and to pass the statistic's own checks as one group: what differencing against the
+  ungrouped figures gives back (:func:`suppress_complements`, the complementary
+  suppression of the Handbook on Statistical Disclosure Control, 2nd edition, section
+  4.3). Where the column's histogram is not published, or counts other records than the
+  groups do, or no such complements exist, or the records a null leaves out cannot be
+  read, every group is withheld (:func:`suppress_secondary`).
 
 What the date statistics leave readable, on purpose:
 
@@ -651,8 +656,9 @@ def suppress_secondary(verdicts: Sequence[Verdict]) -> Tuple[Verdict, ...]:
     published groups from that total. When any group fails its checks, every group that
     passed is withheld too with ``D`` (set by the sender); the groups that failed keep
     their own code. A statistic whose groups all pass, or all fail, is unchanged. It is
-    where :func:`suppress_complements` ends when no complements exist, and the answer
-    when the records a ``groupBy`` null leaves out cannot be read. It does not apply to
+    the answer when the ``groupBy`` column has no published level histogram that counts the
+    groups' records, and when the records a ``groupBy`` null leaves out cannot be read; it is
+    where :func:`suppress_complements` ends when no complements exist. It does not apply to
     an ungrouped statistic, which has one group, or to a histogram or a quantile, whose
     own cells and ranks are checked as counts. The facts a request lists are checked
     together by :func:`suppress_differencing`.
@@ -668,7 +674,9 @@ def suppress_secondary(verdicts: Sequence[Verdict]) -> Tuple[Verdict, ...]:
 def suppress_complements(
     verdicts: Sequence[Verdict],
     union: Callable[[Sequence[int]], Verdict],
+    size: Callable[[Sequence[int]], Verdict],
     hidden: Optional[Verdict] = None,
+    held: Optional[Sequence[bool]] = None,
 ) -> Tuple[Verdict, ...]:
     """Withhold the groups that fail, and the fewest others that keep them from being read back.
 
@@ -676,34 +684,47 @@ def suppress_complements(
     are published, so a reader differences the published groups from those totals and
     reads what the withheld groups hold together, with the records a ``groupBy`` null
     leaves out of every group when there are any (*hidden*, one more group that is never
-    written). That union is what must be publishable: a lone withheld group is read back
-    exactly, and two or more are read back only as one group, which must pass the checks
-    the statistic's groups pass. This is complementary suppression, as the Handbook on
-    Statistical Disclosure Control (2nd edition, section 4.3) describes it, with the
-    complements chosen by a public order instead of by the records.
+    written). The ``groupBy`` column's own ``count`` holds only the groups, though, so a
+    reader also reads what the withheld groups alone hold, as a count of records: a lone
+    withheld group is read back exactly, and the hidden records are no cover for it. The
+    withheld groups must therefore number at least two without the hidden records, and
+    pass as one group the check a group's record count passes (*size*); with the hidden
+    records added they must pass the checks the statistic's groups pass (*union*). This is
+    complementary suppression, as the Handbook on Statistical Disclosure Control (2nd
+    edition, section 4.3) describes it, with the complements chosen by a public order
+    instead of by the records.
 
     *verdicts* are the groups' own verdicts, listed in the level order of the ``groupBy``
     column, which is declared and so independent of the records. *hidden* is the verdict
-    of the records no group holds, or ``None`` when no record is left out. *union* gives
-    the verdict of the groups at the given positions merged into one group, together with
-    those left-out records when there are any. The groups that failed keep their own
-    verdicts. Complements are taken from the groups that passed, in level order, one at a
-    time, until the withheld groups and the hidden one number at least two and *union*
-    passes for them; each is withheld with ``D``. When no such set exists short of every
-    group, every group is withheld, under ``D``. A statistic whose groups and hidden
-    records all pass, or whose groups all fail, is unchanged.
+    of the records no group holds, or ``None`` when no record is left out. *held* marks the
+    groups another published count already withholds (a level the ``groupBy`` column's own
+    histogram withholds): where a group or the hidden records fail, each starts withheld
+    too, under ``D`` where its own check passed, and is never a complement. *size* and
+    *union* give the verdict of the groups at the given positions merged into one group,
+    without and with the hidden records. The groups that failed keep their own verdicts.
+    Complements are taken from the groups that are left, in level order, one at a time,
+    until the withheld groups number at least two and both *size* and *union* pass for
+    them; each is withheld with ``D``. When no such set exists short of every group, every
+    group is withheld, under ``D``. A statistic whose groups and hidden records all pass,
+    or whose groups all fail, is unchanged.
     """
-    failed = [at for at, verdict in enumerate(verdicts) if not verdict.published]
+    withheld = Verdict(SECONDARY, "another group of the statistic is withheld")
     hidden_fails = hidden is not None and not hidden.published
-    if (not failed and not hidden_fails) or len(failed) == len(verdicts):
+    if all(verdict.published for verdict in verdicts) and not hidden_fails:
+        return tuple(verdicts)
+    if held is not None:
+        verdicts = [
+            withheld if verdict.published and held[at] else verdict
+            for at, verdict in enumerate(verdicts)
+        ]
+    failed = [at for at, verdict in enumerate(verdicts) if not verdict.published]
+    if len(failed) == len(verdicts):
         return tuple(verdicts)
     others = [at for at, verdict in enumerate(verdicts) if verdict.published]
-    held_back = 1 if hidden is not None else 0
-    withheld = Verdict(SECONDARY, "another group of the statistic is withheld")
     for count in range(len(others)):
         chosen = others[:count]
         together = sorted([*failed, *chosen])
-        if len(together) + held_back >= 2 and union(together).published:
+        if len(together) >= 2 and size(together).published and union(together).published:
             return tuple(
                 withheld if at in chosen else verdict for at, verdict in enumerate(verdicts)
             )
@@ -789,15 +810,15 @@ def suppress_differencing(
     order the parts are declared in: the sizes of the groups of one grouping column, since a
     record is in at most one group. A small or zero cell that several parts of one such group
     touch is merged by withholding any one of them, so only one of them is withheld in that
-    round: the one whose merge partner (the held combination its change reaches) holds the
-    fewest records, the first listed on a tie. This is the choice of complements that the
-    Handbook on Statistical Disclosure Control (2nd edition, section 4.3) leaves to the
-    producer, made by a rule that reads the counts and the declared order only. Every other
-    touching part is withheld as before. The next round forms the cells again, so the check
-    still repeats until no small or zero cell is left, and what is published keeps the
-    property the check exists for: every combination of the published parts is empty by the
-    parts' texts or holds at least ``minimumCell`` records. Without *exclusive* every part
-    that touches is withheld, as before.
+    round: the first listed that touches it. The choice reads the declared order alone, never
+    the counts, since a choice by the counts (the fewest records, say) would tell a reader
+    that the group withheld holds no more than each group published. This is the choice of
+    complements that the Handbook on Statistical Disclosure Control (2nd edition, section
+    4.3) leaves to the producer. Every other touching part is withheld as before. The next
+    round forms the cells again, so the check still repeats until no small or zero cell is
+    left, and what is published keeps the property the check exists for: every combination of
+    the published parts is empty by the parts' texts or holds at least ``minimumCell``
+    records. Without *exclusive* every part that touches is withheld, as before.
 
     *fixed* holds the positions of counts published already, such as a column's published
     cells, which the check holds in every combination and never withholds. A cell only they
@@ -840,8 +861,7 @@ def _touched(
     """The facts (positions) that touch a small cell of *formed*, else those touching a zero cell.
 
     A position in *fixed* is never returned (:func:`suppress_differencing`). Of the parts of one
-    group of *exclusive* that touch a cell, only the one whose merge partner holds the fewest
-    records is returned, the first in the group's order on a tie.
+    group of *exclusive* that touch a cell, only the first in the group's order is returned.
     """
     width = len(order)
     kept = frozenset(at for at, position in enumerate(order) if position in fixed)
@@ -860,17 +880,12 @@ def _touched(
         }
 
     def narrowed(cell: Combination) -> Set[int]:
-        """The parts touching *cell*, with one part of each exclusive group in place of its many."""
+        """The parts touching *cell*, with the first part of each exclusive group in place of its many."""
         found = touching(cell)
         for group in alone:
             among = [at for at in group if at in found]
             if len(among) > 1:
-                partner = {
-                    at: sum(formed[other] for other in changed(cell, at) if other in formed)
-                    for at in among
-                }
-                best = min(among, key=lambda at: (partner[at], group.index(at)))
-                found -= {at for at in among if at != best}
+                found -= set(among[1:])
         return found
 
     touched: Set[int] = set()
