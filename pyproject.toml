@@ -444,14 +444,17 @@ lineage = [
 # its unit.
 # highspy (MIT) is the Python interface of the HiGHS solver; it solves the integer programs of
 # the cell-level audit, which bounds what a reader can work out of a history's withheld cells
-# (fluid_build/profiler/cell_suppression.py). The audit loads each model into HiGHS once and solves
-# it for one objective after another on one thread, which a call through scipy.optimize.milp
-# cannot do (it builds a fresh solver each time). 1.12 is the first release with wheels for every
-# Python forge supports. Imported only when an audit runs, so it stays off the CLI's cold path.
+# (fluid_build/profiler/cell_suppression.py). The audit builds each model as a HiGHS program once
+# and solves it for one objective after another on one thread, which a call through
+# scipy.optimize.milp cannot do (it builds a fresh solver each time). 1.13 is the first release
+# with wheels for every Python forge supports (3.14 included). The audit reads the solver's
+# answers with numpy, which highspy also needs; the floor is the one the other extras hold.
+# Both are imported only when an audit runs, so they stay off the CLI's cold path.
 profile = [
   "duckdb>=1.5.0",
   "flux-stats[yaml]>=0.13,<1",
-  "highspy>=1.12",
+  "highspy>=1.13",
+  "numpy>=1.22.4",
 ]
 
 # ``fluid profile`` releasing a table under differential privacy: the choice of

@@ -274,8 +274,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A table that passes the disclosure rule is still published whole; any other is released one
   count at a time, in a fixed order, each decision read from a model of what a reader of the
   document holds and solved exactly as integer programs with the HiGHS solver through `highspy`
-  (in the `profile` extra, imported only when a release runs; each model is loaded once and
-  solved for one objective after another). A withheld count is one the rule protects or one
+  (in the `profile` extra, imported only when a release runs; each model is built once as a
+  program and solved for one objective after another). A withheld count is one the rule protects or one
   withheld whatever it holds, and no publication lets a reader bound a count below
   `minimumCell`. Where the tables of the model that fail would give a protected count away, where
   no model can be built, or where the withheld level cells hold none the rule protects, the
