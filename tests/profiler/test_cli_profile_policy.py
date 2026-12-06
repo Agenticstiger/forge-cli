@@ -451,6 +451,40 @@ def test_a_bundle_whose_overlay_adds_an_expose_is_not_written(workspace):
     assert "branch_copy" in str(refused.value.context)
 
 
+def _a_column_added_to_an_expose(workspace) -> None:
+    import copy
+
+    from tests.profiler import _library as library
+
+    branch = copy.deepcopy(
+        next(e for e in library.contract()["exposes"] if e["exposeId"] == "branch")
+    )
+    branch["contract"]["schema"].append({"name": "branch_alt", "type": "string"})
+    _overlay(workspace, {"exposes": [branch]})
+
+
+def test_an_overlay_that_adds_a_column_is_refused_by_the_profile(workspace):
+    _library_contract(workspace)
+    _a_column_added_to_an_expose(workspace)
+    refused = _refused_event(workspace, "dev")
+    assert refused is not None
+    assert refused.event == "profile_privacy_policy_overlay"
+    assert "branch.branch_alt" in str(refused.context)
+
+
+@pytest.mark.parametrize("fmt", ["tgz", "yaml", "json"])
+def test_a_bundle_whose_overlay_adds_a_column_is_not_written(workspace, fmt):
+    from fluid_build._contract_loader import CLIError
+
+    _library_contract(workspace)
+    _a_column_added_to_an_expose(workspace)
+    with pytest.raises(CLIError) as refused:
+        _bundle(workspace, "dev", fmt)
+    assert refused.value.event == "bundle_privacy_policy_overlay"
+    assert "branch.branch_alt" in str(refused.value.context)
+    assert not (workspace / f"out.{fmt}").exists()
+
+
 def test_a_bundle_of_a_contract_without_a_block_records_no_privacy_check(workspace):
     from tests.profiler import _library as library
 
