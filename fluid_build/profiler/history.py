@@ -94,7 +94,13 @@ withholds its group: its bins then say nothing of where records lie.
   marker's value is matched to a level by its text, as a number or as a boolean; records that hold
   a change out of the marked level withhold the column whole. A marker that holds no level of the
   column, and a ``currentFlag``, withhold both members whole whatever the records hold, a decision
-  of the plan, and one note names the column and the reason, with no count.
+  of the plan, and one note names the column and the reason, with no count. A column the
+  lifecycle's ``transitions`` name moves only along a pair they list: every other change from one
+  of its levels to another is a zero the contract states, held as such by every reader's model,
+  left out of the check and written 0, status ``F``, so a column whose only failing counts are
+  those is published, and a group whose every change is ruled out is written as zeros. Records
+  that hold a ruled-out change refuse the profile, which names the table and the column and no
+  level, move or count.
   A column that a counted relationship keys on its own (a foreign key) is tracked too, where
   the profile releases the table it references whole
   (:mod:`fluid_build.profiler.references`): its levels are that table's keys, in the order it
@@ -1623,12 +1629,19 @@ def _checked_entries(
 
     A column that holds no NULL, as the records and the plan or the document show, is released
     count by count (:func:`_released_entries`); a column that a declared ``endMarker`` names has
-    the moves out of the marked level published as the zeros the contract states. When the
-    release publishes no count, or the column holds a NULL, both members are withheld whole. The
-    release decides, not the plan, so no note says why.
+    the moves out of the marked level published as the zeros the contract states, and so has a
+    column the lifecycle's ``transitions`` name, each move they do not list
+    (:func:`_ruled_out`). When the release publishes no count, or the column holds a NULL, both
+    members are withheld whole. The release decides, not the plan, so no note says why.
     """
     tallies = tuple(Counter(each) for each in context.stage.tallies)
-    found = _released_entries(context, column, stations, _marker_level(window, column))
+    found = _released_entries(
+        context,
+        column,
+        stations,
+        _marker_level(window, column),
+        ruled=_ruled_out(window, column),
+    )
     if found is not None:
         return found
     for kept, held in zip(tallies, context.stage.tallies, strict=True):
@@ -1668,6 +1681,61 @@ def _same_value(value: Any, level: str) -> bool:
     return False
 
 
+def _ruled_out(window: Any, column: _Tracked) -> FrozenSet[Tuple[int, int]]:
+    """The moves of *column* the lifecycle's ``transitions`` rule out, as ``(from, to)`` levels.
+
+    A column the transitions name moves only along a pair they list, and staying at its value is
+    always allowed: every other change from one of its levels to another is ruled out, a zero the
+    contract states. A level is matched by its text in NFC, as the validator reads it. Empty for
+    a column no transition names.
+    """
+    allowed = {
+        (before, after) for named, before, after in window.transitions if named == column.name
+    }
+    if not allowed:
+        return frozenset()
+    from fluid_build.forge_datamodel.semantics_builder import nfc
+
+    levels = [nfc(level) for level in column.levels]
+    return frozenset(
+        (j, k)
+        for j, before in enumerate(levels)
+        for k, after in enumerate(levels)
+        if j != k and (before, after) not in allowed
+    )
+
+
+def _refuse_ruled_out_moves(
+    context: _Context,
+    column: _Tracked,
+    stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
+    ruled: FrozenSet[Tuple[int, int]],
+) -> None:
+    """Refuse the profile when the records hold a move the lifecycle's ``transitions`` rule out.
+
+    The history would state those moves as zeros the contract declares, which the records then
+    contradict. The refusal names the table and the column, never a move, a level or a count.
+    """
+    moves, _ = _move_counts(column, stations)
+    if not any(moves[j][k] for j, k in ruled):
+        return
+    from fluid_build.profiler.runner import ProfileError
+
+    raise ProfileError(
+        "profile_history_move_ruled_out",
+        f"the records of {context.expose_id}.{column.name} hold a change between consecutive "
+        f"versions that the contract's lifecycle.transitions do not list, so the history "
+        f"cannot state the moves they rule out as zeros",
+        {
+            "written": "nothing",
+            "next": (
+                f"list the move in the lifecycle.transitions of {context.expose_id}, or correct "
+                f"the records"
+            ),
+        },
+    )
+
+
 def _withheld_by_lifecycle(window: Any, column: _Tracked) -> bool:
     """Whether the plan withholds *column* whole for the lifecycle that names it.
 
@@ -1692,6 +1760,8 @@ def _released_entries(
     column: _Tracked,
     stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
     marker: Optional[int],
+    *,
+    ruled: FrozenSet[Tuple[int, int]] = frozenset(),
 ) -> Optional[Dict[str, Any]]:
     """``initial`` and ``transitions`` of *column* released count by count, or ``None``.
 
@@ -1707,7 +1777,10 @@ def _released_entries(
     only when the rule does not protect it and no count of the table the rule protects can then be
     worked out, and a count's own value decides only where every value the rule leaves unprotected
     could be published, so a withheld count says no more than that the rule protects it. With *marker*, no version follows the marked level,
-    which the contract says: those changes are zeros a reader knows, published as such. ``None``
+    which the contract says: those changes are zeros a reader knows, published as such. So are
+    the moves in *ruled*, which the lifecycle's ``transitions`` rule out (:func:`_ruled_out`): each
+    is a zero the reader's model holds, left out of the check and of the release, and written as
+    0. A group whose every change is ruled out is published whole, as zeros. ``None``
     when the column holds a NULL, when the records break the marker's rule, when a count of the
     table the rule protects can be worked out before any count is published, or when no count is
     published. A count that a reader could work out from knowing that the table fails the rule
@@ -1752,8 +1825,10 @@ def _released_entries(
         walk = [column.values[version.position] for version in held]
         walks.append([level for level in walk if level is not None])
     structural = frozenset() if marker is None else frozenset({marker})
+    if any(table.pairs[j][k] for j, k in ruled):
+        return None  # refused before any member is formed (:func:`_refuse_ruled_out_moves`)
     rule = stage.rule
-    items, keys = _release_items(table, size, structural, rule)
+    items, keys = _release_items(table, size, structural, rule, ruled)
     cells = [
         *table.first,
         *table.last,
@@ -1761,6 +1836,7 @@ def _released_entries(
         *table.outside,
     ]
     zeros = {_pair_cell(size, j, k) for j in structural for k in range(size)}
+    zeros |= {_pair_cell(size, j, k) for j, k in ruled}
     checked = [each for each in _version_targets(size) if not set(each.cells) <= zeros]
     try:
         passes = _passes_whole(checked, cells, rule)
@@ -1769,7 +1845,7 @@ def _released_entries(
         unread = published["histogram"] and not alone and None in published["levels"]
         if published["histogram"] and not _withheld_levels_protect(table, published, rule):
             return None  # the model would not hold the records: withheld whole
-        built = None if unread else _version_model(table, walks, structural, published)
+        built = None if unread else _version_model(table, walks, structural, published, ruled)
         if built is None:
             # No model to audit what a reader learns from a table published whole: both members
             # are withheld whole, whether the table passes or not.
@@ -1845,6 +1921,7 @@ def _released_entries(
             ),
             frozenset(column.levels[at] for at in structural),
             diagonal=True,
+            zeros=frozenset((column.levels[j], k) for j, k in ruled),
         ),
     )
     for entry, key in ((initial, ("size", 0)), (transitions, ("size", 1))):
@@ -1948,6 +2025,7 @@ def _version_model(
     walks: Sequence[Sequence[int]],
     structural: FrozenSet[int],
     published: Mapping[str, Any],
+    ruled: FrozenSet[Tuple[int, int]] = frozenset(),
 ) -> Optional[Tuple[Any, List[Any], Any, Any]]:
     """The model of what a reader knows outright, the targets, the models a release reads (a
     reader of what is published beside what the release's model fixes), and those of a reader of
@@ -2026,6 +2104,8 @@ def _version_model(
             common.append(Fact(records, low, high))
     for j in structural:
         common.append(Fact(Sum(tuple(_pair_cell(size, j, k) for k in range(size))), 0, 0))
+    for j, k in sorted(ruled):  # a move the contract rules out: a zero every reader knows
+        common.append(Fact(Sum((_pair_cell(size, j, k),)), 0, 0))
     if published["records"] is not None:
         low, high = published["records"]
         common.append(Fact(Sum((*range(size), *range(2 * size, named), *outside_at)), low, high))
@@ -2152,13 +2232,15 @@ def _release_items(
     size: int,
     structural: FrozenSet[int],
     rule: disclosure.DisclosureRule,
+    ruled: FrozenSet[Tuple[int, int]] = frozenset(),
 ) -> Tuple[List[Any], List[Tuple[Any, ...]]]:
     """The counts the members publish, in the order they are released, and a key for each.
 
     Each level's first versions (``initial``), then each change from one level to another
     (``transitions``, level by level), each told with its group's size beside the first of the
     group that is published, and last each member's ``sampleSize`` band. A count published is
-    told as the document writes it: rounded, an interval.
+    told as the document writes it: rounded, an interval. A change the contract rules out, in a
+    group of *structural* or in *ruled*, is a zero a reader knows and is not one of them.
     """
     from fluid_build.profiler import cell_suppression
 
@@ -2197,7 +2279,7 @@ def _release_items(
         group = Sum(tuple(_pair_cell(size, j, k) for k in range(size) if k != j))
         out = sum(table.pairs[j][k] for k in range(size) if k != j)
         for k in range(size):
-            if k == j:
+            if k == j or (j, k) in ruled:
                 continue
             shown = Sum((_pair_cell(size, j, k),))
             value = table.pairs[j][k]
@@ -2228,12 +2310,14 @@ def _with_cells(
     structural: FrozenSet[str],
     *,
     diagonal: bool = False,
+    zeros: FrozenSet[Tuple[str, int]] = frozenset(),
 ) -> EdgeDecision:
     """A decision that withholds the cells *withheld* names, and a group none of whose cells is shown.
 
     A group of *structural* is published whole. With *diagonal*, a group's cell at its own level
     counts no change: it is zero by the definition, published, and not one of the group's cells
-    that decide whether the group is shown.
+    that decide whether the group is shown. So is a cell of *zeros* (``(group, cell)``), a zero
+    the contract states; a group every other cell of which is one is published whole.
     """
     group_status: Dict[str, str] = {}
     group_reason: Dict[str, str] = {}
@@ -2242,14 +2326,16 @@ def _with_cells(
     size = len(levels)
     for key in keys:
         own = levels.index(key) if diagonal else -1
-        if key in structural:
+        decided = [k for k in range(size) if k != own and (key, k) not in zeros]
+        if key in structural or not decided:
             group_status[key], group_reason[key] = _FREE, ""
             cell_status[key], cell_reason[key] = (_FREE,) * size, ("",) * size
             continue
         shown = [
-            disclosure.WITHHELD if (k != own and withheld(key, k)) else _FREE for k in range(size)
+            disclosure.WITHHELD if (k in decided and withheld(key, k)) else _FREE
+            for k in range(size)
         ]
-        if all(shown[k] != _FREE for k in range(size) if k != own):
+        if all(shown[k] != _FREE for k in decided):
             group_status[key], group_reason[key] = disclosure.WITHHELD, "differencing"
             continue
         group_status[key], group_reason[key] = _FREE, ""
@@ -2274,8 +2360,13 @@ def _entries(
 
     A column that a declared ``currentFlag`` names, or an ``endMarker`` that holds no level of it,
     is withheld whole, a decision of the plan that reads no count (:func:`_withheld_by_lifecycle`);
-    any other is written by the output check (:func:`_checked_entries`).
+    any other is written by the output check (:func:`_checked_entries`). Records that hold a move
+    the lifecycle's ``transitions`` rule out refuse the profile first
+    (:func:`_refuse_ruled_out_moves`).
     """
+    ruled = _ruled_out(window, column)
+    if ruled:
+        _refuse_ruled_out_moves(context, column, stations, ruled)
     if _withheld_by_lifecycle(window, column):
         return _withheld_entries(context, column)
     return _checked_entries(context, window, column, stations)

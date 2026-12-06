@@ -162,14 +162,19 @@ GYM = (
 
 
 def _reader_bounds(
-    entry: Dict[str, Any], levels: Sequence[str], rows: Sequence[Dict[str, Any]], column: str
+    entry: Dict[str, Any],
+    levels: Sequence[str],
+    rows: Sequence[Dict[str, Any]],
+    column: str,
+    ruled: Sequence[Tuple[int, int]] = (),
 ) -> Dict[Tuple[str, int, int], Tuple[int, int, int]]:
     """Every withheld cell of the members: its least and largest value to a reader, and its truth.
 
     The reader is the strongest: its unknowns are how many accounts follow each sequence of
     levels, up to the longest one, and it knows exactly each level's records, the accounts that
-    hold each number of versions (more than ``versionsPerEntity`` publishes), and every published
-    cell of the members. A cell is keyed ``("initial", k, k)`` or ``("transitions", j, k)``.
+    hold each number of versions (more than ``versionsPerEntity`` publishes), every published
+    cell of the members, and that no account makes a move of *ruled*, which the contract rules
+    out. A cell is keyed ``("initial", k, k)`` or ``("transitions", j, k)``.
     """
     size = len(levels)
     by_account: Dict[int, List[int]] = {}
@@ -206,6 +211,8 @@ def _reader_bounds(
         equalities.append([1 if len(shape) == length else 0 for shape in shapes])
     for k in range(size):
         equalities.append(records(k))
+    for j, k in ruled:
+        equalities.append(change(j, k))
     withheld: Dict[Tuple[str, int, int], List[int]] = {}
     (first,) = entry["initial"]["groups"]
     shown = _shown(first) if first["status"] == "F" else [None] * size
@@ -589,6 +596,157 @@ def test_a_current_flag_still_withholds_its_column_whole(tmp_path):
     entry = result.document["tables"][TABLE]["history"]["columns"]["status"]
     assert [group["status"] for group in entry["initial"]["groups"]] == ["C"]
     assert "currentFlag" in dict(result.not_measured)[f"history of {TABLE}.status"]
+
+
+# -- moves the lifecycle's transitions rule out ----------------------------------------------------
+
+#: A closed membership never moves back: every move but CLOSED to ACTIVE and to SUSPENDED is listed.
+NEVER_REOPENED = {
+    "transitions": [
+        {"column": "status", "from": "ACTIVE", "to": "SUSPENDED"},
+        {"column": "status", "from": "ACTIVE", "to": "CLOSED"},
+        {"column": "status", "from": "SUSPENDED", "to": "ACTIVE"},
+        {"column": "status", "from": "SUSPENDED", "to": "CLOSED"},
+    ]
+}
+#: The moves NEVER_REOPENED rules out.
+RULED_OUT = (("CLOSED", "ACTIVE"), ("CLOSED", "SUSPENDED"))
+#: The library's memberships, with closed memberships that change later (a new address) and stay
+#: closed: every count of the version table passes but the two moves no membership makes.
+CLOSED_STAY = (*LIBRARY, (("CLOSED", "CLOSED"), 10))
+
+
+def _status(result: Any) -> Dict[str, Any]:
+    found: Dict[str, Any] = result.document["tables"][TABLE]["history"]["columns"]["status"]
+    return found
+
+
+def test_moves_the_transitions_rule_out_are_written_as_zeros_and_the_column_published(tmp_path):
+    # Without the rule the two moves are zeros the default rule protects, and the column is not
+    # published in full. With it they are zeros the contract states: written 0, status F, and
+    # every other count of the version table passes, so both members are published whole.
+    rows = _rows("status", CLOSED_STAY)
+    plain = _status(_profile(tmp_path, _contract("status", STATUSES), rows))
+    assert not all(history._written_in_full(plain[member]) for member in plain)
+    ruled = _profile(tmp_path, _contract("status", STATUSES, lifecycle=NEVER_REOPENED), rows)
+    entry = _status(ruled)
+    assert all(history._written_in_full(entry[member]) for member in ("initial", "transitions"))
+    groups = {group["group"]: group for group in entry["transitions"]["groups"]}
+    assert groups["CLOSED"]["levelCounts"] == [0, 0, 0]
+    levels = entry["transitions"]["levels"]
+    assert _shown(groups["ACTIVE"])[levels.index("CLOSED")] == disclosure.round_count(40, RULE)
+    assert f"history of {TABLE}.status" not in dict(ruled.not_measured)
+
+
+def test_a_group_with_an_allowed_move_beside_a_ruled_out_one_publishes_both(tmp_path):
+    # CLOSED to SUSPENDED is listed (a closed membership may be suspended again); CLOSED to
+    # ACTIVE is not. The group of changes out of CLOSED holds the one listed move, published, and
+    # the one ruled out, written 0.
+    allowed = {
+        "transitions": [
+            *NEVER_REOPENED["transitions"],
+            {"column": "status", "from": "CLOSED", "to": "SUSPENDED"},
+        ]
+    }
+    rows = _rows("status", (*CLOSED_STAY, (("CLOSED", "SUSPENDED"), 12)))
+    entry = _status(_profile(tmp_path, _contract("status", STATUSES, lifecycle=allowed), rows))
+    closed = next(g for g in entry["transitions"]["groups"] if g["group"] == "CLOSED")
+    assert closed["status"] == "F" and set(closed.get("cellStatus", ["F"])) == {"F"}
+    counts = dict(zip(entry["transitions"]["levels"], closed["levelCounts"], strict=True))
+    assert counts == {"ACTIVE": 0, "CLOSED": 0, "SUSPENDED": disclosure.round_count(12, RULE)}
+
+
+#: Short memberships, some closed once and some closed and changed again; a few active ones close.
+SHORT_CLOSING = (
+    (("ACTIVE",), 12),
+    (("ACTIVE", "SUSPENDED"), 10),
+    (("ACTIVE", "CLOSED"), 3),
+    (("CLOSED",), 40),
+    (("CLOSED", "CLOSED"), 60),
+    (("SUSPENDED", "ACTIVE"), 10),
+)
+
+
+@pytest.mark.parametrize("chains", [SHORT_CLOSING, CLOSED_STAY[:-1] + ((("CLOSED",), 3),)])
+@pytest.mark.parametrize("zeros", [True, False])
+@needs_audits
+def test_a_reader_who_knows_the_ruled_out_moves_bounds_no_withheld_cell(tmp_path, chains, zeros):
+    # A small count the release withholds with the counts that would give it back. A reader who
+    # knows the contract knows the ruled-out moves are zeros; beside them it still pins no other
+    # withheld cell and bounds none the rule protects below minimumCell.
+    rule = replace(EXACT, zeros_disclosive=zeros)
+    rows = _rows("status", chains)
+    result = _profile(tmp_path, _contract("status", STATUSES, lifecycle=NEVER_REOPENED), rows, rule)
+    entry = _status(result)
+    levels = tuple(entry["transitions"]["levels"])  # the order the document counts them in
+    ruled = [(levels.index(before), levels.index(after)) for before, after in RULED_OUT]
+    bounds = _reader_bounds(entry, levels, rows, "status", ruled)
+    for key, (least, largest, truth) in bounds.items():
+        if key[0] == "transitions" and key[1:] in ruled:
+            assert least == largest == truth == 0  # the contract's zero, known to every reader
+            continue
+        assert least < largest, key
+        if not disclosure.check_count(truth, rule).published:
+            assert largest >= rule.minimum_cell, key
+
+
+def test_records_that_hold_a_move_the_transitions_rule_out_refuse_the_profile(tmp_path):
+    # Fifteen memberships reopen after closing, which the contract rules out: the history cannot
+    # state that move as a zero, so the profile is refused, naming the table and the column and
+    # no level, move or count.
+    from fluid_build.profiler import runner
+
+    rows = _rows("status", (*CLOSED_STAY, (("ACTIVE", "CLOSED", "ACTIVE"), 15)))
+    contract = _contract("status", STATUSES, lifecycle=NEVER_REOPENED)
+    with pytest.raises(runner.ProfileError) as refused:
+        _profile(tmp_path, contract, rows)
+    assert refused.value.event == "profile_history_move_ruled_out"
+    message = str(refused.value)
+    assert f"{TABLE}.status" in message
+    assert not any(level in message for level in STATUSES)
+    assert not any(char.isdigit() for char in message)
+    assert refused.value.context["written"] == "nothing"
+
+
+def test_a_level_spelled_in_another_normal_form_still_names_its_move():
+    # The validator reads a transition's levels in NFC; the profile matches them the same way.
+    from fluid_build.forge_datamodel.semantics_builder import version_window
+
+    composed, decomposed = "café", "café"
+    window = version_window(
+        {
+            "entities": [
+                {
+                    "name": "account",
+                    "type": "natural",
+                    "expr": "account_id",
+                    "lifecycle": {
+                        "transitions": [
+                            {"column": "plan", "from": decomposed, "to": "basic"},
+                            {"column": "other", "from": "basic", "to": decomposed},
+                        ]
+                    },
+                }
+            ],
+            "dimensions": [
+                {
+                    "name": "valid_from",
+                    "type": "time",
+                    "typeParams": {"timeGranularity": "day", "validityParams": {"isStart": True}},
+                },
+                {
+                    "name": "valid_to",
+                    "type": "time",
+                    "typeParams": {"timeGranularity": "day", "validityParams": {"isEnd": True}},
+                },
+            ],
+        }
+    )
+    assert window is not None
+    assert window.transitions == (("plan", composed, "basic"), ("other", "basic", composed))
+    column = history._Tracked("plan", (composed, "basic", "plus"), ())
+    assert history._ruled_out(window, column) == frozenset({(0, 2), (1, 0), (1, 2), (2, 0), (2, 1)})
+    assert history._ruled_out(window, history._Tracked("tier", ("a", "b"), ())) == frozenset()
 
 
 # -- the release, against every table of a small universe ----------------------------------------
