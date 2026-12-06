@@ -516,7 +516,7 @@ def test_a_query_that_returns_every_record_has_a_zero_cell_and_is_withheld(tmp_p
     assert _withheld(_entry(result, "all"))
 
 
-def test_a_small_group_is_withheld_with_its_siblings_when_the_rest_would_give_it_back(tmp_path):
+def test_a_small_group_is_withheld_with_one_group_when_the_rest_would_give_it_back(tmp_path):
     stations = _stations()
     for row in stations:
         if row["region"] == "WEST" and row["altitude"] >= 12:
@@ -529,9 +529,18 @@ def test_a_small_group_is_withheld_with_its_siblings_when_the_rest_would_give_it
         stations=stations,
     )
     statistic = _entry(result, "active")
-    # the west is small, and every other group is the rest of the table: all are withheld
-    assert {each["status"] for each in statistic["groups"]} == {"C"}
-    assert result.queries[0].published is False
+    # the west is small: it is withheld with the group whose stations are fewest (the south, which
+    # holds fewer than the north now), so their stations together are no small cell
+    assert {each["group"]: each["status"] for each in statistic["groups"]} == {
+        "NORTH": "F",
+        "SOUTH": "C",
+        "WEST": "C",
+    }
+    assert result.queries[0].published is True and result.queries[0].groups_published == (1, 3)
+    north = _groups(statistic)["NORTH"]
+    assert north["k"] == disclosure.round_count(
+        sum(1 for row in stations if row["region"] == "NORTH"), disclosure.ACRO_DEFAULT
+    )
 
 
 def test_records_with_no_value_of_the_grouping_column_are_one_group_never_written(tmp_path):
@@ -545,8 +554,16 @@ def test_records_with_no_value_of_the_grouping_column_are_one_group_never_writte
         ),
         stations=stations,
     )
-    # five records with no region would be a small group of their own: nothing is published
-    assert {each["status"] for each in _entry(result, "active")["groups"]} == {"C"}
+    # five records with no region are a small group of their own, so one group is withheld beside
+    # them (north and south hold as many stations, so the first in level order): the two together
+    # are the cell a reader reaches, and it is no small cell
+    assert {each["group"]: each["status"] for each in _entry(result, "active")["groups"]} == {
+        "NORTH": "C",
+        "SOUTH": "F",
+        "WEST": "F",
+    }
+    withheld = [row for row in stations if row["region"] in (None, "NORTH")]
+    assert len(withheld) >= disclosure.ACRO_DEFAULT.minimum_cell
 
 
 def test_two_grouped_queries_that_differ_in_one_group_by_one_row_withhold_that_group(tmp_path):

@@ -727,6 +727,7 @@ def suppress_differencing(
     factors: Callable[[Sequence[int]], Factors],
     states: Sequence[int],
     fixed: AbstractSet[int] = frozenset(),
+    exclusive: Sequence[Sequence[int]] = (),
 ) -> FrozenSet[int]:
     """The facts of one table to withhold so that together they give back no small cell.
 
@@ -784,6 +785,20 @@ def suppress_differencing(
     withholding, where an audit such as sdcTable's ``attack()`` solves for the bounds a
     reader can put on each suppressed cell.
 
+    *exclusive* names the positions of parts no record holds together, each group listed in the
+    order the parts are declared in: the sizes of the groups of one grouping column, since a
+    record is in at most one group. A small or zero cell that several parts of one such group
+    touch is merged by withholding any one of them, so only one of them is withheld in that
+    round: the one whose merge partner (the held combination its change reaches) holds the
+    fewest records, the first listed on a tie. This is the choice of complements that the
+    Handbook on Statistical Disclosure Control (2nd edition, section 4.3) leaves to the
+    producer, made by a rule that reads the counts and the declared order only. Every other
+    touching part is withheld as before. The next round forms the cells again, so the check
+    still repeats until no small or zero cell is left, and what is published keeps the
+    property the check exists for: every combination of the published parts is empty by the
+    parts' texts or holds at least ``minimumCell`` records. Without *exclusive* every part
+    that touches is withheld, as before.
+
     *fixed* holds the positions of counts published already, such as a column's published
     cells, which the check holds in every combination and never withholds. A cell only they
     touch withholds the parts it differs in from the nearest held combination with the same
@@ -806,7 +821,7 @@ def suppress_differencing(
                 if count > 0:
                     projected[tuple(combination[at] for at in order)] += count
             formed = projected
-        touched = _touched(formed, order, rule, factors, states, pinned)
+        touched = _touched(formed, order, rule, factors, states, pinned, exclusive)
         if not touched:
             break
         shown -= touched
@@ -820,14 +835,19 @@ def _touched(
     factors: Callable[[Sequence[int]], Factors],
     states: Sequence[int],
     fixed: AbstractSet[int] = frozenset(),
+    exclusive: Sequence[Sequence[int]] = (),
 ) -> Set[int]:
     """The facts (positions) that touch a small cell of *formed*, else those touching a zero cell.
 
-    A position in *fixed* is never returned (:func:`suppress_differencing`).
+    A position in *fixed* is never returned (:func:`suppress_differencing`). Of the parts of one
+    group of *exclusive* that touch a cell, only the one whose merge partner holds the fewest
+    records is returned, the first in the group's order on a tie.
     """
     width = len(order)
     kept = frozenset(at for at, position in enumerate(order) if position in fixed)
     most = width - len(kept)
+    where = {position: at for at, position in enumerate(order)}
+    alone = [[where[position] for position in group if position in where] for group in exclusive]
 
     def changed(cell: Combination, at: int) -> List[Combination]:
         return [cell[:at] + (state,) + cell[at + 1 :] for state in states if state != cell[at]]
@@ -839,12 +859,26 @@ def _touched(
             if at not in kept and any(other in formed for other in changed(cell, at))
         }
 
+    def narrowed(cell: Combination) -> Set[int]:
+        """The parts touching *cell*, with one part of each exclusive group in place of its many."""
+        found = touching(cell)
+        for group in alone:
+            among = [at for at in group if at in found]
+            if len(among) > 1:
+                partner = {
+                    at: sum(formed[other] for other in changed(cell, at) if other in formed)
+                    for at in among
+                }
+                best = min(among, key=lambda at: (partner[at], group.index(at)))
+                found -= {at for at in among if at != best}
+        return found
+
     touched: Set[int] = set()
     for cell, count in formed.items():
         if len(touched) == most:
             break
         if count < rule.minimum_cell:
-            touched |= touching(cell) or _differing_from_nearest(cell, formed, kept)
+            touched |= narrowed(cell) or _differing_from_nearest(cell, formed, kept)
     if touched or not rule.zeros_disclosive:
         return {order[at] for at in touched}
     local = {position: at for at, position in enumerate(order)}
@@ -864,7 +898,7 @@ def _touched(
                 if zero in looked_at:
                     continue
                 looked_at.add(zero)
-                touched |= touching(zero) or _differing_from_nearest(zero, formed, kept)
+                touched |= narrowed(zero) or _differing_from_nearest(zero, formed, kept)
                 if len(touched) == most:
                     return {order[at] for at in touched}
     return {order[at] for at in touched}

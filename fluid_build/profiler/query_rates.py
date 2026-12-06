@@ -108,9 +108,19 @@ with the group sizes: each group is the query ``query AND column = level`` and t
 is a published count, so the queries and groups of one column are checked against each other and
 against the table's other queries and facts. The records whose grouping value is null are one
 more group, never written, which counts only when it holds a record. A group the set withholds
-is written as a fact withheld by it (``D``); a group that is the only way to a withheld group's
-size withholds the others the same way, so some groups of a query may be published and others
-withheld. Nothing is published that depends on a query's text.
+is written as a fact withheld by it (``D``). A group too small to publish is left out of the
+layout, and its records, with any in no group, form a cell that every other group's size would
+split off. The sizes of one column's groups are parts no record holds together, so merging that
+cell with any one of them is enough: of those that touch it, only the one whose merge partner
+holds the fewest records is withheld in that round, the first in the column's level order on a
+tie, and the check then repeats (complementary suppression, the Handbook on Statistical
+Disclosure Control, 2nd edition, section 4.3). The other parts that touch the cell (facts,
+ungrouped queries, view units, a query's outcome among a group's records) are withheld as before.
+Where the column's own histogram publishes cells (below), those cells are read first, so the
+group withheld beside the small one is the one whose cell the histogram withholds. So some groups
+of a query may be published and others withheld, and every combination of the published parts is
+empty by the parts' texts or holds at least ``minimumCell`` records. Nothing is published that
+depends on a query's text.
 
 A column's published cells are held in the same set (:func:`published_cells`): the levels of an
 ungrouped level histogram and the bins of an ungrouped histogram of a number or timestamp
@@ -1718,7 +1728,9 @@ class Measured:
         (:func:`fluid_build.profiler.facts.states_together`) and *fact_columns* the columns each
         fact's rule reads. The queries' groups the set withholds are recorded for
         :meth:`entries`. Each column's published cells (:meth:`fold`) are then held with the
-        parts that read the column, small cells only.
+        parts that read the column, small cells only. With a grouped query in the set, those
+        cells are read first in each round, so that the group's size withheld beside a small
+        group's is the one the column's histogram has withheld beside the same level.
         """
         self._checked.add(table)
         layout = _Layout(
@@ -1732,21 +1744,45 @@ class Measured:
         def factors(order: Sequence[int]) -> disclosure.Factors:
             return layout.factors(order, together)
 
+        exclusive = layout.exclusive()
         folds = [
             (each.column, each.folded(layout, together)) for each in self._cells.get(table, [])
         ]
         small_only = replace(rule, zeros_disclosive=False)
-        while True:
-            candidates = [at for at in range(layout.width) if at not in dead]
-            found = set(
-                disclosure.suppress_differencing(cells, candidates, rule, factors, _ALL_STATES)
+
+        def whole(candidates: Sequence[int]) -> Set[int]:
+            return set(
+                disclosure.suppress_differencing(
+                    cells, candidates, rule, factors, _ALL_STATES, exclusive=exclusive
+                )
             )
+
+        def beside_cells(candidates: Sequence[int]) -> Set[int]:
+            held: Set[int] = set()
             for column, (folded, fixed, folded_factors) in folds:
                 reading = [at for at in candidates if column in layout.columns_at[at]]
                 if reading:
-                    found |= disclosure.suppress_differencing(
-                        folded, reading, small_only, folded_factors, _ALL_STATES, fixed
+                    held |= disclosure.suppress_differencing(
+                        folded,
+                        reading,
+                        small_only,
+                        folded_factors,
+                        _ALL_STATES,
+                        fixed,
+                        exclusive,
                     )
+            return held
+
+        while True:
+            candidates = [at for at in range(layout.width) if at not in dead]
+            if exclusive:
+                # A grouped query leaves a choice of which group's size joins a small group's.
+                # A column's published cells leave none (the cell its histogram withheld beside
+                # the small one is the group's partner), so they are read first, and the set
+                # is read again with that group withheld.
+                found = beside_cells(candidates) or whole(candidates)
+            else:
+                found = whole(candidates) | beside_cells(candidates)
             new = (found | layout.dependants(dead | found)) - dead
             if not new:
                 break
@@ -2060,7 +2096,8 @@ class _Layout:
     ``0``..``2``), an ungrouped query (outcomes ``1``, ``2``), the size of a group of a column,
     and the group of a grouped query (the query's outcome among the group's records, else ``1``).
     Only parts that passed their own checks are laid out; a part left out is merged, as the set
-    check merges a part it withholds.
+    check merges a part it withholds. The sizes of one column's groups are parts no record holds
+    together (:meth:`exclusive`), which the set check withholds one at a time beside a small cell.
     """
 
     def __init__(
@@ -2183,6 +2220,10 @@ class _Layout:
             if kept:
                 found.append((tuple(kept), column.allowed_over(kept)))
         return found
+
+    def exclusive(self) -> List[List[int]]:
+        """The sizes of each column's groups, in level order: no record is in two of them."""
+        return [column.sizes() for column in self._columns]
 
     def dependants(self, dead: Set[int]) -> Set[int]:
         """The parts that go with *dead*: a group whose size is withheld, a size no group shows."""
@@ -2367,6 +2408,12 @@ class _Column:
     positions: List[int]
     #: Whether some record is in none of the groups laid out (no value, or a group left out).
     outside: bool
+
+    def sizes(self) -> List[int]:
+        """The positions of the groups' sizes, in the column's level order."""
+        return [
+            at for (kind, _, _), at in zip(self.parts, self.positions, strict=True) if kind == "P"
+        ]
 
     def allowed_over(self, kept: Sequence[int]) -> FrozenSet[Combination]:
         """The combinations of the *kept* parts a record can take: it is in one group or none."""
