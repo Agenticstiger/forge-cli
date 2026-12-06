@@ -785,10 +785,9 @@ def test_a_relationship_that_names_a_list_is_never_a_crash(tmp_path):
     _card(built)["semantics"]["relationships"][0]["to"] = ["branch"]
     built = _with_block(_sensitive("branch.city"), built)
     assert set(_reasons(built)) == {("branch", "city")}
-    try:
-        _profile(tmp_path, built)
-    except runner.ProfileError:
-        pass
+    result = _profile(tmp_path, built)
+    assert [name for _, name, _ in result.relationships_left_out] == ["home_branch"]
+    assert "city" not in json.dumps(result.document, default=str)
 
 
 def test_the_start_of_a_first_version_is_withheld_with_the_validity_window_start():
