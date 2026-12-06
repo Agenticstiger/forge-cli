@@ -198,6 +198,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_UPSTREAM_CONTRACTS",  # extra roots the DuckDB sandbox allows
         "FLUID_WORKSPACE_ROOT",
         "FLUID_FORGE_AGENT_CWD",
+        "FLUID_JAX_CACHE",  # profiler/dp/compile_cache: a directory whose compiled programs JAX runs
         "FLUID_LOCAL_DUCKDB_PATH",
         # ── where trusted config is read and state, audit, logs written ──
         "FLUID_SECRETS_FILE",
