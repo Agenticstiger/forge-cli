@@ -15,6 +15,7 @@ Each import check runs in a fresh interpreter: the test process has every cloud 
 from __future__ import annotations
 
 import json
+import operator
 import os
 import subprocess
 import sys
@@ -175,7 +176,7 @@ class TestTheTableInProcess:
     def test_a_missing_name_is_a_key_error_and_get_gives_the_default(self):
         table = iac_registry.IAC_PLUGINS
         with pytest.raises(KeyError):
-            table["nosuchcloud"]
+            operator.getitem(table, "nosuchcloud")
         sentinel = object()
         assert table.get("nosuchcloud", sentinel) is sentinel
 
@@ -184,11 +185,13 @@ class TestTheTableInProcess:
         fake = object()
         table["aws"] = fake
         assert table["aws"] is fake
-        assert table.pop("aws") is fake
+        popped = table.pop("aws")
+        assert popped is fake
         assert "aws" not in table
         table["aws"] = fake
         del table["aws"]
-        assert table.pop("aws", None) is None
+        popped_again = table.pop("aws", None)
+        assert popped_again is None
 
     def test_a_cloud_registered_by_location_is_listed_and_loads_on_first_read(self, monkeypatch):
         monkeypatch.setattr(iac_registry, "_INTREE", dict(iac_registry._INTREE))

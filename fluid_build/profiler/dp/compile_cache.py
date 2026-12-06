@@ -44,8 +44,6 @@ _log = logging.getLogger(__name__)
 CACHE_DIR_ENV = "FLUID_JAX_CACHE_DIR"
 #: ``off`` (or ``0``, ``false``, ``no``) turns the cache off.
 CACHE_SWITCH_ENV = "FLUID_JAX_CACHE"
-#: JAX's own variable; when it is set, JAX decides.
-_JAX_DIR_ENV = "JAX_COMPILATION_CACHE_DIR"
 _JAX_THRESHOLD_ENV = "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"
 #: An entry not written or read for this long is removed when the cache is set up.
 MAX_AGE_DAYS = 30
