@@ -1426,18 +1426,57 @@ def _privacy_check(
 ) -> None:
     """The exposes and columns the ``privacy`` block names (0.7.7), into the result.
 
-    A JSON Schema checks the block's shape and ranges; this checks what it cannot.
+    A JSON Schema checks the block's shape and ranges; this checks what it cannot. A block with
+    no error also gets a note for each column it withholds by a tie to a listed one (the
+    contract is right as written, so a note: ``--strict`` does not fail on it).
     """
     try:
         from fluid_build.forge_datamodel.privacy_policy import validate_privacy_block
 
         errors, warnings = validate_privacy_block(contract)
+        notes: List[str] = []
+        if not errors and "privacy" in contract:
+            try:
+                notes = _privacy_tie_notes(contract)
+            except Exception as exc:  # pragma: no cover (defensive: the block's own findings stay)
+                if args.verbose:
+                    info(logger, f"Privacy tie notes skipped: {exc}")
         _add_findings(
-            validation_result, contract, "contract_privacy", errors, warnings, anchor="privacy"
+            validation_result,
+            contract,
+            "contract_privacy",
+            errors,
+            warnings,
+            notes,
+            anchor="privacy",
         )
     except Exception as exc:  # pragma: no cover (defensive)
         if args.verbose:
             info(logger, f"Privacy policy check skipped: {exc}")
+
+
+def _privacy_tie_notes(contract: Dict[str, Any]) -> List[str]:
+    """One line for each column the block withholds because the contract ties it to a listed one.
+
+    Read from the contract alone (:mod:`fluid_build.forge_datamodel.privacy_ties`), with no
+    profiler import.
+    """
+    from fluid_build.forge_datamodel.privacy_policy import (
+        TIED_REASON_PREFIX,
+        PolicyBroken,
+        read_policy,
+    )
+    from fluid_build.forge_datamodel.privacy_ties import withheld_reasons
+
+    try:
+        policy = read_policy(contract)
+    except PolicyBroken:
+        return []
+    return [
+        f"privacy: {expose_id}.{column} is withheld from an output-checked profile too: {why}"
+        for (expose_id, column), why in sorted(withheld_reasons(policy, contract).items())
+        if why.startswith(TIED_REASON_PREFIX)
+    ]
 
 
 def _composition_check(

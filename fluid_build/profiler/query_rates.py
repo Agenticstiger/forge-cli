@@ -467,8 +467,14 @@ def plan_queries(
     enum_levels: Callable[[str], Sequence[str]],
     *,
     noisy: bool = False,
+    declared: Optional[Mapping[str, Any]] = None,
+    withheld: Optional[Mapping[Tuple[str, str], str]] = None,
 ) -> QueryPlans:
     """Plan each query of *request* against *contract*: answered, or named with why not.
+
+    *declared* is the contract as written and *withheld* the ``(exposeId, column)`` pairs its
+    privacy block takes out of *contract*, each with why: a query the check refuses because it
+    names one of them is named with that reason (:func:`_named_withheld`).
 
     Reads no record. *enum_levels* reads the levels an ``enum(...)`` type declares (the
     registry's reader, :meth:`~fluid_build.profiler._stats.StatisticsBackend.enum_levels`).
@@ -495,7 +501,56 @@ def plan_queries(
         noisy=noisy,
     )
     plans = tuple(planner.plan(index, each) for index, each in enumerate(request.queries))
+    if declared is not None and withheld:
+        plans = _named_withheld(plans, request, _schema_of(declared, request), withheld)
     return QueryPlans(plans, schema, rows, noisy)
+
+
+#: The reason a refused text is named with, by the part refused: the query, or its unit's view.
+_CHECK_REFUSES = {
+    "query": "the check refuses the query: ",
+    "view": "the check refuses the unit's view: ",
+}
+
+
+def _named_withheld(
+    plans: Tuple["QueryPlan", ...],
+    request: Request,
+    declared: Mapping[str, Table],
+    withheld: Mapping[Tuple[str, str], str],
+) -> Tuple["QueryPlan", ...]:
+    """*plans*, each the check refused naming the column of the privacy block it reads.
+
+    The part the check refused (the query or its unit's view) is checked again over the tables
+    as the contract declares them. The two schemas differ only by the withheld columns, so a
+    text that then passes was refused for them, and is named with the column it reads and the
+    block's reason instead of the check's. The second check is the same checker, so a hostile
+    text is read under the same caps.
+    """
+    named: List[QueryPlan] = []
+    for plan in plans:
+        reason = None
+        query = request.queries[plan.index]
+        for kind, text in (("query", query.sql), ("view", query.unit_sql)):
+            if text is not None and (plan.reason or "").startswith(_CHECK_REFUSES[kind]):
+                reason = _withheld_read(kind, text, declared, withheld)
+        named.append(plan if reason is None else replace(plan, reason=reason))
+    return tuple(named)
+
+
+def _withheld_read(
+    kind: str,
+    text: str,
+    declared: Mapping[str, Table],
+    withheld: Mapping[Tuple[str, str], str],
+) -> Optional[str]:
+    """The withheld column *text* reads, with why, when it passes the check over *declared*."""
+    checked = consumer_queries.check_text(text, kind=kind, tables=declared)
+    if isinstance(checked, Checked):
+        for pair in checked.columns:
+            if pair in withheld:
+                return f"it reads {pair[0]}.{pair[1]}: {withheld[pair]}"
+    return None
 
 
 def _way_of(plan: QueryPlan) -> Tuple[str, ...]:
@@ -614,14 +669,14 @@ class _Planner:
             return blank.refused(why)
         checked = consumer_queries.check_text(query.sql, kind="query", tables=self._schema)
         if isinstance(checked, Refused):
-            return blank.refused(f"the check refuses the query: {checked.reason}")
+            return blank.refused(f"{_CHECK_REFUSES['query']}{checked.reason}")
         view: Optional[Checked] = None
         table = query.table
         unit_where: Any = None
         if query.unit_sql is not None:
             found = self._view(query.unit_sql)
             if isinstance(found, Refused):
-                return blank.refused(f"the check refuses the unit's view: {found.reason}")
+                return blank.refused(f"{_CHECK_REFUSES['view']}{found.reason}")
             view = found
             kept = _filter_view(view, self._schema)
             if kept is None:

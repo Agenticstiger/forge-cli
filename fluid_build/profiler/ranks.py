@@ -58,6 +58,7 @@ def column_pairs(
     *,
     row_floor: Optional[int] = None,
     held: FrozenSet[str] = frozenset(),
+    withheld: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, str]]]:
     """The ``columnPairs`` of *table*, and each pair asked that the profile does not hold.
 
@@ -82,7 +83,7 @@ def column_pairs(
     for ask in table.rank_correlations:
         for position, first in enumerate(ask.columns):
             for second in ask.columns[position + 1 :]:
-                reason = _unavailable(first, second, domains, held)
+                reason = _unavailable(first, second, domains, held, withheld)
                 if reason is not None:
                     left_out.append((_what(ask.definition, table.expose_id, first, second), reason))
                     continue
@@ -109,24 +110,36 @@ def _what(definition: str, expose_id: str, first: str, second: str) -> str:
 
 
 def contract_unformed(
-    table: RequestTable, domains: Mapping[str, str], held: FrozenSet[str]
+    table: RequestTable,
+    domains: Mapping[str, str],
+    held: FrozenSet[str],
+    withheld: Optional[Mapping[str, str]] = None,
 ) -> List[Tuple[str, str]]:
     """Each rank correlation of *table* the contract rules out, as :func:`column_pairs` names it."""
     found: List[Tuple[str, str]] = []
     for ask in table.rank_correlations:
         for position, first in enumerate(ask.columns):
             for second in ask.columns[position + 1 :]:
-                reason = _unavailable(first, second, domains, held)
+                reason = _unavailable(first, second, domains, held, withheld)
                 if reason is not None:
                     found.append((_what(ask.definition, table.expose_id, first, second), reason))
     return found
 
 
 def _unavailable(
-    first: str, second: str, domains: Mapping[str, str], held: FrozenSet[str]
+    first: str,
+    second: str,
+    domains: Mapping[str, str],
+    held: FrozenSet[str],
+    withheld: Optional[Mapping[str, str]] = None,
 ) -> Optional[str]:
-    """Why a pair has no rank correlation here, or ``None``."""
+    """Why a pair has no rank correlation here, or ``None``.
+
+    *withheld* names the columns the contract's privacy block withholds, each with why.
+    """
     for name in (first, second):
+        if withheld and name in withheld:
+            return f"{name}: {withheld[name]}"
         if name not in domains:
             return f"{name} is a column fluid profile does not read"
         if domains[name] not in ("number", "timestamp"):
