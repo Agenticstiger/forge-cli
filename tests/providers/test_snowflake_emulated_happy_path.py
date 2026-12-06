@@ -36,7 +36,7 @@ def test_snowflake_connection_emulated_happy_path(fakesnow_patch) -> None:
     # objects explicitly through the same connection wrapper.
     with SnowflakeConnection(account="forge-emulated", user="forge") as conn:
         conn.execute(f"CREATE DATABASE {database}")
-        conn.execute(f"CREATE SCHEMA {database}.{schema}")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {database}.{schema}")
         conn.execute(
             f'CREATE TABLE {database}.{schema}."SMOKE_TABLE" '
             '("ID" NUMBER(38,0) NOT NULL, "MESSAGE" VARCHAR, "CREATED_AT" TIMESTAMP_NTZ)'
