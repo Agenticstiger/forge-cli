@@ -104,8 +104,18 @@ class _Target:
     column: str
     kind: str
     family: Family
-    secret: SecretSource
+    secret: SecretSource = field(repr=False)
     levels: Tuple[str, ...] = ()
+    #: The rule's band (percentages for scale, days for shift); ``None`` for permute.
+    band: Optional[Tuple[Any, Any]] = None
+
+    def scale_band(self) -> _draws.ScaleBand:
+        low, high = self.band or (None, None)
+        return _draws.ScaleBand(low / 100, high / 100)
+
+    def shift_band(self) -> _draws.ShiftBand:
+        low, high = self.band or (None, None)
+        return _draws.ShiftBand(int(low), int(high))
 
 
 @dataclass
@@ -215,6 +225,7 @@ class DistortionPlan:
                 family,
                 source,
                 _levels(doc[req.expose], req) if req.kind == PERMUTE else (),
+                None if req.kind == PERMUTE else rule.band,
             )
         for family_key, found in sources.items():
             if len(found) > 1:
@@ -223,6 +234,20 @@ class DistortionPlan:
                     f"family {label} has rules that name different secrets "
                     f"({', '.join(sorted(s.describe() for s in found))}); its columns take one "
                     "parameter, so they need one secret"
+                )
+        bands: Dict[str, Dict[Any, List[str]]] = {}
+        for t in targets.values():
+            if t.band is not None:
+                bands.setdefault(t.family.key, {}).setdefault(t.band, []).append(
+                    f"{t.expose}.{t.column}"
+                )
+        for family_key, found_bands in bands.items():
+            if len(found_bands) > 1:
+                label = next(t.family.label for t in targets.values() if t.family.key == family_key)
+                columns = sorted(c for cols in found_bands.values() for c in cols)
+                raise DistortionRefused(
+                    f"family {label} has rules that state different bands "
+                    f"({', '.join(columns)}); its columns take one parameter, so they need one band"
                 )
         keys: Dict[SecretSource, DistortionKey] = {}
         for t in targets.values():
@@ -463,7 +488,7 @@ class DistortionPlan:
         contributor_joins: Dict[str, str],
         joins: List[str],
     ) -> str:
-        family = _draws.scale_factor(key, t.family.key)
+        family = _draws.scale_factor(key, t.family.key, band=t.scale_band())
         table = self._table(con, "CREATE TEMP TABLE {name} (f DECIMAL(18, 9))", [[str(family)]])
         family_sql = f"(SELECT f FROM {_q(table)})"
         columns = self.contributors.get(t.expose)
@@ -482,7 +507,14 @@ class DistortionPlan:
             texts = ", ".join(f"CAST({_q(a)} AS VARCHAR)" for a in actual)
             rows = con.execute(f"SELECT DISTINCT {texts} FROM ({base_sql})").fetchall()
             keyed = [
-                [list(r), str(_draws.scale_factor(key, t.family.key, contributor=tuple(r)))]
+                [
+                    list(r),
+                    str(
+                        _draws.scale_factor(
+                            key, t.family.key, contributor=tuple(r), band=t.scale_band()
+                        )
+                    ),
+                ]
                 for r in rows
                 if all(part is not None for part in r)
             ]
@@ -509,7 +541,7 @@ class DistortionPlan:
                 f"{where}: shift takes a DATE, TIMESTAMP or TIMESTAMP WITH TIME ZONE; the "
                 f"records hold it as {db_type}"
             )
-        days = _draws.shift_days(key, t.family.key)
+        days = _draws.shift_days(key, t.family.key, band=t.shift_band())
         table = self._table(con, "CREATE TEMP TABLE {name} (d INTEGER)", [[days]])
         # A join, not a subquery: DuckDB's TRY refuses a scalar subquery.
         alias = f"__sh{len(joins) + 1}"

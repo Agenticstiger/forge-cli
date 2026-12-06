@@ -87,3 +87,60 @@ def test_only_string_strategies_change_the_landed_type():
         {"column": "amount", "strategy": "scale"}, {"column": "other", "strategy": "hash"}
     )
     assert m.masked_column_types(expose) == {"other": "VARCHAR"}
+
+
+def test_default_bands_agree_with_the_core():
+    from fluid_build.distortion import _draws
+
+    assert _draws.DEFAULT_SCALE_BAND.low == m.Decimal(m.DEFAULT_MIN_PERCENT) / 100
+    assert _draws.DEFAULT_SCALE_BAND.high == m.Decimal(m.DEFAULT_MAX_PERCENT) / 100
+    assert (_draws.DEFAULT_SHIFT_BAND.low, _draws.DEFAULT_SHIFT_BAND.high) == (3, 60)
+
+
+def _one(strategy, params):
+    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": strategy, "params": params}))
+    return rule
+
+
+def test_the_default_bands_are_five_to_fifteen_percent_and_three_to_sixty_days():
+    assert _one("scale", {}).band == (5, 15)
+    assert _one("shift", {}).band == (3, 60)
+
+
+def test_a_band_may_widen():
+    assert _one("scale", {"minPercent": 5, "maxPercent": 40.5}).band == (5, m.Decimal("40.5"))
+    assert _one("shift", {"minDays": 3, "maxDays": 365}).band == (3, 365)
+    assert _one("shift", {"maxDays": 3650}).band == (3, 3650)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "params", "named"),
+    [
+        ("scale", {"minPercent": 4.9}, "minPercent"),
+        ("scale", {"minPercent": 0}, "minPercent"),
+        ("scale", {"maxPercent": 14.9}, "maxPercent"),
+        ("scale", {"maxPercent": 100}, "maxPercent"),
+        ("scale", {"minPercent": 20}, "maxPercent"),
+        ("scale", {"minPercent": 20, "maxPercent": 20}, "maxPercent"),
+        ("scale", {"minPercent": True}, "minPercent"),
+        ("scale", {"maxPercent": "20"}, "maxPercent"),
+        ("shift", {"minDays": 2}, "minDays"),
+        ("shift", {"maxDays": 59}, "maxDays"),
+        ("shift", {"maxDays": 3651}, "maxDays"),
+        ("shift", {"minDays": 70}, "maxDays"),
+        ("shift", {"minDays": 3.5}, "minDays"),
+        ("shift", {"maxDays": True}, "maxDays"),
+    ],
+)
+def test_a_band_that_narrows_or_breaks_is_refused_naming_the_param(strategy, params, named):
+    with pytest.raises(m.MaskingPolicyError, match=named):
+        _one(strategy, params)
+
+
+def test_band_params_belong_to_their_strategy():
+    with pytest.raises(m.MaskingPolicyError):
+        _one("shift", {"minPercent": 6})
+    with pytest.raises(m.MaskingPolicyError):
+        _one("scale", {"minDays": 6})
+    with pytest.raises(m.MaskingPolicyError):
+        _one("permute", {"minDays": 6})

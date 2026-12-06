@@ -78,10 +78,10 @@ class ShiftBand:
             raise ValueError("a shift band needs 1 <= low < high, so no date stays where it was")
 
 
-#: Proposed from a measurement on a gym world (see the change that introduced it): every
-#: value moves by 5 % to 20 %, and a sum over many contributors stays within a few percent.
-DEFAULT_SCALE_BAND = ScaleBand(Decimal("0.05"), Decimal("0.20"))
-#: Every date moves by 3 to 60 days, one way or the other.
+#: Every value moves by 5 % to 15 %, and a sum over many contributors stays within a few
+#: percent. A contract may widen this band, never narrow it.
+DEFAULT_SCALE_BAND = ScaleBand(Decimal("0.05"), Decimal("0.15"))
+#: Every date moves by 3 to 60 days, one way or the other; a contract may widen this band.
 DEFAULT_SHIFT_BAND = ShiftBand(3, 60)
 
 

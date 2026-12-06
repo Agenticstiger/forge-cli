@@ -109,6 +109,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
@@ -202,13 +203,18 @@ _DEFAULT_SECRET_ENV = {
     ENCRYPT: DEFAULT_ENCRYPTION_KEY_ENV,
 }
 _DISTORTION_PARAMS = ("family", "secretEnv", "secretKeyring")
+#: The bands a distortion may widen, never narrow: percentages of a scale factor's move and
+#: whole days of a shift (``distortion._draws`` holds the same defaults; a test pins that).
+DEFAULT_MIN_PERCENT, DEFAULT_MAX_PERCENT = 5, 15
+DEFAULT_MIN_DAYS, DEFAULT_MAX_DAYS = 3, 60
+MAX_SHIFT_DAYS = 3650
 _ALLOWED_PARAMS: Dict[str, Tuple[str, ...]] = {
     HASH: ("saltEnv",),
     MASK: ("keepFirst", "keepLast"),
     TOKENIZE: ("keyEnv",),
     ENCRYPT: ("keyEnv",),
-    SCALE: _DISTORTION_PARAMS,
-    SHIFT: _DISTORTION_PARAMS,
+    SCALE: _DISTORTION_PARAMS + ("minPercent", "maxPercent"),
+    SHIFT: _DISTORTION_PARAMS + ("minDays", "maxDays"),
     PERMUTE: _DISTORTION_PARAMS,
 }
 #: A param with one of these names carries a secret in the contract itself.
@@ -302,7 +308,12 @@ class MaskingRule:
     #: A distortion's family name, when the rule names one.
     family: Optional[str] = None
     #: The keyring entry a distortion reads its secret from, instead of a variable.
-    secret_keyring: Optional[str] = None
+    secret_keyring: Optional[str] = field(default=None, repr=False)
+    #: A scale's band as percentages (``None``: the default), a shift's as whole days.
+    min_percent: Optional[Decimal] = None
+    max_percent: Optional[Decimal] = None
+    min_days: Optional[int] = None
+    max_days: Optional[int] = None
 
     @property
     def appliable(self) -> bool:
@@ -378,6 +389,17 @@ class MaskingRule:
         if self.secret_keyring:
             out["secretKeyring"] = self.secret_keyring
         return out
+
+    @property
+    def band(self) -> Tuple[Any, Any]:
+        """The effective band: percentages for ``scale``, days for ``shift``."""
+        if self.strategy == SCALE:
+            low = self.min_percent if self.min_percent is not None else DEFAULT_MIN_PERCENT
+            high = self.max_percent if self.max_percent is not None else DEFAULT_MAX_PERCENT
+            return Decimal(low), Decimal(high)
+        low_d = self.min_days if self.min_days is not None else DEFAULT_MIN_DAYS
+        high_d = self.max_days if self.max_days is not None else DEFAULT_MAX_DAYS
+        return low_d, high_d
 
 
 def _expose_label(expose: Mapping[str, Any]) -> str:
@@ -525,13 +547,91 @@ def _parse_distortion(
             column=column,
             strategy=strategy,
         )
+    bands: Dict[str, Any] = {}
+    if strategy == SCALE:
+        low = _band_param(params, "minPercent", DEFAULT_MIN_PERCENT, where, column, strategy)
+        high = _band_param(params, "maxPercent", DEFAULT_MAX_PERCENT, where, column, strategy)
+        if high >= 100:
+            raise MaskingPolicyError(
+                f"{where}: params.maxPercent for column {column!r} must be below 100",
+                column=column,
+                strategy=strategy,
+            )
+        if high <= low:
+            raise MaskingPolicyError(
+                f"{where}: params.maxPercent for column {column!r} must be above "
+                "params.minPercent",
+                column=column,
+                strategy=strategy,
+            )
+        bands = {"min_percent": low, "max_percent": high}
+    elif strategy == SHIFT:
+        low_days = _band_param(
+            params, "minDays", DEFAULT_MIN_DAYS, where, column, strategy, whole=True
+        )
+        high_days = _band_param(
+            params, "maxDays", DEFAULT_MAX_DAYS, where, column, strategy, whole=True
+        )
+        if high_days > MAX_SHIFT_DAYS:
+            raise MaskingPolicyError(
+                f"{where}: params.maxDays for column {column!r} must be at most {MAX_SHIFT_DAYS}",
+                column=column,
+                strategy=strategy,
+            )
+        if high_days <= low_days:
+            raise MaskingPolicyError(
+                f"{where}: params.maxDays for column {column!r} must be above params.minDays",
+                column=column,
+                strategy=strategy,
+            )
+        bands = {"min_days": int(low_days), "max_days": int(high_days)}
     return MaskingRule(
         column=column,
         strategy=strategy,
         secret_env=env_name,
         family=family,
         secret_keyring=keyring,
+        **bands,
     )
+
+
+def _band_param(
+    params: Mapping[str, Any],
+    name: str,
+    floor: int,
+    where: str,
+    column: str,
+    strategy: str,
+    *,
+    whole: bool = False,
+) -> Decimal:
+    """A band bound a contract may set: a number (a whole number for days) not below the
+    default, which is its floor, since a band may widen and never narrow."""
+    raw = params.get(name)
+    if raw is None:
+        return Decimal(floor)
+    kind = "a whole number" if whole else "a number"
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
+        raise MaskingPolicyError(
+            f"{where}: params.{name} for column {column!r} must be {kind}",
+            column=column,
+            strategy=strategy,
+        )
+    value = Decimal(str(raw))
+    if not value.is_finite() or (whole and value != value.to_integral_value()):
+        raise MaskingPolicyError(
+            f"{where}: params.{name} for column {column!r} must be {kind}",
+            column=column,
+            strategy=strategy,
+        )
+    if value < floor:
+        raise MaskingPolicyError(
+            f"{where}: params.{name} for column {column!r} is below {floor}, the floor "
+            "of the default band; a band may widen and never narrow",
+            column=column,
+            strategy=strategy,
+        )
+    return value
 
 
 def masking_rules(

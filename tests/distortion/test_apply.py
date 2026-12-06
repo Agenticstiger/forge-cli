@@ -231,3 +231,44 @@ class TestRefusals:
         _gym.expose(doc, "dues")["policy"]["privacy"].pop("contributorKey")
         plan = _plan(doc, landed="dues")
         assert plan is not None and plan.applies_to("dues")
+
+
+class TestBands:
+    def test_the_defaults_are_exactly_the_accepted_band(self):
+        assert _draws.DEFAULT_SCALE_BAND == _draws.ScaleBand(Decimal("0.05"), Decimal("0.15"))
+        assert _draws.DEFAULT_SHIFT_BAND == _draws.ShiftBand(3, 60)
+
+    def test_a_widened_band_holds_every_factor_and_offset(self, con):
+        doc = _world.contract()
+        widened = {
+            "scale": {"minPercent": 5, "maxPercent": 50},
+            "shift": {"minDays": 3, "maxDays": 400},
+        }
+        for expose in doc["exposes"]:
+            for rule in (expose.get("policy") or {}).get("privacy", {}).get("masking", []):
+                if rule["strategy"] in widened:
+                    rule.setdefault("params", {}).update(widened[rule["strategy"]])
+        plan = _plan(doc)
+        before = {d[0]: d[5] for d in _world.DUES}
+        after = {r[0]: r[5] for r in _world.distort(con, plan)["dues"]}
+        for key, value in before.items():
+            ratio = abs(float(after[key]) / float(value) - 1)
+            assert 0.049 <= ratio <= 0.501
+
+    def test_widened_draws_lie_inside_the_band_and_outside_the_hole(self):
+        key = _keys.DistortionKey(b"k" * 32)
+        band = _draws.ScaleBand(Decimal("0.05"), Decimal("0.5"))
+        days = _draws.ShiftBand(3, 400)
+        for i in range(200):
+            f = _draws.scale_factor(key, f"f{i}", band=band)
+            assert 0.05 <= abs(float(f) - 1) <= 0.5
+            d = _draws.shift_days(key, f"f{i}", band=days)
+            assert 3 <= abs(d) <= 400
+
+    def test_family_members_with_different_bands_are_refused(self):
+        doc = _world.contract()
+        _gym.expose(doc, "club")["policy"]["privacy"].setdefault("masking", []).append(
+            {"column": "dues_total", "strategy": "scale", "params": {"maxPercent": 30}}
+        )
+        with pytest.raises(_apply.DistortionRefused, match="different bands"):
+            _plan(doc)

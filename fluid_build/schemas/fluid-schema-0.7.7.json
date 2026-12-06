@@ -2443,6 +2443,34 @@
                         "type": "string",
                         "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
                         "description": "scale, shift and permute only. The name of an entry of the fluid-cli OS keyring service that holds the secret. Not with secretEnv."
+                      },
+                      "minPercent": {
+                        "type": "number",
+                        "minimum": 5,
+                        "maximum": 99,
+                        "default": 5,
+                        "description": "scale only. The least a value moves, in percent. May widen the default band, never narrow it. Must be below maxPercent."
+                      },
+                      "maxPercent": {
+                        "type": "number",
+                        "minimum": 15,
+                        "exclusiveMaximum": 100,
+                        "default": 15,
+                        "description": "scale only. The most a value moves, in percent. May widen the default band, never narrow it. Must be above minPercent."
+                      },
+                      "minDays": {
+                        "type": "integer",
+                        "minimum": 3,
+                        "maximum": 3649,
+                        "default": 3,
+                        "description": "shift only. The fewest days a date moves. May widen the default band, never narrow it. Must be below maxDays."
+                      },
+                      "maxDays": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 3650,
+                        "default": 60,
+                        "description": "shift only. The most days a date moves. May widen the default band, never narrow it. Must be above minDays."
                       }
                     }
                   },
