@@ -15,6 +15,7 @@ unit-tested without a dbt install.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -793,11 +794,7 @@ def resolve_dbt_profiles_dir(
 
     embedded_candidates = [project_dir / "config" / "dbt", project_dir]
     for candidate in embedded_candidates:
-        try:
-            present = (candidate / "profiles.yml").exists()
-        except OSError:  # an unreadable directory: dbt reports what it cannot read
-            present = True
-        if present:
+        if _present(candidate / "profiles.yml"):
             _refuse_profile_outside_the_project(
                 build, candidate / "profiles.yml", workspace, "profiles.yml"
             )
@@ -808,6 +805,31 @@ def resolve_dbt_profiles_dir(
         # No --profiles-dir: dbt reads profiles.yml from its working directory.
         _refuse_profile_outside_the_project(build, base / "profiles.yml", workspace, "profiles.yml")
     return generated
+
+
+#: What a lookup reports for an entry that is not there, as ``Path.exists()``
+#: read it up to Python 3.13. Any other error, such as an unreadable
+#: directory above the entry, counts as there.
+_NOT_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+
+
+def _present(path: Path, *, follow_links: bool = True) -> bool:
+    """Whether a ``profiles.yml`` is there for dbt, counting one that cannot be
+    looked at (a directory above it is unreadable) as there: dbt then reports
+    what it cannot read.
+
+    ``Path.exists()`` raised for an unreadable directory up to Python 3.13 and
+    returns False from 3.14 on, so the entry is looked up directly. With
+    ``follow_links=False`` a link counts whether or not its target exists.
+    """
+    try:
+        if follow_links:
+            os.stat(path)
+        else:
+            os.lstat(path)
+    except OSError as exc:
+        return exc.errno not in _NOT_THERE
+    return True
 
 
 def _profile_workspace(base: Path, build: Mapping[str, Any]) -> Path:
@@ -856,13 +878,8 @@ def _refuse_profile_outside_the_project(
     cannot be looked at (an unreadable directory) is judged by its path. The
     message names the field, never the path.
     """
-    if field == "profiles.yml":
-        try:
-            present = path.is_symlink() or path.exists()
-        except OSError:
-            present = True
-        if not present:
-            return
+    if field == "profiles.yml" and not _present(path, follow_links=False):
+        return
     if is_inside(path, workspace):
         return
     raise DbtProfileError(

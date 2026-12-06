@@ -346,6 +346,36 @@ def test_an_unreadable_embedded_profile_directory_raises_no_traceback(tmp_path: 
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
+def test_an_unreadable_embedded_profile_directory_counts_when_exists_cannot_tell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # From Python 3.14, Path.exists() returns False for an entry inside an
+    # unreadable directory instead of raising. Behave that way on every version.
+    real_exists = Path.exists
+
+    def exists_without_raising(self: Path, *args: Any, **kwargs: Any) -> bool:
+        try:
+            return real_exists(self, *args, **kwargs)
+        except OSError:
+            return False
+
+    monkeypatch.setattr(Path, "exists", exists_without_raising)
+    project = _project(tmp_path / "project")
+    locked = project / "config" / "dbt"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        found, temp = resolve_dbt_profiles_dir(
+            {"id": "garden_beds"}, project, {}, contract_dir=project
+        )
+    finally:
+        locked.chmod(0o700)
+
+    # still pointed at it, not at a profile forge writes
+    assert (found, temp) == (locked, None)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
 def test_an_unreadable_profiles_dir_inside_the_project_raises_no_traceback(
     tmp_path: Path,
 ) -> None:
