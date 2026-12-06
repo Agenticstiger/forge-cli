@@ -20,7 +20,9 @@ for a whole family would keep every share exactly.
 The factor is quantised to nine decimal places, so it is one exact decimal everywhere it is
 used.
 
-**Shift.** Whole days, uniform over ``-high .. -low`` and ``low .. high``: never zero.
+**Shift.** Whole days, uniform over ``-high .. -low`` and ``low .. high``: never zero. With a
+contributor the days are keyed on the family and the contributor, so every date column of one
+contributor moves by the same number of days.
 
 **Permute.** The declared levels in canonical order (NFC, by code point) map, position by
 position, to the same levels sorted by their keyed parameter: a uniform keyed permutation.
@@ -113,10 +115,19 @@ def scale_factor(
     return factor_from_draws(bool(tail), v, band)
 
 
-def shift_days(key: DistortionKey, family: str, band: ShiftBand = DEFAULT_SHIFT_BAND) -> int:
-    """The whole days ``family`` moves: never zero."""
+def shift_days(
+    key: DistortionKey,
+    family: str,
+    band: ShiftBand = DEFAULT_SHIFT_BAND,
+    contributor: Optional[Sequence[str]] = None,
+) -> int:
+    """The whole days ``family`` moves, or one contributor within it: never zero."""
     span = band.high - band.low + 1
-    pick = key.below(2 * span, "shift/days", family)
+    if contributor is None:
+        pick = key.below(2 * span, "shift/days", family)
+    else:
+        parts = tuple(str(p) for p in contributor)
+        pick = key.below(2 * span, "shift/days/contributor", family, str(len(parts)), *parts)
     days = band.low + pick % span
     return days if pick >= span else -days
 

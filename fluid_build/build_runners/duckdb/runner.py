@@ -2410,6 +2410,13 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     masker.check_before_landing(con, described_sel, stream)
             except MaskingPolicyError as exc:
                 return _refused_run(ctx, streams_to_run, started_at, t_start, f"masking: {exc}")
+            except Exception as exc:  # noqa: BLE001 - the engine's text can hold a value
+                from fluid_build.distortion._apply import safe_message
+
+                LOG.error("duckdb.masking.check_failed err=%s", type(exc).__name__)
+                return _refused_run(
+                    ctx, streams_to_run, started_at, t_start, f"masking: {safe_message(exc)}"
+                )
         for stream in streams_to_run:
             t_stream = time.time()
             try:
@@ -2510,6 +2517,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                             stream,
                             type(exc).__name__,
                         )
+                        if masker is not None and masker.has_distortion:
+                            # A row that failed a gate and cannot be distorted is neither
+                            # landed nor kept: the run fails instead of dropping it.
+                            raise
                         bad_rows = []
                         bad_cols = []
                     if bad_rows:
@@ -2568,13 +2579,21 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     type(exc).__name__,
                 )
                 failures += 1
+                if masker is not None and masker.has_distortion:
+                    # The engine repeats the operands of a failing statement, and with a
+                    # distortion those are distorted values: keep the column and the reason.
+                    from fluid_build.distortion._apply import safe_message
+
+                    shown = safe_message(exc)
+                else:
+                    shown = str(exc)
                 stream_results.append(
                     StreamResult(
                         name=stream,
                         state=RunState.FAILED,
                         records=0,
                         duration_seconds=time.time() - t_stream,
-                        error=str(exc),
+                        error=shown,
                     )
                 )
     finally:

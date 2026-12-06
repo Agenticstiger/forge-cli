@@ -134,9 +134,9 @@ class TestRecordsPath:
     def test_plan_records_name_columns_kinds_and_families_only(self):
         plan = _plan()
         records = plan.records("dues")
-        assert {"column": "dues.amount", "kind": "scale", "family": "club.dues_total"} in records
-        assert {"column": "dues.total", "kind": "derived", "family": "club.dues_total"} in records
-        assert {"column": "club.dues_total", "kind": "derived", "family": "club.dues_total"} in (
+        assert {"column": "dues.amount", "kind": "scale", "family": "dues.amount"} in records
+        assert {"column": "dues.total", "kind": "derived", "family": "dues.amount"} in records
+        assert {"column": "club.dues_total", "kind": "derived", "family": "dues.amount"} in (
             plan.records("club")
         )
         assert all(set(r) == {"column", "kind", "family"} for r in records)
@@ -233,6 +233,7 @@ class TestRefusals:
         _gym.expose(doc, "club")["contract"]["invariants"].clear()
         _gym.expose(doc, "club")["policy"]["privacy"].pop("contributorKey")
         _gym.expose(doc, "dues")["policy"]["privacy"].pop("contributorKey")
+        _gym.expose(doc, "account")["policy"]["privacy"].pop("contributorKey")
         plan = _plan(doc, landed="dues")
         assert plan is not None and plan.applies_to("dues")
 

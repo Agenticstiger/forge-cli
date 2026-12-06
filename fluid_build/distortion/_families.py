@@ -19,7 +19,8 @@ strings, enums included (``permute``). A contract may name a family (``params.fa
 that carry one name share a parameter even where no rule relates them, and a family whose
 columns carry two names is refused, since its rules need one parameter.
 
-A family's label is its name, or else its smallest member as ``expose.column``. Parameters are
+A family's label is its name, or else its smallest distorted member as ``expose.column``
+(name the family to keep its parameters across edits of the contract). Parameters are
 derived from :attr:`Family.key`, which keeps a named family apart from a derived one whose label
 is spelled the same.
 """
@@ -249,6 +250,53 @@ def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
                 )
 
 
+def _tie_shifted_dates(graph: _Graph, requests: Sequence[Request]) -> None:
+    """The dates of one expose move together: when any is shifted, every one is (the caller
+    requests them all), and they share one parameter."""
+    by_expose: Dict[str, List[Member]] = {}
+    for req in requests:
+        if req.kind == SHIFT:
+            by_expose.setdefault(req.expose, []).append(Member(req.expose, fs_nfc(req.column)))
+    for expose_id, members in by_expose.items():
+        graph.tie(members, f"the dates of {expose_id}")
+
+
+def _graph_of(contract: Mapping[str, Any], requests: Sequence[Request]) -> Tuple[_Contract, _Graph]:
+    doc = _Contract(contract)
+    graph = _Graph(doc.classes)
+    for member in doc.classes:
+        graph.find(member)
+    _tie_invariants(graph, doc)
+    _tie_relationships(graph, doc)
+    _tie_shifted_dates(graph, requests)
+    return doc, graph
+
+
+def temporal_columns(contract: Mapping[str, Any], expose_id: str) -> List[str]:
+    """The date and timestamp columns an expose declares, in NFC."""
+    doc = _Contract(contract)
+    return sorted(
+        m.column for m, cls in doc.classes.items() if m.expose == expose_id and cls == TEMPORAL
+    )
+
+
+def related_requests(
+    contract: Mapping[str, Any], requests: Sequence[Request], expose_id: str
+) -> List[Request]:
+    """The requests whose column is in the expose or in a family with one of its columns."""
+    doc, graph = _graph_of(contract, requests)
+    roots = {graph.find(m) for m in doc.classes if m.expose == expose_id}
+    return [
+        r
+        for r in requests
+        if r.expose == expose_id
+        or (
+            Member(r.expose, fs_nfc(r.column)) in doc.classes
+            and graph.find(Member(r.expose, fs_nfc(r.column))) in roots
+        )
+    ]
+
+
 def resolve(
     contract: Mapping[str, Any], requests: Sequence[Request]
 ) -> Dict[Tuple[str, str], Family]:
@@ -257,12 +305,7 @@ def resolve(
     Raises :class:`FamilyConflict` for a column the expose does not declare, a kind its type
     cannot take, or a family whose columns carry two names.
     """
-    doc = _Contract(contract)
-    graph = _Graph(doc.classes)
-    for member in doc.classes:
-        graph.find(member)
-    _tie_invariants(graph, doc)
-    _tie_relationships(graph, doc)
+    doc, graph = _graph_of(contract, requests)
 
     names: Dict[Tuple[str, Member], Tuple[str, Member]] = {}
     for req in requests:
@@ -297,6 +340,11 @@ def resolve(
     for member in doc.classes:
         components.setdefault(graph.find(member), []).append(member)
 
+    distorted: Dict[Tuple[str, Member], List[Member]] = {}
+    for req in requests:
+        member = Member(req.expose, fs_nfc(req.column))
+        distorted.setdefault((req.kind, graph.find(member)), []).append(member)
+
     out: Dict[Tuple[str, str], Family] = {}
     for req in requests:
         member = Member(req.expose, fs_nfc(req.column))
@@ -306,7 +354,9 @@ def resolve(
         if named is not None:
             label, key = named, f"{req.kind}:named:{named}"
         else:
-            label = min(m.label for m in members)
+            # The smallest column that carries a rule, so a column added to the family
+            # without one, or a rule elsewhere, never re-keys the release.
+            label = min(m.label for m in distorted[(req.kind, root)])
             key = f"{req.kind}:derived:{label}"
         out[(req.expose, req.column)] = Family(
             kind=req.kind, label=label, key=key, members=members, named=named
@@ -327,6 +377,8 @@ __all__ = [
     "FamilyConflict",
     "Member",
     "Request",
+    "related_requests",
     "resolve",
+    "temporal_columns",
     "type_class",
 ]

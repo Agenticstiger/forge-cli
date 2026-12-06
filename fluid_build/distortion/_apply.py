@@ -33,10 +33,11 @@ import itertools
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
+from fluid_build.providers._sql_safety import quote_identifier_for, quote_string_literal
 
 from . import _draws
 from ._families import (
@@ -47,7 +48,9 @@ from ._families import (
     Member,
     Request,
     fs_nfc,
+    related_requests,
     resolve,
+    temporal_columns,
 )
 from ._keys import DistortionError, DistortionKey, SecretSource, read_key
 
@@ -82,12 +85,13 @@ class DistortionRefused(DistortionError):
 
 
 def _q(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
+    """A DuckDB identifier, quoted by the repository's one quoting helper."""
+    return quote_identifier_for("duckdb", name)
 
 
 def _lit(text: str) -> str:
-    """A string literal for text of the contract (a placeholder, an error message)."""
-    return "'" + text.replace("'", "''") + "'"
+    """A DuckDB string literal for text of the contract (a placeholder, an error message)."""
+    return quote_string_literal(text, backslash_escapes=False)
 
 
 def _as_list(value: Any) -> List[Any]:
@@ -133,6 +137,10 @@ class _Inv:
     reads: List[Tuple[Optional[str], Member]] = field(default_factory=list)
     when_node: Optional[n.Node] = None
     expr_node: Optional[n.Node] = None
+    #: Where the invariant sits in the expose's list, and whether it is an equality ``check``
+    #: (``column = expression``) read as a derive.
+    index: int = 0
+    from_check: bool = False
 
 
 @dataclass
@@ -177,6 +185,9 @@ class DistortionPlan:
         self.order = order
         self._exposes = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
         self._created: List[str] = []
+        #: ``{(expose, column): (distorted SQL, skip condition, column SQL)}`` of the last layer
+        self._probes: Dict[Tuple[str, str], Tuple[str, str, str]] = {}
+        self._probe_from: Dict[str, Tuple[str, str]] = {}
 
     # -- building ------------------------------------------------------------------------
 
@@ -191,23 +202,34 @@ class DistortionPlan:
     ) -> Optional["DistortionPlan"]:
         """The plan of ``contract``, or ``None`` when no expose declares a distortion rule.
 
-        ``landed`` names the one expose a landing writes: the plan then refuses what that
-        cannot keep (a summary over a distorted column, a per-contributor factor shared with
-        another expose). Raises :class:`DistortionError` for a rule that cannot be applied.
+        ``landed`` names the one expose a landing writes: the plan is then built for the
+        families that touch it only (another expose's secret, rule or family is not read), and
+        it refuses what that expose cannot keep (a summary over a distorted column, a
+        per-contributor parameter shared with another expose). Raises
+        :class:`DistortionError` for a rule that cannot be applied.
         """
-        from fluid_build.build_runners._masking import masking_rules
+        from fluid_build.build_runners._masking import MaskingPolicyError
         from fluid_build.data_rules import _model
 
-        doc = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
-        requests: List[Request] = []
-        rules: Dict[Tuple[str, str], Any] = {}
-        for expose_id, expose in doc.items():
-            for rule in masking_rules(expose.raw, allow_unsupported=True):
-                if not rule.distorting:
-                    continue
-                requests.append(Request(expose_id, rule.column, rule.strategy, rule.family))
-                rules[(expose_id, rule.column)] = rule
-        if not requests:
+        try:
+            doc = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
+        except (ValueError, KeyError, TypeError):
+            if landed is None or _declares_distortion(contract, landed):
+                raise
+            return None
+        try:
+            requests, rules = _requests(contract, doc, landed)
+            if not requests:
+                return None
+            if landed is not None:
+                requests = related_requests(contract, requests, landed)
+                if not requests:
+                    return None
+        except (MaskingPolicyError, DistortionError):
+            raise
+        except Exception:  # noqa: BLE001 - a contract that cannot be read is not this landing's
+            if landed is None or _declares_distortion(contract, landed):
+                raise
             return None
         for req in requests:
             _check_declared(doc[req.expose], req)
@@ -238,9 +260,14 @@ class DistortionPlan:
                     "parameter, so they need one secret"
                 )
         bands: Dict[str, Dict[Any, List[str]]] = {}
+        level_sets: Dict[str, Dict[FrozenSet[str], List[str]]] = {}
         for t in targets.values():
             if t.band is not None:
                 bands.setdefault(t.family.key, {}).setdefault(t.band, []).append(
+                    f"{t.expose}.{t.column}"
+                )
+            if t.kind == PERMUTE:
+                level_sets.setdefault(t.family.key, {}).setdefault(frozenset(t.levels), []).append(
                     f"{t.expose}.{t.column}"
                 )
         for family_key, found_bands in bands.items():
@@ -251,13 +278,27 @@ class DistortionPlan:
                     f"family {label} has rules that state different bands "
                     f"({', '.join(columns)}); its columns take one parameter, so they need one band"
                 )
+        for family_key, found_levels in level_sets.items():
+            if len(found_levels) > 1:
+                label = next(t.family.label for t in targets.values() if t.family.key == family_key)
+                columns = sorted(c for cols in found_levels.values() for c in cols)
+                raise DistortionRefused(
+                    f"permute family {label} has columns that declare different levels "
+                    f"({', '.join(columns)}): one permutation relabels them all, so they must "
+                    "declare the same levels"
+                )
+        entries, order, converted = _recomputation(doc, targets)
+        _check_permute_use(contract, doc, targets)
+        _check_related(contract, doc, targets, entries, converted)
         keys: Dict[SecretSource, DistortionKey] = {}
         for t in targets.values():
             if t.secret not in keys:
                 keys[t.secret] = read_key(t.secret, environ=environ, keyring_get=keyring_get)
 
-        contributors = _contributors(doc)
-        entries, order = _recomputation(doc, targets)
+        involved = {t.expose for t in targets.values()} | set(entries)
+        if landed is not None:
+            involved.add(landed)
+        contributors = _contributors(doc, involved)
         plan = cls(contract, targets, keys, entries, contributors, order)
         plan._check_contributors()
         if landed is not None:
@@ -299,21 +340,59 @@ class DistortionPlan:
             }
         )
 
+    def companions(self, expose_id: str) -> Set[str]:
+        """The exposes a run that writes ``expose_id`` must write with it: those a summary of
+        it reads or feeds, and those that hold a column of a family it distorts or recomputes."""
+        out: Set[str] = set(self.summary_children(expose_id))
+        for other, group in self.entries.items():
+            if any(
+                inv.aggregate is not None and str(inv.aggregate.get("from")) == expose_id
+                for entry in group
+                for inv in entry.invs
+            ):
+                out.add(other)
+        mine = {Member(expose_id, column) for column in self.columns(expose_id)}
+        for t in self.targets.values():
+            if t.expose == expose_id or t.family.members & mine:
+                out |= {m.expose for m in t.family.members if self.applies_to(m.expose)}
+        out.discard(expose_id)
+        return out
+
+    def unchanged_counts(self, con: Any, expose_id: str) -> Dict[str, int]:
+        """``{column: n}``: the non-null values of each scaled column of the expose that came
+        back as they were (a value whose change is below the column's rounding unit). Counts
+        only; read after :meth:`layer`, before :meth:`close`."""
+        mine = {c: v for (e, c), v in self._probes.items() if e == expose_id}
+        if not mine or expose_id not in self._probe_from:
+            return {}
+        base_sql, joins = self._probe_from[expose_id]
+        names = sorted(mine)
+        parts = []
+        for name in names:
+            value, skip, col = mine[name]
+            parts.append(f"count(*) FILTER (WHERE NOT ({skip}) AND {value} = {col})")
+        row = con.execute(f"SELECT {', '.join(parts)} FROM ({base_sql}) AS t {joins}").fetchone()
+        return {name: int(row[i] or 0) for i, name in enumerate(names)}
+
     def _check_contributors(self) -> None:
-        for family_key in {t.family.key for t in self.targets.values() if t.kind == SCALE}:
+        for family_key in {t.family.key for t in self.targets.values() if t.kind != PERMUTE}:
             touched = self._touched_by(family_key)
+            kind = self._kind(family_key)
             with_key = {e for e in touched if self.contributors.get(e)}
             if with_key and with_key != touched:
                 raise DistortionRefused(
-                    f"scale family {self._label(family_key)} spans exposes with and without "
+                    f"{kind} family {self._label(family_key)} spans exposes with and without "
                     f"policy.privacy.contributorKey ({', '.join(sorted(touched - with_key))} "
-                    "has none), so one factor rule cannot serve them: declare it on each or on none"
+                    "has none), so one rule cannot serve them: declare it on each or on none"
                 )
             if len({len(self.contributors[e]) for e in with_key}) > 1:
                 raise DistortionRefused(
-                    f"scale family {self._label(family_key)} spans exposes whose "
+                    f"{kind} family {self._label(family_key)} spans exposes whose "
                     "contributorKey lists differ in length"
                 )
+
+    def _kind(self, family_key: str) -> str:
+        return next(t.kind for t in self.targets.values() if t.family.key == family_key)
 
     def _label(self, family_key: str) -> str:
         return next(t.family.label for t in self.targets.values() if t.family.key == family_key)
@@ -343,14 +422,15 @@ class DistortionPlan:
                             "time and cannot keep the summary equal to its rows. Distort the "
                             "records of the whole contract with fluid mask instead"
                         )
-        for family_key in {t.family.key for t in self.targets.values() if t.kind == SCALE}:
+        for family_key in {t.family.key for t in self.targets.values() if t.kind != PERMUTE}:
             touched = self._touched_by(family_key)
             if any(self.contributors.get(e) for e in touched) and touched != {landed}:
                 if landed in touched:
                     raise DistortionRefused(
-                        f"scale family {self._label(family_key)} takes a factor per contributor "
+                        f"{self._kind(family_key)} family {self._label(family_key)} takes a "
+                        "parameter per contributor "
                         f"and its columns live in {', '.join(sorted(touched))}; landing writes "
-                        f"only {landed}, so the factors could not be kept equal across them. "
+                        f"only {landed}, so the parameters could not be kept equal across them. "
                         "Distort the records with fluid mask instead"
                     )
 
@@ -414,7 +494,7 @@ class DistortionPlan:
     ) -> str:
         replaced: List[str] = []
         joins: List[str] = []
-        contributor_joins: Dict[str, str] = {}
+        contributor_joins: Dict[Tuple[str, str], str] = {}
         for t in sorted(targets, key=lambda x: x.column):
             found = described.get(t.column.lower())
             if found is None:
@@ -430,16 +510,21 @@ class DistortionPlan:
                     con, t, col, db_type, key, described, base_sql, contributor_joins, joins
                 )
             elif t.kind == SHIFT:
-                value = self._shift_value(con, t, col, db_type, key, joins)
+                value = self._shift_value(
+                    con, t, col, db_type, key, described, base_sql, contributor_joins, joins
+                )
             else:
                 value = self._permute_value(con, t, col, db_type, key)
             skip = [f"{col} IS NULL"]
             exempt = _untouched_sql(expose, t.column, col)
             if exempt:
                 skip.append(exempt)
+            if t.kind == SCALE:
+                self._probes[(t.expose, t.column)] = (value, " OR ".join(skip), col)
             replaced.append(
                 f"CASE WHEN {' OR '.join(skip)} THEN {col} ELSE {value} END AS {_q(actual)}"
             )
+        self._probe_from[expose.expose_id] = (base_sql, " ".join(joins))
         return (
             f"SELECT t.* REPLACE ({', '.join(replaced)}) FROM ({base_sql}) AS t "
             f"{' '.join(joins)}"
@@ -458,7 +543,7 @@ class DistortionPlan:
         key: DistortionKey,
         described: Mapping[str, Tuple[str, str]],
         base_sql: str,
-        contributor_joins: Dict[str, str],
+        contributor_joins: Dict[Tuple[str, str], str],
         joins: List[str],
     ) -> str:
         where = f"{t.expose}.{t.column}"
@@ -476,7 +561,13 @@ class DistortionPlan:
             )
         factor = self._factor_sql(con, t, key, described, base_sql, contributor_joins, joins)
         if kind == "float":
-            return f"CAST(CAST({col} AS DOUBLE) * CAST({factor} AS DOUBLE) AS {db_type})"
+            product = f"CAST({col} AS DOUBLE) * CAST({factor} AS DOUBLE)"
+            message = _lit(f"{where}: the distorted value does not fit the column's type")
+            return (
+                f"CASE WHEN NOT isfinite(CAST({col} AS DOUBLE)) THEN {col} ELSE "
+                f"coalesce(TRY_CAST(CASE WHEN isfinite({product}) THEN {product} END AS "
+                f"{db_type}), error({message})) END"
+            )
         product = f"ROUND(CAST({col} AS DECIMAL(38, {places})) * {factor}, {places})"
         return self._fit(product, db_type, where)
 
@@ -487,7 +578,7 @@ class DistortionPlan:
         key: DistortionKey,
         described: Mapping[str, Tuple[str, str]],
         base_sql: str,
-        contributor_joins: Dict[str, str],
+        contributor_joins: Dict[Tuple[str, str], str],
         joins: List[str],
     ) -> str:
         family = _draws.scale_factor(key, t.family.key, band=t.scale_band())
@@ -496,18 +587,8 @@ class DistortionPlan:
         columns = self.contributors.get(t.expose)
         if not columns:
             return family_sql
-        if t.family.key not in contributor_joins:
-            actual = []
-            for name in columns:
-                found = described.get(name.lower())
-                if found is None:
-                    raise DistortionRefused(
-                        f"exposes[{t.expose}].policy.privacy.contributorKey names column "
-                        f"{name!r}, which the records do not have"
-                    )
-                actual.append(found[0])
-            texts = ", ".join(f"CAST({_q(a)} AS VARCHAR)" for a in actual)
-            rows = con.execute(f"SELECT DISTINCT {texts} FROM ({base_sql})").fetchall()
+        if (t.family.key, SCALE) not in contributor_joins:
+            actual, rows = self._contributor_rows(con, t, columns, described, base_sql)
             keyed = [
                 [
                     list(r),
@@ -528,14 +609,45 @@ class DistortionPlan:
             joins.append(f"LEFT JOIN {_q(table)} AS {alias} ON [{parts}] = {alias}.k")
             nulls = " OR ".join(f"t.{_q(a)} IS NULL" for a in actual)
             missing = _lit(f"{t.expose}: a contributor has no scale factor")
-            contributor_joins[t.family.key] = (
+            contributor_joins[(t.family.key, SCALE)] = (
                 f"coalesce({alias}.f, CASE WHEN {nulls} THEN {family_sql} "
                 f"ELSE error({missing}) END)"
             )
-        return contributor_joins[t.family.key]
+        return contributor_joins[(t.family.key, SCALE)]
+
+    def _contributor_rows(
+        self,
+        con: Any,
+        t: _Target,
+        columns: Sequence[str],
+        described: Mapping[str, Tuple[str, str]],
+        base_sql: str,
+    ) -> Tuple[List[str], List[Tuple[Any, ...]]]:
+        """The records' spellings of the contributor columns and their distinct texts."""
+        actual = []
+        for name in columns:
+            found = described.get(name.lower())
+            if found is None:
+                raise DistortionRefused(
+                    f"exposes[{t.expose}].policy.privacy.contributorKey names column "
+                    f"{name!r}, which the records do not have"
+                )
+            actual.append(found[0])
+        texts = ", ".join(f"CAST({_q(a)} AS VARCHAR)" for a in actual)
+        rows = con.execute(f"SELECT DISTINCT {texts} FROM ({base_sql})").fetchall()
+        return actual, [tuple(r) for r in rows]
 
     def _shift_value(
-        self, con: Any, t: _Target, col: str, db_type: str, key: DistortionKey, joins: List[str]
+        self,
+        con: Any,
+        t: _Target,
+        col: str,
+        db_type: str,
+        key: DistortionKey,
+        described: Mapping[str, Tuple[str, str]],
+        base_sql: str,
+        contributor_joins: Dict[Tuple[str, str], str],
+        joins: List[str],
     ) -> str:
         where = f"{t.expose}.{t.column}"
         if db_type not in _TEMPORAL_TYPES:
@@ -543,12 +655,35 @@ class DistortionPlan:
                 f"{where}: shift takes a DATE, TIMESTAMP or TIMESTAMP WITH TIME ZONE; the "
                 f"records hold it as {db_type}"
             )
-        days = _draws.shift_days(key, t.family.key, band=t.shift_band())
-        table = self._table(con, "CREATE TEMP TABLE {name} (d INTEGER)", [[days]])
-        # A join, not a subquery: DuckDB's TRY refuses a scalar subquery.
-        alias = f"__sh{len(joins) + 1}"
-        joins.append(f"CROSS JOIN {_q(table)} AS {alias}")
-        offset = f"{alias}.d"
+        if (t.family.key, SHIFT) not in contributor_joins:
+            band = t.shift_band()
+            days = _draws.shift_days(key, t.family.key, band=band)
+            table = self._table(con, "CREATE TEMP TABLE {name} (d INTEGER)", [[days]])
+            # A join, not a subquery: DuckDB's TRY refuses a scalar subquery.
+            family_alias = f"__sh{len(joins) + 1}"
+            joins.append(f"CROSS JOIN {_q(table)} AS {family_alias}")
+            offset = f"{family_alias}.d"
+            columns = self.contributors.get(t.expose)
+            if columns:
+                actual, rows = self._contributor_rows(con, t, columns, described, base_sql)
+                keyed = [
+                    [
+                        list(r),
+                        _draws.shift_days(key, t.family.key, band=band, contributor=tuple(r)),
+                    ]
+                    for r in rows
+                    if all(part is not None for part in r)
+                ]
+                per = self._table(con, "CREATE TEMP TABLE {name} (k VARCHAR[], d INTEGER)", keyed)
+                alias = f"__sc{len(joins) + 1}"
+                parts = ", ".join(f"CAST(t.{_q(a)} AS VARCHAR)" for a in actual)
+                joins.append(f"LEFT JOIN {_q(per)} AS {alias} ON [{parts}] = {alias}.k")
+                nulls = " OR ".join(f"t.{_q(a)} IS NULL" for a in actual)
+                # No error() here: DuckDB's TRY refuses a volatile function. A contributor
+                # the table lacks gives NULL, which the range check below turns into a refusal.
+                offset = f"coalesce({alias}.d, CASE WHEN {nulls} THEN {offset} END)"
+            contributor_joins[(t.family.key, SHIFT)] = offset
+        offset = contributor_joins[(t.family.key, SHIFT)]
         moved = f"{col} + {offset}" if db_type == "DATE" else f"{col} + to_days({offset})"
         message = _lit(f"{where}: the shifted date is out of range")
         return f"CAST(coalesce(TRY({moved}), error({message})) AS {db_type})"
@@ -770,9 +905,13 @@ def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
     return levels
 
 
-def _contributors(doc: Mapping[str, Any]) -> Dict[str, Tuple[str, ...]]:
+def _contributors(
+    doc: Mapping[str, Any], only: Optional[Set[str]] = None
+) -> Dict[str, Tuple[str, ...]]:
     out: Dict[str, Tuple[str, ...]] = {}
     for expose_id, expose in doc.items():
+        if only is not None and expose_id not in only:
+            continue
         privacy = _as_dict(_as_dict(expose.raw.get("policy")).get("privacy"))
         raw = privacy.get("contributorKey")
         if raw is None:
@@ -800,6 +939,12 @@ def _reads(doc: Mapping[str, Any], expose_id: str, text: Any) -> List[Tuple[Opti
         tree = fs.parse(text)
     except fs.FluidSqlError:
         return []
+    return _node_reads(doc, expose_id, tree)
+
+
+def _node_reads(
+    doc: Mapping[str, Any], expose_id: str, tree: n.Node
+) -> List[Tuple[Optional[str], Member]]:
     expose = doc[expose_id]
     found: List[Tuple[Optional[str], Member]] = []
     for node in n.walk(tree):
@@ -814,16 +959,69 @@ def _reads(doc: Mapping[str, Any], expose_id: str, text: Any) -> List[Tuple[Opti
     return found
 
 
+def _equality_target(
+    doc: Mapping[str, Any],
+    expose_id: str,
+    decl: Mapping[str, Any],
+    targets: Mapping[Tuple[str, str], _Target],
+) -> Optional[Tuple[str, n.Node]]:
+    """``(column, expression)`` of a ``check`` of the form ``column = expression``, or ``None``.
+
+    The column is one the expose declares, carries no rule of its own and is not read by the
+    expression; when both sides are columns the left one is the target."""
+    text = decl.get("check")
+    if not isinstance(text, str):
+        return None
+    try:
+        tree = fs.parse(text)
+    except fs.FluidSqlError:
+        return None
+    if not isinstance(tree, n.Compare) or tree.op != "=":
+        return None
+    for side, other in ((tree.left, tree.right), (tree.right, tree.left)):
+        if not isinstance(side, n.Column) or side.relationship is not None:
+            continue
+        name = fs_nfc(side.name)
+        if name not in doc[expose_id].columns or (expose_id, name) in targets:
+            continue
+        if any(
+            isinstance(x, n.Column) and x.relationship is None and fs_nfc(x.name) == name
+            for x in n.walk(other)
+        ):
+            continue
+        return name, other
+    return None
+
+
 def _recomputation(
     doc: Mapping[str, Any], targets: Mapping[Tuple[str, str], _Target]
-) -> Tuple[Dict[str, List[_Entry]], List[str]]:
+) -> Tuple[Dict[str, List[_Entry]], List[str], Set[Tuple[str, int]]]:
     """The derived columns and summaries the distortion forces, by expose and in the order
-    they are recomputed, and the order of exposes (children before parents)."""
+    they are recomputed, the order of exposes (children before parents), and the equality
+    checks (by expose and position) that are recomputed like a derive."""
     invs: List[_Inv] = []
     for expose_id, expose in doc.items():
         for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
             decl = _as_dict(raw)
+            when = decl.get("when") if isinstance(decl.get("when"), str) else None
             if not isinstance(decl.get("derive"), str):
+                found = _equality_target(doc, expose_id, decl, targets)
+                if found is None:
+                    continue
+                name, tree = found
+                item = _Inv(
+                    expose=expose_id,
+                    id=str(decl.get("id") or f"invariants_{j}"),
+                    target=name,
+                    when=when,
+                    expr=None,
+                    aggregate=None,
+                    expr_node=tree,
+                    index=j,
+                    from_check=True,
+                )
+                item.reads = _reads(doc, expose_id, item.when) + _node_reads(doc, expose_id, tree)
+                invs.append(item)
                 continue
             expr, agg = decl.get("expr"), decl.get("aggregate")
             if not isinstance(expr, str) and not isinstance(agg, Mapping):
@@ -832,9 +1030,10 @@ def _recomputation(
                 expose=expose_id,
                 id=str(decl.get("id") or f"invariants_{j}"),
                 target=fs_nfc(decl["derive"]),
-                when=decl.get("when") if isinstance(decl.get("when"), str) else None,
+                when=when,
                 expr=expr if isinstance(expr, str) else None,
                 aggregate=agg if isinstance(agg, Mapping) else None,
+                index=j,
             )
             item.reads = _reads(doc, expose_id, item.when)
             if item.expr is not None:
@@ -882,6 +1081,7 @@ def _recomputation(
                 fs.check(inv.when_node, expose.model, fs.PREDICATE)
             if inv.expr is not None:
                 inv.expr_node = fs.parse(inv.expr)
+            if inv.expr_node is not None:
                 fs.check(inv.expr_node, expose.model, fs.VALUE)
         except fs.FluidSqlError:
             raise DistortionRefused(
@@ -903,7 +1103,10 @@ def _recomputation(
         entry = _Entry(key[0], key[1], group, label)
         entries.setdefault(key[0], []).append(entry)
     _levels_of(entries)
-    return entries, _expose_order(doc, entries)
+    converted = {
+        (i.expose, i.index) for i in invs if i.from_check and (i.expose, i.target) in recomputed
+    }
+    return entries, _expose_order(doc, entries), converted
 
 
 def _check_summary(doc: Mapping[str, Any], inv: _Inv) -> None:
@@ -1000,10 +1203,240 @@ def _expose_order(doc: Mapping[str, Any], entries: Mapping[str, List[_Entry]]) -
     return order
 
 
+def _declares_distortion(contract: Mapping[str, Any], expose_id: str) -> bool:
+    for expose in _as_list(contract.get("exposes")):
+        if isinstance(expose, Mapping) and str(expose.get("exposeId")) == expose_id:
+            masking = _as_dict(_as_dict(expose.get("policy")).get("privacy")).get("masking")
+            return any(
+                isinstance(r, Mapping) and r.get("strategy") in _DISTORTION_NAMES
+                for r in _as_list(masking)
+            )
+    return False
+
+
+_DISTORTION_NAMES = (SCALE, SHIFT, PERMUTE)
+
+
+def _requests(
+    contract: Mapping[str, Any], doc: Mapping[str, Any], landed: Optional[str]
+) -> Tuple[List[Request], Dict[Tuple[str, str], Any]]:
+    """Every column a distortion rule names, and the dates the shifts carry with them.
+
+    When any date or timestamp column of an expose is shifted, every one of the expose is,
+    by the same keyed offset, so no date order inside it can break. Landing reads the rules of
+    other exposes leniently: a rule that does not parse there is that expose's to refuse."""
+    from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
+
+    requests: List[Request] = []
+    rules: Dict[Tuple[str, str], Any] = {}
+    for expose_id, expose in doc.items():
+        try:
+            found = masking_rules(expose.raw, allow_unsupported=True)
+        except MaskingPolicyError:
+            if landed is None or expose_id == landed:
+                raise
+            continue
+        for rule in found:
+            if rule.distorting:
+                requests.append(Request(expose_id, rule.column, rule.strategy, rule.family))
+                rules[(expose_id, rule.column)] = rule
+    shifted: Dict[str, List[Request]] = {}
+    for req in requests:
+        if req.kind == SHIFT:
+            shifted.setdefault(req.expose, []).append(req)
+    for expose_id, own in shifted.items():
+        have = {fs_nfc(r.column) for r in own}
+        first = rules[(own[0].expose, own[0].column)]
+        for column in temporal_columns(contract, expose_id):
+            if column not in have:
+                requests.append(Request(expose_id, column, SHIFT, None))
+                rules[(expose_id, column)] = first
+    return requests, rules
+
+
+_ORDER_OPS = ("<", "<=", ">", ">=")
+
+
+def _fields(doc: Any, expose_id: str, decl: Mapping[str, Any]) -> List[Tuple[str, n.Node, str]]:
+    """``(field, tree, exposeId its columns belong to)`` of what an invariant reads: its
+    ``check``, ``expr``, ``when`` and a summary's ``filter``. What does not parse is left out."""
+    out: List[Tuple[str, n.Node, str]] = []
+    for name in ("check", "expr", "when"):
+        text = decl.get(name)
+        if isinstance(text, str):
+            try:
+                out.append((name, fs.parse(text), expose_id))
+            except fs.FluidSqlError:
+                continue
+    aggregate = _as_dict(decl.get("aggregate"))
+    child = aggregate.get("from")
+    if isinstance(aggregate.get("filter"), str) and isinstance(child, str) and child in doc.exposes:
+        try:
+            out.append(("filter", fs.parse(aggregate["filter"]), child))
+        except fs.FluidSqlError:
+            pass
+    return out
+
+
+def _check_permute_use(
+    contract: Mapping[str, Any], doc: Mapping[str, Any], targets: Mapping[Tuple[str, str], _Target]
+) -> None:
+    """Refuse a permuted column a rule compares by order or with a text literal: the
+    relabelling does not keep either."""
+    from ._families import _Contract
+
+    permuted = {Member(t.expose, t.column) for t in targets.values() if t.kind == PERMUTE}
+    if not permuted:
+        return
+    fc = _Contract(contract)
+
+    def touches(base: str, tree: n.Node) -> List[str]:
+        found = []
+        for node in n.walk(tree):
+            if isinstance(node, n.Column):
+                member = fc.resolve(base, node.relationship, node.name)
+                if member in permuted:
+                    found.append(member.label)
+        return found
+
+    for expose_id, expose in fc.exposes.items():
+        for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
+            decl = _as_dict(raw)
+            invariant = str(decl.get("id") or f"invariants_{j}")
+            for _field, tree, base in _fields(fc, expose_id, decl):
+                for node in n.walk(tree):
+                    why = None
+                    if isinstance(node, n.Compare):
+                        hit = touches(base, node)
+                        has_text = any(isinstance(x, n.String) for x in n.walk(node))
+                        if hit and node.op in _ORDER_OPS:
+                            why = f"compares {hit[0]} by order"
+                        elif hit and has_text:
+                            why = f"compares {hit[0]} with a text literal"
+                    elif isinstance(node, n.In):
+                        hit = touches(base, node.left)
+                        if hit and any(isinstance(x, n.String) for x in node.items):
+                            why = f"compares {hit[0]} with text literals"
+                    elif isinstance(node, n.Between):
+                        hit = touches(base, node)
+                        if hit:
+                            why = f"compares {hit[0]} by order"
+                    if why:
+                        raise DistortionRefused(
+                            f"invariant {invariant} of {expose_id} {why}, and permute relabels "
+                            "the levels, so it does not keep that rule: leave the column out of "
+                            "the masking rules, or write the rule without an order or a literal"
+                        )
+
+
+def _check_related(
+    contract: Mapping[str, Any],
+    doc: Mapping[str, Any],
+    targets: Mapping[Tuple[str, str], _Target],
+    entries: Mapping[str, List[_Entry]],
+    converted: Set[Tuple[str, int]],
+) -> None:
+    """Refuse, before any write, a ``check`` (or a ``when`` or a summary ``filter``) that
+    relates a distorted column to a column of its class that is neither distorted nor
+    recomputed: the rule would break, or hold exactly and show the parameter as a ratio.
+
+    A ``derive`` and an equality ``check`` are recomputed from the distorted inputs, so they
+    are not covered."""
+    from ._families import _Contract
+
+    fc = _Contract(contract)
+    distorted = {Member(t.expose, t.column): t for t in targets.values()}
+    recomputed = {Member(e.expose, e.target) for group in entries.values() for e in group}
+    for expose_id, expose in fc.exposes.items():
+        for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
+            decl = _as_dict(raw)
+            invariant = str(decl.get("id") or f"invariants_{j}")
+            for field_name, tree, base in _fields(fc, expose_id, decl):
+                if field_name == "expr" or (field_name == "check" and (expose_id, j) in converted):
+                    continue
+                groups: Dict[str, Set[Member]] = {}
+                for node in n.walk(tree):
+                    if isinstance(node, n.Column):
+                        member = fc.resolve(base, node.relationship, node.name)
+                        if member is not None and member in fc.classes:
+                            groups.setdefault(fc.classes[member], set()).add(member)
+                for members in groups.values():
+                    bad = sorted(m for m in members if m in distorted)
+                    loose = sorted(m for m in members if m not in distorted and m not in recomputed)
+                    if bad and loose:
+                        kind = distorted[bad[0]].kind
+                        raise DistortionRefused(
+                            f"invariant {invariant} of {expose_id} relates "
+                            f"{', '.join(m.label for m in bad)} (distorted) to "
+                            f"{', '.join(m.label for m in loose)}, which is neither distorted "
+                            "nor recomputed: the rule would break, or hold exactly and show the "
+                            f"parameter. Give {', '.join(m.label for m in loose)} a {kind} rule "
+                            "(or the same params.family), or write the rule as "
+                            "column = expression so it is recomputed"
+                        )
+
+
+_ENGINE_PHRASES = (
+    "the distorted value does not fit the column's type",
+    "the shifted date is out of range",
+    "a value is not one of the declared levels",
+    "a contributor has no scale factor",
+)
+
+
+def safe_message(exc: BaseException) -> str:
+    """A message for a failure while a distortion plan was active, with no value in it.
+
+    The engine repeats the operands of a failing statement, and those are distorted values.
+    A refusal of this package or of the masking module is already value-free and is kept;
+    an engine error keeps only the column and the reason when it is one of this module's own
+    ``error()`` texts, and else its class name."""
+    if type(exc).__module__.split(".")[0] == "fluid_build":
+        return str(exc)
+    text = str(exc)
+    for phrase in _ENGINE_PHRASES:
+        at = text.find(f": {phrase}")
+        if at >= 0:
+            head = text[:at].splitlines()[-1] if text[:at].strip() else ""
+            where = head.rsplit("Error: ", 1)[-1].strip()
+            return f"{where}: {phrase}"
+    return f"{type(exc).__name__}: the engine refused a distorted value (no value is shown)"
+
+
+def band_holds(band: Any, value: Any) -> bool:
+    """Whether a measured figure is within a rule's band (``Rule.band``)."""
+    figure = Decimal(str(value if value is not None else 0))
+    op, bound = band.operator, band.value
+    if op == "mustBeBetween":
+        low, high = (Decimal(str(b)) for b in bound)
+        return low <= figure <= high
+    limit = Decimal(str(bound))
+    return {
+        "mustBe": figure == limit,
+        "mustBeLessThan": figure < limit,
+        "mustBeLessOrEqualTo": figure <= limit,
+        "mustBeGreaterThan": figure > limit,
+        "mustBeGreaterOrEqualTo": figure >= limit,
+    }[op]
+
+
+def measure_rule(con: Any, rule: Any, table: Callable[[str], str]) -> Optional[bool]:
+    """Whether the compiled rule's band holds on the relations ``table`` names, or ``None``
+    when it could not be measured. The engine's message is dropped: it can hold a value."""
+    try:
+        row = con.execute(rule.measure(table)).fetchone()
+    except Exception:  # noqa: BLE001 - named by the rule's id only
+        return None
+    return band_holds(rule.band, row[0] if row else 0) if rule.band is not None else None
+
+
 __all__ = [
     "DERIVED",
     "MAX_SCALE_PRECISION",
     "DistortionPlan",
     "declared_levels",
     "DistortionRefused",
+    "band_holds",
+    "measure_rule",
+    "safe_message",
 ]

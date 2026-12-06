@@ -26,7 +26,7 @@ class TestDerivedFamilies:
             "dues.total",
             "club.dues_total",
         }
-        assert family.label == "club.dues_total"
+        assert family.label == "dues.amount"
         assert family.named is None
 
     def test_shift_family_follows_checks_through_links(self):
@@ -38,7 +38,7 @@ class TestDerivedFamilies:
             "account.joined_on",
             "club.opened_on",
         }
-        assert family.label == "account.joined_on"
+        assert family.label == "dues.paid_on"
 
     def test_a_column_no_rule_relates_is_its_own_family(self):
         got = fam.resolve(_gym.CONTRACT, [_req("account", "plan_tier", fam.PERMUTE)])

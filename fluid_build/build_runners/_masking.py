@@ -508,7 +508,12 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
 def _parse_distortion(
     params: Mapping[str, Any], where: str, column: str, strategy: str
 ) -> MaskingRule:
-    """A ``scale``, ``shift`` or ``permute`` rule: a family name and where its secret is read."""
+    """A ``scale``, ``shift`` or ``permute`` rule: a family name and where its secret is read.
+
+    Name the family with ``params.family`` to keep its parameters across edits of the
+    contract: a family left unnamed takes its key from its smallest distorted column, so a
+    rule added or removed elsewhere can change which column that is and re-key the release.
+    """
     family = params.get("family")
     if family is not None and (not isinstance(family, str) or not _FAMILY_RE.fullmatch(family)):
         raise MaskingPolicyError(
@@ -557,10 +562,11 @@ def _parse_distortion(
                 column=column,
                 strategy=strategy,
             )
-        if high <= low:
+        if high - low < DEFAULT_MAX_PERCENT - DEFAULT_MIN_PERCENT:
             raise MaskingPolicyError(
-                f"{where}: params.maxPercent for column {column!r} must be above "
-                "params.minPercent",
+                f"{where}: params.maxPercent minus params.minPercent for column {column!r} "
+                f"must be at least {DEFAULT_MAX_PERCENT - DEFAULT_MIN_PERCENT} percentage "
+                "points, the spread of the default band: a band may widen and never narrow",
                 column=column,
                 strategy=strategy,
             )
@@ -578,9 +584,11 @@ def _parse_distortion(
                 column=column,
                 strategy=strategy,
             )
-        if high_days <= low_days:
+        if high_days - low_days < DEFAULT_MAX_DAYS - DEFAULT_MIN_DAYS:
             raise MaskingPolicyError(
-                f"{where}: params.maxDays for column {column!r} must be above params.minDays",
+                f"{where}: params.maxDays minus params.minDays for column {column!r} must be "
+                f"at least {DEFAULT_MAX_DAYS - DEFAULT_MIN_DAYS} days, the spread of the "
+                "default band: a band may widen and never narrow",
                 column=column,
                 strategy=strategy,
             )
@@ -926,6 +934,17 @@ class LandingMasker:
             plan = None
         if not rules and plan is None:
             return None
+        if cursor_field and plan is not None:
+            for column in plan.columns(_expose_label(expose)):
+                if column.lower() == cursor_field.lower():
+                    raise MaskingPolicyError(
+                        f"exposes[{_expose_label(expose)}]: the incremental cursor "
+                        f"{cursor_field!r} is changed by a distortion (a rule on it, or a "
+                        "column recomputed from one): the next run filters the source on the "
+                        "landed maximum, so it cannot be distorted",
+                        column=column,
+                        strategy="distortion",
+                    )
         functions: Dict[str, Callable[[str], str]] = {}
         for rule in rules:
             if rule.distorting:
@@ -999,17 +1018,61 @@ class LandingMasker:
         except DistortionError as exc:
             raise MaskingPolicyError(str(exc)) from None
 
+    @property
+    def has_distortion(self) -> bool:
+        """Whether a distortion plan is active: an engine message may then hold a distorted
+        value, so a run record keeps :func:`~fluid_build.distortion._apply.safe_message`."""
+        return self._plan is not None
+
     def check_before_landing(self, con: Any, select_sql: str, stream: str) -> None:
         """Refuse what the stream's records cannot take (a missing column, a type a distortion
-        cannot keep), so a run with several streams refuses before the first one lands. Nothing
-        it builds outlives the call."""
+        cannot keep, a rule of the expose that held on the source and fails on the distorted
+        records), so a run with several streams refuses before the first one lands. Nothing it
+        builds outlives the call."""
         if self._plan is None:
             return
         self.landed_columns(con, select_sql, stream)
         try:
-            self.distorted(con, select_sql)
+            distorted = self.distorted(con, select_sql)
+            self._check_rules(con, select_sql, distorted)
         finally:
             self._plan.close(con)
+
+    def _check_rules(self, con: Any, source_sql: str, distorted_sql: str) -> None:
+        """Measure the expose's own executable rules on the source and on the distorted
+        records; refuse, naming the id, one that held and now fails."""
+        from fluid_build.data_rules import _compile
+        from fluid_build.distortion._apply import measure_rule
+
+        rules = [
+            r
+            for r in _compile.compile_rules(self._plan.contract, dialect="duckdb")
+            if r.expose == self.expose_id
+            and r.status == _compile.EXECUTABLE
+            and r.counts is not None
+            and not r.reads
+        ]
+        if not rules:
+            return
+        views = {"source": "__fluid_landing_source", "distorted": "__fluid_landing_distorted"}
+        con.execute(f'CREATE OR REPLACE TEMP VIEW "{views["source"]}" AS {source_sql}')
+        con.execute(f'CREATE OR REPLACE TEMP VIEW "{views["distorted"]}" AS {distorted_sql}')
+        broken: List[str] = []
+        try:
+            for rule in rules:
+                if not measure_rule(con, rule, lambda _e: f'"{views["source"]}"'):
+                    continue
+                if not measure_rule(con, rule, lambda _e: f'"{views["distorted"]}"'):
+                    broken.append(rule.id)
+        finally:
+            for view in views.values():
+                con.execute(f'DROP VIEW IF EXISTS "{view}"')
+        if broken:
+            raise MaskingPolicyError(
+                f"exposes[{self.expose_id}]: the distorted records would break "
+                f"{len(broken)} rule(s) that held on the source: {', '.join(sorted(set(broken)))}"
+                "; nothing was written"
+            )
 
     def projection(self, select_sql: str, columns: Mapping[str, str], con: Any = None) -> str:
         """``select_sql`` with every masked column replaced by its treated value.
@@ -1042,8 +1105,7 @@ class LandingMasker:
                 columns[rule.column] = rule.describe()
         if self._plan is not None:
             for column, (kind, label) in self._plan.columns(self.expose_id).items():
-                if kind == "derived":
-                    columns.setdefault(column, {"strategy": kind, "family": label})
+                columns.setdefault(column, {"strategy": kind, "family": label})
         return {"applied": "at_landing", "expose": self.expose_id, "columns": columns}
 
 

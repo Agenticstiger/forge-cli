@@ -51,6 +51,7 @@ exposes:
       location: { path: ./out/account.parquet }
     policy:
       privacy:
+        contributorKey: [club_id]
         masking:
           - { column: plan_tier, strategy: permute }
     contract:
