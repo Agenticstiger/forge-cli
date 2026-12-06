@@ -120,10 +120,25 @@ MASK = "mask"
 TOKENIZE = "tokenize"
 ENCRYPT = "encrypt"
 K_ANONYMITY = "k_anonymity"
+SCALE = "scale"
+SHIFT = "shift"
+PERMUTE = "permute"
 
-#: Every strategy the contract schema's enum accepts (fluid-schema 0.7.1 to 0.7.7).
-SCHEMA_STRATEGIES: Tuple[str, ...] = (MASK, HASH, TOKENIZE, ENCRYPT, K_ANONYMITY)
-#: The strategies a value can be put through at landing.
+#: The strategies that keep a column's type: a keyed number factor, a keyed number of days
+#: and a keyed relabelling of the declared levels (``fluid_build/distortion``). They are
+#: applied by :mod:`fluid_build.distortion._apply`, not by a per-value function.
+DISTORTION_STRATEGIES: Tuple[str, ...] = (SCALE, SHIFT, PERMUTE)
+#: Every strategy the contract schema's enum accepts (fluid-schema 0.7.1 to 0.7.7; the
+#: distortion strategies from 0.7.7).
+SCHEMA_STRATEGIES: Tuple[str, ...] = (
+    MASK,
+    HASH,
+    TOKENIZE,
+    ENCRYPT,
+    K_ANONYMITY,
+    *DISTORTION_STRATEGIES,
+)
+#: The strategies a value can be put through at landing as a string: each lands a string.
 LANDING_STRATEGIES: Tuple[str, ...] = (HASH, MASK, TOKENIZE, ENCRYPT)
 
 # The default variable names are credential-shaped on purpose: the repo's own
@@ -166,17 +181,35 @@ _TAG_BYTES = 16
 # the run record, instead of being looked up and named as a missing variable.
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 
-_SECRET_PARAM = {HASH: "saltEnv", TOKENIZE: "keyEnv", ENCRYPT: "keyEnv"}
+#: The variable a distortion reads its secret from unless the rule names another
+#: (``distortion._keys.DEFAULT_SECRET_ENV``; a test pins that they agree).
+DEFAULT_DISTORTION_SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret
+
+#: A distortion family's name: letters, digits and underscores, starting with a letter.
+_FAMILY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,62}")
+
+_SECRET_PARAM = {
+    HASH: "saltEnv",
+    TOKENIZE: "keyEnv",
+    ENCRYPT: "keyEnv",
+    SCALE: "secretEnv",
+    SHIFT: "secretEnv",
+    PERMUTE: "secretEnv",
+}
 _DEFAULT_SECRET_ENV = {
     HASH: DEFAULT_SALT_ENV,
     TOKENIZE: DEFAULT_TOKENIZATION_KEY_ENV,
     ENCRYPT: DEFAULT_ENCRYPTION_KEY_ENV,
 }
+_DISTORTION_PARAMS = ("family", "secretEnv", "secretKeyring")
 _ALLOWED_PARAMS: Dict[str, Tuple[str, ...]] = {
     HASH: ("saltEnv",),
     MASK: ("keepFirst", "keepLast"),
     TOKENIZE: ("keyEnv",),
     ENCRYPT: ("keyEnv",),
+    SCALE: _DISTORTION_PARAMS,
+    SHIFT: _DISTORTION_PARAMS,
+    PERMUTE: _DISTORTION_PARAMS,
 }
 #: A param with one of these names carries a secret in the contract itself.
 _LITERAL_SECRET_PARAMS = ("salt", "key", "secret", "hmacKey", "encryptionKey", "password")
@@ -263,12 +296,23 @@ class MaskingRule:
     strategy: str
     keep_first: int = DEFAULT_KEEP_FIRST
     keep_last: int = DEFAULT_KEEP_LAST
-    #: The environment variable holding the salt or key; ``None`` for ``mask``.
+    #: The environment variable holding the salt or key; ``None`` for ``mask``. For a
+    #: distortion, the variable the rule names (``None``: the default variable).
     secret_env: Optional[str] = None
+    #: A distortion's family name, when the rule names one.
+    family: Optional[str] = None
+    #: The keyring entry a distortion reads its secret from, instead of a variable.
+    secret_keyring: Optional[str] = None
 
     @property
     def appliable(self) -> bool:
+        """Whether the rule lands a string a per-value function made (not a distortion)."""
         return self.strategy in LANDING_STRATEGIES
+
+    @property
+    def distorting(self) -> bool:
+        """Whether the rule keeps the column's type and is applied by ``distortion``."""
+        return self.strategy in DISTORTION_STRATEGIES
 
     @property
     def shape(self) -> Optional[str]:
@@ -308,6 +352,11 @@ class MaskingRule:
             ]
             but = " and ".join(k for k in kept if k)
             return f"'{MASK_CHAR}' in place of every character" + (f" but {but}" if but else "")
+        if self.distorting:
+            return (
+                f"the column's own type kept: {self.strategy} keeps the type, so a value has "
+                "no strategy shape"
+            )
         return f"no per-value shape: {self.strategy} is not applied to values"
 
     def matches_shape(self, value: Any) -> bool:
@@ -323,8 +372,12 @@ class MaskingRule:
         if self.strategy == MASK:
             out["keepFirst"] = self.keep_first
             out["keepLast"] = self.keep_last
+        if self.family:
+            out["family"] = self.family
         if self.secret_env:
             out[_SECRET_PARAM[self.strategy]] = self.secret_env
+        if self.secret_keyring:
+            out["secretKeyring"] = self.secret_keyring
         return out
 
 
@@ -416,6 +469,8 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
             keep_first=_int_param(params, "keepFirst", DEFAULT_KEEP_FIRST, where, column, strategy),
             keep_last=_int_param(params, "keepLast", DEFAULT_KEEP_LAST, where, column, strategy),
         )
+    if strategy in DISTORTION_STRATEGIES:
+        return _parse_distortion(params, where, column, strategy)
     param = _SECRET_PARAM[strategy]
     env_name = params.get(param, _DEFAULT_SECRET_ENV[strategy])
     if not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name):
@@ -427,6 +482,57 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
             strategy=strategy,
         )
     return MaskingRule(column=column, strategy=strategy, secret_env=env_name)
+
+
+def _parse_distortion(
+    params: Mapping[str, Any], where: str, column: str, strategy: str
+) -> MaskingRule:
+    """A ``scale``, ``shift`` or ``permute`` rule: a family name and where its secret is read."""
+    family = params.get("family")
+    if family is not None and (not isinstance(family, str) or not _FAMILY_RE.fullmatch(family)):
+        raise MaskingPolicyError(
+            f"{where}: params.family for column {column!r} must be a name of letters, digits "
+            "and underscores, starting with a letter (at most 63 characters)",
+            column=column,
+            strategy=strategy,
+        )
+    env_name = params.get("secretEnv")
+    keyring = params.get("secretKeyring")
+    if env_name is not None and keyring is not None:
+        raise MaskingPolicyError(
+            f"{where}: column {column!r} names both params.secretEnv and params.secretKeyring; "
+            "the secret is read from one place",
+            column=column,
+            strategy=strategy,
+        )
+    if env_name is not None and (
+        not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name)
+    ):
+        raise MaskingPolicyError(
+            f"{where}: params.secretEnv for column {column!r} must be the NAME of an "
+            "environment variable in upper case ([A-Z_][A-Z0-9_]*), not a secret; its "
+            "value is not repeated here",
+            column=column,
+            strategy=strategy,
+        )
+    if keyring is not None and (
+        not isinstance(keyring, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", keyring)
+    ):
+        raise MaskingPolicyError(
+            f"{where}: params.secretKeyring for column {column!r} must be the name of a "
+            "keyring entry (letters, digits and _ . : -), not a secret; its value is not "
+            "repeated here",
+            column=column,
+            strategy=strategy,
+        )
+    return MaskingRule(
+        column=column,
+        strategy=strategy,
+        secret_env=env_name,
+        family=family,
+        secret_keyring=keyring,
+    )
 
 
 def masking_rules(
@@ -712,6 +818,8 @@ class LandingMasker:
         env = os.environ if environ is None else environ
         functions: Dict[str, Callable[[str], str]] = {}
         for rule in rules:
+            if rule.distorting:
+                continue
             secret = _read_secret(rule, env) if rule.secret_env else None
             functions[rule.column] = _value_function(rule, secret)
         return cls(expose_id=_expose_label(expose), rules=tuple(rules), _functions=functions)
