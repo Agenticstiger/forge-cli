@@ -17,6 +17,11 @@ rendering is exact where FLUID SQL/1 and the engine agree:
   ``COALESCE(e, FALSE)``, so ``NOT``, ``AND`` and ``OR`` only ever see TRUE or
   FALSE (SQL's ``x NOT BETWEEN a AND b`` is ``x < a OR x > b`` in three-valued
   logic too, so the wrapper is exact for it);
+- the operands of a comparison, ``IN``, ``BETWEEN`` and ``IS [NOT] DISTINCT FROM``, and the
+  branches of a ``CASE`` or ``COALESCE``, are cast to one exact decimal of the largest scale a
+  value of them can hold (:meth:`_Renderer.effective_scale`), which is the static scale
+  except for ``ROUND``: ``ROUND(x, 38)`` is of scale 38 and holds the digits ``x`` holds, and
+  a cast to scale 38 would leave it no room for an integer digit;
 - ``a / b`` is ``CAST(a AS <exact type>) / NULLIF(b, 0)``, so ``x / 0`` is NULL;
 - ``ROUND(x, s)`` is the engine's ``ROUND`` on a fixed-point value, which rounds ties
   away from zero; ``'HALF_TO_EVEN'`` is Snowflake's own mode, Databricks' ``bround``,
@@ -210,6 +215,7 @@ class _Renderer:
         self.types = checked.types
         self.column_sql = column_sql
         self.done: Dict[Tuple[str, int], str] = {}
+        self.scales: Dict[int, Optional[int]] = {}
         #: DuckDB's ``date_sub`` counts whole months and years; elsewhere the EXTRACT form.
         self.whole_units = dialect == "duckdb"
 
@@ -288,10 +294,14 @@ class _Renderer:
         ``COALESCE(a, b)`` of a ``DECIMAL(38,2)`` and a ``DECIMAL(38,4)`` is
         ``DECIMAL(38,2)``. An explicit ``DECIMAL(38, s)`` keeps every digit of scale,
         and a value too wide for it raises instead of comparing wrong. Every engine
-        gets the same cast, so no engine's own unification rule is relied on.
+        gets the same cast, so no engine's own unification rule is relied on. The scale
+        is the largest one a value can hold (:meth:`effective_scale`), never the static
+        scale of a ``ROUND`` to many places, which no value needs.
         """
         types = [self.types.get(id(node)) for node in nodes]
-        numbers = [t for t in types if t is not None and t.kind == NUMBER]
+        numbers = [
+            node for node, t in zip(nodes, types, strict=True) if t is not None and t.kind == NUMBER
+        ]
         if not numbers:
             return [self.value(node) for node in nodes]
         target = self.number_type(numbers)
@@ -304,12 +314,59 @@ class _Renderer:
             for node, t in zip(nodes, types, strict=True)
         ]
 
-    def number_type(self, types: List[SqlType]) -> str:
-        """The exact type for the largest bounded scale, or the double when one of
-        ``types`` is unbounded (approximate in the engine either way)."""
-        if any(t.scale is None for t in types):
+    def number_type(self, nodes: List[n.Node]) -> str:
+        """The exact type for the largest effective scale of ``nodes``, or the double when
+        one of them is unbounded (approximate in the engine either way)."""
+        scales = [self.effective_scale(node) for node in nodes]
+        if any(scale is None for scale in scales):
             return exact_number_type(self.dialect, None)
-        return exact_number_type(self.dialect, max(t.scale or 0 for t in types))
+        return exact_number_type(self.dialect, max(scale or 0 for scale in scales))
+
+    def effective_scale(self, node: n.Node) -> Optional[int]:
+        """The most digits after the point a value of the number ``node`` can hold, or ``None``
+        when it has no bound (a float, a quotient, and anything computed over one).
+
+        It is the static scale (§2.4) except under ``ROUND(x, s)``, whose static scale is ``s``
+        however few digits ``x`` holds: ``ROUND(x, 38)`` holds the digits of ``x`` and no more,
+        so it is of effective scale ``x``'s. A cast to this scale keeps every digit of every
+        value, and leaves the integer digits that a cast to the static scale would take away.
+        It never exceeds the static scale, and is unbounded exactly when that is."""
+        key = id(node)
+        if key not in self.scales:
+            self.scales[key] = self._effective_scale(node)
+        return self.scales[key]
+
+    def _effective_scale(self, node: n.Node) -> Optional[int]:
+        own = self.types.get(id(node))
+        if own is None or own.kind != NUMBER or own.scale is None:
+            return None
+        held: Optional[int] = own.scale
+        if isinstance(node, n.Round):
+            arg = self.effective_scale(node.arg)
+            held = node.scale if arg is None else min(node.scale, arg)
+        elif isinstance(node, n.Neg):
+            held = self.effective_scale(node.operand)
+        elif isinstance(node, (n.Arith, n.Case, n.Coalesce)):
+            parts = [
+                self.effective_scale(operand)
+                for operand in self.number_operands(node)
+                if self.types.get(id(operand)) is not None
+            ]
+            if parts and None not in parts:
+                known = [part for part in parts if part is not None]
+                held = sum(known) if isinstance(node, n.Arith) and node.op == "*" else max(known)
+        return None if held is None else min(held, own.scale)
+
+    @staticmethod
+    def number_operands(node: n.Node) -> List[n.Node]:
+        """The nodes whose values ``node`` (an arithmetic, a ``CASE`` or a ``COALESCE``) holds."""
+        if isinstance(node, n.Arith):
+            return [node.left, node.right]
+        if isinstance(node, n.Case):
+            values = [then for _when, then in node.whens]
+            return values + ([node.else_] if node.else_ is not None else [])
+        assert isinstance(node, n.Coalesce)
+        return list(node.args)
 
     # -- values ----------------------------------------------------------------------
 
@@ -365,18 +422,22 @@ class _Renderer:
         own = self.types.get(id(node))
         if own is None or own.kind != NUMBER:
             return [self.value(value) for value in values]
-        target = self.number_type([own])
+        target = self.number_type([node])
         return [f"CAST({self.value(value)} AS {target})" for value in values]
 
     def exact_type(self, node: n.Node) -> str:
         """The engine's exact type for a dividend: a decimal of its scale, or the double
-        when its scale is unbounded (it is a float or a quotient already). Trino gives a
-        quotient of decimals the larger operand scale, so Athena's dividend carries at least
-        18 places (20 integer digits remain)."""
+        when its scale is unbounded (it is a float or a quotient already). An engine's
+        quotient scale depends on its dividend's, so the dividend keeps up to 18 places of
+        its static scale even where its value holds fewer (20 integer digits remain)."""
         sql_type = self.types.get(id(node))
-        if sql_type is None or sql_type.kind != NUMBER or sql_type.scale is None:
+        held = self.effective_scale(node)
+        if sql_type is None or sql_type.kind != NUMBER or held is None:
             return exact_number_type(self.dialect, None)
-        scale = max(sql_type.scale, 18) if self.dialect == "athena" else sql_type.scale
+        assert sql_type.scale is not None  # held is not None, so the static scale is bounded
+        scale = max(held, min(sql_type.scale, 18))
+        if self.dialect == "athena":
+            scale = max(scale, 18)  # Trino divides at the larger operand scale
         return exact_number_type(self.dialect, scale)
 
     def round(self, node: n.Round) -> str:

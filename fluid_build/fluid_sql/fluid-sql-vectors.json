@@ -5564,6 +5564,355 @@
    }
   },
   {
+   "id": "round-38-places-equals-the-column",
+   "text": "ROUND(net, 38) = net",
+   "site": "predicate",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "round",
+      "arg": {
+       "node": "column",
+       "name": "net"
+      },
+      "scale": "38",
+      "mode": "HALF_AWAY_FROM_ZERO"
+     },
+     "right": {
+      "node": "column",
+      "name": "net"
+     }
+    },
+    "canonical": "ROUND(net, 38) = net",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "net": "1.25"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "net": "9999999999.99"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "net": null
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "round-38-places-equals-a-literal",
+   "text": "ROUND(net, 38) = 1.25",
+   "site": "predicate",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "compare",
+     "op": "=",
+     "left": {
+      "node": "round",
+      "arg": {
+       "node": "column",
+       "name": "net"
+      },
+      "scale": "38",
+      "mode": "HALF_AWAY_FROM_ZERO"
+     },
+     "right": {
+      "node": "number",
+      "value": "1.25"
+     }
+    },
+    "canonical": "ROUND(net, 38) = 1.25",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "net": "1.25"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "net": "1.26"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "round-38-places-between-bounds",
+   "text": "ROUND(net, 38) BETWEEN 1 AND 2",
+   "site": "predicate",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "between",
+     "left": {
+      "node": "round",
+      "arg": {
+       "node": "column",
+       "name": "net"
+      },
+      "scale": "38",
+      "mode": "HALF_AWAY_FROM_ZERO"
+     },
+     "low": {
+      "node": "number",
+      "value": "1"
+     },
+     "high": {
+      "node": "number",
+      "value": "2"
+     },
+     "negated": false
+    },
+    "canonical": "ROUND(net, 38) BETWEEN 1 AND 2",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "net": "1.25"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "net": "2.50"
+      },
+      "result": false
+     },
+     {
+      "row": {
+       "net": "0.99"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "round-38-places-in-a-list",
+   "text": "ROUND(net, 38) IN (1.25, 2)",
+   "site": "predicate",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "in",
+     "left": {
+      "node": "round",
+      "arg": {
+       "node": "column",
+       "name": "net"
+      },
+      "scale": "38",
+      "mode": "HALF_AWAY_FROM_ZERO"
+     },
+     "items": [
+      {
+       "node": "number",
+       "value": "1.25"
+      },
+      {
+       "node": "number",
+       "value": "2"
+      }
+     ],
+     "negated": false
+    },
+    "canonical": "ROUND(net, 38) IN (1.25, 2)",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "net": "1.25"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "net": "2.50"
+      },
+      "result": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "round-38-places-not-distinct-from-the-column",
+   "text": "ROUND(net, 38) IS NOT DISTINCT FROM net",
+   "site": "predicate",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "distinct_from",
+     "left": {
+      "node": "round",
+      "arg": {
+       "node": "column",
+       "name": "net"
+      },
+      "scale": "38",
+      "mode": "HALF_AWAY_FROM_ZERO"
+     },
+     "right": {
+      "node": "column",
+      "name": "net"
+     },
+     "negated": true
+    },
+    "canonical": "ROUND(net, 38) IS NOT DISTINCT FROM net",
+    "type": "bool",
+    "eval": [
+     {
+      "row": {
+       "net": "1.25"
+      },
+      "result": true
+     },
+     {
+      "row": {
+       "net": null
+      },
+      "result": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "round-38-places-in-a-coalesce",
+   "text": "COALESCE(ROUND(net, 38), net)",
+   "site": "value",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "coalesce",
+     "args": [
+      {
+       "node": "round",
+       "arg": {
+        "node": "column",
+        "name": "net"
+       },
+       "scale": "38",
+       "mode": "HALF_AWAY_FROM_ZERO"
+      },
+      {
+       "node": "column",
+       "name": "net"
+      }
+     ]
+    },
+    "canonical": "COALESCE(ROUND(net, 38), net)",
+    "type": "number",
+    "scale": "38",
+    "eval": [
+     {
+      "row": {
+       "net": "1.25"
+      },
+      "result": "1.25000000000000000000000000000000000000"
+     },
+     {
+      "row": {
+       "net": "9999999999.99"
+      },
+      "result": "9999999999.99000000000000000000000000000000000000"
+     },
+     {
+      "row": {
+       "net": null
+      },
+      "result": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "round-38-places-in-a-case",
+   "text": "CASE WHEN lines > 1 THEN ROUND(net, 38) ELSE net END",
+   "site": "value",
+   "model": "invoices",
+   "expect": {
+    "verdict": "accepted",
+    "tree": {
+     "node": "case",
+     "whens": [
+      {
+       "when": {
+        "node": "compare",
+        "op": ">",
+        "left": {
+         "node": "column",
+         "name": "lines"
+        },
+        "right": {
+         "node": "number",
+         "value": "1"
+        }
+       },
+       "then": {
+        "node": "round",
+        "arg": {
+         "node": "column",
+         "name": "net"
+        },
+        "scale": "38",
+        "mode": "HALF_AWAY_FROM_ZERO"
+       }
+      }
+     ],
+     "else": {
+      "node": "column",
+      "name": "net"
+     }
+    },
+    "canonical": "CASE WHEN lines > 1 THEN ROUND(net, 38) ELSE net END",
+    "type": "number",
+    "scale": "38",
+    "eval": [
+     {
+      "row": {
+       "lines": "3",
+       "net": "1.25"
+      },
+      "result": "1.25000000000000000000000000000000000000"
+     },
+     {
+      "row": {
+       "lines": "1",
+       "net": "1.25"
+      },
+      "result": "1.25000000000000000000000000000000000000"
+     },
+     {
+      "row": {
+       "lines": "3",
+       "net": null
+      },
+      "result": null
+     }
+    ]
+   }
+  },
+  {
    "id": "months-between-month-end",
    "text": "MONTHS_BETWEEN(issue_date, due_date)",
    "site": "value",
