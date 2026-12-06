@@ -63,8 +63,10 @@ _NON_RETRYABLE_ERRORS = (
 )
 
 # failure_class tags (carried in a CopilotGenerationError's context) that mean
-# the credential is the problem, so retrying the identical request is futile.
-_CREDENTIAL_FAILURE_CLASSES = frozenset({"auth", "permission"})
+# the credential is the problem, so retrying the identical request is futile:
+# rejected (auth, permission), or withheld by forge before the call
+# (llm/litellm_backend.withhold_key_from_project_host).
+_CREDENTIAL_FAILURE_CLASSES = frozenset({"auth", "permission", "withheld"})
 
 
 def _has_credential_failure(exc: Exception) -> bool:

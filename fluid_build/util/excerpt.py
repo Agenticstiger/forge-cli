@@ -17,7 +17,8 @@ the first :data:`EXCERPT_CHARS` characters of the result, naming how many it
 left out, as ``fluid_build.loader`` shortens a workspace file's values.
 :func:`spelled` spells the same characters and keeps all of them, for a value
 something else bounds: a file path, whose end, the file's name, an excerpt
-would cut away.
+would cut away. :func:`printable` replaces them with ``?`` instead, for text a
+secret redactor reads after it.
 
 ``fluid_build._console._show_controls`` is not enough here: it keeps line
 feeds and tabs for the console, and a log line must hold neither. Stdlib only:
@@ -60,6 +61,14 @@ def spelled(text: str) -> str:
     if text.isprintable():
         return text
     return "".join(_spelled_char(char) for char in text)
+
+
+def printable(text: object) -> str:
+    """``text`` as text with each character that is not printable replaced by ``?``, and
+    never cut: for text someone else wrote that a terminal shows as one line, such as a
+    server's message or a live column name. A secret redactor that reads it afterwards
+    still finds a word boundary where a spelled ``\\x1b`` would end in a word character."""
+    return "".join(char if char.isprintable() else "?" for char in str(text))
 
 
 def _spelled_char(char: str) -> str:

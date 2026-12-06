@@ -49,7 +49,7 @@ def dbt_runs(monkeypatch: pytest.MonkeyPatch) -> List[List[str]]:
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(dbt_runner, "_load_dbt_project_config", lambda *_a: {})
-    monkeypatch.setattr(dbt_runner, "resolve_dbt_profiles_dir", lambda *_a: (None, None))
+    monkeypatch.setattr(dbt_runner, "resolve_dbt_profiles_dir", lambda *_a, **_k: (None, None))
     monkeypatch.setattr(dbt_runner, "build_dbt_command", lambda *_a, **_k: ["dbt", "build"])
     monkeypatch.setattr(dbt_runner, "_persist_dbt_run_record", lambda *_a, **_k: None)
     monkeypatch.setattr(dbt_runner.subprocess, "run", _run)
@@ -111,7 +111,7 @@ class TestDbtRunner:
     def test_a_build_left_to_its_scheduler_is_not_prepared(
         self, tmp_path: Path, dbt_runs: List[List[str]], monkeypatch
     ) -> None:
-        def _not_prepared(*_args: Any) -> Any:
+        def _not_prepared(*_args: Any, **_kwargs: Any) -> Any:
             raise AssertionError("a build left to its scheduler needs no profile")
 
         monkeypatch.setattr(dbt_runner, "resolve_dbt_profiles_dir", _not_prepared)

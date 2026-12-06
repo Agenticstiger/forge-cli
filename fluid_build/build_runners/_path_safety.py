@@ -82,6 +82,11 @@ def _find_repo_root(start: Path, *, outermost: bool = False) -> Optional[Path]:
     return found
 
 
+def repo_root_of(start: Path) -> Optional[Path]:
+    """The nearest ancestor of ``start`` (itself included) with a repo-root marker, or ``None``."""
+    return _find_repo_root(start)
+
+
 def resolve_workspace_root(contract_path: Path, build: Mapping[str, Any]) -> Path:
     """Return the workspace root for ``confine_to_workspace`` given a build.
 
@@ -98,11 +103,28 @@ def resolve_workspace_root(contract_path: Path, build: Mapping[str, Any]) -> Pat
     Falls back to ``contract.parent`` when no repo root is found (e.g. the
     contract isn't in a git repo at all).
     """
+    return workspace_root_of(contract_path.parent, build)
+
+
+def workspace_root_of(contract_dir: Path, build: Mapping[str, Any]) -> Path:
+    """:func:`resolve_workspace_root` for a caller that holds the contract's directory."""
     pattern = (build or {}).get("pattern")
     if pattern not in _SHARED_ASSET_PATTERNS:
-        return contract_path.parent
-    repo_root = _find_repo_root(contract_path.parent, outermost=True)
-    return repo_root if repo_root is not None else contract_path.parent
+        return contract_dir
+    repo_root = _find_repo_root(contract_dir, outermost=True)
+    return repo_root if repo_root is not None else contract_dir
+
+
+def is_inside(candidate: Path, workspace_root: Path) -> bool:
+    """Whether ``candidate`` resolves inside ``workspace_root``, symlinks followed.
+
+    The check :func:`confine_to_workspace` makes, for a caller that refuses
+    with its own error. A path that cannot be resolved is outside.
+    """
+    try:
+        return candidate.resolve().is_relative_to(workspace_root.resolve())
+    except (ValueError, OSError, RuntimeError):
+        return False
 
 
 def confine_to_workspace(
@@ -121,14 +143,7 @@ def confine_to_workspace(
     same as "not found", which is the existing failure-mode contract for
     the build-runner resolvers.
     """
-    try:
-        resolved_candidate = candidate.resolve()
-        resolved_root = workspace_root.resolve()
-        is_within = resolved_candidate.is_relative_to(resolved_root)
-    except (ValueError, OSError):
-        is_within = False
-
-    if not is_within:
+    if not is_inside(candidate, workspace_root):
         if logger is not None:
             logger.warning(
                 "build_runner_path_outside_workspace build_id=%r kind=%r path=%r workspace_root=%r",

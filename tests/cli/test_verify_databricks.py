@@ -630,6 +630,41 @@ def test_a_client_that_cannot_be_built_is_an_error(monkeypatch):
     assert result["status"] == "error" and "RuntimeError" in result["error"]
 
 
+def test_a_table_the_emitter_refuses_is_not_verified_and_its_values_stay_out(
+    workspace, monkeypatch
+):
+    secret = "".join(["garden", "-", "secret", "-", "value"])
+    monkeypatch.setenv("GARDEN_READER", secret)
+    contract = restricted_contract()
+    restriction = contract["exposes"][0]["policy"]["authz"]["columnRestrictions"][0]
+    restriction["principal"] = "{{ env.GARDEN_READER }}"
+
+    result = verify(workspace, contract)
+
+    assert result["status"] == "unsupported"
+    assert secret not in json.dumps(result)
+
+
+def test_an_emitter_refusal_names_its_kind_and_never_its_message(workspace, monkeypatch):
+    from fluid_build.iac.base import UnsupportedBindingError
+    from fluid_build.iac.providers import databricks
+
+    secret = "".join(["garden", "-", "secret", "-", "value"])
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise UnsupportedBindingError(
+            "principal-kind", f"names principal {secret!r}", (f"map {secret}",)
+        )
+
+    monkeypatch.setattr(databricks, "managed_objects", refuse)
+
+    result = verify(workspace)
+
+    assert result["status"] == "error"
+    assert "principal-kind" in result["error"] and "fluid validate" in result["error"]
+    assert secret not in json.dumps(result)
+
+
 def test_an_expose_the_emitter_manages_no_table_for_is_not_checked(workspace):
     result = verify_databricks_expose(
         "elsewhere", CONTRACT["exposes"][0], contract=CONTRACT, client_factory=lambda: workspace

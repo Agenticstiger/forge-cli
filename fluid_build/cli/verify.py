@@ -1474,7 +1474,7 @@ def _state_drift_section(
     if not getattr(args, "state_drift", False):
         return None
     from fluid_build.cli import _diff_state
-    from fluid_build.cli._diff_live import printable
+    from fluid_build.util.excerpt import printable
 
     cprint("\n" + "=" * 80)
     cprint("🧭 Apply State Drift")

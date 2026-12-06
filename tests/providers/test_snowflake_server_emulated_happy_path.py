@@ -55,7 +55,7 @@ def test_snowflake_connection_server_happy_path(fakesnow_server_target: str) -> 
         account=fakesnow_server_target, user="forge", password=_ANY_PASSWORD
     ) as conn:
         conn.execute(f"CREATE DATABASE {database}")
-        conn.execute(f"CREATE SCHEMA {database}.{schema}")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {database}.{schema}")
         conn.execute(
             f'CREATE TABLE {database}.{schema}."SMOKE_TABLE" '
             '("ID" NUMBER(38,0) NOT NULL, "MESSAGE" VARCHAR, "CREATED_AT" TIMESTAMP_NTZ)'
@@ -87,7 +87,7 @@ def test_session_context_pinning_survives_the_wire(fakesnow_server_target: str) 
         account=fakesnow_server_target, user="forge", password=_ANY_PASSWORD
     ) as bootstrap:
         bootstrap.execute(f"CREATE DATABASE {database}")
-        bootstrap.execute(f"CREATE SCHEMA {database}.PUBLIC")
+        bootstrap.execute(f"CREATE SCHEMA IF NOT EXISTS {database}.PUBLIC")
 
     # Re-connect WITH database/schema set, so _initialize_session issues USE.
     with SnowflakeConnection(

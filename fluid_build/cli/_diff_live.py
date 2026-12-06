@@ -288,17 +288,6 @@ class LiveDriftReport:
         }
 
 
-def printable(text: str) -> str:
-    """``text`` with every non-printable character replaced by ``?``.
-
-    Column names come from the live target, which is exactly what someone
-    other than the contract can change. A column named with a newline or an
-    ANSI escape would otherwise forge extra lines (``... match``) in the CI log
-    under the gate's own output.
-    """
-    return "".join(ch if ch.isprintable() else "?" for ch in str(text))
-
-
 # ---------------------------------------------------------------------------
 # Comparison
 # ---------------------------------------------------------------------------
