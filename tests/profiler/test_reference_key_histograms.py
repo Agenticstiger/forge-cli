@@ -401,8 +401,12 @@ def _digest(result: Any) -> str:
 
 #: The documents below were recorded by running these profiles, with the release fixed as above,
 #: on the commit before the key histograms and again on the change: both give these values.
-NOT_PUBLIC_DIGEST = "24a3c331bf4ebf0a913690d371e04a34b9c284bc3d2fd82011b7654c319664d1"
-NOT_PUBLIC_WHOLE_DIGEST = "556a394904cae17695f6381a021398b140bfff3cc7bba2f53b17a92e6abc5cee"
+NOT_PUBLIC_DIGEST = (
+    "24a3c331bf4ebf0a913690d371e04a34b9c284bc3d2fd82011b7654c319664d1"  # pragma: allowlist secret
+)
+NOT_PUBLIC_WHOLE_DIGEST = (
+    "556a394904cae17695f6381a021398b140bfff3cc7bba2f53b17a92e6abc5cee"  # pragma: allowlist secret
+)
 
 
 @pytest.mark.parametrize("classification", ["Internal", None])
