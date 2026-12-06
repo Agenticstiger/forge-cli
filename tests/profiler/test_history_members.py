@@ -745,7 +745,9 @@ def test_an_outer_edge_that_sets_a_small_cell_apart_is_coded_out_to_a_public_bou
     assert _group(first)["status"] == "F" and "F" in _group(first).get("cellStatus", ["F"])
     edges = [int(each) for each in first["bins"]]
     ladder = history._year_ladder()
-    assert edges[-1] in ladder and edges[-1] >= _ms("2024-01-01")
+    # the top edge is the ladder year start just past the last year of first starts, not the
+    # records' own top edge and not the end of the ladder
+    assert edges[-1] in ladder and edges[-1] == _ms("2024-01-01")
     assert _small_cells_the_first_starts_open(result, rows) == []
 
 

@@ -180,7 +180,14 @@ M4 = replace(
     mutants=("spelled_marker",),
 )
 #: A column the lifecycle's transitions close: A may move to B, and B never moves back.
-T1 = replace(M2, name="t1", marker="", transitions=(("A", "B"),), mutants=("unheld_ruled_out",))
+T1 = replace(
+    M2,
+    name="t1",
+    marker="",
+    transitions=(("A", "B"),),
+    published=33,
+    mutants=("unheld_ruled_out",),
+)
 #: A second tracked column beside a column of three levels.
 F7 = Universe("f7", ("A", "B", "C"), 2, 5, 2, 1, False, second=SECOND, only_rows=4, published=1)
 #: Counts that pass the threshold but round to zero under base 5 (1 and 2).
@@ -928,13 +935,13 @@ _RELEASED = history._released_entries
 
 
 def _small_band_entries(
-    context: Any, column: Any, stations: Any, marker: Any
+    context: Any, column: Any, stations: Any, marker: Any, **kwargs: Any
 ) -> Any:  # pragma: no cover - the mutant
     """A release that writes the band of a withheld change count the rule protects.
 
     The band every small count shares pins no value, yet tells a reader the count is small.
     """
-    found = _RELEASED(context, column, stations, marker)
+    found = _RELEASED(context, column, stations, marker, **kwargs)
     if found is None:
         return found
     table = history._version_table(column, stations)
@@ -950,11 +957,13 @@ def _small_band_entries(
 _BUILT = history._version_model
 
 
-def _credited_model(table: Any, walks: Any, structural: Any, published: Any) -> Any:
+def _credited_model(
+    table: Any, walks: Any, structural: Any, published: Any, ruled: Any = frozenset()
+) -> Any:
     """The models of a version table, with its readers told that no walk holds a second version."""  # pragma: no cover - the mutant
     from fluid_build.profiler import cell_suppression
 
-    found = _BUILT(table, walks, structural, published)
+    found = _BUILT(table, walks, structural, published, ruled)
     if found is None:
         return found
     reader, targets, told, doc = found
