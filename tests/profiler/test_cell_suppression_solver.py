@@ -99,19 +99,27 @@ def _weights(size: int, objective: Optional[Sum], largest: bool) -> List[float]:
     return weights
 
 
-def _milp(size: int, constraints: Any, bounds: Any, weights: Sequence[float]) -> Tuple[str, Any]:
+def _milp(
+    size: int, constraints: Any, bounds: Any, weights: Sequence[float], presolve: bool = True
+) -> Tuple[str, Any]:
     """``milp``'s answer as the audit reads one: a status scipy reports as 4 ("unbounded or
-    infeasible") is told apart by a program with no objective."""
+    infeasible") is told apart by a program with no objective.
+
+    An answer of no table is asked again without presolve: the HiGHS that SciPy 1.15 ships (the
+    last SciPy for Python 3.10) reads some programs that hold a table as holding none when it
+    presolves them, and a table found the second time settles it."""
     result = scipy_optimize.milp(
         np.array(weights),
         integrality=np.ones(size),
         bounds=bounds,
         constraints=constraints,
-        options={"mip_rel_gap": 0.0, "presolve": True},
+        options={"mip_rel_gap": 0.0, "presolve": presolve},
     )
     if result.status == 0:
         return "table", [int(round(value)) for value in result.x]
     if result.status == 2:
+        if presolve:
+            return _milp(size, constraints, bounds, weights, presolve=False)
         return "none", None
     if result.status == 3:
         return "unbounded", None
@@ -332,6 +340,30 @@ def test_failing_tables_are_read_from_the_model_as_from_each_piece(zeros_disclos
             if _MilpSolver(piece).table() is not None:
                 expected.append(piece)
         assert list(found) == expected, model
+
+
+def test_a_program_a_presolve_reads_as_empty_holds_the_table_both_solvers_find():
+    # a table of this piece is (1, 2, 1, 7, 1); the HiGHS of SciPy 1.15, presolving, reads the
+    # piece as holding none, and the reference asks again without presolve
+    model = Model(
+        5,
+        (
+            Fact(Sum((4, 4), (4,)), 1, 5),
+            Fact(Sum((0, 2), (4,)), 1, 4),
+            Fact(Sum((4, 3), (0,)), -2, None),
+            Fact(Sum((0, 3), (1,)), 5, 7),
+        ),
+    )
+    piece = model.holding(Fact(Sum((0,)), 1, 2))
+    _assert_a_table(piece, (1, 2, 1, 7, 1))
+    reference = _MilpSolver(piece).table()
+    assert reference is not None
+    _assert_a_table(piece, reference)
+    cells = cell_suppression._Solver(piece).table()
+    assert cells is not None
+    _assert_a_table(piece, cells)
+    rule = replace(EXACT, minimum_cell=3, zeros_disclosive=False)
+    assert cell_suppression.fails(model, [Sum((0,))], rule) == (piece,)
 
 
 def test_the_audit_s_programs_answer_as_branch_and_bound_and_milp_do():
