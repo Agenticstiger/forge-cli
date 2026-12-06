@@ -1007,6 +1007,7 @@ def _plan_profile(
             contract,
             request,
             plans,
+            full,
             declared,
             unfiltered,
             uncovered,
@@ -1584,6 +1585,7 @@ def _refuse_unformable(
     contract: Mapping[str, Any],
     request: Request,
     plans: Sequence[ExposePlan],
+    full: Mapping[str, ExposePlan],
     declared: Sequence[Optional[DeclaredBlock]],
     unfiltered: Mapping[str, Optional[DeclaredBlock]],
     uncovered: Sequence[Tuple[Tuple[str, str], ...]],
@@ -1660,10 +1662,30 @@ def _refuse_unformable(
             ranks.contract_unformed(table, domains, held.get(table.expose_id, frozenset()))
         )
     found.extend((f"fact {each.name}", each.reason) for each in fact_plans if each.reason)
+    found.extend(_unread_history_asks(request, full))
     found.extend(_unread_date_asks(request, relationships, matched))
     refused = [item for item in dict.fromkeys(found) if not asked_for.decided_by_records(item[1])]
     if refused:
         raise asked_for.refuse_asks(refused)
+
+
+def _unread_history_asks(request: Request, full: Mapping[str, ExposePlan]) -> List[Tuple[str, str]]:
+    """Each history ask of a column the privacy block withholds, with the block's reason.
+
+    The same reason the history names the ask with once the records are read.
+    """
+    found: List[Tuple[str, str]] = []
+    for table in request.tables:
+        if table.history is None or not table.history.columns:
+            continue
+        plan = full.get(table.expose_id)
+        withheld = dict(plan.withheld) if plan is not None else {}
+        found.extend(
+            (f"history of {table.expose_id}.{name}", withheld[name])
+            for name in table.history.columns
+            if name in withheld
+        )
+    return found
 
 
 def _date_pair_tables(

@@ -2293,6 +2293,7 @@ def _unfollowed_candidates(context: _Context, window: Any) -> List[Tuple[str, st
     if not named:
         return []
     columns = {column.name for column in context.plan.columns}
+    withheld = dict(context.plan.withheld)
     taken = {window.key, window.start_column, window.end_column}
     found: List[Tuple[str, str]] = []
     for name in named:
@@ -2300,7 +2301,7 @@ def _unfollowed_candidates(context: _Context, window: Any) -> List[Tuple[str, st
         if name in taken:
             found.append((what, "it is the entity, the start or the end of the window"))
         elif name not in columns:
-            found.append((what, f"it {_NOT_READ}"))
+            found.append((what, withheld.get(name) or f"it {_NOT_READ}"))
     return found
 
 
