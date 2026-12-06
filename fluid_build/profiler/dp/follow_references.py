@@ -7,8 +7,10 @@ A history tracks a foreign key by the keys of the table it references, where tha
 The exact profile does this for a table whose contract marks ``policy.classification: Public``
 (:mod:`fluid_build.profiler.references`), and a private release does it by the same code: the
 tables are formed by :func:`~fluid_build.profiler.references.form_references`, a key is followed
-by :meth:`~fluid_build.profiler.references.References.follow`, and the exact path's reasons are
-the private path's reasons, word for word.
+by :meth:`~fluid_build.profiler.references.References.follow`, and the tables and keys a history
+follows are decided by that code with the same reasons on either path. The exact path also counts a
+foreign key into a public table per key, with a note for its relationship; a private release does
+not.
 
 A table is a candidate when the contract marks it public, the privacy unit does not reach it (its
 rows are fixed, the same in every neighbouring data set, so writing them costs no loss), it

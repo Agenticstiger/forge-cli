@@ -721,14 +721,29 @@ def suppress_complements(
     if len(failed) == len(verdicts):
         return tuple(verdicts)
     others = [at for at, verdict in enumerate(verdicts) if verdict.published]
+    chosen = _fewest_complements(failed, others, union, size)
+    if chosen is None:
+        return tuple(withheld if verdict.published else verdict for verdict in verdicts)
+    return tuple(withheld if at in chosen else verdict for at, verdict in enumerate(verdicts))
+
+
+def _fewest_complements(
+    failed: Sequence[int],
+    others: Sequence[int],
+    union: Callable[[Sequence[int]], Verdict],
+    size: Callable[[Sequence[int]], Verdict],
+) -> Optional[Sequence[int]]:
+    """The first *others* (in order, as few as there are) that the *failed* groups may be joined by.
+
+    The withheld groups must number at least two and pass both *size* and *union*
+    (:func:`suppress_complements`); ``None`` when no choice short of every group does.
+    """
     for count in range(len(others)):
         chosen = others[:count]
         together = sorted([*failed, *chosen])
         if len(together) >= 2 and size(together).published and union(together).published:
-            return tuple(
-                withheld if at in chosen else verdict for at, verdict in enumerate(verdicts)
-            )
-    return tuple(withheld if verdict.published else verdict for verdict in verdicts)
+            return chosen
+    return None
 
 
 #: A combination of the states of a table's facts, one state per fact.
@@ -866,8 +881,7 @@ def _touched(
     width = len(order)
     kept = frozenset(at for at, position in enumerate(order) if position in fixed)
     most = width - len(kept)
-    where = {position: at for at, position in enumerate(order)}
-    alone = [[where[position] for position in group if position in where] for group in exclusive]
+    alone = _local_groups(order, exclusive)
 
     def changed(cell: Combination, at: int) -> List[Combination]:
         return [cell[:at] + (state,) + cell[at + 1 :] for state in states if state != cell[at]]
@@ -880,13 +894,7 @@ def _touched(
         }
 
     def narrowed(cell: Combination) -> Set[int]:
-        """The parts touching *cell*, with the first part of each exclusive group in place of its many."""
-        found = touching(cell)
-        for group in alone:
-            among = [at for at in group if at in found]
-            if len(among) > 1:
-                found -= set(among[1:])
-        return found
+        return _first_of_each(touching(cell), alone)
 
     touched: Set[int] = set()
     for cell, count in formed.items():
@@ -917,6 +925,22 @@ def _touched(
                 if len(touched) == most:
                     return {order[at] for at in touched}
     return {order[at] for at in touched}
+
+
+def _local_groups(order: Sequence[int], exclusive: Sequence[Sequence[int]]) -> List[List[int]]:
+    """Each group of *exclusive* as the local positions, in *order*, of those of it still shown."""
+    where = {position: at for at, position in enumerate(order)}
+    return [[where[position] for position in group if position in where] for group in exclusive]
+
+
+def _first_of_each(found: Set[int], groups: Sequence[Sequence[int]]) -> Set[int]:
+    """*found* with, of the parts in one of *groups*, only the first in the group's order."""
+    narrowed = set(found)
+    for group in groups:
+        among = [at for at in group if at in narrowed]
+        if len(among) > 1:
+            narrowed -= set(among[1:])
+    return narrowed
 
 
 def _put_together(
