@@ -232,13 +232,16 @@ class TestTheTableInProcess:
         assert type(iac_registry.IAC_PLUGINS["tinycloud"]).__name__ == "ConfluentIacPlugin"
 
 
-def test_get_skips_a_broken_built_in_and_pop_removes_it(monkeypatch):
+def test_a_broken_built_in_fails_loudly_when_read_and_can_be_deleted(monkeypatch):
     monkeypatch.setattr(iac_registry, "_INTREE", dict(iac_registry._INTREE))
     before = dict(iac_registry.IAC_PLUGINS)
     iac_registry.register_builtin_iac_plugin("ghost", "fluid_build.iac.providers.nosuch", "X")
     try:
-        assert iac_registry.IAC_PLUGINS.get("ghost") is None
-        assert iac_registry.IAC_PLUGINS.pop("ghost", None) is None
+        with pytest.raises(ModuleNotFoundError):
+            iac_registry.IAC_PLUGINS.get("ghost")
+        with pytest.raises(ModuleNotFoundError):
+            iac_registry.get_iac_plugin("ghost")
+        del iac_registry.IAC_PLUGINS["ghost"]
         assert "ghost" not in iac_registry.IAC_PLUGINS
     finally:
         iac_registry.IAC_PLUGINS.clear()

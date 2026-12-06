@@ -911,7 +911,9 @@ def test_a_project_dotenv_cannot_inject_code_into_a_bash_script(
     assert "PWNED" not in message, "names only, never values"
 
 
-@pytest.mark.parametrize("name", ["FLUID_JAX_CACHE", "FLUID_JAX_CACHE_DIR"])
+@pytest.mark.parametrize(
+    "name", ["FLUID_JAX_CACHE", "FLUID_JAX_CACHE_DIR", "JAX_COMPILATION_CACHE_DIR"]
+)
 def test_project_dotenv_cannot_set_the_compile_cache_settings(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

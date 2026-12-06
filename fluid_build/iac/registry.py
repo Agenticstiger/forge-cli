@@ -145,29 +145,6 @@ class _PluginTable(MutableMapping[str, IacProviderPlugin]):
     def __contains__(self, name: object) -> bool:
         return name in self._slots
 
-    def get(self, name: Any, default: Any = None) -> Any:
-        """The plugin, or ``default``; a built-in whose module will not load is logged and skipped."""
-        try:
-            return self[name]
-        except KeyError:
-            return default
-        except Exception as error:  # noqa: BLE001 - one broken built-in must not break a lookup
-            _log.warning("iac plugin %r could not be loaded: %s", name, type(error).__name__)
-            return default
-
-    def pop(self, name: str, *default: Any) -> Any:
-        slot = self._slots.pop(name, None)
-        if slot is None:
-            if default:
-                return default[0]
-            raise KeyError(name)
-        if isinstance(slot, _Builtin):  # removed first: a broken module must not keep the name
-            try:
-                return getattr(importlib.import_module(slot.module), slot.attr)()
-            except Exception:  # noqa: BLE001
-                return default[0] if default else None
-        return slot
-
     def clear(self) -> None:
         self._slots.clear()
 

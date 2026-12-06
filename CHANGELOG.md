@@ -297,7 +297,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all five cloud plugins (aws, confluent, databricks, gcp, snowflake) whenever anything imported
   the package. It now lists each one by name and imports its module on first read, so `fluid plan`
   on a local contract loads 43 fewer modules (546 to 503, 24 cloud emitter modules to none) and
-  `fluid doctor` 24 fewer (652 to 628). `IAC_PLUGINS` is a `MutableMapping` (`dict(IAC_PLUGINS)`,
+  `fluid doctor` 24 fewer (652 to 628), and a cloud whose module fails to import fails when its
+  plugin is read. `IAC_PLUGINS` is a `MutableMapping` (`dict(IAC_PLUGINS)`,
   `clear`, `update` and `pop` work as before), and `FLUID_PLUGINS_BLOCKLIST` and
   `FLUID_PLUGINS_ALLOWLIST` still keep a cloud from being listed or imported. `fluid validate`
   still loads every emitter, because `cli/validate.py` calls each cloud's checks for every
@@ -308,8 +309,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory it creates mode 0700 and uses only while it is the user's, mode 0700 and not a link,
   because JAX runs what it reads from the directory; in any other state, or on a platform where
   that cannot be checked, the cache stays off and a warning names why. The write threshold goes from
-  1 s to 0, and a file untouched for 30 days is removed. `JAX_COMPILATION_CACHE_DIR` in the
-  environment, or a directory already set on `jax.config`, wins; `FLUID_JAX_CACHE_DIR` names another
+  1 s to 0, and a file untouched for 30 days is removed. A directory JAX already has (`JAX_COMPILATION_CACHE_DIR` or one set on `jax.config`) is kept only if it passes the same checks; `FLUID_JAX_CACHE_DIR` names another
   directory (an absolute path, held to the same rules) and `FLUID_JAX_CACHE=off` turns the cache off.
   On a repeat selection of a table of the same shape the CPU time fell from 51 s to 33 s in the
   measurement, and a rerun on other data hit the cache as often, so the programs hold no values
@@ -317,7 +317,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The CLI timing workflow fails a pull request that slows a command.** It measured and reported.
   Its last step now fails the job when a timed command, or `fluid profile`'s wall time or peak
   memory, is slower than the base revision by more than 10 % or by the base's own spread, whichever
-  is larger (`scripts/cli_timing_gate.py`). A case that was not measured fails.
+  is larger but at most 20 % (`scripts/cli_timing_gate.py`). A case that was not measured fails.
 
 ### Deprecated
 

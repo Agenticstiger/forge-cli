@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Modular IaC emitter framework — compile a FLUID contract to OpenTofu ``.tf.json``.
+"""Modular IaC emitter framework: compile a FLUID contract to OpenTofu ``.tf.json``.
 
 forge-cli's autogenerator path: rather than re-implementing per-cloud
 provisioning, it *compiles* the contract to OpenTofu configuration and
@@ -9,7 +9,7 @@ delegates apply / state / drift to ``tofu``.
 
 One ``IacProviderPlugin`` per cloud is the unit of modularity. A new
 cloud plugs in by adding a module under ``iac/providers/`` and calling
-``register_builtin_iac_plugin`` (by module and class name) — zero edits to the framework core (the
+``register_builtin_iac_plugin`` (by module and class name): zero edits to the framework core (the
 dbt-adapter pattern).
 """
 

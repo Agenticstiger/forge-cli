@@ -19,8 +19,8 @@ turns that on for the selection, under the rules that page states or implies:
 * **The directory does not grow without end.** JAX evicts only under a size cap, which needs the
   ``filelock`` package, so an entry untouched for :data:`MAX_AGE_DAYS` days is removed instead.
 
-The user's own setting wins: ``JAX_COMPILATION_CACHE_DIR`` in the environment, or a cache directory
-already set on ``jax.config``, leaves everything to JAX. ``FLUID_JAX_CACHE_DIR`` names another
+A directory JAX already has (``JAX_COMPILATION_CACHE_DIR``, or one set on ``jax.config``) is kept when it passes
+the same checks, and otherwise replaced by forge's own, or the cache goes off. ``FLUID_JAX_CACHE_DIR`` names another
 directory (an absolute path, held to the same rules) and ``FLUID_JAX_CACHE=off`` turns the cache
 off. The setting is process-wide: any JAX program that runs after it in the same process is cached
 too, and the cache holds the selection's differentially private measurements, never raw values.
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 import time
 from typing import Any, Mapping, Optional
@@ -49,8 +50,8 @@ _JAX_THRESHOLD_ENV = "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"
 #: An entry not written or read for this long is removed when the cache is set up.
 MAX_AGE_DAYS = 30
 
-#: The names JAX gives its entries (``<key>-cache``, ``<key>-atime``).
-_ENTRY_SUFFIXES = ("-cache", "-atime")
+#: The names JAX gives its entries: ``<program>-<sha256 of its key>-cache`` and ``-atime``.
+_ENTRY_NAME = re.compile(r".+-[0-9a-f]{64}-(?:cache|atime)")
 _OFF = ("off", "0", "false", "no")
 
 
@@ -70,6 +71,8 @@ def _refusal(path: str) -> Optional[str]:
     """Why ``path`` cannot hold a trusted cache, or ``None`` after creating and checking it."""
     if os.name != "posix":
         return "this platform cannot check that a directory is private to the user"
+    if os.getuid() == 0:  # before any directory is made: sudo must not leave root-owned ones
+        return "a run as root would trust a directory under a user's home"
     if not os.path.isabs(path):
         return "the directory is not an absolute path"
     missing = []
@@ -85,8 +88,6 @@ def _refusal(path: str) -> Optional[str]:
             os.mkdir(directory, 0o700)
         except FileExistsError:  # a second first run made it; the checks below decide
             pass
-    if os.getuid() == 0:
-        return "a run as root would trust a directory under a user's home"
     parent = os.path.dirname(path)
     while True:
         info = os.stat(parent)
@@ -118,7 +119,7 @@ def _refusal(path: str) -> Optional[str]:
 
 
 def _prune(path: str, now: float, max_age_days: int = MAX_AGE_DAYS) -> None:
-    """Remove the JAX entries (``*-cache``, ``*-atime``) in ``path`` last touched more than ``max_age_days`` ago."""
+    """Remove the JAX entries (``<program>-<sha256>-cache`` and ``-atime``) in ``path`` last touched more than ``max_age_days`` ago."""
     cutoff = now - max_age_days * 86400
     try:
         entries = list(os.scandir(path))
@@ -126,7 +127,7 @@ def _prune(path: str, now: float, max_age_days: int = MAX_AGE_DAYS) -> None:
         return
     for entry in entries:
         try:
-            if not entry.name.endswith(_ENTRY_SUFFIXES):  # a file JAX did not write is not ours
+            if not _ENTRY_NAME.fullmatch(entry.name):  # a file JAX did not write is not ours
                 continue
             if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
                 continue
@@ -147,8 +148,6 @@ def configure() -> Optional[str]:
     environ = os.environ
     if str(environ.get(CACHE_SWITCH_ENV, "")).strip().lower() in _OFF:
         return None
-    if environ.get(_JAX_DIR_ENV):
-        return None
     path = environ.get(CACHE_DIR_ENV) or default_directory(environ)
     if not path:
         _log.warning("the JAX compile cache is off: there is no home directory to keep it in")
@@ -158,11 +157,17 @@ def configure() -> Optional[str]:
         import jax as _jax  # the selection imports it next; this loads no more than that does
 
         jax: Any = _jax
-        if getattr(jax.config, "jax_compilation_cache_dir", None):
-            return None
+        chosen = getattr(jax.config, "jax_compilation_cache_dir", None)  # JAX's env var or the app
+        if chosen:
+            problem = _refusal(str(chosen))
+            if problem is None:
+                return None  # their directory passes the same checks as ours: it stays
+            _log.warning("ignoring JAX's own cache directory: %s (%s)", problem, chosen)
         reason = _refusal(path)
         if reason is not None:
             _log.warning("the JAX compile cache is off: %s (%s)", reason, path)
+            if chosen:
+                jax.config.update("jax_compilation_cache_dir", None)  # theirs failed too: off
             return None
         _prune(path, time.time())
         jax.config.update("jax_compilation_cache_dir", path)

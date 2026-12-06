@@ -101,17 +101,53 @@ def test_the_users_own_threshold_is_kept(fake_jax, cache_home, monkeypatch):
     assert fake_jax.config.updates["jax_compilation_cache_dir"] == str(cache_home)
 
 
-def test_jaxs_own_environment_setting_governs(fake_jax, cache_home, monkeypatch):
-    monkeypatch.setenv("JAX_COMPILATION_CACHE_DIR", "/somewhere/else")
+def test_a_directory_jax_already_has_is_kept_when_it_passes_the_checks(
+    fake_jax, cache_home, tmp_path
+):
+    theirs = tmp_path / "theirs"
+    theirs.mkdir(mode=0o700)
+    fake_jax.config.jax_compilation_cache_dir = str(theirs)
     assert compile_cache.configure() is None
     assert fake_jax.config.updates == {}
     assert not cache_home.exists()
 
 
-def test_a_directory_already_set_on_jax_config_governs(fake_jax, cache_home):
-    fake_jax.config.jax_compilation_cache_dir = "/set/by/the/application"
+def test_a_directory_jax_already_has_is_replaced_when_it_fails_the_checks(
+    fake_jax, cache_home, tmp_path, caplog
+):
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    os.chmod(theirs, 0o777)
+    fake_jax.config.jax_compilation_cache_dir = str(theirs)
+    try:
+        with caplog.at_level("WARNING"):
+            assert compile_cache.configure() == str(cache_home)
+    finally:
+        os.chmod(theirs, 0o700)
+    assert fake_jax.config.updates["jax_compilation_cache_dir"] == str(cache_home)
+    assert "ignoring JAX's own cache directory" in caplog.text
+
+
+def test_the_cache_goes_off_when_neither_directory_passes(fake_jax, cache_home, tmp_path):
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    os.chmod(theirs, 0o777)
+    cache_home.parent.mkdir(parents=True)
+    cache_home.mkdir()
+    os.chmod(cache_home, 0o755)
+    fake_jax.config.jax_compilation_cache_dir = str(theirs)
+    try:
+        assert compile_cache.configure() is None
+    finally:
+        os.chmod(theirs, 0o700)
+        os.chmod(cache_home, 0o700)
+    assert fake_jax.config.updates == {"jax_compilation_cache_dir": None}
+
+
+def test_a_run_as_root_makes_no_directory(fake_jax, cache_home, monkeypatch):
+    monkeypatch.setattr(os, "getuid", lambda: 0)
     assert compile_cache.configure() is None
-    assert fake_jax.config.updates == {}
+    assert not cache_home.parent.exists()
 
 
 @pytest.mark.parametrize("value", ["off", "OFF", "0", "false", "no"])
@@ -217,7 +253,9 @@ def test_a_jax_that_rejects_the_setting_does_not_stop_the_selection(fake_jax, ca
 def test_old_files_are_removed_and_the_rest_is_kept(fake_jax, cache_home):
     cache_home.mkdir(parents=True)
     os.chmod(cache_home, 0o700)
-    old, fresh = cache_home / "a-cache", cache_home / "b-cache"
+    old, fresh = cache_home / ("a-" + "0" * 64 + "-cache"), cache_home / (
+        "b-" + "1" * 64 + "-cache"
+    )
     old.write_bytes(b"x")
     fresh.write_bytes(b"y")
     stale = time.time() - (compile_cache.MAX_AGE_DAYS + 1) * 86400
@@ -316,9 +354,11 @@ def test_the_prune_never_removes_a_file_jax_did_not_write(fake_jax, cache_home):
     stale = time.time() - (compile_cache.MAX_AGE_DAYS + 1) * 86400
     foreign = cache_home / "id_ed25519"
     foreign.write_bytes(b"secret")
-    entry = cache_home / "k-cache"
+    lookalike = cache_home / "notes-cache"
+    lookalike.write_bytes(b"mine")
+    entry = cache_home / ("jit_f-" + "a" * 64 + "-cache")
     entry.write_bytes(b"x")
-    for path in (foreign, entry):
+    for path in (foreign, lookalike, entry):
         os.utime(path, (stale, stale))
     compile_cache.configure()
-    assert foreign.exists() and not entry.exists()
+    assert foreign.exists() and lookalike.exists() and not entry.exists()
