@@ -1076,6 +1076,7 @@ module = [
     "fluid_build.profiler.sources",
     "fluid_build.profiler.dp.bounding",
     "fluid_build.profiler.dp.consistency",
+    "fluid_build.profiler.dp.cover",
     "fluid_build.profiler.dp.discrete_gaussian",
     "fluid_build.profiler.dp.follow_release",
     "fluid_build.profiler.dp.follows",

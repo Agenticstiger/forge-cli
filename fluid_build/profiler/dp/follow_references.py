@@ -34,8 +34,10 @@ sources and check its paths before any record is read; the rows are then handed 
 The rows of a published table are public data, written once, in the profile's ``references``
 section. They appear nowhere else: not in a report, a log, a refusal or the release record, whose
 statement of them is the table names and a digest of the section. PROFILE-SPEC grades a profile
-that holds a ``references`` section below P3, whatever its noise, and the release says so
-(:data:`BELOW_P3`).
+of an earlier format that holds a ``references`` section below P3, whatever its noise, and the
+release says so (:data:`BELOW_P3`). In format 1-6-0 an entry the unit does not reach, and that
+relates into no table it reaches, is fixed public data and keeps nothing from P3
+(:func:`~fluid_build.profiler.dp.follow_release.references_below_p3`).
 """
 
 from __future__ import annotations
@@ -334,10 +336,22 @@ def rows_digest(tables: Mapping[str, Mapping[str, Any]]) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def report_lines(tables: Mapping[str, Mapping[str, Any]]) -> List[str]:
-    """What a report says of a release that writes tables whole: their names and the grade."""
+def report_lines(tables: Mapping[str, Mapping[str, Any]], *, below: bool = True) -> List[str]:
+    """What a report says of a release that writes tables whole: their names and the grade.
+
+    *below* is false for a profile of format 1-6-0 whose every such table is fixed public data
+    (the unit does not reach it, and it relates into no table the unit reaches): the grade does not
+    count it, so it keeps nothing from P3.
+    """
     if not tables:
         return []
+    if not below:
+        return [
+            f"The tables published whole: {', '.join(tables)}. The profile writes each one's rows in "
+            "its references section: they are public, the same in every neighbouring data set, and "
+            "cost no privacy loss. The grade reads each as fixed public data, so they keep the "
+            "release from nothing."
+        ]
     return [
         f"The tables published whole: {', '.join(tables)}. The profile writes each one's rows in "
         "its references section: they are public, the same in every neighbouring data set, and "

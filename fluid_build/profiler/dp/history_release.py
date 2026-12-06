@@ -62,6 +62,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     List,
     Mapping,
     Optional,
@@ -92,6 +93,7 @@ __all__ = [
     "HistoryPlan",
     "HistoryRows",
     "LAST_LEVELS",
+    "STRUCTURAL_CELL",
     "UNREACHED_REASON",
     "admitted",
     "encode_history",
@@ -188,6 +190,13 @@ class HistoryPlan:
     #: The table each of those columns is followed into, by column: a value that is none of its
     #: keys refuses, naming the table.
     followed_into: Tuple[Tuple[str, str], ...] = ()
+    #: The moves the contract's lifecycle ``transitions`` rule out, by tracked column, as pairs of
+    #: indexes into its levels (never a pair on the diagonal). A column with none is left out.
+    ruled: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...] = ()
+
+    def ruled_out(self, column: str) -> FrozenSet[Tuple[int, int]]:
+        """The ``(from, to)`` level indexes the lifecycle rules out for *column*."""
+        return frozenset(dict(self.ruled).get(column, ()))
 
     @property
     def read(self) -> Tuple[str, ...]:
@@ -300,6 +309,12 @@ def plan_history(
         columns=tuple(tracked),
         with_reasons=reasons,
         followed=tuple(keys),
+        ruled=tuple(
+            (each.name, tuple(sorted(found)))
+            for each in tracked
+            for found in [history._ruled_out(window, history._Tracked(each.name, each.levels, ()))]
+            if found
+        ),
     )
     return plan, notes
 
@@ -396,6 +411,7 @@ def admitted(plan: HistoryPlan, gone: AbstractSet[str], prefix: str = "") -> Opt
         with_reasons=plan.with_reasons and f"{prefix}{member_label('reasons')}" not in gone,
         followed=tuple(each for each in plan.followed if each[0] in kept),
         followed_into=tuple(each for each in plan.followed_into if each[0] in kept),
+        ruled=tuple(each for each in plan.ruled if each[0] in kept),
     )
 
 
@@ -472,7 +488,7 @@ def encode_history(
     refuses, naming the column and the row. Neither names a value. A NULL is no refusal: a row with no entity or no start is no version, a NULL end
     is an open one, and a tracked column that is NULL holds no level.
     """
-    return HistoryRows(
+    rows = HistoryRows(
         entities=[
             None if value is None else bounding.encode_values([value])
             for value in exact[plan.entity]
@@ -483,6 +499,44 @@ def encode_history(
         tracked={
             column.name: _place_tracked(plan, column, exact, backend, bits, table)
             for column in plan.columns
+        },
+    )
+    _refuse_ruled_out_moves(plan, rows, table)
+    return rows
+
+
+def _refuse_ruled_out_moves(plan: HistoryPlan, rows: HistoryRows, table: Optional[str]) -> None:
+    """Refuse the release when the records hold a move the lifecycle's ``transitions`` rule out.
+
+    The history writes those moves as structural pairs, cells that are zero because the contract
+    says so. A record that makes one of them a real change would be published over, so every row
+    read is looked at, before any row is dropped by the truncation. The refusal names the table
+    and the column, never a level, a move or a count, and nothing is written.
+    """
+    if not plan.ruled:
+        return
+    stations, _ = history.order_versions(rows.entities, rows.starts, rows.ends, rows.open_end)
+    for column in plan.columns:
+        ruled = plan.ruled_out(column.name)
+        if not ruled:
+            continue
+        values = [None if at == NO_CELL else at for at in rows.tracked[column.name]]
+        held = history._Tracked(column.name, column.levels, values)
+        moves, _ = history._move_counts(held, stations)
+        if any(moves[before][after] for before, after in ruled):
+            raise _ruled_out_refusal(table, column.name)
+
+
+def _ruled_out_refusal(table: Optional[str], column: str) -> ReleaseRefused:
+    where = f"{table}.{column}" if table is not None else column
+    return ReleaseRefused(
+        "profile_history_move_ruled_out",
+        f"the records of {where} hold a change between consecutive versions that the "
+        "contract's lifecycle.transitions do not list, so the history cannot state the "
+        "moves they rule out as zeros",
+        {
+            "next": f"list the move in the lifecycle.transitions of {table or 'the table'}"
+            ", or correct the records"
         },
     )
 
@@ -525,7 +579,7 @@ def _binned(values: Sequence[int], member: str) -> List[int]:
 
 
 def history_counts(
-    plan: HistoryPlan, rows: HistoryRows, kept: Sequence[int]
+    plan: HistoryPlan, rows: HistoryRows, kept: Sequence[int], table: Optional[str] = None
 ) -> Dict[str, List[int]]:
     """The exact cells of every member of the history over the *kept* rows, by label.
 
@@ -533,7 +587,8 @@ def history_counts(
     (:mod:`fluid_build.profiler.history`) on a public ladder that is never trimmed. A pair member
     counts consecutive versions of one entity. A row that holds no level of a tracked column lands in
     no cell of that column's members, and a version of a column that moves from NULL is no cell of its
-    ``transitions``.
+    ``transitions``. A move the lifecycle rules out that the kept rows hold (the truncation can make
+    two versions consecutive that were not) refuses the release as the check over every row does.
     """
     stations, _ = history.order_versions(
         [rows.entities[at] for at in kept],
@@ -585,6 +640,8 @@ def history_counts(
             moved = history._moved(column, current, following)
             if moved is not None and moved[0] is not None:
                 moves[moved[0] * size + moved[1]] += 1
+        if any(moves[before * size + after] for before, after in plan.ruled_out(column.name)):
+            raise _ruled_out_refusal(table, column.name)
         found[member_label("initial", column.name)] = initial
         found[member_label("transitions", column.name)] = moves
     if plan.with_reasons:
@@ -638,15 +695,39 @@ def _entry(
     return entry
 
 
+#: The text a structural cell of a noisy ``transitions`` is written as. The noise is still drawn and
+#: then discarded, so every other cell keeps the draw it has without the rule.
+STRUCTURAL_CELL = "0"
+
+
+def _state_structural(
+    entry: Dict[str, Any], levels: Sequence[str], ruled: AbstractSet[Tuple[int, int]]
+) -> None:
+    """Write a tracked column's ruled-out moves into its *entry*: each pair's cell of the
+    ``transitions`` is the text ``0``, and the pairs are listed, sorted, as ``structural``."""
+    if not ruled:
+        return
+    pairs = sorted(ruled)
+    groups = entry["transitions"]["groups"]
+    for before, after in pairs:
+        groups[before]["noisyCounts"][after] = STRUCTURAL_CELL
+    entry["structural"] = [{"from": levels[before], "to": levels[after]} for before, after in pairs]
+
+
 def history_block(
     plan: HistoryPlan,
     items: Mapping[str, ReleasedTable],
     values_of: Mapping[str, Sequence[str]],
+    *,
+    structural: bool = True,
 ) -> Dict[str, Any]:
     """The table's ``history``: its columns, every noisy member and the tracked columns'.
 
     *items* are the history's parts by their own label (without a table prefix), *values_of* the
-    noisy counts of each part by the part's label.
+    noisy counts of each part by the part's label. A tracked column whose moves the contract's
+    lifecycle rules out (format 1-6-0) lists them as ``structural`` pairs, sorted, and writes the
+    text ``0`` in each of their cells; every other cell is the one drawn, with or without the rule.
+    With *structural* false the pairs are not stated and every cell is the one drawn.
     """
 
     def cells(label: str) -> Tuple[ReleasedTable, Sequence[str]]:
@@ -674,6 +755,8 @@ def history_block(
                     moves, move_values, {"levels": levels}, groups=levels, group_by=column.name
                 ),
             }
+            if structural:
+                _state_structural(tracked[column.name], levels, plan.ruled_out(column.name))
         found["columns"] = tracked
     if plan.with_reasons:
         names = sorted([*(column.name for column in plan.columns), history._SEVERAL])
