@@ -36,8 +36,9 @@ class IacProviderPlugin(Protocol):
 
     Two ways to plug in a cloud, both with **no edits to the framework core**:
 
-    * In-tree: add a module under ``iac/providers/`` and ``register_iac_plugin``
-      it in ``iac/__init__.py``.
+    * In-tree: add a module under ``iac/providers/`` and
+      ``register_builtin_iac_plugin`` it in ``iac/__init__.py`` (by module and class
+      name: the module is imported when the plugin is first read).
     * Out-of-tree (pip-installed): ship an entry-point under
       ``fluid_build.iac_providers``. ``registry.get_iac_plugin`` loads it by
       name the first time a contract's platform needs it (never at import),

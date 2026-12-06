@@ -45,6 +45,8 @@ import sys
 from fractions import Fraction
 from typing import Any, Callable, Dict, Mapping, Sequence, Tuple
 
+from . import compile_cache
+
 __all__ = [
     "MBI_REQUIREMENT",
     "METHODS",
@@ -391,6 +393,7 @@ def select_cliques(
                     f"row {index}: a value of column {name!r} is not one of its levels"
                 )
 
+    compile_cache.configure()  # before the first compile: a repeat selection reuses the programs
     dp, pl, _mbi = _import_selection_packages()
     dp.enable_features("contrib")
     frame = pl.DataFrame(
