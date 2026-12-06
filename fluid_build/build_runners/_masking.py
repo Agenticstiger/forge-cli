@@ -780,13 +780,16 @@ def require_udf_dependencies() -> None:
 class LandingMasker:
     """The masking a build applies: rules plus the functions that apply them.
 
-    The secrets live only inside ``_functions``' closures, and neither the
-    dataclass ``repr`` nor :meth:`facet` shows them.
+    The secrets live only inside ``_functions``' closures (and the distortion plan's keys),
+    and neither the dataclass ``repr`` nor :meth:`facet` shows them. String strategies are
+    DuckDB UDFs; ``scale``, ``shift`` and ``permute`` are SQL layers of a
+    :class:`~fluid_build.distortion._apply.DistortionPlan`, which keep the column's type.
     """
 
     expose_id: str
     rules: Tuple[MaskingRule, ...]
     _functions: Dict[str, Callable[[str], str]] = field(default_factory=dict, repr=False)
+    _plan: Any = field(default=None, repr=False)
 
     @classmethod
     def for_expose(
@@ -795,16 +798,19 @@ class LandingMasker:
         *,
         cursor_field: Optional[str] = None,
         environ: Optional[Mapping[str, str]] = None,
+        contract: Optional[Mapping[str, Any]] = None,
     ) -> Optional["LandingMasker"]:
         """Everything that can be refused before a byte moves. ``None``: no rules.
 
         ``cursor_field`` is the incremental cursor, which cannot be masked: the
-        next run filters the source on the landed maximum.
+        next run filters the source on the landed maximum. ``contract`` is the whole
+        contract, which the distortion rules are planned from: a family spans exposes.
         """
         rules = masking_rules(expose)
-        if not rules or expose is None:
+        if expose is None:
             return None
-        check_declared_types(expose, rules)
+        if rules:
+            check_declared_types(expose, rules)
         if cursor_field:
             for rule in rules:
                 if rule.column.lower() == cursor_field.lower():
@@ -816,27 +822,46 @@ class LandingMasker:
                         strategy=rule.strategy,
                     )
         env = os.environ if environ is None else environ
+        plan = _distortion_plan(contract, _expose_label(expose), env) if contract else None
+        if plan is not None and not plan.applies_to(_expose_label(expose)):
+            plan = None
+        if not rules and plan is None:
+            return None
         functions: Dict[str, Callable[[str], str]] = {}
         for rule in rules:
             if rule.distorting:
                 continue
             secret = _read_secret(rule, env) if rule.secret_env else None
             functions[rule.column] = _value_function(rule, secret)
-        return cls(expose_id=_expose_label(expose), rules=tuple(rules), _functions=functions)
+        return cls(
+            expose_id=_expose_label(expose),
+            rules=tuple(rules),
+            _functions=functions,
+            _plan=plan,
+        )
 
     def _udf_name(self, index: int) -> str:
         return f"{_UDF_PREFIX}{index}"
 
+    def _string_rules(self) -> List[Tuple[int, MaskingRule]]:
+        return [(i, r) for i, r in enumerate(self.rules) if not r.distorting]
+
+    @property
+    def needs_udfs(self) -> bool:
+        return bool(self._string_rules())
+
     def install(self, con: Any) -> None:
-        """Register one scalar UDF per rule on ``con`` (VARCHAR in, VARCHAR out).
+        """Register one scalar UDF per string rule on ``con`` (VARCHAR in, VARCHAR out).
 
         DuckDB's default null handling passes NULL through untouched. ``encrypt``
         is registered with ``side_effects`` so DuckDB never folds two calls
         into one: each value gets its own nonce. Without numpy this raises
         :class:`MaskingDependencyMissing` before registering anything.
         """
+        if not self.needs_udfs:
+            return
         require_udf_dependencies()
-        for index, rule in enumerate(self.rules):
+        for index, rule in self._string_rules():
             con.create_function(
                 self._udf_name(index),
                 self._functions[rule.column],
@@ -864,21 +889,72 @@ class LandingMasker:
             resolved[rule.column] = actual
         return resolved
 
-    def projection(self, select_sql: str, columns: Mapping[str, str]) -> str:
-        """``select_sql`` with every masked column replaced by its treated value."""
+    def distorted(self, con: Any, select_sql: str) -> str:
+        """``select_sql`` with its distortion layers (itself when the expose has none)."""
+        if self._plan is None:
+            return select_sql
+        from fluid_build.distortion._keys import DistortionError
+
+        try:
+            return str(self._plan.layer(con, self.expose_id, select_sql))
+        except DistortionError as exc:
+            raise MaskingPolicyError(str(exc)) from None
+
+    def projection(self, select_sql: str, columns: Mapping[str, str], con: Any = None) -> str:
+        """``select_sql`` with every masked column replaced by its treated value.
+
+        ``con`` is needed when the expose has a distortion rule: its layers read the
+        records' types.
+        """
+        if self._plan is not None:
+            if con is None:  # pragma: no cover - the runner always passes it
+                raise MaskingPolicyError("a distortion is applied on a connection")
+            select_sql = self.distorted(con, select_sql)
         replaced = []
-        for index, rule in enumerate(self.rules):
+        for index, rule in self._string_rules():
             ident = _quote_ident(columns.get(rule.column, rule.column))
             replaced.append(f"{self._udf_name(index)}(CAST({ident} AS VARCHAR)) AS {ident}")
+        if not replaced:
+            return select_sql
         return f"SELECT * REPLACE ({', '.join(replaced)}) FROM ({select_sql})"
 
     def facet(self) -> Dict[str, Any]:
         """``facets.masking`` of the run record."""
-        return {
-            "applied": "at_landing",
-            "expose": self.expose_id,
-            "columns": {rule.column: rule.describe() for rule in self.rules},
-        }
+        columns: Dict[str, Any] = {}
+        for rule in self.rules:
+            if rule.distorting and self._plan is not None:
+                kind, label = self._plan.columns(self.expose_id).get(
+                    _nfc_name(rule.column), (rule.strategy, rule.family or "")
+                )
+                columns[rule.column] = {"strategy": kind, "family": label}
+            else:
+                columns[rule.column] = rule.describe()
+        if self._plan is not None:
+            for column, (kind, label) in self._plan.columns(self.expose_id).items():
+                if kind == "derived":
+                    columns.setdefault(column, {"strategy": kind, "family": label})
+        return {"applied": "at_landing", "expose": self.expose_id, "columns": columns}
+
+
+def _nfc_name(name: str) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFC", name)
+
+
+def _distortion_plan(contract: Mapping[str, Any], landed: str, environ: Mapping[str, str]) -> Any:
+    """The contract's :class:`DistortionPlan` for landing ``landed``, or ``None``. A distortion
+    that cannot be applied is a masking refusal, with the secret's variable named."""
+    from fluid_build.distortion._keys import DistortionError, DistortionSecretMissing
+
+    try:
+        from fluid_build.distortion._apply import DistortionPlan
+
+        return DistortionPlan.build(contract, landed=landed, environ=environ)
+    except DistortionSecretMissing as exc:
+        raise MaskingSecretMissing(str(exc)) from None
+    except DistortionError as exc:
+        raise MaskingPolicyError(str(exc)) from None
 
 
 def masked_column_types(expose: Optional[Mapping[str, Any]]) -> Dict[str, str]:

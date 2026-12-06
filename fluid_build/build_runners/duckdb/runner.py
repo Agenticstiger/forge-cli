@@ -2259,8 +2259,10 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
     from .._masking import LandingMasker, require_udf_dependencies
 
     cursor_field = ctx.source.cursor_field if ctx.source.mode in _INCREMENTAL_MODES else None
-    masker = LandingMasker.for_expose(_build_expose(ctx), cursor_field=cursor_field)
-    if masker is not None:
+    masker = LandingMasker.for_expose(
+        _build_expose(ctx), cursor_field=cursor_field, contract=ctx.contract
+    )
+    if masker is not None and masker.needs_udfs:
         # Here rather than only in ``masker.install``, so the refusal comes
         # before anything connects and names the extra to install.
         require_udf_dependencies()
@@ -2424,7 +2426,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 masked_columns: Dict[str, str] = {}
                 if masker is not None:
                     masked_columns = masker.landed_columns(con, sel, stream)
-                    landed_sel = masker.projection(landed_sel, masked_columns)
+                    landed_sel = masker.projection(landed_sel, masked_columns, con)
 
                 # Resolve binding location if present, else write under workdir.
                 out_path = _resolve_destination_path(ctx, stream, sink_format, out_dir)
@@ -2482,7 +2484,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     if masker is not None:
                         # The DLQ is on disk too: it gets treated rows, never
                         # the cleartext the landed file was spared.
-                        bad_sel = masker.projection(bad_sel, masked_columns)
+                        bad_sel = masker.projection(bad_sel, masked_columns, con)
                     try:
                         bad_rows = con.execute(bad_sel).fetchall()
                         bad_cols = [d[0] for d in con.description]

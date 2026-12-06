@@ -69,7 +69,9 @@ def test_bad_params_are_refused_without_echoing_a_value(params):
 
 def test_family_is_refused_on_a_string_strategy():
     with pytest.raises(m.MaskingPolicyError):
-        m.masking_rules(_expose({"column": "amount", "strategy": "hash", "params": {"family": "a"}}))
+        m.masking_rules(
+            _expose({"column": "amount", "strategy": "hash", "params": {"family": "a"}})
+        )
 
 
 def test_declared_types_are_checked_for_string_strategies_only():
