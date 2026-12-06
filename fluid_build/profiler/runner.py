@@ -283,6 +283,9 @@ class ExposePlan:
     columns: Tuple[ColumnPlan, ...]
     #: Columns left out, each with the reason.
     skipped: Tuple[Tuple[str, str], ...] = ()
+    #: The columns the contract's privacy block withholds, each with the reason; kept when a
+    #: request narrows the plan, so an ask over one names why it is withheld.
+    withheld: Tuple[Tuple[str, str], ...] = ()
 
 
 #: A fidelity statistic as the report names it: column, definition, groupBy and shape
@@ -943,7 +946,13 @@ def _plan_profile(
         asked_for.check_tables(request, declared_contract)
         asked_for.check_sources(request, [each.expose_id for each in exposes])
         fact_plans = _withheld_facts(_plan_facts(declared_contract, request), withheld, why)
-        query_plans = query_rates.plan_queries(contract, request, backend.enum_levels)
+        query_plans = query_rates.plan_queries(
+            contract,
+            request,
+            backend.enum_levels,
+            declared=declared_contract,
+            withheld=_withheld_pairs(withheld, why),
+        )
     if fractional_bits is not None:
         document.check_fractional_bits(fractional_bits)
     if not exposes:
@@ -1512,6 +1521,7 @@ def _measured_for_request(
                 fractional_bits,
                 row_floor=row_floor,
                 held=held.get(plan.expose_id, frozenset()),
+                withheld=dict(plan.withheld),
             )
         if pairs:
             tables_doc[plan.expose_id]["columnPairs"] = pairs
@@ -1659,7 +1669,12 @@ def _refuse_unformable(
     for table in request.tables:
         domains = {column.name: column.domain for column in by_plan[table.expose_id].columns}
         found.extend(
-            ranks.contract_unformed(table, domains, held.get(table.expose_id, frozenset()))
+            ranks.contract_unformed(
+                table,
+                domains,
+                held.get(table.expose_id, frozenset()),
+                dict(by_plan[table.expose_id].withheld),
+            )
         )
     found.extend((f"fact {each.name}", each.reason) for each in fact_plans if each.reason)
     found.extend(_unread_history_asks(request, full))
@@ -1912,6 +1927,7 @@ def _answer_groupings(
             backend=backend,
             fractional_bits=fractional_bits,
             held=held.get(plan.expose_id, frozenset()),
+            withheld=dict(plan.withheld),
         )
         added.setdefault(plan.expose_id, []).extend(found)
         result.not_measured.extend(missing)
@@ -1927,6 +1943,7 @@ def _answer_groupings(
                 structures=structures.get(each.parent),
                 backend=backend,
                 fractional_bits=fractional_bits,
+                withheld=dict(by_expose[each.parent][0].withheld),
             )
             result.relationship_groupings[position] = chosen
             grouped_by.setdefault(each.parent, set()).update(name for name, _ in chosen)
@@ -2012,7 +2029,7 @@ def _linked_statistic(
     base = grouped.histogram_of(structures.get(child), column)
     by = grouped.histogram_of(structures.get(parent), parent_column)
     if column not in domains[child]:
-        return f"{column}: it is a column fluid profile does not read"
+        return f"{column}: {grouped.not_read(column, dict(by_expose[child][0].withheld))}"
     if base is None:
         return (
             f"{column}: it has no public levels or bins: it is neither an enum(...) or a "
@@ -2020,7 +2037,8 @@ def _linked_statistic(
             "a date or a timestamp"
         )
     if parent_column not in domains[parent]:
-        return f"{parent_column}: it is a column fluid profile does not read"
+        withheld = dict(by_expose[parent][0].withheld)
+        return f"{parent_column}: {grouped.not_read(parent_column, withheld)}"
     if by is None or by.kind != "levelHistogram":
         return (
             f"{parent_column}: a group is keyed by the parent column's value, and only the "
@@ -3072,6 +3090,21 @@ def _refuse_repeated(exposes: Sequence[ExposeSource]) -> None:
         seen.add(each.expose_id)
 
 
+def _withheld_pairs(
+    withheld: Optional[Mapping[str, FrozenSet[str]]],
+    why: Optional[Mapping[Tuple[str, str], str]] = None,
+) -> Dict[Tuple[str, str], str]:
+    """Each ``(exposeId, column)`` the privacy block withholds, with why."""
+    from fluid_build.profiler.policy import SENSITIVE_REASON
+
+    reasons = why or {}
+    return {
+        (expose_id, name): reasons.get((expose_id, name), SENSITIVE_REASON)
+        for expose_id, names in (withheld or {}).items()
+        for name in names
+    }
+
+
 def _with_withheld(
     plan: ExposePlan,
     withheld: Mapping[str, FrozenSet[str]],
@@ -3088,13 +3121,10 @@ def _with_withheld(
     from fluid_build.profiler.policy import SENSITIVE_REASON
 
     reasons = why or {}
-    return replace(
-        plan,
-        skipped=plan.skipped
-        + tuple(
-            (name, reasons.get((plan.expose_id, name), SENSITIVE_REASON)) for name in sorted(held)
-        ),
+    named = tuple(
+        (name, reasons.get((plan.expose_id, name), SENSITIVE_REASON)) for name in sorted(held)
     )
+    return replace(plan, skipped=plan.skipped + named, withheld=named)
 
 
 def _withheld_facts(
