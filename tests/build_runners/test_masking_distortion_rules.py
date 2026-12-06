@@ -35,28 +35,34 @@ def test_a_distortion_rule_parses_and_is_not_a_string_strategy(strategy):
 
 
 def test_family_and_secret_params_are_read():
-    params = {"family": "money", "secretEnv": "GYM_SECRET"}
+    params = {"family": "money", "secretEnv": "GYM_SECRET"}  # pragma: allowlist secret
     (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "scale", "params": params}))
     assert (rule.family, rule.secret_env) == ("money", "GYM_SECRET")
-    assert rule.describe() == {"strategy": "scale", "family": "money", "secretEnv": "GYM_SECRET"}
+    assert rule.describe() == {
+        "strategy": "scale",
+        "family": "money",
+        "secretEnv": "GYM_SECRET",  # pragma: allowlist secret
+    }  # pragma: allowlist secret
 
 
 def test_a_keyring_entry_is_read():
-    params = {"secretKeyring": "gym-entry"}
+    params = {"secretKeyring": "gym-entry"}  # pragma: allowlist secret
     (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
-    assert rule.secret_keyring == "gym-entry" and rule.secret_env is None
+    assert (
+        rule.secret_keyring == "gym-entry" and rule.secret_env is None  # pragma: allowlist secret
+    )  # pragma: allowlist secret
 
 
 @pytest.mark.parametrize(
     "params",
     [
-        {"secretEnv": "A_B", "secretKeyring": "entry"},
+        {"secretEnv": "A_B", "secretKeyring": "entry"},  # pragma: allowlist secret
         {"family": "1bad"},
         {"family": "x" * 64},
-        {"secretEnv": "lower"},
-        {"secretKeyring": "bad entry"},
+        {"secretEnv": "lower"},  # pragma: allowlist secret
+        {"secretKeyring": "bad entry"},  # pragma: allowlist secret
         {"keepLast": 2},
-        {"secret": "literal-secret-value"},
+        {"secret": "literal-secret-value"},  # pragma: allowlist secret
         {"key": "literal-secret-value"},
     ],
 )

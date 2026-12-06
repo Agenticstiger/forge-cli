@@ -196,7 +196,11 @@ class TestRefusals:
     def test_two_secrets_in_one_family_are_refused(self):
         doc = _world.contract()
         _gym.expose(doc, "club")["policy"]["privacy"].setdefault("masking", []).append(
-            {"column": "dues_total", "strategy": "scale", "params": {"secretEnv": "OTHER_SECRET"}}
+            {
+                "column": "dues_total",
+                "strategy": "scale",
+                "params": {"secretEnv": "OTHER_SECRET"},  # pragma: allowlist secret
+            }  # pragma: allowlist secret
         )
         with pytest.raises(_apply.DistortionError, match="different secrets"):
             _plan(doc, environ={**ENV, "OTHER_SECRET": _world.OTHER_SECRET})

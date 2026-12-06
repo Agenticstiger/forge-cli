@@ -23,7 +23,7 @@ pytestmark = pytest.mark.unit
 
 PRODUCT = "library.loans"
 BUILD = "ingest"
-SECRET = "library-distortion-secret-0123456789abcdef-0123456789"
+SECRET = "library-distortion-secret-0123456789abcdef-0123456789"  # pragma: allowlist secret
 LOANS = [
     (1, dt.date(2024, 1, 5), dt.date(2024, 1, 19), Decimal("0.50"), "fiction", 7),
     (2, dt.date(2024, 2, 1), dt.date(2024, 2, 20), Decimal("1.25"), "garden", 3),

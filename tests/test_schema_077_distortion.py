@@ -34,19 +34,25 @@ def test_the_gym_contract_is_valid(manager):
 
 @pytest.mark.parametrize("strategy", ["scale", "shift", "permute"])
 def test_each_strategy_takes_a_family_and_a_secret_variable(manager, strategy):
-    params = {"family": "money_2", "secretEnv": "GYM_SECRET"}
+    params = {"family": "money_2", "secretEnv": "GYM_SECRET"}  # pragma: allowlist secret
     rule = {"column": "amount", "strategy": strategy, "params": params}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
 def test_a_keyring_entry_is_accepted(manager):
-    rule = {"column": "amount", "strategy": "scale", "params": {"secretKeyring": "gym-entry"}}
+    params = {"secretKeyring": "gym-entry"}  # pragma: allowlist secret
+    rule = {"column": "amount", "strategy": "scale", "params": params}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
 @pytest.mark.parametrize(
     "params",
-    [{"family": "1money"}, {"family": "a" * 64}, {"secretEnv": "lower"}, {"secretKeyring": "a b"}],
+    [
+        {"family": "1money"},
+        {"family": "a" * 64},
+        {"secretEnv": "lower"},  # pragma: allowlist secret
+        {"secretKeyring": "a b"},  # pragma: allowlist secret
+    ],
 )
 def test_bad_params_are_refused(manager, params):
     rule = {"column": "amount", "strategy": "scale", "params": params}
