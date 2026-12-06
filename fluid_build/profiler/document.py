@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The profile document: PROFILE-SPEC formats 1-0-0 to 1-5-0, its canonical bytes and digest.
+"""The profile document: PROFILE-SPEC formats 1-0-0 to 1-6-0, its canonical bytes and digest.
 
 flux-engine ``docs/spec/PROFILE-SPEC.md`` §1 fixes the shape: the OpenLineage
 facet envelope (``_producer``, ``_schemaURL``), the grid (``encoding``), the
@@ -21,7 +21,8 @@ grouped by a link (1-3-0), a table released whole under ``references`` (1-3-0), 
 correlation, a statistic grouped by the bins of a column
 or a relationship's statistic grouped by a parent column (1-4-0), or a column's ``nullCount/2``, a
 member of a table's ``history`` that carries noise, or a query's statistic that carries noise or a
-``unit`` (1-5-0). A table's ``datePairs``, ``calendar`` and ``history`` and
+``unit`` (1-5-0), or a tracked column's ``structural`` pairs in a table's ``history`` (1-6-0).
+A table's ``datePairs``, ``calendar`` and ``history`` and
 a relationship's ``dates``, ``structural`` and ``exposure`` are forms of 1-3-0. A profile without one of
 them keeps the bytes it had.
 
@@ -50,6 +51,7 @@ __all__ = [
     "SCHEMA_URL_1_3_0",
     "SCHEMA_URL_1_4_0",
     "SCHEMA_URL_1_5_0",
+    "SCHEMA_URL_1_6_0",
     "build_document",
     "canonical_bytes",
     "check_fractional_bits",
@@ -80,6 +82,11 @@ SCHEMA_URL_1_4_0 = "https://agenticstiger.github.io/flux/engine/spec/profile/1-4
 #: ``history`` and a query's ``unit`` and noisy statistic (``flux_stats.profile.SCHEMA_URL_1_5_0``;
 #: a test keeps the two equal).
 SCHEMA_URL_1_5_0 = "https://agenticstiger.github.io/flux/engine/spec/profile/1-5-0/FluxProfile.json"
+
+#: Format 1-6-0, which adds a tracked column's ``structural`` pairs in a table's ``history`` and the
+#: cover of a release (``records``, ``covers``, ``leavesOut``) in the ``privacy`` block
+#: (``flux_stats.profile.SCHEMA_URL_1_6_0``; a test keeps the two equal).
+SCHEMA_URL_1_6_0 = "https://agenticstiger.github.io/flux/engine/spec/profile/1-6-0/FluxProfile.json"
 
 #: The statistics only format 1-1-0 holds.
 _ADDED_IN_1_1_0 = frozenset({"quantile/2"})
@@ -151,8 +158,14 @@ def _members_of(history: Mapping[str, Any]) -> List[Mapping[str, Any]]:
 
 def _table_format(table: Mapping[str, Any]) -> int:
     needed = 3 if "datePairs" in table or "calendar" in table or "history" in table else 0
-    if any("noise" in each for each in _members_of(table.get("history", {}))):
+    history = table.get("history", {})
+    if any("noise" in each for each in _members_of(history)):
         needed = 5
+    tracked = history.get("columns") if isinstance(history, Mapping) else None
+    if isinstance(tracked, Mapping) and any(
+        isinstance(each, Mapping) and "structural" in each for each in tracked.values()
+    ):
+        needed = 6
     if "cliqueSelection" in table or any(
         each.get("definition") == "cliqueMarginal/2" for each in table.get("cliques", ())
     ):
@@ -183,6 +196,7 @@ _FORMATS = (
     SCHEMA_URL_1_3_0,
     SCHEMA_URL_1_4_0,
     SCHEMA_URL_1_5_0,
+    SCHEMA_URL_1_6_0,
 )
 
 
@@ -204,7 +218,8 @@ def schema_url_for(
 ) -> str:
     """The least format that holds *tables*, *relationships*, any ``invariants`` and ``queries``.
 
-    1-5-0 with a ``nullCount/2``, a noisy member of a ``history``, and a query's ``unit`` or noisy
+    1-6-0 with a tracked column's ``structural`` pairs in a ``history``; 1-5-0 with a
+    ``nullCount/2``, a noisy member of a ``history``, and a query's ``unit`` or noisy
     statistic; 1-4-0 with a rank correlation, a ``groupByBins``, a ``rowFloor`` or a
     relationship's statistic grouped by a parent column (and with cliques of ``cliqueMarginal/2``
     or a ``cliqueSelection``); 1-3-0 with ``references``, a ``groupByLink`` or a ``groupBy`` on a

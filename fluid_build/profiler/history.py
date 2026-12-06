@@ -2410,7 +2410,13 @@ def _entries(
         _refuse_ruled_out_moves(context, column, stations, ruled)
     if _withheld_by_lifecycle(window, column):
         return _withheld_entries(context, column)
-    return _checked_entries(context, window, column, stations)
+    found = _checked_entries(context, window, column, stations)
+    structural = _ruled_out(window, column)
+    if structural:
+        found["structural"] = [
+            {"from": column.levels[j], "to": column.levels[k]} for j, k in sorted(structural)
+        ]
+    return found
 
 
 # ---------------------------------------------------------------------------

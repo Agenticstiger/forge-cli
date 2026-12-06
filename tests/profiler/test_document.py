@@ -20,6 +20,7 @@ from fluid_build.profiler.document import (
     SCHEMA_URL_1_3_0,
     SCHEMA_URL_1_4_0,
     SCHEMA_URL_1_5_0,
+    SCHEMA_URL_1_6_0,
     DocumentError,
     build_document,
     canonical_bytes,
@@ -208,6 +209,16 @@ def test_an_exact_history_names_format_1_3_0_and_a_noisy_member_names_1_5_0():
         assert schema_url_for({"orders": noisy}) == SCHEMA_URL_1_5_0
 
 
+def test_a_tracked_column_s_structural_pairs_name_format_1_6_0_and_nothing_else_does():
+    pairs = [{"from": "a", "to": "b"}]
+    column = {"initial": _EXACT_MEMBER, "transitions": _EXACT_MEMBER}
+    structural = _with_history(columns={"c": {**column, "structural": pairs}})
+    assert schema_url_for({"orders": structural}) == SCHEMA_URL_1_6_0
+    noisy = {"initial": _NOISY_MEMBER, "transitions": _NOISY_MEMBER, "structural": pairs}
+    assert schema_url_for({"orders": _with_history(columns={"c": noisy})}) == SCHEMA_URL_1_6_0
+    assert schema_url_for({"orders": _with_history(columns={"c": column})}) == SCHEMA_URL_1_3_0
+
+
 def test_a_query_with_noise_or_a_unit_names_format_1_5_0():
     plain = {"name": "q", "statistics": [{"definition": "levelHistogram/1", "groups": []}]}
     grouped = {"name": "q", "statistics": [{"groupBy": "c", "groups": []}]}
@@ -233,6 +244,7 @@ def test_the_newest_formats_are_the_ones_flux_stats_reads():
     profile = pytest.importorskip("flux_stats.profile")
     assert SCHEMA_URL_1_4_0 == profile.SCHEMA_URL_1_4_0
     assert SCHEMA_URL_1_5_0 == profile.SCHEMA_URL_1_5_0
+    assert SCHEMA_URL_1_6_0 == profile.SCHEMA_URL_1_6_0
 
 
 def test_the_producer_names_this_repository_at_the_release():

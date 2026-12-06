@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
-from fluid_build.profiler import cell_suppression, disclosure, history
+from fluid_build.profiler import cell_suppression, disclosure, document, history
 from fluid_build.profiler._stats import (
     Request,
     RequestColumn,
@@ -636,6 +636,20 @@ def test_moves_the_transitions_rule_out_are_written_as_zeros_and_the_column_publ
     levels = entry["transitions"]["levels"]
     assert _shown(groups["ACTIVE"])[levels.index("CLOSED")] == disclosure.round_count(40, RULE)
     assert f"history of {TABLE}.status" not in dict(ruled.not_measured)
+    # the pairs are the history's structural moves (format 1-6-0), which a reader reads back
+    assert sorted(map(tuple, (each.values() for each in entry["structural"]))) == sorted(RULED_OUT)
+    assert ruled.document["_schemaURL"] == document.SCHEMA_URL_1_6_0
+    assert _plain_url(tmp_path) != document.SCHEMA_URL_1_6_0
+    from flux_stats.profile import load_profile_text
+
+    load_profile_text(ruled.canonical.decode("utf-8"))
+
+
+def _plain_url(tmp_path: Path) -> str:
+    """The format a profile of the library names when its contract declares no transitions."""
+    result = _profile(tmp_path, _contract("status", STATUSES), _rows("status", CLOSED_STAY))
+    found: str = result.document["_schemaURL"]
+    return found
 
 
 def test_a_group_with_an_allowed_move_beside_a_ruled_out_one_publishes_both(tmp_path):
