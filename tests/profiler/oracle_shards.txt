@@ -1,8 +1,8 @@
 # The shards of the Profile oracle job (.github/workflows/profile-oracle.yml): one test per line,
 # "<shard> <pytest node id>". Each shard runs on its own runner with four workers, its tests listed
 # longest first so the longest starts at once. The shards are balanced by the times the job
-# measured (pytest --durations): the four followed-key universes o1 to o4 take the longest, so
-# each has a runner of its own. The job's first step checks that these lines name every test the
+# measured (pytest --durations): the four longest followed-key universes each lead a runner of
+# their own. The job's first step checks that these lines name every test the
 # full oracle collects, once each, so a new universe fails the job until it is placed here.
 1 tests/profiler/test_reference_follow_oracle.py::test_o4_a_followed_key_pins_no_named_count_on_the_production_bins
 1 tests/profiler/test_history_column_oracle.py::test_z1_a_tracked_column_pins_no_count_that_rounds_to_zero

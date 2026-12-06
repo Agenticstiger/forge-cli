@@ -883,7 +883,7 @@ DRAWS = os.environ.get("FLUID_PROFILE_ORACLE") == "full"
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(60)
 @pytest.mark.skipif(not DRAWS, reason="set FLUID_PROFILE_ORACLE=full to run the draws")
 @pytest.mark.parametrize("seed", range(8))
 def test_a_followed_key_withholds_its_relationship_and_pins_no_small_count(tmp_path, seed):

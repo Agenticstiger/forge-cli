@@ -1052,13 +1052,13 @@ def _audit_universe(universe: Universe, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(120)
 def test_d1_a_tracked_column_pins_no_count_when_zeros_are_disclosive(monkeypatch):
     _audit_universe(D1, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(60)
 def test_d1_a_tracked_column_pins_no_count_under_a_cap_inside_its_chains(monkeypatch):
     # The public cap at two, below the chains of three: a world with one is withheld whole, and a
     # reader of a released column knows that none holds three versions.
@@ -1067,84 +1067,84 @@ def test_d1_a_tracked_column_pins_no_count_under_a_cap_inside_its_chains(monkeyp
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(180)
 def test_d2_a_tracked_column_pins_no_count_over_two_levels_of_chains_of_two(monkeypatch):
     _audit_universe(D2, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(720)
 def test_f1_a_tracked_column_pins_no_count_over_chains_of_three(monkeypatch):
     _audit_universe(F1, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(4200)
+@pytest.mark.timeout(480)
 def test_f2_a_tracked_column_pins_no_count_over_three_levels(monkeypatch):
     _audit_universe(F2, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(900)
 def test_f3_a_tracked_column_pins_no_count_in_tables_of_twelve_rows(monkeypatch):
     _audit_universe(F3, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(960)
 def test_f4_a_nullable_tracked_column_pins_no_count(monkeypatch):
     _audit_universe(F4, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(720)
 def test_f6_a_required_column_the_records_leave_null_pins_no_count(monkeypatch):
     _audit_universe(F6, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(420)
 def test_z1_a_tracked_column_pins_no_count_that_rounds_to_zero(monkeypatch):
     _audit_universe(Z1, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(300)
 def test_o1_a_tracked_column_pins_no_count_beside_rows_outside_the_history(monkeypatch):
     _audit_universe(O1, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(300)
 def test_m1_a_column_an_end_marker_names_pins_no_count(monkeypatch):
     _audit_universe(M1, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(420)
 def test_m2_a_column_an_end_marker_names_pins_no_count_where_zeros_are_disclosive(monkeypatch):
     _audit_universe(M2, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(300)
 def test_m3_a_column_a_current_flag_names_pins_no_count(monkeypatch):
     _audit_universe(M3, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(360)
 def test_m4_a_column_a_marker_names_pins_no_count_whatever_the_marker_s_spelling(monkeypatch):
     _audit_universe(M4, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(420)
 def test_f5_two_tracked_columns_pin_no_count_or_joint_count(monkeypatch):
     _audit_universe(F5, monkeypatch)
 
 
 @needs_full
-@pytest.mark.timeout(2400)
+@pytest.mark.timeout(480)
 def test_f7_two_tracked_columns_pin_no_count_beside_three_levels(monkeypatch):
     _audit_universe(F7, monkeypatch)
