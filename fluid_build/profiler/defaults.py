@@ -745,7 +745,10 @@ def with_key_histograms(
     *keys* are columns the plan leaves out, each with the keys of the table released whole that
     it references, as text and in the order that table publishes them. They are public, so the
     levels are declared from the plan, as a boolean's two are, and a level no record holds is a
-    cell of none, which the output check withholds. A plan with no block of its own gets one.
+    cell of none, which the output check withholds. A record whose key is none of the levels is
+    no cell of them: the profiler counts those as one more cell that is never written
+    (:attr:`fluid_build.profiler._stats.DeclaredStatistic.outside`). A plan with no block of its
+    own gets one.
     """
     if not keys:
         return plan

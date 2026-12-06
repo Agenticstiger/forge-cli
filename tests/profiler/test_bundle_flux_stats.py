@@ -178,10 +178,13 @@ def test_the_document_answers_every_declared_property(tmp_path):
         "a correlation's moments need the exact record count, which the output checks round"
     ]
     assert result.tables[0].left_out[0][0] == "correlation of 'amount' and 'qty'"
+    # The mean by market is the one group statistic that withholds: the market histogram withholds
+    # the FR cell (see below), so the mean publishes no group of that size either, and holds GB
+    # beside it, as the first level left, so that two groups are withheld.
     assert not [
         g
         for e in _entries(result, "amount")
-        if e["definition"] != "quantile/1"
+        if e["definition"] != "quantile/1" and e.get("groupBy") != "market"
         for g in e["groups"]
         if g["status"] != "F"
     ]
@@ -198,9 +201,9 @@ def test_the_document_answers_every_declared_property(tmp_path):
         {"group": "", "k": 120, "Sx": str(4800 * 2**16 // 1), "status": "F"}
     ]
     by_market = _entry(result, "amount", "mean/1", "market")
-    assert [(g["group"], g["k"], g["status"]) for g in by_market["groups"]] == [
-        ("FR", 40, "F"),
-        ("GB", 40, "F"),
+    assert [(g["group"], g.get("k"), g["status"]) for g in by_market["groups"]] == [
+        ("FR", None, "D"),
+        ("GB", None, "D"),
         ("IE", 40, "F"),
     ]
     histogram = _entry(result, "amount", "marginalHistogram/1")
