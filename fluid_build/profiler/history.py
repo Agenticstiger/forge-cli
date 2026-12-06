@@ -50,7 +50,10 @@ withholds its group: its bins then say nothing of where records lie.
   of the end column, L and C. So the first starts are also checked beside the two columns
   (:func:`_linked_cells`), every one of those cells as a cell of any statistic: a small cell they
   let a reader form withholds the two cells of the first starts beside the edge that sets it
-  apart, until none is left; one that only an outer edge sets apart withholds the member whole.
+  apart, until none is left; where only an outer edge sets one apart, that end is coded out to
+  its public bound and the check runs again, and the member is withheld whole only when an end
+  already coded out still does. The ladder's own ends are the ends of the line, where every
+  count is known to every reader.
   L is 0 at every edge, known without the first starts, where the published versions per entity
   show every entity with one version. A calendar's cells are not intervals of the year ladder,
   and are not held beside them.
@@ -553,12 +556,14 @@ def _coded(
     audit: Optional[int] = None,
     withheld: FrozenSet[int] = frozenset(),
     bounds: Tuple[Optional[int], Optional[int]] = (None, None),
+    forced: FrozenSet[str] = frozenset(),
 ) -> Optional[_Coded]:
     """A member counted on *ladder* trimmed and coded at its ends (:func:`dates.coded_span`).
 
     *bounds* are the public values a coded end reaches out to, on the ladder's scale (``None``:
-    the ladder's own end). ``None`` when no bins can stand: the records are fewer than the least
-    cell in all.
+    the ladder's own end). *forced* names the ends (``"low"``, ``"high"``) coded out to that bound
+    whatever their end bin holds, so that the edge there is a public one. ``None`` when no bins
+    can stand: the records are fewer than the least cell in all.
     """
     cells = _binned(values, ladder)
     inner = ladder[1:-1]
@@ -566,6 +571,13 @@ def _coded(
     runs = dates.coded_span(cells, context.stage.rule.minimum_cell, low, high)
     if runs is None:
         return None
+    held = [at for at, count in enumerate(cells) if count]
+    if "low" in forced:
+        bottom = 0 if low is None else min(low, held[0])
+        runs[0] = (min(runs[0][0], bottom), runs[0][1])
+    if "high" in forced:
+        top = len(cells) - 1 if high is None else max(high, held[-1])
+        runs[-1] = (runs[-1][0], max(runs[-1][1], top))
     edges = dates.coded_edges(ladder, runs)
     group = context.stage.backend.count_cells(
         dates.coded_cells(cells, runs), edges, context.stage.bits
@@ -885,7 +897,7 @@ def _linked_cells(
     edges: Sequence[int],
     decision: EdgeDecision,
     single: bool = False,
-) -> Optional[FrozenSet[int]]:
+) -> Union[FrozenSet[int], str, None]:
     """The cells of the first starts to withhold so that no small cell is formed beside the columns.
 
     Each end a version holds that is not its entity's last is the next version's start, so the
@@ -897,8 +909,13 @@ def _linked_cells(
     form with the first starts that they could not form without them, and that is small (1 to
     ``minimumCell - 1``, or 0 where zeros are disclosive), is protected by withholding the two
     cells of the first starts beside the edge that sets it apart. Empty when nothing more is
-    withheld; ``None`` when an outer edge sets it apart, which no cell's withholding hides, and
-    the member is withheld whole.
+    withheld. Where only an outer edge of the first starts sets it apart, which no cell's
+    withholding hides, the end it sits at, ``"low"`` or ``"high"``, to be coded out to a public
+    bound (:func:`_first_start`); ``None`` when nothing the first starts publish sets it apart.
+
+    The ladder's own ends are the ends of the line: no timestamp lies before the first instant a
+    timestamp holds, and every one lies at or before the last, so each series is known there
+    without any statistic.
 
     With *single*, the versions per entity as published show every entity with one version: the
     later versions' starts are then 0 at every edge, known without the first starts.
@@ -930,7 +947,8 @@ def _linked_cells(
     while min(top) > 0 and statuses[min(top) - 1] == _FREE:
         top.add(min(top) - 1)
     first_known = {edges[at] for at in outright | top}
-    inner = sorted({*start_known.edges, *end_known.edges, *edges})
+    line = _year_ladder()
+    inner = sorted({*start_known.edges, *end_known.edges, *edges} - {line[0], line[-1]})
     places: List[Optional[int]] = [None, *inner, None]
     last = len(places) - 1
     series = {
@@ -973,7 +991,13 @@ def _linked_cells(
         apart = [places[at] for at in key[1:] if not base["F"][at] and f_known(at, places[at])]
         inner_edges = [edge for edge in apart if edge in edges[1:-1]]
         if not inner_edges:
-            return None  # set apart by an outer edge, or by nothing a cell's withholding hides
+            # set apart by an outer edge, which coding that end out to a public bound moves; or
+            # by nothing a cell's withholding hides
+            if any(edge is not None and edge <= edges[0] for edge in apart):
+                return "low"
+            if any(edge is not None and edge >= edges[-1] for edge in apart):
+                return "high"
+            return None
         found = {
             each
             for edge in inner_edges
@@ -987,8 +1011,13 @@ def _linked_cells(
 def _own_cell(
     places: Sequence[Optional[int]], key: Tuple[str, int, int], edges: Sequence[int]
 ) -> bool:
-    """Whether a formed cell of the first starts is one they publish, or lies outside their edges."""
-    low, high = places[key[1]], places[key[2]]
+    """Whether a formed cell of the first starts is one they publish, or lies outside their edges.
+
+    The line's ends stand for the ladder's own, which an edge coded out to them is.
+    """
+    line = _year_ladder()
+    low = line[0] if key[1] == 0 else places[key[1]]
+    high = line[-1] if key[2] == len(places) - 1 else places[key[2]]
     if low is not None and high is not None and low in edges and high in edges:
         return True
     below = high is not None and high <= edges[0]
@@ -1024,13 +1053,19 @@ def _first_start(
     """The first starts, on the public year ladder trimmed and coded at its ends.
 
     Checked cell by cell, and beside the start and end columns (:func:`_linked_cells`) until they
-    form no small cell with them. *versions_per_entity* is the entry already written.
+    form no small cell with them. Where only an outer edge of the first starts sets such a cell
+    apart, that end is coded out to its public bound (the start column's published extreme, else
+    the ladder's own end), as a small end bin is, and the check runs again; the member is withheld
+    whole only when an end already coded out still sets one apart, or nothing the first starts
+    publish does. *versions_per_entity* is the entry already written.
     """
     single = _shows_one_version_each(versions_per_entity)
     firsts = [held[0].start for held in stations.values()]
     name = f"{context.expose_id} first start"
     ladder = _year_ladder()
+    bounds = _start_extremes(context, window)
     withheld: FrozenSet[int] = frozenset()
+    forced: FrozenSet[str] = frozenset()
     while True:
         coded = _coded(
             context,
@@ -1039,11 +1074,17 @@ def _first_start(
             firsts,
             total=len(firsts),
             withheld=withheld,
-            bounds=_start_extremes(context, window),
+            bounds=bounds,
+            forced=forced,
         )
         if coded is None:
             return _written(context, None, ladder)
         more = _linked_cells(context, window, firsts, coded.edges, coded.decision, single)
+        if isinstance(more, str):
+            if more in forced:
+                return _written(context, None, ladder)  # coded out already: no bound is left
+            forced |= {more}  # the coded runs keep their places, so the withheld cells do too
+            continue
         if more is None:
             return _written(context, None, ladder)
         if not more - withheld:

@@ -513,6 +513,15 @@ def _column_edges(entry: Dict[str, Any]) -> Tuple[set, Optional[int], Optional[i
     return edges, low, high
 
 
+def _place(places: Sequence[Optional[int]], edge: int, line: Sequence[int]) -> int:
+    """The position of *edge* among *places*, the ladder's own ends being the line's."""
+    if edge == line[0]:
+        return 0
+    if edge == line[-1]:
+        return len(places) - 1
+    return list(places).index(edge)
+
+
 def _small_cells_the_first_starts_open(result: Any, rows: Sequence[Dict[str, Any]]) -> List[str]:
     """Every small cell a reader forms with the first starts and cannot form without them.
 
@@ -528,7 +537,11 @@ def _small_cells_the_first_starts_open(result: Any, rows: Sequence[Dict[str, Any
     statuses = _group(first).get("cellStatus", ["F" if published else "C"] * (len(f_edges) - 1))
     s_edges, s_low, s_high = _column_edges(table["columns"]["valid_from"])
     n_edges, n_low, n_high = _column_edges(table["columns"]["valid_to"])
-    places: List[Optional[int]] = [None, *sorted(s_edges | n_edges | set(f_edges)), None]
+    # The ladder's own ends are the line's: no timestamp lies before its first instant or after
+    # its last, so a count there is every reader's.
+    line = history._year_ladder()
+    inner = sorted((s_edges | n_edges | set(f_edges)) - {line[0], line[-1]})
+    places: List[Optional[int]] = [None, *inner, None]
     starts = [_ms(r["valid_from"]) for r in rows if r["valid_from"]]
     ends = [_ms(r["valid_to"]) for r in rows if r["valid_to"]]
     firsts: Dict[Any, int] = {}
@@ -599,7 +612,7 @@ def _small_cells_the_first_starts_open(result: Any, rows: Sequence[Dict[str, Any
     # the first starts' own cells, each a fact between two of its edges
     for cell, status in enumerate(statuses):
         if status == "F":
-            low, high = places.index(f_edges[cell]), places.index(f_edges[cell + 1])
+            low, high = (_place(places, f_edges[at], line) for at in (cell, cell + 1))
             row = unit("F", high)
             row = [a - b for a, b in zip(row, unit("F", low), strict=True)]
             with_first.append(row)
@@ -615,10 +628,12 @@ def _small_cells_the_first_starts_open(result: Any, rows: Sequence[Dict[str, Any
                 if not any(_reduce(target, plain, plain_pivots)):
                     continue  # formed without the first starts
                 lo_edge, hi_edge = places[low], places[high]
+                lo_own = line[0] if low == 0 else lo_edge
+                hi_own = line[-1] if high == width - 1 else hi_edge
                 if name == "F" and (
                     (hi_edge is not None and hi_edge <= f_edges[0])
                     or (lo_edge is not None and lo_edge >= f_edges[-1])
-                    or (lo_edge in f_edges and hi_edge in f_edges)
+                    or (lo_own in f_edges and hi_own in f_edges)
                 ):
                     continue  # their own cells and the trim's zeros, which the check saw
                 count = value[name][high] - value[name][low]
@@ -696,15 +711,59 @@ def test_first_starts_that_would_show_years_with_no_closed_card_are_withheld(tmp
     assert _small_cells_the_first_starts_open(result, rows) == []
 
 
-def test_first_starts_set_apart_only_by_their_outer_edge_are_withheld_whole(tmp_path):
-    # Closed cards stop before the last year of first starts: the year after them would hold
-    # few closed last ends, set apart by the records' own top edge, which no cell can hide.
+@pytest.mark.parametrize("early", [1985, 2012])
+@pytest.mark.parametrize("few", [2, 7])
+@needs_audits
+def test_a_few_very_early_first_starts_are_coded_into_the_bottom_bin_not_withheld_whole(
+    tmp_path, early, few
+):
+    # A few members joined long before the rest and never renewed; no card is closed. Their first
+    # starts are too few for a bin of their own, so the bottom bin is coded out to the ladder's
+    # first instant, where every count is zero by the domain and no reader learns anything. The
+    # member is published on its clipped ends, and no small cell is formed beside the columns.
+    rows = _cards({1: 100, 2: 100, 3: 100, 4: 60})
+    for member in range(few):
+        joined = date(early, 3, 1) + timedelta(days=17 * member)
+        rows.append(_row(10_000 + member, joined.isoformat(), None))
+    result = _profile(tmp_path, _contract(), rows)
+    first = _table(result)["history"]["firstStart"]
+    edges = [int(each) for each in first["bins"]]
+    assert _group(first)["status"] == "F" and "F" in _group(first).get("cellStatus", ["F"])
+    assert edges[0] == history._year_ladder()[0] and edges[1] > _ms(f"{early + 1}-01-01")
+    assert edges != history._year_ladder()
+    assert _small_cells_the_first_starts_open(result, rows) == []
+
+
+@needs_audits
+def test_an_outer_edge_that_sets_a_small_cell_apart_is_coded_out_to_a_public_bound(tmp_path):
+    # Closed cards stop before the last year of first starts: the records' own top edge would set
+    # a few closed last ends apart. The top is coded out to a public bound instead, and the rest
+    # is published.
     rows = _cards({1: 100, 2: 100, 3: 100, 4: 60}, closed_every=4, closed_before=300)
     result = _profile(tmp_path, _contract(), rows)
     first = _table(result)["history"]["firstStart"]
+    assert _group(first)["status"] == "F" and "F" in _group(first).get("cellStatus", ["F"])
+    edges = [int(each) for each in first["bins"]]
+    ladder = history._year_ladder()
+    assert edges[-1] in ladder and edges[-1] >= _ms("2024-01-01")
+    assert _small_cells_the_first_starts_open(result, rows) == []
+
+
+def test_an_end_already_coded_out_that_still_sets_a_cell_apart_withholds_the_member_whole(
+    tmp_path, monkeypatch
+):
+    seen: List[List[int]] = []
+
+    def linked(context: Any, window: Any, firsts: Any, edges: Any, decision: Any, single=False):
+        seen.append(list(edges))
+        return "high"
+
+    monkeypatch.setattr(history, "_linked_cells", linked)
+    result = _profile(tmp_path, _contract(), _cards({1: 100, 2: 100, 3: 100, 4: 60}))
+    first = _table(result)["history"]["firstStart"]
     assert [int(each) for each in first["bins"]] == history._year_ladder()
     assert _group(first)["status"] == "C"
-    assert _small_cells_the_first_starts_open(result, rows) == []
+    assert len(seen) == 2 and seen[1][:-1] == seen[0][:-1] and seen[1][-1] > seen[0][-1]
 
 
 def _yearly_cohorts(later: Dict[int, int]) -> List[Dict[str, Any]]:
