@@ -308,3 +308,17 @@ def test_a_threshold_set_on_jax_config_is_kept(fake_jax, cache_home):
     fake_jax.config.jax_persistent_cache_min_compile_time_secs = 5.0
     assert compile_cache.configure() == str(cache_home)
     assert "jax_persistent_cache_min_compile_time_secs" not in fake_jax.config.updates
+
+
+def test_the_prune_never_removes_a_file_jax_did_not_write(fake_jax, cache_home):
+    cache_home.mkdir(parents=True)
+    os.chmod(cache_home, 0o700)
+    stale = time.time() - (compile_cache.MAX_AGE_DAYS + 1) * 86400
+    foreign = cache_home / "id_ed25519"
+    foreign.write_bytes(b"secret")
+    entry = cache_home / "k-cache"
+    entry.write_bytes(b"x")
+    for path in (foreign, entry):
+        os.utime(path, (stale, stale))
+    compile_cache.configure()
+    assert foreign.exists() and not entry.exists()

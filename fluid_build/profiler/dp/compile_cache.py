@@ -49,6 +49,8 @@ _JAX_THRESHOLD_ENV = "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"
 #: An entry not written or read for this long is removed when the cache is set up.
 MAX_AGE_DAYS = 30
 
+#: The names JAX gives its entries (``<key>-cache``, ``<key>-atime``).
+_ENTRY_SUFFIXES = ("-cache", "-atime")
 _OFF = ("off", "0", "false", "no")
 
 
@@ -116,7 +118,7 @@ def _refusal(path: str) -> Optional[str]:
 
 
 def _prune(path: str, now: float, max_age_days: int = MAX_AGE_DAYS) -> None:
-    """Remove the regular files in ``path`` last touched more than ``max_age_days`` ago."""
+    """Remove the JAX entries (``*-cache``, ``*-atime``) in ``path`` last touched more than ``max_age_days`` ago."""
     cutoff = now - max_age_days * 86400
     try:
         entries = list(os.scandir(path))
@@ -124,6 +126,8 @@ def _prune(path: str, now: float, max_age_days: int = MAX_AGE_DAYS) -> None:
         return
     for entry in entries:
         try:
+            if not entry.name.endswith(_ENTRY_SUFFIXES):  # a file JAX did not write is not ours
+                continue
             if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
                 continue
             info = entry.stat(follow_symlinks=False)
