@@ -110,11 +110,13 @@ class _Target:
     band: Optional[Tuple[Any, Any]] = None
 
     def scale_band(self) -> _draws.ScaleBand:
-        low, high = self.band or (None, None)
-        return _draws.ScaleBand(low / 100, high / 100)
+        assert self.band is not None
+        low, high = self.band
+        return _draws.ScaleBand(Decimal(low) / 100, Decimal(high) / 100)
 
     def shift_band(self) -> _draws.ShiftBand:
-        low, high = self.band or (None, None)
+        assert self.band is not None
+        low, high = self.band
         return _draws.ShiftBand(int(low), int(high))
 
 

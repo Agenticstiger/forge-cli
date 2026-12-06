@@ -28,7 +28,7 @@ import hmac
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Callable, Mapping, Optional
+from typing import Callable, Mapping, NoReturn, Optional, Tuple
 
 DOMAIN_TAG = "fluid-distortion/v1"
 DEFAULT_SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret (a variable name)
@@ -95,7 +95,7 @@ class SecretSource:
         return f"environment variable {self.env_name}"
 
 
-def _encode(kind: str, parts: tuple) -> bytes:
+def _encode(kind: str, parts: Tuple[str, ...]) -> bytes:
     out = bytearray(_TAG)
     for part in (kind, *parts):
         data = unicodedata.normalize("NFC", str(part)).encode("utf-8")
@@ -124,7 +124,7 @@ class DistortionKey:
 
     __str__ = __repr__
 
-    def __reduce__(self):  # pragma: no cover - the message is the behaviour
+    def __reduce__(self) -> NoReturn:  # pragma: no cover - the message is the behaviour
         raise TypeError("a distortion key is never serialised")
 
     def derive(self, kind: str, *parts: str) -> bytes:

@@ -190,7 +190,7 @@ class _Contract:
 def fs_nfc(text: str) -> str:
     from fluid_build.forge_datamodel.semantics_builder import nfc
 
-    return nfc(text)
+    return str(nfc(text))
 
 
 def _tie_invariants(graph: _Graph, doc: _Contract) -> None:
@@ -282,8 +282,8 @@ def resolve(
             )
         if req.named is None:
             continue
-        root = (req.kind, graph.find(member))
-        seen = names.get(root)
+        slot = (req.kind, graph.find(member))
+        seen = names.get(slot)
         if seen is not None and seen[0] != req.named:
             reasons = graph.path(seen[1], member) or ["a rule that relates them"]
             raise FamilyConflict(
@@ -291,7 +291,7 @@ def resolve(
                 f"{req.named!r}, but {'; '.join(reasons)} tie them, so they take one parameter: "
                 "name one family for both"
             )
-        names[root] = (req.named, member)
+        names[slot] = (req.named, member)
 
     components: Dict[Member, List[Member]] = {}
     for member in doc.classes:
