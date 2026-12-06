@@ -67,7 +67,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -81,6 +81,7 @@ __all__ = [
     "declared_range",
     "range_bins",
     "number_ladder",
+    "with_key_histograms",
     "timestamp_bins",
     "declared_instants",
     "declared_instant_sides",
@@ -734,6 +735,37 @@ def default_plan(
         timestamps=tuple(timestamps),
         spanned=tuple(spanned),
     )
+
+
+def with_key_histograms(
+    plan: DefaultPlan, keys: Mapping[str, Sequence[str]], fractional_bits: int
+) -> DefaultPlan:
+    """*plan* with a level histogram on each foreign key of *keys*, over the levels it names.
+
+    *keys* are columns the plan leaves out, each with the keys of the table released whole that
+    it references, as text and in the order that table publishes them. They are public, so the
+    levels are declared from the plan, as a boolean's two are, and a level no record holds is a
+    cell of none, which the output check withholds. A plan with no block of its own gets one.
+    """
+    if not keys:
+        return plan
+    block = plan.block
+    if block is None:
+        block = {
+            "encoding": {"fractionalBits": fractional_bits},
+            "records": {"min": 1, "max": 1},
+            "budget": {"maxChecksPerState": 1},
+            "columns": {},
+            "properties": [],
+        }
+    declared = dict(block["columns"])
+    properties = list(block["properties"])
+    for name, levels in keys.items():
+        declared[name] = {"support": {"values": list(levels)}, "maxCardinality": len(levels)}
+        properties.append(
+            {"property": "levelHistogram", "column": name, "tolerance": dict(_DISTANCE)}
+        )
+    return replace(plan, block={**block, "columns": declared, "properties": properties})
 
 
 def public_bins(block: Optional[Mapping[str, Any]]) -> Dict[str, List[str]]:

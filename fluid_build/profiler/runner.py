@@ -39,6 +39,7 @@ import time
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import date
 from fractions import Fraction
@@ -1245,6 +1246,9 @@ def profile_exposes(
     stage: Optional[history.HistoryStage] = None
     followed: FrozenSet[Tuple[str, str]] = frozenset()
     followed_as_text: Dict[str, FrozenSet[str]] = {}
+    key_notes: List[Tuple[str, str]] = []
+    withheld_keys = followed
+    measured, measured_uncovered = list(declared), list(uncovered)
     if request is None:  # a bundle's table has its own history, and a request asks for one
         # Decided before a table is measured, by the plan alone: a foreign key a history follows by
         # the keys of a table released whole is written as the category it is followed as, and the
@@ -1257,8 +1261,20 @@ def profile_exposes(
             tallies, fractional_bits, timings, counted_keys, released,
         )  # fmt: skip
         followed = history.followed_columns(stage)
-        followed_as_text = history.read_as_text(plans, followed)
-    for plan, read, found, missing in zip(plans, reads, declared, uncovered, strict=True):
+        # A foreign key no history follows, into a table released whole, is counted by the keys of
+        # that table. The relationship it keys publishes no children per parent, whatever the
+        # records hold: that too is the plan's decision, as the key a history follows is.
+        keyed = references.key_levels(released, plans, followed)
+        counted_by_key = frozenset(keyed)
+        withheld_keys = followed | counted_by_key
+        followed_as_text = history.read_as_text(plans, withheld_keys)
+        # The stage's own blocks stay as they were: a history reads those, and follows none of
+        # these keys.
+        key_notes = _declare_key_histograms(
+            contract, plans, reads, keyed, backend, fractional_bits, held, spans,
+            measured, measured_uncovered,
+        )  # fmt: skip
+    for plan, read, found, missing in zip(plans, reads, measured, measured_uncovered, strict=True):
         with _timed(timings, "measure", plan.expose_id):
             table_doc, result = _profile_table(
                 plan,
@@ -1273,6 +1289,7 @@ def profile_exposes(
                 answered.grouped_by.get(plan.expose_id, frozenset()),
                 timings,
                 followed_as_text.get(plan.expose_id, frozenset()),
+                _query_group_columns(query_plans, plan.expose_id),
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.
@@ -1304,7 +1321,7 @@ def profile_exposes(
             fractional_bits,
             answered.relationship_groupings.get(position, ()),
             timings,
-            followed,
+            withheld_keys,
         )
         for position, each in enumerate(relationships)
         if each.counted
@@ -1329,16 +1346,12 @@ def profile_exposes(
     if stage is not None:
         date_notes.extend(history.form_histories(stage))
         date_notes.extend(released.notes)
-        date_notes.extend(
-            (f"children per parent of {each.child}({', '.join(each.child_columns)}) to {each.parent}",
-             _FOLLOWED_KEY)
-            for each in relationships
-            if each.counted and follows_key(each, followed)
-        )  # fmt: skip
+        date_notes.extend(key_notes)
+        date_notes.extend(_withheld_children_notes(relationships, followed, withheld_keys))
     counted = list(counted_entries.values())
     calendars.withhold_beside_relationships(tables_doc, [entry for entry, _ in counted], tallies)
     relationship_docs, relationship_notes = _relationship_dates(
-        dated, relationships, counted_entries, request, followed
+        dated, relationships, counted_entries, request, withheld_keys
     )
     date_notes.extend(relationship_notes)
     unanswered: Tuple[Tuple[str, str], ...] = ()
@@ -1423,6 +1436,67 @@ def profile_exposes(
         facts=fact_results,
         queries=query_results,
     )
+
+
+def _query_group_columns(query_plans: "query_rates.QueryPlans", expose_id: str) -> FrozenSet[str]:
+    """The columns the formed queries of a table group by (or of any table, where one names none)."""
+    return frozenset(
+        each.group_by
+        for each in query_plans.plans
+        if each.group_by is not None and each.reason is None and each.table in (None, expose_id)
+    )
+
+
+def _withheld_children_notes(
+    relationships: Sequence[Relationship],
+    followed: FrozenSet[Tuple[str, str]],
+    withheld_keys: FrozenSet[Tuple[str, str]],
+) -> List[Tuple[str, str]]:
+    """Why each counted relationship keyed by a withheld key publishes no children per parent.
+
+    *followed* are the keys a history follows, and *withheld_keys* those and the keys counted by
+    the keys of a table released whole (:func:`_declare_key_histograms`).
+    """
+    return [
+        (
+            f"children per parent of {each.child}({', '.join(each.child_columns)}) to {each.parent}",
+            _FOLLOWED_KEY if follows_key(each, followed) else _KEY_COUNTED_BY_TABLE,
+        )
+        for each in relationships
+        if each.counted and follows_key(each, withheld_keys)
+    ]
+
+
+def _declare_key_histograms(
+    contract: Mapping[str, Any],
+    plans: Sequence[ExposePlan],
+    reads: Sequence[sources.SourceColumns],
+    keyed: Mapping[Tuple[str, str], Tuple[str, ...]],
+    backend: StatisticsBackend,
+    fractional_bits: int,
+    held: Mapping[str, FrozenSet[str]],
+    spans: Mapping[str, Mapping[str, Sequence[str]]],
+    measured: List[Optional[DeclaredBlock]],
+    measured_uncovered: List[Tuple[Tuple[str, str], ...]],
+) -> List[Tuple[str, str]]:
+    """Replace, in place, the block of each table that holds a key histogram; the keys left out.
+
+    The notes returned name the foreign keys whose histogram the records do not allow
+    (:func:`_key_histograms`).
+    """
+    key_histograms, notes = _key_histograms(plans, reads, keyed, backend)
+    for position, plan in enumerate(plans):
+        if key_histograms.get(plan.expose_id):
+            measured[position], measured_uncovered[position] = _default_block(
+                contract,
+                plan,
+                backend,
+                fractional_bits,
+                held.get(plan.expose_id, frozenset()),
+                spans.get(plan.expose_id),
+                key_histograms[plan.expose_id],
+            )
+    return notes
 
 
 def _hold_published_cells(
@@ -2597,7 +2671,8 @@ def _children_counted(
     :func:`fluid_build.profiler.history.followed_columns`) is written withheld whole before any
     count is read: the cells of that history are floors on the children of each parent, which the
     cells of this histogram would give back, so none of its statistics is published, whatever the
-    counts.
+    counts. So is one whose key a level histogram counts by the keys of a table released whole
+    (:func:`fluid_build.profiler.references.key_levels`): *followed* holds both kinds of key.
     """
     if follows_key(relationship, followed):
         return _children_withheld(relationship, groupings, rule, tallies)
@@ -2706,6 +2781,15 @@ def follows_key(relationship: Relationship, followed: FrozenSet[Tuple[str, str]]
 _FOLLOWED_KEY = (
     "its key is one a history may follow by the keys of a table published whole, "
     "so it is withheld whatever the records hold"
+)
+
+
+#: Why a relationship whose key is one of a table released whole publishes no children per parent:
+#: the plan decides it, before the records are read, so the note holds whether or not a histogram
+#: of the key is published.
+_KEY_COUNTED_BY_TABLE = (
+    "its key is a key of a table published whole, so its rows may be counted per key; "
+    "it is withheld whatever the records hold"
 )
 
 
@@ -2915,6 +2999,70 @@ def _keys(
     return found
 
 
+def _keys_typed_as_text(
+    contract: Mapping[str, Any], expose_id: str, names: FrozenSet[str]
+) -> Mapping[str, Any]:
+    """A copy of *contract* in which the columns *names* of one expose are typed ``string``."""
+    copied = deepcopy(dict(contract))
+    for item in iter_exposes(copied):
+        if item.get("exposeId") != expose_id:
+            continue
+        declared = item.get("contract")
+        schema = declared.get("schema") if isinstance(declared, dict) else None
+        for entry in schema if isinstance(schema, list) else ():
+            if isinstance(entry, dict) and entry.get("name") in names:
+                entry["type"] = "string"
+    return copied
+
+
+def _holds_only_keys(
+    column: ColumnPlan, values: Sequence[Any], published: FrozenSet[str], backend: StatisticsBackend
+) -> bool:
+    """Whether every value of *column* is none, or one of the *published* keys, as they are spelled."""
+    try:
+        for position, raw in enumerate(values):
+            value = backend.read_value(column.domain, raw, column=column.name, row_index=position)
+            if value is not None and (
+                references.spell(value, domain=column.domain) not in published
+            ):
+                return False
+    except (ReadRefused, ValueError):
+        return False
+    return True
+
+
+def _key_histograms(
+    plans: Sequence[ExposePlan],
+    reads: Sequence[sources.SourceColumns],
+    keyed: Mapping[Tuple[str, str], Tuple[str, ...]],
+    backend: StatisticsBackend,
+) -> Tuple[Dict[str, Dict[str, Tuple[str, ...]]], List[Tuple[str, str]]]:
+    """The foreign keys whose level histogram the records allow, by table, and why the rest do not.
+
+    A key in *keyed* (:func:`fluid_build.profiler.references.key_levels`) is counted by the keys
+    of the table it references. A record with a value that is none of them is no reason to refuse
+    the profile: the key is left out, and named, with a reason that holds neither the value nor a
+    count. A whole number is read as text, spelled as the table spells its keys.
+    """
+    found: Dict[str, Dict[str, Tuple[str, ...]]] = {}
+    notes: List[Tuple[str, str]] = []
+    for plan, read in zip(plans, reads, strict=True):
+        for column in plan.columns:
+            levels = keyed.get((plan.expose_id, column.name))
+            if levels is None:
+                continue
+            if not _holds_only_keys(column, read.values[column.name], frozenset(levels), backend):
+                notes.append(
+                    (
+                        f"key histogram of {plan.expose_id}.{column.name}",
+                        "a value of it is not a key of the table it references",
+                    )
+                )
+                continue
+            found.setdefault(plan.expose_id, {})[column.name] = levels
+    return found, notes
+
+
 def _default_block(
     contract: Mapping[str, Any],
     plan: ExposePlan,
@@ -2922,15 +3070,19 @@ def _default_block(
     fractional_bits: int,
     keys: FrozenSet[str] = frozenset(),
     spans: Optional[Mapping[str, Sequence[str]]] = None,
+    key_levels: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[Optional[DeclaredBlock], Tuple[Tuple[str, str], ...]]:
     """The block the profiler declares for *plan* from the contract alone, read by the registry.
 
     ``(None, ...)`` when the contract declares nothing to answer. The block is the
     profiler's own, so a grammar refusal of it is a defect, and says so. The *keys* of
-    counted relationships take no statistic in it (:func:`_relationship_keys`). *spans* are
-    the bins of the date spans the records gave (:func:`_date_spans`), which the block holds
-    only once they have been read.
+    counted relationships take no statistic in it (:func:`_relationship_keys`), but for those
+    *key_levels* names: each is a foreign key into a table released whole, and its level
+    histogram counts the keys that table publishes (:func:`defaults.with_key_histograms`).
+    *spans* are the bins of the date spans the records gave (:func:`_date_spans`), which the
+    block holds only once they have been read.
     """
+    levelled = key_levels or {}
     expose = next(
         item for item in iter_exposes(dict(contract)) if item.get("exposeId") == plan.expose_id
     )
@@ -2938,12 +3090,24 @@ def _default_block(
     held = tuple(
         (column.name, "a key of a counted relationship, which its children per parent describe")
         for column in plan.columns
-        if column.name in keys
+        if column.name in keys and column.name not in levelled
     )
     planned = defaults.default_plan(expose, columns, backend.enum_levels, fractional_bits, spans)
+    planned = defaults.with_key_histograms(planned, levelled, fractional_bits)
     if planned.block is None:
         return None, planned.uncovered + held
     extended = defaults.with_timestamp_histograms(planned)
+    if levelled:
+        # A key is counted by the keys of the table it references, which are text: the registry
+        # reads its column as the category those levels are, whatever type the contract gives it.
+        contract = _keys_typed_as_text(contract, plan.expose_id, frozenset(levelled))
+        plan = replace(
+            plan,
+            columns=tuple(
+                replace(column, domain=CATEGORY) if column.name in levelled else column
+                for column in plan.columns
+            ),
+        )
     try:
         declared = backend.read_block(extended, contract, plan.expose_id)
     except BlockRefused as exc:
@@ -3225,6 +3389,7 @@ def _profile_table(
     grouped_by: FrozenSet[str] = frozenset(),
     timings: Optional[StageTimings] = None,
     as_text: FrozenSet[str] = frozenset(),
+    queried: FrozenSet[str] = frozenset(),
 ) -> Tuple[Dict[str, Any], TableResult]:
     """One table of the document, from one read of its records, and its summary.
 
@@ -3234,7 +3399,10 @@ def _profile_table(
 
     The *as_text* columns are numbers a history follows by the keys of a table released whole:
     each is written in the category domain, from its values' decimal text, as a text key is, and
-    its number metrics are not formed (:func:`fluid_build.profiler.history.read_as_text`).
+    its number metrics are not formed (:func:`fluid_build.profiler.history.read_as_text`). The
+    *queried* columns are those a consumer query of the table groups by: a grouped mean or
+    support by one is withheld whole when any of its groups is, since the query chooses its own
+    complements.
     """
     tally, cell_tally = tallies
     domains = {column.name: column.domain for column in plan.columns}
@@ -3252,14 +3420,15 @@ def _profile_table(
         | {name for name in grouped_by if domains.get(name) != NUMBER}
     )
     rounded: List[Tuple[str, str, str]] = []
+    texts = {
+        column.name: _decimal_texts(column, read.values[column.name], backend)
+        for column in plan.columns
+        if column.name in as_text
+    }
     columns_doc = {
         column.name: _column(
             replace(column, domain=CATEGORY) if column.name in as_text else column,
-            (
-                _decimal_texts(column, read.values[column.name], backend)
-                if column.name in as_text
-                else read.values[column.name]
-            ),
+            texts[column.name] if column.name in as_text else read.values[column.name],
             read.row_count,
             backend,
             rule,
@@ -3278,13 +3447,14 @@ def _profile_table(
         left_out.extend(
             _declare_statistics(
                 declared,
-                read,
+                replace(read, values={**read.values, **texts}, decoded={}) if texts else read,
                 columns_doc,
                 backend,
                 rule,
                 (tally, cell_tally),
                 fractional_bits,
                 (timings, plan.expose_id),
+                queried,
             )
         )
     table_doc: Dict[str, Any] = {"columns": columns_doc}
@@ -3472,6 +3642,7 @@ def _declare_statistics(
     tallies: Tuple["Counter[str]", "Counter[str]"],
     fractional_bits: int,
     timed: Tuple[Optional[StageTimings], str] = (None, ""),
+    queried: FrozenSet[str] = frozenset(),
 ) -> List[Tuple[str, str]]:
     """Form every declared statistic and add it to its column; return those left out.
 
@@ -3512,10 +3683,8 @@ def _declare_statistics(
         formed.append((statistic, measured))
     with _timed(timed[0], "check", timed[1]):
         decided = _edge_decisions(formed, backend, rule)
+    level_cells = _published_level_cells(formed, decided)
     for position, (statistic, measured) in enumerate(formed):
-        records = None
-        if statistic.group_by is not None:
-            records = sum(1 for value in read.values[statistic.column] if value is not None)
         entry = _declared_entry(
             statistic,
             measured,
@@ -3523,10 +3692,82 @@ def _declare_statistics(
             tallies,
             fractional_bits,
             decided.get(position),
-            records=records,
+            records=_records_grouped(statistic, read),
+            cells=_group_cells_shown(statistic, level_cells, queried),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
     return left_out
+
+
+def _records_grouped(statistic: DeclaredStatistic, read: sources.SourceColumns) -> Optional[int]:
+    """The records a grouped *statistic*'s column holds a value in, or ``None`` if not grouped."""
+    if statistic.group_by is None:
+        return None
+    return sum(1 for value in read.values[statistic.column] if value is not None)
+
+
+def _group_cells_shown(
+    statistic: DeclaredStatistic,
+    level_cells: Mapping[str, "_LevelCells"],
+    queried: FrozenSet[str],
+) -> Optional["_LevelCells"]:
+    """The level histogram a grouped *statistic*'s groups are held to, unless a query groups by it."""
+    if statistic.group_by and statistic.group_by not in queried:
+        return level_cells.get(statistic.group_by)
+    return None
+
+
+@dataclass(frozen=True)
+class _LevelCells:
+    """A column's ungrouped level histogram as the document writes it: the records at each level.
+
+    ``counts`` holds the exact records of each level and ``published`` the levels whose cell the
+    document publishes. Nothing is held for a column whose histogram is withheld whole.
+    """
+
+    counts: Mapping[str, int]
+    published: FrozenSet[str]
+
+
+def _published_level_cells(
+    formed: Sequence[Tuple[DeclaredStatistic, MeasuredStatistic]],
+    decided: Mapping[int, EdgeDecision],
+) -> Dict[str, _LevelCells]:
+    """The published level histogram of each column that one is written for, by column.
+
+    A grouped mean or support publishes only groups whose ``k`` such a histogram publishes too
+    (:func:`_suppressed`), so what it holds is what the histogram holds and no more.
+    """
+    found: Dict[str, _LevelCells] = {}
+    for position, (statistic, measured) in enumerate(formed):
+        decision = decided.get(position)
+        if (
+            statistic.kind != "levelHistogram"
+            or statistic.group_by is not None
+            or statistic.grouping is not None
+            or decision is None
+            or statistic.column in found
+            or len(measured.groups) != 1
+        ):
+            continue
+        (group,) = measured.groups
+        levels = tuple(statistic.shape.get("levels", ()))
+        if (
+            decision.group_status.get(group.key) != disclosure.FREE
+            or len(group.cells) != len(levels)
+            or group.key not in decision.cell_status
+        ):
+            continue
+        statuses = decision.cell_status[group.key]
+        shown = frozenset(
+            level
+            for level, status in zip(levels, statuses, strict=True)
+            if status == disclosure.FREE
+        )
+        if not shown:
+            continue  # written whole as withheld: it publishes nothing for a group to share
+        found[statistic.column] = _LevelCells(dict(zip(levels, group.cells, strict=True)), shown)
+    return found
 
 
 def _statistic_rows(
@@ -3739,6 +3980,7 @@ def _declared_entry(
     fractional_bits: int,
     decision: Optional[EdgeDecision],
     records: Optional[int] = None,
+    cells: Optional[_LevelCells] = None,
 ) -> Dict[str, Any]:
     """One declared statistic as the document writes it: every group checked, none guessed at.
 
@@ -3748,13 +3990,15 @@ def _declared_entry(
     band is of *records* where given, else of the records the groups hold. A grouped
     statistic is given its column's non-null records, as its column's ungrouped figures
     count them: its groups leave out each record whose ``groupBy`` key is null, so their
-    band, beside the column's own counts, would give the number of those back.
+    band, beside the column's own counts, would give the number of those back. *cells* are the
+    published level cells of the ``groupBy`` column's own histogram, for a mean or support
+    that is grouped by it.
     """
     groups = measured.groups
     if decision is not None:
         written = _edge_checked_groups(statistic, measured, rule, tallies, decision)
     else:
-        written = _own_checked_groups(statistic, measured, rule, tallies[0], fractional_bits)
+        written = _own_checked_groups(statistic, measured, rule, tallies[0], fractional_bits, cells)
     held = sum(group.k for group in groups) if records is None else records
     entry: Dict[str, Any] = {
         "definition": statistic.identifier,
@@ -3826,13 +4070,14 @@ def _own_checked_groups(
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
     fractional_bits: int,
+    cells: Optional[_LevelCells] = None,
 ) -> List[Dict[str, Any]]:
-    """A mean's or a support's groups, each by its own check, siblings withheld with a small one."""
+    """A mean's or a support's groups, each by its own check, with the complements a failure needs."""
     groups = measured.groups
     checked = [_check_group(statistic, group, rule, fractional_bits) for group in groups]
     verdicts = [verdict for verdict, _ in checked]
     if statistic.group_by is not None:
-        verdicts = _suppressed(statistic, verdicts, measured, rule, fractional_bits)
+        verdicts = _suppressed(statistic, verdicts, measured, rule, fractional_bits, cells)
     written: List[Dict[str, Any]] = []
     for group, verdict, (_, published) in zip(groups, verdicts, checked, strict=True):
         tally[verdict.status] += 1
@@ -3883,20 +4128,86 @@ def _suppressed(
     measured: MeasuredStatistic,
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
+    cells: Optional[_LevelCells] = None,
 ) -> List[disclosure.Verdict]:
     """A grouped mean's or support's verdicts after secondary suppression.
 
     The rows a ``groupBy`` null leaves out of every group are still in the column's
-    ungrouped figures, so the published groups would give their total back: they
-    count as one more group, checked and never written. When they fail, or cannot
-    be read as the block reads them, every group that passed is withheld with ``D``.
+    ungrouped figures, so the published groups would give them back with the withheld
+    ones: they count as one more group, checked and never written. When they cannot be
+    read as the block reads them, every group that passed is withheld with ``D``.
+
+    Groups are published beside withheld ones only where *cells*, the published level
+    histogram of the ``groupBy`` column, counts the records of every group (the group's
+    ``k`` is its cell): then each group's ``k`` is a count the histogram publishes, and a
+    level the histogram withholds is withheld here too. The groups that failed and those
+    levels are withheld with as few complements as keep what the published figures give back
+    publishable (:func:`disclosure.suppress_complements`): the withheld groups, at least two,
+    must pass the record-count check as one group without the hidden rows (the ``groupBy``
+    column's own ``count`` leaves them out), and the check of the statistic with them.
+    Without such a histogram (or where a consumer query groups by the same column, which
+    chooses its own complements), every group that passed is withheld when any fails.
     """
-    hidden: List[disclosure.Verdict] = []
+    hidden: Optional[disclosure.Verdict] = None
+    left_out = measured.left_out
     if measured.left_out_unread:
-        hidden.append(disclosure.Verdict(disclosure.SMALL_COUNT, "rows no group holds"))
-    elif measured.left_out is not None:
-        hidden.append(_check_group(statistic, measured.left_out, rule, fractional_bits)[0])
-    return list(disclosure.suppress_secondary([*verdicts, *hidden]))[: len(verdicts)]
+        hidden = disclosure.Verdict(disclosure.SMALL_COUNT, "rows no group holds")
+    elif left_out is not None:
+        hidden = _check_group(statistic, left_out, rule, fractional_bits)[0]
+    groups = measured.groups
+    counted = (
+        cells is not None
+        and not measured.left_out_unread
+        and all(cells.counts.get(group.key) == group.k for group in groups)
+    )
+    if not counted or cells is None:
+        pooled = [*verdicts, *([hidden] if hidden is not None else [])]
+        return list(disclosure.suppress_secondary(pooled))[: len(verdicts)]
+    held = [group.key not in cells.published for group in groups]
+
+    def merged(positions: Sequence[int], with_hidden: bool) -> Optional[MeasuredGroup]:
+        chosen = [groups[at] for at in positions]
+        return _merged_group(
+            statistic, [*chosen, left_out] if with_hidden and left_out is not None else chosen
+        )
+
+    def together(positions: Sequence[int]) -> disclosure.Verdict:
+        found = merged(positions, True)
+        if found is None:
+            return disclosure.Verdict(disclosure.SMALL_COUNT, "groups that cannot be merged")
+        return _check_group(statistic, found, rule, fractional_bits)[0]
+
+    def counted_alone(positions: Sequence[int]) -> disclosure.Verdict:
+        return disclosure.check_group_count(sum(groups[at].k for at in positions), rule)
+
+    return list(disclosure.suppress_complements(verdicts, together, counted_alone, hidden, held))
+
+
+def _merged_group(
+    statistic: DeclaredStatistic, groups: Sequence[MeasuredGroup]
+) -> Optional[MeasuredGroup]:
+    """The *groups* as one group, as a reader who differences published figures forms it.
+
+    Records are summed, the values of a mean and their grid points are joined, and the
+    records each member of a support is held by are added member by member. ``None`` when
+    a support's members are not known for a group, so that its holders cannot be matched.
+    """
+    holders: Dict[str, int] = {}
+    if statistic.kind == "support":
+        for group in groups:
+            members = tuple(getattr(group.statistic, "support", ()))
+            if len(members) != len(group.member_holders):
+                return None
+            for member, count in zip(members, group.member_holders, strict=True):
+                holders[member] = holders.get(member, 0) + count
+    return MeasuredGroup(
+        key="",
+        document={},
+        k=sum(group.k for group in groups),
+        member_holders=tuple(holders[member] for member in sorted(holders)),
+        values=tuple(value for group in groups for value in group.values),
+        encoded=tuple(point for group in groups for point in group.encoded),
+    )
 
 
 def _check_group(

@@ -5,9 +5,10 @@
 
 A history follows a foreign key into a public table only where that table holds at least three
 keys and the key is one a history can track. Every profile below leaves that path unused: the
-table is not public, the key is composite or not text or whole, the table holds no validity
-window, a request or a private release forms the history, or the table is over the cap. Each
-canonical document is pinned by its sha256.
+table is not public, the key is composite or not text or whole, a request or a private release forms
+the history, or the table is over the cap. Each canonical document is pinned by its sha256. A key
+that no history follows, into a public table, is counted by that table's keys instead
+(``test_reference_key_histograms.py``).
 
 The document names the release that wrote it in ``_producer``, so the version is fixed to one
 value while each document is formed and the pins hold on any install. They were recorded by
@@ -181,7 +182,9 @@ SCENARIOS: Dict[str, Callable[[Path], str]] = {
 PINNED: Dict[str, str] = {
     "composite": "06c04aceec71ef1859f79baee5e5c6416692cea59a70508669d0feeae6363821",  # pragma: allowlist secret
     "date_key": "906870a163e3962fbb78bb64217147b28f44060ff6f19cb7e89459c31dea843f",  # pragma: allowlist secret
-    "no_window": "8e573511e0eba4c392032cf3292ccc080e2dabd71e174b805169bc42842a100a",  # pragma: allowlist secret
+    # No window: the key is counted by the public table's keys, so this scenario now carries a
+    # level histogram of the key. Recorded on the commit that added it, not before the change.
+    "no_window": "e6a4ee79ea1ed6eafe641f9cd2739b2633374b64d6414c9a104a5079ffa7ec62",  # pragma: allowlist secret
     "not_public": "6ac7d7852839e6cd924a8eac2b07866563b548485c2e1f5e9f615edfb515ca13",  # pragma: allowlist secret
     "not_public_whole": "b597883a65d9ce3c6f2d1667c8bef28106dad4d1b0c7c4373a220995695e99ee",  # pragma: allowlist secret
     "over_the_cap": "50d943712d518f6d9dc6833d5f971fa11916568019611d08536124bf2cb8315a",  # pragma: allowlist secret

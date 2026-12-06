@@ -83,6 +83,7 @@ __all__ = [
     "Stage",
     "decimal_text",
     "form_references",
+    "key_levels",
     "spell",
 ]
 
@@ -364,6 +365,30 @@ class References:
 
 
 NONE = References()
+
+
+def key_levels(
+    released: References,
+    plans: Sequence["ExposePlan"],
+    followed: FrozenSet[Tuple[str, str]] = frozenset(),
+) -> Dict[Tuple[str, str], Tuple[str, ...]]:
+    """Each foreign key into a table released whole that a plain level histogram can count.
+
+    A key is ``(table, column)`` of one of *plans* that a counted relationship keys on its own
+    (:meth:`References.follow`) and whose levels the table it references publishes: its keys, in
+    the order that table publishes them, as text, a whole number being spelled as the table spells
+    it. A key in *followed* is left out: a history follows it, by the same keys. The answer is the
+    plan's alone, and the contract's and the published tables': no value of the records is read,
+    so records of the same shape give the same keys.
+    """
+    found: Dict[Tuple[str, str], Tuple[str, ...]] = {}
+    for plan in plans:
+        for column in plan.columns:
+            held = released.follow(plan.expose_id, column.name)
+            if held is None or held.why is not None or (plan.expose_id, column.name) in followed:
+                continue
+            found[(plan.expose_id, column.name)] = held.levels
+    return found
 
 
 def _marked_public(expose: Mapping[str, Any]) -> bool:

@@ -400,8 +400,10 @@ def test_a_followed_whole_number_key_that_a_declared_statistic_reads_is_not_foll
     )  # fmt: skip
     assert "branch_id" not in _tracked(result)
     assert "a statistic the contract declares reads it" in _said(result)
-    assert _column_of(result)["domain"] == "number"
-    assert NUMBER_METRICS <= set(_column_of(result)["metrics"])
+    # no history follows it, so a level histogram counts it by the keys its table publishes, and
+    # it is read as text as any such key is (test_reference_key_histograms.py)
+    assert _column_of(result)["domain"] == "category"
+    assert [each["definition"] for each in _column_of(result)["statistics"]] == ["levelHistogram/1"]
     # a text key is read as a category, whatever else reads it: it is followed as before
     (tmp_path / "text").mkdir()
     text = library.profile(
