@@ -3939,7 +3939,7 @@ def _own_checked_groups(
     tally: "Counter[str]",
     fractional_bits: int,
 ) -> List[Dict[str, Any]]:
-    """A mean's or a support's groups, each by its own check, siblings withheld with a small one."""
+    """A mean's or a support's groups, each by its own check, with the complements a failure needs."""
     groups = measured.groups
     checked = [_check_group(statistic, group, rule, fractional_bits) for group in groups]
     verdicts = [verdict for verdict, _ in checked]
@@ -3999,16 +3999,54 @@ def _suppressed(
     """A grouped mean's or support's verdicts after secondary suppression.
 
     The rows a ``groupBy`` null leaves out of every group are still in the column's
-    ungrouped figures, so the published groups would give their total back: they
-    count as one more group, checked and never written. When they fail, or cannot
-    be read as the block reads them, every group that passed is withheld with ``D``.
+    ungrouped figures, so the published groups would give them back with the withheld
+    ones: they count as one more group, checked and never written. When they cannot be
+    read as the block reads them, every group that passed is withheld with ``D``.
+    Otherwise the groups that failed are withheld with as few complements as keep what
+    the published figures give back publishable (:func:`disclosure.suppress_complements`),
+    each tried as the groups it is withheld with, merged, would be checked as one group.
     """
-    hidden: List[disclosure.Verdict] = []
     if measured.left_out_unread:
-        hidden.append(disclosure.Verdict(disclosure.SMALL_COUNT, "rows no group holds"))
-    elif measured.left_out is not None:
-        hidden.append(_check_group(statistic, measured.left_out, rule, fractional_bits)[0])
-    return list(disclosure.suppress_secondary([*verdicts, *hidden]))[: len(verdicts)]
+        hidden = disclosure.Verdict(disclosure.SMALL_COUNT, "rows no group holds")
+        return list(disclosure.suppress_secondary([*verdicts, hidden]))[: len(verdicts)]
+    left_out = measured.left_out
+    held = None if left_out is None else _check_group(statistic, left_out, rule, fractional_bits)[0]
+
+    def together(positions: Sequence[int]) -> disclosure.Verdict:
+        chosen = [measured.groups[at] for at in positions]
+        merged = _merged_group(statistic, chosen if left_out is None else [*chosen, left_out])
+        if merged is None:
+            return disclosure.Verdict(disclosure.SMALL_COUNT, "groups that cannot be merged")
+        return _check_group(statistic, merged, rule, fractional_bits)[0]
+
+    return list(disclosure.suppress_complements(verdicts, together, held))
+
+
+def _merged_group(
+    statistic: DeclaredStatistic, groups: Sequence[MeasuredGroup]
+) -> Optional[MeasuredGroup]:
+    """The *groups* as one group, as a reader who differences published figures forms it.
+
+    Records are summed, the values of a mean and their grid points are joined, and the
+    records each member of a support is held by are added member by member. ``None`` when
+    a support's members are not known for a group, so that its holders cannot be matched.
+    """
+    holders: Dict[str, int] = {}
+    if statistic.kind == "support":
+        for group in groups:
+            members = tuple(getattr(group.statistic, "support", ()))
+            if len(members) != len(group.member_holders):
+                return None
+            for member, count in zip(members, group.member_holders, strict=True):
+                holders[member] = holders.get(member, 0) + count
+    return MeasuredGroup(
+        key="",
+        document={},
+        k=sum(group.k for group in groups),
+        member_holders=tuple(holders[member] for member in sorted(holders)),
+        values=tuple(value for group in groups for value in group.values),
+        encoded=tuple(point for group in groups for point in group.encoded),
+    )
 
 
 def _check_group(

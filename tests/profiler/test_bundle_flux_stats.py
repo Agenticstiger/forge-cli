@@ -270,7 +270,7 @@ def test_a_group_the_rules_publish_reads_back_whole(tmp_path):
     assert group.published and group.statistic.bin_counts == (70, 50)
 
 
-def test_a_rare_support_member_withholds_the_group_and_siblings_of_a_grouped_mean(tmp_path):
+def test_a_rare_support_member_withholds_its_group_and_a_complement_of_a_grouped_mean(tmp_path):
     rows = _rows()
     rows[0]["market"] = "DE"  # one record: a group of one, and a member one record holds
     result = _profile(tmp_path, rows)
@@ -282,18 +282,19 @@ def test_a_rare_support_member_withholds_the_group_and_siblings_of_a_grouped_mea
     assert [(g["group"], g["status"]) for g in by_market["groups"]] == [
         ("DE", "A"),
         ("FR", "D"),
-        ("GB", "D"),
-        ("IE", "D"),
+        ("GB", "F"),
+        ("IE", "F"),
     ]
-    assert all(set(g) == {"group", "status"} for g in by_market["groups"])
+    assert {"group", "status"} == set(by_market["groups"][0])
+    assert all(set(g) == {"group", "k", "Sx", "status"} for g in by_market["groups"][2:])
     # The ungrouped mean needs no secondary suppression.
     assert _entry(result, "amount", "mean/1")["groups"][0]["status"] == "F"
-    # Three siblings of the mean, and the quantile beside the histogram of its column.
-    assert result.withheld["D"] == 4 + 1  # + the groupBy column's distinctCount
-    assert ("amount", "mean/1", "market", None) not in result.tables[0].statistics
+    # One complement of the mean's small group, the quantile beside the histogram of its column,
+    # and the groupBy column's distinctCount.
+    assert result.withheld["D"] == 1 + 1 + 1
+    assert ("amount", "mean/1", "market", None) not in result.tables[0].withheld_statistics
     assert ("amount", "mean/1", None, None) in result.tables[0].statistics
     assert ("market", "support/1", None, None) in result.tables[0].withheld_statistics
-    assert ("amount", "mean/1", "market", None) in result.tables[0].withheld_statistics
     assert ("amount", "mean/1", None, None) not in result.tables[0].withheld_statistics
     # The histogram's DE cell is a one: withheld by its cell, the group is published.
     (group,) = _entry(result, "market", "levelHistogram/1")["groups"]
@@ -670,19 +671,20 @@ def _null_market_rows(count: int) -> List[Dict[str, Any]]:
     return rows
 
 
-def test_a_record_no_group_holds_withholds_the_groups_of_a_grouped_mean(tmp_path):
+def test_a_record_no_group_holds_withholds_a_group_of_a_grouped_mean(tmp_path):
     # Under null: exclude a null key leaves the record out of every group, while the
     # column's ungrouped mean and sum still hold it: the groups would give it back.
     rows = _rows()
     rows[6]["market"] = None  # one record, amount 20
     result = _profile(tmp_path, rows, PROPERTIES[:2], market_null="exclude")
     by_market = _entry(result, "amount", "mean/1", "market")
+    # the record in no group and the first group in level order are the two a reader reaches
     assert [(g["group"], g["status"]) for g in by_market["groups"]] == [
         ("FR", "D"),
-        ("GB", "D"),
-        ("IE", "D"),
+        ("GB", "F"),
+        ("IE", "F"),
     ]
-    assert result.withheld["D"] == 3 + 1  # + the groupBy column's distinctCount
+    assert result.withheld["D"] == 1 + 1  # + the groupBy column's distinctCount
     assert _entry(result, "amount", "mean/1")["groups"][0]["status"] == "F"
 
 
@@ -992,7 +994,9 @@ def test_the_report_names_the_statistics_written_with_every_group_withheld(
     tmp_path, monkeypatch, capsys
 ):
     rows = _rows()
-    rows[0]["market"] = "DE"  # a support member one record holds: support and grouped mean A/D
+    for row in rows:  # one amount in each market: every group's sum fails its own check
+        row["amount"] = {"IE": "20", "GB": "40", "FR": "60"}[row["market"]]
+    rows[0]["market"] = "DE"  # a support member one record holds, and a group of one
     directory = _bundle(tmp_path, PROPERTIES)
     monkeypatch.chdir(tmp_path)
     rc = main(

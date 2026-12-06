@@ -306,9 +306,12 @@ def test_every_month_of_the_span_is_a_group_and_a_gap_withholds_them_all(tmp_pat
     assert all(each["status"] != "F" for each in groups)  # an empty month withholds the rest
 
 
-def test_the_rows_with_no_time_are_a_group_that_can_withhold_the_rest(tmp_path):
+def test_the_rows_with_no_time_are_a_group_that_withholds_one_month_beside_it(tmp_path):
     (entry,) = _periods(_profile(tmp_path, _loans(undated=3)))  # three loans have no date
-    assert all(each["status"] == "D" for each in entry["statistics"][0]["groups"])
+    statuses = [each["status"] for each in entry["statistics"][0]["groups"]]
+    # three records are a group too small to publish, never written: the first month in order is
+    # withheld beside them, and the months a reader cannot reach stay published
+    assert statuses[0] == "D" and set(statuses[1:]) == {"F"}
 
 
 def test_periods_are_withheld_whole_beside_a_span_with_a_withheld_cell(tmp_path):
