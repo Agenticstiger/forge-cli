@@ -6,9 +6,10 @@
 #
 # tests/perf/test_startup_budget.py holds the absolute budgets of the cold path and gates in
 # ci.yml; here it runs on both trees so its module counts read as head against base, beside the
-# timings. This workflow measures and reports, in the job summary and an artifact; it does not
-# gate. It runs on request and on a pull request that touches the cold path or the commands it
-# times. Not on a schedule, and not a required check.
+# timings. The job reports in its summary and an artifact, and its last step gates: a timed command,
+# or `fluid profile`'s wall time or peak memory, may be 10 % slower than the base, or as slow as the
+# base's own spread when that is larger (scripts/cli_timing_gate.py). It runs on request and on a
+# pull request that touches the cold path or the commands it times. Not on a schedule.
 
 name: CLI timing
 
@@ -16,12 +17,9 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - fluid_build/__init__.py
-      - fluid_build/__main__.py
-      - fluid_build/cli/**
-      - fluid_build/schema_manager.py
-      - fluid_build/profiler/**
+      - fluid_build/**
       - pyproject.toml
+      - scripts/cli_timing_gate.py
       - tests/perf/test_startup_budget.py
       - .github/workflows/cli-timing.yml
   workflow_dispatch:
@@ -68,7 +66,9 @@ jobs:
       - name: Check out the base revision beside the head
         env:
           BASE_REV: ${{ inputs.base_rev }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          if [ -z "$BASE_REV" ]; then BASE_REV="$PR_BASE"; fi
           if [ -z "$BASE_REV" ]; then
             BASE_REV=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
           fi
@@ -185,6 +185,11 @@ jobs:
               echo "| $label | $round | $wall | $((kib / 1024)) |" >> "$GITHUB_STEP_SUMMARY"
             done
           done
+      - name: Gate, each case against the base and the base's own spread
+        run: |
+          python scripts/cli_timing_gate.py \
+            --base "$RUNNER_TEMP/out/base.json" --head "$RUNNER_TEMP/out/head.json" \
+            --profile-dir "$RUNNER_TEMP/out" --summary "$GITHUB_STEP_SUMMARY"
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
