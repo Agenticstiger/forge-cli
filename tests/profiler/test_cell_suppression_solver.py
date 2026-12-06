@@ -360,12 +360,12 @@ def test_the_audit_s_programs_answer_as_branch_and_bound_and_milp_do():
     assert seen == {"table", "none", "unbounded"}
 
 
-def test_a_table_found_does_not_depend_on_what_was_asked_before():
+def test_a_table_found_does_not_depend_on_what_was_asked_before(monkeypatch):
     model = Model(4, (Fact(Sum((0, 1)), 3, 3), Fact(Sum((2, 3)), 3, 3), Fact(Sum((0, 2)), 2, 4)))
     questions = _objectives(model)
-    cell_suppression._PROGRAMS.clear()
+    _fresh_programs(monkeypatch)
     first = [cell_suppression._Solver(model).table(*each) for each in questions]
-    cell_suppression._PROGRAMS.clear()  # the answers kept for the model go, so each is solved again
+    _fresh_programs(monkeypatch)  # the answers kept for the model go, so each is solved again
     solver = cell_suppression._Solver(model)
     again = [solver.table(*each) for each in reversed(questions)]
     assert first == list(reversed(again))
