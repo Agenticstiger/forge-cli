@@ -55,13 +55,20 @@ from ._keys import DistortionError, DistortionKey, SecretSource, read_key
 #: of nine decimal places then fits DECIMAL(38).
 MAX_SCALE_PRECISION = 28
 
-_INTEGER_TYPES = frozenset(
-    {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT"}
+_INTEGER_TYPES = (
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
 )
-_FLOAT_TYPES = frozenset({"FLOAT", "DOUBLE"})
+_FLOAT_TYPES = ("FLOAT", "DOUBLE")
 _DECIMAL = re.compile(r"DECIMAL\((\d+),\s*(\d+)\)")
-_TEMPORAL_TYPES = frozenset({"DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE"})
-_WIDE_DECLARED = frozenset({"hugeint", "uhugeint", "int128", "uint128"})
+_TEMPORAL_TYPES = ("DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE")
+_WIDE_DECLARED = ("hugeint", "uhugeint", "int128", "uint128")
 
 DERIVED = "derived"
 #: One counter for the process, so two plans on one connection never share a table name.
@@ -91,7 +98,7 @@ def _as_dict(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Target:
     expose: str
     column: str
@@ -781,17 +788,17 @@ def _recomputation(
     invs: List[_Inv] = []
     for expose_id, expose in doc.items():
         for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
-            inv = _as_dict(raw)
-            if not isinstance(inv.get("derive"), str):
+            decl = _as_dict(raw)
+            if not isinstance(decl.get("derive"), str):
                 continue
-            expr, agg = inv.get("expr"), inv.get("aggregate")
+            expr, agg = decl.get("expr"), decl.get("aggregate")
             if not isinstance(expr, str) and not isinstance(agg, Mapping):
                 continue
             item = _Inv(
                 expose=expose_id,
-                id=str(inv.get("id") or f"invariants_{j}"),
-                target=fs_nfc(inv["derive"]),
-                when=inv.get("when") if isinstance(inv.get("when"), str) else None,
+                id=str(decl.get("id") or f"invariants_{j}"),
+                target=fs_nfc(decl["derive"]),
+                when=decl.get("when") if isinstance(decl.get("when"), str) else None,
                 expr=expr if isinstance(expr, str) else None,
                 aggregate=agg if isinstance(agg, Mapping) else None,
             )
