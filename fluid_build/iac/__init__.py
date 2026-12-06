@@ -9,7 +9,7 @@ delegates apply / state / drift to ``tofu``.
 
 One ``IacProviderPlugin`` per cloud is the unit of modularity. A new
 cloud plugs in by adding a module under ``iac/providers/`` and calling
-``register_iac_plugin`` — zero edits to the framework core (the
+``register_builtin_iac_plugin`` (by module and class name) — zero edits to the framework core (the
 dbt-adapter pattern).
 """
 
@@ -25,6 +25,7 @@ from .registry import (
     discover_iac_entrypoints,
     get_iac_plugin,
     known_iac_platforms,
+    register_builtin_iac_plugin,
     register_iac_plugin,
 )
 from .shadow import LogicalResource, ShadowReport, shadow_compare
@@ -36,6 +37,7 @@ __all__ = [
     "IAC_PLUGINS",
     "is_cloud",
     "register_iac_plugin",
+    "register_builtin_iac_plugin",
     "get_iac_plugin",
     "discover_iac_entrypoints",
     "known_iac_platforms",
@@ -55,18 +57,15 @@ __all__ = [
 ]
 
 
-# ── Built-in plugins — registered on import (one per cloud) ───────────
-from .providers.aws import AwsIacPlugin
-from .providers.confluent import ConfluentIacPlugin
-from .providers.databricks import DatabricksIacPlugin
-from .providers.gcp import GcpIacPlugin
-from .providers.snowflake import SnowflakeIacPlugin
-
-register_iac_plugin("aws", AwsIacPlugin())
-register_iac_plugin("confluent", ConfluentIacPlugin())
-register_iac_plugin("databricks", DatabricksIacPlugin())
-register_iac_plugin("gcp", GcpIacPlugin())
-register_iac_plugin("snowflake", SnowflakeIacPlugin())
+# ── Built-in plugins: named on import (one per cloud), imported on first use ──
+# Each emitter is thousands of lines, and `fluid validate` reaches this package for
+# helpers that need none of them, so a cloud's module loads when its plugin is read
+# (`get_iac_plugin(name)`, `IAC_PLUGINS[name]`) and not before.
+register_builtin_iac_plugin("aws", f"{__name__}.providers.aws", "AwsIacPlugin")
+register_builtin_iac_plugin("confluent", f"{__name__}.providers.confluent", "ConfluentIacPlugin")
+register_builtin_iac_plugin("databricks", f"{__name__}.providers.databricks", "DatabricksIacPlugin")
+register_builtin_iac_plugin("gcp", f"{__name__}.providers.gcp", "GcpIacPlugin")
+register_builtin_iac_plugin("snowflake", f"{__name__}.providers.snowflake", "SnowflakeIacPlugin")
 
 # External clouds (pip-installed, entry-point group ``fluid_build.iac_providers``)
 # are NOT discovered here: ``get_iac_plugin(name)`` loads one by name, the first

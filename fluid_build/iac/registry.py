@@ -6,8 +6,10 @@
 Keyed by cloud name, a distinct axis from ``providers.register_provider``
 (the apply-provider registry).
 
-In-tree clouds register on import (see ``iac/__init__.py``). External packages
-supply a cloud (an OpenTofu emitter) through an entry point in the
+In-tree clouds are named on import (see ``iac/__init__.py``) and their modules are
+imported the first time something reads the plugin: each cloud's emitter is thousands
+of lines, and ``fluid validate`` and ``fluid --help`` have no use for them. External
+packages supply a cloud (an OpenTofu emitter) through an entry point in the
 ``fluid_build.iac_providers`` group, the same naming as ``fluid_build.providers``::
 
     [project.entry-points."fluid_build.iac_providers"]
@@ -62,15 +64,118 @@ Design, borrowed rather than invented:
 
 from __future__ import annotations
 
+import importlib
 import logging
 import threading
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from collections.abc import Iterator, MutableMapping
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, Union
 
 from .base import IacProviderPlugin
 
 _log = logging.getLogger(__name__)
 
-IAC_PLUGINS: Dict[str, IacProviderPlugin] = {}
+
+class _Builtin:
+    """Where an in-tree cloud's plugin class lives, held until something reads the plugin."""
+
+    __slots__ = ("module", "attr")
+
+    def __init__(self, module: str, attr: str) -> None:
+        self.module = module
+        self.attr = attr
+
+
+class _PluginTable(MutableMapping[str, IacProviderPlugin]):
+    """``IAC_PLUGINS``: cloud name to plugin, in registration order, read like a dict.
+
+    A cloud registered by location (:func:`register_builtin_iac_plugin`) is listed
+    by name at once; its module is imported, and its plugin built, the first time
+    that name is read (``table[name]``, ``table.get(name)``, ``dict(table)``).
+    Listing, membership and length never import one. A plugin written to the table
+    (:func:`register_iac_plugin`, an entry point, a test) is stored as it is.
+
+    The idiom is PEP 562's lazy attribute and ``stevedore``'s by-name driver: pay for
+    a plugin when it is used. A ``dict`` subclass would let ``dict(table)`` copy the
+    unread locations out from under the lazy read, so this is a ``MutableMapping``
+    and ``dict(table)`` goes through ``keys`` and ``__getitem__``.
+    """
+
+    def __init__(self) -> None:
+        self._slots: Dict[str, Union[IacProviderPlugin, _Builtin]] = {}
+
+    def __getitem__(self, name: str) -> IacProviderPlugin:
+        slot = self._slots[name]
+        if isinstance(slot, _Builtin):
+            return self._load(name)
+        return slot
+
+    def _load(self, name: str) -> IacProviderPlugin:
+        while True:
+            slot = self._slots[name]
+            if not isinstance(slot, _Builtin):
+                return slot
+            # Imported outside _LOCK: the import system serialises it per module, and a
+            # module that reads this table while it loads must not wait on a thread that
+            # holds _LOCK and waits for that module.
+            module = importlib.import_module(slot.module)
+            with _LOCK:
+                current = self._slots[name]  # another thread may have loaded or replaced it
+                if current is not slot:
+                    if not isinstance(current, _Builtin):
+                        return current
+                    continue  # re-registered by location: import that one
+                plugin = getattr(module, slot.attr)()
+                self._slots[name] = plugin
+                if _INTREE.get(name) is slot:
+                    _INTREE[name] = plugin
+                return plugin
+
+    def __setitem__(self, name: str, plugin: Union[IacProviderPlugin, _Builtin]) -> None:
+        self._slots[name] = plugin
+
+    def __delitem__(self, name: str) -> None:
+        del self._slots[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(list(self._slots))
+
+    def __len__(self) -> int:
+        return len(self._slots)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._slots
+
+    def get(self, name: Any, default: Any = None) -> Any:
+        """The plugin, or ``default``; a built-in whose module will not load is logged and skipped."""
+        try:
+            return self[name]
+        except KeyError:
+            return default
+        except Exception as error:  # noqa: BLE001 - one broken built-in must not break a lookup
+            _log.warning("iac plugin %r could not be loaded: %s", name, type(error).__name__)
+            return default
+
+    def pop(self, name: str, *default: Any) -> Any:
+        slot = self._slots.pop(name, None)
+        if slot is None:
+            if default:
+                return default[0]
+            raise KeyError(name)
+        if isinstance(slot, _Builtin):  # removed first: a broken module must not keep the name
+            try:
+                return getattr(importlib.import_module(slot.module), slot.attr)()
+            except Exception:  # noqa: BLE001
+                return default[0] if default else None
+        return slot
+
+    def clear(self) -> None:
+        self._slots.clear()
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self._slots)!r})"
+
+
+IAC_PLUGINS = _PluginTable()
 
 #: Names loaded from the ``fluid_build.iac_providers`` entry-point group, i.e.
 #: clouds that live OUTSIDE this repo. In-tree clouds are NOT recorded; the
@@ -79,8 +184,8 @@ IAC_ENTRYPOINT_PLUGINS: Set[str] = set()
 
 #: The in-tree registrations, snapshotted as they register (not while an entry
 #: point is loading), so ``reset_iac_plugin_cache`` can restore a built-in a
-#: granted override replaced.
-_INTREE: Dict[str, IacProviderPlugin] = {}
+#: granted override replaced. A cloud nobody has read yet is still its location.
+_INTREE: Dict[str, Union[IacProviderPlugin, _Builtin]] = {}
 _LOADING = False
 
 #: Entry-point names whose load was attempted and refused or failed, so a
@@ -114,6 +219,25 @@ def register_iac_plugin(name: str, plugin: IacProviderPlugin) -> None:
     IAC_PLUGINS[name] = plugin
     if not _LOADING:
         _INTREE[name] = plugin
+
+
+def register_builtin_iac_plugin(name: str, module: str, attr: str) -> None:
+    """Register an in-tree cloud by where its plugin class lives, importing nothing.
+
+    ``module`` is imported and ``attr`` (a class taking no arguments) is built the
+    first time the plugin is read from :data:`IAC_PLUGINS`. The allow/block policy is
+    applied here, at registration, exactly as :func:`register_iac_plugin` applies it:
+    a blocked cloud is neither listed nor imported.
+    """
+    from fluid_build.plugin_manager import is_allowed
+
+    if not is_allowed(name):
+        _log.debug("iac plugin %r skipped by allow/block policy", name)
+        return
+    slot = _Builtin(module, attr)
+    IAC_PLUGINS[name] = slot
+    if not _LOADING:
+        _INTREE[name] = slot
 
 
 def reserved_iac_names() -> FrozenSet[str]:
