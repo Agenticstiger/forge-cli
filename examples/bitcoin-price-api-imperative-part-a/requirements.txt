@@ -1,7 +1,7 @@
 requests>=2.34.2
-pandas>=3.1.1
+pandas>=3.1.2
 
 # Floors for packages installed underneath requests, raised past their
 # published advisories.
 certifi>=2026.11.20
-idna>=3.20
+idna>=3.21
