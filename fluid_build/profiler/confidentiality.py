@@ -486,11 +486,8 @@ def _in_reads(
     """The sensitive columns the document holds among the columns *given*; *unknown* if not given."""
     if given is None:
         return unknown
-    return {
-        (table, column)
-        for table, column in given
-        if (table, column) in _held(document, sensitive, [table])
-    }
+    held = _held(document, sensitive)
+    return {(table, column) for table, column in given if (table, column) in held}
 
 
 def _in_query(

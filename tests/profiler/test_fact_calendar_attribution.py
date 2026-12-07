@@ -251,3 +251,27 @@ def test_a_statistic_is_found_by_its_definition_field_not_by_a_key_named_definit
     document["tables"]["t"]["columns"]["status"]["statistics"] = [_stat()]
     (entry,) = conf.sensitive_statistics(document, HELD)
     assert entry["at"] == "/tables/t/columns/status/statistics/0"
+
+
+def test_the_held_sensitive_columns_are_computed_once_for_each_query(monkeypatch):
+    columns = {f"c{n}": {"domain": "category"} for n in range(30)}
+    held = {"t": frozenset(columns)}
+    reads = [("t", name) for name in columns]
+    document = {
+        "tables": {"t": {"columns": columns}},
+        "queries": [{"name": f"q{n}", "statistics": [_stat()]} for n in range(4)],
+    }
+    queried = {f"q{n}": reads for n in range(4)}
+    calls = []
+    original = conf._held
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(conf, "_held", counting)
+    entries = conf.sensitive_statistics(document, held, reads=queried)
+    assert len(entries) == 4
+    assert all(len(each["columns"]) == 30 for each in entries)
+    # one call for the query's unknown set and one for its reads: not one per column read
+    assert len(calls) <= 2 * 4
