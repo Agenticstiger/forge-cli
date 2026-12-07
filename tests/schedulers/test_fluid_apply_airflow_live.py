@@ -96,7 +96,7 @@ def test_every_snapshot_contract_loads_in_airflow(major: str, tmp_path: Path) ->
         for name, source in files.items():
             (folder / name).write_text(source, encoding="utf-8")
         product = fluid_apply.validate_id(contract["id"], kind="contract.id")
-        for dag in fluid_apply.scheduled_dags(contract):
+        for dag in fluid_apply.scheduled_dags(contract, env=env):
             dag_id = fluid_apply.dag_id_for(product, dag.key, env)
             expected[f"{case}:{dag_id}"] = _expected(dag, major)
     env_vars = {
