@@ -5186,11 +5186,12 @@ def _own_checked_groups(
     checked = [_check_group(statistic, group, rule, fractional_bits) for group in groups]
     verdicts = [verdict for verdict, _ in checked]
     if statistic.group_by is not None:
-        verdicts = _suppressed(statistic, verdicts, measured, rule, fractional_bits, cells)
+        seed = None
         if statistic.kind == "mean" and any(group.owners for group in groups):
-            verdicts = _with_keyless_withheld(
-                statistic, verdicts, measured, rule, fractional_bits, cells
-            )
+            seed = _keyless_withheld(statistic, measured, rule, fractional_bits, cells)
+        verdicts = _suppressed(
+            statistic, verdicts, measured, rule, fractional_bits, cells, seed=seed
+        )
     written: List[Dict[str, Any]] = []
     for group, verdict, (_, published) in zip(groups, verdicts, checked, strict=True):
         tally[verdict.status] += 1
@@ -5262,30 +5263,27 @@ def _published_edge_group(
     return published
 
 
-def _with_keyless_withheld(
+def _keyless_withheld(
     statistic: DeclaredStatistic,
-    verdicts: List[disclosure.Verdict],
     measured: MeasuredStatistic,
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
     cells: Optional[_LevelCells],
-) -> List[disclosure.Verdict]:
-    """*verdicts* of a keyed mean, with every group the same records withhold without a key.
+) -> List[bool]:
+    """Which groups of a keyed mean the same records withhold without a key.
 
-    A key only adds strictness, cell by cell: the complements are chosen again on the verdicts
-    of the records alone, and a group they withhold stays withheld, with the status it has
-    there, even where the keyed groups' own failures moved the choice to another group. A
-    keyed and an unkeyed profile of the same records then never differ by a published figure.
+    A key only adds strictness, cell by cell: the complements are chosen on the verdicts of the
+    records alone, and the groups they withhold start withheld in the keyed choice. That choice
+    then adds complements until the whole withheld set passes the keyed checks, so a keyed and
+    an unkeyed profile of the same records never differ by a published figure, and the groups
+    left out are never the difference of a withheld set that fails.
     """
     plain = [
         _check_group(statistic, group, rule, fractional_bits, keyless=True)[0]
         for group in measured.groups
     ]
     plain = _suppressed(statistic, plain, measured, rule, fractional_bits, cells, keyless=True)
-    return [
-        verdict if not verdict.published or each.published else each
-        for verdict, each in zip(verdicts, plain, strict=True)
-    ]
+    return [not verdict.published for verdict in plain]
 
 
 def _suppressed(
@@ -5296,8 +5294,12 @@ def _suppressed(
     fractional_bits: int,
     cells: Optional[_LevelCells] = None,
     keyless: bool = False,
+    seed: Optional[Sequence[bool]] = None,
 ) -> List[disclosure.Verdict]:
     """A grouped mean's or support's verdicts after secondary suppression.
+
+    A *seed* marks groups that start withheld (under ``D`` where their own check passed),
+    as a keyed mean's groups the records alone withhold are.
 
     The rows a ``groupBy`` null leaves out of every group are still in the column's
     ungrouped figures, so the published groups would give them back with the withheld
@@ -5328,9 +5330,20 @@ def _suppressed(
         and all(cells.counts.get(group.key) == group.k for group in groups)
     )
     if not counted or cells is None:
+        if seed is not None:
+            seeded = disclosure.Verdict(
+                disclosure.SECONDARY, "another group of the statistic is withheld"
+            )
+            verdicts = [
+                seeded if verdict.published and seed[at] else verdict
+                for at, verdict in enumerate(verdicts)
+            ]
         pooled = [*verdicts, *([hidden] if hidden is not None else [])]
         return list(disclosure.suppress_secondary(pooled))[: len(verdicts)]
-    held = [group.key not in cells.published for group in groups]
+    held = [
+        group.key not in cells.published or (seed is not None and seed[at])
+        for at, group in enumerate(groups)
+    ]
 
     def merged(positions: Sequence[int], with_hidden: bool) -> Optional[MeasuredGroup]:
         chosen = [groups[at] for at in positions]
