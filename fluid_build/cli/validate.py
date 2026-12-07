@@ -1414,6 +1414,7 @@ def _run_contract_rules(
         _privacy_check(validation_result, contract, args, logger)
         _distortion_family_check(validation_result, contract)
         _distortion_threat_check(validation_result, contract)
+        _distortion_levels_check(validation_result, contract)
         _distortion_rule_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
@@ -1533,6 +1534,48 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
                 "contributorKey and a wider band make scale and shift stronger, and permute "
                 "has neither"
             )
+    if notes:
+        _add_findings(
+            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+        )
+
+
+def _distortion_levels_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """One note for each ``permute`` rule on a column with fewer than three declared levels.
+
+    A landing refuses such a column (two levels have one permutation that moves both), so the
+    note names the column and says why. A note, not a warning: ``--strict`` does not fail on
+    it. It never names a level.
+    """
+    notes: List[str] = []
+    try:
+        from fluid_build.data_rules import _model
+        from fluid_build.distortion._apply import declared_levels
+
+        by_id = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
+    except Exception:  # noqa: BLE001 - a contract that cannot be read is reported elsewhere
+        return
+    for expose in _dict_exposes(contract):
+        found = by_id.get(expose.get("exposeId"))
+        if found is None:
+            continue
+        for rule in _masking_rule_list(expose):
+            if not isinstance(rule, dict) or rule.get("strategy") != "permute":
+                continue
+            column = rule.get("column")
+            if not isinstance(column, str):
+                continue
+            try:
+                count = len(declared_levels(found, column))
+            except Exception:  # noqa: BLE001 - the landing reports what it cannot read
+                continue
+            if count < 3:
+                notes.append(
+                    f"exposes[{expose.get('exposeId')}].policy.privacy.masking: permute on "
+                    f"column {column} has fewer than three declared levels, so a landing "
+                    "refuses it: a permutation of two levels has one form that moves both, "
+                    "known without the secret"
+                )
     if notes:
         _add_findings(
             validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"

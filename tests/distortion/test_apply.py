@@ -190,6 +190,15 @@ class TestRefusals:
             _plan(doc)
         assert "two levels" in str(err.value)
 
+    def test_the_two_level_refusal_names_the_column_and_no_level(self):
+        doc = _world.contract()
+        _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = "enum('basic','plus')"
+        with pytest.raises(_apply.DistortionRefused) as err:
+            _plan(doc)
+        text = str(err.value)
+        assert "account.plan_tier" in text
+        assert "basic" not in text and "plus" not in text
+
     def test_permute_on_three_levels_is_accepted(self):
         doc = _world.contract()
         _gym.expose(doc, "account")["contract"]["schema"][3][
@@ -421,3 +430,14 @@ class TestSentinelsAreComparedAsTypedValues:
         out = _by(_world.distort(con, _plan(doc))["club"])
         assert out[1][4] == dt.datetime(9999, 12, 31)
         assert out[2][4] != dt.datetime(2030, 1, 1, 8, 30)
+
+
+def test_the_landing_refusal_for_two_levels_names_the_column_and_no_level():
+    from fluid_build.build_runners import _masking
+
+    doc = _world.contract()
+    _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = "enum('basic','plus')"
+    with pytest.raises(_masking.MaskingPolicyError) as err:
+        _masking._distortion_plan(doc, "account", {"FLUID_DISTORTION_SECRET": "x" * 32})
+    text = str(err.value)
+    assert "plan_tier" in text and "basic" not in text and "plus" not in text

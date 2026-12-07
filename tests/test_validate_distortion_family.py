@@ -167,3 +167,54 @@ def test_strict_validate_of_a_valid_distortion_contract_exits_zero_and_prints_th
     out = capsys.readouterr()
     assert code == 0, out.out + out.err
     assert "casual reading" in out.out + out.err
+
+
+def _two_level_doc():
+    doc = copy.deepcopy(_gym.CONTRACT)
+    account = next(e for e in doc["exposes"] if e["exposeId"] == "account")
+    for column in account["contract"]["schema"]:
+        if column["name"] == "plan_tier":
+            column["type"] = "enum('basic','plus')"
+    return doc
+
+
+def _level_notes(doc):
+    from fluid_build.cli.validate import _distortion_levels_check
+
+    result = ValidationResult(True, [], [])
+    _distortion_levels_check(result, doc)
+    assert not result.warnings and not result.errors
+    return [n.message if hasattr(n, "message") else str(n) for n in result.notes]
+
+
+def test_a_permute_on_two_levels_gets_a_note_naming_the_column_and_no_value():
+    found = _level_notes(_two_level_doc())
+    assert len(found) == 1
+    assert "plan_tier" in found[0] and "fewer than three" in found[0]
+    assert "basic" not in found[0] and "plus" not in found[0]
+
+
+def test_a_permute_on_three_levels_gets_no_levels_note():
+    assert _level_notes(copy.deepcopy(_gym.CONTRACT)) == []
+
+
+@pytest.mark.parametrize("exposes", [5, None, "x"])
+def test_levels_check_survives_malformed_exposes(exposes):
+    doc = copy.deepcopy(_gym.CONTRACT)
+    doc["exposes"] = exposes
+    assert _level_notes(doc) == []
+
+
+def test_strict_validate_does_not_fail_on_the_levels_note(tmp_path, monkeypatch, capsys):
+    import yaml
+
+    from fluid_build.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    doc = _two_level_doc()
+    for expose in doc["exposes"]:
+        for rule in expose.get("policy", {}).get("privacy", {}).get("masking", []):
+            rule["params"] = {"family": "gym_family"}
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+    main(["validate", "contract.fluid.yaml", "--strict"])
+    assert "fewer than three" in capsys.readouterr().out
