@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.profiler import confidentiality, sources
 from fluid_build.util.inside_only import INSIDE_ONLY_KEY
@@ -416,6 +416,24 @@ def _check_types(contract: Mapping[str, Any], reads: Mapping[str, FrozenSet[str]
                     "declare",
                 )
             duckdb_type(types[name], f"{expose_id}.{name}")
+
+
+def check_loadable(
+    contract: Mapping[str, Any],
+    columns: Mapping[str, Iterable[str]],
+    prepared: Prepared,
+) -> None:
+    """Refuse, before any record is read, a column the distortion would load whose declared type
+    it cannot load: every column the profile reads of an expose the distortion reads, not only the
+    columns a rule moves."""
+    _check_types(
+        contract,
+        {
+            expose_id: frozenset(columns.get(expose_id, ()))
+            | prepared.reads.get(expose_id, frozenset())
+            for expose_id in prepared.order
+        },
+    )
 
 
 def _check_shifted_types(contract: Mapping[str, Any], targets: Sequence[Any]) -> None:

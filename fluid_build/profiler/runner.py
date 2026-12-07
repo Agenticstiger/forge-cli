@@ -1816,6 +1816,11 @@ class _ExactReads(_ReadsFrom):
         cwd: Optional[Path],
     ) -> List[sources.SourceColumns]:
         assert self.prepared is not None
+        distorted.check_loadable(
+            self.contract,
+            {exposed.expose_id: asked for exposed, asked in zip(exposes, names, strict=True)},
+            self.prepared,
+        )
         found: List[sources.SourceColumns] = []
         for exposed, asked in zip(exposes, names, strict=True):
             extra = sorted(self.prepared.reads.get(exposed.expose_id, frozenset()) - set(asked))
