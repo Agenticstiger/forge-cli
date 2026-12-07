@@ -164,7 +164,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     contract_path = validate_cli_path(args.contract, mode="read", file_type="contract")
     contract = load_contract_with_overlay(str(contract_path), None, logger)
     in_dir = Path(args.in_dir)
-    out_dir = Path(args.out_dir)
+    # The engine reads a backslash in a path as a separator, so the directory is named the
+    # way the engine names it: one form for the sandbox grant, the copy and the renames.
+    out_dir = Path(str(args.out_dir).replace("\\", "/"))
     if not in_dir.is_dir():
         raise _refusal("mask_input_missing", f"--in {in_dir} is not a directory")
     if out_dir.exists() and not out_dir.is_dir():

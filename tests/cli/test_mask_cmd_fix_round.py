@@ -253,3 +253,18 @@ class TestReportAndCounts:
         same = sum(1 for i in range(1, 21) if rows[i] == i // 3)
         assert entry["unchanged"] == same and same > 0
         assert set(entry) == {"column", "kind", "family", "unchanged"}
+
+
+class TestBackslashInThePath:
+    def test_a_backslash_in_the_output_directory_name_is_written_to(self, workspace, capsys):
+        assert _mask(out="masked\\run") == 0, capsys.readouterr().out
+        written = workspace / "masked" / "run"
+        assert (written / "masking.json").is_file()
+        con = duckdb.connect()
+        try:
+            read = lambda d: con.execute(  # noqa: E731
+                f"SELECT amount FROM read_parquet('{d}') ORDER BY 1"
+            ).fetchall()
+            assert read(written / "dues.parquet") != read(workspace / "records" / "dues.parquet")
+        finally:
+            con.close()
