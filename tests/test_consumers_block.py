@@ -203,9 +203,10 @@ def test_the_description_does_not_claim_present_tense_lineage_consumption():
     assert "they feed lineage terminal nodes" not in description
 
 
-def test_nothing_in_the_package_reads_the_key():
-    """The fact the description now admits. Delete this test in the same change
-    that implements the consumption — and restore the present tense."""
+def test_only_the_clearance_module_reads_the_key():
+    """The 0.7.6 description stays true because 0.7.6 refuses the two fields the 0.7.7 preview
+    adds (audience, clearance), and the one module that reads them is the clearance check.
+    Another reader means the description needs another look."""
     import re
     from pathlib import Path
 
@@ -218,4 +219,4 @@ def test_nothing_in_the_package_reads_the_key():
         for path in root.rglob("*.py")
         if reader.search(path.read_text(encoding="utf-8"))
     ]
-    assert hits == [], f"consumers now has a reader ({hits}) — update the schema description"
+    assert hits == ["policy/clearance.py"], f"consumers has other readers ({hits})"

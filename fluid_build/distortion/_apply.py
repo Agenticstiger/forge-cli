@@ -248,6 +248,7 @@ class DistortionPlan:
         landed: Optional[str] = None,
         environ: Optional[Mapping[str, str]] = None,
         keyring_get: Optional[Callable[[str], Optional[str]]] = None,
+        read_keys: bool = True,
     ) -> Optional["DistortionPlan"]:
         """The plan of ``contract``, or ``None`` when no expose declares a distortion rule.
 
@@ -256,6 +257,9 @@ class DistortionPlan:
         it refuses what that expose cannot keep (a summary over a distorted column, a
         per-contributor parameter shared with another expose). Raises
         :class:`DistortionError` for a rule that cannot be applied.
+
+        ``read_keys=False`` builds the plan from the contract's text alone: no secret is read
+        (or needed), so the plan names the columns the rules move but cannot draw a parameter.
         """
         from fluid_build.build_runners._masking import MaskingPolicyError
         from fluid_build.data_rules import _model
@@ -343,7 +347,7 @@ class DistortionPlan:
         _check_related(contract, doc, targets, entries, converted)
         _check_copies(contract, targets, entries)
         keys: Dict[SecretSource, DistortionKey] = {}
-        for t in targets.values():
+        for t in targets.values() if read_keys else ():
             if t.secret not in keys:
                 keys[t.secret] = read_key(t.secret, environ=environ, keyring_get=keyring_get)
 

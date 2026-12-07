@@ -180,6 +180,8 @@ _PREVIEW_FIELDS = {
     ("fields", "identifierFormat"): ("exposes", "the field's identifier formats"),
     ("fields", "placeholders"): ("exposes", "the field's placeholder values"),
     ("fields", "sharedAttribute"): ("exposes", "an attribute shared across exposes"),
+    ("consumers", "audience"): ("consumers", "who a consumer is, relative to the data's owner"),
+    ("consumers", "clearance"): ("consumers", "the classification a consumer is cleared to read"),
 }
 
 #: Top-level fields of the 0.7.7 preview: the object that holds them is the contract itself.
