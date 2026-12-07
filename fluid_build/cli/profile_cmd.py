@@ -930,10 +930,12 @@ def _review_path(
             raise _review_is_the_profile()
         _refuse_a_source(unresolved, given_sources)
         _check_path_as_written(target, unresolved)
+        _refuse_unwritable_review(unresolved)
     except OSError as exc:
         raise ProfileError(
             "profile_review_unusable",
             f"{unresolved} cannot be used: {exc.strerror or type(exc).__name__}",
+            _NO_RECORD_READ,
         ) from None
     if not unresolved.name.lower().endswith(INSIDE_ONLY_SUFFIX):
         raise ProfileError(
@@ -943,6 +945,37 @@ def _review_path(
             {"next": f"name it <something>{INSIDE_ONLY_SUFFIX} with --review-out"},
         )
     return unresolved
+
+
+_NO_RECORD_READ = {"read": "nothing: no record was read"}
+
+
+def _refuse_unwritable_review(target: Path) -> None:
+    """Refuse a review target that exists and is no regular file, or whose folder cannot be written.
+
+    Checked before any record is read, so a review that cannot be written is found while nothing
+    has been read and nothing written.
+    """
+    import os
+
+    from fluid_build.profiler.runner import ProfileError
+
+    if target.exists() and not target.is_file():
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{target} exists and is not a regular file, so the review cannot be written there",
+            {**_NO_RECORD_READ, "next": "remove it, or name another file with --review-out"},
+        )
+    folder = target.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    if not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{folder} is not a folder this process can write to, so the review cannot be "
+            "written there",
+            {**_NO_RECORD_READ, "next": "name a file in a writable folder with --review-out"},
+        )
 
 
 def _check_path_as_written(target: Path, unresolved: Path) -> None:
@@ -991,8 +1024,17 @@ def _write_review(path: Path, result: Any) -> None:
     """Write the owner-only review file: owner-only mode, atomically, never through a link."""
     from fluid_build.profiler import review
 
+    from fluid_build.profiler.runner import ProfileError
+
     assert result.distances is not None
-    _write(path, review.build(result.digest, result.distances.by_at))
+    try:
+        _write(path, review.build(result.digest, result.distances.by_at))
+    except ProfileError as exc:
+        raise ProfileError(
+            "profile_review_write_failed",
+            f"the profile was written and its review was not: {exc}",
+            {"written": "the profile only", "next": "name another file with --review-out"},
+        ) from None
 
 
 def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:

@@ -124,6 +124,45 @@ def test_a_review_out_beside_the_private_releases_flags_is_refused_before_readin
     assert not (workspace / "x.inside-review.json").exists()
 
 
+def test_a_review_target_that_is_a_folder_is_refused_before_reading(workspace, reads, capsys):
+    (workspace / "r.inside-review.json").mkdir()
+    assert _run("--tier", "coarse", "--out", "p.json", "--review-out", "r.inside-review.json") == 1
+    said = _said(capsys)
+    assert "profile_review_unusable" in said and "no record was read" in said
+    assert reads == [] and not (workspace / "p.json").exists()
+
+
+def test_a_default_review_target_that_is_a_folder_is_refused_before_reading(
+    workspace, reads, capsys
+):
+    (workspace / "p.inside-review.json").mkdir()
+    assert _run("--tier", "coarse", "--out", "p.json") == 1
+    said = _said(capsys)
+    assert "profile_review_unusable" in said and "no record was read" in said
+    assert reads == [] and not (workspace / "p.json").exists()
+
+
+def test_a_review_folder_that_cannot_be_written_is_refused_before_reading(
+    workspace, reads, capsys
+):
+    import os
+    import stat
+
+    if os.geteuid() == 0:
+        pytest.skip("a superuser writes anywhere")
+    shut = workspace / "shut"
+    shut.mkdir()
+    shut.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        args = ("--tier", "coarse", "--out", "p.json", "--review-out", "shut/r.inside-review.json")
+        assert _run(*args) == 1
+    finally:
+        shut.chmod(stat.S_IRWXU)
+    said = _said(capsys)
+    assert "profile_review_unusable" in said and "no record was read" in said
+    assert reads == [] and not (workspace / "p.json").exists()
+
+
 @pytest.mark.parametrize(
     "breakage", ["directory_at_the_path", "file_in_the_path", "read_only_parent"]
 )
