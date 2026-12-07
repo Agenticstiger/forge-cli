@@ -243,6 +243,12 @@ class TestStateList:
         assert runner.tofu_state_list("/wd", env={}) == []
 
 
+def _recorded(seen: dict, args: list) -> runner.TofuResult:
+    """A fake ``tofu`` that notes the arguments it was given and succeeds."""
+    seen.setdefault("args", args)
+    return runner.TofuResult(command="init", returncode=0, stdout="", stderr="", events=[])
+
+
 class TestS3Lockfile:
     """S3 state locks via ``-backend-config=use_lockfile=true`` at init (tofu >= 1.10)."""
 
@@ -255,7 +261,7 @@ class TestS3Lockfile:
         (tmp_path / "main.tf.json").write_text(_json.dumps(doc))
         seen = {}
         monkeypatch.setattr(runner, "tofu_version", lambda: version)
-        monkeypatch.setattr(runner, "_run", lambda args, **kw: seen.setdefault("args", args))
+        monkeypatch.setattr(runner, "_run", lambda args, **kw: _recorded(seen, args))
         runner.tofu_init(str(tmp_path), env={})
         return seen["args"]
 
@@ -312,7 +318,7 @@ class TestLockfileReconfigure:
             )
         seen = {}
         monkeypatch.setattr(runner, "tofu_version", lambda: (1, 12, 1))
-        monkeypatch.setattr(runner, "_run", lambda args, **kw: seen.setdefault("args", args))
+        monkeypatch.setattr(runner, "_run", lambda args, **kw: _recorded(seen, args))
         runner.tofu_init(str(tmp_path), env={})
         return seen["args"]
 
@@ -365,7 +371,7 @@ class TestLockfileOptOutOnKeptWorkdir:
         )
         seen = {}
         monkeypatch.setattr(runner, "tofu_version", lambda: version)
-        monkeypatch.setattr(runner, "_run", lambda args, **kw: seen.setdefault("args", args))
+        monkeypatch.setattr(runner, "_run", lambda args, **kw: _recorded(seen, args))
         runner.tofu_init(str(tmp_path), force_copy=force_copy, env={})
         return seen["args"]
 

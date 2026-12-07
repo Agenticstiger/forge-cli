@@ -23,9 +23,20 @@ import signal
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
 from .credentials import TOFU_WRAPPER_ENV_NAMES
+from .s3_endpoint import (
+    DEFAULT_REGION,
+    SWITCHES,
+    S3EndpointError,
+    changed_endpoint_error,
+    flags_for,
+    init_settings,
+    read_fingerprint,
+    s3_endpoint,
+    write_fingerprint,
+)
 
 # Per-command wall-clock cap. A hung ``tofu`` (e.g., an unauthenticated
 # interactive auth prompt that ``-input=false`` did not catch, or a cloud
@@ -233,25 +244,42 @@ def _run(
     )
 
 
-def _needs_reconfigure_for_lockfile(workdir: str, config: Mapping[str, Any]) -> bool:
-    """True when ``workdir`` was initialised on this same S3 state, without the lockfile.
-
-    Adding ``use_lockfile`` to a kept workdir changes its backend config, which
-    ``tofu init`` refuses without ``-reconfigure``. That is safe only when the
-    recorded backend is this one: the same bucket, key and region (compared when
-    the module names one), ``use_lockfile`` not already true. A recorded backend
-    that differs in any of them is left to tofu's own error, never repointed.
-    """
+def _same_store(
+    workdir: str, config: Mapping[str, Any], *, with_region: bool = True
+) -> Optional[Mapping[str, Any]]:
+    """The S3 backend config ``workdir`` recorded, when it is this module's own: the same
+    bucket and key, and the same region when the module names one (``with_region``). ``None``
+    for a workdir that recorded no backend, another kind, or another bucket, key or region."""
     from .state_migration import recorded_backend
 
     recorded = recorded_backend(Path(workdir))
     if not recorded or set(recorded) != {"s3"}:
-        return False
+        return None
     have = recorded["s3"] or {}
-    if have.get("use_lockfile") is True:
+    fields = ("bucket", "key") + (("region",) if with_region and config.get("region") else ())
+    return have if all(have.get(k) == config.get(k) for k in fields) else None
+
+
+def _needs_reconfigure(workdir: str, config: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool:
+    """True when ``workdir`` was initialised on this same S3 state with other values than the
+    ``-backend-config`` ones ``wanted`` (``use_lockfile``, the S3-compatible store's switches, a
+    default region), or still holds one of the switches or the default region that is no longer
+    passed (the environment now names a region).
+
+    A changed backend config is refused by ``tofu init`` without ``-reconfigure``. That is safe
+    only for the state this module names (:func:`_same_store`): a recorded backend that differs
+    in bucket, key or region is left to tofu's own error, never repointed.
+    """
+    have = _same_store(workdir, config)
+    if have is None:
         return False
-    fields = ("bucket", "key") + (("region",) if config.get("region") else ())
-    return all(have.get(k) == config.get(k) for k in fields)
+    if any(have.get(key) != value for key, value in wanted.items()):
+        return True
+    stale = [name for name, _ in SWITCHES if have.get(name) is True and name not in wanted]
+    default_region_dropped = (
+        have.get("region") == DEFAULT_REGION and not config.get("region") and "region" not in wanted
+    )
+    return bool(stale) or default_region_dropped
 
 
 def _drops_saved_lockfile(workdir: str, config: Mapping[str, Any]) -> bool:
@@ -261,71 +289,108 @@ def _drops_saved_lockfile(workdir: str, config: Mapping[str, Any]) -> bool:
     an opt-out (or a tofu we will not pass the flag to) needs ``-reconfigure`` to
     drop it. Same bucket and key, so no state moves.
     """
-    from .state_migration import recorded_backend
-
-    recorded = recorded_backend(Path(workdir))
-    if not recorded or set(recorded) != {"s3"}:
-        return False
-    have = recorded["s3"] or {}
-    return have.get("use_lockfile") is True and all(
-        have.get(k) == config.get(k) for k in ("bucket", "key")
-    )
+    have = _same_store(workdir, config, with_region=False)
+    return have is not None and have.get("use_lockfile") is True
 
 
-def _s3_lockfile_args(workdir: str, *, force_copy: bool = False) -> List[str]:
-    """``-backend-config=use_lockfile=true`` when the module's backend is S3.
+class _S3Init(NamedTuple):
+    """What an S3 backend adds to ``tofu init``."""
 
-    The flag is passed at init, not emitted into the module, so the module's
-    bytes (an adopter may keep them as golden files) do not change. Gated on
-    the installed tofu (>= 1.10) and switched off by ``FLUID_TOFU_S3_LOCKFILE=0``
-    for a role that cannot write the ``<key>.tflock`` object. ``-reconfigure``
-    rides along when a kept workdir recorded this state without the lockfile, and
-    when it saved the lockfile but the flag is no longer passed (so the opt-out
-    takes effect). Never with ``force_copy``: tofu lets ``-reconfigure`` win over
-    ``-force-copy`` and would silently skip the state copy.
-    """
+    args: List[str]
+    #: The module's backend is S3.
+    s3: bool = False
+    #: The custom endpoint this init is made against (:mod:`.s3_endpoint`), if any.
+    endpoint: Optional[str] = None
+    #: The state object (the module's bucket and key), for the endpoint record.
+    bucket: str = ""
+    key: str = ""
+
+
+def _module_s3_backend(workdir: str) -> Optional[Dict[str, Any]]:
     try:
         with open(os.path.join(workdir, "main.tf.json"), encoding="utf-8") as fh:
             backend = json.load(fh).get("terraform", {}).get("backend", {})
     except (OSError, ValueError, AttributeError):
-        return []
+        return None
     if not isinstance(backend, dict) or not isinstance(backend.get("s3"), dict):
-        return []
+        return None
+    return backend["s3"]
+
+
+def _lockfile_wanted() -> bool:
+    """Whether this init passes ``use_lockfile=true``: the installed tofu (>= 1.10) takes it
+    and ``FLUID_TOFU_S3_LOCKFILE`` has not switched it off, for a role that cannot write the
+    ``<key>.tflock`` object. An old or unreadable tofu is warned about."""
     if os.environ.get("FLUID_TOFU_S3_LOCKFILE", "").strip().lower() in ("0", "false", "no", "off"):
-        return _unlock_args(workdir, backend["s3"], force_copy)
+        return False
     version = tofu_version()
-    if version is None or version < _S3_LOCKFILE_MIN_VERSION:
-        if version is None:
-            reason = (
-                "the OpenTofu version could not be read, so the lock flag was skipped "
-                "rather than risk an unrecognised build failing init"
-            )
-        else:
-            reason = (
-                f"OpenTofu {'.'.join(str(p) for p in version)} predates 1.10, so two applies "
-                "on the same product can race. Upgrade OpenTofu to 1.10 or newer, "
-                "or run with --ensure-opentofu (pins a version that locks)"
-            )
-        logger.warning(
-            json.dumps(
-                {
-                    "event": "s3_state_unlocked",
-                    "tofu_version": ".".join(str(p) for p in version) if version else None,
-                    "message": f"S3 state is not locked: {reason}.",
-                }
-            )
+    if version is not None and version >= _S3_LOCKFILE_MIN_VERSION:
+        return True
+    if version is None:
+        reason = (
+            "the OpenTofu version could not be read, so the lock flag was skipped "
+            "rather than risk an unrecognised build failing init"
         )
-        return _unlock_args(workdir, backend["s3"], force_copy)
-    args = ["-backend-config=use_lockfile=true"]
-    if not force_copy and _needs_reconfigure_for_lockfile(workdir, backend["s3"]):
+    else:
+        reason = (
+            f"OpenTofu {'.'.join(str(p) for p in version)} predates 1.10, so two applies "
+            "on the same product can race. Upgrade OpenTofu to 1.10 or newer, "
+            "or run with --ensure-opentofu (pins a version that locks)"
+        )
+    logger.warning(
+        json.dumps(
+            {
+                "event": "s3_state_unlocked",
+                "tofu_version": ".".join(str(p) for p in version) if version else None,
+                "message": f"S3 state is not locked: {reason}.",
+            }
+        )
+    )
+    return False
+
+
+def _s3_backend_args(workdir: str, *, env: Mapping[str, str], force_copy: bool = False) -> _S3Init:
+    """What the module's S3 backend adds to ``tofu init``, as ``-backend-config`` flags.
+
+    They are passed at init, not emitted into the module, so the module's bytes (an adopter
+    may keep them as golden files) and the block ``iac/backend.py`` returns do not change:
+
+    * ``use_lockfile=true`` (tofu >= 1.10; switched off by ``FLUID_TOFU_S3_LOCKFILE=0`` for a
+      role that cannot write the ``<key>.tflock`` object);
+    * for a custom endpoint in ``env`` (:func:`.s3_endpoint.s3_endpoint`), the switches an
+      S3-compatible store needs and tofu has no environment variable for, and a default region.
+
+    ``-reconfigure`` rides along when a kept workdir recorded this state with other values, and
+    when it saved the lockfile but the flag is no longer passed (so the opt-out takes effect).
+    Never with ``force_copy``: tofu lets ``-reconfigure`` win over ``-force-copy`` and would
+    silently skip the state copy. A workdir whose state (this bucket and key) was initialised at
+    another endpoint refuses (:class:`.s3_endpoint.S3EndpointError`): the endpoint is not in the
+    recorded config, so tofu would take the same bucket and key at the new store and read an
+    empty state. The record names the bucket and key, so removing ``.terraform`` does not lift it.
+    """
+    config = _module_s3_backend(workdir)
+    if config is None:
+        return _S3Init([])
+    endpoint = s3_endpoint(env)
+    record = read_fingerprint(workdir)
+    if (
+        record is not None
+        and (record["bucket"], record["key"]) == (config.get("bucket"), config.get("key"))
+        and record["endpoint"] != (endpoint or "")
+    ):
+        raise changed_endpoint_error(record["endpoint"], endpoint)
+    lockfile = _lockfile_wanted()
+    wanted: Dict[str, Any] = {"use_lockfile": True} if lockfile else {}
+    wanted.update(init_settings(endpoint, config.get("region"), env))
+    args = flags_for(wanted)
+    if not force_copy and (
+        _needs_reconfigure(workdir, config, wanted)
+        or (not lockfile and _drops_saved_lockfile(workdir, config))
+    ):
         args.append("-reconfigure")
-    return args
-
-
-def _unlock_args(workdir: str, config: Mapping[str, Any], force_copy: bool) -> List[str]:
-    if not force_copy and _drops_saved_lockfile(workdir, config):
-        return ["-reconfigure"]
-    return []
+    return _S3Init(
+        args, True, endpoint, str(config.get("bucket") or ""), str(config.get("key") or "")
+    )
 
 
 def tofu_init(
@@ -350,17 +415,25 @@ def tofu_init(
     (opentofu.org/docs/cli/commands/init), so nothing is downloaded.
     """
     args = ["init", "-input=false", "-no-color"]
+    s3 = _S3Init([])
     if not backend:
         args.append("-backend=false")
     else:
-        args.extend(a for a in _s3_lockfile_args(workdir, force_copy=force_copy) if a not in args)
+        try:
+            s3 = _s3_backend_args(workdir, env=env, force_copy=force_copy)
+        except S3EndpointError as exc:
+            return TofuResult(command="init", returncode=2, stdout="", stderr=str(exc), events=[])
+        args.extend(a for a in s3.args if a not in args)
     if reconfigure and "-reconfigure" not in args:
         args.append("-reconfigure")
     if force_copy:
         args.append("-force-copy")
     if plugin_dir:
         args.append(f"-plugin-dir={plugin_dir}")
-    return _run(args, workdir=workdir, env=env, command="init")
+    result = _run(args, workdir=workdir, env=env, command="init")
+    if s3.s3 and result.ok:
+        write_fingerprint(workdir, s3.endpoint, s3.bucket, s3.key)
+    return result
 
 
 def tofu_state_pull(workdir: str, *, env: Mapping[str, str]) -> TofuResult:

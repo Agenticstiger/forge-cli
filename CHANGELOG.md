@@ -33,6 +33,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fluid apply --state-backend s3://...` works on an S3-compatible store.** OpenTofu's S3 backend
+  checks the caller against AWS STS, the region and the account, and addresses a bucket as
+  `<bucket>.<host>`, so `tofu init` failed against MinIO, Ceph or SeaweedFS whatever the
+  environment said: the four switches that turn that off (`use_path_style`,
+  `skip_credentials_validation`, `skip_region_validation`, `skip_requesting_account_id`) have no
+  environment variable and forge-cli never passed them. With `AWS_ENDPOINT_URL_S3` (else
+  `AWS_ENDPOINT_URL`) naming the store in your environment, `fluid apply`, `fluid diff` and
+  `fluid verify --state-drift` now pass them at `tofu init`, with a default region when nothing
+  names one; the endpoint itself stays in the environment, where OpenTofu reads it. Nothing else
+  switches them on: a lone `AWS_ENDPOINT_URL_GLUE`, an AWS host, or
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` leaves state on AWS S3 with its checks, and a project
+  `.env` cannot set the variables. The emitted module, and the backend block `fluid apply` writes,
+  are unchanged. An endpoint with credentials, a query or a fragment, or one that is not http(s),
+  is refused without being shown; `http` to a host that is not loopback warns. The apply's
+  workdir records the endpoint its state was initialised at (`s3-endpoint.json`): with the same
+  bucket and key under another endpoint, OpenTofu would read an empty state and plan every
+  resource as new, so `fluid` stops and says how to move the state; a workdir older than this
+  change adopts the endpoint it is given. `fluid doctor --contract <file> --live` looks at the state
+  bucket by path for such a store. Resources on real AWS S3 beside state on such a store need another route: the AWS
+  provider reads the same variable.
 - **One product deployed twice into one Databricks workspace no longer collides.** The owner alert
   was named after the product and the expose, the dbt job and the Lakeflow pipeline after the
   product and the build, and every deployment of a product uploaded its dbt project and pipeline
