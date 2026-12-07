@@ -326,6 +326,10 @@ class TestEnumLevelsOfAConstraint:
         assert self._levels("A|B|C") == ("A", "B", "C")
         assert self._levels("active | ended") == ("active", "ended")
 
+    def test_both_readings_of_a_mixed_constraint_are_levels(self):
+        assert set(self._levels("A|B, C")) == {"A|B", "C", "A", "B"}
+        assert set(self._levels("A,B | C")) == {"A", "B | C", "B", "C"}
+
     def test_a_quoted_level_holding_a_comma_stays_one_level(self):
         assert self._levels("'a, b', c") == ("a, b", "c")
 
@@ -342,6 +346,9 @@ class TestEnumLevelsOfAConstraint:
         column["validationRules"] = [{"type": "enum", "constraint": "A|B|C"}]
         levels, _values, _prefixes = vm._known(expose, "plan_tier")
         assert levels == ("A", "B", "C")
+        column["validationRules"] = [{"type": "enum", "constraint": "A|B, C"}]
+        levels, _values, _prefixes = vm._known(expose, "plan_tier")
+        assert {"A", "B", "C"} <= set(levels)
 
 
 class TestSentinelsAreComparedAsTypedValues:
