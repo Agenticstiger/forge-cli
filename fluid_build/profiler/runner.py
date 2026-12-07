@@ -1343,6 +1343,9 @@ def profile_exposes(
     # Records first, then measure: the profile of the distorted records is the one released. The
     # same profile of the records as they were, kept in memory, gives each figure of a scaled
     # column its band; the second run reads nothing again.
+    # every refusal of the opt-in is of the contract and the environment: it comes before the first
+    # read, and the second pass is handed what this one prepared (one secret read for the run)
+    prepared = _prepare_for_release(contract, exposes, rule, cwd)
     exact = _ExactReads(
         () if request is None else tuple((t.table, t.column, t.kind) for t in request.transforms)
     )
@@ -1362,7 +1365,7 @@ def profile_exposes(
     result = _profile_once(
         contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
         fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
-        timings=timings, strict=strict, release=release, reads_from=moved,
+        timings=timings, strict=strict, release=release, reads_from=moved, prepared=prepared,
     )  # fmt: skip
     found = moved.distances
     if review and found is not None:
@@ -1459,6 +1462,7 @@ def _profile_once(
     release: Optional[confidentiality.Release] = None,
     reads_from: Optional["_ReadsFrom"] = None,
     perturb: bool = True,
+    prepared: Optional[Dict[str, perturbed.ExposeOptIn]] = None,
 ) -> ProfileResult:
     """One profile of *exposes*, its records read from the sources, or from *reads_from*.
 
@@ -1516,8 +1520,10 @@ def _profile_once(
         )
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
-    perturbation = _prepare_perturbation(
-        declared_contract, exposes, contributor_keys, rule, cwd, perturb
+    perturbation = (
+        prepared
+        if prepared is not None and perturb
+        else _prepare_perturbation(declared_contract, exposes, contributor_keys, rule, cwd, perturb)
     )
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
@@ -1978,6 +1984,31 @@ def _profile_once(
         facts=fact_results,
         queries=query_results,
     )
+
+
+def _prepare_for_release(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    rule: disclosure.DisclosureRule,
+    cwd: Optional[Path],
+) -> Dict[str, perturbed.ExposeOptIn]:
+    """The opt-in of a release that reads its records twice, prepared before the first read.
+
+    The same refusals, on the same contract and rule, as :func:`_profile_once` makes when it
+    prepares the opt-in itself.
+    """
+    from fluid_build.profiler import policy as privacy
+
+    rules = privacy.policy_of(contract)
+    privacy.refuse_output_checked(rules)
+    rule = privacy.output_rule(rules, rule)
+    try:
+        keys = holding.declared_keys(
+            iter_exposes(dict(contract)), [each.expose_id for each in exposes]
+        )
+    except holding.HoldingRefused as exc:
+        raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
+    return _prepare_perturbation(contract, exposes, keys, rule, cwd, True)
 
 
 def _prepare_perturbation(

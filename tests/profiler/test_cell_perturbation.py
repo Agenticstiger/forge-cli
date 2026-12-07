@@ -2244,6 +2244,61 @@ def test_a_release_reads_the_secret_and_prepares_the_opt_in_once(tmp_path, monke
     assert len(prepared) == 1 and len(keys) == 1
 
 
+def _distorted(built: Dict[str, Any]) -> Dict[str, Any]:
+    """The contract, its exposes each with a masking rule that shifts a date (a distorted release)."""
+    for each in built["exposes"]:
+        each["policy"]["privacy"]["masking"] = [{"column": "paid_on", "strategy": "shift"}]
+        each["contract"]["schema"].append(
+            {"name": "paid_on", "type": "date", "sensitivity": "confidential"}
+        )
+    return built
+
+
+def _dated_file(tmp_path: Path) -> str:
+    rows = [
+        {**row, "paid_on": f"2026-0{1 + number % 5}-1{number % 9}"}
+        for number, row in enumerate(dues())
+    ]
+    return write(tmp_path, rows)
+
+
+def _dropping_the_key(built: Dict[str, Any]) -> Dict[str, Any]:
+    built["exposes"][0]["policy"]["privacy"].pop("contributorKey")
+    return built
+
+
+@pytest.mark.parametrize(
+    "build, event",
+    [
+        pytest.param(
+            lambda: _distorted(_bound(_suppress, {"path": "d.ndjson"})),
+            "profile_perturbation_invalid",
+            id="a-twin",
+        ),
+        pytest.param(
+            lambda: _dropping_the_key(_distorted(contract())),
+            "profile_perturbation_needs_contributor_key",
+            id="no-contributor-key",
+        ),
+    ],
+)
+@pytest.mark.parametrize("tier", [("distorted",), ("coarse", "distorted")])
+def test_a_distorted_release_is_refused_before_any_record_is_read(
+    tmp_path, no_reading, build, event, tier
+):
+    path = _dated_file(tmp_path)
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            build(),
+            [ExposeSource(EXPOSE, path)],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+            release=confidentiality.Release(tier, confidentiality.DEFAULT_COARSENING),
+        )
+    assert caught.value.event == event
+    assert caught.value.context["read"].startswith("nothing")
+
+
 def test_the_summaries_of_a_table_match_the_document_after_a_release_and_a_fallback(tmp_path):
     rules = [{"type": "range", "constraint": ">= -1000 AND <= 1000"}]
     released = profile(tmp_path, dues())
