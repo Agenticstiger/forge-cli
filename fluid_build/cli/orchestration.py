@@ -1002,8 +1002,10 @@ class FluidPlanGenerator:
         return RollbackStrategy.PHASE_COMPLETE
 
     def _generate_plan_metadata(self) -> Dict[str, Any]:
+        from ..util.contract import get_contract_version
+
         return {
-            "contract_version": self.contract.get("version", "unknown"),
+            "contract_version": get_contract_version(self.contract) or "unknown",
             "detected_providers": list(self.detected_providers),
             "environment": self.environment,
             "resource_count": len(self._extract_required_resources()),

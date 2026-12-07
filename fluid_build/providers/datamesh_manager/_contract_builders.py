@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping
 # ``customProperties`` key identically; see the stamp at the end of
 # ``_build_data_contract_odcs``.
 from fluid_build.providers.odcs.mappers.metadata import FLUID_PRODUCT_NAME_PROPERTY
+from fluid_build.util.contract import get_contract_version
 
 _STATUS_MAP: Dict[str, str] = {
     "draft": "draft",
@@ -87,7 +88,7 @@ def _build_data_contract_odcs(
         "kind": "DataContract",
         "id": contract_id,
         "name": product_name,
-        "version": meta.get("version", "1.0.0"),
+        "version": get_contract_version(fluid) or "1.0.0",
         "status": _STATUS_MAP.get(str(meta.get("status", "active")).lower(), "active"),
         "team": {
             "name": derive_team_id_fn(fluid),
@@ -316,7 +317,7 @@ def _build_data_contract_dcs(
         "id": contract_id,
         "info": {
             "title": meta.get("name") or fluid.get("name") or product_id,
-            "version": meta.get("version", "1.0.0"),
+            "version": get_contract_version(fluid) or "1.0.0",
             "description": meta.get("description") or fluid.get("description", ""),
             "owner": derive_team_id_fn(fluid),
         },

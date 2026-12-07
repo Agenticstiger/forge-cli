@@ -16,6 +16,7 @@ from fluid_build.util.contract import (
     get_expose_id,
     get_expose_kind,
     get_expose_location,
+    get_fluid_version,
     get_primary_build,
 )
 from fluid_build.util.cron import get_cron
@@ -98,10 +99,21 @@ class TestGetBuildEngine:
 
 class TestGetContractVersion:
     def test_present(self):
-        assert get_contract_version({"fluidVersion": "0.7.3"}) == "0.7.3"
+        assert get_contract_version({"version": "1.2.0"}) == "1.2.0"
+
+    def test_the_schema_version_is_not_the_contract_version(self):
+        assert get_contract_version({"fluidVersion": "0.7.3"}) is None
 
     def test_missing(self):
         assert get_contract_version({}) is None
+
+
+class TestGetFluidVersion:
+    def test_present(self):
+        assert get_fluid_version({"fluidVersion": "0.7.3"}) == "0.7.3"
+
+    def test_missing(self):
+        assert get_fluid_version({}) is None
 
 
 # ═══════════════════════════════════════════════════════════════════════

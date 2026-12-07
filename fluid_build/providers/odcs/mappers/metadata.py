@@ -19,6 +19,7 @@ from collections.abc import Mapping, MutableMapping
 from typing import Any, List
 
 from fluid_build.providers.base import ProviderError
+from fluid_build.util.contract import get_contract_version
 
 from .base import (
     ExportCtx,
@@ -117,7 +118,8 @@ def to_odcs(ctx: ExportCtx) -> None:
             "Expected one of: fluid['id'], fluid['contract']['id'], or fluid['metadata']['id']"
         )
 
-    odcs["version"] = fluid.get("_scoped_version") or metadata.get("version", "1.0.0")
+    # A port's own version wins for a per-port contract; otherwise the contract's.
+    odcs["version"] = fluid.get("_scoped_version") or get_contract_version(fluid) or "1.0.0"
     odcs["apiVersion"] = ctx.options.get("odcs_version") or ODCS_API_VERSION
     odcs["kind"] = ODCS_KIND
     odcs["id"] = contract_id
