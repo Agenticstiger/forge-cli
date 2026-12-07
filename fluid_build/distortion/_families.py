@@ -278,13 +278,16 @@ def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
 
 def copy_ties(contract: Mapping[str, Any]) -> List[Tuple[List[Member], str]]:
     """The groups of columns that hold one fact in more than one place, whatever their
-    classes: every relationship tie, and the columns that name one ``sharedAttribute``."""
+    classes: every relationship tie, and the columns that name one ``sharedAttribute``. A
+    declared column with no type class stays in its group, as a class of its own."""
     doc = _Contract(contract)
     out: List[Tuple[List[Member], str]] = []
     for members, why in _relationship_ties(doc) + _attribute_ties(doc):
         known: List[Member] = []
         for m in members:
-            if m in doc.classes and m not in known:
+            expose = doc.exposes.get(m.expose)
+            declared = expose is not None and m.column in expose.columns
+            if (m in doc.classes or declared) and m not in known:
                 known.append(m)
         if len(known) > 1:
             out.append((known, why))

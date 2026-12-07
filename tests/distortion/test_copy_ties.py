@@ -163,3 +163,12 @@ class TestFamilyLabelFromNamedRules:
         before = self._family(False)
         after = self._family(True)
         assert after.key == before.key and after.label == before.label == "loans.borrowed_on"
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+@pytest.mark.parametrize("joined_type", ["TIME", "BOOLEAN", "JSON", "INTERVAL", "BLOB"])
+def test_a_distorted_copy_tied_to_a_column_with_no_type_class_refuses(variant, joined_type):
+    doc = _world_of(variant, joined_type=joined_type)
+    for landed in (None, "loans"):
+        with pytest.raises(_apply.DistortionRefused, match="members.member_joined"):
+            _plan(doc, landed=landed)
