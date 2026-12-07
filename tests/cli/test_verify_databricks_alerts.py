@@ -23,7 +23,7 @@ from .test_verify_databricks import CONTRACT, StubWorkspace, verify
 pytestmark = pytest.mark.unit
 
 OWNER = "curator@library.example.org"
-NAME = "fluid dbx.fake.orders: orders data quality"
+NAME = "fluid main.sales.orders data quality"
 
 
 def _watched() -> Dict[str, Any]:

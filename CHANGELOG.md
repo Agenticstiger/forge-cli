@@ -33,6 +33,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One product deployed twice into one Databricks workspace no longer collides.** The owner alert
+  was named after the product and the expose, the dbt job and the Lakeflow pipeline after the
+  product and the build, and every deployment of a product uploaded its dbt project and pipeline
+  source into one folder. With a second deployment (a team's own schema, a blue and green copy, a
+  test schema beside a dev one) the second apply failed on the alert's name, left the table without
+  its alert, with a hint that blamed the recipient; `fluid verify` reported two jobs of one name;
+  and the second upload overwrote the first one's models. Each name now carries what the object
+  serves: the alert is `fluid <catalog>.<schema>.<table> data quality`, a job or a pipeline
+  `fluid <product> <build> (<catalog.schema>)` (a pipeline's target is its table), and the upload
+  folder is `/.fluid/<product>/<target>/<build>` (a job's catalog.schema, a pipeline's table). One module builds them
+  (`iac/providers/databricks_names.py`), the build runners and `fluid verify` say the same names,
+  and a name another alert already holds in the folder now gets its own hint. The state of an apply
+  is per product id, so two deployments that live side by side keep one workdir each
+  (`--workspace-dir`). **Upgrade:** from state an older forge-cli wrote, the next `fluid apply`
+  renames each alert, job and pipeline in place and replaces each upload folder (the provider's
+  path is ForceNew): the files are deleted and uploaded again, no table data is touched and
+  `--allow-data-loss` is not asked for. The empty `/.fluid/<product>/<build>` folder an older
+  apply made stays and can be deleted. Until that apply, `fluid verify` reports the alert and the
+  job as missing; it keeps no fallback for the old names, and neither does anything else that finds
+  them by name.
 - **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
   column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was
   accepted on a column of type `enum('a (b)', 'c, d')`. The lint now takes the levels from the type

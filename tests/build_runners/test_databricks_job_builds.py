@@ -33,7 +33,7 @@ from fluid_build.util.contract import is_databricks_job_build
 
 pytestmark = pytest.mark.unit
 
-JOB_LINE = "dbt runs in the Databricks workspace as job 'fluid sales.orders transform'"
+JOB_LINE = "dbt runs in the Databricks workspace as job 'fluid sales.orders transform (main.sales)'"
 
 
 def _build(
@@ -258,7 +258,7 @@ class TestRunBuilds:
         path = tmp_path / "contract.fluid.yaml"
         path.write_text(yaml.safe_dump(contract), encoding="utf-8")
         assert run_builds_from_args(_args(path), logging.getLogger("t")) == 0
-        assert "as job 'fluid finance.ledger nightly'" in _flat(capsys)
+        assert "as job 'fluid finance.ledger nightly (main.sales)'" in _flat(capsys)
 
     def test_two_databricks_job_builds_are_both_counted_outside_forge(
         self, tmp_path: Path, capsys: pytest.CaptureFixture, no_local_run: None
@@ -269,7 +269,8 @@ class TestRunBuilds:
         assert run_builds_from_args(_args(path), logging.getLogger("t")) == 0
         out = _flat(capsys)
         assert "Run outside forge-cli: 2" in out
-        assert "fluid sales.orders transform'" in out and "fluid sales.orders second'" in out
+        assert "fluid sales.orders transform (main.sales)'" in out
+        assert "fluid sales.orders second (main.sales)'" in out
 
     def test_a_local_dbt_build_is_still_dispatched_to_the_dbt_runner(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture

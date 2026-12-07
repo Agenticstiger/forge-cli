@@ -307,11 +307,12 @@ def run_job_build(
 
     ``jobs`` is :func:`jobs_in_state` of the apply that provisioned it.
     """
+    from fluid_build.iac.providers import databricks_names as names
     from fluid_build.iac.providers.databricks_jobs import job_build_id, job_product
 
     build_id = job_build_id(contract, build)
     product = job_product(contract)
-    name = f"fluid {product} {build_id}"
+    name = names.build_name(product, build_id, names.build_target(contract, build))
     full_refresh = (mode or "").strip().lower() in _REPLACE_MODES
     with_refresh = " with dbt build --full-refresh" if full_refresh else ""
     if dry_run:

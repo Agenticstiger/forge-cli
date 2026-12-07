@@ -16,8 +16,9 @@ SQL warehouse ``DATABRICKS_WAREHOUSE_ID`` names. No schema field is added
   local dbt project, found as the dbt runner finds it
   (``build_runners/dbt/runner.py::resolve_dbt_project_path``) and uploaded as
   ``databricks_workspace_file`` resources under the deploying identity's home,
-  ``<home>/.fluid/<product>/<build>/files``: the layout Databricks Asset Bundles
-  deploy to (``<home>/.bundle/<bundle>/<target>/files``). Only what dbt reads
+  ``<home>/.fluid/<product>/<catalog.schema>/<build>/files``: the layout Databricks
+  Asset Bundles deploy to (``<home>/.bundle/<bundle>/<target>/files``), so one
+  product deployed to two schemas keeps two folders (``databricks_names.py``). Only what dbt reads
   is uploaded (``dbt_project.yml``, the package and selector files, and the
   directories its ``*-paths`` keys name), never ``profiles.yml``, a hidden file
   or a symbolic link.
@@ -57,7 +58,7 @@ import json
 import os
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import (
     TYPE_CHECKING,
@@ -79,8 +80,9 @@ from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ...util.contract import builds_writing_expose, is_databricks_job_build
 from ...util.cron import unix_to_quartz
 from ..base import UnsupportedBindingError
-from ..naming import TofuExpr, digest_ident, safe_ident, tofu_ref, unique_ident
+from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
+from . import databricks_names as names
 from .databricks_dbt_tests import runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
 
@@ -929,6 +931,9 @@ class _Build:
     attribution: Mapping[str, str] = field(default_factory=dict)
     #: ``metadata.owner.email`` when it can receive mail: a job with no notifications emails it.
     owner_email: Optional[str] = None
+    #: The schema its job runs dbt in; known once the build's tables are (:func:`_target_table`),
+    #: and needed from there on by :attr:`name` and :attr:`root`.
+    target: Optional[names.Target] = None
 
     @property
     def key(self) -> str:
@@ -936,18 +941,18 @@ class _Build:
 
     @property
     def name(self) -> str:
-        return f"fluid {self.product} {self.build_id}"
+        return names.build_name(self.product, self.build_id, self.target)
 
     @property
     def root(self) -> str:
-        """Its uploaded project, below the applying identity's home: one folder per
-        product and build, never shared. Each id carries its digest
-        (``digest_ident``), since one identity may apply many contracts into one
-        home: ``sales.orders`` and ``sales-orders`` fold alike, and an id written
-        as another's folded form would otherwise land in its folder, where the
-        upload overwrites that product's models (the provider never reads a
-        file's content back, so its next plan would not notice)."""
-        return f"/.fluid/{digest_ident(self.product)}/{digest_ident(self.build_id)}/files"
+        """Its uploaded project, below the applying identity's home: one folder per product,
+        schema and build, never shared (``databricks_names.upload_root``). A second deployment
+        of the product, into another schema, would otherwise upload into the first one's folder
+        and overwrite its models (the provider never reads a file's content back, so its next
+        plan would not notice)."""
+        if self.target is None:
+            raise ValueError("a job's upload folder needs the schema it runs in")
+        return names.upload_root(self.product, self.build_id, self.target, "files")
 
 
 @dataclass(frozen=True)
@@ -1041,6 +1046,8 @@ def compile_dbt_jobs(
             source = _with_tests(contract, item, builds, tables, source, compiled.refusals)
         if len(compiled.refusals) == before and table is not None and source is not None:
             script = rebuild_script(build) if rebuild_script is not None else None
+            # Every table the build writes is in this schema (_target_table refused otherwise).
+            item = replace(item, target=names.Target(table.catalog, table.schema))
             _emit_job(compiled, item, table, settings, source, script)
     return compiled
 

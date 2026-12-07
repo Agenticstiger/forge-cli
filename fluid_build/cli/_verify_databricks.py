@@ -848,7 +848,8 @@ def _jobs_dimension(
                 {
                     "build": job.build_id,
                     "message": f"no job named {job.name!r} for build {job.build_id}: "
-                    "run fluid apply",
+                    "run fluid apply (it renames a job an older forge-cli named after the "
+                    "product alone)",
                 }
             )
         elif len(hits) == 1 and _paused(hits[0]) and (enforcement or {}).get("status") == "fail":
@@ -940,7 +941,8 @@ def _alerts_dimension(client: Any, expected: Sequence[Any]) -> Dict[str, Any]:
                 {
                     "alert": name,
                     "message": f"no alert named {name!r}",
-                    "action": "Run fluid apply. If the alert exists, the identity running fluid "
+                    "action": "Run fluid apply, which also renames an alert an older forge-cli "
+                    "named after the product. If the alert exists, the identity running fluid "
                     "verify cannot see it: share the alert with that identity",
                 }
             )

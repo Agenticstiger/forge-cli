@@ -131,9 +131,12 @@ def _report_databricks_job_build(
     ``_databricks_job_run.py``). Counted and recorded as
     :func:`_report_externally_run_build` counts a Flink job.
     """
+    from fluid_build.iac.providers import databricks_names as names
     from fluid_build.iac.providers.databricks_jobs import job_build_id, job_product
 
-    name = f"fluid {job_product(contract)} {job_build_id(contract, build)}"
+    name = names.build_name(
+        job_product(contract), job_build_id(contract, build), names.build_target(contract, build)
+    )
     if is_continuous_build(build):
         how = "continuously; Databricks keeps it running, so fluid apply starts no run of it."
     else:
@@ -191,7 +194,14 @@ def _lakeflow_build(
     build_id = build.get("id", "unknown")
     continuous = is_continuous_build(build)
     if databricks_pipelines is None:
-        product = contract.get("id") or contract.get("name") or "product"
+        from fluid_build.iac.providers import databricks_names as names
+        from fluid_build.iac.providers.databricks_jobs import job_build_id, job_product
+
+        name = names.build_name(
+            job_product(contract),
+            job_build_id(contract, build),
+            names.build_target(contract, build, table=True),
+        )
         how = (
             "continuously; Databricks keeps it running, so fluid apply starts no update of it."
             if continuous
@@ -200,7 +210,7 @@ def _lakeflow_build(
         )
         cprint(
             f"\n⏭️  Build '{build_id}' - runs in the Databricks workspace as Lakeflow pipeline "
-            f"'fluid {product} {build_id}' {how}",
+            f"'{name}' {how}",
             markup=False,
         )
         _record_run_elsewhere(build_id, report)

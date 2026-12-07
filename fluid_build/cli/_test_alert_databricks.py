@@ -144,7 +144,9 @@ def _after_results(check: Callable[..., str], contract: Mapping[str, Any], folde
 
 
 def display_name(product: str) -> str:
-    return f"fluid {product}: failed checks"
+    from fluid_build.iac.providers import databricks_names as names
+
+    return names.results_alert_name(product)
 
 
 def alert_query(table: Tuple[str, str, str], product: str) -> str:

@@ -55,7 +55,7 @@ pytestmark = [
 TABLE = "main.sales.orders"
 ROOT = (
     "/Users/fake-user@example.test/.fluid/"
-    f"{digest_ident('dbx.fake.orders')}/{digest_ident('dbt_daily')}/files"
+    f"{digest_ident('dbx.fake.orders')}/{digest_ident('main.sales')}/{digest_ident('dbt_daily')}/files"
 )
 GIT = "https://github.com/example-org/orders-dbt"
 
@@ -330,7 +330,7 @@ def test_amend_and_build_starts_the_job_this_apply_provisioned_and_waits(workspa
     assert run["body"]["queue"] == {"enabled": True}
     assert "dbt_commands" not in run["body"]
     assert run["polls"] == 3  # PENDING, RUNNING, then the end
-    name = "fluid dbx.fake.orders dbt_daily"
+    name = "fluid dbx.fake.orders dbt_daily (main.sales)"
     assert f"started run {run_id} of Databricks job '{name}' ({job_id})" in out
     assert f"run page: {fake.endpoint}/#job/{job_id}/run/{run_id}" in out
     assert "PENDING" in out and "RUNNING" in out and "TERMINATED SUCCESS" in out
