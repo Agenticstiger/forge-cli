@@ -327,9 +327,9 @@ class OdcsProvider(BaseProvider):
         if scoped_id:
             scoped["_scoped_id"] = scoped_id
         # The per-port contract is that port's contract, so it carries the port's
-        # version (the ODPS output port's ``version`` is the same field). FLUID has no
-        # product-level version, so without this every contract said 1.0.0 and a
-        # breaking change to a port went out under the version it broke.
+        # version (the ODPS output port's ``version`` is the same field) ahead of the
+        # contract's own version, which shows only for a port that states none.
+        # Otherwise a breaking change to a port would go out under the version it broke.
         expose_version = exposes[0].get("version")
         if expose_version not in (None, ""):
             scoped["_scoped_version"] = str(expose_version)

@@ -25,8 +25,8 @@ Names (§2.2), types (§2.3) and static scales (§2.4) of ``RFC-data-rules.md``:
   0 (a float, a decimal without ``(p,s)`` and a ``/`` have no static scale), and
   neither argument may be the NULL literal: it would give the call no type to
   check the other against, and the count's scale could not be known.
-- A string literal compared with a column that declares an enum is one of its
-  values, or one of the column's placeholders.
+- A string literal compared with a column that lists levels (its ``enum(...)`` type's
+  and its contract's enum rule) is one of them, or one of the column's placeholders.
 - Scales: a literal has its written scale and a column its declared one; ``+``
   and ``-`` take the larger, ``*`` the sum, ``ROUND(x, s)`` is ``s``, a date
   difference 0, ``CASE`` and ``COALESCE`` the largest of their value branches;
@@ -460,15 +460,16 @@ class _Checker:
 
     def _enum(self, t: _T, literal: n.Node) -> None:
         column = t.column
-        if column is None or not column.enum or not isinstance(literal, n.String):
+        if column is None or not isinstance(literal, n.String):
             return
-        if literal.value in column.enum or column.is_placeholder(literal.value):
+        levels = column.levels
+        if not levels or literal.value in column.level_set or column.is_placeholder(literal.value):
             return
-        values = write_enum_list(column.enum)
+        values = write_enum_list(levels)
         raise FluidSqlError(
             "enum-literal",
             f"'{literal.value}' is not one of {column.name}'s values ({values})"
-            + _hint(literal.value, list(column.enum)),
+            + _hint(literal.value, list(levels)),
             literal.pos,
         )
 

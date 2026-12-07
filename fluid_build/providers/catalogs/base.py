@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build.util.contract import get_contract_version
+
 #: The only classification a catalog may show to everyone. The FLUID schema's
 #: ``metadata.classification`` enum is ``public | internal | confidential |
 #: restricted`` and ``exposes[].policy.classification`` spells the same four
@@ -250,7 +252,7 @@ class BaseCatalogProvider(ABC):
             owner_email=owner.get("email", ""),
             layer=metadata.get("layer", "Bronze"),
             tags=metadata.get("tags", []),
-            version=contract.get("version", "1.0.0"),
+            version=get_contract_version(contract) or "1.0.0",
             platform=platform,
             location=location,
             schema=schema,

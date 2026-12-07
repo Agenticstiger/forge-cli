@@ -175,22 +175,39 @@ def metadata_keys_for(version: str) -> frozenset:
 
 
 @lru_cache(maxsize=None)
-def _metadata_declares(version: str, key: str) -> bool:
-    """Does this bundled FLUID schema declare ``metadata.<key>``?"""
+def _bundled_schema(version: str) -> Optional[Mapping[str, Any]]:
+    """The bundled FLUID schema for ``version``, or ``None`` when it cannot be read.
+
+    Cached: building the schema manager costs a few milliseconds a call.
+    """
     from fluid_build.schema_manager import FluidSchemaManager
 
     schema = FluidSchemaManager().get_schema(version, offline_only=True)
-    if not isinstance(schema, Mapping):
-        # A version we cannot read: assume the narrower answer. Bucketing a key
-        # the schema would have accepted is lossless (it exports verbatim from
-        # the bucket); writing one it rejects fails the whole contract.
-        return False
-    metadata = (schema.get("properties") or {}).get("metadata")
-    properties = metadata.get("properties") if isinstance(metadata, Mapping) else None
-    return isinstance(properties, Mapping) and key in properties
+    return schema if isinstance(schema, Mapping) else None
 
 
-@lru_cache(maxsize=None)
+def _declared_properties(version: str, *path: str) -> Optional[Mapping[str, Any]]:
+    """The ``properties`` of the schema block at ``path`` (the root for no path).
+
+    ``None`` for a version we cannot read, and for a block with no properties.
+    """
+    node: Any = _bundled_schema(version)
+    for step in path:
+        node = node.get(step) if isinstance(node, Mapping) else None
+    properties = node.get("properties") if isinstance(node, Mapping) else None
+    return properties if isinstance(properties, Mapping) else None
+
+
+def _metadata_declares(version: str, key: str) -> bool:
+    """Does this bundled FLUID schema declare ``metadata.<key>``?
+
+    A version we cannot read gets the narrower answer. Bucketing a key the schema
+    would have accepted is lossless (it exports verbatim from the bucket); writing
+    one it rejects fails the whole contract.
+    """
+    return key in (_declared_properties(version, "properties", "metadata") or {})
+
+
 def _def_declares(version: str, definition: str, key: str) -> bool:
     """Does this bundled FLUID schema declare ``$defs.<definition>.<key>``?
 
@@ -203,14 +220,60 @@ def _def_declares(version: str, definition: str, key: str) -> bool:
     contract its own validator rejects, while guessing "not declared" only
     routes the value to the pass-through the export already reads back.
     """
-    from fluid_build.schema_manager import FluidSchemaManager
+    return key in (_declared_properties(version, "$defs", definition) or {})
 
-    schema = FluidSchemaManager().get_schema(version, offline_only=True)
-    if not isinstance(schema, Mapping):
+
+def root_declares(version: str, key: str) -> bool:
+    """Does this bundled FLUID schema declare a root property ``<key>``?
+
+    The same narrow answer for a version we cannot read: the root is
+    ``additionalProperties: false``, so writing a key it does not declare fails
+    the whole contract, while bucketing one it does declare is lossless.
+    """
+    return key in (_declared_properties(version) or {})
+
+
+def root_version_fits(version: str, value: Any) -> bool:
+    """Would a root ``version`` of ``value`` pass this bundled FLUID schema?
+
+    False when the schema has no root ``version``, and when it has one and ``value`` is
+    not a string its definition accepts (a source document's own version may be free
+    text, such as a date). The definition is read from the schema, not restated.
+    """
+    if not root_declares(version, "version") or not isinstance(value, str):
         return False
-    block = (schema.get("$defs") or {}).get(definition)
-    properties = block.get("properties") if isinstance(block, Mapping) else None
-    return isinstance(properties, Mapping) and key in properties
+    schema = _bundled_schema(version) or {}
+    declared = schema["properties"]["version"]
+    ref = declared.get("$ref") if isinstance(declared, Mapping) else None
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        declared = (schema.get("$defs") or {}).get(ref.rsplit("/", 1)[-1])
+    pattern = declared.get("pattern") if isinstance(declared, Mapping) else None
+    if not isinstance(pattern, str) or not pattern:
+        return bool(value)
+    return re.fullmatch(pattern, value) is not None
+
+
+def place_version(
+    doc: Dict[str, Any],
+    bucket: Dict[str, Any],
+    declared_version: str,
+    version: Any,
+    restored: Any = None,
+) -> None:
+    """Put a source document's own version where the declared schema can hold it.
+
+    It goes to the root when the schema has a root ``version`` and the value suits it,
+    and to the round-trip bucket otherwise. A root version the document already
+    carried (``restored``, from the round-trip extras) wins when it fits: the source
+    version then only goes to the bucket.
+    """
+    if root_version_fits(declared_version, restored):
+        doc["version"] = restored
+    elif root_version_fits(declared_version, version):
+        doc["version"] = version
+        return
+    if version and version != restored:
+        bucket["version"] = version
 
 
 @lru_cache(maxsize=None)
@@ -315,9 +378,11 @@ def to_document(fluid: Mapping[str, Any], odcs: Mapping[str, Any]) -> Dict[str, 
     if odcs.get("status"):
         bucket["status"] = odcs["status"]
 
-    version = metadata.pop("version", None)
-    if version:
-        bucket["version"] = version
+    # The contract's own version has a root home only where the declared schema has
+    # one (and the value suits it); everywhere else it rides in the bucket.
+    place_version(
+        doc, bucket, str(doc["fluidVersion"]), metadata.pop("version", None), work.get("version")
+    )
 
     # Remaining non-FLUID metadata keys (tenant, dataProduct, ...) → bucket.
     # Asked per declared version, because ``team`` has a home only from 0.7.6:
@@ -500,16 +565,12 @@ _MIN_EXTENSIONS_VERSION = "0.7.3"
 @lru_cache(maxsize=None)
 def _supports_extensions(version: str) -> bool:
     """Does this bundled FLUID schema declare a root ``extensions`` property?"""
-    from fluid_build.schema_manager import FluidSchemaManager
-
-    schema = FluidSchemaManager().get_schema(version, offline_only=True)
-    if not isinstance(schema, Mapping):
+    if _bundled_schema(version) is None:
         # Unknown version: assume it can carry the bucket. Rewriting the version
         # of a schema we cannot reason about would be a guess, and dropping the
         # bucket would be silent loss.
         return True
-    properties = schema.get("properties")
-    return isinstance(properties, Mapping) and EXTENSIONS_KEY in properties
+    return EXTENSIONS_KEY in (_declared_properties(version) or {})
 
 
 def _normalize_owner(owner: Any, bucket: Dict[str, Any]) -> Dict[str, Any]:
@@ -757,8 +818,10 @@ def rehydrate(fluid: Mapping[str, Any]) -> Mapping[str, Any]:
         metadata[PASSTHROUGH_KEY] = dict(bucket["metadata"])
     if isinstance(bucket.get("metadata_extra"), Mapping):
         metadata.update(bucket["metadata_extra"])
-    if bucket.get("version"):
-        metadata["version"] = bucket["version"]
+    # The exporters read the root ``version``. The bucket's copy fills it in only while
+    # the root has none, so an edit to the root wins.
+    if bucket.get("version") and not work.get("version"):
+        work["version"] = str(bucket["version"])
 
     # Status: replay the source document's verbatim ODCS spelling only while it
     # still agrees with ``lifecycle.state``. The two vocabularies are not

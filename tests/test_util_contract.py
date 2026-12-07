@@ -19,6 +19,7 @@ from fluid_build.util.contract import (
     get_expose_id,
     get_expose_kind,
     get_expose_location,
+    get_fluid_version,
     get_owner,
     get_primary_build,
     slugify_identifier,
@@ -96,10 +97,16 @@ class TestGetBuildEngine:
 # ── simple getters ──────────────────────────────────────────────────
 class TestSimpleGetters:
     def test_contract_version(self):
-        assert get_contract_version({"fluidVersion": "0.7.3"}) == "0.7.3"
+        assert get_contract_version({"version": "1.2.0"}) == "1.2.0"
 
     def test_contract_version_empty(self):
         assert get_contract_version({}) is None
+
+    def test_fluid_version(self):
+        assert get_fluid_version({"fluidVersion": "0.7.3"}) == "0.7.3"
+
+    def test_fluid_version_empty(self):
+        assert get_fluid_version({}) is None
 
     def test_expose_contract(self):
         assert get_expose_contract({"contract": {"dq": []}}) == {"dq": []}

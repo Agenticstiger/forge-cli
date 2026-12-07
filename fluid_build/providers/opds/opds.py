@@ -45,6 +45,7 @@ from typing import Any, Dict, List, Optional, Union
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
 from fluid_build.util.contract import (
     consumes_to_canonical_ports,
+    get_contract_version,
     get_expose_binding,
     get_expose_contract,
     get_expose_id,
@@ -849,11 +850,9 @@ class OdpsProvider(BaseProvider):
 
     def _extract_version_info(self, contract: Mapping[str, Any]) -> str:
         """Extract version information from contract."""
-        # Try various version fields
-        version = (
-            _safe_get(contract, "metadata", "version")
-            or _safe_get(contract, "version")
-            or self._extract_version_from_id(contract.get("id", ""))
+        # The contract's own version first, then the one its id carries.
+        version = get_contract_version(contract) or self._extract_version_from_id(
+            contract.get("id", "")
         )
         return version or "1.0.0"
 
