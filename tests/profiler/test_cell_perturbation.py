@@ -3139,3 +3139,61 @@ def test_a_grouping_column_is_read_for_the_distorted_pass_too(tmp_path, tier):
     built, rows = _shifted_dates("string")
     result = profile(tmp_path, rows, built, bundle=False, release=_tier(tier), review=True)
     assert perturbed_entries(result)
+
+
+# -- a grouping column holds single values ---------------------------------------------------------
+
+
+def _group_typed(type_name: str) -> Dict[str, Any]:
+    built = contract(group_by=["zone"])
+    for each in built["exposes"][0]["contract"]["schema"]:
+        if each["name"] == "zone":
+            each["type"] = type_name
+    return built
+
+
+_STRUCTURED = [
+    "array<string>",
+    "ARRAY",
+    "string[]",
+    "json",
+    "jsonb",
+    "object",
+    "map<string,string>",
+    "struct<a:int>",
+    "variant",
+    "list<int>",
+]
+
+
+@pytest.mark.parametrize("type_name", _STRUCTURED)
+def test_a_grouping_column_of_a_structured_type_is_refused_before_reading(
+    tmp_path, no_reading, type_name
+):
+    built = _group_typed(type_name)
+    refused = _refused(tmp_path, built)
+    assert refused.event == "profile_perturbation_invalid"
+    assert "zone" in str(refused) and "groupBy" in str(refused)
+    reported = [message for _, message in perturbed.contract_refusals(built)]
+    assert reported == [str(refused)]
+
+
+@pytest.mark.parametrize("type_name", ["string", "integer", "date", "uuid", "decimal(10,2)"])
+def test_a_grouping_column_of_a_single_valued_type_is_accepted(type_name):
+    assert perturbed.contract_refusals(_group_typed(type_name)) == []
+
+
+def test_a_group_that_cannot_name_a_cell_falls_back_with_a_reason_and_no_value(tmp_path):
+    # a type the profile does not plan, so the lists reach the grouping unread
+    built = _group_typed("geography")
+    rows = [{**each, "zone": ["secret-place", str(n % 3)]} for n, each in enumerate(dues())]
+    result = profile_exposes(
+        built,
+        [ExposeSource(EXPOSE, write(tmp_path, rows))],
+        backend=_stats.load_backend(),
+        cwd=tmp_path,
+    )
+    ((what, why),) = [each for each in result.not_measured if "perturbation" in each[0]]
+    assert what == "dues.amount cell perturbation" and why == perturbed._NOT_SCALAR
+    assert "secret-place" not in json.dumps(result.document)
+    assert column(result)["metrics"]["sum"]["status"] != disclosure.FREE

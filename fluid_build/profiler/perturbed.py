@@ -306,14 +306,35 @@ def _group_by(
             f"{where}.groupBy names the columns of the grouping: one to {MOST_GROUP_COLUMNS} "
             "distinct columns of the expose, which sensitiveSums: perturb needs",
         )
-    declared = {name for name, _ in _declared_columns(expose)}
+    declared = dict(_declared_columns(expose))
     for name in raw:
         if name not in declared:
             raise PerturbationRefused(
                 "profile_perturbation_invalid",
                 f"{where}.groupBy names {name}, which is not a column the expose declares",
             )
+        if _holds_structures(declared[name]):
+            raise PerturbationRefused(
+                "profile_perturbation_invalid",
+                f"{where}.groupBy names {name}, whose type holds arrays or documents rather "
+                "than single values, which a grouping is not keyed on",
+            )
     return tuple(raw)
+
+
+#: The base names of the types whose values are lists or documents.
+_STRUCTURED_TYPES = frozenset(
+    "array list set json jsonb object map struct row record variant super".split()
+)
+
+
+def _holds_structures(type_name: Any) -> bool:
+    """Whether a declared type holds lists or documents (an array, a map, a document, a struct)."""
+    text = str(type_name or "").strip().lower()
+    if text.endswith("[]"):
+        return True
+    cut = min((at for at in (text.find("<"), text.find("(")) if at >= 0), default=len(text))
+    return text[:cut].strip() in _STRUCTURED_TYPES
 
 
 def _is_number_type(type_name: Any) -> bool:
@@ -814,6 +835,7 @@ _PERIODS = f"the monthly periods publish a sum of the column, {_ALL_SUMS}"
 _HELD_LEVEL = f"a group of the grouping is held back by the level histogram or a query, {_ALL_SUMS}"
 _NOT_LIFTED = f"the sum is withheld for a reason other than dominance, {_ALL_SUMS}"
 _NO_SCALE = f"the column's type states no scale, {_ALL_SUMS}"
+_NOT_SCALAR = f"a group of the grouping is not a single value, {_ALL_SUMS}"
 
 
 class DeclaredMean(NamedTuple):
@@ -1022,7 +1044,10 @@ def _column(
     cells = _Cells()
     members: Dict[holding.Key, Tuple[List[holding.Key], List[Fraction]]] = {}
     for at, value in zip(positions, exact, strict=True):
-        held_owners, held_values = members.setdefault(groups[at], ([], []))
+        try:
+            held_owners, held_values = members.setdefault(groups[at], ([], []))
+        except TypeError:  # a group made of a list or a document cannot name a cell
+            return fall(_NOT_SCALAR)
         held_owners.append(owners.keys[at])
         held_values.append(value)
     for group, (held_owners, held_values) in members.items():
