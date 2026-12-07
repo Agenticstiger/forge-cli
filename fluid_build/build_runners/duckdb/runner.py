@@ -1902,7 +1902,16 @@ def _enforce_late_arrival_split(
                         )
                 else:
                     con.execute(f"COPY __la_side TO {quoted_late} ({writer_func})")
-                con.execute(f"COPY __la_main TO {quoted_main} ({writer_func})")
+                if fmt in _SINK_READERS and not _is_remote_uri(str(main_path_obj)):
+                    # Same as the side file: a write that fails part way must not leave the
+                    # landed file truncated. (The lock on the main file is already held.)
+                    _commit_select(
+                        con, str(main_path_obj), fmt, "SELECT * FROM __la_main", ctx.run_id
+                    )
+                else:
+                    # A remote object is replaced whole by the store or not at all, so there
+                    # is no partial file to leave.
+                    con.execute(f"COPY __la_main TO {quoted_main} ({writer_func})")
                 results[stream_name] = counts
                 LOG.info(
                     "late_arrival_split: stream=%s on_time=%d late=%d side_output=%s",
@@ -2529,6 +2538,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         con, out_path, sink_format, landed_sel, run_id=ctx.run_id
                     )
                 else:
+                    # Not through a temp file: a remote object is replaced whole by the store
+                    # or not at all, and a partitioned write is a directory of files that no
+                    # single rename can swap. DuckDB 2.0 removes what a failed COPY had begun
+                    # to write (pinned for a partitioned distortion refusal in
+                    # tests/build_runners/test_duckdb_partitioned_distortion_refusal.py).
                     written = first_row(con.execute(copy_sql))
                 if partitioned is not None:
                     _refuse_null_partitions(con, ctx, out_path, partitioned, sink_format)
