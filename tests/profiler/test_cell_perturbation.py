@@ -3074,3 +3074,26 @@ def test_a_wide_decimal_column_is_released_whatever_the_callers_decimal_context(
     assert perturbed_entries(result)
     assert column(result)["metrics"]["sum"]["status"] == disclosure.FREE
     assert result.document["tables"][EXPOSE]["columns"]["amount"]["metrics"]["sum"]["value"]
+
+
+# -- the output rule must leave the noise room for either sign of a dominated cell ----------------
+
+
+def test_a_rule_whose_noise_the_audit_would_send_back_is_refused_before_reading(
+    tmp_path, no_reading
+):
+    wide = replace(RULE, dominance_k="0.99", p_ratio="0.25", dominance_n=1)
+    with pytest.raises(ProfileError) as caught:
+        profile(tmp_path, dues(), rule=wide)
+    assert caught.value.event == "profile_perturbation_invalid"
+    assert "no room" in str(caught.value)
+    assert caught.value.context["read"].startswith("nothing")
+
+
+def test_a_rule_that_leaves_room_is_released_under_any_secret(tmp_path, monkeypatch):
+    tight = replace(RULE, dominance_k="0.99", p_ratio="0.11", dominance_n=1)
+    for number in range(8):
+        monkeypatch.setenv(SECRET_ENV, f"another-secret-{number}-0123456789abcdefghijklmn")
+        result = profile(tmp_path, dues(), rule=tight)
+        assert perturbed_entries(result), number
+        assert column(result)["metrics"]["sum"]["status"] == disclosure.FREE

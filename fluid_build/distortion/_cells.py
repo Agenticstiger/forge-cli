@@ -35,8 +35,9 @@ has mean 0. A dominated cell's sign and ``|w|`` are keyed on the cell's own iden
 of its group's value) and on its largest unit alone, so they hold
 while the other units come and go, whichever unit is second, and two cells never share a draw
 because they share their largest units. The sum is rounded to the column's scale, half away
-from zero. When the rule leaves no room (``1 - p * (C_NEG + K)`` not above 0) a dominated cell
-is not perturbed, and the grouping falls back whole.
+from zero. When the rule leaves no room (:func:`has_room`: the noise must stay below the cell for
+either sign and its inversion must be ``p * x1`` wide, which holds for a p-ratio up to about 0.11
+at the default table) a dominated cell is not perturbed, and the grouping falls back whole.
 
 **Grouping.** The cells of one grouping are released together. If any cell is withheld the
 grouping falls back whole. Otherwise its total is the exact sum of the released cells and gets
@@ -84,6 +85,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from fractions import Fraction
+from functools import lru_cache
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from fluid_build.profiler.disclosure import (
@@ -279,14 +281,49 @@ def negative_constant(rule: DisclosureRule) -> Fraction:
     return 1 + reach(rule) / rule.p
 
 
-def has_room(rule: DisclosureRule) -> bool:
-    """Whether the rule leaves room for a dominated cell's noise: ``1 - p * (C_NEG + K) > 0``.
+@lru_cache(maxsize=8)
+def table_span(hole: Decimal = DEFAULT_HOLE) -> Tuple[Fraction, Fraction]:
+    """The smallest and the largest magnitude a table of this hole holds.
 
-    A rule with a dominance share or a p-ratio of 0 leaves none.
+    The magnitudes do not depend on the secret (it only orders the rows), so the range is known
+    before any key is: it is what :attr:`NoiseTable.span` is, for a rule to be checked against
+    before a secret is looked up.
+    """
+    magnitudes = _magnitudes(Decimal(hole))
+    return min(magnitudes), max(magnitudes)
+
+
+def has_room(rule: DisclosureRule, span: Optional[Tuple[Fraction, Fraction]] = None) -> bool:
+    """Whether a dominated cell of the rule can be perturbed, for either sign, and clear the audit.
+
+    A rule with a dominance share or a p-ratio of 0 leaves no room. Otherwise a dominated cell's
+    figure is ``x1 * D(a)`` over what the reader knows, with ``D(a) = 1 + s * p * (C_s + K * a)``
+    and ``a`` a magnitude of the table (``lo`` to ``hi``, *span*; the default table's if left
+    out). It clears the audit (:func:`_inversion_clears`) when ``D`` stays above 0 and the
+    inversion is ``p * x1`` wide, that is ``D(a) * K * (hi - lo) >= D(lo) * D(hi)``. ``D`` is
+    smallest at ``lo`` for the positive sign and at ``hi`` for the negative one, so the rule
+    leaves room when all of these hold:
+
+    - ``1 - p * (C_NEG + K * hi) > 0`` (and the same with ``1`` for ``hi``, as before);
+    - ``K * (hi - lo) >= 1 + p * (C_POS + K * hi)`` (the positive sign);
+    - ``K * (hi - lo) >= 1 - p * (C_NEG + K * lo)`` (the negative sign).
+
+    A rule that passes is never sent back by the width check of the audit for want of room (the
+    rounding of a figure to the column's scale is not in this algebra), and one that fails is
+    refused before any record is read.
     """
     if rule.k <= 0 or rule.p <= 0:
         return False
-    return bool(1 - rule.p * (negative_constant(rule) + DOMINATED_SPREAD) > 0)
+    low, high = table_span() if span is None else span
+    constant = negative_constant(rule)
+    spread = DOMINATED_SPREAD * (high - low)
+    clear = rule.p * (constant + DOMINATED_SPREAD)
+    return bool(
+        1 - clear > 0
+        and 1 - rule.p * (constant + DOMINATED_SPREAD * high) > 0
+        and spread >= 1 + rule.p * (C_POS + DOMINATED_SPREAD * high)
+        and spread >= 1 - rule.p * (constant + DOMINATED_SPREAD * low)
+    )
 
 
 def negative_share(rule: DisclosureRule, table: NoiseTable) -> Fraction:
@@ -333,7 +370,7 @@ def perturb_cell(
         return PerturbedCell(round_half_away(total + noise, scale), False)
     if unit_keys is None or len(unit_keys) != len(totals):
         raise ValueError("a dominated cell needs one unit key for each of its units")
-    if not has_room(rule):
+    if not has_room(rule, table.span):
         return _withheld(AUDIT_FAILED)
     ranked = sorted(zip(totals, unit_keys, strict=True), reverse=True)
     uniform, magnitude = table.top_draw(identity, ranked[0][1], rule_text(rule))

@@ -172,7 +172,7 @@ def test_table_lookups_use_the_top_twelve_bits(table_a: NoiseTable) -> None:
 
 
 def test_a_dominated_cells_draw_is_keyed_on_the_rule(table_a: NoiseTable) -> None:
-    other = DisclosureRule(**{**RULE.__dict__, "p_ratio": "0.12"})
+    other = DisclosureRule(**{**RULE.__dict__, "p_ratio": "0.11"})
     assert _cells.rule_text(RULE) != _cells.rule_text(other)
     assert table_a.top_draw("g", 9, _cells.rule_text(RULE)) != table_a.top_draw(
         "g", 9, _cells.rule_text(other)
@@ -422,6 +422,69 @@ def test_a_rule_without_room_for_the_noise_withholds_a_dominated_cell(
     keys = _keys(len(BIG), 9)
     res = perturb_cell(BIG, table_a, cell_key(keys), wide, DEFAULT_BASE, 0, keys)
     assert res.withheld and res.reason == AUDIT_FAILED
+
+
+def _dominated_inversions(rule: DisclosureRule, table: NoiseTable, seeds: int) -> List[bool]:
+    """Whether the inversion of each of *seeds* dominated cells under *rule* is ``p * x1`` wide."""
+    totals = [Fraction(10**6), Fraction(10**3)] + [Fraction(100)] * 10
+    found: List[bool] = []
+    for seed in range(seeds):
+        keys = _keys(len(totals), seed)
+        released = perturb_cell(totals, table, 0, rule, DEFAULT_BASE, 8, keys, f"g{seed}")
+        assert not released.withheld and released.sign != 0
+        x1, x2, rest, dominated = _cells._measure(totals, rule)
+        assert dominated
+        cell = AuditCell(Fraction(released.value), x1, x2, True, rest, released.sign)
+        found.append(_cells._inversion_clears(cell, rule, table.span))
+    return found
+
+
+def test_a_rule_that_leaves_room_never_fails_the_width_check_for_either_sign(
+    table_a: NoiseTable,
+) -> None:
+    accepted = [
+        _with(f"0.{each:02d}", k, n)
+        for each in range(1, 31)
+        for k in ("0.8", "0.9", "0.99")
+        for n in (1, 2, 3)
+        if has_room(_with(f"0.{each:02d}", k, n))
+    ]
+    assert any(rule.p == Fraction(11, 100) for rule in accepted)
+    assert not any(rule.p >= Fraction(12, 100) for rule in accepted)
+    for rule in accepted:
+        assert all(_dominated_inversions(rule, table_a, 120)), rule
+    # both signs were drawn
+    signs = {
+        perturb_cell(
+            [Fraction(10**6), Fraction(10**3)] + [Fraction(100)] * 10,
+            table_a, 0, accepted[0], DEFAULT_BASE, 8, _keys(12, seed), f"g{seed}",
+        ).sign
+        for seed in range(40)
+    }  # fmt: skip
+    assert signs == {1, -1}
+
+
+@pytest.mark.parametrize(
+    "rule", [_with("0.25", "0.99", 1), _with("0.15", "0.99", 1), _with("0.12", "0.9", 2)]
+)
+def test_a_rule_the_width_check_would_send_back_is_refused_before_a_read(
+    table_a: NoiseTable, rule: DisclosureRule, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not has_room(rule)
+    assert has_room(RULE)
+    # the noise itself fits under the cell for such a rule (the room the check used to ask for)
+    assert 1 - rule.p * (negative_constant(rule) + DOMINATED_SPREAD) > 0
+    # and the refusal is for a reason: with the gate open, some of its cells fail the width check
+    monkeypatch.setattr(_cells, "has_room", lambda *_args, **_kwargs: True)
+    assert not all(_dominated_inversions(rule, table_a, 120))
+
+
+def test_the_room_of_a_rule_is_the_same_for_every_secret(
+    table_a: NoiseTable, table_b: NoiseTable
+) -> None:
+    assert table_a.span == table_b.span == _cells.table_span()
+    for rule in (RULE, _with("0.11", "0.9", 2), _with("0.12", "0.9", 2)):
+        assert has_room(rule) == has_room(rule, table_a.span) == has_room(rule, table_b.span)
 
 
 def _inversion_intervals(table: NoiseTable, count: int = 6000) -> dict:
