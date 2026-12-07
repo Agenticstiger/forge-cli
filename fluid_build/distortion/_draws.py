@@ -26,8 +26,9 @@ contributor moves by the same number of days.
 
 **Permute.** The declared levels in canonical order (NFC, by code point) map, position by
 position, to the same levels sorted by their keyed parameter: a uniform keyed permutation.
-It is not forced to move every level, because a two-level column would then always swap and
-its mapping would be known.
+A draw that leaves every level where it was is replaced by the next draw, so a column never
+lands as it was. A permutation of two levels has one such form, the swap, known without the
+secret, so the plan refuses ``permute`` on a column with fewer than three levels.
 
 Borrowed: the mirrored triangular fuzz factor, fixed per employer and shared by all its
 establishments, is the noise infusion of the US Census Bureau's Quarterly Workforce
@@ -151,7 +152,8 @@ def permutation(key: DistortionKey, family: str, levels: Sequence[str]) -> Dict[
 
     Never the identity: a draw that leaves every level where it was is replaced by the next
     deterministic draw, so a permuted column never lands as it was. One level has no other
-    permutation and is refused.
+    permutation and is refused. Two levels have only the swap, so a plan never permutes them
+    (``DistortionPlan.build`` refuses a column with fewer than three levels).
     """
     canonical = sorted({_nfc(str(level)) for level in levels})
     if len(canonical) != len(levels):

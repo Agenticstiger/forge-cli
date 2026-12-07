@@ -1046,12 +1046,19 @@ def _rule_levels(column: Mapping[str, Any]) -> List[str]:
 
 def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
     """The declared levels of a column ``permute`` relabels. Refuses a column with fewer
-    than two."""
+    than three: two levels have one permutation that moves both, so the mapping would be the
+    swap, known without the secret."""
     levels = declared_levels(expose, req.column)
     if len(levels) < 2:
         raise DistortionRefused(
             f"{expose.expose_id}.{req.column} has no declared levels to permute: declare it "
-            "enum('a', 'b', ...) or give it a validationRules enum with at least two levels"
+            "enum('a', 'b', 'c', ...) or give it a validationRules enum with at least three levels"
+        )
+    if len(levels) < 3:
+        raise DistortionRefused(
+            f"{expose.expose_id}.{req.column} declares only two levels, and a permutation of two "
+            "levels has one form that moves both (the swap), known without the secret: "
+            "permute needs at least three levels"
         )
     return levels
 

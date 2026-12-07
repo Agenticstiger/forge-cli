@@ -183,6 +183,20 @@ class TestRefusals:
         with pytest.raises(_apply.DistortionRefused, match="plan_tier"):
             _plan(doc)
 
+    def test_permute_on_two_levels_is_refused_with_a_named_reason(self):
+        doc = _world.contract()
+        _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = "enum('basic','plus')"
+        with pytest.raises(_apply.DistortionRefused, match="plan_tier") as err:
+            _plan(doc)
+        assert "two levels" in str(err.value)
+
+    def test_permute_on_three_levels_is_accepted(self):
+        doc = _world.contract()
+        _gym.expose(doc, "account")["contract"]["schema"][3][
+            "type"
+        ] = "enum('basic','plus','family')"
+        assert _plan(doc) is not None
+
     def test_scale_on_a_wide_decimal_is_refused(self):
         doc = _world.contract()
         _gym.expose(doc, "dues")["contract"]["schema"][5]["type"] = "DECIMAL(30,2)"
