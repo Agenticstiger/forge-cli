@@ -18,7 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never from the contract. The secret must be at least 32 bytes and is stretched with scrypt
   before any parameter is derived; the scrypt step sees the secret alone. The contract's product
   `id` enters the key of every family, named or derived, and the contributor parts, so two
-  products that share a secret still draw different parameters. Columns the contract's rules relate share one parameter, so a
+  products with different ids that share a secret draw different parameters. A distortion refuses,
+  before any read or write, a contract whose `id` is missing, empty or not a string. The id is
+  NFC-normalised; changing its case or spelling re-keys every parameter, and two products that
+  state the same id share their parameters by design. Columns the contract's rules relate share one parameter, so a
   derived total still follows its inputs, a summary still sums its rows and every date order
   holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
   gives every contributor its own factor. The DuckDB runner applies the rules at landing and

@@ -102,6 +102,20 @@ class DistortionRefused(DistortionError):
     code = "distortion_refused"
 
 
+def _require_product_id(contract: Mapping[str, Any]) -> None:
+    """Refuse a contract whose product ``id`` is missing, empty or not a string.
+
+    Every parameter is drawn from the id, so a contract without one would share its parameters
+    with every other contract that lacks one. The message names the field, never a value.
+    """
+    raw = contract.get("id")
+    if not isinstance(raw, str) or not raw.strip():
+        raise DistortionRefused(
+            "the contract has no product `id` that is a non-empty string; distortion parameters "
+            "are drawn from it, so nothing was read or written"
+        )
+
+
 def _q(name: str) -> str:
     """A DuckDB identifier, quoted by the repository's one quoting helper."""
     return quote_identifier_for("duckdb", name)
@@ -257,6 +271,7 @@ class DistortionPlan:
             if landed is None or _declares_distortion(contract, landed):
                 raise
             return None
+        _require_product_id(contract)
         for req in requests:
             _check_declared(doc[req.expose], req)
         families = resolve(contract, requests)
