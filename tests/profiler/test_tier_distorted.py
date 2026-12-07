@@ -773,6 +773,47 @@ def test_the_review_file_cannot_be_the_profile(workspace, capsys):
     assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
 
 
+def test_the_review_file_cannot_be_the_profile_under_another_case(workspace, capsys):
+    (workspace / "dues.ndjson").unlink()
+    assert _run("--tier", "distorted", "--out", "p.json", "--review-out", "P.json") == 1
+    assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
+    assert not (workspace / "p.json").exists()
+
+
+def test_the_review_file_cannot_be_the_profile_through_a_directory_of_another_case(
+    workspace, capsys
+):
+    (workspace / "Out").mkdir()
+    (workspace / "dues.ndjson").unlink()
+    assert _run("--tier", "distorted", "--out", "Out/p.json", "--review-out", "out/p.json") == 1
+    assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
+
+
+def test_two_paths_name_one_file_by_case_and_by_identity(tmp_path):
+    from fluid_build.cli.profile_cmd import _one_file
+
+    (tmp_path / "a.json").write_text("{}")
+    (tmp_path / "b.json").hardlink_to(tmp_path / "a.json")
+    assert _one_file(tmp_path / "a.json", tmp_path / "A.JSON")
+    assert _one_file(tmp_path / "a.json", tmp_path / "b.json")
+    assert not _one_file(tmp_path / "a.json", tmp_path / "c.json")
+
+
+def test_a_review_path_that_cannot_be_resolved_is_a_named_refusal(workspace, capsys, monkeypatch):
+    from fluid_build.cli import profile_cmd
+
+    (workspace / "dues.ndjson").unlink()
+
+    def broken(first, second):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(profile_cmd, "_one_file", broken)
+    assert _run("--tier", "distorted", "--out", "p.json", "--review-out", "r.json") == 1
+    text = " ".join(capsys.readouterr().out.split())
+    assert "profile_review_unusable" in text
+    assert "Traceback" not in text
+
+
 def test_the_review_file_holds_no_byte_of_the_profile_and_the_profile_none_of_the_review(
     workspace,
 ):

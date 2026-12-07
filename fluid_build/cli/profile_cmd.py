@@ -762,20 +762,39 @@ def _review_path(
     name = out.name[: -len(".json")] if out.name.endswith(".json") else out.name
     target = Path(given) if given else out.with_name(f"{name}{INSIDE_ONLY_SUFFIX}")
     unresolved = target if target.is_absolute() else Path.cwd() / target
-    if unresolved.is_symlink():
+    try:
+        if unresolved.is_symlink():
+            raise ProfileError(
+                "profile_review_is_a_link",
+                f"{unresolved} is a symbolic link",
+                {"next": "remove the link, or name another file with --review-out"},
+            )
+        if _one_file(unresolved, out):
+            raise ProfileError(
+                "profile_review_is_the_profile",
+                "the review file and the profile are one file",
+                {"next": "name another file with --review-out"},
+            )
+        _refuse_a_source(unresolved, given_sources)
+    except OSError as exc:
         raise ProfileError(
-            "profile_review_is_a_link",
-            f"{unresolved} is a symbolic link",
-            {"next": "remove the link, or name another file with --review-out"},
-        )
-    if unresolved == out or (unresolved.exists() and out.exists() and unresolved.samefile(out)):
-        raise ProfileError(
-            "profile_review_is_the_profile",
-            "the review file and the profile are one file",
-            {"next": "name another file with --review-out"},
-        )
-    _refuse_a_source(unresolved, given_sources)
+            "profile_review_unusable",
+            f"{unresolved} cannot be used: {exc.strerror or type(exc).__name__}",
+        ) from None
     return unresolved
+
+
+def _one_file(first: Path, second: Path) -> bool:
+    """Whether two paths name one file: the same path once resolved, the same path under the
+    case folding of a file system that ignores case (the macOS default), or the same file."""
+    import os
+
+    resolved = [os.path.realpath(each) for each in (first, second)]
+    if os.path.normcase(resolved[0]) == os.path.normcase(resolved[1]):
+        return True
+    if resolved[0].casefold() == resolved[1].casefold():
+        return True
+    return first.exists() and second.exists() and first.samefile(second)
 
 
 def _write_review(path: Path, result: Any) -> None:
