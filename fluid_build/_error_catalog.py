@@ -122,6 +122,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "opentofu_trashed_not_dropped": (
+        [
+            "Nothing was planned or applied, and the state is as it was",
+            "Run the plan again with a role that may write the state, or run the 'tofu state rm' "
+            + "command on the last line below, then run it again",
+        ],
+        None,
+    ),
     "apply_platform_unsupported": (
         [
             (

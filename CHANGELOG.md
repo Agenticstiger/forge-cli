@@ -423,6 +423,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exists, a count the disclosure rules withhold. Such a value is now read as a NULL: the key stays
   tracked, no note names a reason, and both members are withheld whole as for any key that holds
   a NULL.
+- **A trashed Databricks alert that cannot be dropped from the state names the way out.** When
+  `fluid plan --tofu` or `fluid apply` cannot run `tofu state rm` on it (a read-only state), the
+  refusal (`opentofu_trashed_not_dropped`) now says to run again with a role that may write the
+  state, or to run the printed command; nothing is planned and no state is written.
 
 ### Security
 

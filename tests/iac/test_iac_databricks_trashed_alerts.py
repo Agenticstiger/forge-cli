@@ -369,3 +369,5 @@ class TestTheDrop:
         assert refused.value.suggestions[-1] == (
             f"Run tofu -chdir=/wd state rm {LOANS}, then fluid apply again"
         )
+        # The catalog names the way out; the command it points to is the last line.
+        assert any("a role that may write the state" in s for s in refused.value.suggestions[:-1])
