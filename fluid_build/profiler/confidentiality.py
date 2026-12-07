@@ -887,8 +887,17 @@ def check_coarse(
                     raise _refuse(
                         f"tables.{table_id}.{section}", "a sensitive column is not released"
                     )
-                for statistic in each.get("statistics", ()) if isinstance(each, Mapping) else ():
-                    if section == "datePairs" and statistic.get("groupBy") in held:
+                if section != "datePairs" or not isinstance(each, Mapping):
+                    continue
+                for statistic in each.get("statistics", ()):
+                    by = statistic.get("groupBy") if isinstance(statistic, Mapping) else None
+                    if not isinstance(statistic, Mapping) or (
+                        by is not None and not isinstance(by, str)
+                    ):
+                        raise _refuse(
+                            f"tables.{table_id}.{section}", "a malformed date pair statistic"
+                        )
+                    if by in held:
                         raise _refuse(
                             f"tables.{table_id}.{section}",
                             "a statistic grouped by a sensitive column",

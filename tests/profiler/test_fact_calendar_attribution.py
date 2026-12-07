@@ -245,7 +245,10 @@ def test_a_column_named_definition_does_not_stop_a_release_tier(tmp_path, releas
 
 def test_a_statistic_is_found_by_its_definition_field_not_by_a_key_named_definition():
     document = _table()
-    document["tables"]["t"]["columns"]["definition"] = {"domain": "category", "statistics": [_stat()]}
+    document["tables"]["t"]["columns"]["definition"] = {
+        "domain": "category",
+        "statistics": [_stat()],
+    }
     entries = conf.sensitive_statistics(document, HELD)
     assert entries == []
     document["tables"]["t"]["columns"]["status"]["statistics"] = [_stat()]
@@ -291,3 +294,12 @@ def test_a_coarse_check_refuses_a_fact_that_reads_a_sensitive_column():
         conf.check_coarse(document, HELD, limits, facts_read={})
     conf.check_coarse(document, HELD, limits, facts_read={"t.rule": [("t", "s")]})
     conf.check_coarse(document, {"t": frozenset()}, limits)
+
+
+@pytest.mark.parametrize(
+    "statistic", ["not an object", None, 3, _stat(groupBy=["status"]), _stat(groupBy={"a": 1})]
+)
+def test_a_coarse_check_refuses_a_malformed_date_pair_statistic_by_name(statistic):
+    pair = {"start": "s", "end": "e", "statistics": [statistic]}
+    with pytest.raises(conf.ConfidentialityError, match=r"datePairs.*malformed"):
+        conf.check_coarse(_table(datePairs=[pair]), HELD, conf.DEFAULT_COARSENING)
