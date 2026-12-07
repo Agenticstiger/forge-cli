@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] — 2026-12-07
+
 ### Added
 
 - **`fluid diff` reads a Databricks expose's live table.** It had no Databricks inspector and
@@ -181,6 +183,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the reader group (`fluid apply` never grants on a catalog), and the commands from `validate`
   to `verify`. The iac-tests stand-in lane runs every `examples/databricks-*` contract through
   those commands.
+- **`fluid profile` counts a foreign key per key of a public table, and withholds a small group with
+  complements instead of every group.** In a profile without `--privacy-unit`:
+  - A foreign key of a counted relationship into a table the profile writes whole (a table the
+    contract marks `Public`, released as `references`) gets a `levelHistogram/1` whose levels are
+    that table's published keys, in the order it publishes them. It goes through the output check
+    every level histogram goes through, so a small cell is withheld with its complements. The
+    relationship's children per parent are then withheld whole, decided by the plan before any
+    count is read, with a note of its own, since each published cell is a parent's own count. A
+    key the contract types as a whole number is read as text, spelled as the table spells its
+    keys. A key a history follows keeps its history.
+  - A grouped mean or support no longer withholds every group when one fails its own check. It
+    withholds the failing groups, every level its grouping column's own level histogram
+    withholds, and complements taken in that histogram's level order from the levels it
+    publishes, until at least two visible groups are withheld, their sizes pass the count check
+    without the rows a null grouping value leaves out, and their union passes the statistic's own
+    checks as one group. Without a published histogram of the grouping column in the same table
+    that counts the records of every group, with a consumer query grouped by the same column, or
+    where no union passes, every group is withheld as before. Every group size such a statistic
+    publishes is then a count the column's histogram publishes.
+  - Of the group sizes of one grouping column that touch a small or zero cell, a grouped consumer
+    query now withholds only the first in level order, after holding the column's published cells,
+    where it withheld them all. Facts, ungrouped queries and view units keep their rule, and the
+    check still repeats until every combination of the published parts is empty by the parts'
+    texts or holds at least `minimumCell` records.
+  In a test world, a mean by plot over five plots, one of a single bed, publishes 3 of 5 groups
+  where it published none. Each case is audited in its tests with the profile's own
+  integer-program audit: no withheld small count is pinned or bounded below `minimumCell`. A
+  profile that publishes no table whole, a request profile and a private release keep their bytes.
+- **`fluid profile` publishes more of a history, and a private release states what its noise
+  covers.** What a contract and the public ladders make safe to publish is no longer withheld:
+  - A relationship that declares `minChildren` of 1 or more states the childless class: the
+    profile writes `structural: ["childless"]` for it, as it did for the long form (a derived
+    count of the children checked at least 1), under the same gates (only where zeros are
+    disclosive, and only when no parent in the records lacks a child).
+  - The moves a column's `lifecycle.transitions` rule out are zeros the contract states. Every
+    other change between two levels of that column is held as a zero by each model the
+    count-by-count release audits against, left out of the output check and of the released
+    counts, written as 0 with status `F`, and listed as the tracked column's `structural` pairs
+    (`{from, to}`, the form profile format 1-6-0 gives them), so a reader leaves those cells out
+    of each group's rule. A column whose only failing counts were those zeros is no longer
+    withheld whole, and a group whose every change is ruled out is written as zeros. Records that
+    hold a ruled-out move refuse the profile (`profile_history_move_ruled_out`), naming the
+    table and the column and no level, move or count. A profile names format 1-6-0 only when a
+    history holds structural pairs; every other profile keeps its format and bytes.
+  - The first starts are coded out to a public bound before they are withheld whole. The
+    ladder's own ends are read as the ends of the line (no timestamp lies before the first
+    instant or after the last, so a count there is known to every reader), and where only an
+    outer edge of the first starts sets a small cell apart, that end is coded out to the start
+    column's published extreme, else the ladder's own end, and the check runs again, as a small
+    end bin already is. The member is withheld whole only when an end already coded out still
+    sets a cell apart. In 36 test worlds of memberships with a few very early first starts, the
+    first starts were withheld whole in 9 before and in none now.
+  - A private release that follows into a table whose history tracks such a column lists the
+    ruled-out moves as `structural` pairs and writes each pair's cell as the text `0`. The noise
+    of that cell is drawn and discarded, so every other cell keeps the draw it has without the
+    rule and the charge is unchanged. Records that hold a ruled-out move refuse the release,
+    checked over every record read and again over the rows the bounding keeps, naming the table
+    and the column and nothing else, and nothing is written. The profile's `privacy` block states
+    the cover: `covers: full` when the document holds nothing published without noise, else
+    `partial` with `leavesOut` naming each such part (a reference table the unit reaches, a
+    statistic without noise, a grouping by a column that is not a category, a sample size band of
+    one value), never a value or a count. A reference table the unit does not reach and that
+    relates into no table it reaches is fixed public data and needs no entry. Where the scan
+    cannot classify something in the document, the release is written as before (the earlier
+    format, no pairs, no cover) and its record carries `cover: "unstated"` among its options, so
+    `--rederive` can compute the grade again. A document of format 1-6-0 whose `privacy` block
+    states no consistent cover (no `covers`, a `leavesOut` without `partial` or the reverse, or
+    a `leavesOut` that is not 1 to 64 distinct texts of 1 to 256 characters with no control
+    character) is refused when it is written. A release with no ruled-out move is byte identical
+    to before.
+- **A private release's budget is split by the class weights of its request.** A profile request
+  of format 1-4-0 can carry `weights`: a whole number from 1 to 1,000,000 for each class of
+  statistic it asks for (`cliques`, `columns`, `dates`, `history`, `linked`, `nullCounts`,
+  `queries`, `rankCorrelations`, `relationships`). `fluid profile --privacy-unit` now splits
+  `--rho` by them instead of giving every part the same share.
+  - Before any record is read, each noisy part of the plan gets a class, decided by the plan
+    alone (a clique column's histogram counts as `cliques` only when its table selects cliques,
+    else as `columns`). A class with at least one part gets `floor(weight * rho / W)` at 12
+    decimal places, where `W` is the sum of the weights of those classes; the share is split
+    equally between the class's parts, and when the class serves a clique selection a tenth of
+    it goes to the selection first (a follow release divides that tenth between the tables that
+    select). A part the cell cap leaves out keeps its share unspent: nothing moves to another
+    class. A class whose part share is zero at 12 places is refused before any record is read
+    (`profile_release_rho_too_small`), naming the class and rho.
+  - The data owner decides. `--class-weights CLASS=N[,CLASS=N...]` replaces the request's weights,
+    or sets weights for a request that has none: every class the request asks, once, each a
+    whole number from 1 to 1,000,000 (`profile_release_class_weights`). `--ignore-request-weights`
+    sets the request's weights aside, and the release splits as before. The two conflict
+    (`profile_release_weights_conflict`), both belong to a new private release, and both are
+    refused with `--rederive` (`profile_release_rederive_disagrees`).
+  - The release record gains a `weights` block: its source (`request`, `owner` or `none`) and
+    each class's weight and rho. `--rederive` computes the split again from the record and the
+    request and refuses any difference (`profile_release_record_mismatch`). The report and
+    stderr, before anything is read, carry a `Budget by class` line that holds names, weights and
+    shares and no count. A request without weights, with neither flag, is split and recorded
+    exactly as before.
+  - A contract's digest now writes each decimal as the number the specification's validator
+    reads, as `fluxsim init` does, so a contract that holds a decimal (`completenessTarget: 0.95`)
+    matches the request made for it. A contract without a decimal keeps its digest.
 
 ### Changed
 
@@ -318,6 +419,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Its last step now fails the job when a timed command, or `fluid profile`'s wall time or peak
   memory, is slower than the base revision by more than 10 % or by the base's own spread, whichever
   is larger but at most 20 % (`scripts/cli_timing_gate.py`). A case that was not measured fails.
+- **`fluid plan` builds its attribution block from the clouds the contract declares.** The block
+  runs the IaC emitters of the clouds the contract declares (`binding.platform` or `provider` on
+  an expose, the root binding or a build, as `fluid generate iac` detects them) and of the plan's
+  provider, so an AWS contract lists no GCP resources and a plan imports no emitter of a cloud it
+  does not target. A contract that declares no platform and names no provider gets every
+  emitter, and so does one whose bindings cannot be read. `fluid generate artifacts` builds the
+  `MANIFEST.json` block through the same function (with no plan provider), and `fluid generate
+  iac` is unchanged. On the customer-360 template the block takes 0.1 ms on the local engine and
+  `fluid plan` takes 298 ms, against 297 ms for v0.44.0.
+- **`fluid profile` and `fluid privacy-audit` take a bundle built with `--env` when the overlay
+  left the contract's `privacy` block alone.** A bundle holds its overlay merged in, so the two
+  commands cannot tell what it changed, and refuse such a bundle of a contract that carries the
+  block unless the bundle says so. `fluid bundle --env` now compares the overlaid contract with
+  the contract alone and, when the block, every tie to a column it lists, and the exposes and
+  columns it was written for are unchanged and the block is enforceable on both, writes
+  `"privacyBlock": "unchanged"` into the `source` block of `MANIFEST.json`, beside `env` and
+  outside the merkle root. A bundle without that record is refused with a hint to rebuild it. A
+  bundle of a contract without a `privacy` block is unchanged.
+- **An `--env` overlay may not add an expose or a column, or take a tie away, in a contract with
+  a `privacy` block, in any bundle format.** An overlay that adds an expose or a column the
+  contract does not declare could carry what the block withholds under a name it does not list,
+  and one that rewrites a relationship's `fromColumns` takes away the tie that withholds a column,
+  which a yaml or json bundle would then hold for good. `fluid bundle --env` in every format,
+  `fluid profile --env` and `fluid privacy-audit --env` refuse all of it, together with a change
+  to the block itself (`bundle_privacy_policy_overlay`, `profile_privacy_policy_overlay`,
+  `privacy_audit_privacy_policy_overlay`), through one shared check. For a contract without the
+  block, only the refusal of an overlay that adds one applies.
+- **The `[profile]` extra asks for `flux-stats[yaml]>=0.15,<1`.** 0.15.0 is the first flux-stats
+  release that reads profile format 1-6-0 (a history's structural pairs and the cover a private
+  release states) and the profile request format 1-4-0, whose `weights` split a private release's
+  budget, and it writes a contract's decimals as numbers in its digest. Installing or upgrading
+  the extra replaces an older flux-stats.
 
 ### Deprecated
 
@@ -427,6 +560,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid plan --tofu` or `fluid apply` cannot run `tofu state rm` on it (a read-only state), the
   refusal (`opentofu_trashed_not_dropped`) now says to run again with a role that may write the
   state, or to run the printed command; nothing is planned and no state is written.
+- **A foreign key's per-key counts no longer say whether a row lies outside the published keys,
+  and a grouped mean publishes only group sizes its column's histogram publishes.** A foreign key
+  into a table the profile writes whole always gets its `levelHistogram/1`. The rows whose key is
+  none of the published keys (or not one the registry reads) are counted as one more cell that is
+  never written, inside the same edge-count check as the published cells, and the histogram's
+  `k`, its rounding and the column's count include them, so 0, 1 or 9 such rows give the same
+  document. Where zeros are disclosive, that unwritten cell is a zero or small cell whenever
+  fewer than `minimumCell` rows lie outside the keys, so the last published cell is withheld as
+  its complement; with `minimumCell` or more such rows, it is published. A grouped mean or
+  support also withholds the levels its grouping column's own histogram withholds when every
+  group passes its own checks, with a complement where the count rule needs one and every group
+  otherwise. In a test world of five plots with 20, 20, 0, 20 and 20 beds, the mean by plot
+  published every plot with beds beside a histogram that withheld one; it now withholds that plot
+  and one complement, as the histogram does.
+- **`fluid bundle --env` reports one compile.** The check that an overlay leaves the contract's
+  `privacy` block alone composed the base contract through the path the bundle itself takes, so
+  `compile_start` and `compile_done` were logged twice. The base is now composed without those
+  events, and the command's output reads as it did in v0.24.0, which a compatibility test of that
+  output checks.
+- **`fluid profile --rederive` accepts the record of a follow release whose cover could not be
+  stated.** A follow release that falls back to the earlier profile format, because the scan of
+  its document could not classify something, writes `cover: "unstated"` among its record's
+  options; re-deriving it refused the owner's own record (`profile_release_record_mismatch`). It
+  is now accepted and its grade is computed again. Any other option a record does not know is
+  still refused, and a follow release's re-derivation now also checks the record's options
+  against the ones it writes for the document it drew: a record that states a cover or a grade
+  the data does not give is refused with the same code, where it was accepted before.
 
 ### Security
 
@@ -462,6 +622,106 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract's directory, a bundle's root, or the repository for a hybrid-reference build, never a
   repository that holds your home directory. A committed link to a profile elsewhere is refused
   before dbt starts, with the fix: keep the profile in the project, or export `DBT_PROFILES_DIR`.
+
+### Upgrade notes
+
+- **Install `flux-stats` 0.15 or later with forge.** The `[profile]` extra now asks for
+  `flux-stats[yaml]>=0.15,<1` (it was `>=0.13,<1`), so an environment that pins flux-stats below
+  0.15 no longer resolves. Upgrade both together with
+  `pip install -U 'data-product-forge[profile]'`. An older flux-stats cannot read a request of
+  format 1-4-0 or write a profile of format 1-6-0.
+- **A private release's budget is split by the request's class weights when the request carries
+  them.** A request of format 1-4-0 with `weights` makes `fluid profile --privacy-unit` give each
+  class of statistics its weight's part of `--rho`, where 0.44.0 gave every part the same share,
+  and a part the cell cap leaves out keeps its share unspent instead of passing it on. To keep
+  the equal split for such a request, add `--ignore-request-weights`; to set weights yourself,
+  `--class-weights CLASS=N,...`. A request without weights is split and recorded as before.
+- **A release record written by 0.45.0 may carry a `weights` key, which an older fluid
+  refuses.** Re-derive a record made by 0.45.0 or later with 0.45.0 or later. A record written
+  without a `weights` block (every record 0.44.0 wrote) re-derives only against a request that
+  holds no weights; against one that does, `--rederive` refuses it as a mismatch
+  (`profile_release_record_mismatch`), and the way on is a new release, with
+  `--ignore-request-weights` for the split 0.44.0 used. `--rederive` takes the weights from the
+  record and refuses `--class-weights` and `--ignore-request-weights`.
+- **A profile of an existing contract can publish more than 0.44.0 did.** Re-check a profile
+  before you release it again. The first starts of a history are coded out to a public bound
+  where 0.44.0 withheld them whole (a pinned digest of a request profile moves for that reason).
+  A relationship that declares `minChildren` of 1 or more now publishes the childless class. A
+  foreign key into a table published whole gets per-key counts, and a grouped mean or support
+  publishes the groups that pass beside the withheld ones, with complements, where 0.44.0
+  withheld every group. A column whose only failing counts were the moves a
+  `lifecycle.transitions` rule rules out is published, and a profile that holds such moves names
+  format 1-6-0. A private release without ruled-out moves is byte identical to before.
+- **The digest of a contract that holds a decimal changes.** `fluid profile --request` checks the
+  request's contract digest against the contract file, and the digest now writes each decimal as
+  a number, as `fluxsim init` does, so a request that `fluxsim init` made for a contract with
+  `completenessTarget: 0.95` now matches, where 0.44.0 did not match it. A digest that was computed
+  with decimals written as text no longer matches (`profile_request_digest_mismatch`): run
+  `fluxsim init` again on the contract and profile with the request it writes. A contract
+  without a decimal keeps its digest, and a release record keeps the request's digest as the
+  request wrote it, so no record needs rewriting.
+- **`plan.json` and `MANIFEST.json` carry an `attribution` block, built from the clouds the
+  contract declares.** A plan made by 0.44.0 has none: run `fluid plan` again. The block runs the
+  emitters of the declared clouds and the plan's provider only, so a contract that targets one
+  cloud lists no other cloud's resources, and one that declares no platform and names no provider
+  lists every cloud's.
+- **Resources carry the product key set, and `fluid apply` checks the environment.** The next
+  `fluid apply` adds `fluid_product_id`, `fluid_product_hash` and, when the run names an
+  environment or the contract a domain, `fluid_env` and `fluid_domain` to each billable resource
+  (Snowflake also gains tag objects), so a contract with 47 or more `labels` on a Unity Catalog
+  table, or near AWS's 50 tags or GCP's 64 labels on a resource, can now be refused. `fluid apply`
+  refuses an `--env` that differs from the plan's (`apply_env_differs_from_plan`): apply with the
+  planned `--env`, or plan again with the one meant.
+- **A plan binds a dbt build's project, and apply refuses one it did not bind.** `fluid apply
+  plan.json` refuses a plan made by an older fluid for a contract with a dbt build, and a project
+  that changed since the plan (`apply_plan_digest_dbt_project_unbound`, `..._missing`,
+  `..._changed`): run `fluid plan` again where the dbt project is. `fluid plan` also exits 1 when
+  the OpenTofu emitter that apply uses refuses the contract, where it wrote a plan.json before.
+- **A dbt build for a Databricks expose needs `execution.runtime.platform`.** `fluid validate`
+  and `fluid generate transformation` refuse one that sets none (`contract_dbt_runtime_platform`):
+  set it to `databricks` to run the build as a Databricks job, or to `local` to keep running it
+  on this machine. They also refuse a column whose type has no mapping on the adapter of a dbt
+  build (`contract_dbt_column_type`), such as `bit` on Redshift, DuckDB or Databricks.
+- **`fluid plan --tofu` writes the OpenTofu state before it saves its plan** for a Databricks
+  contract, to drop an owner alert someone moved to the workspace trash. The role that runs it
+  needs to write the state; one that cannot stops with `opentofu_trashed_not_dropped`, with the
+  `tofu state rm` command to run.
+- **A project `.env` no longer steers dbt's profile or an LLM key.** It may not set
+  `DBT_PROFILES_DIR`, `DBT_PROFILE`, `DBT_TARGET`, `DBT_PROJECT_DIR`, their `DBT_ENGINE_` forms or
+  dbt's artifact upload, and a `profiles.yml` that resolves outside the project is refused: export
+  them in your shell or CI, keep the profile in the project, and pick a target with
+  `build.properties.target`. With `FLUID_LLM_PROVIDER=databricks`, a key goes only to a workspace
+  you chose: when the workspace would come from a project `.env`'s `DATABRICKS_HOST`, the call
+  stops (`copilot_llm_key_withheld`); export `DATABRICKS_API_BASE` or `DATABRICKS_HOST` instead.
+
+### Known issues
+
+- **An older flux-stats left in place breaks `fluid profile --request` badly, not politely.** If
+  forge is upgraded without the `[profile]` extra and flux-stats 0.13 or 0.14 stays installed, a
+  request that names a contract digest stops with a `TypeError` instead of the install message,
+  because forge checks that flux-stats imports and not its version. Nothing is written. Upgrade
+  flux-stats with `pip install -U 'data-product-forge[profile]'`.
+- **A withheld history of a foreign key still tells that a row is null or outside the published
+  keys.** A key a history follows reads a value that is none of the referenced table's keys as a
+  NULL, and a key that holds a NULL has both members of its history withheld whole, so a
+  withheld status there shows that at least one row was null or outside the keys: one bit, which
+  the profile's per-key counts no longer give. A later release removes it.
+- **An owner alert in the workspace trash is dropped from the state only where forge can read
+  it.** Without `databricks-sdk`, or when the read fails, `fluid apply` and `fluid plan --tofu`
+  leave the alert in the state with a note, and `fluid apply` then fails as in 0.44.0 (`failed
+  to delete alert_v2`: `Alert <id> is already trashed`, or `failed to update alert_v2`). Install
+  `databricks-sdk` and run again, or delete the alert permanently with
+  `DELETE /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`,
+  which recreates it. A saved plan made before the alert was trashed meets the trashed alert at
+  apply and says to run the apply again.
+- **A private release counts a foreign key per key only where a history follows it.** The
+  per-key counts of a key into a table published whole belong to the profile without
+  `--privacy-unit`; a plain per-key count in a private release needs a change to which public
+  tables it writes.
+- **The complements of a grouped statistic follow the complement rule, not an interval audit of
+  the whole table.** A reader who holds a declared range and the published bins can still narrow
+  the sum of the groups withheld together. The tests audit each of their worlds with the
+  profile's integer-program audit.
 
 ## [0.44.0] — 2026-12-02
 
