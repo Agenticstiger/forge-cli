@@ -26,6 +26,9 @@ wheels/
 *.egg
 MANIFEST
 
+# Inside-only review files that sit beside a profile: for the owner alone, never committed
+*.inside-review.json
+
 # Virtual Environments
 .env
 .venv*

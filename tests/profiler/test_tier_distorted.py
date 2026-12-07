@@ -927,9 +927,7 @@ def test_the_command_writes_the_profile_and_a_review_file_beside_it(workspace):
         assert set(entry) == {"at", "relativeDistance"}
         assert entry["at"].startswith("/tables/dues/")
         assert len(entry["relativeDistance"].split(".")[1]) == 6
-    assert any(
-        each["at"].startswith("/tables/dues/columns/amount/") for each in body["distances"]
-    )
+    assert any(each["at"].startswith("/tables/dues/columns/amount/") for each in body["distances"])
     assert set(body) == {"insideOnly", "profileDigest", "distances"}
 
 

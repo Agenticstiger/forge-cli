@@ -292,6 +292,9 @@ workspace.db
 # Temporary files
 *.tmp
 *.temp
+
+# Inside-only review files beside a profile: for the owner alone
+*.inside-review.json
 """
                 with open(self.workspace_dir / ".gitignore", "w", encoding="utf-8") as f:
                     f.write(gitignore_content.strip())

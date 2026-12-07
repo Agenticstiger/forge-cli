@@ -142,9 +142,7 @@ def test_a_default_review_target_that_is_a_folder_is_refused_before_reading(
     assert reads == [] and not (workspace / "p.json").exists()
 
 
-def test_a_review_folder_that_cannot_be_written_is_refused_before_reading(
-    workspace, reads, capsys
-):
+def test_a_review_folder_that_cannot_be_written_is_refused_before_reading(workspace, reads, capsys):
     import os
     import stat
 

@@ -1023,7 +1023,6 @@ def _folded(path: str) -> str:
 def _write_review(path: Path, result: Any) -> None:
     """Write the owner-only review file: owner-only mode, atomically, never through a link."""
     from fluid_build.profiler import review
-
     from fluid_build.profiler.runner import ProfileError
 
     assert result.distances is not None
@@ -1439,11 +1438,11 @@ def _write(out: Path, data: bytes) -> None:
 #: What each withheld code means in the summary (PROFILE-SPEC §3's paraphrase).
 _CODE_MEANING = {
     "A": "small count",
-    "C": "a sum over at most two values",
+    "C": "a sum over at most two values, or a negative contributor total",
     "D": "secondary suppression",
     "M": "concentration",
-    "O": "dominated by one record",
-    "T": "dominated by two records",
+    "O": "dominated by one record, or by one contributor under a key",
+    "T": "dominated by two records, or by two contributors under a key",
 }
 
 

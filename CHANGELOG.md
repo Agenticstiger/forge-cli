@@ -169,12 +169,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<rule>-by-contributor` in its `disclosure` field, and `disclosureRules` carries it with the
   same fields. A contributor whose total is negative withholds the statistic (`C`), named under
   Not measured; a key that names a column the table does not declare is refused before any record
-  is read. The key columns are read and never published. A key only adds strictness: every
+  is read. The key columns are read and never published, even a column the privacy block
+  withholds. A key value that is a list or a map is refused by name, as in any column, before a
+  check runs, and a NaN key part counts as a null one. A key only adds strictness: every
   check on the records runs first, as without a key (records that hold at most two values or share
   one residue, the minimum cell, dominance and the p-ratio), so records that offset one another
-  inside a contributor never relax it; the checks on the contributors' totals run after. A
-  negative total is named only for a statistic the profile would otherwise release. A table
-  without a key writes the bytes it wrote before.
+  inside a contributor never relax it; the checks on the contributors' totals run after. The
+  complements a grouped mean withholds are also chosen on the records alone, so a group withheld
+  without a key stays withheld with one, and a keyed and an unkeyed profile of the same records
+  never differ by a published figure. A negative total is named only for a statistic the profile
+  would otherwise release. A table without a key writes the bytes it wrote before.
 - **The review file is written on every release tier.** A coarse or a distorted profile (and a
   request that makes the release either) writes `<profile name>.inside-review.json` beside it, and
   a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all
@@ -188,7 +192,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other tier. A statistic the profile withholds is not listed. The layout is the one a distorted
   profile already wrote, so one reader serves every tier. The same guarantees
   hold: the file is never inside the profile, and a bundle, a sealed release archive and a
-  release's copied files refuse it by name and by mark.
+  release's copied files refuse it by name and by mark. A review target that is a folder, or in a
+  folder that cannot be written, is refused before any record is read; a review that cannot be
+  written after the profile is said to be the review only, the profile being written. `fluid init`
+  and the scaffolds ignore `*.inside-review.json` in the `.gitignore` they write.
 - **`activeDays` of a keyed parent table is checked by contributor.** When the parent table of a
   relationship declares `policy.privacy.contributorKey`, the days each contributor is active are
   summed first, and the dominance checks and the minimum cell read those totals. The statistic
