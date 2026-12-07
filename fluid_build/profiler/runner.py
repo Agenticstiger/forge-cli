@@ -995,11 +995,19 @@ def _plan_profile(
         asked_for.check_tables(request, declared_contract)
         asked_for.check_sources(request, [each.expose_id for each in exposes])
         # A coarse profile forms no fact and no query over a sensitive column: each is named
-        # as one the privacy block's own withholding is, with the coarse reason.
+        # as one the privacy block's own withholding is, with the coarse reason. The queries are
+        # planned over the schema without those columns, so a query that reads, filters on or
+        # groups by one is refused by the check and then named.
         held_back, held_why = _with_coarse_reasons(withheld, why, joint)
         fact_plans = _withheld_facts(_plan_facts(declared_contract, request), held_back, held_why)
+        if joint:
+            from fluid_build.profiler import policy as privacy
+
+            queried = privacy.without_columns(contract, held_back)
+        else:
+            queried = contract
         query_plans = query_rates.plan_queries(
-            contract,
+            queried,
             request,
             backend.enum_levels,
             declared=declared_contract,
@@ -1642,7 +1650,23 @@ def _profile_once(
         if release is not None:
             try:
                 if limits is not None:
-                    confidentiality.check_coarse(built, sensitive, limits)
+                    confidentiality.check_coarse(
+                        built,
+                        sensitive,
+                        limits,
+                        {
+                            plan.name: (
+                                *plan.reads,
+                                *(
+                                    ((plan.table or "", plan.group_by),)
+                                    if plan.group_by is not None
+                                    else ()
+                                ),
+                            )
+                            for plan in query_plans.plans
+                            if plan.reason is None
+                        },
+                    )
                 block = confidentiality.build_block(
                     document=built,
                     contract=declared_contract,

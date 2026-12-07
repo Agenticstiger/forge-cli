@@ -32,6 +32,7 @@ from typing import (
     Any,
     Dict,
     FrozenSet,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -721,9 +722,17 @@ def _check_statistic(
 
 
 def check_coarse(
-    document: Mapping[str, Any], sensitive: Mapping[str, FrozenSet[str]], limits: Coarsening
+    document: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+    limits: Coarsening,
+    queried: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
 ) -> None:
     """Refuse a document that holds, of a sensitive column, what a coarse profile does not.
+
+    *queried* gives, for each consumer query the document holds (by name), the
+    ``(exposeId, column)`` pairs the query reads. A query that reads a sensitive column, or one
+    whose reads are not given while a column is sensitive, is refused: a query counts a column
+    at the rounding base, finer than the limits allow.
 
     More bins than ``maxBins``, more levels, members or groups than ``maxLevels`` (and ``other``),
     a ``quantile/1`` statistic, a ``quantiles`` or ``distinctCount`` metric, a statistic that
@@ -768,9 +777,27 @@ def check_coarse(
                     f"tables.{table_id}.periods[{position}]", "months of a sensitive column"
                 )
     _check_relationships(document, sensitive, limits)
+    _check_queries(document, sensitive, queried)
     for entry in sensitive_statistics(document, sensitive):
         if len(entry["columns"]) > 1:
             raise _refuse(entry["at"], "a statistic involves two sensitive columns")
+
+
+def _check_queries(
+    document: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+    queried: Optional[Mapping[str, Iterable[Tuple[str, str]]]],
+) -> None:
+    """Refuse a consumer query that reads a sensitive column, or whose reads are not known."""
+    if not any(sensitive.values()):
+        return
+    for index, query in enumerate(document.get("queries", ())):
+        reads = None if queried is None else queried.get(query.get("name"))
+        where = f"queries[{index}]"
+        if reads is None:
+            raise _refuse(where, "a query whose reads are not known")
+        if any(column in sensitive.get(table, frozenset()) for table, column in reads):
+            raise _refuse(where, "a query that reads a sensitive column")
 
 
 def _check_relationships(
