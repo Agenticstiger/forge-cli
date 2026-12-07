@@ -65,6 +65,8 @@ _OR_TIME = {"2": "DatasetOrTimeSchedule", "3": "AssetOrTimeSchedule"}
 def _expected(dag: fluid_apply.ScheduledDag, major: str) -> Dict[str, Any]:
     only = len(dag.tasks) == 1
     single = "fluid_keepalive" if dag.keepalive else "fluid_apply"
+    if dag.maintains is not None:
+        single = "fluid_maintain"
     task_id = {t.build_id: (single if only else t.build_id) for t in dag.tasks}
     if dag.schedule.datasets and dag.schedule.cron is not None:
         timetable = _OR_TIME[major]
@@ -95,7 +97,7 @@ def test_every_snapshot_contract_loads_in_airflow(major: str, tmp_path: Path) ->
             (folder / name).write_text(source, encoding="utf-8")
         product = fluid_apply.validate_id(contract["id"], kind="contract.id")
         for dag in fluid_apply.scheduled_dags(contract):
-            dag_id = fluid_apply.dag_id_for(product, dag.build_id, env)
+            dag_id = fluid_apply.dag_id_for(product, dag.key, env)
             expected[f"{case}:{dag_id}"] = _expected(dag, major)
     env_vars = {
         "PATH": os.environ.get("PATH", ""),
