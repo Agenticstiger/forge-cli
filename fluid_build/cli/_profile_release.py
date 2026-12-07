@@ -970,6 +970,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             follows=bool(follows),
         )
         exposes = profile_cmd._expose_sources(contract, read_tables, aside.sources, aside.tables)
+        who = profile_cmd._refuse_consumer(
+            args, contract, [each.expose_id for each in exposes], None
+        )
         if follows:
             _refuse_shared_reference_source(plan, exposes)
         kept_away = [each.source for each in exposes] + aside.locations
@@ -1102,6 +1105,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         rederived=rederive,
         unread=aside.notes,
     )
+    if who is not None:
+        profile_cmd._report_consumer(cprint_literal, who, None)
     return 0
 
 

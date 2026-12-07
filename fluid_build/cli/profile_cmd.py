@@ -26,6 +26,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from ._one_consumer import OneConsumer
+
 COMMAND = "profile"
 
 _DESCRIPTION = """\
@@ -419,6 +421,27 @@ _DEFAULT_FRACTIONAL_BITS = 16
 _MAX_FRACTIONAL_BITS = 128
 
 
+_CONSUMER_HELP = (
+    "serve the profile to this consumer of the contract's consumers: a consumer that "
+    "states an audience or a clearance is served only the exposes it lists, at a tier "
+    "its clearance allows. At full, or at a distorted tier that leaves a sensitive "
+    "column unmoved, the clearance must cover the higher of the table's classification "
+    "and its most sensitive column. A tier that lowers a table (coarse always; "
+    "distorted alone only when it moves every sensitive column) serves it one level "
+    "below that: a restricted column as confidential, a confidential one as internal. "
+    "A column with no stated sensitivity that is derived from a sensitive column of "
+    "another table counts at that level and is never lowered. An external consumer is "
+    "served no sensitive column at full or left unmoved, and no tier of a table that "
+    "is restricted or holds a restricted column. The check is made before any "
+    "record is read and before anything is written. Without --tier the profile is at "
+    "full. A private release counts as full. A consumer that states neither field is "
+    "served as without --consumer; a name the contract does not list, a consumers "
+    "block that is malformed, and an entry that is not stated as the schema states it "
+    "are refused. One consumer per run. The name is the operator's assertion of who is "
+    "served: nothing proves it"
+)
+
+
 def _add_tier_options(p: argparse.ArgumentParser) -> None:
     """The options that release the profile at a tier: ``--tier`` and ``--review-out``."""
     p.add_argument(
@@ -446,6 +469,12 @@ def _add_tier_options(p: argparse.ArgumentParser) -> None:
             "the profile holds no block and its bytes are what they were. Not with the private "
             "release's flags"
         ),
+    )
+    p.add_argument(
+        "--consumer",
+        metavar="NAME",
+        action=OneConsumer,
+        help=_CONSUMER_HELP,
     )
     p.add_argument(
         "--review-out",
@@ -564,6 +593,79 @@ def _refuse_tier(args: argparse.Namespace) -> None:
                 "next": "leave out --tier, or the private release's flags",
             },
         )
+
+
+def _tier_names(tier: Optional[Tuple[str, ...]]) -> str:
+    return ",".join(tier) if tier else "full"
+
+
+def _consumer_next(decision: Any) -> str:
+    event = decision.event
+    if event == "consumer_expose_not_declared":
+        return "profile an expose the consumer lists in its exposeIds, or add it in the contract"
+    if event == "consumer_restricted_never_leaves":
+        return (
+            "no tier of a restricted table, or of one that holds a restricted column, leaves the "
+            "organisation: only data drawn from "
+            "declared assumptions may go to an external consumer"
+        )
+    if event in ("consumer_expose_unknown", "consumer_expose_ambiguous", "consumer_no_expose"):
+        return "profile an expose the contract holds once, by its exposeId"
+    if decision.allowed_tiers:
+        return "give --tier " + " or --tier ".join(decision.allowed_tiers)
+    return (
+        "no tier serves this consumer these exposes: change the consumer's clearance in the "
+        "contract, or leave --consumer out"
+    )
+
+
+def _refuse_consumer(
+    args: argparse.Namespace,
+    contract: Any,
+    expose_ids: Sequence[str],
+    release: Any,
+) -> Any:
+    """Refuse, before any record is read, a ``--consumer`` the tier or the exposes are above.
+
+    The tier is the release's (the stricter of ``--tier`` and the profile request), full when there is
+    none, and a private release counts as full. Returns the consumer when it states an audience
+    or a clearance, else ``None`` (nothing to report, nothing changes).
+    """
+    name = getattr(args, "consumer", None)
+    if name is None:
+        return None
+    from fluid_build.policy import clearance
+
+    tier = release.tiers if release is not None else None
+    try:
+        who = clearance.consumer(contract, name)
+        decision = clearance.decide(contract, who, list(expose_ids), tier)
+    except clearance.ClearanceError as exc:
+        event = exc.event if exc.event.startswith("profile_") else f"profile_{exc.event}"
+        raise _refusal(
+            event,
+            str(exc),
+            {
+                "read": "nothing: no record was read",
+                "next": "name a consumer the contract's consumers list once, stated well",
+            },
+        ) from None
+    if not decision.allowed:
+        raise _refusal(
+            f"profile_{decision.event}",
+            f"{decision.reason}, and the profile is asked at tier {_tier_names(tier)}",
+            {"read": "nothing: no record was read", "next": _consumer_next(decision)},
+        )
+    return who if clearance.declares_clearance(who) else None
+
+
+def _report_consumer(say: Any, who: Any, release: Any) -> None:
+    say(
+        f"Served to the consumer {who.name} ({who.audience or 'internal'}"
+        + (f", cleared {who.clearance}" if who.clearance else "")
+        + f") at tier {_tier_names(release.tiers if release is not None else None)}.",
+        soft_wrap=True,
+    )
 
 
 def _refuse_review_without_tier() -> Any:
@@ -716,6 +818,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         else:
             exposes = _expose_sources(contract, args.expose_id, args.source, args.table)
         release = _release(getattr(args, "tier", None), asked)
+        who = _refuse_consumer(args, contract, [each.expose_id for each in exposes], release)
         out = _out_path(
             args.out, _document_name(contract, exposes), [each.source for each in exposes]
         )
@@ -766,6 +869,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
+    if who is not None:
+        _report_consumer(cprint_literal, who, release)
     _report_review(cprint_literal, review_out)
     _report_timings(cprint_literal, result, timings)
     return 0

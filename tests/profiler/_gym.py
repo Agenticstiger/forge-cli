@@ -92,8 +92,10 @@ def rows(count: int = 1200, *, skew: bool = False) -> List[Dict[str, Any]]:
     return found
 
 
-def write(tmp_path: Path, data: Optional[List[Dict[str, Any]]] = None) -> str:
-    path = tmp_path / "dues.ndjson"
+def write(
+    tmp_path: Path, data: Optional[List[Dict[str, Any]]] = None, name: str = "dues.ndjson"
+) -> str:
+    path = tmp_path / name
     path.write_text(
         "\n".join(json.dumps(each) for each in (rows() if data is None else data)) + "\n",
         encoding="utf-8",
