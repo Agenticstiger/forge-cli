@@ -61,12 +61,13 @@ def secret(monkeypatch):
     monkeypatch.setenv(SECRET_ENV, SECRET)
 
 
+def _refuse_to_read(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("a record was read")
+
+
 @pytest.fixture
 def no_reading(monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("a record was read")
-
-    monkeypatch.setattr(sources, "read_columns", refuse)
+    monkeypatch.setattr(sources, "read_columns", _refuse_to_read)
 
 
 # -- the world ---------------------------------------------------------------------------------
@@ -192,23 +193,23 @@ def _money(n: int, low: int = 12, spread: int = 14) -> str:
     return f"{low + (n * 7) % spread}.{(n * 25) % 100:02d}"
 
 
+def _adder(rows: List[Dict[str, Any]], zones: Optional[Dict[str, str]] = None):
+    """A function that adds one payment (its term in turn, its zone as *zones* has it) to *rows*."""
+
+    def add(region: str, club: str, amount: str) -> None:
+        term = "spring" if len(rows) % 2 == 0 else "summer"
+        zone = (zones or {}).get(region, "z9")
+        rows.append({"amount": amount, "region": region, "club": club, "term": term, "zone": zone})
+
+    return add
+
+
 def dues(
     *, dominated: Sequence[str] = DOMINATED, extra: Sequence[Tuple[str, str, str]] = ()
 ) -> List[Dict[str, Any]]:
     """Harbor and hill: one club pays almost all of it. Grove: two clubs. The rest: a dozen each."""
     rows: List[Dict[str, Any]] = []
-
-    def add(region: str, club: str, amount: str) -> None:
-        term = "spring" if len(rows) % 2 == 0 else "summer"
-        rows.append(
-            {
-                "amount": amount,
-                "region": region,
-                "club": club,
-                "term": term,
-                "zone": ZONES.get(region, "z9"),
-            }
-        )
+    add = _adder(rows, ZONES)
 
     for region in REGIONS:
         if region in ("harbor", "hill") and region in dominated:
@@ -264,15 +265,16 @@ def profile(
     )
 
 
-def column(result) -> Dict[str, Any]:
-    found: Dict[str, Any] = result.document["tables"][EXPOSE]["columns"]["amount"]
+def column(result, expose: str = EXPOSE) -> Dict[str, Any]:
+    found: Dict[str, Any] = result.document["tables"][expose]["columns"]["amount"]
     return found
 
 
-def grouped(result, by: str = "region") -> Dict[str, Any]:
+def grouped(result, by: Optional[str] = "region", expose: str = EXPOSE) -> Dict[str, Any]:
+    """The mean of the amount by the column *by* (the ungrouped one when ``None``)."""
     (found,) = [
         each
-        for each in column(result)["statistics"]
+        for each in column(result, expose)["statistics"]
         if each["definition"] == "mean/1" and each.get("groupBy") == by
     ]
     return found
@@ -400,12 +402,7 @@ def released_cell(result, region: str) -> Fraction:
 
 
 def ungrouped(result) -> Dict[str, Any]:
-    (found,) = [
-        each
-        for each in column(result)["statistics"]
-        if each["definition"] == "mean/1" and "groupBy" not in each
-    ]
-    return found
+    return grouped(result, None)
 
 
 def leaves(node: Any) -> List[Any]:
@@ -564,18 +561,23 @@ def test_a_withheld_cell_is_named_without_a_value(tmp_path):
     assert result.not_measured == (("dues.amount cell perturbation", _cells._COUNT_CELL),)
 
 
+def _spy_on(monkeypatch, owner: Any, name: str, keep: Any) -> None:
+    """Call *owner*.*name* as it is, and pass *keep* its arguments and what it returned."""
+    real = getattr(owner, name)
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        keep(args, kwargs, found)
+        return found
+
+    monkeypatch.setattr(owner, name, spy)
+
+
 @pytest.fixture
 def releases(monkeypatch):
     """Every grouping the core releases while a profile runs, as the core returns it."""
     seen: List[_cells.GroupingRelease] = []
-    real = _cells.release_grouping
-
-    def record(*args: Any, **kwargs: Any) -> _cells.GroupingRelease:
-        found = real(*args, **kwargs)
-        seen.append(found)
-        return found
-
-    monkeypatch.setattr(_cells, "release_grouping", record)
+    _spy_on(monkeypatch, _cells, "release_grouping", lambda _a, _k, found: seen.append(found))
     return seen
 
 
@@ -894,12 +896,6 @@ def test_the_scale_of_a_column_type(type_name, scale):
 # -- the grouping the contract names, the scale, and the other channels ---------------------------
 
 
-def _with_group_by(group_by: Any) -> Dict[str, Any]:
-    built = contract(group_by=None)
-    built["exposes"][0]["policy"]["privacy"]["perturbation"]["groupBy"] = group_by
-    return built
-
-
 @pytest.mark.parametrize(
     "group_by",
     [
@@ -917,7 +913,9 @@ def _with_group_by(group_by: Any) -> Dict[str, Any]:
 def test_a_grouping_the_contract_does_not_name_well_is_refused_before_reading(
     tmp_path, no_reading, group_by
 ):
-    built = contract(group_by=None) if group_by is None else _with_group_by(group_by)
+    built = contract(
+        group_by=None, perturbation=None if group_by is None else {"groupBy": group_by}
+    )
     refused = _refused(tmp_path, built)
     assert refused.event == "profile_perturbation_invalid"
     assert "groupBy" in str(refused)
@@ -1174,7 +1172,7 @@ def test_monthly_periods_that_publish_a_sum_of_the_column_send_the_grouping_back
 
 
 def _publishes(statistic: Dict[str, Any]) -> bool:
-    return any(each["status"] == "F" for each in statistic["groups"])
+    return "F" in {each["status"] for each in statistic["groups"]}
 
 
 def _interval_of_x1(cell: _cells.AuditCell, table: _cells.NoiseTable) -> Tuple[Fraction, Fraction]:
@@ -1212,11 +1210,7 @@ def test_knowing_the_sign_and_the_rest_leaves_the_top_club_in_an_interval_of_p_x
 
 def _spanning_world() -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-
-    def add(region: str, club: str, amount: str) -> None:
-        term = "spring" if len(rows) % 2 == 0 else "summer"
-        rows.append({"amount": amount, "region": region, "club": club, "term": term, "zone": "z9"})
-
+    add = _adder(rows)
     for region in ("harbor", "hill", "grove"):
         for _ in range(8):
             add(region, "atlas", "50.00")
@@ -1427,22 +1421,25 @@ def test_every_decline_note_says_the_sums_of_the_column_are_withheld():
 # -- one unit in two exposes, and two releases of one source -------------------------------------------
 
 
-def _two_exposes(group_by_two: Sequence[str] = ("region",)) -> Dict[str, Any]:
+def _with_twin(change: Any) -> Dict[str, Any]:
+    """The contract with a second expose, a copy named ``dues_two`` that *change* alters."""
     built = contract()
     second = json.loads(json.dumps(built["exposes"][0]))
     second["exposeId"] = "dues_two"
-    second["policy"]["privacy"]["perturbation"]["groupBy"] = list(group_by_two)
+    change(second)
     built["exposes"].append(second)
     return built
 
 
+def _two_exposes(group_by_two: Sequence[str] = ("region",)) -> Dict[str, Any]:
+    def name(expose: Dict[str, Any]) -> None:
+        expose["policy"]["privacy"]["perturbation"]["groupBy"] = list(group_by_two)
+
+    return _with_twin(name)
+
+
 def _cell_in(result, expose: str, region: str) -> Fraction:
-    (entry,) = [
-        each
-        for each in result.document["tables"][expose]["columns"]["amount"]["statistics"]
-        if each["definition"] == "mean/1" and each.get("groupBy") == "region"
-    ]
-    return Fraction(int(group(entry, region)["Sx"]), GRID)
+    return Fraction(int(group(grouped(result, expose=expose), region)["Sx"]), GRID)
 
 
 def test_one_club_in_two_exposes_over_different_sources_gets_one_draw(tmp_path, monkeypatch):
@@ -1528,14 +1525,14 @@ def test_two_exposes_over_one_source_that_differ_in_the_key_or_the_secret_are_re
 # -- one source, one treatment ---------------------------------------------------------------------
 
 
-def _suppress(expose: Dict[str, Any]) -> None:
-    expose["policy"]["privacy"].pop("perturbation")
-    expose["policy"]["privacy"]["sensitiveSums"] = "suppress"
-
-
 def _absent(expose: Dict[str, Any]) -> None:
-    expose["policy"]["privacy"].pop("perturbation")
-    expose["policy"]["privacy"].pop("sensitiveSums")
+    for member in ("perturbation", "sensitiveSums"):
+        expose["policy"]["privacy"].pop(member)
+
+
+def _suppress(expose: Dict[str, Any]) -> None:
+    _absent(expose)
+    expose["policy"]["privacy"]["sensitiveSums"] = "suppress"
 
 
 def _not_sensitive(expose: Dict[str, Any]) -> None:
@@ -1562,15 +1559,6 @@ _TWINS = [
     pytest.param(_unscaled, id="unscaled"),
     pytest.param(_other_base, id="other-base"),
 ]
-
-
-def _with_twin(change: Any) -> Dict[str, Any]:
-    built = contract()
-    second = json.loads(json.dumps(built["exposes"][0]))
-    second["exposeId"] = "dues_two"
-    change(second)
-    built["exposes"].append(second)
-    return built
 
 
 def _refuses_one_source_two_ways(refused: ProfileError) -> None:
@@ -1703,13 +1691,12 @@ def test_one_database_table_in_every_spelling_is_one_source():
 
 def test_the_audit_receives_the_noise_tables_own_span(tmp_path, monkeypatch):
     seen: List[Any] = []
-    real = _cells.audit
-
-    def spy(*args: Any, **kwargs: Any):
-        seen.append(args[4] if len(args) > 4 else kwargs["span"])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(_cells, "audit", spy)
+    _spy_on(
+        monkeypatch,
+        _cells,
+        "audit",
+        lambda args, kwargs, _found: seen.append(args[4] if len(args) > 4 else kwargs["span"]),
+    )
     result = profile(tmp_path, dues())
     assert perturbed_entries(result)
     own = _cells.NoiseTable(read_key(SecretSource(SECRET_ENV, None))).span

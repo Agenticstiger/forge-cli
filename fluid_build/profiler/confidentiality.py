@@ -626,6 +626,22 @@ def sensitive_statistics(
     return entries
 
 
+def _with_perturbed(
+    statistics: Sequence[Dict[str, Any]], perturbed: Iterable[str], tiers: List[str]
+) -> List[str]:
+    """*tiers*, with ``distorted`` beside them when a statistic carries cell perturbation.
+
+    Each statistic of *statistics* that *perturbed* points at is marked ``perturbed``.
+    """
+    marked = set(perturbed)
+    hit = [each for each in statistics if each["at"] in marked]
+    for each in hit:
+        each["perturbed"] = True
+    if not hit:
+        return tiers
+    return [name for name in _TIERS if name in {*tiers, "distorted"} and name != "full"]
+
+
 def build_block(
     *,
     document: Mapping[str, Any],
@@ -653,13 +669,7 @@ def build_block(
     """
     top, own = table_classifications(contract, expose_ids)
     statistics = sensitive_statistics(document, sensitive, reads, facts_read)
-    marked = set(perturbed)
-    tiers = list(release.tiers)
-    if any(each["at"] in marked for each in statistics):
-        for each in statistics:
-            if each["at"] in marked:
-                each["perturbed"] = True
-        tiers = [name for name in _TIERS if name in {*tiers, "distorted"} and name != "full"]
+    tiers = _with_perturbed(statistics, perturbed, list(release.tiers))
     block: Dict[str, Any] = {"classification": top, "tier": tiers}
     tables: Dict[str, Any] = {}
     held = document.get("tables", {})

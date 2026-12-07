@@ -119,7 +119,9 @@ __all__ = [
     "Pending",
     "PerturbationRefused",
     "apply",
+    "note_mean",
     "opted_in",
+    "pending",
     "prepare",
     "scale_of",
 ]
@@ -534,6 +536,20 @@ def _treatment_of(
     return None if found is None else found[0]
 
 
+def _treatment(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    wanted: "set[str]",
+    parsed: Mapping[str, Tuple[Tuple[Any, ...], FrozenSet[str], Tuple[Any, Any]]],
+    rule: disclosure.DisclosureRule,
+) -> Optional[Tuple[Any, ...]]:
+    """How an expose treats its sums: ``None`` for one that does not opt in."""
+    expose_id = str(expose["exposeId"])
+    if expose_id in parsed:
+        return parsed[expose_id][0]
+    return None if expose_id in wanted else _treatment_of(contract, expose, rule)
+
+
 def _agree(
     contract: Mapping[str, Any],
     wanted: "set[str]",
@@ -550,29 +566,23 @@ def _agree(
     other give back what the noise hides. Every expose of the contract is held to it, those the
     run does not profile too. The refusal names the exposes and no value.
     """
-    if not parsed:
-        return
-    exposes = [
-        each for each in iter_exposes(dict(contract)) if isinstance(each.get("exposeId"), str)
-    ]
-    where = {str(each["exposeId"]): _identity_of(each, sources, cwd) for each in exposes}
-    treated: Dict[str, Optional[Tuple[Any, ...]]] = {
-        expose_id: settings for expose_id, (settings, _, _) in parsed.items()
-    }
-    for expose_id in parsed:
-        for each in exposes:
-            other = str(each["exposeId"])
-            if other == expose_id or where[other] != where[expose_id]:
-                continue
-            if other not in treated:
-                treated[other] = None if other in wanted else _treatment_of(contract, each, rule)
-            if treated[other] != treated[expose_id]:
+    same: Dict[Hashable, List[Mapping[str, Any]]] = {}
+    for each in iter_exposes(dict(contract)):
+        if isinstance(each.get("exposeId"), str):
+            same.setdefault(_identity_of(each, sources, cwd), []).append(each)
+    for group in same.values():
+        if not any(each["exposeId"] in parsed for each in group):
+            continue
+        first, *rest = group
+        want = _treatment(contract, first, wanted, parsed, rule)
+        for other in rest:
+            if _treatment(contract, other, wanted, parsed, rule) != want:
                 raise PerturbationRefused(
                     "profile_perturbation_invalid",
-                    f"exposes[{expose_id}] and exposes[{other}] read one source and are not "
-                    "treated alike: each must opt in with the same perturbation.groupBy, "
-                    "contributorKey, place of the secret, basePercent, and the same sensitive "
-                    "number columns with the same scales",
+                    f"exposes[{first['exposeId']}] and exposes[{other['exposeId']}] read one "
+                    "source and are not treated alike: each must opt in with the same "
+                    "perturbation.groupBy, contributorKey, place of the secret, basePercent, "
+                    "and the same sensitive number columns with the same scales",
                 )
 
 
@@ -605,6 +615,19 @@ class DeclaredMean(NamedTuple):
     queried: bool
 
 
+def note_mean(
+    means: Optional[List[DeclaredMean]],
+    statistic: Any,
+    measured: Any,
+    entry: Dict[str, Any],
+    shown: Any,
+    queried: FrozenSet[str],
+) -> None:
+    """Add a declared mean to *means*, if a table keeps them, as measured and as written."""
+    if means is not None and statistic.kind == "mean":
+        means.append(DeclaredMean(statistic, measured, entry, shown, statistic.group_by in queried))
+
+
 @dataclass
 class Pending:
     """What one table keeps for :func:`apply` while the rest of the profile is measured."""
@@ -613,6 +636,13 @@ class Pending:
     expose_id: str
     read: Any
     means: Sequence[DeclaredMean]
+
+
+def pending(
+    opt: Optional[ExposeOptIn], expose_id: str, read: Any, means: Sequence[DeclaredMean]
+) -> Optional[Pending]:
+    """What a table that opts in keeps for :func:`apply`; ``None`` for one that does not."""
+    return None if opt is None else Pending(opt, expose_id, read, tuple(means))
 
 
 @dataclass(frozen=True)

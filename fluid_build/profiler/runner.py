@@ -1316,9 +1316,7 @@ def profile_exposes(
     # what the second measurement of a review repeats (the exact counts of the same records)
     again: Tuple[Any, ...] = (contract, exposes, backend, cwd, rule, producer)
     again += (fractional_bits, bundles, request, row_floor, strict)
-    if release is None and perturbed.opted_in(contract, [each.expose_id for each in exposes]):
-        # a perturbed sum is stated in the confidentiality block, which a release holds
-        release = confidentiality.Release(("full",))
+    release = _perturbed_release(contract, exposes, release)
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
@@ -1373,6 +1371,20 @@ def profile_exposes(
         counts = review_file.count_distances(result.document, _measured_counts(replay, *again))
         found = _with_counts(found, counts)
     return _with_perturbed(replace(result, distances=found))
+
+
+def _perturbed_release(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    release: Optional[confidentiality.Release],
+) -> Optional[confidentiality.Release]:
+    """*release*, or a full one when none was asked and an expose opts in to perturbation.
+
+    A perturbed sum is stated in the confidentiality block, which a release holds.
+    """
+    if release is None and perturbed.opted_in(contract, [each.expose_id for each in exposes]):
+        return confidentiality.Release(("full",))
+    return release
 
 
 def _with_perturbed(result: ProfileResult) -> ProfileResult:
@@ -1450,9 +1462,6 @@ def _profile_once(
 ) -> ProfileResult:
     """One profile of *exposes*, its records read from the sources, or from *reads_from*.
 
-    With *perturb* an expose that opts in releases its sensitive sums with cell perturbation
-    (:mod:`fluid_build.profiler.perturbed`); a profile read only to be compared leaves it off.
-
     With a *release* the document holds a ``confidentiality`` block (format 1-7-0), and a coarse
     release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`).
 
@@ -1507,10 +1516,8 @@ def _profile_once(
         )
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
-    perturbation = (
-        _prepare_perturbation(declared_contract, exposes, contributor_keys, rule, cwd)
-        if perturb
-        else {}
+    perturbation = _prepare_perturbation(
+        declared_contract, exposes, contributor_keys, rule, cwd, perturb
     )
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
@@ -1588,9 +1595,7 @@ def _profile_once(
             with _timed(timings, "read", plan.expose_id):
                 history_plan = planned.history_plans.get(plan.expose_id)
                 names = _read_names(plan, fact_plans, query_plans, history_plan)
-                key = contributor_keys.get(plan.expose_id, ())
-                grouping = _perturbation_columns(perturbation, plan.expose_id)
-                extra = _hidden_reads(names, key, grouping)
+                extra = _hidden_reads(names, contributor_keys, perturbation, plan.expose_id)
                 reads.append(
                     _dates_read(
                         (
@@ -1598,7 +1603,7 @@ def _profile_once(
                             if history_plan is None
                             else replace(plan, columns=_joined(plan, history_plan))
                         ),
-                        _held(
+                        _held_reads(
                             sources.read_columns(
                                 exposed.source,
                                 [*names, *extra],
@@ -1607,9 +1612,9 @@ def _profile_once(
                                 scales=column_scales(contract, exposed.expose_id),
                             ),
                             plan.expose_id,
-                            key,
                             extra,
-                            grouping,
+                            contributor_keys,
+                            perturbation,
                         ),
                     )
                 )
@@ -1624,11 +1629,7 @@ def _profile_once(
                 for plan in plans
             ]
             extras = [
-                _hidden_reads(
-                    names,
-                    contributor_keys.get(plan.expose_id, ()),
-                    _perturbation_columns(perturbation, plan.expose_id),
-                )
+                _hidden_reads(names, contributor_keys, perturbation, plan.expose_id)
                 for plan, names in zip(plans, names_of, strict=True)
             ]
             names_of = [[*names, *extra] for names, extra in zip(names_of, extras, strict=True)]
@@ -1647,13 +1648,7 @@ def _profile_once(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    _held(
-                        read,
-                        plan.expose_id,
-                        contributor_keys.get(plan.expose_id, ()),
-                        extra,
-                        _perturbation_columns(perturbation, plan.expose_id),
-                    ),
+                    _held_reads(read, plan.expose_id, extra, contributor_keys, perturbation),
                 )
             )
     spans, no_span = _date_spans(
@@ -1805,26 +1800,7 @@ def _profile_once(
             )  # fmt: skip
         )
     )
-    # A cell perturbation is released once every statistic that could publish a figure of the
-    # same column (the monthly periods among them) is formed: it falls back whole if one does.
-    for position, each in enumerate(results):
-        if each.pending is None:
-            continue
-        done = perturbed.apply(
-            each.pending, tables_doc[each.pending.expose_id], backend, rule, tallies[0],
-            fractional_bits,
-        )  # fmt: skip
-        every, withheld_whole, withheld_some = _statistic_summaries(
-            tables_doc[each.pending.expose_id]["columns"]
-        )
-        results[position] = replace(
-            each,
-            pending=None,
-            perturbed=done.perturbed,
-            statistics=every,
-            withheld_statistics=withheld_whole,
-            partly_withheld_statistics=withheld_some,
-        )
+    _release_perturbations(results, tables_doc, backend, rule, tallies[0], fractional_bits)
     counted_entries: Dict[int, Tuple[Dict[str, Any], RelationshipResult]] = {
         position: _children_per_parent(
             each,
@@ -1966,7 +1942,7 @@ def _profile_once(
                     transforms=() if reads_from is None else reads_from.transforms(),
                     reads=query_reads,
                     facts_read=fact_reads,
-                    perturbed=[at for each in results for at, _ in each.perturbed],
+                    perturbed=_perturbed_pointers(results),
                 )
             except confidentiality.ConfidentialityError as exc:
                 raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None
@@ -2009,9 +1985,15 @@ def _prepare_perturbation(
     exposes: Sequence[ExposeSource],
     contributor_keys: Mapping[str, Tuple[str, ...]],
     rule: disclosure.DisclosureRule,
-    cwd: Optional[Path] = None,
+    cwd: Optional[Path],
+    perturb: bool,
 ) -> Dict[str, perturbed.ExposeOptIn]:
-    """The exposes that opt in to cell perturbation, each with its key; a refusal names no value."""
+    """The exposes that opt in to cell perturbation, each with its key; a refusal names no value.
+
+    Empty when *perturb* is off, as for a profile read only to be compared.
+    """
+    if not perturb:
+        return {}
     ids = [each.expose_id for each in exposes]
     try:
         try:
@@ -2031,17 +2013,63 @@ def _prepare_perturbation(
         raise ProfileError(exc.event, str(exc), _NO_READ) from None
 
 
-def _perturbation_columns(
-    perturbation: Mapping[str, perturbed.ExposeOptIn], expose_id: str
-) -> Tuple[str, ...]:
-    """The columns of the grouping a table's cell perturbation names, or none."""
-    found = perturbation.get(expose_id)
-    return () if found is None else found.group_by
-
-
-def _hidden_reads(names: Sequence[str], key: Sequence[str], grouping: Sequence[str]) -> List[str]:
+def _hidden_reads(
+    names: Sequence[str],
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+    perturbation: Mapping[str, perturbed.ExposeOptIn],
+    expose_id: str,
+) -> List[str]:
     """The columns read only for the contributors and the named grouping, in that order."""
-    return [name for name in dict.fromkeys([*key, *grouping]) if name not in names]
+    found = perturbation.get(expose_id)
+    wanted = [*contributor_keys.get(expose_id, ()), *(() if found is None else found.group_by)]
+    return [name for name in dict.fromkeys(wanted) if name not in names]
+
+
+def _held_reads(
+    read: sources.SourceColumns,
+    expose_id: str,
+    extra: Sequence[str],
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+    perturbation: Mapping[str, perturbed.ExposeOptIn],
+) -> sources.SourceColumns:
+    """*read* held by the table's contributor key and the grouping its perturbation names."""
+    found = perturbation.get(expose_id)
+    key = contributor_keys.get(expose_id, ())
+    return _held(read, expose_id, key, extra, () if found is None else found.group_by)
+
+
+def _release_perturbations(
+    results: List[TableResult],
+    tables_doc: Mapping[str, Dict[str, Any]],
+    backend: Any,
+    rule: disclosure.DisclosureRule,
+    tally: "Counter[str]",
+    fractional_bits: int,
+) -> None:
+    """Release each table's cell perturbation, in place, once its other statistics are formed.
+
+    A cell perturbation is released once every statistic that could publish a figure of the
+    same column (the monthly periods among them) is formed: it falls back whole if one does.
+    """
+    for position, each in enumerate(results):
+        if each.pending is None:
+            continue
+        table = tables_doc[each.pending.expose_id]
+        done = perturbed.apply(each.pending, table, backend, rule, tally, fractional_bits)
+        every, withheld_whole, withheld_some = _statistic_summaries(table["columns"])
+        results[position] = replace(
+            each,
+            pending=None,
+            perturbed=done.perturbed,
+            statistics=every,
+            withheld_statistics=withheld_whole,
+            partly_withheld_statistics=withheld_some,
+        )
+
+
+def _perturbed_pointers(results: Sequence[TableResult]) -> List[str]:
+    """The pointer of every statistic a profile released with cell perturbation."""
+    return [at for each in results for at, _ in each.perturbed]
 
 
 def _held(
@@ -4638,11 +4666,7 @@ def _profile_table(
         partly_withheld_statistics=some_published,
         left_out=tuple(left_out),
         rounded_extremes=tuple(rounded),
-        pending=(
-            None
-            if perturbation is None
-            else perturbed.Pending(perturbation, plan.expose_id, read, tuple(means))
-        ),
+        pending=perturbed.pending(perturbation, plan.expose_id, read, means),
     )
 
 
@@ -4835,9 +4859,6 @@ def _declare_statistics(
 ) -> List[Tuple[str, str]]:
     """Form every declared statistic and add it to its column; return those left out.
 
-    With *means*, each declared mean is added to it with how it was measured and written, and
-    what holds its groups back (:class:`fluid_build.profiler.perturbed.DeclaredMean`).
-
     The rows of each statistic are built from the one read of the table. A
     statistic no record forms a group of (a grouped one over an empty table) has
     nothing to write, and is returned with the reason. Every statistic is measured
@@ -4891,12 +4912,7 @@ def _declare_statistics(
             share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
-        if means is not None and statistic.kind == "mean":
-            means.append(
-                perturbed.DeclaredMean(
-                    statistic, measured, entry, shown, statistic.group_by in queried
-                )
-            )
+        perturbed.note_mean(means, statistic, measured, entry, shown, queried)
         if (
             read.owners is not None
             and statistic.kind == "mean"
