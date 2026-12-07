@@ -1432,19 +1432,17 @@ def _requests(
     return requests, rules
 
 
-def _declared_type(fc: Any, member: Member) -> Optional[Tuple[Any, str]]:
-    """The declared type of a column as ``(FLUID SQL type, parameters without spaces)``, so
-    that DECIMAL(10, 2) and decimal(10,2) are one type and DECIMAL(12,2) is another."""
-    from fluid_build.util.column_type import split_type_params
-
+def _declared_type(fc: Any, member: Member) -> Optional[Tuple[str, Optional[int], bool]]:
+    """The declared type of a column as ``(type class, scale, is a float)``: what decides how
+    a scaled value rounds, so DECIMAL(10, 2) and DECIMAL(12,2) are one type and
+    DECIMAL(12,4) is another."""
     expose = fc.exposes.get(member.expose)
     entry = expose.columns.get(member.column) if expose is not None else None
     declared = entry[1].get("type") if entry is not None else None
     parsed = fs.column_type(declared)
     if parsed is None or not isinstance(declared, str):
         return None
-    params = split_type_params(" ".join(declared.strip().lower().split()))[1]
-    return parsed, "".join((params or "").split())
+    return parsed.type.kind, parsed.type.scale, parsed.is_float
 
 
 _KIND_OF_CLASS = {NUMBERS: SCALE, TEMPORAL: SHIFT, CATEGORIES: PERMUTE}

@@ -205,3 +205,10 @@ def test_scaled_copies_declared_with_different_types_refuse(variant, own, other)
 @pytest.mark.parametrize("variant", ["shared", "attribute"])
 def test_scaled_copies_declared_with_one_type_are_fine(variant):
     assert _plan(_scaled_copies(variant, "DECIMAL(10,2)", "decimal(10, 2)")) is not None
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+def test_scaled_copies_that_round_at_one_scale_are_fine_with_different_precision(variant):
+    doc = _scaled_copies(variant, "DECIMAL(10,2)", "DECIMAL(12,2)")
+    for landed in (None, "loans"):
+        assert _plan(doc, landed=landed) is not None
