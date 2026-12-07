@@ -64,18 +64,27 @@ base share, scale for that column and sensitive columns that are not numbers, or
 and the profile refuse the contract before any record is read. That link is made by the binding
 the contract names. The source a run reads links exposes only within that run: an expose bound to
 a dataset of its own is not linked to another run's file, even when an opted-in expose was read
-from it. One contract is held to it, not the world: another contract, or a copy of the records in
-another file, that reads the same data without the opt-in is not seen, and publishes the exact
-sum. Bindings are
-compared by the dataset they name, not by how they spell it (:mod:`fluid_build._dataset_names`):
-``s3``, ``s3a`` and ``s3n`` are one store, a bucket and a path are the URL they make, the bucket is
-part of the dataset, identifiers fold as their engine folds them, and the format and platform
-labels do not matter. A database host spelled another way (``localhost`` and ``127.0.0.1``) is
-not known to be the same host. A reader with a loose prior on a dominant contributor's total can
-usually tell the sign of its noise from the figure itself; with the sign known, the largest
-contributor is bounded to an interval at least ``p`` times its size wide, the known limit of noise
-infusion. The total has no noise of its own: it is the exact sum of cells that each pass the width
-check.
+from it. One contract is held to it, not the world: another contract, or a copy of the records
+in another file, that reads the same data without the opt-in is not seen, and publishes the exact
+sum.
+
+Bindings are compared by the dataset they name (:mod:`fluid_build._dataset_names`), and a binding
+spelled any other way than the folded ones is another binding. What is folded: ``s3``, ``s3a``
+and ``s3n``; ``gs`` and ``gcs``; a bucket and a path beside the URL they make; the ``https`` forms
+of a Google Cloud, Amazon or Azure object, and Azure's ``abfs``, ``abfss``, ``wasb`` and ``wasbs``;
+the case of a scheme, a host and a bucket; a trailing or doubled slash; a table name written beside
+an object path; the identifiers of a table as their engine folds them, quoted or not, a dotted
+name written as one ``table`` or as the whole location, the default Postgres schema and port, and
+a host in any case. A table with no quoted identifier and no BigQuery rule is the same table under
+any platform label, with or without a Snowflake account or a host, when the parts it names are the
+same. The case of a BigQuery name counts. Not folded, and so other bindings: ``hdfs``, MySQL, a
+percent encoded name, a quoted name against one under another platform label, a Postgres mapping
+without a host against a URL, and a host spelled another way (``localhost`` and ``127.0.0.1``).
+
+A reader with a loose prior on a dominant contributor's total can usually tell the sign of its
+noise from the figure itself; with the sign known, the largest contributor is bounded to an
+interval at least ``p`` times its size wide, the known limit of noise infusion. The total has no
+noise of its own: it is the exact sum of cells that each pass the width check.
 
 One output rule per secret and source. Releases of one source under two output rules (another
 dominance share, dominance count or p-ratio) with one secret draw their noise apart, and a reader

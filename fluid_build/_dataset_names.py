@@ -9,10 +9,11 @@ table by its host, database and schema-qualified table, a warehouse table by its
 database, schema and table. :func:`location_parts` picks the parts a location names (the
 lineage emitter writes them as a dotted name). The rest of this module folds the spellings of
 one dataset into one value, so that two bindings that name it differently compare equal: the
-object store schemes ``s3``, ``s3a`` and ``s3n``, a bucket and a path beside a URL, the
-``https`` form of a Google Cloud Storage object, a trailing or doubled slash, the case of a
-scheme and a host, identifiers that are quoted or not and that fold to the case their engine
-folds them to, and the schema a table is in when it names none.
+object store schemes ``s3``, ``s3a`` and ``s3n`` (and ``gs`` and ``gcs``, and Azure's ``abfs``,
+``abfss``, ``wasb`` and ``wasbs``), a bucket and a path beside a URL, the ``https`` form of an
+object, a trailing or doubled slash, the case of a scheme and a host, identifiers that are quoted
+or not and that fold to the case their engine folds them to, and the schema a table is in when it
+names none. A spelling not folded here names another dataset.
 
 Standard library only: this is imported on paths that must stay light.
 """
