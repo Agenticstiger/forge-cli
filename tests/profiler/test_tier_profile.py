@@ -72,6 +72,16 @@ def test_tier_full_writes_the_block_in_format_1_7_0_and_changes_no_statistic(tmp
     }
 
 
+def _count_definitions(node):
+    if isinstance(node, dict):
+        if "definition" in node:
+            return 1
+        return sum(_count_definitions(each) for each in node.values())
+    if isinstance(node, list):
+        return sum(_count_definitions(each) for each in node)
+    return 0
+
+
 def test_the_block_states_the_highest_classification_and_every_sensitive_statistic(tmp_path):
     built = _gym.contract(classification="Confidential", amount=None, club=None)
     result = _gym.profile(built, _gym.write(tmp_path), release=FULL)
@@ -81,13 +91,11 @@ def test_the_block_states_the_highest_classification_and_every_sensitive_statist
     assert ats == sorted(ats)
     for entry in block["sensitiveStatistics"]:
         assert "definition" in _resolve(result.document, entry["at"])
-    # every column is sensitive with the table, so each metric and statistic has an entry
-    held = result.document["tables"]["dues"]["columns"]
-    expected = sum(
-        len(column.get("metrics", {})) + len(column.get("statistics", ()))
-        for column in held.values()
-    )
-    assert len(ats) == expected
+    # every column is sensitive with the table, so each object that holds a definition has an
+    # entry: the columns' own, and the calendar's
+    rest = {key: value for key, value in result.document.items() if key != "confidentiality"}
+    assert len(ats) == _count_definitions(rest)
+    assert any(at.startswith("/tables/dues/calendar/") for at in ats)
 
 
 def test_a_statistic_grouped_by_a_sensitive_column_is_listed_for_that_column(tmp_path):

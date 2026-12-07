@@ -1217,7 +1217,20 @@ def _relationship_pairs(
         pairs = [(parent, child) for parent in parents for child in children]
     else:
         pairs = list(asked)
-    return _bounded(pairs, f"dates of {sides.link}")
+    kept_parent = stage.coarse_kept.get(sides.parent, frozenset())
+    kept_child = stage.coarse_kept.get(sides.child, frozenset())
+    left_out = [
+        (f"dates {sides.parent}.{parent} to {sides.child}.{child} of {sides.link}", _COARSE_COLUMN)
+        for parent, child in pairs
+        if parent in kept_parent or child in kept_child
+    ]
+    pairs = [
+        (parent, child)
+        for parent, child in pairs
+        if parent not in kept_parent and child not in kept_child
+    ]
+    kept, notes = _bounded(pairs, f"dates of {sides.link}")
+    return kept, [*left_out, *notes]
 
 
 def _dates_reason(
@@ -1433,6 +1446,9 @@ def _exposure_reason(
 ) -> Tuple[Optional[str], Optional[Tuple[int, int]]]:
     """Why a lifetime of *table* forms no exposure (or its window when it does): ``(reason, window)``."""
     held = stage.held_of(table)
+    kept = stage.coarse_kept.get(table, frozenset())
+    if start in kept or (end is not None and end in kept):
+        return _COARSE_COLUMN, None
     reason = first_reason(
         [(dates, start, held, table)] + ([] if end is None else [(dates, end, held, table)]),
         _EXPOSURE_DATE,

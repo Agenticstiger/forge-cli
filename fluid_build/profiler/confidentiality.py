@@ -28,7 +28,18 @@ import math
 import re
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 __all__ = [
     "CLASSIFICATIONS",
@@ -297,42 +308,116 @@ def _involved(table: str, statistic: Mapping[str, Any]) -> Set[Tuple[str, str]]:
     return found
 
 
+def _strings(node: Any) -> Set[str]:
+    """Every string value and every key anywhere in *node*."""
+    found: Set[str] = set()
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            found.add(str(key))
+            found |= _strings(value)
+    elif isinstance(node, (list, tuple)):
+        for each in node:
+            found |= _strings(each)
+    elif isinstance(node, str):
+        found.add(node)
+    return found
+
+
+def _definitions(node: Any, steps: Tuple[Any, ...]) -> Iterator[Tuple[Tuple[Any, ...], Any]]:
+    """Each object that holds ``definition`` below *node*, with its steps from the root."""
+    if isinstance(node, Mapping):
+        if "definition" in node:
+            yield steps, node
+            return
+        for key, value in node.items():
+            yield from _definitions(value, (*steps, key))
+    elif isinstance(node, (list, tuple)):
+        for index, value in enumerate(node):
+            yield from _definitions(value, (*steps, index))
+
+
+def _named(table: str, node: Any, sensitive: Mapping[str, FrozenSet[str]]) -> Set[Tuple[str, str]]:
+    """The sensitive columns of *table* that a string anywhere in *node* names."""
+    found = _strings(node)
+    return {(table, name) for name in sensitive.get(table, frozenset()) if name in found}
+
+
+def _in_table(
+    document: Mapping[str, Any],
+    steps: Tuple[Any, ...],
+    statistic: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+) -> Set[Tuple[str, str]]:
+    table_id, section = steps[1], steps[2]
+    table = document["tables"][table_id]
+    if section == "columns":
+        own = {(table_id, steps[3])}
+        return own | _involved(table_id, statistic) if steps[4] == "statistics" else own
+    if section == "columnPairs":
+        pair = table["columnPairs"][steps[3]]
+        both = {(table_id, each) for each in pair.get("columns", ())}
+        return both | _involved(table_id, statistic)
+    if section == "cliques":
+        return {(table_id, each) for each in statistic.get("columns", ())}
+    held = table.get(section)
+    entry = held[steps[3]] if isinstance(held, list) and len(steps) > 3 else held
+    return _named(table_id, entry, sensitive) | _involved(table_id, statistic)
+
+
+def _in_relationship(
+    document: Mapping[str, Any], steps: Tuple[Any, ...], statistic: Mapping[str, Any]
+) -> Set[Tuple[str, str]]:
+    relationship = document["relationships"][steps[1]]
+    parent = relationship.get("parent", {})
+    child = relationship.get("child", {})
+    parent_table, child_table = parent.get("table"), child.get("table")
+    found: Set[Tuple[str, str]] = set()
+    section = steps[2] if len(steps) > 2 else None
+    entry = relationship[section][steps[3]] if section in ("dates", "exposure") else None
+    if section == "dates":
+        found.add((parent_table, entry.get("parent")))
+        found.add((child_table, entry.get("child")))
+    elif section == "exposure":
+        found.add((parent_table, entry.get("start")))
+        if entry.get("end") is not None:
+            found.add((parent_table, entry["end"]))
+    else:
+        found |= _involved(parent_table, statistic) | _involved(child_table, statistic)
+    return {(table, column) for table, column in found if isinstance(table, str)}
+
+
 def sensitive_statistics(
     document: Mapping[str, Any], sensitive: Mapping[str, FrozenSet[str]]
 ) -> List[Dict[str, Any]]:
     """The ``sensitiveStatistics`` entries of *document*: each statistic and metric that
     involves a sensitive column, sorted by ``at`` by code point, ``columns`` sorted and distinct.
 
-    A statistic involves the column whose list holds it, the other column of a ``columnPairs``
-    entry or a clique, and the column its ``groupBy``, ``groupByBins``, ``per`` or
-    ``groupByLink`` names.
+    Every object that holds ``definition``, anywhere in the document (the tables' columns,
+    column pairs, cliques, calendars, periods, date pairs and histories, the relationships'
+    statistics, dates and exposure, the reference tables), is a statistic or a metric. One
+    involves the column whose list holds it, the other column of a ``columnPairs`` entry or a
+    clique, the column its ``groupBy``, ``groupByBins``, ``per`` or ``groupByLink`` names, the
+    columns a date pair, a calendar entry or a period names, and the dates and the lifetime of
+    a relationship's dates and exposure.
     """
     reached: Dict[str, Set[Tuple[str, str]]] = {}
-    tables = document.get("tables", {})
-    for table_id, table in tables.items():
-        for name, column in table.get("columns", {}).items():
-            own = {(table_id, name)}
-            for metric, entry in column.get("metrics", {}).items():
-                if _is_statistic(entry):
-                    reached[pointer("tables", table_id, "columns", name, "metrics", metric)] = set(
-                        own
-                    )
-            for index, statistic in enumerate(column.get("statistics", ())):
-                if _is_statistic(statistic):
-                    at = pointer("tables", table_id, "columns", name, "statistics", index)
-                    reached[at] = own | _involved(table_id, statistic)
-        for index, pair in enumerate(table.get("columnPairs", ())):
-            both = {(table_id, each) for each in pair.get("columns", ())}
-            for position, statistic in enumerate(pair.get("statistics", ())):
-                if _is_statistic(statistic):
-                    reached[
-                        pointer("tables", table_id, "columnPairs", index, "statistics", position)
-                    ] = both | _involved(table_id, statistic)
-        for index, clique in enumerate(table.get("cliques", ())):
-            if _is_statistic(clique):
-                reached[pointer("tables", table_id, "cliques", index)] = {
-                    (table_id, each) for each in clique.get("columns", ())
-                }
+    for top, part in document.items():
+        if top == "confidentiality":
+            continue
+        for steps, statistic in _definitions(part, (top,)):
+            at = pointer(*steps)
+            if top == "tables":
+                involved = _in_table(document, steps, statistic, sensitive)
+            elif top == "relationships":
+                involved = _in_relationship(document, steps, statistic)
+            elif top == "references" and len(steps) > 1 and isinstance(steps[1], str):
+                involved = _named(steps[1], part[steps[1]], sensitive)
+            else:
+                entry = document[top]
+                if isinstance(entry, list) and len(steps) > 1:
+                    entry = entry[steps[1]]
+                involved = {each for table in sensitive for each in _named(table, entry, sensitive)}
+            reached[at] = involved
     entries: List[Dict[str, Any]] = []
     for at in sorted(reached):
         hit = sorted(
@@ -613,6 +698,37 @@ def check_coarse(
         history = table.get("history")
         if isinstance(history, Mapping) and _names_any(history, held):
             raise _refuse(f"tables.{table_id}.history", "a history of a sensitive column")
+        for section in ("calendar", "periods", "datePairs"):
+            if _names_any(table.get(section), held):
+                raise _refuse(f"tables.{table_id}.{section}", "a sensitive column is not released")
+    _check_relationships(document, sensitive, limits)
+    for entry in sensitive_statistics(document, sensitive):
+        if len(entry["columns"]) > 1:
+            raise _refuse(entry["at"], "a statistic involves two sensitive columns")
+
+
+def _check_relationships(
+    document: Mapping[str, Any], sensitive: Mapping[str, FrozenSet[str]], limits: Coarsening
+) -> None:
+    """Refuse a relationship that holds, of a sensitive column, a date, an exposure or a grouped
+    statistic: none of them is held to a coarse profile's limits."""
+    for index, relationship in enumerate(document.get("relationships", ())):
+        parent = relationship.get("parent", {}).get("table")
+        child = relationship.get("child", {}).get("table")
+        held_parent = sensitive.get(parent, frozenset())
+        held_child = sensitive.get(child, frozenset())
+        where = f"relationships[{index}]"
+        for position, entry in enumerate(relationship.get("dates", ())):
+            if entry.get("parent") in held_parent or entry.get("child") in held_child:
+                raise _refuse(f"{where}.dates[{position}]", "dates of a sensitive column")
+        for position, entry in enumerate(relationship.get("exposure", ())):
+            if entry.get("start") in held_parent or entry.get("end") in held_parent:
+                raise _refuse(f"{where}.exposure[{position}]", "an exposure of a sensitive column")
+        for position, statistic in enumerate(relationship.get("statistics", ())):
+            _check_statistic(
+                f"{where}.statistics[{position}]", False, statistic,
+                held_parent | held_child, parent, limits,
+            )  # fmt: skip
 
 
 def _check_clique_domains(
