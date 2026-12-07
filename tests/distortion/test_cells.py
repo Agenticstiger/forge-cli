@@ -17,7 +17,7 @@ from fluid_build.distortion import _cells
 from fluid_build.distortion._cells import (
     AUDIT_FAILED,
     DEFAULT_BASE,
-    DEFAULT_TOLERANCE,
+    EXTRA_SPREAD,
     NEGATIVE_UNIT,
     TABLE_ROWS,
     AuditCell,
@@ -25,10 +25,10 @@ from fluid_build.distortion._cells import (
     audit,
     cell_key,
     perturb_cell,
+    release_grouping,
     round_half_away,
     unit_key,
     validate_base,
-    validate_tolerance,
 )
 from fluid_build.distortion._keys import DistortionKey
 from fluid_build.profiler.disclosure import ACRO_DEFAULT
@@ -64,6 +64,11 @@ def _ck_with_sign(table: NoiseTable, positive: bool) -> int:
         if (table.row(index << 52) > 0) == positive:
             return index << 52
     raise AssertionError("no row of that sign")
+
+
+def _ck_with_small_row(table: NoiseTable, skip: int = 0) -> int:
+    order = sorted(range(TABLE_ROWS), key=lambda i: abs(table.rows[i]))
+    return order[skip] << 52
 
 
 # 1. unit keys
@@ -171,6 +176,23 @@ def test_dominated_cell_clears_the_direct_check_for_both_signs(
         assert abs(Fraction(res.value) - x2 - x1) >= P * x1 - 1
 
 
+@pytest.mark.parametrize("positive", [True, False])
+def test_dominated_noise_magnitude_and_margin_with_the_spread(
+    table_a: NoiseTable, positive: bool
+) -> None:
+    assert EXTRA_SPREAD == Fraction(1, 4)
+    totals = [950, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5]
+    x1, x2 = 950, 14
+    total = sum(totals)
+    rest = total - x1 - x2
+    ck = _ck_with_sign(table_a, positive)
+    for extra in range(0, TABLE_ROWS, 61):
+        res = perturb_cell(totals, table_a, ck | extra, RULE, DEFAULT_BASE, 6)
+        noise = Fraction(res.value) - total
+        assert abs(noise) <= rest + x1 * P * (1 + EXTRA_SPREAD) + Fraction(1, 10**6)
+        assert abs(Fraction(res.value) - x2 - x1) >= P * x1 - Fraction(1, 10**6)
+
+
 # 7. empty, zero, negative, small, two-value
 
 
@@ -226,31 +248,36 @@ def _cell(released: str, x1: int, x2: int, dominated: bool = True) -> AuditCell:
 def test_audit_direct_check_passes_and_fails() -> None:
     cells = [_cell("1100", 950, 5), _cell("400", 40, 30, dominated=False)]
     total = AuditCell(Fraction(1500), Fraction(0), Fraction(0), False)
-    assert audit(cells, total, RULE, DEFAULT_TOLERANCE) is None
+    assert audit(cells, total, RULE) is None
     too_close = [_cell("960", 950, 5), cells[1]]
     total = AuditCell(Fraction(1360), Fraction(0), Fraction(0), False)
-    assert audit(too_close, total, RULE, DEFAULT_TOLERANCE) == AUDIT_FAILED
+    assert audit(too_close, total, RULE) == AUDIT_FAILED
 
 
 def test_audit_differencing_failure_falls_back_with_the_reason() -> None:
     cells = [_cell("1100", 950, 5), _cell("400", 40, 30, dominated=False)]
     # The cell passes on its own, but the total minus the other cell sits on x1 + x2.
     total = AuditCell(Fraction(955 + 400), Fraction(0), Fraction(0), False)
-    assert audit(cells, total, RULE, Fraction(1)) == AUDIT_FAILED
+    assert audit(cells, total, RULE) == AUDIT_FAILED
     assert AUDIT_FAILED == "perturbation did not clear the audit"
 
 
-def test_audit_additivity_tolerance_boundary() -> None:
+def test_audit_additivity_is_exact() -> None:
     cells = [_cell("1100", 500, 20), _cell("1100", 500, 20)]
-    tolerance = Fraction(1, 20)
-    on_edge = AuditCell(Fraction(2200) * 20 / 21, Fraction(0), Fraction(0), False)
-    # |2200 - T| = 0.05 * T exactly at T = 2200 / 1.05.
-    assert audit(cells, on_edge, RULE, tolerance) is None
-    past = AuditCell(Fraction(2200) * 20 / 21 - 1, Fraction(0), Fraction(0), False)
-    assert audit(cells, past, RULE, tolerance) == AUDIT_FAILED
+    exact = AuditCell(Fraction(2200), Fraction(0), Fraction(0), False)
+    assert audit(cells, exact, RULE) is None
+    for off in (1, -1):
+        total = AuditCell(Fraction(2200 + off), Fraction(0), Fraction(0), False)
+        assert audit(cells, total, RULE) == AUDIT_FAILED
 
 
-# widen-only parameters
+def test_audit_differences_against_another_grouping_total() -> None:
+    cells = [_cell("1100", 950, 5), _cell("400", 40, 30, dominated=False)]
+    total = AuditCell(Fraction(1500), Fraction(0), Fraction(0), False)
+    # An accurate second grouping: its sum is the true total, 950 + 5 + 400 = 1355 here.
+    assert audit(cells, total, RULE, other_totals=[Fraction(1355)]) == AUDIT_FAILED
+    assert audit(cells, total, RULE, other_totals=[Fraction(1500)]) is None
+    assert audit(cells, total, RULE, other_totals=[Fraction(1500), Fraction(1355)]) == AUDIT_FAILED
 
 
 def test_parameters_may_widen_never_narrow() -> None:
@@ -260,11 +287,97 @@ def test_parameters_may_widen_never_narrow() -> None:
         validate_base("0.05")
     with pytest.raises(ValueError):
         validate_base("1.5")
-    assert validate_tolerance(DEFAULT_TOLERANCE) == Fraction(DEFAULT_TOLERANCE)
-    with pytest.raises(ValueError):
-        validate_tolerance("0.01")
-    with pytest.raises(ValueError):
-        validate_tolerance("1")
+    assert not hasattr(_cells, "validate_tolerance")
+    assert not hasattr(_cells, "DEFAULT_TOLERANCE")
+
+
+# 10. a grouping released as one
+
+
+def _regions() -> list:
+    big = [950, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5]
+    mid = [100 + 3 * i for i in range(14)]
+    return [(2 << 52, big), (9 << 52, mid), (40 << 52, [60 + i for i in range(12)])]
+
+
+def test_grouping_total_is_the_exact_sum_of_the_released_cells(table_a: NoiseTable) -> None:
+    out = release_grouping(_regions(), table_a, RULE, DEFAULT_BASE, 2)
+    assert not out.withheld and out.reason == ""
+    assert len(out.cells) == len(out.values) == 3
+    assert out.total == sum(out.values, Decimal(0))
+    assert isinstance(out.total, Decimal)
+    assert out.total_audit is not None and out.total_audit.released == Fraction(out.total)
+    assert [c.released for c in out.cells] == [Fraction(v) for v in out.values]
+    assert out.cells[0].dominated and out.cells[0].x1 == 950 and out.cells[0].x2 == 14
+    assert not out.cells[1].dominated
+    every = [t for _, ts in _regions() for t in ts]
+    assert out.total_audit.x1 == max(every)
+    assert out.total_audit.x2 == sorted(every)[-2]
+
+
+def test_grouping_differencing_equals_the_direct_check(table_a: NoiseTable) -> None:
+    out = release_grouping(_regions(), table_a, RULE, DEFAULT_BASE, 0)
+    assert not out.withheld
+    assert audit(out.cells, out.total_audit, RULE) is None
+    cell_sum = sum((c.released for c in out.cells), Fraction(0))
+    for cell in out.cells:
+        if not cell.dominated:
+            continue
+        direct = abs(cell.released - cell.x2 - cell.x1)
+        diff = abs(out.total_audit.released - (cell_sum - cell.released) - cell.x2 - cell.x1)
+        assert direct == diff
+        assert direct >= P * cell.x1 - 1
+
+
+def test_grouping_with_a_small_cell_falls_back_whole(table_a: NoiseTable) -> None:
+    cells = [*_regions(), (77 << 52, [10, 20, 30])]
+    out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, 0)
+    assert out.withheld
+    assert out.reason == _cells._COUNT_CELL
+    assert out.values == () and out.cells == ()
+    assert out.total is None and out.total_audit is None
+
+
+def test_grouping_with_a_negative_unit_names_that_reason(table_a: NoiseTable) -> None:
+    cells = [*_regions(), (5 << 52, [10, -1] + [30] * 10)]
+    out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, 0)
+    assert out.withheld and out.reason == NEGATIVE_UNIT and out.total is None
+
+
+def test_an_accurate_size_band_grouping_sends_the_regions_back_to_suppression(
+    table_a: NoiseTable,
+) -> None:
+    top = 950
+    north_small = [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4]
+    south = [800 + 15 * i for i in range(12)]
+    east = [100 + 2 * i for i in range(12)]
+    west = [40 + i for i in range(12)]
+    regions = [
+        (_ck_with_sign(table_a, True), [top, *north_small]),
+        (_ck_with_small_row(table_a, 0), south),
+        (_ck_with_small_row(table_a, 1), east),
+        (_ck_with_small_row(table_a, 2), west),
+    ]
+    bands = [
+        (_ck_with_small_row(table_a, 3), [top, *south]),
+        (_ck_with_small_row(table_a, 4), east),
+        (_ck_with_small_row(table_a, 5), west),
+        (_ck_with_small_row(table_a, 6), north_small),
+    ]
+    grouped = release_grouping(regions, table_a, RULE, DEFAULT_BASE, 0)
+    assert not grouped.withheld and grouped.cells[0].dominated
+    assert grouped.total_audit is not None
+    assert audit(grouped.cells, grouped.total_audit, RULE) is None
+    released = []
+    for ck, units in bands:
+        band = perturb_cell(units, table_a, ck, RULE, DEFAULT_BASE, 0)
+        assert not band.withheld and band.value is not None
+        released.append(band.value)
+    band_sum = sum(released)
+    true_total = sum(sum(u) for _, u in regions)
+    assert abs(band_sum - true_total) < P * top
+    failed = audit(grouped.cells, grouped.total_audit, RULE, other_totals=[Fraction(band_sum)])
+    assert failed == AUDIT_FAILED
 
 
 # nothing secret in text
@@ -297,7 +410,8 @@ def test_module_text_avoids_the_banned_wording() -> None:
 def test_audit_checks_a_dominated_total_directly() -> None:
     cells = [_cell("500", 40, 30, dominated=False), _cell("470", 45, 35, dominated=False)]
     # One club holds most of the whole: the total is dominated even when no region is.
-    near = AuditCell(Fraction(975), Fraction(900), Fraction(70), True)
-    assert audit(cells, near, RULE, Fraction(1)) == AUDIT_FAILED
+    near = AuditCell(Fraction(970), Fraction(900), Fraction(70), True)
+    assert audit(cells, near, RULE) == AUDIT_FAILED
+    cells = [_cell("600", 40, 30, dominated=False), _cell("470", 45, 35, dominated=False)]
     far = AuditCell(Fraction(1070), Fraction(900), Fraction(70), True)
-    assert audit(cells, far, RULE, Fraction(1)) is None
+    assert audit(cells, far, RULE) is None

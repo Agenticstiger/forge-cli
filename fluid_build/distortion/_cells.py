@@ -21,15 +21,20 @@ extra noise of a dominated cell.
 
 **Noise.** Every cell moves by ``x1 * base * v`` (``x1`` the largest unit, ``v`` a row), so a
 release does not show which cells were dominated. A dominated cell moves by
-``s * (rest + x1 * p * (1 + |w|))`` instead, with ``s`` the sign of ``v``, ``rest`` what is
+``s * (rest + x1 * p * (1 + |w| * EXTRA_SPREAD))`` instead, with ``s`` the sign of ``v``, ``rest`` what is
 left after the two largest units, ``p`` the rule's p-ratio and ``w`` the extra row. Either sign
 leaves the second-largest unit's estimate of the largest at least ``p * x1`` away from it.
 The sum is rounded to the column's scale, half away from zero.
 
+**Grouping.** The cells of one grouping are released together. If any cell is withheld the
+grouping falls back whole. Otherwise its total is the exact sum of the released cells and gets
+no noise of its own.
+
 **Audit.** The cells as released are checked again before anything is written: the direct
-estimate, the estimate by differencing against the total, and that the cells still add up to
-the total within a tolerance. Any failure sends the whole statistic back to suppression. A
-draw is never repeated, since which draw was kept would leak.
+estimate, the estimate by differencing against the total and against the sum of every other
+released grouping of the same units, and that the cells add up to the total exactly. Any
+failure sends the whole statistic back to suppression. A draw is never repeated, since which
+draw was kept would leak.
 
 Borrowed: the cell key method (Thompson, Broadfoot and Elazar 2013; Giessing and Tent 2019
 for magnitude tables) and noise infusion (Evans, Zayatz and Slanta 1998). The code is new.
@@ -63,8 +68,8 @@ _QUANTUM = Decimal(1).scaleb(-_PLACES)
 
 #: The share of the largest unit a cell moves by, at most. Provisional, measured before use.
 DEFAULT_BASE = Decimal("0.10")
-#: How far the released cells may sit from the released total, as a share of it. Provisional.
-DEFAULT_TOLERANCE = Decimal("0.05")
+#: How much the extra row widens the extra noise of a dominated cell.
+EXTRA_SPREAD = Fraction(1, 4)
 #: The smallest share of the largest unit a row moves a cell by.
 DEFAULT_HOLE = Decimal("0.05")
 
@@ -79,18 +84,6 @@ def validate_base(base: Number | str) -> Fraction:
     if not Fraction(DEFAULT_BASE) <= value <= 1:
         raise ValueError(
             "the base noise share may be widened from the default, up to 1, not narrowed"
-        )
-    return value
-
-
-def validate_tolerance(tolerance: Number | str) -> Fraction:
-    """A contract may raise the additivity tolerance, never lower it below the default."""
-    value = (
-        Fraction(str(tolerance)) if isinstance(tolerance, (str, Decimal)) else Fraction(tolerance)
-    )
-    if not Fraction(DEFAULT_TOLERANCE) <= value < 1:
-        raise ValueError(
-            "the additivity tolerance may be widened from the default, below 1, not narrowed"
         )
     return value
 
@@ -207,7 +200,7 @@ def perturb_cell(
         x2 = ranked[1] if len(ranked) > 1 else Fraction(0)
         rest = total - x1 - x2
         sign = 1 if v > 0 else -1
-        noise = sign * (rest + x1 * rule.p * (1 + abs(table.extra(ck))))
+        noise = sign * (rest + x1 * rule.p * (1 + abs(table.extra(ck)) * EXTRA_SPREAD))
     else:
         noise = x1 * _fraction(base) * v
     return PerturbedCell(round_half_away(total + noise, scale), False)
@@ -231,40 +224,93 @@ def audit(
     cells: Sequence[AuditCell],
     total: AuditCell,
     rule: DisclosureRule,
-    tolerance: Number | str,
+    other_totals: Sequence[Number] = (),
 ) -> Optional[str]:
-    """``None`` when the released cells clear every check, else the reason to fall back whole."""
-    limit = _fraction(tolerance)
+    """``None`` when the released cells clear every check, else the reason to fall back whole.
+
+    ``other_totals`` holds the sum of each other released grouping over the same units.
+    """
     cell_sum = sum((c.released for c in cells), Fraction(0))
+    if cell_sum != total.released:
+        return AUDIT_FAILED
     if total.dominated and not _clears(total.released, total, rule):
         return AUDIT_FAILED
+    others = [total.released, *(_fraction(o) for o in other_totals)]
     for cell in cells:
         if not cell.dominated:
             continue
         if not _clears(cell.released, cell, rule):
             return AUDIT_FAILED
-        if not _clears(total.released - (cell_sum - cell.released), cell, rule):
+        rest = cell_sum - cell.released
+        if any(not _clears(m - rest, cell, rule) for m in others):
             return AUDIT_FAILED
-    if abs(cell_sum - total.released) > limit * abs(total.released):
-        return AUDIT_FAILED
     return None
+
+
+@dataclass(frozen=True)
+class GroupingRelease:
+    """One grouping released as a whole, or falling back whole with the reason."""
+
+    withheld: bool
+    reason: str = ""
+    cells: Tuple[AuditCell, ...] = ()
+    values: Tuple[Released, ...] = ()
+    total: Optional[Released] = None
+    total_audit: Optional[AuditCell] = None
+
+
+def _measure(totals: Sequence[Fraction], rule: DisclosureRule) -> Tuple[Fraction, Fraction, bool]:
+    ranked = sorted(totals, reverse=True)
+    x1 = ranked[0] if ranked else Fraction(0)
+    x2 = ranked[1] if len(ranked) > 1 else Fraction(0)
+    status = check_sum(list(totals), rule).status
+    return x1, x2, status in (DOMINANCE_BY_ONE, DOMINANCE_BY_TWO, CONCENTRATION)
+
+
+def release_grouping(
+    cells: Sequence[Tuple[int, Sequence[Number]]],
+    table: NoiseTable,
+    rule: DisclosureRule,
+    base: Number | str,
+    scale: int,
+) -> GroupingRelease:
+    """Perturb every cell of one grouping; the total is the exact sum of the released cells."""
+    values: List[Released] = []
+    audits: List[AuditCell] = []
+    every: List[Fraction] = []
+    for ck, unit_totals in cells:
+        result = perturb_cell(unit_totals, table, ck, rule, base, scale)
+        if result.withheld or result.value is None:
+            return GroupingRelease(True, result.reason)
+        totals = [_fraction(t) for t in unit_totals]
+        x1, x2, dominated = _measure(totals, rule)
+        values.append(result.value)
+        audits.append(AuditCell(_fraction(result.value), x1, x2, dominated))
+        every.extend(totals)
+    total_value: Released = round_half_away(Fraction(0), scale)
+    for value in values:
+        total_value += value
+    x1, x2, dominated = _measure(every, rule)
+    total_audit = AuditCell(_fraction(total_value), x1, x2, dominated)
+    return GroupingRelease(False, "", tuple(audits), tuple(values), total_value, total_audit)
 
 
 __all__ = [
     "AUDIT_FAILED",
     "DEFAULT_BASE",
     "DEFAULT_HOLE",
-    "DEFAULT_TOLERANCE",
+    "EXTRA_SPREAD",
     "NEGATIVE_UNIT",
     "TABLE_ROWS",
     "AuditCell",
+    "GroupingRelease",
     "NoiseTable",
     "PerturbedCell",
     "audit",
     "cell_key",
     "perturb_cell",
+    "release_grouping",
     "round_half_away",
     "unit_key",
     "validate_base",
-    "validate_tolerance",
 ]
