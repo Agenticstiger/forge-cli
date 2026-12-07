@@ -272,6 +272,70 @@ class TestShiftedDateStaysInTheRepresentableRange:
         assert "9999" not in text and "10000" not in text
         assert T._landed(tmp_path) == []
 
+    def test_a_refusal_after_many_rows_leaves_no_file_in_the_output_folder(
+        self, tmp_path, monkeypatch
+    ):
+        # The bad date is the last of many rows, so the write is well under way when it refuses.
+        for n in range(64):
+            secret = f"shift-candidate-{n:02d}-" + "0123456789abcdef" * 2
+            monkeypatch.setenv(T._keys.DEFAULT_SECRET_ENV, secret)
+            workspace = tmp_path / f"try{n:02d}"
+            workspace.mkdir()
+            source = workspace / "loans.parquet"
+            con = T.duckdb.connect()
+            con.execute(
+                "COPY (SELECT i::INTEGER AS loan_id, DATE '2024-01-05' AS borrowed_on "
+                "FROM range(300000) t(i) UNION ALL SELECT 300000, DATE '9999-12-31' "
+                f"ORDER BY loan_id) TO '{source}' (FORMAT parquet)"
+            )
+            con.close()
+            schema = [
+                {"name": "loan_id", "type": "INTEGER"},
+                {"name": "borrowed_on", "type": "DATE"},
+            ]
+            rules = [{"column": "borrowed_on", "strategy": "shift"}]
+            contract = T._contract(source, [T._expose("loans", schema, rules)])
+            rc, record = T._run(workspace, contract)
+            if rc != 0:
+                break
+        else:
+            pytest.fail("no secret shifted the last date forward")
+        text = T._run_text(record)
+        assert "loans.borrowed_on" in text and "out of range" in text
+        assert "9999" not in text and "10000" not in text
+        left = [p for p in (workspace / "out").rglob("*") if p.is_file()]
+        assert left == []
+
     def test_an_ordinary_date_lands(self, tmp_path):
         rc, record = T._run(tmp_path, self._contract(tmp_path, dt.date(2023, 6, 1)))
         assert rc == 0, T._run_text(record)
+
+
+class _PartialWriter:
+    """An engine that, like DuckDB before 2.0, leaves the half-written file behind on error."""
+
+    def execute(self, sql: str):
+        target = sql.split("TO '", 1)[1].split("'", 1)[0]
+        Path(target).write_bytes(b"PAR1 truncated")
+        raise RuntimeError("the shifted date is out of range")
+
+
+class TestAFailedWriteLeavesNoFile:
+    def test_a_mid_write_failure_leaves_neither_the_target_nor_a_temp(self, tmp_path):
+        from fluid_build.build_runners.duckdb.runner import _copy_to_file_atomically
+
+        target = tmp_path / "out" / "loans.parquet"
+        target.parent.mkdir()
+        with pytest.raises(RuntimeError):
+            _copy_to_file_atomically(_PartialWriter(), str(target), "parquet", "SELECT 1")
+        assert list(target.parent.rglob("*")) == []
+
+    def test_a_mid_write_failure_keeps_the_previous_file_as_it_was(self, tmp_path):
+        from fluid_build.build_runners.duckdb.runner import _copy_to_file_atomically
+
+        target = tmp_path / "loans.parquet"
+        target.write_bytes(b"previous")
+        with pytest.raises(RuntimeError):
+            _copy_to_file_atomically(_PartialWriter(), str(target), "parquet", "SELECT 1")
+        assert target.read_bytes() == b"previous"
+        assert [p.name for p in tmp_path.iterdir()] == ["loans.parquet"]

@@ -1026,6 +1026,26 @@ def _commit_select(
     _fsync_dir(out_path)
 
 
+def _copy_to_file_atomically(
+    con: Any, out_path: str, fmt: str, select_sql: str, run_id: Optional[str] = None
+) -> Any:
+    """``COPY`` ``select_sql`` into one local file through a temp file beside it, renamed over
+    ``out_path`` only once the write succeeded. A refusal or engine error part way through the
+    rows leaves no file at ``out_path`` (a previous file stays as it was) and no temp behind.
+    Returns the ``COPY`` answer (the rows written)."""
+    tmp = _append_tmp_path(out_path, run_id)
+    _remove_quietly(tmp)
+    try:
+        written = first_row(
+            con.execute(_build_copy_destination(tmp, fmt).replace("{select}", select_sql, 1))
+        )
+        os.replace(tmp, out_path)
+    except BaseException:
+        _remove_quietly(tmp)
+        raise
+    return written
+
+
 def _union_rewrite(
     con: Any,
     out_path: str,
@@ -2504,6 +2524,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
+                elif partitioned is None and not _is_remote_uri(out_path):
+                    written = _copy_to_file_atomically(
+                        con, out_path, sink_format, landed_sel, run_id=ctx.run_id
+                    )
                 else:
                     written = first_row(con.execute(copy_sql))
                 if partitioned is not None:
