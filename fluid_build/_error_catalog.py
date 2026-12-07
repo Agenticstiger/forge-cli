@@ -116,6 +116,12 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "providers",
     ),
+    "apply_env_differs_from_plan": (
+        [
+            "Nothing was applied: the plan and this apply name different environments",
+        ],
+        None,
+    ),
     "apply_platform_unsupported": (
         [
             (

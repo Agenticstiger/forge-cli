@@ -405,6 +405,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A relationship check's message cuts a long column name.** For an expose with no
   `contract.schema` columns, the message named every column of `fromColumns` or `toColumns` in
   full; it now cuts each name and lists the first ten, as the other messages of the check do.
+- **`fluid apply` says what to do when `--env` differs from the plan's environment.** The refusal
+  (`apply_env_differs_from_plan`) now names both environments and gives the next step: apply with
+  the planned `--env`, or plan again with the one meant.
+
 ### Security
 
 - **Log redaction reads text with terminal control sequences as a terminal shows it.** A colour
