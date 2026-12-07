@@ -200,6 +200,10 @@ class NoiseTable:
         dominance and p-ratio (:func:`rule_text`): two releases under different rules draw
         afresh, so the noise of one does not repeat in the other's, and the difference of the
         two does not give the cell's total.
+
+        One rule per secret and source. Releases of one cell under two rules with one secret are
+        two draws of it, and a reader who sets them side by side can narrow the interval for the
+        largest unit below ``p`` times its size. Use one output rule for a source and a secret.
         """
         block = self._key.derive("cell-top", identity, str(largest_key), rule_text)
         uniform = int.from_bytes(block[:8], "big")

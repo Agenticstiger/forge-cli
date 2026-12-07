@@ -73,6 +73,11 @@ contributor is bounded to an interval at least ``p`` times its size wide, the kn
 infusion. The total has no noise of its own: it is the exact sum of cells that each pass the width
 check.
 
+One output rule per secret and source. Releases of one source under two output rules (another
+dominance share, dominance count or p-ratio) with one secret draw their noise apart, and a reader
+who sets them side by side can narrow the interval for the largest contributor below ``p`` times
+its size. Use one rule for a source and a secret, in a profile as in a library call.
+
 Repeated releases are not free. A reader who knows by how much the largest contributor's total
 changed between two releases learns that cell's noise factor, and so its total. Renaming a
 group, regrouping, or a change of the largest contributor draws afresh, and two draws of one cell
