@@ -299,6 +299,16 @@ def test_a_dimension_of_scale_and_shift_only_is_not_a_pass(
     assert "not checkable from the data" in shown
 
 
+def test_the_summary_of_a_contract_that_cannot_be_checked_says_so(contract: Path) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 0
+    reason = _report(contract)["severity"]["reason"]
+    assert reason != "All checks passed"
+    assert "passed" in reason and "masking is not checkable from the data" in reason
+
+
 def test_a_permuted_column_is_still_checked_next_to_a_scaled_one(contract: Path) -> None:
     _levels(
         contract,

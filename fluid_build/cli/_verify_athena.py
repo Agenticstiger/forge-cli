@@ -1382,7 +1382,7 @@ def _severity(
                 "Re-run the build and check its run record, then verify again",
             )
         )
-    from fluid_build.cli._verify_masking import severity_problem
+    from fluid_build.cli._verify_masking import note_unchecked, severity_problem
 
     masking_problem = severity_problem(dimensions.get("masking"))
     if masking_problem is not None:
@@ -1410,7 +1410,7 @@ def _severity(
                 "reason": dimensions["row_count"]["message"],
                 "actions": ["Run the pipeline that owns the table, then verify again"],
             }
-        return severity
+        return note_unchecked(severity, dimensions.get("masking"))
     already = severity["level"] == "CRITICAL"
     return {
         "level": "CRITICAL",

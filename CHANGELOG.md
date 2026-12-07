@@ -669,7 +669,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one family (`fluid mask` measures it), a dead-letter row it cannot distort, and a shifted date
   outside years 1 to 9999. `fluid validate` reports a
   distortion band that narrows the default one. `fluid verify` reports a masking dimension of only
-  `scale` and `shift` columns as not checkable from the data instead of a pass. A backslash in
+  `scale` and `shift` columns as not checkable from the data instead of a pass, and its summary line says the
+  other checks passed and masking is not checkable. A backslash in
   `fluid mask --out` is a separator, and an unreadable input gives a message without engine text.
 
 ### Upgrade notes

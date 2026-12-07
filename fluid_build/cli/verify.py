@@ -1202,11 +1202,11 @@ def _local_file_severity(
     otherwise. Same keys as :func:`assess_drift_severity`, so the summary
     and the ``--strict`` exit code treat it like every other verifier.
     """
-    from fluid_build.cli._verify_masking import severity_problem
+    from fluid_build.cli._verify_masking import note_unchecked, severity_problem
 
     masking_problem = severity_problem(masking)
     if structure.get("status") != "mismatch" and masking_problem is None:
-        return assess_drift_severity([], [], [], [], True)
+        return note_unchecked(assess_drift_severity([], [], [], [], True), masking)
     missing = list(structure.get("missing_fields") or [])
     extra = list(structure.get("extra_fields") or [])
     reasons = []

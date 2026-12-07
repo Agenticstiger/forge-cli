@@ -408,6 +408,24 @@ def bigquery_plan(
     return selects, params, finish
 
 
+def note_unchecked(
+    severity: Dict[str, Any], masking: Optional[Mapping[str, Any]]
+) -> Dict[str, Any]:
+    """The severity with a SUCCESS reason that says masking could not be checked from the
+    data, when it could not be: the other checks passed, and that is all the line may claim."""
+    if (
+        masking
+        and masking.get("status") == NOT_CHECKABLE
+        and severity.get("level") == "SUCCESS"
+        and severity.get("reason") == "All checks passed"
+    ):
+        return {
+            **severity,
+            "reason": "The other checks passed; masking is not checkable from the data",
+        }
+    return severity
+
+
 def severity_problem(masking: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, str]]:
     """``(reason, action)`` when the dimension failed, for the CRITICAL grading."""
     if not masking or masking.get("status") in (LOCAL_OK, ATHENA_OK, NOT_CHECKABLE):
