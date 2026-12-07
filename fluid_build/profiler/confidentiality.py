@@ -718,11 +718,8 @@ def _check_statistic(
         for group in statistic.get("groups", ()):
             if _listed(group) > limits.max_levels + 1:
                 raise _refuse(where, "more members than maxLevels")
-    if grouped_by_sensitive or per_sensitive:
-        if len(statistic.get("groups", ())) > limits.max_levels + 1:
-            raise _refuse(where, "more groups than maxLevels")
-    if binned_by_sensitive and len(bins.get("bins", ())) - 1 > limits.max_bins:  # type: ignore[union-attr]
-        raise _refuse(where, "more grouping bins than maxBins")
+    if per_sensitive and len(statistic.get("groups", ())) > limits.max_levels + 1:
+        raise _refuse(where, "more groups than maxLevels")
 
 
 def check_coarse(
