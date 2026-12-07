@@ -398,7 +398,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   planned, so `fluid profile --strict` stops on it before any record is read. `fluid validate`
   adds a note for each column the block withholds because the contract ties it to a listed one; a
   note, which `--strict` does not fail.
-
+- **`fluid validate` says when it could not check the `privacy` block.** An error while checking
+  the block was swallowed, and validate stayed green with the block unchecked. It is now an error
+  naming the block and the error's class, like the other checks that fail closed. A failure only
+  in listing the tied columns is a note and leaves the block's own findings in place.
 ### Security
 
 - **Log redaction reads text with terminal control sequences as a terminal shows it.** A colour
