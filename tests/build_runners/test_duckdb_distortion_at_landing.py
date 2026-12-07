@@ -320,3 +320,15 @@ def test_a_refused_landing_records_no_masking_section(tmp_path):
     assert record["state"] == "failed"
     assert "masking" not in record.get("facets", {})
     assert "OUTSIDE" not in written.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad_id", [7, None, ["a"]], ids=["int", "null", "list"])
+def test_a_contract_id_that_is_not_a_string_is_a_named_refusal_not_a_traceback(
+    tmp_path, caplog, bad_id
+):
+    contract = _contract(tmp_path, [dict(r) for r in RULES])
+    contract["id"] = bad_id
+    rc = execute_duckdb_build(contract["builds"][0], contract, tmp_path)
+    assert rc == 1
+    assert "product `id`" in caplog.text
+    assert not list((tmp_path / ".fluid").rglob("*.json"))

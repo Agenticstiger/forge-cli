@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A `permute` on a column with fewer than three declared levels is refused by the plan and by
   the landing, and the message names the column and never a level; `fluid validate` shows a note
   for it ahead of the run, naming the column. Both are notes: `--strict` does not count them.
+  A build of a contract whose `id` is not a string writes no run record, instead of a traceback.
+  The CLI's schema check rejects such an id before a run, so only a runner called directly meets it.
   The `masking` schema description and the MCP output-port gateway's docstring now say what the
   code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
   and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
