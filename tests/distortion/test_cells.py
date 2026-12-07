@@ -10,20 +10,25 @@ import re
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from typing import List, Sequence
 
 import pytest
 
 from fluid_build.distortion import _cells
 from fluid_build.distortion._cells import (
     AUDIT_FAILED,
+    C_POS,
     DEFAULT_BASE,
-    EXTRA_SPREAD,
+    DOMINATED_SPREAD,
     NEGATIVE_UNIT,
     TABLE_ROWS,
     AuditCell,
     NoiseTable,
     audit,
     cell_key,
+    has_room,
+    negative_constant,
+    negative_share,
     perturb_cell,
     release_grouping,
     round_half_away,
@@ -66,6 +71,25 @@ def _ck_with_sign(table: NoiseTable, positive: bool) -> int:
     raise AssertionError("no row of that sign")
 
 
+def _sign_of(table: NoiseTable, keys: Sequence[int]) -> int:
+    uniform, _ = table.top_draw(keys[:2])
+    return -1 if Fraction(uniform, 2**64) < negative_share(RULE, table) else 1
+
+
+def _keys_with_sign(table: NoiseTable, sign: int, count: int, seed: int = 0) -> List[int]:
+    """Unit keys whose two first units (the two largest in the tests) draw ``sign``."""
+    rng = random.Random(seed)
+    while True:
+        keys = [rng.getrandbits(64) for _ in range(count)]
+        if _sign_of(table, keys) == sign:
+            return keys
+
+
+def _keys(count: int, seed: int = 0) -> List[int]:
+    rng = random.Random(seed)
+    return [rng.getrandbits(64) for _ in range(count)]
+
+
 def _ck_with_small_row(table: NoiseTable, skip: int = 0) -> int:
     order = sorted(range(TABLE_ROWS), key=lambda i: abs(table.rows[i]))
     return order[skip] << 52
@@ -75,12 +99,19 @@ def _ck_with_small_row(table: NoiseTable, skip: int = 0) -> int:
 
 
 def test_unit_key_is_stable_per_secret_and_unit(key_a: DistortionKey, key_b: DistortionKey) -> None:
-    first = unit_key(key_a, "club", ("7",))
-    assert first == unit_key(DistortionKey(SECRET_A), "club", ("7",))
+    first = unit_key(key_a, ("7",))
+    assert first == unit_key(DistortionKey(SECRET_A), ("7",))
     assert 0 <= first < 2**64
-    assert first != unit_key(key_b, "club", ("7",))
-    assert first != unit_key(key_a, "club", ("8",))
-    assert first != unit_key(key_a, "account", ("7",))
+    assert first != unit_key(key_b, ("7",))
+    assert first != unit_key(key_a, ("8",))
+    assert first != unit_key(key_a, ("7", "x"))
+
+
+def test_a_unit_has_one_key_whatever_table_it_is_read_from(key_a: DistortionKey) -> None:
+    import inspect
+
+    assert list(inspect.signature(unit_key).parameters) == ["key", "unit_parts"]
+    assert unit_key(key_a, ["7"]) == unit_key(key_a, ("7",))
 
 
 # 2. cell key
@@ -122,7 +153,11 @@ def test_table_order_is_keyed(
 def test_table_lookups_use_the_top_twelve_bits(table_a: NoiseTable) -> None:
     ck = (5 << 52) | 12345
     assert table_a.row(ck) == table_a.rows[5]
-    assert table_a.extra(ck) in set(table_a.rows)
+    uniform, magnitude = table_a.top_draw([3, 9])
+    assert 0 <= uniform < 2**64
+    assert magnitude in {abs(each) for each in table_a.rows}
+    assert table_a.top_draw([9, 3]) == (uniform, magnitude)
+    assert table_a.mean_magnitude == sum(abs(each) for each in table_a.rows) / TABLE_ROWS
 
 
 # 4. consistency
@@ -131,12 +166,12 @@ def test_table_lookups_use_the_top_twelve_bits(table_a: NoiseTable) -> None:
 def test_same_units_get_the_same_noise_in_two_statistics(
     key_a: DistortionKey, table_a: NoiseTable
 ) -> None:
-    units = [unit_key(key_a, "club", (str(i),)) for i in range(12)]
+    units = [unit_key(key_a, (str(i),)) for i in range(12)]
     totals = [100, 90, 80, 70, 60, 55, 50, 45, 40, 35, 30, 25]
-    one = perturb_cell(totals, table_a, cell_key(units), RULE, DEFAULT_BASE, 0)
-    two = perturb_cell(totals, table_a, cell_key(reversed(units)), RULE, DEFAULT_BASE, 0)
+    one = perturb_cell(totals, table_a, cell_key(units), RULE, DEFAULT_BASE, 0, units)
+    two = perturb_cell(totals, table_a, cell_key(reversed(units)), RULE, DEFAULT_BASE, 0, units)
     assert one == two
-    other = unit_key(key_a, "club", ("99",))
+    other = unit_key(key_a, ("99",))
     assert cell_key([*units, other]) != cell_key(units)
 
 
@@ -159,38 +194,145 @@ def test_non_dominated_noise_is_within_the_base_share(table_a: NoiseTable) -> No
 
 # 6. dominated cells
 
+BIG = [950, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5]
 
-@pytest.mark.parametrize("positive", [True, False])
+
+@pytest.mark.parametrize("sign", [1, -1])
 def test_dominated_cell_clears_the_direct_check_for_both_signs(
-    table_a: NoiseTable, positive: bool
+    table_a: NoiseTable, sign: int
 ) -> None:
-    totals = [950, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5]
     x1, x2 = 950, 14
-    ck = _ck_with_sign(table_a, positive)
-    result = perturb_cell(totals, table_a, ck, RULE, DEFAULT_BASE, 0)
-    assert not result.withheld
-    assert abs(Fraction(result.value) - x2 - x1) >= P * x1 - 1
-    assert (result.value > sum(totals)) == positive
-    for extra in range(0, TABLE_ROWS, 257):
-        res = perturb_cell(totals, table_a, ck | extra, RULE, DEFAULT_BASE, 0)
-        assert abs(Fraction(res.value) - x2 - x1) >= P * x1 - 1
+    for seed in range(40):
+        keys = _keys_with_sign(table_a, sign, len(BIG), seed)
+        result = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 0, keys)
+        assert not result.withheld and result.sign == sign
+        assert abs(Fraction(result.value) - x2 - x1) >= P * x1 - 1
+        assert (result.value > sum(BIG)) == (sign > 0)
 
 
-@pytest.mark.parametrize("positive", [True, False])
-def test_dominated_noise_magnitude_and_margin_with_the_spread(
-    table_a: NoiseTable, positive: bool
+@pytest.mark.parametrize("sign", [1, -1])
+def test_dominated_noise_has_no_rest_term_and_the_stated_magnitude(
+    table_a: NoiseTable, sign: int
 ) -> None:
-    assert EXTRA_SPREAD == Fraction(1, 4)
-    totals = [950, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5]
-    x1, x2 = 950, 14
-    total = sum(totals)
-    rest = total - x1 - x2
-    ck = _ck_with_sign(table_a, positive)
-    for extra in range(0, TABLE_ROWS, 61):
-        res = perturb_cell(totals, table_a, ck | extra, RULE, DEFAULT_BASE, 6)
+    assert DOMINATED_SPREAD == Fraction(3, 2) and C_POS == 2
+    assert negative_constant(RULE) == Fraction(29, 9)
+    x1 = 950
+    total = sum(BIG)
+    constant = C_POS if sign > 0 else negative_constant(RULE)
+    low, high = constant, constant + DOMINATED_SPREAD
+    seen = set()
+    for seed in range(60):
+        keys = _keys_with_sign(table_a, sign, len(BIG), seed)
+        res = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 6, keys)
         noise = Fraction(res.value) - total
-        assert abs(noise) <= rest + x1 * P * (1 + EXTRA_SPREAD) + Fraction(1, 10**6)
-        assert abs(Fraction(res.value) - x2 - x1) >= P * x1 - Fraction(1, 10**6)
+        assert noise * sign > 0
+        share = abs(noise) / (P * x1)
+        assert low - Fraction(1, 10**4) <= share <= high + Fraction(1, 10**4)
+        seen.add(share)
+    assert len(seen) > 20
+
+
+def test_the_sign_is_unbiased_and_the_noise_has_mean_zero(table_a: NoiseTable) -> None:
+    q = negative_share(RULE, table_a)
+    assert 0 < q < 1
+    spread = DOMINATED_SPREAD * table_a.mean_magnitude
+    assert (1 - q) * (C_POS + spread) == q * (negative_constant(RULE) + spread)
+    rng = random.Random(11)
+    x1 = 950
+    scores: List[float] = []
+    negatives = 0
+    count = 3000
+    for _ in range(count):
+        keys = [rng.getrandbits(64) for _ in BIG]
+        res = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 6, keys)
+        noise = Fraction(res.value) - sum(BIG)
+        scores.append(float(noise / x1))
+        negatives += res.sign < 0
+    mean = sum(scores) / count
+    spread_of = (sum((each - mean) ** 2 for each in scores) / (count - 1)) ** 0.5
+    assert abs(mean) < 4 * spread_of / count**0.5
+    assert abs(negatives / count - float(q)) < 0.03
+
+
+def test_a_dominated_cells_draw_is_keyed_on_its_two_largest_units_only(
+    table_a: NoiseTable,
+) -> None:
+    keys = _keys(len(BIG), 3)
+    base = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 6, keys)
+    noise = Fraction(base.value) - sum(BIG)
+    # a small unit comes: another cell key and another unit, the same two largest units
+    more_keys = [*keys, 12345]
+    more = perturb_cell([*BIG, 4], table_a, cell_key(more_keys), RULE, DEFAULT_BASE, 6, more_keys)
+    assert Fraction(more.value) - (sum(BIG) + 4) == noise
+    # a small unit goes, and another key replaces another small unit
+    swapped = [*keys[:5], 777, *keys[6:]]
+    other = perturb_cell(BIG, table_a, cell_key(swapped), RULE, DEFAULT_BASE, 6, swapped)
+    assert Fraction(other.value) - sum(BIG) == noise
+    # the order the units come in changes nothing
+    order = list(range(len(BIG)))
+    random.Random(1).shuffle(order)
+    shuffled = perturb_cell(
+        [BIG[i] for i in order], table_a, cell_key(keys), RULE, DEFAULT_BASE, 6,
+        [keys[i] for i in order],
+    )  # fmt: skip
+    assert Fraction(shuffled.value) - sum(BIG) == noise
+    # a change of one of the two largest units draws again
+    changed = [777, *keys[1:]]
+    moved = perturb_cell(BIG, table_a, cell_key(changed), RULE, DEFAULT_BASE, 6, changed)
+    assert Fraction(moved.value) - sum(BIG) != noise
+
+
+def test_a_dominated_cell_needs_the_keys_of_its_units(table_a: NoiseTable) -> None:
+    with pytest.raises(ValueError):
+        perturb_cell(BIG, table_a, 5 << 52, RULE, DEFAULT_BASE, 0)
+    with pytest.raises(ValueError):
+        perturb_cell(BIG, table_a, 5 << 52, RULE, DEFAULT_BASE, 0, [1, 2])
+
+
+def test_a_rule_without_room_for_the_noise_withholds_a_dominated_cell(
+    table_a: NoiseTable,
+) -> None:
+    from dataclasses import replace
+
+    wide = replace(RULE, p_ratio="0.30")
+    assert has_room(RULE) and not has_room(wide)
+    keys = _keys(len(BIG), 9)
+    res = perturb_cell(BIG, table_a, cell_key(keys), wide, DEFAULT_BASE, 0, keys)
+    assert res.withheld and res.reason == AUDIT_FAILED
+
+
+def _inversion_intervals(table: NoiseTable, count: int = 6000) -> dict:
+    """What an attacker who knows the mechanism, the sign, ``rest`` and ``x2`` gets, by sign.
+
+    The attacker's range of ``(released - x2 - rest) / x1`` for a sign is the range the
+    mechanism itself reaches; it is read off many draws. Each draw's interval is the set of
+    ``x1`` that agree with its released figure somewhere in that range.
+    """
+    x1, x2 = 950, 14
+    rest = sum(BIG) - x1 - x2
+    rng = random.Random(77)
+    drawn: dict = {1: [], -1: []}
+    for _ in range(count):
+        keys = [rng.getrandbits(64) for _ in BIG]
+        res = perturb_cell(BIG, table, cell_key(keys), RULE, DEFAULT_BASE, 9, keys)
+        sign = 1 if Fraction(res.value) > sum(BIG) else -1
+        drawn[sign].append(Fraction(res.value) - x2 - rest)
+    found = {}
+    for sign, observed in drawn.items():
+        low, high = min(observed) / x1, max(observed) / x1
+        found[sign] = [(y / high, y / low) for y in observed]
+    return found
+
+
+def test_knowing_the_sign_and_the_rest_leaves_x1_within_an_interval_of_p_x1_or_more(
+    table_a: NoiseTable,
+) -> None:
+    found = _inversion_intervals(table_a)
+    assert len(found[1]) > 1000 and len(found[-1]) > 1000
+    for intervals in found.values():
+        for lo, hi in intervals:
+            assert lo <= 950 <= hi
+            assert hi - lo >= P * 950 * Fraction(97, 100)
 
 
 # 7. empty, zero, negative, small, two-value
@@ -280,6 +422,43 @@ def test_audit_differences_against_another_grouping_total() -> None:
     assert audit(cells, total, RULE, other_totals=[Fraction(1500), Fraction(1355)]) == AUDIT_FAILED
 
 
+def _dominated(released: str, sign: int) -> AuditCell:
+    return AuditCell(Fraction(released), Fraction(950), Fraction(14), True, Fraction(81), sign)
+
+
+def test_audit_refuses_a_cell_whose_inversion_interval_is_narrower_than_p_x1() -> None:
+    total = AuditCell(Fraction(0), Fraction(0), Fraction(0), False)
+    # released - x2 - rest = 100: far from x1 for the direct check, yet x1 is pinned to within
+    # a few units by knowing the sign, which the width check refuses.
+    narrow = _dominated("195", 1)
+    assert abs(narrow.released - narrow.x2 - narrow.x1) >= P * narrow.x1
+    total = AuditCell(narrow.released, Fraction(0), Fraction(0), False)
+    assert audit([narrow], total, RULE) == AUDIT_FAILED
+    # the same figure with no sign known is not checked for width
+    unsigned = AuditCell(narrow.released, narrow.x1, narrow.x2, True, narrow.rest)
+    assert audit([unsigned], total, RULE) is None
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_audit_passes_every_released_dominated_cell_of_either_sign(
+    table_a: NoiseTable, sign: int
+) -> None:
+    for seed in range(60):
+        keys = _keys_with_sign(table_a, sign, len(BIG), 500 + seed)
+        out = release_grouping([(cell_key(keys), BIG, keys)], table_a, RULE, DEFAULT_BASE, 2)
+        assert not out.withheld and out.total_audit is not None
+        assert out.cells[0].sign == sign
+        assert out.cells[0].rest == sum(BIG) - 950 - 14
+        assert audit(out.cells, out.total_audit, RULE, hole=table_a.hole) is None
+
+
+def test_the_sign_is_not_in_the_text_of_a_cell(table_a: NoiseTable) -> None:
+    keys = _keys(len(BIG), 2)
+    res = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 0, keys)
+    assert "sign" not in repr(res)
+    assert "sign" not in repr(_dominated("195", -1))
+
+
 def test_parameters_may_widen_never_narrow() -> None:
     assert validate_base(DEFAULT_BASE) == Fraction(DEFAULT_BASE)
     assert validate_base("0.2") == Fraction(1, 5)
@@ -295,9 +474,13 @@ def test_parameters_may_widen_never_narrow() -> None:
 
 
 def _regions() -> list:
-    big = [950, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5]
     mid = [100 + 3 * i for i in range(14)]
-    return [(2 << 52, big), (9 << 52, mid), (40 << 52, [60 + i for i in range(12)])]
+    low = [60 + i for i in range(12)]
+    return [
+        (2 << 52, BIG, _keys(len(BIG), 1)),
+        (9 << 52, mid, _keys(len(mid), 2)),
+        (40 << 52, low, _keys(len(low), 3)),
+    ]
 
 
 def test_grouping_total_is_the_exact_sum_of_the_released_cells(table_a: NoiseTable) -> None:
@@ -310,7 +493,7 @@ def test_grouping_total_is_the_exact_sum_of_the_released_cells(table_a: NoiseTab
     assert [c.released for c in out.cells] == [Fraction(v) for v in out.values]
     assert out.cells[0].dominated and out.cells[0].x1 == 950 and out.cells[0].x2 == 14
     assert not out.cells[1].dominated
-    every = [t for _, ts in _regions() for t in ts]
+    every = [t for _, ts, _ in _regions() for t in ts]
     assert out.total_audit.x1 == max(every)
     assert out.total_audit.x2 == sorted(every)[-2]
 
@@ -330,7 +513,7 @@ def test_grouping_differencing_equals_the_direct_check(table_a: NoiseTable) -> N
 
 
 def test_grouping_with_a_small_cell_falls_back_whole(table_a: NoiseTable) -> None:
-    cells = [*_regions(), (77 << 52, [10, 20, 30])]
+    cells = [*_regions(), (77 << 52, [10, 20, 30], _keys(3, 4))]
     out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, 0)
     assert out.withheld
     assert out.reason == _cells._COUNT_CELL
@@ -339,7 +522,7 @@ def test_grouping_with_a_small_cell_falls_back_whole(table_a: NoiseTable) -> Non
 
 
 def test_grouping_with_a_negative_unit_names_that_reason(table_a: NoiseTable) -> None:
-    cells = [*_regions(), (5 << 52, [10, -1] + [30] * 10)]
+    cells = [*_regions(), (5 << 52, [10, -1] + [30] * 10, _keys(12, 5))]
     out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, 0)
     assert out.withheld and out.reason == NEGATIVE_UNIT and out.total is None
 
@@ -353,10 +536,10 @@ def test_an_accurate_size_band_grouping_sends_the_regions_back_to_suppression(
     east = [100 + 2 * i for i in range(12)]
     west = [40 + i for i in range(12)]
     regions = [
-        (_ck_with_sign(table_a, True), [top, *north_small]),
-        (_ck_with_small_row(table_a, 0), south),
-        (_ck_with_small_row(table_a, 1), east),
-        (_ck_with_small_row(table_a, 2), west),
+        (1 << 52, [top, *north_small], _keys_with_sign(table_a, 1, 12)),
+        (_ck_with_small_row(table_a, 0), south, _keys(12, 1)),
+        (_ck_with_small_row(table_a, 1), east, _keys(12, 2)),
+        (_ck_with_small_row(table_a, 2), west, _keys(12, 3)),
     ]
     bands = [
         (_ck_with_small_row(table_a, 3), [top, *south]),
@@ -370,11 +553,11 @@ def test_an_accurate_size_band_grouping_sends_the_regions_back_to_suppression(
     assert audit(grouped.cells, grouped.total_audit, RULE) is None
     released = []
     for ck, units in bands:
-        band = perturb_cell(units, table_a, ck, RULE, DEFAULT_BASE, 0)
+        band = perturb_cell(units, table_a, ck, RULE, DEFAULT_BASE, 0, _keys(len(units), ck))
         assert not band.withheld and band.value is not None
         released.append(band.value)
     band_sum = sum(released)
-    true_total = sum(sum(u) for _, u in regions)
+    true_total = sum(sum(u) for _, u, _ in regions)
     assert abs(band_sum - true_total) < P * top
     failed = audit(grouped.cells, grouped.total_audit, RULE, other_totals=[Fraction(band_sum)])
     assert failed == AUDIT_FAILED
@@ -422,8 +605,8 @@ def test_audit_checks_a_dominated_total_directly() -> None:
 
 def test_a_unit_spanning_two_cells_counts_once_in_the_total(table_a: NoiseTable) -> None:
     others = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-    first = (1 << 52, [60, *others])
-    second = (9 << 52, [60, *others])
+    first = (1 << 52, [60, *others], _keys(13, 6))
+    second = (9 << 52, [60, *others], _keys(13, 7))
     merged = [120, *[2 * each for each in others]]
     joined = release_grouping([first, second], table_a, RULE, DEFAULT_BASE, 0, total_units=merged)
     assert not joined.withheld and joined.total_audit is not None

@@ -284,12 +284,12 @@ class _Cells:
         self.totals.append({key: total for key, total in found.items() if total != 0})
 
     def release(
-        self, opt: ExposeOptIn, expose_id: str, rule: disclosure.DisclosureRule, scale: int
+        self, opt: ExposeOptIn, rule: disclosure.DisclosureRule, scale: int
     ) -> _cells.GroupingRelease:
         keyed = []
         for totals in self.totals:
-            units = [_cells.unit_key(opt.key, expose_id, _parts(key)) for key in totals]
-            keyed.append((_cells.cell_key(units), list(totals.values())))
+            units = [_cells.unit_key(opt.key, _parts(key)) for key in totals]
+            keyed.append((_cells.cell_key(units), list(totals.values()), units))
         merged = holding.merge_totals(self.totals)
         whole = [total for total in merged.values() if total != 0]
         return _cells.release_grouping(keyed, opt.table, rule, opt.base, scale, total_units=whole)
@@ -399,12 +399,14 @@ def _column(
     formed = sum((sum(t.values(), Fraction(0)) for t in cells.totals), Fraction(0))
     if formed != measured_total:
         return _decline(owners, name, _NOT_FORMED)
-    release = cells.release(opt, expose_id, rule, opt.scales[name])
+    release = cells.release(opt, rule, opt.scales[name])
     if release.withheld or release.total is None or release.total_audit is None:
         return _decline(owners, name, release.reason)
     if chosen is not None and _written_small([chosen[2]]):
         return _decline(owners, name, _CANNOT_STATE)
-    failed = _cells.audit(release.cells, release.total_audit, rule, _other_totals(grouped[1:]))
+    failed = _cells.audit(
+        release.cells, release.total_audit, rule, _other_totals(grouped[1:]), opt.table.hole
+    )
     if failed is not None:
         return _decline(owners, name, failed)
     return _write(
