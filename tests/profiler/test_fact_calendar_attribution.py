@@ -225,3 +225,29 @@ def test_a_coarse_check_refuses_a_date_pair_grouped_by_a_sensitive_column():
         conf.check_coarse(_table(datePairs=[pair]), HELD, conf.DEFAULT_COARSENING)
     plain = {"start": "s", "end": "e", "statistics": [_stat()]}
     conf.check_coarse(_table(datePairs=[plain]), HELD, conf.DEFAULT_COARSENING)
+
+
+@pytest.mark.parametrize("release", [FULL, COARSE], ids=["full", "coarse"])
+def test_a_column_named_definition_does_not_stop_a_release_tier(tmp_path, release):
+    built = _contract(amount="confidential", status=None)
+    built["exposes"][0]["contract"]["schema"].append({"name": "definition", "type": "string"})
+    columns = dict(COLUMNS)
+    columns["definition"] = {"domain": "category"}
+    request = load_backend().read_request(
+        json.dumps({"_schemaURL": URL, "tables": {"dues": {"rowCount": True, "columns": columns}}}),
+        name="dues.yml",
+    )
+    rows = [{**each, "definition": "abc"[n % 3]} for n, each in enumerate(_rows())]
+    result = _gym.profile(built, _gym.write(tmp_path, rows), request=request, release=release)
+    assert "definition" in result.document["tables"]["dues"]["columns"]
+    assert result.document["confidentiality"]["tier"] == list(release.tiers)
+
+
+def test_a_statistic_is_found_by_its_definition_field_not_by_a_key_named_definition():
+    document = _table()
+    document["tables"]["t"]["columns"]["definition"] = {"domain": "category", "statistics": [_stat()]}
+    entries = conf.sensitive_statistics(document, HELD)
+    assert entries == []
+    document["tables"]["t"]["columns"]["status"]["statistics"] = [_stat()]
+    (entry,) = conf.sensitive_statistics(document, HELD)
+    assert entry["at"] == "/tables/t/columns/status/statistics/0"

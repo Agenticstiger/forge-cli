@@ -363,9 +363,14 @@ def _involved(table: str, statistic: Mapping[str, Any]) -> Set[Tuple[str, str]]:
 
 
 def _definitions(node: Any, steps: Tuple[Any, ...]) -> Iterator[Tuple[Tuple[Any, ...], Any]]:
-    """Each object that holds ``definition`` below *node*, with its steps from the root."""
+    """Each statistic or metric below *node*, with its steps from the root.
+
+    A statistic is an object whose ``definition`` field is a string (``"levelHistogram/1"``). A
+    key that is merely named ``definition`` (a column, a table, a tracked column) holds an object,
+    never a string, so it is walked into, not taken for a statistic.
+    """
     if isinstance(node, Mapping):
-        if "definition" in node:
+        if isinstance(node.get("definition"), str):
             yield steps, node
             return
         for key, value in node.items():
