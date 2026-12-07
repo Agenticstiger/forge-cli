@@ -1325,7 +1325,7 @@ def _profile_once(
                 )
     else:
         try:
-            reads_from.check(declared_contract, [each.expose_id for each in exposes])
+            reads_from.check(declared_contract, [each.expose_id for each in exposes], withheld)
             names_of = [
                 _read_names(
                     plan, fact_plans, query_plans, planned.history_plans.get(plan.expose_id)
@@ -1691,8 +1691,14 @@ _NO_READ = {"read": "nothing: no record was read"}
 class _ReadsFrom:
     """Where a profile's records come from when they are not simply read from the sources."""
 
-    def check(self, contract: Mapping[str, Any], expose_ids: Sequence[str]) -> None:
-        """Refuse, before any record is read, what cannot be profiled."""
+    def check(
+        self,
+        contract: Mapping[str, Any],
+        expose_ids: Sequence[str],
+        withheld: Mapping[str, FrozenSet[str]],
+    ) -> None:
+        """Refuse, before any record is read, what cannot be profiled. *withheld* are the columns
+        the contract's privacy block takes out of the profile, by table."""
 
     def read(
         self,
@@ -1732,9 +1738,23 @@ class _ExactReads(_ReadsFrom):
         self.names: Dict[str, Sequence[str]] = {}
         self.document: Dict[str, Any] = {}
 
-    def check(self, contract: Mapping[str, Any], expose_ids: Sequence[str]) -> None:
+    def check(
+        self,
+        contract: Mapping[str, Any],
+        expose_ids: Sequence[str],
+        withheld: Mapping[str, FrozenSet[str]],
+    ) -> None:
         self.contract = contract
         self.prepared = distorted.prepare(contract, expose_ids)
+        if all(
+            each["column"] in withheld.get(each["table"], frozenset())
+            for each in self.prepared.transforms
+        ):
+            raise distorted.DistortedRefused(
+                "profile_distorted_no_transform",
+                "every column a rule distorts is one the privacy block withholds, so the "
+                "profile has nothing to state as distorted",
+            )
 
     def read(
         self,

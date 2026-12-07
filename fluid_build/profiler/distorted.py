@@ -118,6 +118,7 @@ def prepare(
     order = _read_order(plan, profiled)
     reads = {each: frozenset(plan.reads(each)) for each in order}
     _check_types(contract, reads)
+    _check_shifted_types(contract, targets)
     moved = [
         {"table": t.expose, "column": t.column, "kind": t.kind, "family": t.family.label}
         for t in targets
@@ -392,6 +393,23 @@ def _check_types(contract: Mapping[str, Any], reads: Mapping[str, FrozenSet[str]
                     "declare",
                 )
             duckdb_type(types[name], f"{expose_id}.{name}")
+
+
+def _check_shifted_types(contract: Mapping[str, Any], targets: Sequence[Any]) -> None:
+    """Refuse, before any record is read, a shift of a timestamp with a time zone: moved by whole
+    days an instant keeps its local clock in one zone and not in another, which shows the offset."""
+    for target in sorted(targets, key=lambda each: (each.expose, each.column)):
+        if target.kind != "shift":
+            continue
+        declared = _declared_types(contract, target.expose).get(target.column)
+        where = f"{target.expose}.{target.column}"
+        if duckdb_type(declared, where) == "TIMESTAMPTZ":
+            raise _refused(
+                "profile_distorted_shift_zoned",
+                f"{where}: shift takes a DATE or a TIMESTAMP, and this column is a timestamp "
+                "with a time zone, whose local clock would show the offset: declare it as a "
+                "TIMESTAMP",
+            )
 
 
 # -- loading records into DuckDB, typed by the contract -----------------------------------------

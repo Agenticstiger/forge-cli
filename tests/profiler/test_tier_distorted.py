@@ -295,7 +295,7 @@ def _moved_records(tmp_path, built, data):
 
     source = _gym.write(tmp_path, data)
     exact = _ExactReads()
-    exact.check(built, ["dues"])
+    exact.check(built, ["dues"], {})
     names = [
         ["amount", "paid_on", "club", "region"]
         + (["months", "total"] if "total" in data[0] else [])
@@ -311,7 +311,7 @@ def _plan_closes(tmp_path, monkeypatch, *, break_a_value):
     from fluid_build.profiler.runner import ExposeSource, _ExactReads, _MovedReads
 
     exact = _ExactReads()
-    exact.check(contract(), ["dues"])
+    exact.check(contract(), ["dues"], {})
     names = [["amount", "paid_on", "club", "region"]]
     exposes = [ExposeSource("dues", _gym.write(tmp_path, rows()))]
     exact.read(exposes, names, tmp_path)
@@ -756,6 +756,32 @@ def test_a_privacy_block_withholding_wins_over_the_distorted_tier(tmp_path):
     held = {each["column"] for each in result.document["confidentiality"]["transforms"]}
     assert held == {"amount", "club", "paid_on"}
     assert result.withheld  # a cell below the minimum stays withheld
+
+
+def test_a_shift_of_a_timestamp_with_a_time_zone_is_refused_before_reading(tmp_path, no_reading):
+    built = contract(rules=("paid_on",))
+    built["exposes"][0]["contract"]["schema"][1]["type"] = "TIMESTAMP WITH TIME ZONE"
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(built, _gym.write(tmp_path, rows()), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_shift_zoned"
+    assert "dues.paid_on" in str(refused.value)
+    assert "no record was read" in refused.value.context["read"]
+
+
+def test_a_profile_whose_every_distorted_column_is_withheld_is_refused_before_reading(
+    tmp_path, no_reading
+):
+    built = contract()
+    built["privacy"] = {
+        "formalDpRequired": False,
+        "sensitiveColumns": [
+            {"expose": "dues", "column": each} for each in ("amount", "paid_on", "club")
+        ],
+    }
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(built, _gym.write(tmp_path, rows()), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_no_transform"
+    assert "no record was read" in refused.value.context["read"]
 
 
 def test_a_transformed_column_the_privacy_block_withholds_is_not_stated(tmp_path):
