@@ -60,3 +60,34 @@ class TestProductSeparation:
         key = _keys.read_key(_keys.SecretSource(), environ=ENV)
         assert key.derive("scale/tail/family", "x") == key.derive("scale/tail/family", "x")
         assert len(key.derive("anything", "a", "b")) == 32
+
+
+def _named(product: str):
+    doc = copy.deepcopy(_world.contract())
+    doc["id"] = product
+    for expose in doc["exposes"]:
+        for rule in expose["policy"]["privacy"].get("masking", []):
+            rule["params"] = {**rule.get("params", {}), "family": f"{rule['strategy']}_family"}
+    con = duckdb.connect()
+    try:
+        _world.load(con)
+        plan = _apply.DistortionPlan.build(doc, environ=ENV)
+        return _world.distort(con, plan)
+    finally:
+        con.close()
+
+
+class TestNamedFamiliesSeparate:
+    def test_two_products_with_every_rule_named_still_distort_differently(self):
+        library = _named("library.loans")
+        garden = _named("garden.beds")
+        for expose in ("club", "account", "dues"):
+            assert library[expose] != garden[expose], expose
+        # The family parameter alone (no contributor part): the permutation and the shifts.
+        tiers = lambda out: [row[3] for row in out["account"]]  # noqa: E731
+        assert tiers(library) != tiers(garden)
+        assert [r[3] for r in library["dues"]] != [r[3] for r in garden["dues"]]
+        assert [r[2] for r in library["club"]] != [r[2] for r in garden["club"]]
+
+    def test_the_same_product_with_named_rules_is_identical(self):
+        assert _named("library.loans") == _named("library.loans")

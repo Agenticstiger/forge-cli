@@ -411,7 +411,7 @@ def resolve(
         named = names.get((req.kind, root), (None, None))[0]
         members = frozenset(components[root])
         if named is not None:
-            label, key = named, f"{req.kind}:named:{named}"
+            label, key = named, f"{req.kind}:{scope}:named:{named}"
         else:
             # The smallest column a rule names, so a column added to the family
             # without one, or a rule elsewhere, never re-keys the release.
