@@ -423,9 +423,10 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         help=(
             "where a distorted profile writes its inside-only review file (default: "
             "<the profile's name without .json>.inside-review.json beside it): how far each "
-            "figure of a scaled column lies from the measured one, for the owner alone. Owner-only "
-            "file mode; it is refused by anything that packs or ships files. Needs a --tier that "
-            "names distorted"
+            "figure of a scaled column lies from the measured one, for the owner alone. The name "
+            "must end with .inside-review.json, which anything that packs or ships files refuses. "
+            "Owner-only file mode. Needs a --tier that names distorted (or a request that asks "
+            "for a transform), and not the private release's flags"
         ),
     )
     p.add_argument("--env", help="environment overlay to apply to the contract first")
@@ -525,6 +526,16 @@ def _refuse_tier(args: argparse.Namespace) -> None:
     from fluid_build.cli import _profile_release
 
     tier = getattr(args, "tier", None)
+    if getattr(args, "review_out", None) is not None and _profile_release.wanted(args):
+        raise _refusal(
+            "profile_review_with_release",
+            "--review-out is where a distorted profile writes its inside-only review file, and "
+            "the private release's flags write no such file",
+            {
+                "read": "nothing: no record was read",
+                "next": "leave out --review-out, or the private release's flags",
+            },
+        )
     if (
         getattr(args, "review_out", None) is not None
         and getattr(args, "request", None) is None  # a request may ask for transforms
@@ -796,7 +807,7 @@ def _review_path(
     Checked as ``--out`` is, before any record is read, and never the profile's own file.
     """
     from fluid_build.profiler.runner import ProfileError
-    from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX
+    from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX, is_inside_only_name
 
     given = getattr(args, "review_out", None)
     if release is None or not release.distorted:
@@ -820,12 +831,42 @@ def _review_path(
                 {"next": "name another file with --review-out"},
             )
         _refuse_a_source(unresolved, given_sources)
+        _check_path_as_written(target, unresolved)
     except OSError as exc:
         raise ProfileError(
             "profile_review_unusable",
             f"{unresolved} cannot be used: {exc.strerror or type(exc).__name__}",
         ) from None
+    if not is_inside_only_name(unresolved.name):
+        raise ProfileError(
+            "profile_review_name",
+            f"the review file's name must end with {INSIDE_ONLY_SUFFIX}, which is what anything "
+            f"that packs or ships files refuses: {unresolved.name!r} does not",
+            {"next": f"name it <something>{INSIDE_ONLY_SUFFIX} with --review-out"},
+        )
     return unresolved
+
+
+def _check_path_as_written(target: Path, unresolved: Path) -> None:
+    """The path checks a file written by ``--out`` gets, run on a review path before reading.
+
+    The same traversal and system-directory checks as :func:`_write` runs, as a check only:
+    no directory is made and nothing is written.
+    """
+    from fluid_build.cli.core import FluidCLIError
+    from fluid_build.cli.security import SecurePathValidator, get_security_context
+    from fluid_build.profiler.runner import ProfileError
+
+    validator = SecurePathValidator(get_security_context())
+    try:
+        validator._reject_raw_traversal(target, "write")
+        validator._validate_path_security(Path(target).resolve(), "write")
+    except FluidCLIError as exc:
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{unresolved} cannot be used: {exc.message}",
+            {"next": "name another file with --review-out"},
+        ) from None
 
 
 def _one_file(first: Path, second: Path) -> bool:
@@ -836,9 +877,16 @@ def _one_file(first: Path, second: Path) -> bool:
     resolved = [os.path.realpath(each) for each in (first, second)]
     if os.path.normcase(resolved[0]) == os.path.normcase(resolved[1]):
         return True
-    if resolved[0].casefold() == resolved[1].casefold():
+    if _folded(resolved[0]) == _folded(resolved[1]):
         return True
     return first.exists() and second.exists() and first.samefile(second)
+
+
+def _folded(path: str) -> str:
+    """*path* as a file system that ignores case and Unicode form (the macOS default) reads it."""
+    import unicodedata
+
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
 
 
 def _write_review(path: Path, result: Any) -> None:

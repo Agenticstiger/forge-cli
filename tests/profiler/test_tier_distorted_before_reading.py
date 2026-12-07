@@ -8,9 +8,12 @@ The records are a gym's dues (``tests/profiler/_gym.py``).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from fluid_build.profiler.runner import ProfileError
+from fluid_build.profiler._stats import load_backend
+from fluid_build.profiler.runner import ExposeSource, ProfileError, profile_exposes
 from tests.profiler import _gym
 from tests.profiler.test_tier_distorted import (
     DISTORTED,
@@ -116,10 +119,6 @@ def _members_and_dues(*, dues_shifted: bool = False):
 
 
 def _asked_dates():
-    import json
-
-    from fluid_build.profiler._stats import load_backend
-
     text = json.dumps(
         {
             "_schemaURL": _REQUEST_URL,
@@ -154,11 +153,6 @@ def _asked_dates():
 
 
 def _profile_members(tmp_path, *, strict: bool):
-    from fluid_build.profiler._stats import load_backend
-    from fluid_build.profiler.runner import ExposeSource, profile_exposes
-
-    import json
-
     rows = {
         "members": [{"member_id": n, "joined": f"2026-01-{1 + n % 28:02d}"} for n in range(300)],
         "dues": [

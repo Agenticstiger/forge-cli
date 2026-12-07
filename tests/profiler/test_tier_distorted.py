@@ -850,8 +850,18 @@ def test_the_command_writes_the_profile_and_a_review_file_beside_it(workspace):
 
 
 def test_the_review_file_goes_where_review_out_says(workspace):
-    assert _run("--tier", "coarse,distorted", "--out", "p.json", "--review-out", "mine.json") == 0
-    assert (workspace / "mine.json").is_file()
+    assert (
+        _run(
+            "--tier",
+            "coarse,distorted",
+            "--out",
+            "p.json",
+            "--review-out",
+            "mine.inside-review.json",
+        )
+        == 0
+    )
+    assert (workspace / "mine.inside-review.json").is_file()
     assert not (workspace / "p.inside-review.json").exists()
 
 
@@ -1031,8 +1041,8 @@ def test_the_review_path_is_checked_again_just_before_the_review_file_is_written
     def racing(path, data):
         real(path, data)
         # the review path now names the profile just written, as a link made in between would
-        if Path(path).name == "p.json" and not (workspace / "r.json").exists():
-            (workspace / "r.json").hardlink_to(path)
+        if Path(path).name == "p.json" and not (workspace / "r.inside-review.json").exists():
+            (workspace / "r.inside-review.json").hardlink_to(path)
 
     monkeypatch.setattr(profile_cmd, "_write", racing)
     kept = None
@@ -1048,7 +1058,7 @@ def test_the_review_path_is_checked_again_just_before_the_review_file_is_written
             "--out",
             "p.json",
             "--review-out",
-            "r.json",
+            "r.inside-review.json",
         ]
     )
     kept = (workspace / "p.json").read_bytes()
@@ -1070,7 +1080,7 @@ def test_the_review_path_is_checked_again_just_before_the_profile_is_written(
         # a link made after the paths were checked and before anything is written: the review
         # path now names a file the profile would be written into
         (workspace / "p.json").write_bytes(b"kept")
-        (workspace / "r.json").hardlink_to(workspace / "p.json")
+        (workspace / "r.inside-review.json").hardlink_to(workspace / "p.json")
         return result
 
     monkeypatch.setattr(runner, "profile_exposes", linking)
@@ -1086,7 +1096,7 @@ def test_the_review_path_is_checked_again_just_before_the_profile_is_written(
             "--out",
             "p.json",
             "--review-out",
-            "r.json",
+            "r.inside-review.json",
         ]
     )
     assert rc == 1
