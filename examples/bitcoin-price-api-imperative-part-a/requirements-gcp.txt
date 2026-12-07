@@ -1,7 +1,7 @@
 # GCP Cloud Function Requirements
 # Core dependencies
 requests>=2.34.2
-pandas>=3.1.1
+pandas>=3.1.2
 
 # Floors for packages installed underneath the ones in this file, raised past their
 # published advisories.
