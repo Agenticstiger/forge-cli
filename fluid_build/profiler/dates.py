@@ -1621,6 +1621,15 @@ def _days_metric(
 # ---------------------------------------------------------------------------
 
 
+def _coarse_names(
+    coarse_kept: Optional[Mapping[str, FrozenSet[str]]], *named: Tuple[str, str]
+) -> bool:
+    """Whether any of the ``(exposeId, column)`` pairs *named* is a coarse profile's sensitive
+    column (*coarse_kept*, by table)."""
+    kept = coarse_kept or {}
+    return any(column in kept.get(table, frozenset()) for table, column in named)
+
+
 def contract_unformed(
     request: Request,
     plans: Mapping[str, "ExposePlan"],
@@ -1647,10 +1656,9 @@ def contract_unformed(
             f"date pairs of {table.expose_id}",
         )
         found.extend(cut)
-        sensitive = (coarse_kept or {}).get(table.expose_id, frozenset())
         for start, end in kept:
             held_here = held.get(table.expose_id, frozenset())
-            if start in sensitive or end in sensitive:
+            if _coarse_names(coarse_kept, (table.expose_id, start), (table.expose_id, end)):
                 found.append((f"date pair {start} to {end} of {table.expose_id}", _COARSE_COLUMN))
                 continue
             reason = plan_reasons(
@@ -1667,9 +1675,7 @@ def contract_unformed(
         pairs, cut = _bounded(asked_dates, f"dates of {link}")
         found.extend(cut)
         for parent_column, child_column in pairs:
-            if parent_column in (coarse_kept or {}).get(parent, frozenset()) or (
-                child_column in (coarse_kept or {}).get(child, frozenset())
-            ):
+            if _coarse_names(coarse_kept, (parent, parent_column), (child, child_column)):
                 found.append(
                     (
                         f"dates {parent}.{parent_column} to {child}.{child_column} of {link}",
@@ -1691,7 +1697,7 @@ def contract_unformed(
         found.extend(cut)
         for start, end in lifetimes:
             columns = [start] if end is None else [start, end]
-            if any(name in (coarse_kept or {}).get(parent, frozenset()) for name in columns):
+            if _coarse_names(coarse_kept, *((parent, name) for name in columns)):
                 span = start if end is None else f"{start} to {end}"
                 found.append((f"exposure {parent}.{span} of {link}", _COARSE_COLUMN))
                 continue
