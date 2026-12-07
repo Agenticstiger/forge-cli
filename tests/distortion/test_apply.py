@@ -295,11 +295,50 @@ class TestEnumColumn:
                 tier = row[3] if row[3] != "premium" else "Plus"
                 c.execute("INSERT INTO account VALUES (?, ?, ?, ?)", [*row[:3], tier])
             doc = _world.contract()
-            _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = (
-                "enum('basic','Plus','premium','family','student')"
-            )
+            _gym.expose(doc, "account")["contract"]["schema"][3][
+                "type"
+            ] = "enum('basic','Plus','premium','family','student')"
             out = _world.distort(c, _plan(doc))
         finally:
             c.close()
         levels = {"basic", "Plus", "premium", "family", "student"}
         assert {r[3] for r in out["account"]} <= levels
+
+
+class TestEnumLevelsOfAConstraint:
+    """The levels a permute relabels are those the constraint's own syntax lists, read one way."""
+
+    @staticmethod
+    def _levels(constraint):
+        from fluid_build.data_rules import _model
+
+        doc = _world.contract()
+        column = _gym.expose(doc, "account")["contract"]["schema"][3]
+        column["type"] = "VARCHAR"
+        column["validationRules"] = [{"type": "enum", "constraint": constraint}]
+        expose = next(e for e in _model.build(doc) if e.expose_id == "account")
+        return _apply.declared_levels(expose, "plan_tier")
+
+    def test_a_comma_list_gives_its_values(self):
+        assert self._levels("basic, plus, family") == ("basic", "plus", "family")
+
+    def test_a_pipe_list_gives_its_values_and_no_phantom_whole(self):
+        assert self._levels("A|B|C") == ("A", "B", "C")
+        assert self._levels("active | ended") == ("active", "ended")
+
+    def test_a_quoted_level_holding_a_comma_stays_one_level(self):
+        assert self._levels("'a, b', c") == ("a, b", "c")
+
+    def test_a_quoted_level_holding_a_pipe_stays_one_level(self):
+        assert self._levels("'a|b', c") == ("a|b", "c")
+
+    def test_the_verify_side_reads_the_same_set(self):
+        from fluid_build.cli import _verify_masking as vm
+
+        doc = _world.contract()
+        expose = _gym.expose(doc, "account")
+        column = expose["contract"]["schema"][3]
+        column["type"] = "VARCHAR"
+        column["validationRules"] = [{"type": "enum", "constraint": "A|B|C"}]
+        levels, _values, _prefixes = vm._known(expose, "plan_tier")
+        assert levels == ("A", "B", "C")

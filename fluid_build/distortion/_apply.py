@@ -985,8 +985,32 @@ def declared_levels(expose: Any, column_name: str) -> Tuple[str, ...]:
     if base.lower() == "enum" and params is not None:
         levels = [fs_nfc(v) for v in read_enum_list(params)]
     else:
-        levels = list(expose.model.columns[fs_nfc(column_name)].enum)
+        levels = _rule_levels(entry[1])
     return tuple(dict.fromkeys(levels))
+
+
+def _rule_levels(column: Mapping[str, Any]) -> List[str]:
+    """The levels a column's ``validationRules`` enums list, each constraint read one way.
+
+    The data-rules model reads a constraint twice (at commas, and at ``|`` too) and keeps the
+    values of both, which is right for accepting a literal and wrong for a permutation's
+    domain: ``A|B|C`` would hold ``A|B|C`` as a level beside ``A``, ``B`` and ``C``. Here a
+    constraint is read at commas, as the RFC writes it, unless that reading finds one value
+    and the ``|`` reading finds more (``active | ended``)."""
+    from fluid_build.util.column_type import read_enum_list
+
+    levels: List[str] = []
+    rules = column.get("validationRules")
+    for rule in rules if isinstance(rules, list) else []:
+        if not isinstance(rule, Mapping) or str(rule.get("type") or "").strip().lower() != "enum":
+            continue
+        constraint = rule.get("constraint")
+        if not isinstance(constraint, str):
+            continue
+        by_comma = read_enum_list(constraint)
+        by_pipe = read_enum_list(constraint, "|,")
+        levels += [fs_nfc(v) for v in (by_pipe if len(by_comma) == 1 < len(by_pipe) else by_comma)]
+    return levels
 
 
 def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
