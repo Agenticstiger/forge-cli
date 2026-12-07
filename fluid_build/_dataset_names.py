@@ -46,8 +46,8 @@ _AZURE_HOST = re.compile(r"([a-z0-9]+)\.(?:blob|dfs)\.core\.windows\.net")
 _GCS_PLATFORMS = frozenset({"gcp", "gcs", "google", "bigquery"})
 _POSTGRES_PLATFORMS = frozenset({"postgres", "postgresql", "pgvector"})
 _QUOTES = '"`'
-_S3_PATH_HOST = re.compile(r"s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com")
-_S3_BUCKET_HOST = re.compile(r"(.+)\.s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com")
+_S3_PATH_HOST = re.compile(r"s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com")
+_S3_BUCKET_HOST = re.compile(r"(.+)\.s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com")
 _GCS_PATH_HOSTS = frozenset({"storage.googleapis.com", "storage.cloud.google.com"})
 _GCS_BUCKET_HOST = re.compile(r"(.+)\.storage\.googleapis\.com")
 

@@ -2029,6 +2029,22 @@ _SPELLINGS = {
         _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
         _gcs({"table": "`p.gym.dues`"}),
     ),
+    "s3 dualstack host": (
+        _place({"path": "s3://depot/dues.parquet"}),
+        _place({"path": "https://s3.dualstack.eu-west-1.amazonaws.com/depot/dues.parquet"}),
+    ),
+    "s3 fips host": (
+        _place({"path": "s3://depot/dues.parquet"}),
+        _place({"path": "https://s3-fips.us-east-1.amazonaws.com/depot/dues.parquet"}),
+    ),
+    "s3 regional host": (
+        _place({"path": "s3://depot/dues.parquet"}),
+        _place({"path": "https://s3.eu-west-1.amazonaws.com/depot/dues.parquet"}),
+    ),
+    "s3 dualstack bucket host": (
+        _place({"path": "s3://depot/dues.parquet"}),
+        _place({"path": "https://depot.s3.dualstack.eu-west-1.amazonaws.com/dues.parquet"}),
+    ),
     "gcs and gs": (
         _gcs({"path": "gcs://depot/dues.parquet"}),
         _gcs({"path": "gs://depot/dues.parquet"}),
@@ -2116,6 +2132,10 @@ _DIFFERENT = {
     "bigquery case in a backticked path": (
         _gcs("`p.GYM.dues`"),
         _gcs("`p.gym.dues`"),
+    ),
+    "a host that is not amazon's": (
+        _place({"path": "s3://depot/dues.parquet"}),
+        _place({"path": "https://s3.dualstack.eu-west-1.amazonaws.example.com/depot/dues.parquet"}),
     ),
     "gs buckets": (
         _gcs({"path": "gcs://depot/dues.parquet"}),
