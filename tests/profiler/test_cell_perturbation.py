@@ -2186,6 +2186,15 @@ def test_one_dataset_in_two_spellings_is_refused_as_twins_by_validate(spelling):
         perturbed.check_contract(_bound_twice(other, one))
 
 
+def test_a_binding_whose_keys_cannot_be_sorted_is_one_binding_in_any_order():
+    built = _with_twin(_suppress)
+    built["exposes"][0]["binding"] = {"platform": "local", "location": {1: "a", "b": 2}}
+    built["exposes"][1]["binding"] = {"platform": "local", "location": {"b": 2, 1: "a"}}
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.check_contract(built)
+    assert "not treated alike" in str(caught.value)
+
+
 @pytest.mark.parametrize("alone", [EXPOSE, "dues_two"])
 @pytest.mark.parametrize("spelling", _SPELLINGS)
 def test_one_dataset_in_two_spellings_is_refused_as_twins_before_a_write_in_a_run(

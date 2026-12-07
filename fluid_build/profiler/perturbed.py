@@ -628,14 +628,27 @@ def _binding_identities(expose: Mapping[str, Any], cwd: Optional[Path]) -> List[
 def _canonical_text(node: Any) -> str:
     """One text for a binding as the contract spells it, whatever its keys and nesting.
 
-    Keys that cannot be ordered (mixed kinds, a schema error) are written in the order given.
+    Keys that cannot be sorted as they are (mixed kinds, a schema error) are sorted by their text
+    and kind, so the order they are written in never makes two bindings of one.
     """
-    for ordered in (True, False):
-        try:
-            return json.dumps(node, sort_keys=ordered, default=str)
-        except (TypeError, ValueError, RecursionError):
-            continue
-    return type(node).__name__
+    try:
+        return json.dumps(node, sort_keys=True, default=str)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    try:
+        return json.dumps(_ordered(node), default=str)
+    except (TypeError, ValueError, RecursionError):
+        return type(node).__name__
+
+
+def _ordered(node: Any) -> Any:
+    """*node* with every mapping as a list of ``[key text, value]`` pairs in one order."""
+    if isinstance(node, Mapping):
+        pairs = sorted(node.items(), key=lambda pair: (str(pair[0]), type(pair[0]).__name__))
+        return [[str(key), _ordered(value)] for key, value in pairs]
+    if isinstance(node, (list, tuple)):
+        return [_ordered(value) for value in node]
+    return node
 
 
 def _read_opt_in(
