@@ -34,6 +34,7 @@ from fluid_build.profiler import (
     distorted,
     perturbed,
     review,
+    runner,
     sources,
 )
 from fluid_build.profiler.bundle import BundleBlock
@@ -1955,3 +1956,162 @@ def test_the_audit_receives_the_noise_tables_own_span(tmp_path, monkeypatch):
     own = _cells.NoiseTable(read_key(SecretSource(SECRET_ENV, None))).span
     assert seen and all(each == own for each in seen)
     assert own != (Fraction(_cells.DEFAULT_HOLE), Fraction(1))
+
+
+# -- the mutants of the verifier: what each of these tests pins --------------------------------------
+
+
+def test_a_plain_cell_moves_by_the_contracts_base_share(tmp_path, monkeypatch):
+    rows = dues()
+    plain = [name for name in REGIONS if name not in DOMINATED]
+    widest = 0.0
+    for number in range(4):
+        monkeypatch.setenv(SECRET_ENV, f"base-share-secret-{number:02d}-" + "b" * 32)
+        wide = profile(tmp_path, rows, contract(perturbation={"basePercent": 50}))
+        narrow = profile(tmp_path, rows)
+        for name in plain:
+            top = max(contributor_totals(rows, name))
+            far = abs(_cell_in(wide, EXPOSE, name) - measured_sum(rows, name)) / top
+            near = abs(_cell_in(narrow, EXPOSE, name) - measured_sum(rows, name)) / top
+            assert far <= Fraction(1, 2) + Fraction(1, 100) and near <= Fraction(11, 100)
+            widest = max(widest, float(far))
+    # no cell of the default share lies further than a tenth; a share of half lies further
+    assert widest > 0.11
+
+
+def test_a_sensitive_column_of_a_type_that_states_no_scale_has_no_exact_sum(tmp_path):
+    rows = [dict(row, fee=str(row["amount"])) for row in dues()]
+    built = contract()
+    built["exposes"][0]["contract"]["schema"].append(
+        {"name": "fee", "type": "money", "sensitivity": "confidential"}
+    )
+    result = profile(tmp_path, rows, built)
+    fee = result.document["tables"][EXPOSE]["columns"]["fee"]
+    assert fee["domain"] == "number"
+    assert "value" not in fee["metrics"]["sum"] and fee["metrics"]["sum"]["status"] != "F"
+    for each in fee.get("statistics", ()):
+        assert all("Sx" not in cell for cell in each["groups"])
+    assert ("dues.fee cell perturbation", perturbed._NO_SCALE) in result.not_measured
+    assert not re.search(r"\d\.\d\d", json.dumps(fee))
+
+
+def test_a_grouping_column_no_other_statistic_reads_still_releases_the_sum(tmp_path):
+    rows = dues()
+    # zone is withheld from the profile, so only the grouping reads it
+    built = contract(
+        group_by=("zone",),
+        top={
+            "formalDpRequired": False,
+            "sensitiveColumns": [{"expose": EXPOSE, "column": "zone"}],
+        },
+    )
+    result = profile(tmp_path, rows, built, bundle=False)
+    assert "zone" not in result.document["tables"][EXPOSE]["columns"]
+    assert result.not_measured == ()
+    assert perturbed_entries(result)
+    assert "value" in column(result)["metrics"]["sum"]
+    assert released_sum(result) != measured_sum(rows)
+
+
+def test_the_run_looks_for_the_binding_against_the_runs_directory(
+    tmp_path, no_reading, monkeypatch
+):
+    write(tmp_path, dues())
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    built = _own_bindings(_two_exposes(("term",)))
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            built,
+            [
+                ExposeSource(EXPOSE, "d.ndjson"),
+                ExposeSource("dues_two", str(tmp_path / "d.ndjson")),
+            ],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+        )
+    _refuses_one_source_two_ways(caught.value)
+
+
+def test_a_release_reads_the_secret_and_prepares_the_opt_in_once(tmp_path, monkeypatch):
+    prepared: List[Any] = []
+    keys: List[Any] = []
+    real_prepare, real_key = perturbed.prepare, perturbed.read_key
+
+    def counting_prepare(*args: Any, **kwargs: Any) -> Any:
+        prepared.append(args)
+        return real_prepare(*args, **kwargs)
+
+    def counting_key(source: Any, **kwargs: Any) -> Any:
+        keys.append(source)
+        return real_key(source, **kwargs)
+
+    monkeypatch.setattr(perturbed, "prepare", counting_prepare)
+    monkeypatch.setattr(perturbed, "read_key", counting_key)
+    # a distorted release reads the records as they were as well: that run perturbs nothing
+    built = contract(masking=[{"column": "paid_on", "strategy": "shift"}])
+    built["exposes"][0]["contract"]["schema"].append(
+        {"name": "paid_on", "type": "date", "sensitivity": "confidential"}
+    )
+    rows = [
+        {**row, "paid_on": f"2026-0{1 + number % 5}-1{number % 9}"}
+        for number, row in enumerate(dues())
+    ]
+    result = profile(
+        tmp_path,
+        rows,
+        built,
+        bundle=False,
+        release=confidentiality.Release(("distorted",)),
+        review=True,
+    )
+    assert perturbed_entries(result)
+    assert len(prepared) == 1 and len(keys) == 1
+
+
+def test_the_summaries_of_a_table_match_the_document_after_a_release_and_a_fallback(tmp_path):
+    rules = [{"type": "range", "constraint": ">= -1000 AND <= 1000"}]
+    released = profile(tmp_path, dues())
+    fallen = profile(tmp_path, dues(), contract(amount_rules=rules), bundle=False)
+    assert fallen.not_measured and perturbed_entries(released)
+    for result in (released, fallen):
+        table = result.tables[0]
+        written = runner._statistic_summaries(result.document["tables"][EXPOSE]["columns"])
+        assert (
+            table.statistics,
+            table.withheld_statistics,
+            table.partly_withheld_statistics,
+        ) == written
+    # a release publishes every group of its grouping; a fallback writes the sums withheld
+    assert any(
+        name[1] == "mean/1" and name[2] == "region" for name in released.tables[0].statistics
+    )
+
+
+def test_an_opted_in_twin_a_run_does_not_profile_is_accepted_when_it_is_treated_alike(tmp_path):
+    path = write(tmp_path, dues())
+    built = _bound(lambda expose: None, {"path": path})
+    found = perturbed.prepare(
+        built,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: (path, None)},
+        cwd=tmp_path,
+    )
+    assert set(found) == {EXPOSE}
+    perturbed.check_contract(built, cwd=tmp_path)
+
+    def regroup(expose: Dict[str, Any]) -> None:
+        expose["policy"]["privacy"]["perturbation"]["groupBy"] = ["term"]
+
+    with pytest.raises(perturbed.PerturbationRefused):
+        perturbed.prepare(
+            _bound(regroup, {"path": path}),
+            [EXPOSE],
+            {EXPOSE: ("club",)},
+            {EXPOSE: frozenset({"amount"})},
+            sources={EXPOSE: (path, None)},
+            cwd=tmp_path,
+        )

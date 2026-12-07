@@ -189,6 +189,24 @@ def test_a_dominated_cells_draw_is_keyed_on_the_rule(table_a: NoiseTable) -> Non
     assert 0 < agree < 64
 
 
+def test_a_plain_cell_is_perturbed_by_the_contracts_base_share(table_a: NoiseTable) -> None:
+    totals = [Fraction(10 + n) for n in range(12)]
+    x1, total = max(totals), sum(totals, Fraction(0))
+    assert check_sum(totals, RULE).published
+    for index in (0, 100, 3000):
+        ck = index << 52
+        for base in ("0.5", "0.1", "0.25"):
+            found = perturb_cell(totals, table_a, ck, RULE, base, 2)
+            expected = round_half_away(total + x1 * Fraction(base) * table_a.row(ck), 2)
+            assert found.value == expected and not found.withheld
+    # a wider base moves the same cell further than the narrower one does
+    ck = _ck_with_sign(table_a, True)
+    narrow = perturb_cell(totals, table_a, ck, RULE, "0.1", 2).value
+    wide = perturb_cell(totals, table_a, ck, RULE, "0.5", 2).value
+    assert wide is not None and narrow is not None
+    assert abs(Fraction(str(wide)) - total) > abs(Fraction(str(narrow)) - total)
+
+
 # 4. consistency
 
 
