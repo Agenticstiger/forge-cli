@@ -70,7 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
   band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
   and `shift` columns as not checkable from the data instead of a pass, counts such an expose
-  apart from a match, and its summary says the other checks passed and masking is not checkable.
+  apart from a match, and its summary says the other checks passed and masking is not checkable. Under `--strict` (or `--fail-on-warning`) such a rule fails the run, since a file
+  that was never masked passes it; `--warn-only` downgrades that to a warning.
   A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
   without engine text. A rule over an expose a distortion touches that the contract SQL cannot
   parse (for example a derived column using a function the dialect lacks) is refused, naming the

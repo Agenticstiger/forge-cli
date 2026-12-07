@@ -276,7 +276,7 @@ def test_scale_and_shift_are_reported_as_not_checkable_from_the_data(contract: P
     _levels(contract, [{"column": "id", "strategy": "scale"}])
     _land(contract, _treated())
 
-    assert _verify(contract, "--strict") == 0
+    assert _verify(contract) == 0
     (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
     assert entry["strategy"] == "scale" and entry["status"] == "info"
     assert entry["status"] != "pass"
@@ -290,7 +290,7 @@ def test_a_dimension_of_scale_and_shift_only_is_not_a_pass(
     _levels(contract, [{"column": "id", "strategy": "scale"}])
     _land(contract, _treated())
 
-    assert _verify(contract, "--strict") == 0
+    assert _verify(contract) == 0
     masking = _report(contract)["dimensions"]["masking"]
     assert masking["status"] == "skip"
     assert "not checkable from the data" in masking["message"]
@@ -303,7 +303,7 @@ def test_the_summary_of_a_contract_that_cannot_be_checked_says_so(contract: Path
     _levels(contract, [{"column": "id", "strategy": "scale"}])
     _land(contract, _treated())
 
-    assert _verify(contract, "--strict") == 0
+    assert _verify(contract) == 0
     reason = _report(contract)["severity"]["reason"]
     assert reason != "All checks passed"
     assert "passed" in reason and "masking is not checkable from the data" in reason
@@ -330,7 +330,7 @@ def test_a_permuted_column_that_holds_passes_next_to_a_scaled_one(contract: Path
     )
     _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
 
-    assert _verify(contract, "--strict") == 0
+    assert _verify(contract) == 0
     masking = _report(contract)["dimensions"]["masking"]
     assert masking["status"] == "match"
 
@@ -388,7 +388,7 @@ def test_the_roll_up_counts_an_expose_that_cannot_be_checked_apart_from_a_match(
     _levels(contract, [{"column": "id", "strategy": "scale"}])
     _land(contract, _treated())
 
-    assert _verify(contract, "--strict") == 0
+    assert _verify(contract) == 0
     shown = capsys.readouterr().out
     assert "Match: 0" in shown
     assert "Not checkable from the data: 1" in shown
@@ -404,3 +404,33 @@ def test_the_roll_up_still_counts_a_checked_expose_as_a_match(
     assert _verify(contract, "--strict") == 0
     shown = capsys.readouterr().out
     assert "Match: 1" in shown and "Not checkable" not in shown
+
+
+def test_strict_fails_a_rule_the_data_cannot_show(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    # A file that was never masked: the source values, untouched.
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    assert "id (scale)" in shown.out + shown.err
+    assert "not checkable" in shown.out + shown.err
+
+
+def test_strict_fails_a_scaled_column_next_to_a_permuted_one_that_holds(contract: Path) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract, "--strict") == 1
+
+
+def test_warn_only_lets_an_uncheckable_rule_pass_strict(contract: Path) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict", "--warn-only") == 0

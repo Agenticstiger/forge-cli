@@ -1262,6 +1262,22 @@ def _masking_not_checkable(result: Dict[str, Any]) -> bool:
     return isinstance(masking, dict) and masking.get("status") == "skip"
 
 
+def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[str]:
+    """``expose.column (strategy)`` for each masking rule the data cannot show.
+
+    A ``scale`` or ``shift`` keeps the column's type and leaves no value shape, so a file that
+    was never masked reads like a masked one; the dimension reports such a rule as ``info``.
+    """
+    masking = (result.get("dimensions") or {}).get("masking")
+    if not isinstance(masking, dict):
+        return []
+    return [
+        f"{expose_name}.{entry.get('column')} ({entry.get('strategy')})"
+        for entry in masking.get("columns") or []
+        if isinstance(entry, dict) and entry.get("status") == "info"
+    ]
+
+
 def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     """Console view of a :func:`_verify_local_file` result.
 
@@ -2111,6 +2127,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # factually wrong for an extra column (a schema-structure mismatch
     # graded INFO) — name what is actually being downgraded instead.
     downgraded_drift: List[str] = []
+    # Masking rules the data cannot show (``scale``, ``shift``): an unmasked file passes them,
+    # so a ``--strict`` gate may not.
+    unchecked_masking: List[str] = []
 
     for expose_name, result in results.items():
         expose_config = exposes_to_verify.get(expose_name, {})
@@ -2190,6 +2209,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         severity = result.get("severity", {})
         dimensions = result.get("dimensions", {})
         metadata = result.get("metadata", {})
+        unchecked_masking.extend(_masking_unchecked_rules(expose_name, result))
 
         if result.get("kind") == "local_file":
             _render_local_file_result(result, bool(getattr(args, "show_diffs", False)))
@@ -2536,6 +2556,19 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     checked_count = verified_ports + probe_check_count
     if _nothing_verified_fails(args, checked_count, unsupported_exposes, not_built_exposes):
         return 1
+    if unchecked_masking and (args.strict or getattr(args, "fail_on_warning", False)):
+        what = (
+            f"{len(unchecked_masking)} masking rule(s) cannot be checked from the data "
+            f"({', '.join(unchecked_masking)}); a file that was never masked would pass them"
+        )
+        if getattr(args, "warn_only", False):
+            warning(f"--warn-only: {what}. Not failing the build.")
+        else:
+            console_error(
+                f"--strict: {what}. Check the run record of the landing, or pass --warn-only "
+                "if the rule is expected to stay unchecked."
+            )
+            return 1
 
     # Exit with error code if strict mode and CRITICAL issues found.
     # Non-critical mismatches (e.g. nullable-vs-required constraint
