@@ -67,6 +67,11 @@ _CI_STATE_DIR = ".fluid-ci"
 _STEP_INDENT = " " * 16
 
 
+def _list_with_or(names: List[str]) -> str:
+    """``a, b or c``: names in a sentence."""
+    return f"{', '.join(names[:-1])} or {names[-1]}" if len(names) > 1 else "".join(names)
+
+
 @dataclass(frozen=True)
 class _Param:
     """One Jenkins build parameter: its declaration and its shell fallback."""
@@ -899,10 +904,17 @@ stage('11 - schedule sync') {{
                 }}
             }}
             steps {{
+                // Two milestones around the approval, as the pipeline-milestone-step
+                // plugin's own example does (milestone 1, input, milestone 2). A named
+                // milestone needs its ordinal: the plugin refuses a bare label when the
+                // pipeline compiles. This file sets disableConcurrentBuilds(), so builds of
+                // a job queue one after another and the milestones order nothing; if the
+                // job is allowed to run builds at once, a build that reaches the first one
+                // after a newer build passed it is aborted, and the build that passes the
+                // second aborts every older build still waiting at the input.
+                milestone(ordinal: 1, label: 'approval requested')
                 input message: "Apply the reviewed plan (runtime/plan.json) to ${{env.FLUID_ENV}}?", ok: 'Apply'
-                // A newer build that passes here aborts older ones still
-                // waiting, so a stale plan is never applied after a newer one.
-                milestone(label: 'apply approved')
+                milestone(ordinal: 2, label: 'apply approved')
             }}
         }}
 
@@ -1122,6 +1134,10 @@ pipeline {{
             "  " + ", ".join(self.required_plugins(config)),
             "  (the workspace is removed with the core deleteDir() step, so no",
             "  ws-cleanup)",
+            "  workflow-aggregator and git bring the pipeline, input and milestone steps,",
+            "  but not " + _list_with_or(self._separate_plugins(config)) + ".",
+            "  A bare jenkins/jenkins image has no plugins at all: install every plugin",
+            "  above that your Jenkins lacks before the first build.",
         ]
         if config.diff_last_applied:
             lines += [
@@ -1158,3 +1174,16 @@ pipeline {{
         if config.diff_last_applied:
             plugins.append("copyartifact")
         return plugins
+
+    @classmethod
+    def _separate_plugins(cls, config: PipelineConfig) -> List[str]:
+        """The needed plugins that neither ``workflow-aggregator`` nor ``git`` depends on.
+
+        Read from the Jenkins update center's dependency data (stable, core 2.580.3,
+        2026-12-07): the required dependencies of those two hold the pipeline, input and
+        milestone steps, and none of these. A Jenkins set up from a plugin list, or the
+        bare ``jenkins/jenkins`` image, lacks them until they are installed
+        (``tests/integration/test_jenkins_declarative_linter_live.py`` installs exactly
+        the set listed here).
+        """
+        return [p for p in cls.required_plugins(config) if p not in ("workflow-aggregator", "git")]

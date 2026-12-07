@@ -47,6 +47,11 @@ try:  # Airflow 3, or Airflow 2 with apache-airflow-providers-standard
 except ImportError:  # Airflow 2.x core operator
     from airflow.operators.bash import BashOperator
 
+try:  # Airflow 3
+    from airflow.sdk import Asset
+except ImportError:  # Airflow 2.x
+    from airflow.datasets import Dataset as Asset
+
 PRODUCT_ID = 'bronze.customer_subscriptions'
 BUILD_ID = 'nightly.load'
 CONTRACT_PATH = 'contracts/demo/contract.fluid.yaml'
@@ -114,4 +119,7 @@ with DAG(
         },
         append_env=True,
         skip_on_exit_code=None,
+        outlets=[
+            Asset('x-fluid://bronze.customer_subscriptions/subscriptions/prod'),
+        ],
     )

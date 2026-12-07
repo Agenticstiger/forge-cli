@@ -1,0 +1,123 @@
+# Loads the DAGs `fluid generate schedule --scheduler airflow` writes in a real Airflow.
+#
+# What tests/schedulers/test_logical_assets_airflow_live.py proves, on each Airflow below:
+#   - a producer whose expose is bound per environment ({{ env.X }}) and a consumer that
+#     triggers on {productId, exposeId} of it, generated with no env and for two envs (dev,
+#     prod), all six load in one DagBag, with no import error;
+#   - the producer's task declares the expose's logical asset (x-fluid://<productId>/<exposeId>,
+#     with /<env> last for an env's DAGs) among its outlets, and the consumer's timetable waits
+#     for exactly that asset: a consumer is started by the producer of its own env only.
+# Airflow 2.6 checks an asset URI's length and the reserved `airflow` scheme only; 2.9 and Airflow 3
+# skip their checks for a scheme that starts with `x-`. The same generated file loads on all of
+# them, and this is the job that says so when one of them changes.
+#
+# On the Airflows that have everything the renderer writes (2.9 and later, `datasetsOperator: any`
+# and the dataset-or-time schedules need it), the snapshot contracts of
+# tests/schedulers/test_fluid_apply_airflow_live.py load too.
+#
+# pip and the official constraints files, no containers, no secrets.
+#
+# ANTI-SILENT-GREEN
+# -----------------
+# The live tests skip themselves when no Airflow is named, so that the light suite runs anywhere.
+# `scripts/ci/assert_lane_coverage.py` fails the job unless the file really ran and passed.
+name: Airflow DAG load
+
+on:
+  pull_request:
+    paths:
+      - "fluid_build/schedulers/airflow/**"
+      - "fluid_build/util/airflow_pools.py"
+      - "tests/schedulers/test_logical_assets_airflow_live.py"
+      - "tests/schedulers/test_fluid_apply_airflow_live.py"
+      - "tests/schedulers/logical_asset_fixtures.py"
+      - "tests/schedulers/fluid_apply_fixtures.py"
+      - ".github/workflows/airflow-dag-load.yml"
+  push:
+    branches: [main]
+    paths:
+      - "fluid_build/schedulers/airflow/**"
+      - "fluid_build/util/airflow_pools.py"
+      - "tests/schedulers/test_logical_assets_airflow_live.py"
+      - "tests/schedulers/test_fluid_apply_airflow_live.py"
+      - "tests/schedulers/logical_asset_fixtures.py"
+      - "tests/schedulers/fluid_apply_fixtures.py"
+      - ".github/workflows/airflow-dag-load.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: airflow-dag-load-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dag-load:
+    name: Airflow ${{ matrix.airflow }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `major` names the variable the tests read (FLUID_AIRFLOW<major>_PYTHON). `snapshots`
+          # adds the snapshot contracts, which need Airflow 2.9 or later.
+          - {airflow: "2.6.3", python: "3.11", major: "2", snapshots: "no"}
+          - {airflow: "2.11.2", python: "3.12", major: "2", snapshots: "yes"}
+          - {airflow: "3.1.8", python: "3.12", major: "3", snapshots: "yes"}
+          - {airflow: "3.4.0", python: "3.12", major: "3", snapshots: "yes"}
+    env:
+      AIRFLOW_VERSION: ${{ matrix.airflow }}
+      PYTHON_VERSION: ${{ matrix.python }}
+      AIRFLOW_MAJOR: ${{ matrix.major }}
+      WITH_SNAPSHOTS: ${{ matrix.snapshots }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      # The tests render the DAGs in this interpreter and have the Airflow below parse them.
+      - name: Install fluid-build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=7.4" "pytest-timeout>=2.3" "hypothesis>=6.100"
+
+      # Airflow in a virtualenv of its own, with the constraints file its release publishes for
+      # this Python (https://airflow.apache.org/docs/apache-airflow/stable/installation/).
+      - name: Install Airflow
+        run: |
+          python -m venv "$RUNNER_TEMP/airflow"
+          "$RUNNER_TEMP/airflow/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/airflow/bin/python" -m pip install \
+            "apache-airflow==${AIRFLOW_VERSION}" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+
+      - name: Load the DAGs in Airflow
+        run: |
+          export "FLUID_AIRFLOW${AIRFLOW_MAJOR}_PYTHON=$RUNNER_TEMP/airflow/bin/python"
+          tests=(tests/schedulers/test_logical_assets_airflow_live.py)
+          if [ "$WITH_SNAPSHOTS" = "yes" ]; then
+            tests+=(tests/schedulers/test_fluid_apply_airflow_live.py)
+          fi
+          python -m pytest -v -p no:randomly "${tests[@]}" --junitxml=airflow-dag-load.xml
+
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the lane actually loaded the DAGs
+        if: always()
+        run: |
+          python scripts/ci/assert_lane_coverage.py airflow-dag-load.xml \
+            --require "Logical assets in Airflow ${AIRFLOW_VERSION}=tests/schedulers/test_logical_assets_airflow_live.py"
+
+      - name: Upload JUnit
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: airflow-dag-load-junit-${{ matrix.airflow }}
+          path: airflow-dag-load.xml
+          if-no-files-found: ignore
+          retention-days: 14

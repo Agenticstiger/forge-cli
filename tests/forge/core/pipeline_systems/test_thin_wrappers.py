@@ -1172,8 +1172,11 @@ def test_jenkins_approve_apply_and_the_lock_wrap_stages_7_to_11(jenkinsfile):
     # Nothing past the gate: no stage 7-11 outside the locked block.
     for num in range(7, 12):
         assert text.count(f"stage('{num} - ") == 1
-    # The milestone follows the input, so a newer build supersedes a waiting one.
-    assert approve.index("input message:") < approve.index("milestone(")
+    # One milestone before the input and one after it: the pipeline-milestone-step plugin's own
+    # example. It orders builds only when the job allows concurrent builds, which the file
+    # does not (disableConcurrentBuilds()); the ordinals are what Jenkins needs to compile it.
+    first, asked = approve.index("milestone(ordinal: 1,"), approve.index("input message:")
+    assert first < asked < approve.index("milestone(ordinal: 2,")
 
 
 def test_jenkins_environment_declares_every_ship_variable_with_a_fallback(jenkinsfile):

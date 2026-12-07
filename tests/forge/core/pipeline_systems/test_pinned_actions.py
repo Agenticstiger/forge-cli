@@ -14,7 +14,9 @@ users' repositories, so:
 * every reference a generator pins is a key of the table, and no generator
   writes a ``uses:`` around the pin (an AST scan, so it covers branches the
   generated-output test in ``tests/test_generate_ci_keyless.py`` never takes);
-* the entries refreshed on 2026-11-22 are no older than those releases.
+* the entries refreshed on 2026-11-22 and 2026-12-07 are no older than those releases;
+* the code-scanning upload is on the CodeQL Action's current major (v3 is deprecated in
+  December 2026), and the workflow that carries it says what that major needs.
 """
 
 from __future__ import annotations
@@ -27,9 +29,15 @@ from types import ModuleType
 from typing import Dict, Iterator, Tuple
 
 import pytest
+import yaml
 
 from fluid_build.forge.core.pipeline_systems import _base
 from fluid_build.forge.core.pipeline_systems._base import PINNED_ACTIONS, _pin_action
+from fluid_build.forge.core.pipeline_templates import (
+    PipelineConfig,
+    PipelineProvider,
+    PipelineTemplateGenerator,
+)
 
 ROOT = Path(__file__).resolve().parents[4]
 SYSTEMS = ROOT / "fluid_build" / "forge" / "core" / "pipeline_systems"
@@ -94,8 +102,9 @@ def test_every_entry_is_one_readable_line_pinned_to_a_commit(key: str) -> None:
 _FLOORS: Dict[str, Tuple[int, int, int]] = {
     "actions/checkout@v4": (4, 4, 0),
     "google/osv-scanner-action/osv-scanner-action@v2": (2, 7, 1),
-    "github/codeql-action/upload-sarif@v3": (3, 39, 4),
-    "anchore/sbom-action@v0": (0, 24, 3),
+    "github/codeql-action/upload-sarif@v4": (4, 39, 5),
+    "aws-actions/configure-aws-credentials@v6": (6, 3, 2),
+    "anchore/sbom-action@v0": (0, 24, 4),
 }
 
 
@@ -150,3 +159,34 @@ def test_no_generator_writes_uses_around_the_pin() -> None:
                 if _LOOSE_USES.search(node.value):
                     around.append(f"{name}:{node.lineno}")
     assert not around, f"a uses: not pinned through _pin_action: {around}"
+
+
+# ── the security add-on ──────────────────────────────────────────────────────
+
+#: github/codeql-action v4.39.5, the commit its tag points to.
+_CODEQL_V4_39_5 = "915412ff23e8b7659517e607487dbeae018f2934"  # pragma: allowlist secret
+
+
+def _security_add_on() -> str:
+    files = PipelineTemplateGenerator().generate_pipeline(
+        PipelineConfig(provider=PipelineProvider.GITHUB_ACTIONS, add_ons=("security",))
+    )
+    return files[".github/workflows/fluid-security.yml"]
+
+
+def test_the_security_add_on_uploads_with_the_current_codeql_major() -> None:
+    steps = yaml.safe_load(_security_add_on())["jobs"]["security"]["steps"]
+    uploads = [s["uses"] for s in steps if "upload-sarif" in str(s.get("uses", ""))]
+    assert uploads == [f"github/codeql-action/upload-sarif@{_CODEQL_V4_39_5}"]
+
+
+def test_the_security_add_on_says_what_the_codeql_major_needs() -> None:
+    comments = " ".join(
+        line.lstrip("# ") for line in _security_add_on().splitlines() if line.startswith("#")
+    )
+    assert "Node.js 24" in comments
+    assert "GitHub Enterprise Server 3.19" in comments
+
+
+def test_no_generated_workflow_still_pins_the_deprecated_codeql_major() -> None:
+    assert not [key for key in PINNED_ACTIONS if "codeql-action" in key and key.endswith("@v3")]
