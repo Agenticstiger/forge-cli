@@ -200,8 +200,8 @@ PINNED: Dict[str, Tuple[str, str]] = {
         "dff1f1bf53c0371678daeb305788d16eeb05d5aa1b02afce00dadb112bd085ac",  # pragma: allowlist secret
     ),
     "accounts followed, with relationships, links, ranks and clique columns": (
-        "fbf4ed9010222a3b3f29f0ac3324e50b56c812d64e942c2a1501bc18bd94660b",  # pragma: allowlist secret
-        "4383b312f24cffa6eb14692262903de8d1d9f860c32601c77c7694c4b2aef783",  # pragma: allowlist secret
+        "6280868e1427a162de00c54f2bbc03c106d40cbbdc7efab0ab54be3cfe2afb22",  # pragma: allowlist secret
+        "eae1241d44f91b4d8a5af7a6c05670d1d601adb97082ecc27591b5845cbc23e9",  # pragma: allowlist secret
     ),
     "garden history that writes a public table whole": (
         "516de799c25afb9cb0a12ec8439cec399d2b5931ec5e922bb1a031fce5e6fb7a",  # pragma: allowlist secret
@@ -226,6 +226,16 @@ PINNED: Dict[str, Tuple[str, str]] = {
 }
 
 
+def _pinned_version(distribution: str) -> str:
+    return "pinned"
+
+
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_a_release_without_weights_writes_the_bytes_it_wrote_before(case: str) -> Any:
+def test_a_release_without_weights_writes_the_bytes_it_wrote_before(
+    case: str, monkeypatch: Any
+) -> Any:
+    # A release that chooses its cliques names the installed OpenDP in the profile (None when
+    # it is not installed), so the version is set to fixed text here as the record's are.
+    monkeypatch.setattr(release, "_version", _pinned_version)
+    monkeypatch.setattr(fr, "_version", _pinned_version)
     assert CASES[case]() == PINNED[case]
