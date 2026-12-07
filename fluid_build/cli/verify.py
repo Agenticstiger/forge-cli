@@ -281,8 +281,8 @@ Use Cases:
         action="store_true",
         help=(
             "Downgrade --reconcile-dbt / --reconcile-lineage / --state-drift drift, "
-            "a missed freshness objective (qos.freshnessSLO), a masking rule (scale or "
-            "shift) the data cannot show, and the failure of a --strict run that "
+            "a missed freshness objective (qos.freshnessSLO), a masking rule (scale, "
+            "shift or permute) the data cannot show, and the failure of a --strict run that "
             "verified nothing, to a warning (exit 0). It downgrades all of these "
             "together. Reports it but does not fail the build."
         ),
@@ -1268,6 +1268,8 @@ def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[s
 
     A ``scale`` or ``shift`` keeps the column's type and leaves no value shape, so a file that
     was never masked reads like a masked one; the dimension reports such a rule as ``info``.
+    A ``permute`` column that passes its level check is the same: a file that was never masked
+    holds only declared levels too.
     """
     masking = (result.get("dimensions") or {}).get("masking")
     if not isinstance(masking, dict):
@@ -1275,7 +1277,11 @@ def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[s
     return [
         f"{expose_name}.{entry.get('column')} ({entry.get('strategy')})"
         for entry in masking.get("columns") or []
-        if isinstance(entry, dict) and entry.get("status") == "info"
+        if isinstance(entry, dict)
+        and (
+            entry.get("status") == "info"
+            or (entry.get("strategy") == "permute" and entry.get("status") == "pass")
+        )
     ]
 
 

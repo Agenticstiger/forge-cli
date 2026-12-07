@@ -339,9 +339,25 @@ def test_permuted_values_that_are_declared_levels_or_placeholders_pass(contract:
     _levels(contract, [{"column": "zip", "strategy": "permute"}])
     _land(contract, [(0, "a", "north"), (1, "b", "unknown"), (2, "c", None)])
 
-    assert _verify(contract, "--strict") == 0
+    assert _verify(contract) == 0
     (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
     assert (entry["status"], entry["offending"], entry["non_null"]) == ("pass", 0, 2)
+
+
+def test_strict_fails_a_permuted_column_whose_levels_a_cleartext_file_also_holds(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    # Never masked: every value is still a declared level, so the domain check passes.
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract) == 0
+    capsys.readouterr()
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    assert "--strict: 1 masking rule(s) cannot be checked" in shown.out + shown.err
+    assert "zip (permute)" in shown.out + shown.err
+    assert _verify(contract, "--strict", "--warn-only") == 0
 
 
 def test_a_value_outside_the_levels_fails_as_critical_and_is_only_counted(

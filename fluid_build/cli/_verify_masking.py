@@ -16,7 +16,8 @@ DuckDB runner, a dbt model, or a hand-copied file.
 reported at ``info`` level as not checkable from the data, never as a pass. ``permute`` relabels a
 column's declared levels, so every non-null value must be a declared level (an ``enum(...)``
 type's or a ``validationRules`` enum's) or one of the column's placeholders; the values that
-are not are counted, and one is CRITICAL.
+are not are counted, and one is CRITICAL. A file that was never masked holds only declared levels
+too, so ``--strict`` counts a ``permute`` column that passes as not checkable from the data.
 
 It is a shape check, not proof: a cleartext value that happens to be 64 hex
 characters passes as a hash. It never reads a value back into the report: only
