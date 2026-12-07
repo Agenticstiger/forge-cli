@@ -47,9 +47,9 @@ from decimal import Decimal
 from typing import Any, DefaultDict, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from fluid_build import fluid_sql as fs
-from fluid_build._validation_issues import json_pointer
 from fluid_build.fluid_sql._types import NUMBER, ORDERABLE, STRING, decimal_hint
 from fluid_build.forge_datamodel.semantics_builder import nfc
+from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
 from . import _masks
 from ._model import Expose, Relationship, as_dict, as_list, build, by_id
