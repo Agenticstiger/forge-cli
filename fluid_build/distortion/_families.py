@@ -260,31 +260,34 @@ def _relationship_ties(doc: _Contract) -> List[Tuple[List[Member], str]]:
     return ties
 
 
-def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
-    for members, why in _relationship_ties(doc):
-        graph.tie(members, why)
-
-
-def copy_ties(contract: Mapping[str, Any]) -> List[Tuple[List[Member], str]]:
-    """The groups of columns that hold one fact in more than one place, each of one type
-    class: every relationship tie, and the columns that name one ``sharedAttribute``."""
-    doc = _Contract(contract)
-    raw = list(_relationship_ties(doc))
+def _attribute_ties(doc: _Contract) -> List[Tuple[List[Member], str]]:
+    """``(members, reason)`` of each ``sharedAttribute``: the columns that name it."""
     attributes: Dict[str, List[Member]] = {}
     for expose_id, expose in doc.exposes.items():
         for name, (_pos, column) in expose.columns.items():
             attribute = column.get("sharedAttribute")
             if isinstance(attribute, str):
                 attributes.setdefault(attribute, []).append(Member(expose_id, name))
-    raw += [(members, f"shared attribute {name}") for name, members in sorted(attributes.items())]
+    return [(members, f"shared attribute {name}") for name, members in sorted(attributes.items())]
+
+
+def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
+    for members, why in _relationship_ties(doc) + _attribute_ties(doc):
+        graph.tie(members, why)
+
+
+def copy_ties(contract: Mapping[str, Any]) -> List[Tuple[List[Member], str]]:
+    """The groups of columns that hold one fact in more than one place, whatever their
+    classes: every relationship tie, and the columns that name one ``sharedAttribute``."""
+    doc = _Contract(contract)
     out: List[Tuple[List[Member], str]] = []
-    for members, why in raw:
-        by_class: Dict[str, List[Member]] = {}
+    for members, why in _relationship_ties(doc) + _attribute_ties(doc):
+        known: List[Member] = []
         for m in members:
-            cls = doc.classes.get(m)
-            if cls is not None and m not in by_class.setdefault(cls, []):
-                by_class[cls].append(m)
-        out += [(group, why) for group in by_class.values() if len(group) > 1]
+            if m in doc.classes and m not in known:
+                known.append(m)
+        if len(known) > 1:
+            out.append((known, why))
     return out
 
 

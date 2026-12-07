@@ -1458,12 +1458,23 @@ def _check_copies(
 ) -> None:
     """Refuse, before any write, a copy of one fact whose two sides do not move together: a
     relationship's key pair, shared column, ``asOf`` column or window end, or a shared attribute,
-    where one side is distorted and the other is neither distorted nor recomputed. The copy
-    would then differ from its original by the parameter."""
+    where one side is distorted and the other is neither distorted nor recomputed, or holds
+    another kind of value. The copy would then differ from its original by the parameter."""
+    from ._families import _Contract
+
+    classes = _Contract(contract).classes
     distorted = {Member(t.expose, t.column): t for t in targets.values()}
     recomputed = {Member(e.expose, e.target) for group in entries.values() for e in group}
     for members, why in copy_ties(contract):
         bad = sorted(m for m in members if m in distorted)
+        if bad and len({classes.get(m) for m in members}) > 1:
+            other = sorted(m for m in members if classes.get(m) != classes.get(bad[0]))
+            raise DistortionRefused(
+                f"{why} ties {', '.join(m.label for m in bad)} (distorted) to "
+                f"{', '.join(m.label for m in other)}, which holds another kind of value: a "
+                "distortion keeps the kind of a value, so the copy could not match its original. "
+                "Declare the columns with one kind, or leave them out of the masking rules"
+            )
         loose = sorted(m for m in members if m not in distorted and m not in recomputed)
         if bad and loose:
             kind = distorted[bad[0]].kind

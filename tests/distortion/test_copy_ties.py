@@ -35,7 +35,7 @@ def _expose(expose_id: str, schema: List[Dict[str, Any]], rules=(), **extra: Any
     return body
 
 
-def _world_of(variant: str, member_rules=()) -> Dict[str, Any]:
+def _world_of(variant: str, member_rules=(), joined_type: str = "DATE") -> Dict[str, Any]:
     loans_schema = [
         {"name": "loan_id", "type": "INTEGER"},
         {"name": "member_id", "type": "INTEGER"},
@@ -44,7 +44,7 @@ def _world_of(variant: str, member_rules=()) -> Dict[str, Any]:
     ]
     members_schema: List[Dict[str, Any]] = [
         {"name": "member_id", "type": "INTEGER"},
-        {"name": "member_joined", "type": "DATE"},
+        {"name": "member_joined", "type": joined_type},
     ]
     rel: Dict[str, Any] = {
         "name": "member",
@@ -117,6 +117,24 @@ def test_the_same_refusal_holds_when_a_landing_plans_one_expose(variant):
 def test_both_sides_distorted_in_one_family_is_fine(variant):
     rules = [{"column": "member_joined", "strategy": "shift"}]
     assert _plan(_world_of(variant, rules)) is not None
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+def test_a_distorted_copy_tied_across_kinds_refuses(variant):
+    doc = _world_of(variant, joined_type="VARCHAR")
+    for landed in (None, "loans"):
+        with pytest.raises(_apply.DistortionRefused) as raised:
+            _plan(doc, landed=landed)
+        text = str(raised.value)
+        assert "members.member_joined" in text and "another kind" in text
+
+
+def test_a_shared_attribute_joins_both_sides_into_one_family():
+    rules = [{"column": "member_joined", "strategy": "shift"}]
+    plan = _plan(_world_of("attribute", rules))
+    keys = {plan.targets[("loans", "borrowed_on")].family.key}
+    keys.add(plan.targets[("members", "member_joined")].family.key)
+    assert len(keys) == 1
 
 
 def test_an_as_of_tie_to_a_window_that_does_not_move_refuses():
