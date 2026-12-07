@@ -622,13 +622,13 @@ def coarsen_block(
     """A declared block with the limits applied to its sensitive columns.
 
     Bin edges are merged to at most ``maxBins`` bins; a column in *levels* declares those levels
-    (the ones it keeps, and ``other``); a grouped statistic whose column and grouping column are
-    both sensitive is left out, since no statistic involves two sensitive columns.
+    (the ones it keeps, and ``other``); a statistic grouped by a sensitive column is left out,
+    since the size of each group is a count of that column finer than the limits allow.
     """
     properties: List[Dict[str, Any]] = []
     for each in block["properties"]:
         column, by = each["column"], each.get("groupBy")
-        if column in sensitive and by in sensitive:
+        if by in sensitive:
             continue
         changed = dict(each)
         if column in sensitive and "bins" in each:
@@ -699,6 +699,10 @@ def _check_statistic(
     per_sensitive = any(each in held for each in (per if isinstance(per, list) else ()))
     if own and (grouped_by_sensitive or binned_by_sensitive or per_sensitive):
         raise _refuse(where, "a statistic involves two sensitive columns")
+    link = statistic.get("groupByLink")
+    linked_by_sensitive = isinstance(link, Mapping) and link.get("column") in held
+    if grouped_by_sensitive or binned_by_sensitive or linked_by_sensitive:
+        raise _refuse(where, "a statistic grouped by a sensitive column")
     if own and definition == "quantile/1":
         raise _refuse(where, "a quantile/1 of a sensitive column is not binned")
     if own and definition in ("marginalHistogram/1", "quantile/2"):

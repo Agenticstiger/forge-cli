@@ -399,11 +399,11 @@ def test_the_block_is_coarsened_for_the_sensitive_columns_only():
     }
 
 
-def test_no_statistic_of_the_block_involves_two_sensitive_columns():
+def test_no_statistic_of_the_block_is_grouped_by_a_sensitive_column():
     block = conf.coarsen_block(_block(), frozenset({"club", "region"}), conf.DEFAULT_COARSENING, {})
     grouped = [(each["column"], each.get("groupBy")) for each in block["properties"]]
     assert ("region", "club") not in grouped
-    assert ("tier", "club") in grouped and ("club", None) in grouped
+    assert ("tier", "club") not in grouped and ("club", None) in grouped
 
 
 # -- reading a finished document ---------------------------------------------------------------
@@ -494,7 +494,7 @@ def test_a_document_that_keeps_every_limit_passes():
                     "groups": [{"group": str(n)} for n in range(12)],
                 }
             ),
-            "groups",
+            "grouped by a sensitive column",
         ),
         (
             lambda d: d["tables"]["dues"].update(

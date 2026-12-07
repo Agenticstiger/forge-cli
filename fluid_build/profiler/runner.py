@@ -2472,6 +2472,18 @@ def _answer_groupings(
         spelled = f"{each.child}({', '.join(each.child_columns)}) to {each.parent}"
         if each.counted and each.group_by:
             wanted_by, unstable = _stable_names(each, each.group_by)
+            held_by = (sensitive or {}).get(each.parent, frozenset())
+            coarse_by = [
+                name for name in wanted_by if name in held_by and name in domains[each.parent]
+            ]
+            wanted_by = [name for name in wanted_by if name not in coarse_by]
+            unstable = [
+                *unstable,
+                *(
+                    (f"grouped by {each.parent}.{name}", grouped.COARSE_GROUPED)
+                    for name in coarse_by
+                ),
+            ]
             chosen, missing = grouped.parent_groupings(
                 wanted_by,
                 parent=each.parent,
@@ -2563,10 +2575,16 @@ def _linked_statistic(
     none (:func:`grouped.link_assignment`).
     """
     child, parent = relationship.child, relationship.parent
-    if column in sensitive.get(child, frozenset()) and parent_column in sensitive.get(
-        parent, frozenset()
-    ):
-        return grouped.COARSE_JOINT
+    if parent_column in sensitive.get(parent, frozenset()):
+        # the privacy block's reason for a column it withholds is the one named
+        for name, table in ((column, child), (parent_column, parent)):
+            if name not in domains[table]:
+                return f"{name}: {grouped.not_read(name, dict(by_expose[table][0].withheld))}"
+        return (
+            grouped.COARSE_JOINT
+            if column in sensitive.get(child, frozenset())
+            else grouped.COARSE_GROUPED
+        )
     if relationship.entity and parent_column not in relationship.stable:
         return f"{parent_column}: {_UNSTABLE}"
     base = grouped.histogram_of(structures.get(child), column)
@@ -3666,7 +3684,16 @@ def _default_block(
     if planned.block is None:
         return None, planned.uncovered + held
     retyped = frozenset(levelled)
+    refused_grouping: Tuple[Tuple[str, str], ...] = ()
     if coarse is not None:
+        refused_grouping = tuple(
+            (
+                each["column"],
+                f"its level histogram per level of {each['groupBy']!r}: {grouped.COARSE_GROUPED}",
+            )
+            for each in planned.block["properties"]
+            if each.get("groupBy") in coarse.sensitive
+        )
         levels_of = {
             name: each for name, each in coarse.levels.items() if name in planned.block["columns"]
         }
@@ -3717,7 +3744,7 @@ def _default_block(
         every_declared_group=True,
         declared_ranges=planned.ranges,
     )
-    return block, planned.uncovered + held
+    return block, planned.uncovered + held + refused_grouping
 
 
 def _grouping_columns(
