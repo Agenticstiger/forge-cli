@@ -50,7 +50,10 @@ withholds its group: its bins then say nothing of where records lie.
   of the end column, L and C. So the first starts are also checked beside the two columns
   (:func:`_linked_cells`), every one of those cells as a cell of any statistic: a small cell they
   let a reader form withholds the two cells of the first starts beside the edge that sets it
-  apart, until none is left; one that only an outer edge sets apart withholds the member whole.
+  apart, until none is left; where only an outer edge sets one apart, that end is coded out to
+  its public bound and the check runs again, and the member is withheld whole only when an end
+  already coded out still does. The ladder's own ends are the ends of the line, where every
+  count is known to every reader.
   L is 0 at every edge, known without the first starts, where the published versions per entity
   show every entity with one version. A calendar's cells are not intervals of the year ladder,
   and are not held beside them.
@@ -94,7 +97,13 @@ withholds its group: its bins then say nothing of where records lie.
   marker's value is matched to a level by its text, as a number or as a boolean; records that hold
   a change out of the marked level withhold the column whole. A marker that holds no level of the
   column, and a ``currentFlag``, withhold both members whole whatever the records hold, a decision
-  of the plan, and one note names the column and the reason, with no count.
+  of the plan, and one note names the column and the reason, with no count. A column the
+  lifecycle's ``transitions`` name moves only along a pair they list: every other change from one
+  of its levels to another is a zero the contract states, held as such by every reader's model,
+  left out of the check and written 0, status ``F``, so a column whose only failing counts are
+  those is published, and a group whose every change is ruled out is written as zeros. Records
+  that hold a ruled-out change refuse the profile, which names the table and the column and no
+  level, move or count.
   A column that a counted relationship keys on its own (a foreign key) is tracked too, where
   the profile releases the table it references whole
   (:mod:`fluid_build.profiler.references`): its levels are that table's keys, in the order it
@@ -547,12 +556,14 @@ def _coded(
     audit: Optional[int] = None,
     withheld: FrozenSet[int] = frozenset(),
     bounds: Tuple[Optional[int], Optional[int]] = (None, None),
+    forced: FrozenSet[str] = frozenset(),
 ) -> Optional[_Coded]:
     """A member counted on *ladder* trimmed and coded at its ends (:func:`dates.coded_span`).
 
     *bounds* are the public values a coded end reaches out to, on the ladder's scale (``None``:
-    the ladder's own end). ``None`` when no bins can stand: the records are fewer than the least
-    cell in all.
+    the ladder's own end). *forced* names the ends (``"low"``, ``"high"``) coded out to that bound
+    whatever their end bin holds, so that the edge there is a public one. ``None`` when no bins
+    can stand: the records are fewer than the least cell in all.
     """
     cells = _binned(values, ladder)
     inner = ladder[1:-1]
@@ -560,6 +571,13 @@ def _coded(
     runs = dates.coded_span(cells, context.stage.rule.minimum_cell, low, high)
     if runs is None:
         return None
+    held = [at for at, count in enumerate(cells) if count]
+    if "low" in forced:
+        bottom = 0 if low is None else min(low, held[0])
+        runs[0] = (min(runs[0][0], bottom), runs[0][1])
+    if "high" in forced:
+        top = len(cells) - 1 if high is None else max(high, held[-1])
+        runs[-1] = (runs[-1][0], max(runs[-1][1], top))
     edges = dates.coded_edges(ladder, runs)
     group = context.stage.backend.count_cells(
         dates.coded_cells(cells, runs), edges, context.stage.bits
@@ -879,7 +897,7 @@ def _linked_cells(
     edges: Sequence[int],
     decision: EdgeDecision,
     single: bool = False,
-) -> Optional[FrozenSet[int]]:
+) -> Union[FrozenSet[int], str, None]:
     """The cells of the first starts to withhold so that no small cell is formed beside the columns.
 
     Each end a version holds that is not its entity's last is the next version's start, so the
@@ -891,8 +909,13 @@ def _linked_cells(
     form with the first starts that they could not form without them, and that is small (1 to
     ``minimumCell - 1``, or 0 where zeros are disclosive), is protected by withholding the two
     cells of the first starts beside the edge that sets it apart. Empty when nothing more is
-    withheld; ``None`` when an outer edge sets it apart, which no cell's withholding hides, and
-    the member is withheld whole.
+    withheld. Where only an outer edge of the first starts sets it apart, which no cell's
+    withholding hides, the end it sits at, ``"low"`` or ``"high"``, to be coded out to a public
+    bound (:func:`_first_start`); ``None`` when nothing the first starts publish sets it apart.
+
+    The ladder's own ends are the ends of the line: no timestamp lies before the first instant a
+    timestamp holds, and every one lies at or before the last, so each series is known there
+    without any statistic.
 
     With *single*, the versions per entity as published show every entity with one version: the
     later versions' starts are then 0 at every edge, known without the first starts.
@@ -924,7 +947,8 @@ def _linked_cells(
     while min(top) > 0 and statuses[min(top) - 1] == _FREE:
         top.add(min(top) - 1)
     first_known = {edges[at] for at in outright | top}
-    inner = sorted({*start_known.edges, *end_known.edges, *edges})
+    line = _year_ladder()
+    inner = sorted({*start_known.edges, *end_known.edges, *edges} - {line[0], line[-1]})
     places: List[Optional[int]] = [None, *inner, None]
     last = len(places) - 1
     series = {
@@ -967,7 +991,13 @@ def _linked_cells(
         apart = [places[at] for at in key[1:] if not base["F"][at] and f_known(at, places[at])]
         inner_edges = [edge for edge in apart if edge in edges[1:-1]]
         if not inner_edges:
-            return None  # set apart by an outer edge, or by nothing a cell's withholding hides
+            # set apart by an outer edge, which coding that end out to a public bound moves; or
+            # by nothing a cell's withholding hides
+            if any(edge is not None and edge <= edges[0] for edge in apart):
+                return "low"
+            if any(edge is not None and edge >= edges[-1] for edge in apart):
+                return "high"
+            return None
         found = {
             each
             for edge in inner_edges
@@ -981,8 +1011,13 @@ def _linked_cells(
 def _own_cell(
     places: Sequence[Optional[int]], key: Tuple[str, int, int], edges: Sequence[int]
 ) -> bool:
-    """Whether a formed cell of the first starts is one they publish, or lies outside their edges."""
-    low, high = places[key[1]], places[key[2]]
+    """Whether a formed cell of the first starts is one they publish, or lies outside their edges.
+
+    The line's ends stand for the ladder's own, which an edge coded out to them is.
+    """
+    line = _year_ladder()
+    low = line[0] if key[1] == 0 else places[key[1]]
+    high = line[-1] if key[2] == len(places) - 1 else places[key[2]]
     if low is not None and high is not None and low in edges and high in edges:
         return True
     below = high is not None and high <= edges[0]
@@ -1018,13 +1053,19 @@ def _first_start(
     """The first starts, on the public year ladder trimmed and coded at its ends.
 
     Checked cell by cell, and beside the start and end columns (:func:`_linked_cells`) until they
-    form no small cell with them. *versions_per_entity* is the entry already written.
+    form no small cell with them. Where only an outer edge of the first starts sets such a cell
+    apart, that end is coded out to its public bound (the start column's published extreme, else
+    the ladder's own end), as a small end bin is, and the check runs again; the member is withheld
+    whole only when an end already coded out still sets one apart, or nothing the first starts
+    publish does. *versions_per_entity* is the entry already written.
     """
     single = _shows_one_version_each(versions_per_entity)
     firsts = [held[0].start for held in stations.values()]
     name = f"{context.expose_id} first start"
     ladder = _year_ladder()
+    bounds = _start_extremes(context, window)
     withheld: FrozenSet[int] = frozenset()
+    forced: FrozenSet[str] = frozenset()
     while True:
         coded = _coded(
             context,
@@ -1033,11 +1074,17 @@ def _first_start(
             firsts,
             total=len(firsts),
             withheld=withheld,
-            bounds=_start_extremes(context, window),
+            bounds=bounds,
+            forced=forced,
         )
         if coded is None:
             return _written(context, None, ladder)
         more = _linked_cells(context, window, firsts, coded.edges, coded.decision, single)
+        if isinstance(more, str):
+            if more in forced:
+                return _written(context, None, ladder)  # coded out already: no bound is left
+            forced |= {more}  # the coded runs keep their places, so the withheld cells do too
+            continue
         if more is None:
             return _written(context, None, ladder)
         if not more - withheld:
@@ -1623,12 +1670,19 @@ def _checked_entries(
 
     A column that holds no NULL, as the records and the plan or the document show, is released
     count by count (:func:`_released_entries`); a column that a declared ``endMarker`` names has
-    the moves out of the marked level published as the zeros the contract states. When the
-    release publishes no count, or the column holds a NULL, both members are withheld whole. The
-    release decides, not the plan, so no note says why.
+    the moves out of the marked level published as the zeros the contract states, and so has a
+    column the lifecycle's ``transitions`` name, each move they do not list
+    (:func:`_ruled_out`). When the release publishes no count, or the column holds a NULL, both
+    members are withheld whole. The release decides, not the plan, so no note says why.
     """
     tallies = tuple(Counter(each) for each in context.stage.tallies)
-    found = _released_entries(context, column, stations, _marker_level(window, column))
+    found = _released_entries(
+        context,
+        column,
+        stations,
+        _marker_level(window, column),
+        ruled=_ruled_out(window, column),
+    )
     if found is not None:
         return found
     for kept, held in zip(tallies, context.stage.tallies, strict=True):
@@ -1668,6 +1722,61 @@ def _same_value(value: Any, level: str) -> bool:
     return False
 
 
+def _ruled_out(window: Any, column: _Tracked) -> FrozenSet[Tuple[int, int]]:
+    """The moves of *column* the lifecycle's ``transitions`` rule out, as ``(from, to)`` levels.
+
+    A column the transitions name moves only along a pair they list, and staying at its value is
+    always allowed: every other change from one of its levels to another is ruled out, a zero the
+    contract states. A level is matched by its text in NFC, as the validator reads it. Empty for
+    a column no transition names.
+    """
+    allowed = {
+        (before, after) for named, before, after in window.transitions if named == column.name
+    }
+    if not allowed:
+        return frozenset()
+    from fluid_build.forge_datamodel.semantics_builder import nfc
+
+    levels = [nfc(level) for level in column.levels]
+    return frozenset(
+        (j, k)
+        for j, before in enumerate(levels)
+        for k, after in enumerate(levels)
+        if j != k and (before, after) not in allowed
+    )
+
+
+def _refuse_ruled_out_moves(
+    context: _Context,
+    column: _Tracked,
+    stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
+    ruled: FrozenSet[Tuple[int, int]],
+) -> None:
+    """Refuse the profile when the records hold a move the lifecycle's ``transitions`` rule out.
+
+    The history would state those moves as zeros the contract declares, which the records then
+    contradict. The refusal names the table and the column, never a move, a level or a count.
+    """
+    moves, _ = _move_counts(column, stations)
+    if not any(moves[j][k] for j, k in ruled):
+        return
+    from fluid_build.profiler.runner import ProfileError
+
+    raise ProfileError(
+        "profile_history_move_ruled_out",
+        f"the records of {context.expose_id}.{column.name} hold a change between consecutive "
+        f"versions that the contract's lifecycle.transitions do not list, so the history "
+        f"cannot state the moves they rule out as zeros",
+        {
+            "written": "nothing",
+            "next": (
+                f"list the move in the lifecycle.transitions of {context.expose_id}, or correct "
+                f"the records"
+            ),
+        },
+    )
+
+
 def _withheld_by_lifecycle(window: Any, column: _Tracked) -> bool:
     """Whether the plan withholds *column* whole for the lifecycle that names it.
 
@@ -1692,6 +1801,8 @@ def _released_entries(
     column: _Tracked,
     stations: Mapping[Tuple[Any, ...], Sequence[_Version]],
     marker: Optional[int],
+    *,
+    ruled: FrozenSet[Tuple[int, int]] = frozenset(),
 ) -> Optional[Dict[str, Any]]:
     """``initial`` and ``transitions`` of *column* released count by count, or ``None``.
 
@@ -1707,7 +1818,10 @@ def _released_entries(
     only when the rule does not protect it and no count of the table the rule protects can then be
     worked out, and a count's own value decides only where every value the rule leaves unprotected
     could be published, so a withheld count says no more than that the rule protects it. With *marker*, no version follows the marked level,
-    which the contract says: those changes are zeros a reader knows, published as such. ``None``
+    which the contract says: those changes are zeros a reader knows, published as such. So are
+    the moves in *ruled*, which the lifecycle's ``transitions`` rule out (:func:`_ruled_out`): each
+    is a zero the reader's model holds, left out of the check and of the release, and written as
+    0. A group whose every change is ruled out is published whole, as zeros. ``None``
     when the column holds a NULL, when the records break the marker's rule, when a count of the
     table the rule protects can be worked out before any count is published, or when no count is
     published. A count that a reader could work out from knowing that the table fails the rule
@@ -1752,8 +1866,10 @@ def _released_entries(
         walk = [column.values[version.position] for version in held]
         walks.append([level for level in walk if level is not None])
     structural = frozenset() if marker is None else frozenset({marker})
+    if any(table.pairs[j][k] for j, k in ruled):
+        return None  # refused before any member is formed (:func:`_refuse_ruled_out_moves`)
     rule = stage.rule
-    items, keys = _release_items(table, size, structural, rule)
+    items, keys = _release_items(table, size, structural, rule, ruled)
     cells = [
         *table.first,
         *table.last,
@@ -1761,6 +1877,7 @@ def _released_entries(
         *table.outside,
     ]
     zeros = {_pair_cell(size, j, k) for j in structural for k in range(size)}
+    zeros |= {_pair_cell(size, j, k) for j, k in ruled}
     checked = [each for each in _version_targets(size) if not set(each.cells) <= zeros]
     try:
         passes = _passes_whole(checked, cells, rule)
@@ -1769,7 +1886,7 @@ def _released_entries(
         unread = published["histogram"] and not alone and None in published["levels"]
         if published["histogram"] and not _withheld_levels_protect(table, published, rule):
             return None  # the model would not hold the records: withheld whole
-        built = None if unread else _version_model(table, walks, structural, published)
+        built = None if unread else _version_model(table, walks, structural, published, ruled)
         if built is None:
             # No model to audit what a reader learns from a table published whole: both members
             # are withheld whole, whether the table passes or not.
@@ -1845,6 +1962,7 @@ def _released_entries(
             ),
             frozenset(column.levels[at] for at in structural),
             diagonal=True,
+            zeros=frozenset((column.levels[j], k) for j, k in ruled),
         ),
     )
     for entry, key in ((initial, ("size", 0)), (transitions, ("size", 1))):
@@ -1948,6 +2066,7 @@ def _version_model(
     walks: Sequence[Sequence[int]],
     structural: FrozenSet[int],
     published: Mapping[str, Any],
+    ruled: FrozenSet[Tuple[int, int]] = frozenset(),
 ) -> Optional[Tuple[Any, List[Any], Any, Any]]:
     """The model of what a reader knows outright, the targets, the models a release reads (a
     reader of what is published beside what the release's model fixes), and those of a reader of
@@ -2026,6 +2145,8 @@ def _version_model(
             common.append(Fact(records, low, high))
     for j in structural:
         common.append(Fact(Sum(tuple(_pair_cell(size, j, k) for k in range(size))), 0, 0))
+    for j, k in sorted(ruled):  # a move the contract rules out: a zero every reader knows
+        common.append(Fact(Sum((_pair_cell(size, j, k),)), 0, 0))
     if published["records"] is not None:
         low, high = published["records"]
         common.append(Fact(Sum((*range(size), *range(2 * size, named), *outside_at)), low, high))
@@ -2152,13 +2273,15 @@ def _release_items(
     size: int,
     structural: FrozenSet[int],
     rule: disclosure.DisclosureRule,
+    ruled: FrozenSet[Tuple[int, int]] = frozenset(),
 ) -> Tuple[List[Any], List[Tuple[Any, ...]]]:
     """The counts the members publish, in the order they are released, and a key for each.
 
     Each level's first versions (``initial``), then each change from one level to another
     (``transitions``, level by level), each told with its group's size beside the first of the
     group that is published, and last each member's ``sampleSize`` band. A count published is
-    told as the document writes it: rounded, an interval.
+    told as the document writes it: rounded, an interval. A change the contract rules out, in a
+    group of *structural* or in *ruled*, is a zero a reader knows and is not one of them.
     """
     from fluid_build.profiler import cell_suppression
 
@@ -2197,7 +2320,7 @@ def _release_items(
         group = Sum(tuple(_pair_cell(size, j, k) for k in range(size) if k != j))
         out = sum(table.pairs[j][k] for k in range(size) if k != j)
         for k in range(size):
-            if k == j:
+            if k == j or (j, k) in ruled:
                 continue
             shown = Sum((_pair_cell(size, j, k),))
             value = table.pairs[j][k]
@@ -2228,12 +2351,14 @@ def _with_cells(
     structural: FrozenSet[str],
     *,
     diagonal: bool = False,
+    zeros: FrozenSet[Tuple[str, int]] = frozenset(),
 ) -> EdgeDecision:
     """A decision that withholds the cells *withheld* names, and a group none of whose cells is shown.
 
     A group of *structural* is published whole. With *diagonal*, a group's cell at its own level
     counts no change: it is zero by the definition, published, and not one of the group's cells
-    that decide whether the group is shown.
+    that decide whether the group is shown. So is a cell of *zeros* (``(group, cell)``), a zero
+    the contract states; a group every other cell of which is one is published whole.
     """
     group_status: Dict[str, str] = {}
     group_reason: Dict[str, str] = {}
@@ -2242,14 +2367,16 @@ def _with_cells(
     size = len(levels)
     for key in keys:
         own = levels.index(key) if diagonal else -1
-        if key in structural:
+        decided = [k for k in range(size) if k != own and (key, k) not in zeros]
+        if key in structural or not decided:
             group_status[key], group_reason[key] = _FREE, ""
             cell_status[key], cell_reason[key] = (_FREE,) * size, ("",) * size
             continue
         shown = [
-            disclosure.WITHHELD if (k != own and withheld(key, k)) else _FREE for k in range(size)
+            disclosure.WITHHELD if (k in decided and withheld(key, k)) else _FREE
+            for k in range(size)
         ]
-        if all(shown[k] != _FREE for k in range(size) if k != own):
+        if all(shown[k] != _FREE for k in decided):
             group_status[key], group_reason[key] = disclosure.WITHHELD, "differencing"
             continue
         group_status[key], group_reason[key] = _FREE, ""
@@ -2274,11 +2401,22 @@ def _entries(
 
     A column that a declared ``currentFlag`` names, or an ``endMarker`` that holds no level of it,
     is withheld whole, a decision of the plan that reads no count (:func:`_withheld_by_lifecycle`);
-    any other is written by the output check (:func:`_checked_entries`).
+    any other is written by the output check (:func:`_checked_entries`). Records that hold a move
+    the lifecycle's ``transitions`` rule out refuse the profile first
+    (:func:`_refuse_ruled_out_moves`).
     """
+    ruled = _ruled_out(window, column)
+    if ruled:
+        _refuse_ruled_out_moves(context, column, stations, ruled)
     if _withheld_by_lifecycle(window, column):
         return _withheld_entries(context, column)
-    return _checked_entries(context, window, column, stations)
+    found = _checked_entries(context, window, column, stations)
+    structural = _ruled_out(window, column)
+    if structural:
+        found["structural"] = [
+            {"from": column.levels[j], "to": column.levels[k]} for j, k in sorted(structural)
+        ]
+    return found
 
 
 # ---------------------------------------------------------------------------

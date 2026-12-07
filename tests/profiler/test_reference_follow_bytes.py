@@ -191,7 +191,9 @@ PINNED: Dict[str, str] = {
     "not_public_whole": "b597883a65d9ce3c6f2d1667c8bef28106dad4d1b0c7c4373a220995695e99ee",  # pragma: allowlist secret
     "over_the_cap": "50d943712d518f6d9dc6833d5f971fa11916568019611d08536124bf2cb8315a",  # pragma: allowlist secret
     "private_release": "9d604a172418a13840224c5ab51bea8cb550916503037d75f55720bf9261bf6d",  # pragma: allowlist secret
-    "request": "c15df72d472b367612ab826455c5911e3ca59b4ef7e12d9ee1bc3df4a1e88403",  # pragma: allowlist secret
+    # this scenario's history codes its first starts out to the ladder's ends: one bin of every
+    # entity, where the earlier code withheld the member whole
+    "request": "216e3c964da0b2c3d3d61a62895902cde268cd1662eb2caec6f9adb8db62e2cb",  # pragma: allowlist secret
     "scaled_number": "815ef340d92d3c23d2db1db8048332bc165055954b10a883975b700e9f4c832b",  # pragma: allowlist secret
     "two_relationships": "6238b2693f872756e9aad35a70a2f34c16b2c1de8a74bde6f8d5cd3c19502ef2",  # pragma: allowlist secret
 }

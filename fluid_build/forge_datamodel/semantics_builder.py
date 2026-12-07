@@ -601,8 +601,10 @@ class VersionWindow:
     names the natural entity and ``key`` its column. ``open_end`` is the literal an open
     version's end holds, ``None`` for NULL; ``chain`` is one of :data:`WINDOW_CHAINS`. The
     ``lifecycle`` members are ``None`` when not declared: ``activation`` a column, ``end_marker``
-    and ``current_flag`` a ``(column, value)`` pair. A consumer checks that each column is one
-    the expose declares: the validator reports one that is not.
+    and ``current_flag`` a ``(column, value)`` pair. ``transitions`` holds each allowed move a
+    lifecycle lists as ``(column, from, to)``, in its order, the levels in NFC; empty when none is
+    listed. A consumer checks that each column is one the expose declares: the validator reports
+    one that is not.
     """
 
     start: str
@@ -616,6 +618,7 @@ class VersionWindow:
     activation: Optional[str] = None
     end_marker: Optional[Tuple[str, Any]] = None
     current_flag: Optional[Tuple[str, Any]] = None
+    transitions: Tuple[Tuple[str, str, str], ...] = ()
 
     @property
     def closed(self) -> bool:
@@ -631,6 +634,24 @@ def _column_value(raw: Any) -> Optional[Tuple[str, Any]]:
     if value is None or not isinstance(value, (str, int, float, bool)):
         return None
     return raw["column"], value
+
+
+def _allowed_moves(raw: Any) -> Tuple[Tuple[str, str, str], ...]:
+    """A lifecycle's ``transitions`` as ``(column, from, to)``: each entry whose three members are
+    text, the levels in NFC as the validator reads them; any other entry is left out."""
+    moves: List[Tuple[str, str, str]] = []
+    for entry in raw if isinstance(raw, list) else ():
+        if not isinstance(entry, Mapping):
+            continue
+        column, before, after = entry.get("column"), entry.get("from"), entry.get("to")
+        if (
+            isinstance(column, str)
+            and column
+            and isinstance(before, str)
+            and isinstance(after, str)
+        ):
+            moves.append((column, nfc(before), nfc(after)))
+    return tuple(moves)
 
 
 def version_window(semantics: Mapping[str, Any]) -> Optional[VersionWindow]:
@@ -678,6 +699,7 @@ def version_window(semantics: Mapping[str, Any]) -> Optional[VersionWindow]:
         activation=activation if isinstance(activation, str) and activation else None,
         end_marker=_column_value(lifecycle.get("endMarker")),
         current_flag=_column_value(lifecycle.get("currentFlag")),
+        transitions=_allowed_moves(lifecycle.get("transitions")),
     )
 
 

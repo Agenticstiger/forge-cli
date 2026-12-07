@@ -886,3 +886,73 @@ def test_a_catalogue_source_at_the_location_of_a_table_the_unit_reaches_is_refus
     assert "profile_release_reference_source_shared" in flat and "plant" in flat
     assert reads == []
     assert not (workspace / "plot.profile.json").exists()
+
+
+# ---- a ruled-out move beside a published catalogue ---------------------------------------------
+
+
+def _sun_then_shade() -> Dict[str, Any]:
+    """The garden contract, with a lifecycle that lets a bed go from sun to shade and no other way."""
+    found = garden.contract()
+    (lease,) = found["exposes"][1]["semantics"]["entities"]
+    lease["lifecycle"] = {"transitions": [{"column": "bed", "from": "sun", "to": "shade"}]}
+    return found
+
+
+def test_a_catalogue_the_unit_does_not_reach_is_fixed_and_the_release_covers_what_it_published():
+    plan = garden.follow_plan(garden.request(history={}), contract_=_sun_then_shade(), held=_held())
+    drawn, _ = garden.draw(plan, _held())
+    assert drawn.document["_schemaURL"] == document.SCHEMA_URL_1_6_0
+    assert set(drawn.document["references"]) == {"plant"}
+    privacy = drawn.document["privacy"]
+    assert privacy["covers"] == "full" and "leavesOut" not in privacy
+    entry = garden.history_of(drawn)["columns"]["bed"]
+    assert entry["structural"] == [{"from": "shade", "to": "sun"}]
+    assert "structural" not in garden.history_of(drawn)["columns"]["plant_id"]
+    assert _loaded(drawn) is not None
+    FakeBackend().check_document(drawn.canonical.decode("utf-8"))
+
+
+def test_the_record_states_no_grade_below_p3_for_a_catalogue_the_cover_calls_fixed():
+    plan = garden.follow_plan(garden.request(history={}), contract_=_sun_then_shade(), held=_held())
+    drawn, _ = garden.draw(plan, _held())
+    record = fr.build_follow_record(
+        plan, drawn, garden.SEED, request_bytes=b"r", contract_digest=None
+    )
+    assert record.options["referenceTables"] == "plant"
+    assert "grade" not in record.options
+    assert fr.check_follow_record(plan, record) == {}
+    with pytest.raises(release.ReleaseRefused):
+        fr.check_follow_record(
+            plan, replace_options(record, {**record.options, "grade": follow_references.BELOW_P3})
+        )
+
+
+def test_the_report_says_a_fixed_catalogue_keeps_nothing_from_p3_only_where_it_is_fixed():
+    kept = follow_references.report_lines({"plant": {}}, below=False)
+    assert kept and "below P3" not in " ".join(kept) and "fixed" in " ".join(kept)
+    assert "below P3" in " ".join(follow_references.report_lines({"plant": {}}))
+
+
+def test_a_release_the_cover_scan_cannot_classify_is_graded_below_p3_in_record_and_report(
+    monkeypatch,
+):
+    from fluid_build.profiler.dp import cover
+
+    monkeypatch.setattr(cover, "leaves_out", lambda found, reach: None)
+    plan = garden.follow_plan(garden.request(history={}), contract_=_sun_then_shade(), held=_held())
+    drawn, _ = garden.draw(plan, _held())
+    assert drawn.document["_schemaURL"] != document.SCHEMA_URL_1_6_0
+    assert fr.references_below_p3(plan) is False
+    assert fr.references_below_p3(plan, drawn.document) is True
+    record = fr.build_follow_record(
+        plan, drawn, garden.SEED, request_bytes=b"r", contract_digest=None
+    )
+    assert record.options["grade"] == follow_references.BELOW_P3
+    assert fr.check_follow_record(plan, record) == {}
+    said = " ".join(
+        follow_references.report_lines(
+            plan.references, below=fr.references_below_p3(plan, drawn.document)
+        )
+    )
+    assert "below P3" in said
