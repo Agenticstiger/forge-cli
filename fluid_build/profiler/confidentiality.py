@@ -900,6 +900,7 @@ def check_coarse(
                 )
     _check_relationships(document, sensitive, limits)
     _check_queries(document, sensitive, queried)
+    _check_facts(document, sensitive, facts_read)
     for entry in sensitive_statistics(document, sensitive, queried, facts_read):
         if len(entry["columns"]) > 1:
             raise _refuse(entry["at"], "a statistic involves two sensitive columns")
@@ -920,6 +921,24 @@ def _check_queries(
             raise _refuse(where, "a query whose reads are not known")
         if any(column in sensitive.get(table, frozenset()) for table, column in reads):
             raise _refuse(where, "a query that reads a sensitive column")
+
+
+def _check_facts(
+    document: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+    facts_read: Optional[Mapping[str, Iterable[Tuple[str, str]]]],
+) -> None:
+    """Refuse a fact that reads a sensitive column, or whose reads are not known."""
+    if not any(sensitive.values()):
+        return
+    for index, fact in enumerate(document.get("invariants", ())):
+        name = fact.get("name") if isinstance(fact, Mapping) else None
+        reads = None if facts_read is None or not isinstance(name, str) else facts_read.get(name)
+        where = f"invariants[{index}]"
+        if reads is None:
+            raise _refuse(where, "a fact whose reads are not known")
+        if any(column in sensitive.get(table, frozenset()) for table, column in reads):
+            raise _refuse(where, "a fact that reads a sensitive column")
 
 
 def _check_relationships(

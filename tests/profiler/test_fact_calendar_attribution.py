@@ -275,3 +275,19 @@ def test_the_held_sensitive_columns_are_computed_once_for_each_query(monkeypatch
     assert all(len(each["columns"]) == 30 for each in entries)
     # one call for the query's unknown set and one for its reads: not one per column read
     assert len(calls) <= 2 * 4
+
+
+def test_a_coarse_check_refuses_a_fact_that_reads_a_sensitive_column():
+    document = {
+        **_table(),
+        "invariants": [{"name": "t.rule", "statistics": [_stat()]}],
+    }
+    limits = conf.DEFAULT_COARSENING
+    with pytest.raises(conf.ConfidentialityError, match=r"invariants\[0\]"):
+        conf.check_coarse(document, HELD, limits, facts_read={"t.rule": [("t", "status")]})
+    with pytest.raises(conf.ConfidentialityError, match="not known"):
+        conf.check_coarse(document, HELD, limits)
+    with pytest.raises(conf.ConfidentialityError, match=r"invariants\[0\]"):
+        conf.check_coarse(document, HELD, limits, facts_read={})
+    conf.check_coarse(document, HELD, limits, facts_read={"t.rule": [("t", "s")]})
+    conf.check_coarse(document, {"t": frozenset()}, limits)
