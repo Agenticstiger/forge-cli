@@ -291,19 +291,15 @@ def test_a_declared_level_named_other_is_refused_before_any_record_is_read(tmp_p
     _gym.profile(built, _gym.write(tmp_path, [{**r, "club": "other"} for r in _gym.rows()]))
 
 
-def test_a_coarse_profile_beside_a_request_or_a_bundle_is_refused_before_any_record_is_read(
-    tmp_path,
-):
-    from fluid_build.profiler._stats import Request
-
+def test_a_coarse_profile_beside_a_bundle_is_refused_before_any_record_is_read(tmp_path):
     with pytest.raises(ProfileError) as raised:
         _gym.profile(
             _gym.contract(),
             str(tmp_path / "missing.ndjson"),
             release=COARSE,
-            request=Request(contract_digest=None, fractional_bits=16, tables=()),
+            bundles={"dues": object()},
         )
-    assert raised.value.event == "profile_coarse_with_request_not_in_build"
+    assert raised.value.event == "profile_coarse_with_bundle_not_in_build"
 
 
 # -- the command -------------------------------------------------------------------------------

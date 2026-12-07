@@ -1626,8 +1626,12 @@ def contract_unformed(
     plans: Mapping[str, "ExposePlan"],
     held: Mapping[str, FrozenSet[str]],
     relationships: Sequence["Relationship"],
+    coarse_kept: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> List[Tuple[str, str]]:
     """Each date pair, relationship date and exposure the contract rules out: ``(what, reason)``.
+
+    *coarse_kept* are a coarse profile's sensitive columns by table: a pair, date or exposure
+    that names one is named as such (:data:`_COARSE_COLUMN`).
 
     The same asks, in the same words, as :func:`table_date_pairs`, :func:`_date_entries` and
     :func:`_exposure` name once the records are read, for the reasons that need none: a column
@@ -1643,8 +1647,12 @@ def contract_unformed(
             f"date pairs of {table.expose_id}",
         )
         found.extend(cut)
+        sensitive = (coarse_kept or {}).get(table.expose_id, frozenset())
         for start, end in kept:
             held_here = held.get(table.expose_id, frozenset())
+            if start in sensitive or end in sensitive:
+                found.append((f"date pair {start} to {end} of {table.expose_id}", _COARSE_COLUMN))
+                continue
             reason = plan_reasons(
                 [(plan, start, held_here, table.expose_id), (plan, end, held_here, table.expose_id)]
             )
@@ -1659,6 +1667,16 @@ def contract_unformed(
         pairs, cut = _bounded(asked_dates, f"dates of {link}")
         found.extend(cut)
         for parent_column, child_column in pairs:
+            if parent_column in (coarse_kept or {}).get(parent, frozenset()) or (
+                child_column in (coarse_kept or {}).get(child, frozenset())
+            ):
+                found.append(
+                    (
+                        f"dates {parent}.{parent_column} to {child}.{child_column} of {link}",
+                        _COARSE_COLUMN,
+                    )
+                )
+                continue
             reason = plan_reasons(
                 [
                     (plans[parent], parent_column, held.get(parent, frozenset()), parent),
@@ -1673,6 +1691,10 @@ def contract_unformed(
         found.extend(cut)
         for start, end in lifetimes:
             columns = [start] if end is None else [start, end]
+            if any(name in (coarse_kept or {}).get(parent, frozenset()) for name in columns):
+                span = start if end is None else f"{start} to {end}"
+                found.append((f"exposure {parent}.{span} of {link}", _COARSE_COLUMN))
+                continue
             reason = plan_reasons(
                 [(plans[parent], name, held.get(parent, frozenset()), parent) for name in columns],
                 _EXPOSURE_DATE,

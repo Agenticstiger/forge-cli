@@ -66,6 +66,8 @@ _NO_STRUCTURE = (
 )
 _NOT_READ = "it is a column fluid profile does not read"
 _KEY = "a key of a counted relationship, which its children per parent describe"
+#: Why a grouping by one sensitive column of another is not formed in a coarse profile.
+COARSE_JOINT = "a coarse profile states no statistic over two sensitive columns"
 
 
 def histogram_of(declared: Optional[DeclaredBlock], column: str) -> Optional[DeclaredStatistic]:
@@ -171,6 +173,7 @@ def pair_statistics(
     fractional_bits: int,
     held: FrozenSet[str] = frozenset(),
     withheld: Optional[Mapping[str, str]] = None,
+    sensitive: FrozenSet[str] = frozenset(),
 ) -> Tuple[List[DeclaredStatistic], List[Tuple[str, str]]]:
     """The two-way statistics answering a table's ``cliqueColumns``, and what is left out.
 
@@ -195,6 +198,8 @@ def pair_statistics(
         for second in used[position + 1 :]:
             what = f"{first} grouped by {second} of {table.expose_id}"
             reason = _pair_unavailable(first, second, domains, held, structures, withheld)
+            if reason is None and first in sensitive and second in sensitive:
+                reason = COARSE_JOINT
             if reason is not None:
                 left_out.append((what, reason))
                 continue

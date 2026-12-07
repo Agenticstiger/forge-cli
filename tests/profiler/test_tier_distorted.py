@@ -186,25 +186,19 @@ def test_a_rule_the_plan_refuses_is_refused_before_reading(tmp_path, no_reading)
 
 
 @pytest.mark.parametrize("release", [DISTORTED, BOTH])
-def test_a_request_or_a_bundle_beside_a_distorted_tier_is_refused_before_reading(
-    tmp_path, no_reading, release
-):
+def test_a_bundle_beside_a_distorted_tier_is_refused_before_reading(tmp_path, no_reading, release):
     from fluid_build.profiler._stats import load_backend
     from fluid_build.profiler.runner import ExposeSource, profile_exposes
 
-    for options, event in (
-        ({"request": object()}, "request_not_in_build"),
-        ({"bundles": {"dues": object()}}, "bundle_not_in_build"),
-    ):
-        with pytest.raises(ProfileError) as refused:
-            profile_exposes(
-                contract(),
-                [ExposeSource("dues", _gym.write(tmp_path))],
-                backend=load_backend(),
-                release=release,
-                **options,
-            )
-        assert refused.value.event.endswith(event)
+    with pytest.raises(ProfileError) as refused:
+        profile_exposes(
+            contract(),
+            [ExposeSource("dues", _gym.write(tmp_path))],
+            backend=load_backend(),
+            release=release,
+            bundles={"dues": object()},
+        )
+    assert refused.value.event.endswith("bundle_not_in_build")
 
 
 # -- the profile of the moved records -------------------------------------------------------------

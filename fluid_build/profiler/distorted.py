@@ -86,13 +86,27 @@ def _refused(event: str, message: str) -> DistortedRefused:
     return DistortedRefused(event, message)
 
 
+def _uncovered(table: str, column: str, kind: str) -> DistortedRefused:
+    return _refused(
+        "profile_request_transform_not_covered",
+        f"the request asks column {column!r} of {table!r} to be transformed as {kind}, "
+        "and the contract has no masking rule of that kind on that column "
+        "(exposes[].policy.privacy.masking): the request names a kind and never a parameter",
+    )
+
+
 def prepare(
     contract: Mapping[str, Any],
     expose_ids: Sequence[str],
     *,
     environ: Optional[Mapping[str, str]] = None,
+    asked: Sequence[Tuple[str, str, str]] = (),
 ) -> Prepared:
     """Check a distorted profile of *expose_ids* of *contract* before any record is read.
+
+    *asked* are the ``(table, column, kind)`` a request asks to be transformed: each must be
+    covered by a masking rule of the contract, of that kind, on that column, or the profile is
+    refused naming the table and the column.
 
     Refused: a contract whose profiled exposes declare no ``scale``, ``shift`` or ``permute``
     masking rule; a secret that is unset or short; a rule the distortion plan cannot apply; a
@@ -103,9 +117,18 @@ def prepare(
     from fluid_build._optional import require
 
     require("duckdb", "profile", "fluid profile")
-    plan = _build_plan(contract, environ)
+    try:
+        plan = _build_plan(contract, environ)
+    except DistortedRefused as exc:
+        if exc.event == "profile_distorted_no_rule" and asked:
+            raise _uncovered(*asked[0]) from None
+        raise
     profiled = set(expose_ids)
     targets = [each for each in plan.targets.values() if each.expose in profiled]
+    ruled = {(each.expose, each.column, each.kind) for each in targets}
+    for ask in asked:
+        if ask not in ruled:
+            raise _uncovered(*ask)
     if not targets:
         raise _refused(
             "profile_distorted_no_rule",

@@ -560,13 +560,20 @@ def calendar_asks(
 
 
 def contract_unformed(
-    request: Request, plans: Mapping[str, "ExposePlan"], held: Mapping[str, FrozenSet[str]]
+    request: Request,
+    plans: Mapping[str, "ExposePlan"],
+    held: Mapping[str, FrozenSet[str]],
+    coarse_kept: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> List[Tuple[str, str]]:
     """Each calendar ask the contract rules out, with why: what :func:`table_calendar` names."""
     found: List[Tuple[str, str]] = []
     for table in request.tables:
         _, notes = calendar_asks(
-            table.expose_id, plans[table.expose_id], table, held.get(table.expose_id, frozenset())
+            table.expose_id,
+            plans[table.expose_id],
+            table,
+            held.get(table.expose_id, frozenset()),
+            (coarse_kept or {}).get(table.expose_id, frozenset()),
         )
         found.extend(notes)
     return found

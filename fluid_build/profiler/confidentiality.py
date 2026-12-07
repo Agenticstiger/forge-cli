@@ -53,6 +53,7 @@ __all__ = [
     "FAMILY_ID",
     "check_coarse",
     "coarse_levels",
+    "effective_release",
     "coarsen_block",
     "drop_uncoarsenable",
     "merge_edges",
@@ -169,6 +170,58 @@ class Release:
     @property
     def distorted(self) -> bool:
         return "distorted" in self.tiers
+
+
+def effective_release(flag: Optional[Release], request: Any) -> Optional[Release]:
+    """The release a profile is made at, from ``--tier`` (*flag*) and its request: the stricter.
+
+    *request* is the request the profile answers, or ``None``. A request that names nothing of
+    format 1-5-0 (no ``tier``, ``coarsening`` or ``transforms``) leaves the *flag* as it is, and
+    with no flag either the profile holds no block. Else the profile is coarse when the flag or
+    the request says so, distorted when the flag says so or the request names a transform, and
+    ``full`` when neither. Its limits are the stricter of the profiler's and the request's
+    (:func:`stricter`): a limit the request leaves out is the profiler's, and a looser one is
+    ignored. A *flag* that is weaker than the request is refused, naming both.
+    """
+    if request is None or not request.names_confidentiality:
+        return flag
+    asks_coarse = request.tier == "coarse"
+    asks_distorted = bool(request.transforms)
+    if flag is not None:
+        missing = [
+            what
+            for what, asked, held in (
+                ("the coarse tier", asks_coarse, flag.coarse),
+                ("transforms, a distorted tier", asks_distorted, flag.distorted),
+            )
+            if asked and not held
+        ]
+        if missing:
+            raise ConfidentialityError(
+                "profile_tier_weaker_than_request",
+                f"--tier {','.join(flag.tiers)} is weaker than the request, which asks for "
+                + " and ".join(missing)
+                + ": a profile is released at the stricter of the two",
+            )
+    coarse = asks_coarse or (flag is not None and flag.coarse)
+    distorted = asks_distorted or (flag is not None and flag.distorted)
+    tiers = tuple(
+        name for name, held in (("coarse", coarse), ("distorted", distorted)) if held
+    ) or ("full",)
+    limits: Optional[Coarsening] = None
+    if coarse:
+        limits = flag.coarsening if flag is not None and flag.coarsening else DEFAULT_COARSENING
+        asked = request.coarsening
+        if asked is not None:
+            limits = stricter(
+                limits,
+                Coarsening(
+                    max_bins=asked.max_bins or limits.max_bins,
+                    max_levels=asked.max_levels or limits.max_levels,
+                    share_step=asked.share_step or limits.share_step,
+                ),
+            )
+    return Release(tiers, limits)
 
 
 def parse_tier(text: str) -> Tuple[str, ...]:
