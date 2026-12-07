@@ -453,12 +453,12 @@ class DistortionPlan:
                     continue
                 invariant = str(decl.get("id") or f"invariants_{j}")
                 for _field, tree, base in _fields(fc, expose_id, decl):
-                    members = {
+                    found = (
                         fc.resolve(base, node.relationship, node.name)
                         for node in n.walk(tree)
                         if isinstance(node, n.Column)
-                    }
-                    members.discard(None)
+                    )
+                    members = {m for m in found if m is not None}
                     if len({m.expose for m in members}) < 2:
                         continue
                     hit = sorted(m for m in members if m in distorted and m.expose == landed)
