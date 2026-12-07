@@ -394,7 +394,11 @@ class DistortionPlan:
         parts = []
         for name in names:
             value, skip, col = mine[name]
-            parts.append(f"count(*) FILTER (WHERE NOT ({skip}) AND {value} = {col})")
+            # A CASE, not an AND: the engine does not short-circuit AND, so the value would be
+            # evaluated on a NULL row, which a distortion refuses.
+            parts.append(
+                f"count(*) FILTER (WHERE CASE WHEN {skip} THEN FALSE ELSE {value} = {col} END)"
+            )
         row = one_row(con.execute(f"SELECT {', '.join(parts)} FROM ({base_sql}) AS t {joins}"))
         return {name: int(row[i] or 0) for i, name in enumerate(names)}
 
