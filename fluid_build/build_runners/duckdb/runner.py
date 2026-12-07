@@ -1026,6 +1026,26 @@ def _commit_select(
     _fsync_dir(out_path)
 
 
+def _copy_to_file_atomically(
+    con: Any, out_path: str, fmt: str, select_sql: str, run_id: Optional[str] = None
+) -> Any:
+    """``COPY`` ``select_sql`` into one local file through a temp file beside it, renamed over
+    ``out_path`` only once the write succeeded. A refusal or engine error part way through the
+    rows leaves no file at ``out_path`` (a previous file stays as it was) and no temp behind.
+    Returns the ``COPY`` answer (the rows written)."""
+    tmp = _append_tmp_path(out_path, run_id)
+    _remove_quietly(tmp)
+    try:
+        written = first_row(
+            con.execute(_build_copy_destination(tmp, fmt).replace("{select}", select_sql, 1))
+        )
+        os.replace(tmp, out_path)
+    except BaseException:
+        _remove_quietly(tmp)
+        raise
+    return written
+
+
 def _union_rewrite(
     con: Any,
     out_path: str,
@@ -1882,7 +1902,16 @@ def _enforce_late_arrival_split(
                         )
                 else:
                     con.execute(f"COPY __la_side TO {quoted_late} ({writer_func})")
-                con.execute(f"COPY __la_main TO {quoted_main} ({writer_func})")
+                if fmt in _SINK_READERS and not _is_remote_uri(str(main_path_obj)):
+                    # Same as the side file: a write that fails part way must not leave the
+                    # landed file truncated. (The lock on the main file is already held.)
+                    _commit_select(
+                        con, str(main_path_obj), fmt, "SELECT * FROM __la_main", ctx.run_id
+                    )
+                else:
+                    # A remote object is replaced whole by the store or not at all, so there
+                    # is no partial file to leave.
+                    con.execute(f"COPY __la_main TO {quoted_main} ({writer_func})")
                 results[stream_name] = counts
                 LOG.info(
                     "late_arrival_split: stream=%s on_time=%d late=%d side_output=%s",
@@ -2247,6 +2276,28 @@ def _persist_cursor_after_run(
     return True
 
 
+def _check_dlq_rows_distort(
+    con: Any,
+    masker: "LandingMasker",
+    sel: str,
+    stream: str,
+    quality_gates: Any,
+) -> None:
+    """Treat the rows the gates would route to the dead-letter file before the first COPY, so
+    a row that cannot be distorted fails the run while nothing is written. The rows are folded
+    into one hash and dropped; the engine's own refusal reaches the caller."""
+    good_where, bad_where, _reasons = _build_quality_predicates(quality_gates)
+    if not good_where:
+        return
+    bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
+    columns = masker.landed_columns(con, sel, stream)
+    # hash() of the whole row reads every projected column, so the engine evaluates each
+    # distortion (and raises its refusal) without holding the rows or reading a result partway.
+    first_row(
+        con.execute(f"SELECT max(hash(t)) FROM ({masker.projection(bad_sel, columns, con)}) AS t")
+    )
+
+
 def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
     """The build's ``policy.privacy.masking`` as a :class:`LandingMasker`, or None.
 
@@ -2259,8 +2310,10 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
     from .._masking import LandingMasker, require_udf_dependencies
 
     cursor_field = ctx.source.cursor_field if ctx.source.mode in _INCREMENTAL_MODES else None
-    masker = LandingMasker.for_expose(_build_expose(ctx), cursor_field=cursor_field)
-    if masker is not None:
+    masker = LandingMasker.for_expose(
+        _build_expose(ctx), cursor_field=cursor_field, contract=ctx.contract
+    )
+    if masker is not None and masker.needs_udfs:
         # Here rather than only in ``masker.install``, so the refusal comes
         # before anything connects and names the extra to install.
         require_udf_dependencies()
@@ -2394,6 +2447,29 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     try:
         if masker is not None:
             masker.install(con)
+            # Every stream's records are described before the first COPY, so a refusal
+            # (a column a distortion cannot take) never follows a stream that landed.
+            try:
+                for stream in streams_to_run:
+                    try:
+                        described_sel = _select_for_stream(con, ctx, stream)
+                        described_sel, _ = _apply_incremental_filter(
+                            ctx, stream, described_sel, con
+                        )
+                    except Exception:  # noqa: BLE001 - the stream's own run reports it
+                        continue
+                    masker.check_before_landing(con, described_sel, stream)
+                    if masker.has_distortion:
+                        _check_dlq_rows_distort(con, masker, described_sel, stream, quality_gates)
+            except MaskingPolicyError as exc:
+                return _refused_run(ctx, streams_to_run, started_at, t_start, f"masking: {exc}")
+            except Exception as exc:  # noqa: BLE001 - the engine's text can hold a value
+                from fluid_build.distortion._apply import safe_message
+
+                LOG.error("duckdb.masking.check_failed err=%s", type(exc).__name__)
+                return _refused_run(
+                    ctx, streams_to_run, started_at, t_start, f"masking: {safe_message(exc)}"
+                )
         for stream in streams_to_run:
             t_stream = time.time()
             try:
@@ -2424,7 +2500,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 masked_columns: Dict[str, str] = {}
                 if masker is not None:
                     masked_columns = masker.landed_columns(con, sel, stream)
-                    landed_sel = masker.projection(landed_sel, masked_columns)
+                    landed_sel = masker.projection(landed_sel, masked_columns, con)
 
                 # Resolve binding location if present, else write under workdir.
                 out_path = _resolve_destination_path(ctx, stream, sink_format, out_dir)
@@ -2457,7 +2533,16 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
+                elif partitioned is None and not _is_remote_uri(out_path):
+                    written = _copy_to_file_atomically(
+                        con, out_path, sink_format, landed_sel, run_id=ctx.run_id
+                    )
                 else:
+                    # Not through a temp file: a remote object is replaced whole by the store
+                    # or not at all, and a partitioned write is a directory of files that no
+                    # single rename can swap. DuckDB 2.0 removes what a failed COPY had begun
+                    # to write (pinned for a partitioned distortion refusal in
+                    # tests/build_runners/test_duckdb_partitioned_distortion_refusal.py).
                     written = first_row(con.execute(copy_sql))
                 if partitioned is not None:
                     _refuse_null_partitions(con, ctx, out_path, partitioned, sink_format)
@@ -2482,7 +2567,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     if masker is not None:
                         # The DLQ is on disk too: it gets treated rows, never
                         # the cleartext the landed file was spared.
-                        bad_sel = masker.projection(bad_sel, masked_columns)
+                        bad_sel = masker.projection(bad_sel, masked_columns, con)
                     try:
                         bad_rows = con.execute(bad_sel).fetchall()
                         bad_cols = [d[0] for d in con.description]
@@ -2494,6 +2579,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                             stream,
                             type(exc).__name__,
                         )
+                        if masker is not None and masker.has_distortion:
+                            # A row that failed a gate and cannot be distorted is neither
+                            # landed nor kept: the run fails instead of dropping it.
+                            raise
                         bad_rows = []
                         bad_cols = []
                     if bad_rows:
@@ -2552,13 +2641,21 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     type(exc).__name__,
                 )
                 failures += 1
+                if masker is not None and masker.has_distortion:
+                    # The engine repeats the operands of a failing statement, and with a
+                    # distortion those are distorted values: keep the column and the reason.
+                    from fluid_build.distortion._apply import safe_message
+
+                    shown = safe_message(exc)
+                else:
+                    shown = str(exc)
                 stream_results.append(
                     StreamResult(
                         name=stream,
                         state=RunState.FAILED,
                         records=0,
                         duration_seconds=time.time() - t_stream,
-                        error=str(exc),
+                        error=shown,
                     )
                 )
     finally:
@@ -2568,6 +2665,13 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         # against the writer being None (no bad rows fired).
         if dlq_writer is not None:
             dlq_writer.close()
+
+    # Masked output is on disk when a stream's COPY succeeded or a DLQ row was written, whatever
+    # a later load or the onError mode makes of the run. Read here, before a load failure turns
+    # a succeeded stream into a failed one.
+    masked_output_written = dlq_total_records > 0 or any(
+        sr.state is RunState.SUCCEEDED for sr in stream_results
+    )
 
     # Post-land PII scan — when the contract declares
     # ``preLand: [dlp_scan]`` AND we successfully landed rows, sample
@@ -2713,8 +2817,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         # The split moved rows out of the file the COPY wrote.
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
-    if masker is not None:
-        # Which columns were treated and how; variable names only, no secret.
+    if masker is not None and masked_output_written:
+        # Which columns were treated and how; variable names only, no secret. Written whenever
+        # masked output was written (masked files or masked DLQ rows), also for a run that then
+        # failed: a load failure or onError fail leaves that output on disk. A landing refused
+        # before anything was written returns earlier and records no masking section.
         facets["masking"] = masker.facet()
 
     return RunResult(

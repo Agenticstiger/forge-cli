@@ -507,6 +507,94 @@ jobs:
           done
 
   # ────────────────────────────────────────────────────────────────────
+  # Jenkins declarative linter lane: every Jenkinsfile `fluid generate ci
+  # --system jenkins` writes, compiled by a real Jenkins.
+  #
+  # What tests/integration/test_jenkins_declarative_linter_live.py proves:
+  #   - each shape of the generated file (both install modes, the
+  #     copyartifact baseline, every add-on stage, every cloud login) is
+  #     accepted by `POST /pipeline-model-converter/validate`, which parses
+  #     the declarative model and checks each step's arguments against the
+  #     installed plugins;
+  #   - the same linter refuses the old `milestone(label: ...)` line, so a
+  #     green run is one where the linter really reads the steps;
+  #   - every plugin the generated header lists is installed.
+  #
+  # Keyless: the Jenkins is built here from tests/integration/jenkins (the
+  # official LTS image pinned by digest, each plugin pinned in plugins.txt),
+  # runs with no authentication on this runner's loopback address, and
+  # holds nothing. It gates on the same label as its siblings. The image and
+  # the plugins are pinned, so a red run is a change in a generated file,
+  # not in Jenkins.
+  jenkins-declarative-linter:
+    name: Jenkins declarative linter (generated Jenkinsfiles)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'ci:integration-emulated')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # The test generates the Jenkinsfiles in process and drives Jenkins
+      # through urllib: the base install plus the pytest plugin pyproject.toml
+      # configures is all it needs.
+      - name: Install fluid-build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=7.4" "pytest-timeout>=2.3"
+
+      - name: Build the throwaway Jenkins
+        run: docker build --tag fluid-jenkins-lint:ci tests/integration/jenkins
+
+      - name: Start Jenkins
+        run: |
+          docker run --detach --name fluid-jenkins-lint \
+            --publish 127.0.0.1:8080:8080 fluid-jenkins-lint:ci
+
+      - name: Lint every generated Jenkinsfile
+        timeout-minutes: 15
+        env:
+          FLUID_JENKINS_URL: http://127.0.0.1:8080
+        run: |
+          python -m pytest -v -m emulated_heavy \
+            tests/integration/test_jenkins_declarative_linter_live.py \
+            --junitxml=jenkins-linter.xml
+
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the lane actually linted
+        if: always()
+        run: |
+          python scripts/ci/assert_lane_coverage.py jenkins-linter.xml \
+            --require "Jenkins declarative linter=tests/integration/test_jenkins_declarative_linter_live.py"
+
+      - name: Jenkins log
+        if: failure()
+        run: docker logs fluid-jenkins-lint --tail 200 || true
+
+      - name: Upload JUnit
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: jenkins-linter-junit
+          path: jenkins-linter.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop Jenkins
+        if: always()
+        run: docker rm --force fluid-jenkins-lint || true
+
+  # ────────────────────────────────────────────────────────────────────
   # Confluent schema registry lane: forge's registry writes on a real
   # registry.
   #

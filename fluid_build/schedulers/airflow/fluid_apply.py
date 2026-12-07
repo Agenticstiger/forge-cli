@@ -37,7 +37,16 @@ Which builds share a DAG, and when it runs (:func:`scheduled_dags`):
   :mod:`fluid_build.schedulers.airflow._assets` names it.
 * Every task declares the assets of the exposes its build writes as
   ``outlets``, so Airflow starts a DAG scheduled on one of them when the
-  task succeeds, in this contract or in another product's.
+  task succeeds, in this contract or in another product's. Each expose has two:
+  its **logical** asset, ``x-fluid://<productId>/<exposeId>``, with a last
+  segment ``/<env>`` for the DAGs of an overlay env
+  (:func:`fluid_build.schedulers.airflow._assets.logical_asset_uri`), which needs
+  no binding, and the storage asset its binding names, where one can be
+  computed when the DAG is generated. A ``{productId, exposeId}`` dataset, of
+  this contract or of another product, resolves to the logical asset of the
+  env the DAG is generated for, so DAGs of several envs of a product in one
+  Airflow never trigger each other: generate a producer and its consumers with
+  the same ``--env``.
 
 Each build's node is written by :func:`render_build_task` into
 ``tasks[<build id>]``, and the edges are written separately, so the one
@@ -114,8 +123,10 @@ from fluid_build.schedulers.airflow._alerts import (
     render_alerts,
 )
 from fluid_build.schedulers.airflow._assets import (
+    LOGICAL_SCHEME,
     NotAddressable,
     expose_asset_uri,
+    logical_asset_uri,
     normalize_dataset_uri,
 )
 from fluid_build.util import airflow_pools
@@ -358,13 +369,24 @@ class BuildTask:
     upstream: Tuple[str, ...] = ()
     #: The Airflow trigger rule its dependencies' condition gives; ``None`` with no upstream.
     trigger_rule: Optional[str] = None
-    #: The asset URIs of the exposes the build writes, declared as the task's ``outlets``.
+    #: The storage asset URIs of the exposes the build writes, declared as the task's ``outlets``.
+    #: The table pool and the check for DAGs that start each other read these, and the logical
+    #: assets below are counted apart from them (:attr:`declared_outlets` joins the two).
     outlets: Tuple[str, ...] = ()
+    #: The logical asset (``x-fluid://<productId>/<exposeId>``) of each expose the build writes,
+    #: declared as ``outlets`` as well: a binding that is filled in per environment has no
+    #: storage asset, but every expose has this one.
+    logical_outlets: Tuple[str, ...] = ()
     #: The one-slot Airflow pool of the table the build writes (``poolPerOutputTable``), or
     #: ``None``. A build that writes several tables is refused when the pools are on.
     pool: Optional[str] = None
     #: What the pool is for, kept with it for the DAG's ``FLUID_TABLE_POOLS``.
     pool_description: Optional[str] = None
+
+    @property
+    def declared_outlets(self) -> Tuple[str, ...]:
+        """Every asset the task declares in its ``outlets=``, the logical ones first."""
+        return (*self.logical_outlets, *self.outlets)
 
 
 @dataclass(frozen=True)
@@ -918,7 +940,7 @@ def _run_order(members: List[int], upstream: Dict[int, List[Tuple[int, str]]], n
 
 def _check_asset_loops(dags: List[ScheduledDag]) -> None:
     """Refuse DAGs that would start each other forever through the assets they write."""
-    writes = {d.build_id: {u for t in d.tasks for u in t.outlets} for d in dags}
+    writes = {d.build_id: {u for t in d.tasks for u in t.declared_outlets} for d in dags}
     started_by: Dict[str, List[str]] = {}
     for dag in dags:
         for other in dags:
@@ -948,9 +970,13 @@ class _BuildGraph:
     """The contract's builds as :func:`scheduled_dags` reads them: the dependencies between
     the builds a DAG runs, and the builds a dependency names that no DAG runs."""
 
-    def __init__(self, contract: Dict[str, Any], builds: List[Dict[str, Any]]) -> None:
+    def __init__(
+        self, contract: Dict[str, Any], builds: List[Dict[str, Any]], env: Optional[str] = None
+    ) -> None:
         self.contract = contract
         self.builds = builds
+        #: The overlay env the DAGs are generated for; part of every logical asset.
+        self.env = env
         self.pool_per_table = _pool_per_output_table(contract)
         self.managed = _managed_lane(contract)
         self.kinds = [_classify(b, self.managed) for b in builds]
@@ -1130,30 +1156,25 @@ class _BuildGraph:
         )
 
     def _expose_ref_uri(self, where: str, ref: Mapping[str, Any]) -> str:
-        """The asset URI of a ``{productId, exposeId}`` dataset: an expose of this contract."""
+        """The asset URI of a ``{productId, exposeId}`` dataset: the logical asset of the expose,
+        of this contract or of another product, which declares it in its own DAGs."""
         product, expose_id = ref.get("productId"), ref.get("exposeId")
         if not (isinstance(product, str) and product and isinstance(expose_id, str) and expose_id):
             raise ScheduleRenderError(f"{where} needs both productId and exposeId")
+        try:
+            uri = logical_asset_uri(product, expose_id, self.env)
+        except NotAddressable as exc:
+            raise ScheduleRenderError(f"{where}: {exc}") from None
         if product != self.contract.get("id"):
-            raise ScheduleRenderError(
-                f"{where} names {product}/{expose_id}, an expose of another product. A "
-                "{productId, exposeId} dataset names an expose of this contract; for another "
-                "product's, write its asset URI as a string (that product's fluid apply DAGs "
-                "declare it in outlets=; an aws expose's is s3://<bucket>/<path>)"
-            )
+            # Nothing here can say whether that product declares the expose: its own DAGs
+            # (``fluid generate schedule`` on its contract) declare this asset.
+            return uri
         exposes = _exposes(self.contract)
-        expose = next((e for e in exposes if _expose_id(e) == expose_id), None)
-        if expose is None:
+        if not any(_expose_id(e) == expose_id for e in exposes):
             declared = ", ".join(repr(_expose_id(e)) for e in exposes) or "none"
             raise ScheduleRenderError(
                 f"{where} names expose {expose_id!r}, which this contract does not declare "
                 f"(exposes: {declared})"
-            )
-        uri, why = expose_asset_uri(expose)
-        if uri is None:
-            raise ScheduleRenderError(
-                f"{where}: expose {expose_id!r} names no Airflow asset: {why}. Write the asset "
-                "URI its data lands at as a string instead"
             )
         self.expose_refs.append((where, expose_id, builds_writing_expose(expose_id, self.builds)))
         return uri
@@ -1206,6 +1227,7 @@ class _BuildGraph:
             _check_spark_ids(self.contract, build_id)
         upstream_ids = {j for j, _ in self.upstream.get(i, [])}
         outlets = self._outlets(build)
+        logical = self._logical_outlets(build, build_id)
         pool = description = None
         if self.pool_per_table and len(outlets) > 1:
             raise ScheduleRenderError(self.several_tables_message(build_id, build))
@@ -1219,28 +1241,50 @@ class _BuildGraph:
             upstream=tuple(self.name(j) for j in order if j in upstream_ids),
             trigger_rule=TRIGGER_RULES[conditions.pop()] if conditions else None,
             outlets=outlets,
+            logical_outlets=logical,
             pool=pool,
             pool_description=description,
         )
 
+    def _written(self, build: Dict[str, Any]) -> List[Tuple[Any, Optional[str]]]:
+        """``(expose id, storage asset URI or None)`` of each expose the build writes, in the
+        contract's order (``util.contract.builds_writing_expose``)."""
+        return [
+            (expose_id, uri)
+            for (uri, writers), expose_id in zip(self.assets, self.asset_exposes, strict=False)
+            if any(w is build for w in writers)
+        ]
+
     def _outlets(self, build: Dict[str, Any]) -> Tuple[str, ...]:
-        """The asset URIs of the exposes the build writes (``util.contract.builds_writing_expose``);
-        an expose that names no asset (:func:`expose_asset_uri`) is left out."""
-        uris: List[str] = []
-        for uri, writers in self.assets:
-            if uri and uri not in uris and any(w is build for w in writers):
-                uris.append(uri)
-        return tuple(uris)
+        """The storage asset URIs of the exposes the build writes; an expose that names no asset
+        (:func:`expose_asset_uri`) is left out."""
+        return tuple(dict.fromkeys(uri for _, uri in self._written(build) if uri))
+
+    def logical_asset(self, where: str, expose_id: Any) -> str:
+        """The logical asset of an expose of this contract (:func:`logical_asset_uri`), or the
+        refusal for an id outside the identifier grammar, saying where it was read."""
+        try:
+            return logical_asset_uri(self.contract.get("id"), expose_id, self.env)
+        except NotAddressable as exc:
+            raise ScheduleRenderError(f"{where}: {exc}") from None
+
+    def _logical_outlets(self, build: Dict[str, Any], build_id: str) -> Tuple[str, ...]:
+        """The logical assets of the exposes the build writes, in the contract's order, once
+        each. Every expose has one, whatever its binding."""
+        return tuple(
+            dict.fromkeys(
+                self.logical_asset(f"build {build_id!r}, expose {expose_id!r}", expose_id)
+                for expose_id, _ in self._written(build)
+            )
+        )
 
     def written_tables(self, build: Dict[str, Any]) -> List[str]:
         """``exposeId (asset URI)`` of each table the build writes, in the contract's order."""
-        seen: List[str] = []
-        out: List[str] = []
-        for (uri, writers), expose_id in zip(self.assets, self.asset_exposes, strict=False):
-            if uri and uri not in seen and any(w is build for w in writers):
-                seen.append(uri)
-                out.append(f"{expose_id} ({uri})")
-        return out
+        first_of: Dict[str, Any] = {}
+        for expose_id, uri in self._written(build):
+            if uri:
+                first_of.setdefault(uri, expose_id)
+        return [f"{expose_id} ({uri})" for uri, expose_id in first_of.items()]
 
     def several_tables_message(self, build_id: Any, build: Dict[str, Any]) -> str:
         tables = self.written_tables(build)
@@ -1302,16 +1346,17 @@ def _exposes(contract: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return [e for e in get_exposes(contract) if isinstance(e, dict)]
 
 
-def scheduled_dags(contract: Dict[str, Any]) -> List[ScheduledDag]:
+def scheduled_dags(contract: Dict[str, Any], env: Optional[str] = None) -> List[ScheduledDag]:
     """Every ``fluid apply`` DAG the contract's builds make, validated for rendering.
 
+    ``env`` is the overlay env the DAGs are generated for (it is in each logical asset).
     Raises :class:`ScheduleRenderError` when a build's id, trigger or dependencies cannot be
     rendered safely, saying what to change.
     """
     raw_builds = contract.get("builds")
     if not isinstance(raw_builds, list):
         raw_builds = []
-    graph = _BuildGraph(contract, [b for b in raw_builds if isinstance(b, dict)])
+    graph = _BuildGraph(contract, [b for b in raw_builds if isinstance(b, dict)], env)
     dags = [dag for members in graph.groups() if (dag := graph.dag(members)) is not None]
     dags += _keepalive_dags(contract, graph.builds, graph.managed)
     seen: Set[str] = set()
@@ -1731,10 +1776,17 @@ def _schedule_note(schedule: DagSchedule) -> Optional[str]:
     else:
         update = "every asset in DATASETS has been updated since its last run"
     when = "on SCHEDULE, and also when" if schedule.cron is not None else "when"
-    return (
+    note = (
         f"This DAG runs {when} {update}. An asset is updated when a task that declares it in "
         "its outlets succeeds, in any DAG of this Airflow."
     )
+    if any(uri.startswith(f"{LOGICAL_SCHEME}://") for uri in schedule.datasets):
+        note += (
+            f" An {LOGICAL_SCHEME}:// asset names an expose by its product and expose id, and "
+            "by the env these DAGs are generated for (--env): every task that writes that expose "
+            "declares it."
+        )
+    return note
 
 
 def _plain_id(build_id: Any) -> str:
@@ -1846,10 +1898,10 @@ def render_build_task(
         extra += f"        execution_timeout={_timeout_expr(task.task_timeout_s)},\n"
         if task.trigger_rule:
             extra += f"        trigger_rule={lit(task.trigger_rule)},\n"
-    if task.outlets:
+    if task.declared_outlets:
         extra += (
             "        outlets=[\n"
-            + "".join(f"            Asset({lit(uri)}),\n" for uri in task.outlets)
+            + "".join(f"            Asset({lit(uri)}),\n" for uri in task.declared_outlets)
             + "        ],\n"
         )
     if task.pool:
@@ -1998,7 +2050,7 @@ def render_scheduled_dag(
         alert_imports += "\n"
         alert_definitions = rendered.definitions + "\n"
         alert_dag_args = "    **ALERT_DAG_ARGS,\n"
-    uses_assets = bool(dag.schedule.datasets) or any(t.outlets for t in dag.tasks)
+    uses_assets = bool(dag.schedule.datasets) or any(t.declared_outlets for t in dag.tasks)
     lines = BASH_SCRIPT_LINES
     if dag.keepalive:
         lines = KEEPALIVE_SCRIPT_LINES
@@ -2096,7 +2148,7 @@ def render_fluid_apply_dags(
     # (macOS, Windows) ``Orders_dag.py`` and ``orders_dag.py`` are one file, and the later
     # write replaces the earlier DAG.
     taken: Dict[str, str] = {}
-    for dag in scheduled_dags(contract):
+    for dag in scheduled_dags(contract, env=env_value):
         name = dag_filename_for(dag.key)
         if name.lower() in taken:
             raise ScheduleRenderError(

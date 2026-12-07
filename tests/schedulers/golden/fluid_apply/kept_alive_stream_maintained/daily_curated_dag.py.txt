@@ -120,6 +120,7 @@ with DAG(
         append_env=True,
         skip_on_exit_code=None,
         outlets=[
+            Asset('x-fluid://platform.events/events_daily/aws'),
             Asset('s3://lake/iceberg/curated/events_daily'),
         ],
     )

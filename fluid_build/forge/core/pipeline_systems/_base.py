@@ -41,10 +41,10 @@ PINNED_ACTIONS = {
     "actions/upload-artifact@v4": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",  # v4.6.2
     "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",  # v4.3.0
     "google/osv-scanner-action/osv-scanner-action@v2": "google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932",  # v2.7.1
-    "github/codeql-action/upload-sarif@v3": "github/codeql-action/upload-sarif@d2aacf54c2fbc910db8d7ec338fdb54ea48c692d",  # v3.39.4
+    "github/codeql-action/upload-sarif@v4": "github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934",  # v4.39.5
     "google-github-actions/auth@v3": "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093",  # v3.0.0
-    "aws-actions/configure-aws-credentials@v6": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",  # v6.3.0
-    "anchore/sbom-action@v0": "anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c",  # v0.24.3
+    "aws-actions/configure-aws-credentials@v6": "aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e",  # v6.3.2
+    "anchore/sbom-action@v0": "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",  # v0.24.4
     "actions/attest-build-provenance@v2": "actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be",  # v2.4.0
 }
 
@@ -75,9 +75,9 @@ def _pin_action(action_ref: str) -> str:
 # day it was resolved. scripts/check_pinned_actions.py checks them with the
 # action pins. Update these when the image is refreshed.
 PINNED_IMAGES = {
-    "python:3.12-slim": "python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b",  # 2026-11-19
-    "python:3.12": "python:3.12@sha256:5411fa1b302c43f510324381162b5f5d0d93b9ee2af538f09d944f0d290ee3cb",  # 2026-11-19
-    "cimg/python:3.12": "cimg/python:3.12@sha256:a78dfb790fe48e58b792c6499495de0630d33edb377a92840e726d40320a33ea",  # 2026-11-19
+    "python:3.12-slim": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",  # 2026-12-07
+    "python:3.12": "python:3.12@sha256:b6c8b3cdda79aab46623f5a2c4a2262cc0f01d430dd5aab7f704c6f39d4bb1ba",  # 2026-12-07
+    "cimg/python:3.12": "cimg/python:3.12@sha256:a78dfb790fe48e58b792c6499495de0630d33edb377a92840e726d40320a33ea",  # 2026-12-07
 }
 
 #: An image reference: ``[registry[:port]/]name[:tag][@sha256:<digest>]``.

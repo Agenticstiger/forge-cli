@@ -35,6 +35,7 @@ from fluid_build.forge.core.pipeline_templates import (
     PipelineProvider,
     PipelineTemplateGenerator,
 )
+from tests.forge.core.pipeline_systems.jenkins_shapes import SHAPES
 
 _LOG = logging.getLogger("test_jenkins_generated_pipeline")
 
@@ -669,3 +670,59 @@ def test_every_shell_body_is_posix_sh():
     """Jenkins runs ``sh`` with /bin/sh (dash on Debian): no bash arrays or [[ ]]."""
     for body in _sh_bodies(_jenkinsfile(diff_last_applied=True)):
         assert "[[" not in body and "declare -a" not in body
+
+
+# ── (6) the approval's milestones compile on the plugin ──────────────────
+
+
+def _code(content: str) -> str:
+    """The file without its ``//`` comment lines."""
+    return "\n".join(line for line in content.splitlines() if not line.lstrip().startswith("//"))
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_every_milestone_names_its_ordinal(shape):
+    """The pipeline-milestone-step plugin takes ``ordinal`` as its constructor argument, so a
+    call that names a label alone fails when Jenkins compiles the pipeline ("Missing required
+    parameter: ordinal"), before any stage runs. Every call is ``milestone(ordinal: N, ...)``."""
+    code = _code(_jenkinsfile(**SHAPES[shape]))
+    calls = re.findall(r"\bmilestone\b[^\n]*", code)
+    assert calls, "the approval stage has lost its milestones"
+    for call in calls:
+        assert re.fullmatch(r"milestone\(ordinal: \d+, label: '[^'\n]+'\)", call), call
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_the_approval_sits_between_milestone_1_and_milestone_2(shape):
+    """The plugin's own example is ``milestone 1``, ``input``, ``milestone 2``. (When a job runs
+    builds at once, the build that passes the second aborts every older build still waiting at the
+    input; the generated file sets ``disableConcurrentBuilds()``, so its builds queue instead.)"""
+    stage = _stage(_jenkinsfile(**SHAPES[shape]), "Approve apply")
+    calls = _code(stage)
+    first = calls.index("milestone(ordinal: 1,")
+    asked = calls.index("input message:")
+    second = calls.index("milestone(ordinal: 2,")
+    assert first < asked < second
+    assert re.findall(r"ordinal: (\d+)", calls) == ["1", "2"]
+
+
+def _header(content: str) -> str:
+    """The comment block above ``pipeline {``, as one line of text."""
+    head = content[: content.index("pipeline {")]
+    return " ".join(line.removeprefix("//").strip() for line in head.splitlines())
+
+
+def test_the_header_names_the_plugins_a_bare_image_lacks():
+    """``workflow-aggregator`` and ``git`` do not bring ``lockable-resources``, ``junit`` or
+    ``copyartifact`` (Jenkins update center, 2026-12-07), and a bare ``jenkins/jenkins`` image
+    has no plugins at all."""
+    flat = _header(_jenkinsfile())
+    assert (
+        "bring the pipeline, input and milestone steps, but not lockable-resources or junit."
+        in flat
+    )
+    assert "A bare jenkins/jenkins image has no plugins at all" in flat
+    assert "copyartifact" not in flat
+    assert "but not lockable-resources, junit or copyartifact." in _header(
+        _jenkinsfile(diff_last_applied=True)
+    )

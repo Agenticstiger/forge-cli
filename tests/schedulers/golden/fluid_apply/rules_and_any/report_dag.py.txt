@@ -9,7 +9,9 @@ filled in (`--env` is left out when FLUID_ENV_NAME is empty):
 
 This DAG runs when any asset in DATASETS is updated. An asset is
 updated when a task that declares it in its outlets succeeds, in any
-DAG of this Airflow.
+DAG of this Airflow. An x-fluid:// asset names an expose by its product
+and expose id, and by the env these DAGs are generated for (--env):
+every task that writes that expose declares it.
 
 Worker requirements:
 
@@ -62,7 +64,7 @@ CONTRACT_PATH = 'contract.fluid.yaml'
 FLUID_ENV_NAME = 'aws'
 CONTRACT_ENV_NAMES = ''
 DATASETS = [
-    's3://lake/iceberg/curated/users_daily',
+    'x-fluid://platform.events/users_daily/aws',
     'bigquery://analytics-prj/sales/orders',
 ]
 TIMEZONE = 'UTC'
@@ -127,6 +129,7 @@ with DAG(
         append_env=True,
         skip_on_exit_code=None,
         outlets=[
+            Asset('x-fluid://platform.events/events_marts/aws'),
             Asset('s3://lake/marts/events_hourly'),
         ],
     )
