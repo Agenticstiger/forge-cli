@@ -76,10 +76,15 @@ the case of a scheme, a host and a bucket; a trailing or doubled slash; a table 
 an object path; the identifiers of a table as their engine folds them, quoted or not, a dotted
 name written as one ``table`` or as the whole location, the default Postgres schema and port, and
 a host in any case. A table with no quoted identifier and no BigQuery rule is the same table under
-any platform label, with or without a Snowflake account or a host, when the parts it names are the
-same. The case of a BigQuery name counts. Not folded, and so other bindings: ``hdfs``, MySQL, a
-percent encoded name, a quoted name against one under another platform label, a Postgres mapping
-without a host against a URL, and a host spelled another way (``localhost`` and ``127.0.0.1``).
+any platform label, whatever its Snowflake account or host, when the parts it names are the same.
+The case of a BigQuery name counts. Not folded, and so other bindings: ``hdfs``, MySQL, a percent
+encoded name, a quoted name against one under another platform label, a Postgres mapping without a
+host against a URL, a host spelled another way (``localhost`` and ``127.0.0.1``), and a Glue
+binding with a bucket and a path against an Athena binding with a database and a table.
+
+Two tables whose unquoted parts match are one binding whatever the account, host, port or engine,
+and so is a table under a shared object prefix; a contract that holds such bindings apart must opt
+in alike.
 
 A reader with a loose prior on a dominant contributor's total can usually tell the sign of its
 noise from the figure itself; with the sign known, the largest contributor is bounded to an
