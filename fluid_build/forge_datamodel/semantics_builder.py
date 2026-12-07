@@ -350,7 +350,7 @@ def _column_errors(
 ) -> List[str]:
     """One error per column of ``columns`` that ``declared`` (its expose's schema) lacks."""
     if not declared:
-        named = ", ".join(repr(column) for column in columns)
+        named = _shown_levels(columns)
         return [
             f"{where}: {expose_path} declares no contract.schema columns, so {named} "
             f"cannot be checked. Declare the expose's columns."

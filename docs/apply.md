@@ -213,7 +213,7 @@ builds:
   that records none falls back to the env the bundle's MANIFEST records); for
   a bundle input, the env its MANIFEST records. `fluid apply plan.json --env X`
   with an `X` other than the one the plan records is refused
-  (`plan_env_mismatch`) before any build runs. Overlays keep patching only
+  (`apply_env_differs_from_plan`) before any build runs. Overlays keep patching only
   `exposes[].binding`; the SQL is the same on every target.
 * **Which relation.** A local binding reads its `location.path`, relative to
   the UPSTREAM contract's directory; when an embedded-SQL build of the

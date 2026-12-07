@@ -113,9 +113,9 @@ withholds its group: its bins then say nothing of where records lie.
   from its values' decimal text, and its number metrics are not formed (:func:`read_as_text`): the
   reader of a history tracks categorical columns only. That is decided by the plan
   (:func:`followed_columns`), before the table is measured, so no record changes it: a key that is
-  then found to hold a value that is no key of its table is written as a category and named, and
-  its history is not written, and so is a key whose table's history does not form. A table that
-  is not published, a key that is neither text nor a whole number and a whole number key that a
+  then found to hold a value that is no key of its table is written as a category and tracked,
+  that value read as a NULL, and a key whose table's history does not form is not tracked. A
+  table that is not published, a key that is neither text nor a whole number and a whole number key that a
   statistic the contract declares reads are named and the column is not tracked, and keeps the
   domain and the metrics it has. A published cell of
   ``initial``, a group's size and a published change into or out of a key are each a floor on the
@@ -1272,8 +1272,8 @@ def _candidates(
     its own is a foreign key: it is followed by the keys of the table it references, where the
     profile releases that table whole (:mod:`fluid_build.profiler.references`), and whatever levels
     the contract declares for it. A history follows at most :data:`MOST_COLUMNS` columns, the
-    first of these in the plan's order. A candidate whose values then prove not to be levels
-    (:func:`_tracked`) keeps its place and is not replaced by a later column, so which columns a
+    first of these in the plan's order. A candidate whose values are not all levels is
+    tracked all the same (:func:`_tracked` reads such a value as a NULL), so which columns a
     history may follow never depends on a record.
     """
     stage = context.stage
@@ -1316,8 +1316,12 @@ def _tracked(
 ) -> Tuple[List[_Tracked], List[Tuple[str, str]]]:
     """The categorical columns a history follows, and each one left out with why.
 
-    Each candidate (:func:`_candidates`) is read: a column with a value outside its levels, or
-    that is no key of the table it references, is named and left out.
+    Each candidate (:func:`_candidates`) is read. Any value that cannot be read as one of the
+    column's levels or keys (outside the keys of the table it references, outside its declared
+    levels, or unreadable) is read as a NULL: the column stays tracked and no note names the
+    reason, so neither the tracked columns, their levels nor the notes depend on whether a record
+    holds such a value, a count the disclosure rules may withhold. The release then handles the
+    column as it does one that holds a NULL.
     """
     stage, read = context.stage, context.read
     found: List[_Tracked] = []
@@ -1328,27 +1332,17 @@ def _tracked(
             continue
         column, key, levels = held.column, held.key, held.levels
         index = {level: place for place, level in enumerate(levels)}
-        try:
-            values: List[Optional[int]] = []
-            for position, raw in enumerate(read.values[column.name]):
+        values: List[Optional[int]] = []
+        for position, raw in enumerate(read.values[column.name]):
+            try:
                 value = stage.backend.read_value(
                     column.domain, raw, column=column.name, row_index=position
                 )
                 if value is not None and key is not None:
                     value = references.spell(value, domain=column.domain)
                 values.append(None if value is None else _place(index, value))
-        except (ReadRefused, KeyError, ValueError):
-            notes.append(
-                (
-                    what,
-                    (
-                        "a value of it is not a key of the table it references"
-                        if key is not None
-                        else "a value of it is outside its declared levels"
-                    ),
-                )
-            )
-            continue
+            except (ReadRefused, KeyError, ValueError):
+                values.append(None)
         found.append(_Tracked(column.name, levels, values, followed=key is not None))
     return found, notes
 
@@ -1359,11 +1353,10 @@ def followed_columns(stage: HistoryStage) -> FrozenSet[Tuple[str, str]]:
     Decided by the plan alone: the contract, the tables the profile releases whole and their
     public keys. No value and no count is read, so the answer is the same for any records of the
     same shape (the tables it reads are those the profile releases whole, whose rows are public).
-    It holds every key a history may track (:func:`_tracked` drops only those whose
-    values prove not to be keys), and it is what the profile reads to withhold the relationship the
-    key follows (:mod:`fluid_build.profiler.runner`): a published cell of the key's history is a
-    floor on its parent's children, so the children per parent of that relationship are not
-    published beside it, whatever the counts.
+    It holds every key a history may track, and it is what the profile reads to withhold the
+    relationship the key follows (:mod:`fluid_build.profiler.runner`): a published cell of the
+    key's history is a floor on its parent's children, so the children per parent of that
+    relationship are not published beside it, whatever the counts.
     """
     found: Set[Tuple[str, str]] = set()
     for plan, read, block, expose_id in _windowed(stage):
@@ -2560,8 +2553,8 @@ def read_as_text(
     (:func:`followed_columns`). The profile writes such a column in the category domain, as a text
     key is, since the reader of a history tracks categorical columns only: and no other column is
     written otherwise. The plan decides it, as it decides the relationship the key follows: a
-    key a record then proves is no key of its table is written as a category all the same, and
-    only its history is left out.
+    value a record then holds that is no key of its table is written as a category all the same,
+    and the history reads it as a NULL (:func:`_tracked`).
     """
     held: Dict[str, Set[str]] = {}
     for plan in plans:

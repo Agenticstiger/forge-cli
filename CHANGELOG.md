@@ -398,6 +398,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   planned, so `fluid profile --strict` stops on it before any record is read. `fluid validate`
   adds a note for each column the block withholds because the contract ties it to a listed one; a
   note, which `--strict` does not fail.
+- **`fluid validate` says when it could not check the `privacy` block.** An error while checking
+  the block was swallowed, and validate stayed green with the block unchecked. It is now an error
+  naming the block and the error's class, like the other checks that fail closed. A failure only
+  in listing the tied columns is a note and leaves the block's own findings in place.
+- **A relationship check's message cuts a long column name.** For an expose with no
+  `contract.schema` columns, the message named every column of `fromColumns` or `toColumns` in
+  full; it now cuts each name and lists the first ten, as the other messages of the check do.
+- **`fluid apply` says what to do when `--env` differs from the plan's environment.** The refusal
+  (`apply_env_differs_from_plan`) now names both environments and gives the next step: apply with
+  the planned `--env`, or plan again with the one meant.
+- **An integer program's answer is used as a table only after it is checked.** The release's
+  audit of a count read an optimal answer of its integer program as a table without checking it
+  against the facts it was given, as it does an answer rounded from the relaxation. An answer
+  that broke a fact could read as a witness that a count is not pinned. It is now checked, and
+  one that breaks a fact fails the program, so the release withholds the table whole.
+- **A refused privacy unit of a re-derived release names a step that works.** With `--rederive`,
+  `--privacy-unit`, `--unit-key`, `--release-table` and `--follow` are refused because the unit
+  comes from the release record, yet the refusal told the reader to pass them. It now names a new
+  release with a new release record, or a change of the unit in the contract.
+- **A followed key's history no longer shows whether a record lies outside the published keys.**
+  A foreign key that a history follows was left out, with a note, when one record held a value
+  that is none of the referenced table's keys, so the document said that at least one such record
+  exists, a count the disclosure rules withhold. Such a value is now read as a NULL: the key stays
+  tracked, no note names a reason, and both members are withheld whole as for any key that holds
+  a NULL.
+- **A trashed Databricks alert that cannot be dropped from the state names the way out.** When
+  `fluid plan --tofu` or `fluid apply` cannot run `tofu state rm` on it (a read-only state), the
+  refusal (`opentofu_trashed_not_dropped`) now says to run again with a role that may write the
+  state, or to run the printed command; nothing is planned and no state is written.
 
 ### Security
 

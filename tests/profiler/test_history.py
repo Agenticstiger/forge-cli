@@ -960,7 +960,6 @@ def test_a_few_first_starts_apart_from_the_rest_are_coded_into_the_bin_beside_th
     load_profile_text(result.canonical.decode("utf-8"))
 
 
-@needs_audits
 def test_version_lengths_with_no_span_are_written_on_the_ladder_withheld_whole(tmp_path):
     from fluid_build.profiler import dates
 

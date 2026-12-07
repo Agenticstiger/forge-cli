@@ -330,6 +330,29 @@ def test_a_release_is_made_for_the_block_s_privacy_unit(block, stated, taken):
     assert block["expose"] in refused.value.context["next"]
 
 
+@pytest.mark.parametrize(
+    "block, stated",
+    [
+        ({"expose": "branch"}, dict(unit="card")),
+        ({"expose": "card", "key": "member_id"}, dict(unit="card", follows=True)),
+        ({"expose": "card", "key": "member_id"}, dict(unit="card", release_table="branch")),
+    ],
+)
+def test_a_re_derived_release_is_pointed_at_a_step_that_works_with_no_flag(block, stated):
+    # --privacy-unit, --unit-key, --release-table and --follow are refused with --rederive, which
+    # takes them from the record, so the step named is a new record or a change of the contract
+    arguments = dict(rho=Fraction(1, 4), unit_key=None, release_table=None, follows=False)
+    arguments.update(stated)
+    unit = arguments.pop("unit")
+    with pytest.raises(policy.PolicyRefused) as refused:
+        policy.check_release(_release_policy(unit=block), unit=unit, rederive=True, **arguments)
+    assert refused.value.event == "profile_release_unit_not_policy"
+    said = refused.value.context["next"]
+    assert "new release record" in said or "in the contract" in said
+    assert not any(flag in said for flag in ("--privacy-unit", "--unit-key", "--release-table"))
+    assert "--follow" not in said
+
+
 def test_no_block_leaves_a_release_as_it_was():
     policy.check_release(
         None, rho=Fraction(1), unit="card", unit_key=None,

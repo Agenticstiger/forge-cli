@@ -178,6 +178,11 @@ def test_apply_refuses_an_environment_other_than_the_one_the_plan_was_made_for(
     with pytest.raises(CLIError) as refused:
         _load_plan(monkeypatch, tmp_path, planned_env="dev", applied_env="prod")
     assert refused.value.event == "apply_env_differs_from_plan"
+    sentence = refused.value.context["error"]
+    assert "'dev'" in sentence and "'prod'" in sentence
+    assert refused.value.suggestions[-1] == (
+        "Run fluid apply with --env dev, or run fluid plan again with --env prod"
+    )
 
 
 def test_apply_writes_the_plans_environment_when_it_is_given_none_or_the_same(

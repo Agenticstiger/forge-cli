@@ -184,6 +184,12 @@ def without_columns(
     return seen
 
 
+def _next_step(rederive: bool, rederived: str, direct: str) -> Dict[str, str]:
+    """The ``next`` text of a refused release: a re-derived release takes its unit and loss from
+    its release record, so the flags that name them do not apply and the step differs."""
+    return {"next": rederived if rederive else direct}
+
+
 def check_release(
     policy: Optional[PrivacyPolicy],
     *,
@@ -208,14 +214,12 @@ def check_release(
         raise PolicyRefused(
             "profile_release_rho_above_policy",
             f"{source} above the contract's privacy.maxRho {policy.max_rho_text}",
-            {
-                "next": (
-                    f"make a new release at --rho {policy.max_rho_text} or less, with a new "
-                    "release record"
-                    if rederive
-                    else f"give --rho {policy.max_rho_text} or less"
-                ),
-            },
+            _next_step(
+                rederive,
+                f"make a new release at --rho {policy.max_rho_text} or less, with a new "
+                "release record",
+                f"give --rho {policy.max_rho_text} or less",
+            ),
         )
     if policy.unit_expose is None:
         return
@@ -224,7 +228,12 @@ def check_release(
             "profile_release_unit_not_policy",
             f"the release's privacy unit {unit!r} is not the contract's privacy.unit.expose "
             f"{policy.unit_expose!r}",
-            {"next": f"release with --privacy-unit {policy.unit_expose}"},
+            _next_step(
+                rederive,
+                f"make a new release with privacy unit {policy.unit_expose}, with a new "
+                "release record, or change privacy.unit.expose in the contract",
+                f"release with --privacy-unit {policy.unit_expose}",
+            ),
         )
     if policy.unit_key is None:
         return
@@ -233,10 +242,12 @@ def check_release(
             "profile_release_unit_not_policy",
             f"the contract's privacy unit is an entity of {policy.unit_expose!r} by its key "
             f"column {policy.unit_key!r}, and the release takes another entity",
-            {
-                "next": (
-                    f"release {policy.unit_expose} itself with --unit-key {policy.unit_key}, "
-                    "with no --release-table and no --follow"
-                ),
-            },
+            _next_step(
+                rederive,
+                f"make a new release of {policy.unit_expose} itself by its key column "
+                f"{policy.unit_key}, with no release table and no follow, and a new release "
+                "record, or change privacy.unit in the contract",
+                f"release {policy.unit_expose} itself with --unit-key "
+                f"{policy.unit_key}, with no --release-table and no --follow",
+            ),
         )

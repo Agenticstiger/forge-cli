@@ -1438,9 +1438,13 @@ def _privacy_check(
         if not errors and "privacy" in contract:
             try:
                 notes = _privacy_tie_notes(contract)
-            except Exception as exc:  # pragma: no cover (defensive: the block's own findings stay)
+            except Exception as exc:  # noqa: BLE001 - the block's own findings stay
+                notes = [
+                    "the privacy block's tied columns could not be listed "
+                    f"({type(exc).__name__}); the block itself was checked"
+                ]
                 if args.verbose:
-                    info(logger, f"Privacy tie notes skipped: {exc}")
+                    info(logger, f"Privacy tie notes skipped: {type(exc).__name__}")
         _add_findings(
             validation_result,
             contract,
@@ -1450,9 +1454,25 @@ def _privacy_check(
             notes,
             anchor="privacy",
         )
-    except Exception as exc:  # pragma: no cover (defensive)
+    except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+        # The class only: the exception's text may quote the contract.
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_check_failed",
+            [
+                f"privacy block check could not run ({type(exc).__name__}); "
+                + (
+                    "the contract was NOT checked for the privacy block's references and ranges"
+                    if "privacy" in contract
+                    else "the contract was NOT checked for a privacy block"
+                )
+            ],
+            anchor="privacy",
+        )
+        validation_result.is_valid = False
         if args.verbose:
-            info(logger, f"Privacy policy check skipped: {exc}")
+            info(logger, f"Privacy policy check failed: {type(exc).__name__}")
 
 
 def _privacy_tie_notes(contract: Dict[str, Any]) -> List[str]:

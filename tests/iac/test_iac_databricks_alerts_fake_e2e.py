@@ -256,26 +256,45 @@ def test_a_saved_plan_creates_again_an_alert_moved_to_the_trash(workspace, fake,
     assert rc == 0 and "tofu plan: +0 ~0 -0" in out, out
 
 
-@pytest.mark.skipif(
-    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes a read-only state file"
-)
-def test_a_state_that_refuses_the_drop_stops_the_run_with_the_command(workspace, fake, capfd):
+def _refused_drop(workspace: Path, fake: FakeDatabricks, capfd, verb: str, *rest: str) -> str:
+    """Run ``fluid <verb> <contract> <rest>`` over a contract whose alert is in the trash and whose state the
+    backend refuses to write; its output, once it stopped with the way out and nothing changed:
+    the state as it was, the trash as it was."""
     path, trashed, address = _applied_then_trashed(workspace, fake, capfd, _watched())
     [state] = workspace.glob(".fluid/iac/databricks/*/terraform.tfstate")
     before = state.read_bytes()
     state.chmod(0o444)  # the backend refuses the write
     try:
-        rc, out = apply_contract(capfd, path)
+        rc, out = run_fluid(capfd, verb, path, *rest)
     finally:
         state.chmod(0o644)
 
     assert rc != 0
     assert "opentofu_trashed_not_dropped" in out
     assert f"tofu -chdir={state.parent.relative_to(workspace)} state rm {address}" in out
-    assert "Error acquiring the state lock" in out and "permission denied" in out
-    assert "\x1b" not in out and "\\x1b" not in out
     assert OWNER not in out and "tofu plan:" not in out
-    # Nothing changed: the state as it was, nothing planned or applied, the trash as it was.
     assert state.read_bytes() == before
     assert fake.alerts == {} and list(fake.trashed_alerts) == [trashed]
     assert sorted(p.name for p in state.parent.glob("*tfstate*")) == ["terraform.tfstate"]
+    return out
+
+
+_NEEDS_A_USER = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes a read-only state file"
+)
+
+
+@_NEEDS_A_USER
+def test_a_state_that_refuses_the_drop_stops_the_run_with_the_command(workspace, fake, capfd):
+    out = _refused_drop(workspace, fake, capfd, "apply", "--yes")
+    assert "Error acquiring the state lock" in out and "permission denied" in out
+    assert "\x1b" not in out and "\\x1b" not in out
+
+
+@_NEEDS_A_USER
+def test_a_plan_over_a_state_that_refuses_the_drop_stops_and_writes_nothing(workspace, fake, capfd):
+    out = _refused_drop(
+        workspace, fake, capfd, "plan", "--tofu", "--out", str(workspace / "plan.json")
+    )
+    assert "a role that may write the state" in " ".join(out.split())
+    assert not (workspace / "plan.json").exists()

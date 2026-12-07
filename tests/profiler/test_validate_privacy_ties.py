@@ -77,3 +77,71 @@ def test_the_check_imports_no_profiler():
         check=True,
     ).stdout
     assert out.strip() == "[]"
+
+
+def test_a_privacy_check_that_cannot_run_is_an_error_naming_the_class_only(monkeypatch):
+    from fluid_build.forge_datamodel import privacy_policy
+
+    def broken(contract):
+        raise RuntimeError("secret detail from the garden ledger")
+
+    monkeypatch.setattr(privacy_policy, "validate_privacy_block", broken)
+    result = _checked({"formalDpRequired": False, "sensitiveColumns": []})
+
+    assert result.is_valid is False
+    [error] = [each for each in map(str, result.errors) if "privacy" in each]
+    assert "RuntimeError" in error and "NOT checked" in error
+    assert "garden ledger" not in error
+    assert all("garden ledger" not in str(each) for each in result.errors)
+
+
+def test_tie_notes_that_cannot_be_read_leave_the_block_checked_and_say_so(monkeypatch):
+    from fluid_build.cli import validate
+
+    def broken(contract):
+        raise ValueError("secret detail from the gym roster")
+
+    monkeypatch.setattr(validate, "_privacy_tie_notes", broken)
+    result = _checked({"formalDpRequired": False, "sensitiveColumns": []})
+
+    assert result.is_valid is True and not result.errors
+    [note] = [str(each) for each in result.notes]
+    assert "ValueError" in note and "gym roster" not in note
+
+
+def test_a_crash_with_no_privacy_block_does_not_claim_to_check_one(monkeypatch):
+    from fluid_build.forge_datamodel import privacy_policy
+
+    def broken(contract):
+        raise RuntimeError("secret detail from the garden ledger")
+
+    monkeypatch.setattr(privacy_policy, "validate_privacy_block", broken)
+    contract = library.contract()
+    contract.pop("privacy", None)
+    result = ValidationResult(is_valid=True)
+    _privacy_check(result, contract, SimpleNamespace(verbose=False), None)
+
+    assert result.is_valid is False
+    [error] = [each for each in map(str, result.errors) if "privacy" in each]
+    assert "RuntimeError" in error and "NOT checked for a privacy block" in error
+    assert "references and ranges" not in error
+
+
+def test_the_verbose_log_of_unreadable_tie_notes_names_the_class_only(monkeypatch, caplog):
+    import logging
+
+    from fluid_build.cli import validate
+
+    def broken(contract):
+        raise ValueError("secret detail from the gym roster")
+
+    monkeypatch.setattr(validate, "_privacy_tie_notes", broken)
+    contract = library.contract()
+    contract["privacy"] = {"formalDpRequired": False, "sensitiveColumns": []}
+    result = ValidationResult(is_valid=True)
+    logger = logging.getLogger("privacy-ties-test")
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        _privacy_check(result, contract, SimpleNamespace(verbose=True), logger)
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "ValueError" in logged and "gym roster" not in logged
