@@ -134,6 +134,25 @@ class TestRuleThatReadsAnotherExpose:
         assert "slack_within_credit" in text and "fluid mask" in text
         assert T._landed(tmp_path, landed) == []
 
+    @pytest.mark.parametrize("landed", ["account", "dues"])
+    @pytest.mark.parametrize(
+        "check",
+        [
+            "paid_on <= ADD_MONTHS(account.joined_on, 1)",
+            "DAYS_BETWEEN(account.joined_on, paid_on) <= amount + 10",
+            "DAYS_BETWEEN(account.joined_on, paid_on) <= amount",
+            "amount <= 2 / account.credit",
+            "ROUND(amount, 0) <= account.credit",
+        ],
+    )
+    def test_a_rule_that_is_not_a_plain_column_comparison_refuses(self, tmp_path, landed, check):
+        contract = _account_world(tmp_path, [{"id": "kept_rule", "check": check}], landed)
+        rc, record = T._run(tmp_path, contract)
+        assert rc != 0
+        text = T._run_text(record)
+        assert "kept_rule" in text and "fluid mask" in text
+        assert T._landed(tmp_path, landed) == []
+
     def test_a_plain_comparison_in_one_family_still_lands(self, tmp_path):
         invariants = [
             {"id": "paid_after_joining", "check": "paid_on >= account.joined_on"},

@@ -438,13 +438,15 @@ class DistortionPlan:
                     )
 
     def _check_cross_literals(self, landed: str) -> None:
-        """Refuse a rule that reads another expose, touches a distorted column of the landed
-        expose and carries a literal: one landing cannot measure it, and it need not hold on
-        the distorted values (``a <= other.c + 10`` is not kept by scaling both sides)."""
+        """Refuse a rule that reads another expose and touches a distorted column of the landed
+        expose, unless it is provably kept: every comparison sets a bare column against a bare
+        column, and the two are distorted in one family (or neither is touched). One landing
+        cannot measure the rest; ``a <= other.c + 10`` is not kept by scaling both sides."""
         from ._families import _Contract
 
         fc = _Contract(self.contract)
-        distorted = {Member(t.expose, t.column) for t in self.targets.values()}
+        family = {Member(t.expose, t.column): t.family.key for t in self.targets.values()}
+        recomputed = {Member(e.expose, e.target) for g in self.entries.values() for e in g}
         converted = {(i.expose, i.index) for g in self.entries.values() for e in g for i in e.invs}
         for expose_id, expose in fc.exposes.items():
             for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
@@ -461,12 +463,13 @@ class DistortionPlan:
                     members = {m for m in found if m is not None}
                     if len({m.expose for m in members}) < 2:
                         continue
-                    hit = sorted(m for m in members if m in distorted and m.expose == landed)
-                    if hit and _carries_literal(tree):
+                    hit = sorted(m for m in members if m in family and m.expose == landed)
+                    if hit and not _provably_kept(tree, base, fc, family, recomputed):
                         raise DistortionRefused(
-                            f"invariant {invariant} of {expose_id} reads another expose, relates "
-                            f"{hit[0].label} (distorted) through a literal, and a landing of one "
-                            "expose cannot show that it still holds: fluid mask measures it on "
+                            f"invariant {invariant} of {expose_id} reads another expose and "
+                            f"touches {hit[0].label} (distorted), and a landing of one expose "
+                            "can show a rule holds only when it sets a plain column against a "
+                            "plain column of the same family: fluid mask measures this rule on "
                             "the records of the whole contract"
                         )
 
@@ -1296,28 +1299,34 @@ def _requests(
     return requests, rules
 
 
-def _carries_literal(tree: n.Node) -> bool:
-    """Whether a rule holds a literal that a distortion does not carry along: a number other
-    than zero, a text or a date, outside a factor, a divisor, a day count or the difference of
-    two dates."""
-    safe: Set[int] = set()
-    for node in n.walk(tree):
-        if isinstance(node, n.DateAdd):
-            safe |= {id(x) for x in n.walk(node.count)}
-        elif isinstance(node, n.Arith) and node.op in ("*", "/"):
-            safe |= {id(x) for x in (node.left, node.right) if isinstance(x, n.Number)}
-        elif isinstance(node, n.Compare) and any(
-            isinstance(x, n.DateDiff) for side in (node.left, node.right) for x in n.walk(side)
-        ):
-            safe |= {id(x) for x in n.walk(node)}
-    for node in n.walk(tree):
-        if id(node) in safe:
-            continue
-        if isinstance(node, n.Number) and node.text.strip("0.") != "":
-            return True
-        if isinstance(node, (n.String, n.Date)):
-            return True
-    return False
+def _provably_kept(
+    tree: n.Node,
+    base: str,
+    fc: Any,
+    family: Mapping[Member, str],
+    recomputed: Set[Member],
+) -> bool:
+    """Whether a rule that reads several exposes holds on distorted values whenever it held
+    on the originals: a combination (and, or, not) of comparisons that each set a bare column
+    against a bare column, the two distorted in one family or neither touched at all."""
+    if isinstance(tree, (n.And, n.Or)):
+        return all(
+            _provably_kept(side, base, fc, family, recomputed) for side in (tree.left, tree.right)
+        )
+    if isinstance(tree, n.Not):
+        return _provably_kept(tree.operand, base, fc, family, recomputed)
+    if not isinstance(tree, n.Compare):
+        return False
+    sides = (tree.left, tree.right)
+    if not all(isinstance(side, n.Column) for side in sides):
+        return False
+    members = [fc.resolve(base, side.relationship, side.name) for side in sides]
+    if any(m is None for m in members):
+        return False
+    keys = [family.get(m) for m in members]
+    if keys[0] is None and keys[1] is None:
+        return not any(m in recomputed for m in members)
+    return keys[0] is not None and keys[0] == keys[1]
 
 
 _ORDER_OPS = ("<", "<=", ">", ">=")
