@@ -462,6 +462,30 @@ class DeclaredBlock:
         return tuple(sorted({name for each in self.statistics for name in each.columns}))
 
 
+def quantile_bin_shown(
+    level: Fraction, bins: int, bin_index: int, k: int, below: int, through: int
+) -> bool:
+    """Whether counts *k*, *below* and *through* still place a ``quantile/2`` group in its bin.
+
+    The test a reader of the document makes of the published counts, kept apart from the rounding
+    that made them: ``0 <= below <= through <= k``, no record under the first bin or over the last,
+    and the order statistic of the *level* inside the bin (``flux_stats``' own rank rule).
+    """
+    from flux_stats.fixedpoint import quantile_rank_ok
+
+    if not 0 <= below <= through <= k:
+        return False
+    if bin_index == 0 and below != 0:
+        return False
+    if bin_index == bins - 1 and through != k:
+        return False
+    return bool(
+        quantile_rank_ok(
+            count=k, level=level, count_strictly_below=below, count_at_or_below=through
+        )
+    )
+
+
 @dataclass(frozen=True)
 class MeasuredGroup:
     """One group of a declared statistic, formed from its exact records.

@@ -1,0 +1,608 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The ``confidentiality`` block of a profile (PROFILE-SPEC §5c, format 1-7-0) and the coarse tier.
+
+A profile that asks for a tier states how confidential its source is and what was done to the
+numbers before they were released. This module holds the pieces that are plain functions of the
+contract and the document, with nothing but the standard library:
+
+* the classification of each table and the sensitivity of each column, read from the contract,
+  and the set of sensitive columns (:func:`sensitive_columns`);
+* ``sensitiveStatistics``: every statistic and column metric that involves a sensitive column,
+  as RFC 6901 pointers (:func:`sensitive_statistics`), and the block itself (:func:`build_block`);
+* the coarse tier's limits (:class:`Coarsening`), the merge of two asks into the stricter
+  (:func:`stricter`), and the functions that hold a block, a list of levels and a count to them
+  (:func:`coarsen_block`, :func:`coarse_levels`, :func:`merge_edges`, :func:`share_base`);
+* :func:`check_coarse`, which reads a finished document and refuses one that keeps a limit
+  nowhere else keeps.
+
+A column is sensitive when its sensitivity is ``confidential`` or ``restricted``, or when its
+table's classification is. A column of sensitivity ``pii``, ``phi`` or ``pseudonymized`` is not
+sensitive in this sense: its floor is the grade's.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+
+__all__ = [
+    "CLASSIFICATIONS",
+    "COARSE_UNBINNED_METRICS",
+    "DEFAULT_COARSENING",
+    "OTHER",
+    "Coarsening",
+    "ConfidentialityError",
+    "Release",
+    "build_block",
+    "check_coarse",
+    "coarse_levels",
+    "coarsen_block",
+    "drop_uncoarsenable",
+    "merge_edges",
+    "parse_tier",
+    "pointer",
+    "refuse_declared_other",
+    "sensitive_columns",
+    "sensitive_statistics",
+    "share_base",
+    "stricter",
+    "table_classifications",
+]
+
+#: A classification, in rising order.
+CLASSIFICATIONS: Tuple[str, ...] = ("public", "internal", "confidential", "restricted")
+_SENSITIVE_CLASSES = frozenset({"confidential", "restricted"})
+
+#: The values of FLUID's ``sensitivityLevel``.
+SENSITIVITIES = frozenset(
+    "none internal confidential restricted pii phi cleartext treated anonymized "
+    "pseudonymized tokenized encrypted".split()
+)
+_SENSITIVE_LEVELS = frozenset({"confidential", "restricted"})
+
+#: The level that stands for the levels a coarse release does not list.
+OTHER = "other"
+
+#: The column metrics a coarse profile does not hold for a sensitive column: a finer curve, or
+#: the true number of levels, than the limits allow.
+COARSE_UNBINNED_METRICS = frozenset({"quantiles", "distinctCount"})
+
+#: The tiers, in the order a document lists them.
+_TIERS = ("full", "coarse", "distorted")
+_TIER_FORMS = {
+    "full": ("full",),
+    "coarse": ("coarse",),
+    "distorted": ("distorted",),
+    "coarse,distorted": ("coarse", "distorted"),
+}
+
+
+class ConfidentialityError(ValueError):
+    """A release the confidentiality block cannot state or keep. The message names where."""
+
+    def __init__(self, event: str, message: str):
+        super().__init__(message)
+        self.event = event
+
+
+@dataclass(frozen=True)
+class Coarsening:
+    """The limits a coarse release keeps (PROFILE-SPEC §5c): bins, levels and the share step."""
+
+    max_bins: int
+    max_levels: int
+    share_step: str
+
+    def __post_init__(self) -> None:
+        for name, value in (("maxBins", self.max_bins), ("maxLevels", self.max_levels)):
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1000:
+                raise ConfidentialityError(
+                    "profile_coarsening_invalid", f"{name} is a whole number from 1 to 1000"
+                )
+        try:
+            step = Fraction(self.share_step)
+        except (ValueError, ZeroDivisionError, TypeError):
+            step = Fraction(-1)
+        if not isinstance(self.share_step, str) or not 0 < step <= 1:
+            raise ConfidentialityError(
+                "profile_coarsening_invalid", "shareStep is a decimal string above 0 and at most 1"
+            )
+
+    @property
+    def step(self) -> Fraction:
+        return Fraction(self.share_step)
+
+    def to_document(self) -> Dict[str, Any]:
+        return {
+            "maxBins": self.max_bins,
+            "maxLevels": self.max_levels,
+            "shareStep": self.share_step,
+        }
+
+
+#: The limits of ``--tier coarse``; an ask may only tighten them (:func:`stricter`).
+DEFAULT_COARSENING = Coarsening(max_bins=5, max_levels=10, share_step="0.05")
+
+
+def stricter(first: Coarsening, second: Coarsening) -> Coarsening:
+    """The stricter of two sets of limits: fewer bins, fewer levels, a larger share step."""
+    step = first.share_step if first.step >= second.step else second.share_step
+    return Coarsening(
+        max_bins=min(first.max_bins, second.max_bins),
+        max_levels=min(first.max_levels, second.max_levels),
+        share_step=step,
+    )
+
+
+@dataclass(frozen=True)
+class Release:
+    """The tier a profile is released at, and its limits when it is coarse."""
+
+    tiers: Tuple[str, ...]
+    coarsening: Optional[Coarsening] = None
+
+    @property
+    def coarse(self) -> bool:
+        return "coarse" in self.tiers
+
+
+def parse_tier(text: str) -> Tuple[str, ...]:
+    """``--tier``: ``full``, ``coarse``, ``distorted`` or ``coarse,distorted``; else refused."""
+    key = ",".join(part.strip() for part in text.split(","))
+    if key not in _TIER_FORMS:
+        raise ConfidentialityError(
+            "profile_tier_invalid",
+            f"{text!r} is not a tier: full, coarse, distorted or coarse,distorted",
+        )
+    return _TIER_FORMS[key]
+
+
+def pointer(*steps: Any) -> str:
+    """An RFC 6901 JSON Pointer to *steps*, each ``~`` and ``/`` escaped."""
+    return "".join("/" + str(step).replace("~", "~0").replace("/", "~1") for step in steps)
+
+
+# -- the contract: classifications and sensitivities -----------------------------------------
+
+
+def _exposes(contract: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+    found: Dict[str, Mapping[str, Any]] = {}
+    exposes = contract.get("exposes")
+    for item in exposes if isinstance(exposes, list) else ():
+        if isinstance(item, Mapping) and isinstance(item.get("exposeId"), str):
+            found[item["exposeId"]] = item
+    return found
+
+
+def _stated_classification(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> Optional[str]:
+    policy = expose.get("policy")
+    stated = policy.get("classification") if isinstance(policy, Mapping) else None
+    if stated is None:
+        metadata = contract.get("metadata")
+        stated = metadata.get("classification") if isinstance(metadata, Mapping) else None
+    if stated is None:
+        return None
+    lowered = str(stated).lower()
+    if lowered not in CLASSIFICATIONS:
+        raise ConfidentialityError(
+            "profile_classification_invalid",
+            f"a classification in the contract is not one of {', '.join(CLASSIFICATIONS)}",
+        )
+    return lowered
+
+
+def table_classifications(
+    contract: Mapping[str, Any], expose_ids: Sequence[str]
+) -> Tuple[str, Dict[str, str]]:
+    """``(the block's classification, each table's own)`` for the tables *expose_ids*.
+
+    A table's own is ``exposes[].policy.classification``, else ``metadata.classification``, else
+    ``internal``; the block's is the highest of them.
+    """
+    exposes = _exposes(contract)
+    own = {
+        each: _stated_classification(contract, exposes[each]) or "internal"
+        for each in expose_ids
+        if each in exposes
+    }
+    top = max(own.values(), key=CLASSIFICATIONS.index, default="internal")
+    return top, own
+
+
+def column_sensitivities(contract: Mapping[str, Any], expose_id: str) -> Dict[str, str]:
+    """The sensitivity each column of one expose declares, by column."""
+    expose = _exposes(contract).get(expose_id, {})
+    declared = expose.get("contract")
+    schema = declared.get("schema") if isinstance(declared, Mapping) else None
+    found: Dict[str, str] = {}
+    for entry in schema if isinstance(schema, list) else ():
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
+            continue
+        level = entry.get("sensitivity")
+        if level is None:
+            continue
+        if level not in SENSITIVITIES:
+            raise ConfidentialityError(
+                "profile_sensitivity_invalid",
+                f"a column of exposes[{expose_id}] declares a sensitivity FLUID does not know",
+            )
+        found[entry["name"]] = str(level)
+    return found
+
+
+def sensitive_columns(
+    contract: Mapping[str, Any], expose_ids: Sequence[str]
+) -> Dict[str, FrozenSet[str]]:
+    """The sensitive columns of each of *expose_ids* (those of the contract's own columns)."""
+    _, own = table_classifications(contract, expose_ids)
+    exposes = _exposes(contract)
+    found: Dict[str, FrozenSet[str]] = {}
+    for expose_id in expose_ids:
+        expose = exposes.get(expose_id, {})
+        declared = expose.get("contract")
+        schema = declared.get("schema") if isinstance(declared, Mapping) else None
+        names = [
+            entry["name"]
+            for entry in (schema if isinstance(schema, list) else ())
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+        ]
+        levels = column_sensitivities(contract, expose_id)
+        whole = own.get(expose_id) in _SENSITIVE_CLASSES
+        found[expose_id] = frozenset(
+            name for name in names if whole or levels.get(name) in _SENSITIVE_LEVELS
+        )
+    return found
+
+
+# -- the block ---------------------------------------------------------------------------------
+
+
+def _is_statistic(node: Any) -> bool:
+    return isinstance(node, Mapping) and "definition" in node
+
+
+def _involved(table: str, statistic: Mapping[str, Any]) -> Set[Tuple[str, str]]:
+    """The columns, beyond its own, that a statistic groups by or counts per."""
+    found: Set[Tuple[str, str]] = set()
+    by = statistic.get("groupBy")
+    if isinstance(by, str):
+        found.add((table, by))
+    bins = statistic.get("groupByBins")
+    if isinstance(bins, Mapping) and isinstance(bins.get("column"), str):
+        found.add((table, bins["column"]))
+    per = statistic.get("per")
+    for each in per if isinstance(per, list) else ():
+        if isinstance(each, str):
+            found.add((table, each))
+    link = statistic.get("groupByLink")
+    if isinstance(link, Mapping) and isinstance(link.get("column"), str):
+        parent = link.get("parent")
+        target = parent.get("table") if isinstance(parent, Mapping) else None
+        if isinstance(target, str):
+            found.add((target, link["column"]))
+    return found
+
+
+def sensitive_statistics(
+    document: Mapping[str, Any], sensitive: Mapping[str, FrozenSet[str]]
+) -> List[Dict[str, Any]]:
+    """The ``sensitiveStatistics`` entries of *document*: each statistic and metric that
+    involves a sensitive column, sorted by ``at`` by code point, ``columns`` sorted and distinct.
+
+    A statistic involves the column whose list holds it, the other column of a ``columnPairs``
+    entry or a clique, and the column its ``groupBy``, ``groupByBins``, ``per`` or
+    ``groupByLink`` names.
+    """
+    reached: Dict[str, Set[Tuple[str, str]]] = {}
+    tables = document.get("tables", {})
+    for table_id, table in tables.items():
+        for name, column in table.get("columns", {}).items():
+            own = {(table_id, name)}
+            for metric, entry in column.get("metrics", {}).items():
+                if _is_statistic(entry):
+                    reached[pointer("tables", table_id, "columns", name, "metrics", metric)] = set(
+                        own
+                    )
+            for index, statistic in enumerate(column.get("statistics", ())):
+                if _is_statistic(statistic):
+                    at = pointer("tables", table_id, "columns", name, "statistics", index)
+                    reached[at] = own | _involved(table_id, statistic)
+        for index, pair in enumerate(table.get("columnPairs", ())):
+            both = {(table_id, each) for each in pair.get("columns", ())}
+            for position, statistic in enumerate(pair.get("statistics", ())):
+                if _is_statistic(statistic):
+                    reached[
+                        pointer("tables", table_id, "columnPairs", index, "statistics", position)
+                    ] = both | _involved(table_id, statistic)
+        for index, clique in enumerate(table.get("cliques", ())):
+            if _is_statistic(clique):
+                reached[pointer("tables", table_id, "cliques", index)] = {
+                    (table_id, each) for each in clique.get("columns", ())
+                }
+    entries: List[Dict[str, Any]] = []
+    for at in sorted(reached):
+        hit = sorted(
+            (table, column)
+            for table, column in reached[at]
+            if column in sensitive.get(table, frozenset())
+        )
+        if hit:
+            entries.append(
+                {"at": at, "columns": [{"table": table, "column": column} for table, column in hit]}
+            )
+    return entries
+
+
+def build_block(
+    *,
+    document: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    expose_ids: Sequence[str],
+    sensitive: Mapping[str, FrozenSet[str]],
+    release: Release,
+) -> Dict[str, Any]:
+    """The ``confidentiality`` block for *document*, keys in the spec's order.
+
+    ``tables`` lists a table whose classification differs from the block's, and the columns
+    that declare a sensitivity, each only where the document holds the table and the column.
+    """
+    top, own = table_classifications(contract, expose_ids)
+    block: Dict[str, Any] = {"classification": top, "tier": list(release.tiers)}
+    tables: Dict[str, Any] = {}
+    held = document.get("tables", {})
+    for expose_id in expose_ids:
+        if expose_id not in held:
+            continue
+        entry: Dict[str, Any] = {}
+        if own.get(expose_id, top) != top:
+            entry["classification"] = own[expose_id]
+        levels = {
+            name: level
+            for name, level in column_sensitivities(contract, expose_id).items()
+            if name in held[expose_id].get("columns", {})
+        }
+        if levels:
+            entry["columns"] = dict(sorted(levels.items()))
+        if entry:
+            tables[expose_id] = entry
+    if tables:
+        block["tables"] = tables
+    if release.coarse:
+        assert release.coarsening is not None
+        block["coarsening"] = release.coarsening.to_document()
+    statistics = sensitive_statistics(document, sensitive)
+    if statistics:
+        block["sensitiveStatistics"] = statistics
+    return block
+
+
+# -- the coarse tier ---------------------------------------------------------------------------
+
+
+def merge_edges(edges: Sequence[str], max_bins: int) -> List[str]:
+    """*edges* cut to at most *max_bins* bins: every k-th edge kept, both ends kept.
+
+    The smallest k that leaves at most *max_bins* bins; bins already few enough are unchanged.
+    """
+    bins = len(edges) - 1
+    if bins <= max_bins:
+        return list(edges)
+    step = math.ceil(bins / max_bins)
+    kept = list(edges[::step])
+    if kept[-1] != edges[-1]:
+        kept.append(edges[-1])
+    return kept
+
+
+def coarse_levels(
+    counts: Mapping[str, int], max_levels: int
+) -> Optional[Tuple[List[str], Dict[str, str]]]:
+    """The levels a coarse release lists, and where each declared level goes.
+
+    ``None`` when the levels are no more than *max_levels*. Else the *max_levels* most frequent
+    (ties by code point) are kept and the rest are ``other``; the list is sorted by code point.
+    """
+    if len(counts) <= max_levels:
+        return None
+    ranked = sorted(counts, key=lambda level: (-counts[level], level))
+    kept = set(ranked[:max_levels])
+    listed = sorted([*kept, OTHER])
+    return listed, {level: (level if level in kept else OTHER) for level in counts}
+
+
+def refuse_declared_other(levels_by_column: Mapping[str, Sequence[str]]) -> None:
+    """Refuse, before any record is read, a sensitive column that declares a level ``other``."""
+    for name, levels in levels_by_column.items():
+        if OTHER in levels:
+            raise ConfidentialityError(
+                "profile_coarse_declares_other",
+                f"column {name!r} declares a level named {OTHER!r}, which a coarse profile uses "
+                "for the levels it does not list",
+            )
+
+
+def share_base(rounding_base: int, share_step: Fraction, k: int) -> int:
+    """The base each published count of a group of *k* records is a multiple of."""
+    return max(rounding_base, math.ceil(share_step * k))
+
+
+def coarsen_block(
+    block: Mapping[str, Any],
+    sensitive: FrozenSet[str],
+    coarsening: Coarsening,
+    levels: Mapping[str, Sequence[str]],
+) -> Dict[str, Any]:
+    """A declared block with the limits applied to its sensitive columns.
+
+    Bin edges are merged to at most ``maxBins`` bins; a column in *levels* declares those levels
+    (the ones it keeps, and ``other``); a grouped statistic whose column and grouping column are
+    both sensitive is left out, since no statistic involves two sensitive columns.
+    """
+    properties: List[Dict[str, Any]] = []
+    for each in block["properties"]:
+        column, by = each["column"], each.get("groupBy")
+        if column in sensitive and by in sensitive:
+            continue
+        changed = dict(each)
+        if column in sensitive and "bins" in each:
+            changed["bins"] = merge_edges(each["bins"], coarsening.max_bins)
+        properties.append(changed)
+    columns = dict(block["columns"])
+    for name, listed in levels.items():
+        columns[name] = {"support": {"values": list(listed)}, "maxCardinality": len(listed)}
+    return {**block, "columns": columns, "properties": properties}
+
+
+def drop_uncoarsenable(
+    tables: Dict[str, Dict[str, Any]], sensitive: Mapping[str, FrozenSet[str]]
+) -> None:
+    """Take out, in place, what a coarse profile leaves out of a sensitive column.
+
+    A ``calendar`` entry of a sensitive column (its levels are fixed, and past the limit) and a
+    ``datePairs`` entry that names a sensitive column.
+    """
+    for table_id, table in tables.items():
+        held = sensitive.get(table_id, frozenset())
+        if not held:
+            continue
+        if "calendar" in table:
+            kept = [each for each in table["calendar"] if each.get("column") not in held]
+            _replace_or_drop(table, "calendar", kept)
+        if "datePairs" in table:
+            kept = [
+                each
+                for each in table["datePairs"]
+                if each.get("start") not in held and each.get("end") not in held
+            ]
+            _replace_or_drop(table, "datePairs", kept)
+
+
+def _replace_or_drop(table: Dict[str, Any], key: str, kept: List[Any]) -> None:
+    if kept:
+        table[key] = kept
+    else:
+        del table[key]
+
+
+# -- reading a finished document ---------------------------------------------------------------
+
+
+def _refuse(where: str, rule: str) -> ConfidentialityError:
+    return ConfidentialityError(
+        "profile_coarse_limit_broken", f"{where}: {rule} (a coarse profile keeps its limits)"
+    )
+
+
+def _listed(group: Mapping[str, Any]) -> int:
+    members = group.get("support")
+    return len(members) if isinstance(members, list) else 0
+
+
+def _check_statistic(
+    where: str, own: bool, statistic: Mapping[str, Any], held: FrozenSet[str],
+    table_id: str, limits: Coarsening,
+) -> None:  # fmt: skip
+    """Check one statistic of a column; *own* says the column holding it is sensitive."""
+    definition = statistic.get("definition")
+    by = statistic.get("groupBy")
+    grouped_by_sensitive = isinstance(by, str) and by in held
+    bins = statistic.get("groupByBins")
+    binned_by_sensitive = isinstance(bins, Mapping) and bins.get("column") in held
+    per = statistic.get("per")
+    per_sensitive = any(each in held for each in (per if isinstance(per, list) else ()))
+    if own and (grouped_by_sensitive or binned_by_sensitive or per_sensitive):
+        raise _refuse(where, "a statistic involves two sensitive columns")
+    if own and definition == "quantile/1":
+        raise _refuse(where, "a quantile/1 of a sensitive column is not binned")
+    if own and definition in ("marginalHistogram/1", "quantile/2"):
+        if len(statistic.get("bins", ())) - 1 > limits.max_bins:
+            raise _refuse(where, "more bins than maxBins")
+    if own and definition == "levelHistogram/1":
+        listed = statistic.get("levels", ())
+        if len(listed) > limits.max_levels + 1 or (
+            len(listed) > limits.max_levels and OTHER not in listed
+        ):
+            raise _refuse(where, "more levels than maxLevels")
+    if own and definition == "support/1":
+        for group in statistic.get("groups", ()):
+            if _listed(group) > limits.max_levels + 1:
+                raise _refuse(where, "more members than maxLevels")
+    if grouped_by_sensitive or per_sensitive:
+        if len(statistic.get("groups", ())) > limits.max_levels + 1:
+            raise _refuse(where, "more groups than maxLevels")
+    if binned_by_sensitive and len(bins.get("bins", ())) - 1 > limits.max_bins:  # type: ignore[union-attr]
+        raise _refuse(where, "more grouping bins than maxBins")
+
+
+def check_coarse(
+    document: Mapping[str, Any], sensitive: Mapping[str, FrozenSet[str]], limits: Coarsening
+) -> None:
+    """Refuse a document that holds, of a sensitive column, what a coarse profile does not.
+
+    More bins than ``maxBins``, more levels, members or groups than ``maxLevels`` (and ``other``),
+    a ``quantile/1`` statistic, a ``quantiles`` or ``distinctCount`` metric, a statistic that
+    involves two sensitive columns, and any history, clique or column pair that names a
+    sensitive column beyond those limits. Fail closed: a form this build does not coarsen is
+    refused, never written.
+    """
+    for table_id, table in document.get("tables", {}).items():
+        held = sensitive.get(table_id, frozenset())
+        if not held:
+            continue
+        for name, column in table.get("columns", {}).items():
+            own = name in held
+            where = f"tables.{table_id}.columns.{name}"
+            if own:
+                for metric in column.get("metrics", {}):
+                    if metric in COARSE_UNBINNED_METRICS:
+                        raise _refuse(f"{where}.metrics.{metric}", "a metric that is not binned")
+            for index, statistic in enumerate(column.get("statistics", ())):
+                _check_statistic(
+                    f"{where}.statistics[{index}]", own, statistic, held, table_id, limits
+                )
+        for index, pair in enumerate(table.get("columnPairs", ())):
+            if sum(1 for each in pair.get("columns", ()) if each in held) >= 2:
+                raise _refuse(f"tables.{table_id}.columnPairs[{index}]", "two sensitive columns")
+        for index, clique in enumerate(table.get("cliques", ())):
+            where = f"tables.{table_id}.cliques[{index}]"
+            named = [each for each in clique.get("columns", ()) if each in held]
+            if len(named) >= 2:
+                raise _refuse(where, "two sensitive columns")
+            if named:
+                _check_clique_domains(where, clique, held, limits)
+        history = table.get("history")
+        if isinstance(history, Mapping) and _names_any(history, held):
+            raise _refuse(f"tables.{table_id}.history", "a history of a sensitive column")
+
+
+def _check_clique_domains(
+    where: str, clique: Mapping[str, Any], held: FrozenSet[str], limits: Coarsening
+) -> None:
+    columns = clique.get("columns", ())
+    domains = clique.get("domains")
+    if isinstance(domains, list):
+        for name, domain in zip(columns, domains, strict=False):
+            if name not in held or not isinstance(domain, Mapping):
+                continue
+            if len(domain.get("bins", ())) - 1 > limits.max_bins:
+                raise _refuse(where, "more bins than maxBins")
+            if len(domain.get("levels", ())) > limits.max_levels + 1:
+                raise _refuse(where, "more levels than maxLevels")
+    levels = clique.get("levels")
+    if isinstance(levels, list):
+        for name, listed in zip(columns, levels, strict=False):
+            if name in held and len(listed) > limits.max_levels + 1:
+                raise _refuse(where, "more levels than maxLevels")
+
+
+def _names_any(node: Any, names: FrozenSet[str]) -> bool:
+    """Whether a string value or a key anywhere in *node* is one of *names*."""
+    if isinstance(node, Mapping):
+        return any(key in names or _names_any(value, names) for key, value in node.items())
+    if isinstance(node, (list, tuple)):
+        return any(_names_any(each, names) for each in node)
+    return isinstance(node, str) and node in names

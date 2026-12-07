@@ -1,0 +1,374 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid profile --tier``: the confidentiality block and the coarse tier, end to end.
+
+The records are a gym's dues (``tests/profiler/_gym.py``), profiled with the flux-stats registry,
+which also reads the written document back before it is returned.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from fluid_build.cli import main
+from fluid_build.profiler import confidentiality as conf
+from fluid_build.profiler import document
+from fluid_build.profiler.runner import ProfileError
+from tests.profiler import _gym
+
+pytestmark = pytest.mark.unit
+
+FIXTURES = Path(__file__).parent / "fixtures" / "gym"
+FULL = conf.Release(("full",))
+COARSE = conf.Release(("coarse",), conf.DEFAULT_COARSENING)
+
+
+def _columns(result, name):
+    return result.document["tables"]["dues"]["columns"][name]
+
+
+def _resolve(node, at):
+    for step in at.split("/")[1:]:
+        step = step.replace("~1", "/").replace("~0", "~")
+        node = node[int(step)] if isinstance(node, list) else node[step]
+    return node
+
+
+# -- no flag, no block -------------------------------------------------------------------------
+
+
+def test_a_profile_without_a_tier_holds_no_block_and_keeps_the_bytes_it_had(tmp_path):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path))
+    assert "confidentiality" not in result.document
+    assert result.canonical == (FIXTURES / "dues.no-tier.profile.json").read_bytes()
+
+
+def test_a_profile_without_a_tier_keeps_its_format_though_the_contract_states_sensitivities(
+    tmp_path,
+):
+    result = _gym.profile(_gym.contract(classification="Restricted"), _gym.write(tmp_path))
+    assert result.document["_schemaURL"] != document.SCHEMA_URL_1_7_0
+
+
+# -- tier full ---------------------------------------------------------------------------------
+
+
+def test_tier_full_writes_the_block_in_format_1_7_0_and_changes_no_statistic(tmp_path):
+    source = _gym.write(tmp_path)
+    plain = _gym.profile(_gym.contract(), source)
+    full = _gym.profile(_gym.contract(), source, release=FULL)
+    assert full.document["_schemaURL"] == document.SCHEMA_URL_1_7_0
+    assert full.document["tables"] == plain.document["tables"]
+    block = full.document["confidentiality"]
+    assert list(block) == ["classification", "tier", "tables", "sensitiveStatistics"]
+    assert block["classification"] == "internal"
+    assert block["tier"] == ["full"]
+    assert block["tables"] == {
+        "dues": {"columns": {"amount": "confidential", "club": "confidential"}}
+    }
+
+
+def test_the_block_states_the_highest_classification_and_every_sensitive_statistic(tmp_path):
+    built = _gym.contract(classification="Confidential", amount=None, club=None)
+    result = _gym.profile(built, _gym.write(tmp_path), release=FULL)
+    block = result.document["confidentiality"]
+    assert block["classification"] == "confidential"
+    ats = [entry["at"] for entry in block["sensitiveStatistics"]]
+    assert ats == sorted(ats)
+    for entry in block["sensitiveStatistics"]:
+        assert "definition" in _resolve(result.document, entry["at"])
+    # every column is sensitive with the table, so each metric and statistic has an entry
+    held = result.document["tables"]["dues"]["columns"]
+    expected = sum(
+        len(column.get("metrics", {})) + len(column.get("statistics", ()))
+        for column in held.values()
+    )
+    assert len(ats) == expected
+
+
+def test_a_statistic_grouped_by_a_sensitive_column_is_listed_for_that_column(tmp_path):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path), release=FULL)
+    entries = {
+        each["at"]: each["columns"]
+        for each in result.document["confidentiality"]["sensitiveStatistics"]
+    }
+    grouped = [
+        at
+        for at, columns in entries.items()
+        if at.startswith("/tables/dues/columns/region/statistics/")
+    ]
+    assert grouped, "region by club is grouped by a sensitive column"
+    for at in grouped:
+        assert _resolve(result.document, at).get("groupBy") == "club"
+        assert entries[at] == [{"table": "dues", "column": "club"}]
+
+
+def test_pii_is_listed_in_the_tables_but_is_no_sensitive_column(tmp_path):
+    built = _gym.contract(amount=None, club=None, region="pii")
+    result = _gym.profile(built, _gym.write(tmp_path), release=FULL)
+    block = result.document["confidentiality"]
+    assert block["tables"]["dues"]["columns"] == {"region": "pii"}
+    assert "sensitiveStatistics" not in block
+
+
+# -- tier coarse -------------------------------------------------------------------------------
+
+
+def test_a_coarse_profile_states_its_limits_and_its_tier(tmp_path):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path), release=COARSE)
+    block = result.document["confidentiality"]
+    assert block["tier"] == ["coarse"]
+    assert block["coarsening"] == {"maxBins": 5, "maxLevels": 10, "shareStep": "0.05"}
+
+
+def test_a_sensitive_number_is_binned_in_at_most_the_limit_and_another_keeps_its_bins(tmp_path):
+    built = _gym.contract(paid_on=None)
+    result = _gym.profile(built, _gym.write(tmp_path), release=COARSE)
+    plain = _gym.profile(built, _gym.write(tmp_path))
+    (own,) = [
+        each
+        for each in _columns(result, "amount")["statistics"]
+        if each["definition"] == "marginalHistogram/1"
+    ]
+    (before,) = [
+        each
+        for each in _columns(plain, "amount")["statistics"]
+        if each["definition"] == "marginalHistogram/1"
+    ]
+    assert len(before["bins"]) - 1 > 5
+    assert 1 <= len(own["bins"]) - 1 <= 5
+    assert own["bins"][0] == before["bins"][0] and own["bins"][-1] == before["bins"][-1]
+    assert len(own["groups"][0]["binCounts"]) == len(own["bins"]) - 1
+
+
+def test_a_sensitive_category_lists_at_most_the_limit_of_levels_and_other(tmp_path):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path), release=COARSE)
+    ungrouped = [
+        each
+        for each in _columns(result, "club")["statistics"]
+        if each["definition"] == "levelHistogram/1" and "groupBy" not in each
+    ]
+    (own,) = ungrouped
+    assert len(own["levels"]) == 11 and "other" in own["levels"]
+    assert own["levels"] == sorted(own["levels"])
+    grouped = [
+        each for each in _columns(result, "region")["statistics"] if each.get("groupBy") == "club"
+    ]
+    for each in grouped:
+        assert len(each["groups"]) <= 11
+
+
+def test_the_levels_that_stay_are_the_most_frequent_and_the_rest_are_other(tmp_path):
+    data = _gym.rows(1200, skew=True)
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path, data), release=COARSE)
+    (own,) = [
+        each
+        for each in _columns(result, "club")["statistics"]
+        if each["definition"] == "levelHistogram/1" and "groupBy" not in each
+    ]
+    assert "club00" in own["levels"] and "club01" in own["levels"]
+    counts = {
+        name: n for name, n in zip(own["levels"], own["groups"][0]["levelCounts"], strict=True)
+    }
+    assert counts["other"] is not None and counts["other"] > 0
+
+
+def test_a_level_within_the_limit_is_listed_as_it_is_without_other(tmp_path):
+    built = _gym.contract(club_levels=_gym.CLUBS[:4])
+    data = [{**each, "club": _gym.CLUBS[n % 4]} for n, each in enumerate(_gym.rows())]
+    result = _gym.profile(built, _gym.write(tmp_path, data), release=COARSE)
+    (own,) = [
+        each
+        for each in _columns(result, "club")["statistics"]
+        if each["definition"] == "levelHistogram/1" and "groupBy" not in each
+    ]
+    assert own["levels"] == list(_gym.CLUBS[:4])
+
+
+def test_every_published_count_of_a_sensitive_histogram_is_a_multiple_of_the_share_step(tmp_path):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path), release=COARSE)
+    checked = 0
+    for name, field in (("amount", "binCounts"), ("club", "levelCounts")):
+        for statistic in _columns(result, name)["statistics"]:
+            for group in statistic.get("groups", ()):
+                if group["status"] != "F":
+                    continue
+                import math
+
+                base = max(5, math.ceil(0.05 * group["k"]))
+                for count in group.get(field, ()):
+                    if count is not None:
+                        assert count % base == 0, (name, count, base)
+                        checked += 1
+    assert checked >= 10
+
+
+def test_a_sensitive_column_holds_no_unbinned_statistic_or_metric(tmp_path):
+    built = _gym.contract(paid_on="confidential")
+    result = _gym.profile(built, _gym.write(tmp_path), release=COARSE)
+    for name in ("amount", "club", "paid_on"):
+        column = _columns(result, name)
+        assert not {"quantiles", "distinctCount"} & set(column.get("metrics", {}))
+        assert all(each["definition"] != "quantile/1" for each in column.get("statistics", ()))
+    # a column that is not sensitive keeps them
+    assert (
+        "distinctCount" in _columns(_gym.profile(built, _gym.write(tmp_path)), "paid_on")["metrics"]
+    )
+    plain = _gym.profile(_gym.contract(), _gym.write(tmp_path))
+    assert "distinctCount" in _columns(plain, "paid_on")["metrics"]
+    assert (
+        "distinctCount"
+        in _columns(_gym.profile(_gym.contract(), _gym.write(tmp_path), release=COARSE), "paid_on")[
+            "metrics"
+        ]
+    )
+
+
+def test_no_statistic_involves_two_sensitive_columns(tmp_path):
+    built = _gym.contract(region="confidential")
+    result = _gym.profile(built, _gym.write(tmp_path), release=COARSE)
+    for entry in result.document["confidentiality"]["sensitiveStatistics"]:
+        assert len(entry["columns"]) == 1
+    for name in ("club", "region"):
+        for statistic in _columns(result, name)["statistics"]:
+            assert "groupBy" not in statistic
+
+
+def test_a_calendar_and_a_date_pair_of_a_sensitive_date_are_left_out(tmp_path):
+    built = _gym.contract(paid_on="confidential")
+    result = _gym.profile(built, _gym.write(tmp_path), release=COARSE)
+    table = result.document["tables"]["dues"]
+    assert all(each["column"] != "paid_on" for each in table.get("calendar", ()))
+
+
+def test_the_contract_s_withholding_wins_over_the_tier(tmp_path):
+    built = _gym.contract(
+        privacy={
+            "formalDpRequired": False,
+            "minimumCell": 300,
+            "sensitiveColumns": [{"expose": "dues", "column": "region"}],
+        },
+        region="confidential",
+    )
+    source = _gym.write(tmp_path, _gym.rows(1200, skew=True))
+    result = _gym.profile(built, source, release=COARSE)
+    columns = result.document["tables"]["dues"]["columns"]
+    assert "region" not in columns
+    assert "region" not in result.document["confidentiality"].get("tables", {}).get("dues", {}).get(
+        "columns", {}
+    )
+    (own,) = [
+        each
+        for each in columns["club"]["statistics"]
+        if each["definition"] == "levelHistogram/1" and "groupBy" not in each
+    ]
+    counts = own["groups"][0]["levelCounts"]
+    # a cell of fewer than 300 records is withheld whatever the tier does to its level
+    assert any(count is None for count in counts)
+    assert own["groups"][0]["cellStatus"].count("F") == sum(
+        1 for count in counts if count is not None
+    )
+
+
+def test_a_declared_level_named_other_is_refused_before_any_record_is_read(tmp_path):
+    built = _gym.contract(club_levels=(*_gym.CLUBS[:3], "other"))
+    with pytest.raises(ProfileError) as raised:
+        _gym.profile(built, str(tmp_path / "missing.ndjson"), release=COARSE)
+    assert raised.value.event == "profile_coarse_declares_other"
+    # without the tier the same contract profiles
+    _gym.profile(built, _gym.write(tmp_path, [{**r, "club": "other"} for r in _gym.rows()]))
+
+
+def test_a_coarse_profile_beside_a_request_or_a_bundle_is_refused_before_any_record_is_read(
+    tmp_path,
+):
+    from fluid_build.profiler._stats import Request
+
+    with pytest.raises(ProfileError) as raised:
+        _gym.profile(
+            _gym.contract(),
+            str(tmp_path / "missing.ndjson"),
+            release=COARSE,
+            request=Request(contract_digest=None, fractional_bits=16, tables=()),
+        )
+    assert raised.value.event == "profile_coarse_with_request_not_in_build"
+
+
+# -- the command -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(_gym.contract()), encoding="utf-8")
+    _gym.write(tmp_path)
+    return tmp_path
+
+
+def _run(*args):
+    return main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "dues.ndjson",
+            *args,
+        ]
+    )
+
+
+def test_the_command_writes_the_block_with_tier_full_and_none_without(workspace):
+    assert _run("--out", "plain.json") == 0
+    assert "confidentiality" not in json.loads((workspace / "plain.json").read_text())
+    assert _run("--tier", "full", "--out", "full.json") == 0
+    written = json.loads((workspace / "full.json").read_text())
+    assert written["confidentiality"]["tier"] == ["full"]
+    assert written["_schemaURL"] == document.SCHEMA_URL_1_7_0
+
+
+def test_the_command_writes_a_coarse_profile(workspace):
+    assert _run("--tier", "coarse", "--out", "coarse.json") == 0
+    written = json.loads((workspace / "coarse.json").read_text())
+    assert written["confidentiality"]["coarsening"]["maxBins"] == 5
+
+
+@pytest.mark.parametrize("tier", ["distorted", "coarse,distorted"])
+def test_a_distorted_tier_is_refused_by_name_before_any_record_is_read(workspace, capsys, tier):
+    (workspace / "dues.ndjson").unlink()
+    assert _run("--tier", tier, "--out", "x.json") == 1
+    out = " ".join(capsys.readouterr().out.split())
+    assert "profile_tier_not_in_build" in out and "no record was read" in out
+    assert not (workspace / "x.json").exists()
+
+
+def test_a_tier_beside_a_private_release_flag_is_refused_before_any_record_is_read(
+    workspace, capsys
+):
+    (workspace / "dues.ndjson").unlink()
+    rc = main(
+        [
+            "profile",
+            "contract.fluid.yaml",
+            "--source",
+            "dues.ndjson",
+            "--tier",
+            "coarse",
+            "--privacy-unit",
+            "member",
+        ]
+    )
+    out = " ".join(capsys.readouterr().out.split())
+    assert rc == 1 and "profile_tier_with_release" in out
+
+
+def test_an_unknown_tier_is_refused_by_the_parser(workspace, capsys):
+    with pytest.raises(SystemExit):
+        _run("--tier", "fine")
+    assert "not a tier" in capsys.readouterr().err

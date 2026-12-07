@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The profile document: PROFILE-SPEC formats 1-0-0 to 1-6-0, its canonical bytes and digest.
+"""The profile document: PROFILE-SPEC formats 1-0-0 to 1-7-0, its canonical bytes and digest.
 
 flux-engine ``docs/spec/PROFILE-SPEC.md`` §1 fixes the shape: the OpenLineage
 facet envelope (``_producer``, ``_schemaURL``), the grid (``encoding``), the
@@ -35,7 +35,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from fluid_build.profiler.disclosure import MAX_COUNT, DisclosureRule
 
@@ -52,6 +52,7 @@ __all__ = [
     "SCHEMA_URL_1_4_0",
     "SCHEMA_URL_1_5_0",
     "SCHEMA_URL_1_6_0",
+    "SCHEMA_URL_1_7_0",
     "build_document",
     "canonical_bytes",
     "check_fractional_bits",
@@ -87,6 +88,10 @@ SCHEMA_URL_1_5_0 = "https://agenticstiger.github.io/flux/engine/spec/profile/1-5
 #: cover of a release (``records``, ``covers``, ``leavesOut``) in the ``privacy`` block
 #: (``flux_stats.profile.SCHEMA_URL_1_6_0``; a test keeps the two equal).
 SCHEMA_URL_1_6_0 = "https://agenticstiger.github.io/flux/engine/spec/profile/1-6-0/FluxProfile.json"
+
+#: Format 1-7-0, which adds the ``confidentiality`` block (``flux_stats.profile.SCHEMA_URL_1_7_0``;
+#: a test keeps the two equal). A profile names it only when it holds the block.
+SCHEMA_URL_1_7_0 = "https://agenticstiger.github.io/flux/engine/spec/profile/1-7-0/FluxProfile.json"
 
 #: The statistics only format 1-1-0 holds.
 _ADDED_IN_1_1_0 = frozenset({"quantile/2"})
@@ -197,6 +202,7 @@ _FORMATS = (
     SCHEMA_URL_1_4_0,
     SCHEMA_URL_1_5_0,
     SCHEMA_URL_1_6_0,
+    SCHEMA_URL_1_7_0,
 )
 
 
@@ -215,6 +221,7 @@ def schema_url_for(
     relationships: Sequence[Mapping[str, Any]] = (),
     queries: Sequence[Mapping[str, Any]] = (),
     references: bool = False,
+    confidential: bool = False,
 ) -> str:
     """The least format that holds *tables*, *relationships*, any ``invariants`` and ``queries``.
 
@@ -224,9 +231,12 @@ def schema_url_for(
     relationship's statistic grouped by a parent column (and with cliques of ``cliqueMarginal/2``
     or a ``cliqueSelection``); 1-3-0 with ``references``, a ``groupByLink`` or a ``groupBy`` on a
     query's statistic (a query's rate per group); 1-2-0 with ``invariants``; 1-1-0 when any
-    statistic is ``quantile/2``; else 1-0-0. Each format holds everything the ones before it do.
+    statistic is ``quantile/2``; else 1-0-0. 1-7-0 when the document holds a ``confidentiality``
+    block, and only then. Each format holds everything the ones before it do.
     """
     needed = 2 if invariants else 0
+    if confidential:
+        needed = 7
     if references:
         needed = max(needed, 3)
     for query in queries:
@@ -254,6 +264,7 @@ def build_document(
     invariants: Sequence[Mapping[str, Any]] = (),
     queries: Sequence[Mapping[str, Any]] = (),
     references: Mapping[str, Mapping[str, Any]] = MappingProxyType({}),
+    confidentiality: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble a document from tables already checked by *rule*, in the format they need.
 
@@ -279,6 +290,7 @@ def build_document(
             relationships=relationships,
             queries=queries,
             references=bool(references),
+            confidential=confidentiality is not None,
         ),
         "encoding": {"fractionalBits": fractional_bits, "rounding": "floor"},
         "disclosureRules": {rule.name: rule.to_document()},
@@ -294,6 +306,8 @@ def build_document(
         built["invariants"] = [dict(each) for each in invariants]
     if queries:
         built["queries"] = [dict(each) for each in queries]
+    if confidentiality is not None:
+        built["confidentiality"] = dict(confidentiality)
     return built
 
 
@@ -344,7 +358,9 @@ def _check_cover(document: Mapping[str, Any]) -> None:
     is ``partial``. The reader refuses anything else; the profiler refuses it first.
     """
     privacy = document.get("privacy")
-    if document.get("_schemaURL") != SCHEMA_URL_1_6_0 or not isinstance(privacy, Mapping):
+    if document.get("_schemaURL") not in (SCHEMA_URL_1_6_0, SCHEMA_URL_1_7_0) or not isinstance(
+        privacy, Mapping
+    ):
         return
     covers = privacy.get("covers")
     if covers not in ("full", "partial"):

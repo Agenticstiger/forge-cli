@@ -392,6 +392,22 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
             "with a private release, whose output must not follow the row count"
         ),
     )
+    p.add_argument(
+        "--tier",
+        type=_tier,
+        default=None,
+        metavar="TIER",
+        help=(
+            "write the profile's confidentiality block (format 1-7-0) at this tier: full "
+            "(no limit and no transform: the block states the classification and the "
+            "sensitivities), or coarse (the sensitive columns, those whose sensitivity or "
+            "table classification is confidential or restricted, are held to at most 5 bins, "
+            "10 levels and other, counts in steps of 5 percent of their group, and no "
+            "unbinned statistic and no statistic over two sensitive columns). distorted and "
+            "coarse,distorted are not in this build. Without --tier the profile holds no "
+            "block and its bytes are what they were. Not with the private release's flags"
+        ),
+    )
     p.add_argument("--env", help="environment overlay to apply to the contract first")
     p.add_argument(
         "--allow-non-dp-release",
@@ -427,6 +443,26 @@ def _fractional_bits(text: str) -> int:
     return bits
 
 
+#: The tiers ``--tier`` accepts, repeated from ``profiler/confidentiality.py`` so that
+#: registering the command imports nothing but the standard library.
+_TIERS = {
+    "full": ("full",),
+    "coarse": ("coarse",),
+    "distorted": ("distorted",),
+    "coarse,distorted": ("coarse", "distorted"),
+}
+
+
+def _tier(text: str) -> Tuple[str, ...]:
+    """``--tier``: ``full``, ``coarse``, ``distorted`` or ``coarse,distorted``."""
+    key = ",".join(part.strip() for part in text.split(","))
+    if key not in _TIERS:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a tier: full, coarse, distorted or coarse,distorted"
+        )
+    return _TIERS[key]
+
+
 def _row_floor(text: str) -> int:
     """``--row-floor``: a whole number of 2 or more, as PROFILE-SPEC section 5 allows."""
     try:
@@ -459,8 +495,38 @@ def _refuse_before_reading(args: argparse.Namespace) -> None:
                 "next": "give --request, or leave --strict out",
             },
         )
+    _refuse_tier(args)
     _refuse_timings_with_release(args)
     _refuse_without_formal_privacy(args)
+
+
+def _refuse_tier(args: argparse.Namespace) -> None:
+    """Refuse a tier this build does not write, and a tier beside a private release."""
+    from fluid_build.cli import _profile_release
+
+    tier = getattr(args, "tier", None)
+    if tier is None:
+        return
+    if "distorted" in tier:
+        raise _refusal(
+            "profile_tier_not_in_build",
+            f"the tier {','.join(tier)} is not written by this build: only full and coarse are",
+            {
+                "read": "nothing: no record was read",
+                "next": "give --tier full or --tier coarse, or leave --tier out",
+            },
+        )
+    if _profile_release.wanted(args):
+        raise _refusal(
+            "profile_tier_with_release",
+            "--tier states what the output-checked profile's owner did before the release, and "
+            "the private release's flags ask for a release under differential privacy, which "
+            "does not write the confidentiality block yet",
+            {
+                "read": "nothing: no record was read",
+                "next": "leave out --tier, or the private release's flags",
+            },
+        )
 
 
 def _refuse_without_formal_privacy(args: argparse.Namespace) -> None:
@@ -623,6 +689,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             row_floor=getattr(args, "row_floor", None),
             timings=timings,
             strict=getattr(args, "strict", False),
+            release=_release(getattr(args, "tier", None)),
         )
         write_started = time.perf_counter()
         _write(out, result.canonical)
@@ -648,6 +715,18 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     )
     _report_timings(cprint_literal, result, timings)
     return 0
+
+
+def _release(tier: Optional[Tuple[str, ...]]) -> Any:
+    """The release ``--tier`` asks for, or ``None`` without it (no block, bytes as before)."""
+    if tier is None:
+        return None
+    from fluid_build.profiler import confidentiality
+
+    return confidentiality.Release(
+        tiers=tier,
+        coarsening=confidentiality.DEFAULT_COARSENING if "coarse" in tier else None,
+    )
 
 
 def _request_sources(
