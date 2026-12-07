@@ -315,11 +315,13 @@ def _exact_number(text: str) -> Decimal:
         raise _TooLong from None
     if not isinstance(exponent, int):  # a JSON number is never NaN or infinite here
         raise _NotFinite
+    if not any(digits):  # zero keeps the fraction digits it writes, and has no sign
+        if -exponent > _MOST_DIGITS:
+            raise _TooLong
+        return Decimal((0, (0,), min(exponent, 0)))
     written = len(digits) + exponent if exponent >= 0 else max(len(digits), -exponent)
     if written > _MOST_DIGITS:
         raise _TooLong
-    if not any(digits):  # zero keeps the fraction digits it writes, and has no sign
-        return Decimal((0, (0,), min(exponent, 0)))
     return Decimal(format(parsed, "f"))
 
 
@@ -352,6 +354,23 @@ def _at_scale(value: Any, scale: int) -> Any:
     return Decimal(f"{whole}.{fraction.ljust(scale, '0')}")
 
 
+def _is_too_long(value: Any) -> bool:
+    """Whether *value*, an integer or a decimal, needs more than :data:`_MOST_DIGITS` digits
+    written out (an integer is read by ``json`` up to 4300 digits; a scale pads zeros)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value.bit_length() > 3322 and len(str(abs(value))) > _MOST_DIGITS
+    if isinstance(value, Decimal):
+        _, digits, exponent = value.as_tuple()
+        if not isinstance(exponent, int):
+            return False
+        return (len(digits) + exponent if exponent >= 0 else max(len(digits), -exponent)) > (
+            _MOST_DIGITS
+        )
+    return False
+
+
 def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) -> SourceColumns:
     values: Dict[str, List[Any]] = {name: [] for name in columns}
     stated = {name: scales[name] for name in columns if name in scales}
@@ -373,12 +392,21 @@ def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) 
                     item = _wire(row[name])
                     if name in stated:
                         held = _at_scale(item, stated[name])
+                        if _is_too_long(held):
+                            raise SourceError(
+                                f"{path} line {number}: column {name!r} holds a number too long "
+                                "to read"
+                            )
                         if held is _PAST_SCALE:
                             raise SourceError(
                                 f"{path} line {number}: column {name!r} holds a number with more "
                                 f"fraction digits than the scale of {stated[name]} its type states"
                             )
                         item = held
+                    elif _is_too_long(item):
+                        raise SourceError(
+                            f"{path} line {number}: column {name!r} holds a number too long to read"
+                        )
                     values[name].append(item)
                 rows += 1
     except UnicodeDecodeError:

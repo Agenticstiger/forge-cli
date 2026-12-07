@@ -91,6 +91,35 @@ def test_a_number_is_never_read_as_a_binary_float(tmp_path):
     assert not any(isinstance(each, float) for each in values)
 
 
+@pytest.mark.parametrize("written", ["0e1000", "0E+1000", "-0e999999", "0e0"])
+def test_a_zero_with_a_positive_exponent_is_zero_not_a_long_number(tmp_path, written):
+    path = _ndjson(tmp_path / "s.ndjson", f'{{"a": {written}}}')
+    (value,) = read_columns(str(path), ["a"]).values["a"]
+    assert value == 0
+
+
+@pytest.mark.parametrize(
+    "line, scales",
+    [
+        ('{"a": ' + "9" * 1001 + "}", {}),
+        ('{"a": ' + "9" * 999 + "}", {"a": 2}),
+        ('{"a": ' + "9" * 1001 + "}", {"a": 0}),
+    ],
+)
+def test_an_integer_too_long_to_write_out_is_refused_by_the_reader_with_its_column(
+    tmp_path, line, scales
+):
+    path = _ndjson(tmp_path / "s.ndjson", line)
+    with pytest.raises(SourceError, match=r"line 1: column 'a' holds a number too long to read"):
+        read_columns(str(path), ["a"], scales=scales)
+
+
+def test_an_integer_of_a_thousand_digits_is_read(tmp_path):
+    path = _ndjson(tmp_path / "s.ndjson", '{"a": ' + "9" * 1000 + "}")
+    (value,) = read_columns(str(path), ["a"]).values["a"]
+    assert value == int("9" * 1000)
+
+
 @pytest.mark.parametrize("written", ["1e999999999", "1e-999999999", "1" + "0" * 1100 + ".5"])
 def test_a_number_too_long_to_write_out_is_refused_before_it_is_formed(tmp_path, written):
     path = _ndjson(tmp_path / "s.ndjson", f'{{"a": {written}}}')
