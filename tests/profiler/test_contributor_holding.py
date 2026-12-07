@@ -26,6 +26,8 @@ EXPOSE = "dues"
 _ABSOLUTE = {"type": "absolute", "value": "5"}
 RULE = disclosure.ACRO_DEFAULT
 HELD = "acro-default-by-contributor"
+#: A fixed producer, so the pinned bytes do not depend on the installed version.
+PRODUCER = "https://example.org/gym-profiler"
 
 CONTRACT: Dict[str, Any] = {
     "fluidVersion": "0.7.6",
@@ -315,9 +317,14 @@ def test_a_key_that_is_not_a_list_of_distinct_names_is_refused(tmp_path):
 # -- no key, no change -------------------------------------------------------------------------
 
 
-def test_a_table_without_a_key_keeps_the_bytes_it_had(tmp_path):
+@pytest.mark.parametrize("version", [None, "0.0.1"])
+def test_a_table_without_a_key_keeps_the_bytes_it_had(tmp_path, monkeypatch, version):
+    import fluid_build
+
+    if version is not None:
+        monkeypatch.setattr(fluid_build, "__version__", version)
     fixture = Path(__file__).parent / "fixtures" / "gym" / "dues.no-key.profile.json"
-    result = _profile(tmp_path, _dues(), key=None)
+    result = _profile(tmp_path, _dues(), key=None, producer=PRODUCER)
     assert result.canonical == fixture.read_bytes()
 
 
@@ -336,11 +343,16 @@ def test_a_key_column_read_only_for_the_key_is_dropped_from_the_read():
 
 def test_a_minimum_cell_checked_by_contributor_says_contributors_not_records():
     totals = [1, 2, 3]
-    held = disclosure.check_sum_held([("a",), ("b",), ("c",)], totals, RULE)
-    assert held.status == disclosure.SMALL_COUNT
-    assert held.reason == f"fewer than {RULE.minimum_cell} contributors contribute to the sum"
     plain = disclosure.check_sum(totals, RULE)
     assert plain.reason == f"fewer than {RULE.minimum_cell} records contribute to the sum"
+    # too few records: the record-level check fires first, as without a key
+    few = disclosure.check_sum_held([("a",), ("b",), ("c",)], totals, RULE)
+    assert few.status == disclosure.SMALL_COUNT and few.reason == plain.reason
+    # enough records, too few contributors: the contributor-level check says contributors
+    many = [1, 2, 3, 4] * 3
+    held = disclosure.check_sum_held([("a",), ("b",), ("c",), ("d",)] * 3, many, RULE)
+    assert held.status == disclosure.SMALL_COUNT
+    assert held.reason == f"fewer than {RULE.minimum_cell} contributors contribute to the sum"
     values = [1, 2, 3] * 5
     owners = [("a",), ("b",), ("c",)] * 5
     mean = disclosure.check_mean(values, values, 16, RULE, owners)
@@ -504,3 +516,63 @@ def test_a_dominance_reason_under_a_key_says_contributors():
     verdict = disclosure.check_sum_held(owners, values, RULE)
     assert not verdict.published
     assert "contributor" in verdict.reason and "record" not in verdict.reason
+
+
+# -- a key only adds strictness: netting inside a contributor relaxes no record-level check ---------
+
+
+def _refund_owners_and_values():
+    # club00 holds +3000 and -2990 (net +10) beside twenty clubs with one payment each: per
+    # record, two payments make up nearly all of the absolute total; per contributor, none does
+    owners = [("club00",), ("club00",)] + [(f"club{n:02d}",) for n in range(1, 21)]
+    values = [3000, -2990] + [10 + n for n in range(1, 21)]
+    return owners, values
+
+
+def test_offsetting_records_in_one_contributor_do_not_relax_the_record_level_check():
+    owners, values = _refund_owners_and_values()
+    plain = disclosure.check_sum(values, RULE)
+    held = disclosure.check_sum_held(owners, values, RULE)
+    assert plain.status == "T"
+    assert (held.status, held.reason) == (plain.status, plain.reason)
+    encoded = [value << 16 for value in values]
+    for given in (None, owners):
+        assert disclosure.check_mean(values, encoded, 16, RULE, given).status == "T"
+
+
+def test_a_cancelled_total_counts_as_no_contributor_when_zeros_are_not_disclosive():
+    import dataclasses
+
+    rule = dataclasses.replace(RULE, zeros_disclosive=False)
+    owners = [("a",), ("a",)] + [(f"z{n}",) for n in range(30)]
+    values = [5, -5] + [0] * 30
+    assert disclosure.check_sum(values, rule).status == "A"
+    assert disclosure.check_sum_held(owners, values, rule).status == "A"
+
+
+def test_offsetting_records_in_one_club_are_withheld_with_a_key_as_without_one(tmp_path):
+    rows = [{"amount": "3000", "region": "north", "club": "club00"}]
+    rows += [{"amount": "-2990", "region": "north", "club": "club00"}]
+    rows += [
+        {"amount": str(10 + n), "region": "north", "club": f"club{n:02d}"} for n in range(1, 21)
+    ]
+    block = copy.deepcopy(BLOCK)
+    block["columns"]["amount"]["range"] = {"min": "-5000", "max": "5000"}
+    block["columns"]["region"]["support"] = {"values": ["north"]}
+    plain = _profile(tmp_path, rows, key=None, block=block)
+    held = _profile(tmp_path, rows, block=block)
+    assert _group(_entry(plain), "north")["status"] == "T"
+    assert _group(_entry(held), "north")["status"] == "T"
+    _checked(held)
+    for key in (None, ("club",)):
+        built = _contract(None if key is None else list(key))
+        result = profile_exposes(
+            built,
+            [ExposeSource(EXPOSE, _write(tmp_path, rows))],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+        )
+        column = result.document["tables"][EXPOSE]["columns"]["amount"]
+        assert column["metrics"]["sum"]["status"] == "T"
+        (mean,) = [each for each in column["statistics"] if each["definition"] == "mean/1"]
+        assert mean["groups"][0]["status"] == "T"

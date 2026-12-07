@@ -473,28 +473,6 @@ def _holds_few_values(values: Sequence[int]) -> bool:
     return len(distinct) <= 2 and distinct != {0} and bool(distinct)
 
 
-def _records_hold_few_values(
-    contributions: Sequence[Exact], rule: DisclosureRule
-) -> Optional[Verdict]:
-    """The withhold :func:`check_sum` gives records that hold at most two values, or ``None``.
-
-    A key never weakens a check: the records of a keyed table are read for this on their own,
-    whatever their contributors' totals hold, since the published sum would give each value's
-    count back. It applies once enough records have a non-zero value to pass the minimum cell.
-    """
-    _, values = _on_common_scale(contributions)
-    holders = sum(1 for value in values if value != 0)
-    if holders == 0 or not check_count(holders, rule).published:
-        return None
-    if _holds_few_values(values):
-        return Verdict(WITHHELD, _FEW_VALUES)
-    return None
-
-
-#: Why a sum of records that hold at most two values is withheld.
-_FEW_VALUES = "the records hold at most two values, so the sum is a count"
-
-
 def check_sum(
     contributions: Sequence[Exact], rule: DisclosureRule, unit: str = "records"
 ) -> Verdict:
@@ -531,18 +509,19 @@ def check_sum(
 def check_sum_held(
     owners: Sequence[holding.Key], values: Sequence[Exact], rule: DisclosureRule
 ) -> Verdict:
-    """Check a sum by contributor: one contribution per contributor, the total of its records.
+    """Check a sum by contributor: every record-level check, then one total per contributor.
 
-    The holding step of the SDC handbook (tau-ARGUS): dominance, the p-ratio and the minimum
-    cell read what each contributor holds, as :func:`check_sum` reads each record. A contributor
-    whose total is below zero withholds the sum (``C``): the check reads sizes, and a negative
-    total can offset a positive one, so the sum would hide what the largest holds. A key only
-    adds strictness: records that hold at most two values still withhold it (``C``), whatever
-    their contributors' totals hold, since the sum would give each value's count back.
+    A key only adds strictness. The sum is checked as without a key (:func:`check_sum` on the
+    records, whose reasons say records); then a contributor whose total is below zero withholds
+    it (``C``), since a negative total can offset a positive one; then the minimum cell,
+    dominance and the p-ratio read what each contributor holds, as :func:`check_sum` reads each
+    record (the holding step of the SDC handbook, tau-ARGUS), with reasons that say
+    contributors. The first that fires decides, so netting inside a contributor never relaxes a
+    check on the records.
     """
-    few = _records_hold_few_values(values, rule)
-    if few is not None:
-        return few
+    verdict = check_sum(values, rule)
+    if not verdict.published:
+        return verdict
     if holding.has_negative_total(owners, values):
         return Verdict(WITHHELD, holding.NEGATIVE)
     return check_sum(holding.contributor_totals(owners, values), rule, "contributors")
@@ -578,12 +557,10 @@ def check_mean(
        or the exact count back. Values on the grid (whole numbers, halves) leave
        no residue, and then the mean says no more than ``count`` and ``sum``.
 
-    With *owners*, each value's contributor (:mod:`fluid_build.profiler.holding`), the minimum
-    cell, dominance and the p-ratio of ``Sx`` (2 to 4) read one total per contributor, and a
-    contributor whose total is below zero withholds it (``C``); ``k`` stays the count of records.
-    The checks that read how many values the records hold (the two-values withhold, and a
-    residue every record shares) still read the records, as without a key: a key only adds
-    strictness.
+    With *owners*, each value's contributor (:mod:`fluid_build.profiler.holding`), checks 2 to
+    4 first run on the records exactly as without a key; then a contributor whose total is below
+    zero withholds it (``C``), and checks 2 to 4 run again on one total per contributor, with
+    reasons that say contributors. ``k`` stays the count of records. A key only adds strictness.
     """
     count = len(values)
     verdict = check_count(count, rule)
@@ -591,10 +568,22 @@ def check_mean(
         verdict = check_rounding(count, rule)
     if not verdict.published:
         return verdict
-    record_values, record_encoded = values, encoded
     if owners:
-        # The holding step: ``k`` stays a count of records, and the checks of ``Sx`` below read
-        # one total per contributor (the same sum, in the same order, of each list).
+        # Every record-level check first, as without a key (a key only adds strictness), then
+        # the same checks on one total per contributor (the same sum, in the same order).
+        verdict = check_sum(values, rule)
+        if verdict.published:
+            verdict = check_sum(encoded, rule)
+        if verdict.published:
+            record_common, record_scaled = _on_common_scale(values)
+            record_residues = [
+                (whole << fractional_bits) - units * record_common
+                for whole, units in zip(record_scaled, encoded, strict=True)
+            ]
+            if any(record_residues):
+                verdict = check_sum(record_residues, rule)
+        if not verdict.published:
+            return verdict
         if holding.has_negative_total(owners, values):
             return Verdict(WITHHELD, holding.NEGATIVE)
         values = holding.contributor_totals(owners, values)
@@ -602,29 +591,16 @@ def check_mean(
     # The values times their common denominator, so each check runs on integers.
     common, scaled = _on_common_scale(values)
     unit = "contributors" if owners else "records"
-    few = _records_hold_few_values(record_values, rule) if owners else None
-    verdict = few if few is not None else check_sum(scaled, rule, unit)
+    verdict = check_sum(scaled, rule, unit)
     if verdict.published:
-        few = _records_hold_few_values(record_encoded, rule) if owners else None
-        verdict = few if few is not None else check_sum(encoded, rule, unit)
+        verdict = check_sum(encoded, rule, unit)
     if verdict.published:
         # What each value loses below its grid point, times the same common denominator.
         residues = [
             (whole << fractional_bits) - units * common
             for whole, units in zip(scaled, encoded, strict=True)
         ]
-        few = None
-        if owners:
-            record_common, record_scaled = _on_common_scale(record_values)
-            record_residues = [
-                (whole << fractional_bits) - units * record_common
-                for whole, units in zip(record_scaled, record_encoded, strict=True)
-            ]
-            if any(record_residues):
-                few = _records_hold_few_values(record_residues, rule)
-        if few is not None:
-            verdict = few
-        elif any(residues):
+        if any(residues):
             verdict = check_sum(residues, rule, unit)
     return verdict
 
