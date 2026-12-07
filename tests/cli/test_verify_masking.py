@@ -429,6 +429,31 @@ def test_strict_fails_a_scaled_column_next_to_a_permuted_one_that_holds(contract
     assert _verify(contract, "--strict") == 1
 
 
+def test_the_failure_is_named_for_the_flag_that_asked_for_it(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--fail-on-warning") == 1
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert "--fail-on-warning: 1 masking rule(s) cannot be checked" in text
+    assert "--strict: 1 masking rule(s)" not in text
+
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    assert "--strict: 1 masking rule(s) cannot be checked" in shown.out + shown.err
+
+
+def test_the_warn_only_help_lists_the_uncheckable_masking_rule() -> None:
+    parser = argparse.ArgumentParser(prog="fluid")
+    sub = parser.add_subparsers(dest="cmd")
+    verify_cmd.register(sub)
+    action = next(a for a in sub.choices["verify"]._actions if "--warn-only" in a.option_strings)
+    assert "masking rule" in " ".join(action.help.split())
+
+
 def test_warn_only_lets_an_uncheckable_rule_pass_strict(contract: Path) -> None:
     _levels(contract, [{"column": "id", "strategy": "scale"}])
     _land(contract, _treated())

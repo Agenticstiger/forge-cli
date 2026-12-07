@@ -281,9 +281,10 @@ Use Cases:
         action="store_true",
         help=(
             "Downgrade --reconcile-dbt / --reconcile-lineage / --state-drift drift, "
-            "a missed freshness objective (qos.freshnessSLO), and the failure of a "
-            "--strict run that verified nothing, to a warning (exit 0). Reports it "
-            "but does not fail the build."
+            "a missed freshness objective (qos.freshnessSLO), a masking rule (scale or "
+            "shift) the data cannot show, and the failure of a --strict run that "
+            "verified nothing, to a warning (exit 0). It downgrades all of these "
+            "together. Reports it but does not fail the build."
         ),
     )
 
@@ -2564,8 +2565,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if getattr(args, "warn_only", False):
             warning(f"--warn-only: {what}. Not failing the build.")
         else:
+            flag = "--strict" if args.strict else "--fail-on-warning"
             console_error(
-                f"--strict: {what}. Check the run record of the landing, or pass --warn-only "
+                f"{flag}: {what}. Check the run record of the landing, or pass --warn-only "
                 "if the rule is expected to stay unchecked."
             )
             return 1
