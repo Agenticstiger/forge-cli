@@ -1665,14 +1665,22 @@ def safe_message(exc: BaseException) -> str:
     return f"{type(exc).__name__}: the engine refused a distorted value (no value is shown)"
 
 
+def _finite(value: Any) -> Decimal:
+    """``value`` as a decimal; ``ValueError`` for NaN or infinity, which no band compares."""
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError("a figure or a band bound that is not a finite number")
+    return number
+
+
 def band_holds(band: Any, value: Any) -> bool:
     """Whether a measured figure is within a rule's band (``Rule.band``)."""
-    figure = Decimal(str(value if value is not None else 0))
+    figure = _finite(value if value is not None else 0)
     op, bound = band.operator, band.value
     if op == "mustBeBetween":
-        low, high = (Decimal(str(b)) for b in bound)
+        low, high = (_finite(b) for b in bound)
         return low <= figure <= high
-    limit = Decimal(str(bound))
+    limit = _finite(bound)
     return {
         "mustBe": figure == limit,
         "mustBeLessThan": figure < limit,
@@ -1689,7 +1697,13 @@ def measure_rule(con: Any, rule: Any, table: Callable[[str], str]) -> Optional[b
         row = first_row(con.execute(rule.measure(table)))
     except Exception:  # noqa: BLE001 - named by the rule's id only
         return None
-    return band_holds(rule.band, row[0] if row else 0) if rule.band is not None else None
+    if rule.band is None:
+        return None
+    try:
+        return band_holds(rule.band, row[0] if row else 0)
+    except (ArithmeticError, ValueError, TypeError):
+        # NaN and infinity are no measure and no bound: the comparison has no answer.
+        return None
 
 
 __all__ = [

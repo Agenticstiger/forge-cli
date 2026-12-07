@@ -323,7 +323,12 @@ def _mask(
         for r in runnable:
             was = before[(r.expose, r.id)]
             if was is None:
-                unmeasured.append({"id": r.id, "reason": "the rule could not be measured"})
+                unmeasured.append(
+                    {
+                        "id": r.id,
+                        "reason": "the rule could not be measured (the engine refused its query, or a figure or a band bound is not a finite number)",
+                    }
+                )
                 continue
             if not was:
                 failing.append(r.id)

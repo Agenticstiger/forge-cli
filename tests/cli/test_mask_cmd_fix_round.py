@@ -374,3 +374,42 @@ class TestAnExposeTheCommandCannotPlan:
         assert _mask("--expose", "7") != 0
         assert "distortion plan" in capsys.readouterr().out
         assert not (tmp_path / "masked" / "7.parquet").exists()
+
+
+class TestAMeasureThatIsNotANumber:
+    """A band bound or a measured figure that is NaN or infinite is no measure: the rule is
+    reported as one that could not be measured, and a run never ends in a traceback."""
+
+    def _nan_contract(self, workspace, bound):
+        doc = _world.contract()
+        dues = _gym.expose(doc, "dues")
+        dues["contract"].setdefault("invariants", []).append(
+            {"id": "amount_floor", "check": "amount >= 0", "mustBeLessThan": bound}
+        )
+        (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+
+    @pytest.mark.parametrize("bound", [float("nan"), float("inf")])
+    def test_a_non_finite_band_bound_ends_in_a_refusal_not_a_traceback(self, workspace, bound):
+        self._nan_contract(workspace, bound)
+        assert _mask() == 0  # main returns 2 for an unhandled exception
+        unmeasured = _document(workspace)["rules"]["notMeasured"]
+        assert any("amount_floor" in str(item) for item in unmeasured)
+
+    def test_measure_rule_gives_none_for_a_non_finite_bound(self):
+        from fluid_build.distortion import _apply
+
+        class _Band:
+            operator, value = "mustBeLessThan", float("nan")
+            unit = "rows"
+
+        class _Rule:
+            band = _Band()
+
+            def measure(self, table):
+                return "SELECT 0"
+
+        con = duckdb.connect()
+        try:
+            assert _apply.measure_rule(con, _Rule(), lambda e: e) is None
+        finally:
+            con.close()
