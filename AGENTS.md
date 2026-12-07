@@ -841,7 +841,11 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   `quality_engine.value_domain` is what a `valid_values` rule allows: the rule's own list,
   else every declaration its column makes (`enum`, `regex`, `range` validationRules, and
   `labels.references`, resolved by the provider's `resolve_reference`; Databricks finds the
-  table by its `fluid_product_id` tag). The SodaCL exporter renders the same reading (a
+  table by its `fluid_product_id` tag, and the local provider reads the referenced product's
+  one parquet, CSV or JSON file through `build_runners/_reference_files.py`, which reuses the
+  `consumes[]` lookup of `_embedded_sql_io.py` and grants the file with
+  `DuckDBAllowlist.with_declared` before the connection locks; a reference it cannot read
+  stays "not executed" and says why). The SodaCL exporter renders the same reading (a
   reference or a strict bound stays unmapped); the dbt test mapping
   (`engines/dbt/_test_mapping.py`) still has its own. Identifiers are quoted per dialect
   (backticks on Databricks and BigQuery, where `"x"` is a string), string literals through

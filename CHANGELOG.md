@@ -194,6 +194,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that entry, which can leave two builds with one id; that contract now fails validate beside the
   existing `overlay_patch_retargeted` warning. Merge builds by id (`fluidVersion: 0.7.6` or later)
   or put the overlay's entries in the base's order.
+- **A reference rule runs on the local provider.** A `valid_values` rule on a column that declares
+  `labels.references: <product id>.<column>` is checked against that product's file by
+  `fluid test` and `fluid contract-validation`: every non-null value must exist in the referenced
+  column, as dbt's `relationships` test and Soda's reference check read it. The local provider
+  passed no resolver, so the rule always read "not executed: this platform cannot look up another
+  product's table", in dev and CI where it is cheapest to catch. The product is found as an
+  embedded-SQL build finds a `consumes[]` upstream (the workspace and `FLUID_UPSTREAM_CONTRACTS`,
+  the run's `--env` overlay, the same `{{ env.* }}` refusals), and the one expose of it that has the
+  column is read as parquet, CSV or JSON; none or several is refused, naming them. The file is
+  granted to the check's SQL one by one, before the connection locks, and only inside the
+  contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`. A reference that cannot be
+  read (no such contract or file, two contracts for one id, a path outside those directories, a
+  non-local binding, a DuckDB database) stays "not executed" and says why, naming the path.
 
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`

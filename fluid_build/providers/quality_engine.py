@@ -206,6 +206,30 @@ def value_domain(rule: Dict[str, Any], columns: Any = None, column: Optional[str
     )
 
 
+def rule_references(rules: List[Dict[str, Any]], columns: Any = None) -> List[Tuple[str, str]]:
+    """Each ``(product id, column)`` that ``rules`` would check against another product.
+
+    The engine asks its ``resolve_reference`` for these while it runs (a
+    ``valid_values`` rule's column whose values the rule does not list and that
+    declares ``labels.references``), and a runner that must open the referenced
+    file before its connection is locked needs them first. In order of first use,
+    each once; the dispatch is :func:`execute_quality_checks`'s own: a rule over
+    several columns reads each column's domain by itself.
+    """
+    found: List[Tuple[str, str]] = []
+    for rule in rules:
+        if not isinstance(rule, dict) or str(rule.get("type") or "").lower() not in _VALIDITY_TYPES:
+            continue
+        for name in rule_columns(rule.get("selector", "")):
+            try:
+                reference = value_domain(rule, columns, name).reference
+            except Exception:  # noqa: BLE001 - the rule's own run reports it, rule by rule
+                continue
+            if reference is not None and reference not in found:
+                found.append(reference)
+    return found
+
+
 #: ``resolve_reference(product id, column) -> table reference for SQL``; raises
 #: ``LookupError`` (with a message that says why) when the table cannot be found.
 ReferenceResolver = Callable[[str, str], str]

@@ -578,7 +578,9 @@ class ContractValidator:
             base_dir = str(self.contract_path.parent) if self.contract_path else "."
             from ..providers.local_validation import LocalValidationProvider
 
-            self.validation_provider = LocalValidationProvider({"base_dir": base_dir})
+            self.validation_provider = LocalValidationProvider(
+                {"base_dir": base_dir, "env": self.env}
+            )
         elif self.provider_name == "databricks":
             if not DATABRICKS_VALIDATION_AVAILABLE:
                 self.report.add_issue(

@@ -865,9 +865,16 @@ class _Workspace:
     skipped: List[Tuple[Path, str]]
 
 
-def _upstream_contract(ws: _Workspace, product_id: str, expose_id: str) -> Path:
-    """The one contract file declaring ``product_id``, or the typed error."""
-    where = _entry(product_id, expose_id)
+def _upstream_contract(
+    ws: _Workspace, product_id: str, expose_id: Optional[str], *, where: Optional[str] = None
+) -> Path:
+    """The one contract file declaring ``product_id``, or the typed error.
+
+    A ``consumes[]`` entry names the expose it reads (``expose_id``), and the error says how
+    to bind it by hand. A caller that names none (a reference rule, which has a product and a
+    column) passes its own ``where`` and no ``expose_id``.
+    """
+    where = where or _entry(product_id, str(expose_id))
     paths = ws.index.get(product_id) or []
     if not paths:
         unread = "; ".join(f"{p} ({why})" for p, why in ws.skipped)
@@ -880,7 +887,8 @@ def _upstream_contract(ws: _Workspace, product_id: str, expose_id: str) -> Path:
             fix=(
                 "Check the productId, keep the upstream contract under the directory "
                 "holding fluid.workspace.yaml, or add its repository to "
-                "FLUID_UPSTREAM_CONTRACTS. " + _EXPLICIT_INPUT_FIX.format(name=expose_id)
+                "FLUID_UPSTREAM_CONTRACTS."
+                + (" " + _EXPLICIT_INPUT_FIX.format(name=expose_id) if expose_id else "")
             ),
             doc=doc_url(),
             extras={"productId": product_id, "roots": [str(r) for r in ws.roots]},
@@ -897,26 +905,39 @@ def _upstream_contract(ws: _Workspace, product_id: str, expose_id: str) -> Path:
     return paths[0]
 
 
-def _upstream_expose(
-    upstream_path: Path, product_id: str, expose_id: str, env: Optional[str], log: logging.Logger
-) -> Tuple[Mapping[str, Any], Mapping[str, Any]]:
-    """``(upstream contract, its expose expose_id)``, as this run's ``env`` overlay leaves them."""
+def _load_upstream(
+    upstream_path: Path,
+    env: Optional[str],
+    log: logging.Logger,
+    where: str,
+    *,
+    by_hand: bool = True,
+) -> Mapping[str, Any]:
+    """The upstream contract at ``upstream_path``, as this run's ``env`` overlay leaves it."""
     from fluid_build._contract_loader import load_contract_with_overlay
     from fluid_build.contract_refs import quiet_ref_warnings
 
-    where = _entry(product_id, expose_id)
     try:
         # Another product's contract, read for one expose: its ref warnings are for its own
         # author, so they are DEBUG lines here and leave the warn-once registry alone.
         with quiet_ref_warnings("this build read the upstream contract only for its expose"):
-            upstream = load_contract_with_overlay(str(upstream_path), env, log)
+            return load_contract_with_overlay(str(upstream_path), env, log)
     except Exception as exc:  # noqa: BLE001 - reported as the typed error below
         raise ConsumesResolutionError(
             what=f"{where}: could not load {upstream_path}",
             why=f"{type(exc).__name__}: {exc}",
-            fix="Fix the upstream contract (`fluid validate` it), or bind the input by hand.",
+            fix="Fix the upstream contract (`fluid validate` it)"
+            + (", or bind the input by hand." if by_hand else "."),
             doc=doc_url(),
         ) from exc
+
+
+def _upstream_expose(
+    upstream_path: Path, product_id: str, expose_id: str, env: Optional[str], log: logging.Logger
+) -> Tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """``(upstream contract, its expose expose_id)``, as this run's ``env`` overlay leaves them."""
+    where = _entry(product_id, expose_id)
+    upstream = _load_upstream(upstream_path, env, log, where)
     expose = _find_expose(upstream, expose_id)
     if expose is None:
         available = [
