@@ -2266,7 +2266,7 @@ def test_validate_of_a_malformed_privacy_block_reports_the_schema_error_and_does
     built = contract()
     built["exposes"][0]["policy"]["privacy"] = privacy
     found = _validated(built)
-    assert any("privacy" in each for each in found) or privacy is None
+    assert any(each.startswith("exposes[0].policy.privacy:") for each in found)
     assert _twin_errors(found) == []
 
 
@@ -2341,11 +2341,11 @@ def _prepared(built: Dict[str, Any], path: str, cwd: Path) -> Dict[str, Any]:
 def test_an_opted_in_twin_that_adds_a_column_is_held_on_the_columns_they_share(tmp_path):
     path = write(tmp_path, dues())
     built = _bound(_fee, {"path": path})
-    perturbed.check_contract(built, cwd=tmp_path)
+    perturbed.check_contract(built)
     found = _prepared(built, path, tmp_path)
     assert set(found[EXPOSE].scales) == {"amount"}
     assert set(found["dues_two"].scales) == {"amount", "fee"}
-    assert _validated(built) is not None and _twin_errors(_validated(built)) == []
+    assert _twin_errors(_validated(built)) == []
     profile_exposes(
         built, [ExposeSource(EXPOSE, path)], backend=_stats.load_backend(), cwd=tmp_path
     )
@@ -2356,7 +2356,7 @@ def test_opted_in_exposes_over_one_binding_with_no_sensitive_column_in_common_ar
 ):
     path = write(tmp_path, dues())
     built = _bound(_only_fee, {"path": path})
-    perturbed.check_contract(built, cwd=tmp_path)
+    perturbed.check_contract(built)
     found = _prepared(built, path, tmp_path)
     assert set(found[EXPOSE].scales) == {"amount"} and set(found["dues_two"].scales) == {"fee"}
     assert found[EXPOSE].group_by == ("region",) and found["dues_two"].group_by == ("term",)
@@ -2402,7 +2402,7 @@ def test_an_opted_in_twin_that_adds_a_column_is_still_refused_where_it_differs_o
 
     built = _bound(altered, {"path": path})
     with pytest.raises(perturbed.PerturbationRefused) as caught:
-        perturbed.check_contract(built, cwd=tmp_path)
+        perturbed.check_contract(built)
     assert "not treated alike" in str(caught.value) and column in str(caught.value)
     with pytest.raises(perturbed.PerturbationRefused):
         _prepared(built, path, tmp_path)
@@ -2417,7 +2417,7 @@ def test_two_exposes_that_both_declare_a_column_are_held_to_it_whatever_else_the
     for each in built["exposes"]:
         each["binding"]["location"] = {"path": path}
     with pytest.raises(perturbed.PerturbationRefused) as caught:
-        perturbed.check_contract(built, cwd=tmp_path)
+        perturbed.check_contract(built)
     assert "not treated alike" in str(caught.value)
 
 
@@ -2466,7 +2466,7 @@ def test_by_choice_of_the_spec_an_expose_with_only_a_sensitive_text_column_is_no
 
     path = write(tmp_path, dues())
     built = _bound(text_only, {"path": path})
-    perturbed.check_contract(built, cwd=tmp_path)
+    perturbed.check_contract(built)
     assert _twin_errors(_validated(built)) == []
     _prepare_two(built, (path, None), (path, None), tmp_path)
 
@@ -2506,7 +2506,7 @@ def test_an_expose_over_the_same_file_that_does_not_declare_the_column_is_not_a_
     path = write(tmp_path, dues())
     _prepare_two(_with_twin(_projecting), (path, None), (path, None), tmp_path)
     built = _bound(_projecting, {"path": path})
-    perturbed.check_contract(built, cwd=tmp_path)
+    perturbed.check_contract(built)
 
 
 @pytest.mark.parametrize("change", [_other_scale, _other_base, _suppress])
@@ -2690,7 +2690,7 @@ def test_a_release_reads_the_secret_and_prepares_the_opt_in_once(tmp_path, monke
 
 
 def _distorted(built: Dict[str, Any]) -> Dict[str, Any]:
-    """The contract, its exposes each with a masking rule that shifts a date (a distorted release)."""
+    """The contract, each expose with a masking rule that shifts a date (a distorted release)."""
     for each in built["exposes"]:
         each["policy"]["privacy"]["masking"] = [{"column": "paid_on", "strategy": "shift"}]
         each["contract"]["schema"].append(
@@ -2775,7 +2775,7 @@ def test_an_opted_in_twin_a_run_does_not_profile_is_accepted_when_it_is_treated_
         cwd=tmp_path,
     )
     assert set(found) == {EXPOSE}
-    perturbed.check_contract(built, cwd=tmp_path)
+    perturbed.check_contract(built)
 
     def regroup(expose: Dict[str, Any]) -> None:
         expose["policy"]["privacy"]["perturbation"]["groupBy"] = ["term"]
@@ -2789,3 +2789,120 @@ def test_an_opted_in_twin_a_run_does_not_profile_is_accepted_when_it_is_treated_
             sources={EXPOSE: (path, None)},
             cwd=tmp_path,
         )
+
+
+# -- what each of these tests pins, one group at a time ----------------------------------------
+
+
+def _copy_of(built: Dict[str, Any], expose_id: str, path: str, change: Any) -> None:
+    """Append a copy of the first expose, named *expose_id* and bound to *path*, altered."""
+    copied = json.loads(json.dumps(built["exposes"][0]))
+    copied["exposeId"] = expose_id
+    copied["binding"]["location"] = {"path": path}
+    change(copied)
+    built["exposes"].append(copied)
+
+
+def test_a_run_is_refused_only_for_the_groups_of_sources_it_profiles(tmp_path):
+    built = contract()
+    built["exposes"][0]["binding"]["location"] = {"path": "a.csv"}
+    _copy_of(built, "b_one", "b.csv", lambda expose: None)
+    _copy_of(built, "b_two", "b.csv", _suppress)
+    with pytest.raises(perturbed.PerturbationRefused):
+        perturbed.check_contract(built)
+    path = write(tmp_path, dues())
+    # the group the contract holds unalike is not one this run profiles: it reads the other
+    assert _profile_alone(built, EXPOSE, path, tmp_path).document
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(built, "b_one", path, tmp_path)
+    assert caught.value.event == "profile_perturbation_invalid"
+    assert "b_one" in str(caught.value) and "b_two" in str(caught.value)
+
+
+def test_a_distorted_release_looks_for_the_binding_against_the_runs_directory(
+    tmp_path, no_reading, monkeypatch
+):
+    path = _dated_file(tmp_path)
+    (tmp_path / "link.ndjson").symlink_to(path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    built = _distorted(_with_twin(_suppress))
+    built["exposes"][0]["binding"]["location"] = {"path": "d.ndjson"}
+    built["exposes"][1]["binding"]["location"] = {"path": "link.ndjson"}
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            built,
+            [ExposeSource(EXPOSE, path)],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+            release=confidentiality.Release(("distorted",), confidentiality.DEFAULT_COARSENING),
+        )
+    assert caught.value.event == "profile_perturbation_invalid"
+    assert caught.value.context["read"].startswith("nothing")
+
+
+def test_a_contributor_key_naming_no_column_is_refused_before_a_distorted_release_reads(
+    tmp_path, no_reading
+):
+    built = _distorted(contract(key=("nobody",)))
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            built,
+            [ExposeSource(EXPOSE, _dated_file(tmp_path))],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+            release=confidentiality.Release(("distorted",), confidentiality.DEFAULT_COARSENING),
+        )
+    assert caught.value.event == "profile_contributor_key_refused"
+    assert "nobody" in str(caught.value)
+    assert caught.value.context["read"].startswith("nothing")
+
+
+def test_a_formal_guarantee_requirement_refuses_a_distorted_release_before_any_read(
+    tmp_path, no_reading, monkeypatch
+):
+    # the secret is missing too: the contract's requirement is the first refusal, as in any release
+    monkeypatch.delenv(SECRET_ENV)
+    built = _distorted(contract(top={"formalDpRequired": True}))
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            built,
+            [ExposeSource(EXPOSE, _dated_file(tmp_path))],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+            release=confidentiality.Release(("distorted",), confidentiality.DEFAULT_COARSENING),
+        )
+    assert caught.value.event == "profile_policy_needs_formal_privacy"
+    assert caught.value.context["read"].startswith("nothing")
+
+
+def test_an_expose_without_a_usable_id_is_not_part_of_any_group(tmp_path):
+    built = contract()
+    for name in ("none", 3):
+        _copy_of(built, "x", "d.csv", lambda expose: None)
+        if name == "none":
+            del built["exposes"][-1]["exposeId"]
+        else:
+            built["exposes"][-1]["exposeId"] = name
+    # both declare the sensitive column over the opted-in expose's binding, and name no expose
+    perturbed.check_contract(built)
+    assert _twin_errors(_validated(built)) == []
+    path = write(tmp_path, dues())
+    assert _profile_alone(built, EXPOSE, path, tmp_path).document
+
+
+def test_an_expose_whose_sensitive_columns_cannot_be_read_is_held_unreadable(monkeypatch):
+    built = _bound(lambda expose: None, {"path": "d.csv"})
+    perturbed.check_contract(built)
+    real = confidentiality.sensitive_columns
+
+    def broken(contract_: Any, ids: Sequence[str]) -> Any:
+        if list(ids) == ["dues_two"]:
+            raise TypeError("a shape nobody planned for")
+        return real(contract_, ids)
+
+    monkeypatch.setattr(confidentiality, "sensitive_columns", broken)
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.check_contract(built)
+    assert "not treated alike" in str(caught.value)

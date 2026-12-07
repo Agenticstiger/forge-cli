@@ -701,7 +701,6 @@ def _hold_alike(
 def check_contract(
     contract: Mapping[str, Any],
     rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
-    cwd: Optional[Path] = None,
 ) -> None:
     """Refuse a contract whose exposes over one binding are not treated alike.
 
@@ -713,7 +712,7 @@ def check_contract(
     """
     if not _any_opt_in(contract):
         return
-    for group in _source_groups(contract, lambda each: _binding_identities(each, cwd)):
+    for group in _source_groups(contract, lambda each: _binding_identities(each, None)):
         _hold_alike(contract, group, lambda each: _treatment_of(contract, each, rule))
 
 
