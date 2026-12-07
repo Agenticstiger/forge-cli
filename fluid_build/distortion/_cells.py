@@ -32,7 +32,7 @@ the two largest units: the second-largest unit's estimate of the largest is then
 is drawn unbiased: ``s = -1`` with probability ``q = M_POS / (M_POS + M_NEG)``, where
 ``M = C + K * E|w|`` and ``E|w|`` is the exact mean magnitude of the table's rows, so the noise
 has mean 0. A dominated cell's sign and ``|w|`` are keyed on the cell's own identity (the text
-of its group, under the grouping it belongs to) and on its largest unit alone, so they hold
+of its group's value) and on its largest unit alone, so they hold
 while the other units come and go, whichever unit is second, and two cells never share a draw
 because they share their largest units. The sum is rounded to the column's scale, half away
 from zero. When the rule leaves no room (``1 - p * (C_NEG + K)`` not above 0) a dominated cell
@@ -55,12 +55,25 @@ since which draw was kept would leak.
 **Limits.** The sign of a dominated cell's noise is not secret: a reader with a loose prior on
 the cell's total (a few tens of percent) can usually tell it from the figure itself. With the
 sign known, ``x1`` is bounded to an interval at least ``p * x1`` wide, which is the known limit
-of noise infusion, and is what the width check holds to. The same cell gets the same noise in every product and table built from one source with one
-secret (the draws hold the secret and the cell and unit identity, no product id), so averaging
-releases gains nothing: use one secret per source. A group's draw does not move when the
-other units change, so repeated profiles of it add nothing, but the same unit in the same
-position draws the same in every column and every expose of one secret, on purpose. Profiles of
-a column from before the opt-in combine with the ones after it.
+of noise infusion, and is what the width check holds to.
+
+The same cell gets the same noise in every product and table built from one source with one
+secret (the draws hold the secret and the cell and unit identity, no product id), so use one
+secret per source. A group's draw does not move when the other units come and go, but that is
+not the same as repeated profiles adding nothing:
+
+- A reader who knows by how much the largest unit's total changed between two releases (a
+  record they booked themselves, a known correction) learns that cell's noise factor from the
+  change in the released figure, and with it the cell's total. A dominated cell is
+  ``x1 * D + x2 + rest`` with ``D`` fixed for the cell and its largest unit; when only ``x1``
+  moves by a known amount, the figure moves by that amount times ``D``.
+- A renamed group, a regrouping, or a change of the largest unit draws afresh, and two draws
+  of one cell narrow the interval ``x1`` is bounded to.
+- The review file holds each statistic's distance from the measured figure, which together with
+  the release gives the exact figure back. It stays with the owner and is never published.
+
+The same unit in the same position draws the same in every column and every expose of one
+secret, on purpose. Profiles of a column from before the opt-in combine with the ones after it.
 
 Borrowed: the cell key method (Thompson, Broadfoot and Elazar 2013; Giessing and Tent 2019
 for magnitude tables) and noise infusion (Evans, Zayatz and Slanta 1998). The code is new.
@@ -224,7 +237,9 @@ def _fraction(number: Number | str) -> Fraction:
 
 
 def reach(rule: DisclosureRule) -> Fraction:
-    """``R``: the most ``rest / x1`` can be in a cell the rule calls dominated (``O``, ``T``, ``M``).
+    """``R``: the most ``rest / x1`` can be in a cell the rule calls dominated.
+
+    A cell is called dominated when the rule flags it ``O``, ``T`` or ``M``.
 
     ``rest`` is what the units below the two largest hold, ``x1 >= x2 >= ...`` the units, ``T``
     their total, ``n`` and ``k`` the rule's dominance and ``p`` its p-ratio. A cell is flagged:
@@ -416,10 +431,10 @@ def release_grouping(
     """Perturb every cell of one grouping; the total is the exact sum of the released cells.
 
     Each cell is ``(cell key, unit totals, unit keys, identity)``, the identity being the text of
-    the cell's group under this grouping, which its dominated draw is keyed on. ``total_units`` are the units' totals
-    over the whole grouping, one per unit: a unit that spans several cells counts once there, as
-    the sum of its totals in them. The total's cell is audited on these. Left out, they are every
-    cell's units taken together, which is right only when no unit is in two cells.
+    the cell's group value, which its dominated draw is keyed on. ``total_units`` are the units'
+    totals over the whole grouping, one per unit: a unit that spans several cells counts once
+    there, as the sum of its totals in them. The total's cell is audited on these. Left out, they
+    are every cell's units taken together, which is right only when no unit is in two cells.
     """
     values: List[Released] = []
     audits: List[AuditCell] = []

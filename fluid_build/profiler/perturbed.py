@@ -56,14 +56,21 @@ never states one. It does so whenever:
 No draw is made again after one fails.
 
 **Limits.** Profiles of the column from before the opt-in combine with later ones: publish one or
-the other, and do not change ``perturbation.groupBy`` between profiles of one source (every expose
-over a source that an opted-in expose reads, those a run does not profile too, must opt in with
-the same grouping, contributor key, secret, base share and sensitive number columns with their
-scales, or the profile is refused). A reader
-with a loose prior on a dominant contributor's total can usually tell the sign of its noise from
-the figure itself; with the sign known, the largest contributor is bounded to an interval at
-least ``p`` times its size wide, the known limit of noise infusion. The total has no noise of its
-own: it is the exact sum of cells that each pass the width check. The engine refuses the new contract fields until its next spec pin.
+the other, and do not change ``perturbation.groupBy`` between profiles of one source (every
+expose over a source that an opted-in expose reads, those a run does not profile too, must opt in
+with the same grouping, contributor key, secret, base share and sensitive number columns with
+their scales, or the profile is refused). A reader with a loose prior on a dominant
+contributor's total can usually tell the sign of its noise from the figure itself; with the sign
+known, the largest contributor is bounded to an interval at least ``p`` times its size wide, the
+known limit of noise infusion. The total has no noise of its own: it is the exact sum of cells
+that each pass the width check.
+
+Repeated releases are not free. A reader who knows by how much the largest contributor's total
+changed between two releases learns that cell's noise factor, and so its total. Renaming a
+group, regrouping, or a change of the largest contributor draws afresh, and two draws of one cell
+narrow the interval. The review file holds the distances that give the exact figures back with
+the release, and stays with the owner. The engine refuses the new contract fields until its next
+spec pin.
 """
 
 from __future__ import annotations
@@ -725,8 +732,8 @@ def apply(
     *pending* holds the table's records and their contributors and every declared mean as
     ``(statistic, measured, written entry)``; *table_doc* is the table as the checks wrote it,
     its periods included. A column that cannot be released so is not perturbed: every sum of it is
-    withheld (the rest as the checks wrote it), and it is named in the owners' notes. The counts of withheld statistics in *tally* follow what is
-    written.
+    withheld (the rest as the checks wrote it), and it is named in the owners' notes. The counts
+    of withheld statistics in *tally* follow what is written.
     """
     opt, owners = pending.opt, pending.read.owners
     columns_doc: Dict[str, Dict[str, Any]] = table_doc["columns"]
