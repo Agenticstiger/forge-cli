@@ -371,9 +371,9 @@ def _in_relationship(
     parent = relationship.get("parent", {})
     child = relationship.get("child", {})
     parent_table, child_table = parent.get("table"), child.get("table")
-    found: Set[Tuple[str, str]] = set()
+    found: Set[Tuple[Any, Any]] = set()
     section = steps[2] if len(steps) > 2 else None
-    entry = relationship[section][steps[3]] if section in ("dates", "exposure") else None
+    entry: Any = relationship[section][steps[3]] if section in ("dates", "exposure") else {}
     if section == "dates":
         found.add((parent_table, entry.get("parent")))
         found.add((child_table, entry.get("child")))
@@ -383,7 +383,11 @@ def _in_relationship(
             found.add((parent_table, entry["end"]))
     else:
         found |= _involved(parent_table, statistic) | _involved(child_table, statistic)
-    return {(table, column) for table, column in found if isinstance(table, str)}
+    return {
+        (table, column)
+        for table, column in found
+        if isinstance(table, str) and isinstance(column, str)
+    }
 
 
 def sensitive_statistics(
