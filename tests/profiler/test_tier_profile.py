@@ -460,3 +460,24 @@ def test_a_coarse_profile_of_a_table_whose_date_column_declares_a_range_is_writt
     assert len(club["levels"]) == 11 and conf.OTHER in club["levels"]
     held = {"dues": frozenset({"amount", "club", "paid_on"})}
     conf.check_coarse(result.document, held, conf.DEFAULT_COARSENING)
+
+
+# -- the share step of a group of 1205 ------------------------------------------------------------
+
+
+def test_each_cell_of_a_group_of_1205_is_a_multiple_of_the_share_base_of_its_published_count(
+    tmp_path,
+):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path, _gym.rows(1205)), release=COARSE)
+    (amount,) = [
+        each
+        for each in _columns(result, "amount")["statistics"]
+        if each["definition"] == "marginalHistogram/1"
+    ]
+    (group,) = amount["groups"]
+    # the group's published count is its count at the rule's base; the share step is taken of it
+    assert group["k"] == 1205
+    base = conf.share_base(5, conf.DEFAULT_COARSENING.step, group["k"])
+    assert base == 61
+    assert all(count % base == 0 for count in group["binCounts"] if count is not None)
+    assert group["binCounts"] == [244, 244, 244, 244, 244]
