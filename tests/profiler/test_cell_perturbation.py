@@ -1774,7 +1774,7 @@ def test_twins_bound_to_a_cloud_dataset_are_refused_when_a_run_reads_a_local_ext
     tmp_path, no_reading, change, alone
 ):
     path = write(tmp_path, dues())
-    built = _bound(change, {"path": "s3://lake/gym/dues.parquet"})
+    built = _bound(change, {"path": "s3://depot/gym/dues.parquet"})
     with pytest.raises(ProfileError) as caught:
         _profile_alone(built, alone, path, tmp_path)
     _refused_as_twins(caught.value)
@@ -1810,10 +1810,10 @@ def test_twins_of_one_binding_are_refused_by_validate_alone():
 
     assert errors(contract()) == []
     assert errors(_apart(_suppress)) == []
-    found = errors(_bound(_suppress, {"path": "s3://lake/gym/dues.parquet"}))
+    found = errors(_bound(_suppress, {"path": "s3://depot/gym/dues.parquet"}))
     assert len(found) == 1
     assert "dues" in found[0] and "dues_two" in found[0] and "amount" in found[0]
-    assert "s3" not in found[0] and "lake" not in found[0] and not re.search(r"\d", found[0])
+    assert "s3" not in found[0] and "depot" not in found[0] and not re.search(r"\d", found[0])
     assert not _BANNED.search(found[0])
     # no opt-in anywhere: nothing to hold
     plain = _bound(_suppress, {"path": "d.csv"})
@@ -1894,52 +1894,52 @@ def _postgres(location: Any) -> Dict[str, Any]:
 
 _SPELLINGS = {
     "s3 and s3a": (
-        _place({"path": "s3://lake/gym/dues.parquet"}),
-        _place({"path": "s3a://lake/gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+        _place({"path": "s3a://depot/gym/dues.parquet"}),
     ),
     "s3 and s3n": (
-        _place({"path": "s3://lake/gym/dues.parquet"}),
-        _place({"path": "s3n://lake/gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+        _place({"path": "s3n://depot/gym/dues.parquet"}),
     ),
     "scheme case": (
-        _place({"path": "s3://lake/gym/dues.parquet"}),
-        _place({"path": "S3://lake/gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+        _place({"path": "S3://depot/gym/dues.parquet"}),
     ),
     "host case": (
-        _place({"path": "s3://lake/gym/dues.parquet"}),
-        _place({"path": "s3://LAKE/gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+        _place({"path": "s3://DEPOT/gym/dues.parquet"}),
     ),
     "trailing slash": (
-        _place({"path": "s3://lake/gym/dues/"}),
-        _place({"path": "s3://lake/gym/dues"}),
+        _place({"path": "s3://depot/gym/dues/"}),
+        _place({"path": "s3://depot/gym/dues"}),
     ),
     "doubled slash": (
-        _place({"path": "s3://lake/gym/dues.parquet"}),
-        _place({"path": "s3://lake/gym//dues.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym//dues.parquet"}),
     ),
     "bucket and path, and the url": (
-        _place({"bucket": "lake", "path": "gym/dues.parquet"}),
-        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"bucket": "depot", "path": "gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
     ),
     "text and mapping": (
-        _place("s3://lake/gym/dues.parquet"),
-        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place("s3://depot/gym/dues.parquet"),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
     ),
     "gs and https": (
-        _gcs({"path": "gs://lake/dues.parquet"}),
-        _gcs({"path": "https://storage.googleapis.com/lake/dues.parquet"}),
+        _gcs({"path": "gs://depot/dues.parquet"}),
+        _gcs({"path": "https://storage.googleapis.com/depot/dues.parquet"}),
     ),
     "gs, bucket and path": (
-        _gcs({"bucket": "lake", "path": "dues.parquet"}),
-        _gcs({"path": "gs://lake/dues.parquet"}),
+        _gcs({"bucket": "depot", "path": "dues.parquet"}),
+        _gcs({"path": "gs://depot/dues.parquet"}),
     ),
     "the format label": (
-        _place({"path": "s3://lake/gym/dues.parquet"}, form="parquet"),
-        _place({"path": "s3://lake/gym/dues.parquet"}, form="other"),
+        _place({"path": "s3://depot/gym/dues.parquet"}, form="parquet"),
+        _place({"path": "s3://depot/gym/dues.parquet"}, form="other"),
     ),
     "the platform label": (
-        _place({"path": "s3://lake/gym/dues.parquet"}, "aws"),
-        _place({"path": "s3://lake/gym/dues.parquet"}, "other"),
+        _place({"path": "s3://depot/gym/dues.parquet"}, "aws"),
+        _place({"path": "s3://depot/gym/dues.parquet"}, "other"),
     ),
     "bigquery format": (
         _place({"project": "p", "dataset": "gym", "table": "dues"}, "gcp", "bigquery_table"),
@@ -1981,14 +1981,14 @@ _DIFFERENT = {
         _place({"path": "s3://gym-archive/dues.parquet"}),
     ),
     "keys": (
-        _place({"path": "s3://lake/gym/dues.parquet"}),
-        _place({"path": "s3://lake/gym/fees.parquet"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+        _place({"path": "s3://depot/gym/fees.parquet"}),
     ),
     "stores": (
-        _place({"path": "s3://lake/dues.parquet"}),
-        _gcs({"path": "gs://lake/dues.parquet"}),
+        _place({"path": "s3://depot/dues.parquet"}),
+        _gcs({"path": "gs://depot/dues.parquet"}),
     ),
-    "key case": (_place({"path": "s3://lake/Dues"}), _place({"path": "s3://lake/dues"})),
+    "key case": (_place({"path": "s3://depot/Dues"}), _place({"path": "s3://depot/dues"})),
     "bigquery datasets": (
         _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
         _gcs({"project": "p", "dataset": "club", "table": "dues"}),
@@ -2072,10 +2072,10 @@ def _twin_errors(found: List[str]) -> List[str]:
 
 
 def test_validate_reports_twins_of_one_binding_and_names_the_exposes():
-    found = _twin_errors(_validated(_bound(_suppress, {"path": "s3://lake/gym/dues.parquet"})))
+    found = _twin_errors(_validated(_bound(_suppress, {"path": "s3://depot/gym/dues.parquet"})))
     assert len(found) == 1
     assert "exposes[dues]" in found[0] and "exposes[dues_two]" in found[0]
-    assert "amount" in found[0] and "lake" not in found[0] and "s3" not in found[0]
+    assert "amount" in found[0] and "depot" not in found[0] and "s3" not in found[0]
 
 
 def test_validate_does_not_look_for_twins_when_no_expose_opts_in(monkeypatch):
@@ -2258,7 +2258,7 @@ def _reversed(built: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def test_twins_are_refused_by_validate_and_the_contract_check_whichever_expose_comes_first():
-    for place in ({"path": "s3://lake/gym/dues.parquet"}, {"path": "d.csv"}):
+    for place in ({"path": "s3://depot/gym/dues.parquet"}, {"path": "d.csv"}):
         for built in (_bound(_suppress, place), _reversed(_bound(_suppress, place))):
             with pytest.raises(perturbed.PerturbationRefused):
                 perturbed.check_contract(built)
