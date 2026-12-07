@@ -427,7 +427,7 @@ def test_projection_replaces_only_the_masked_columns_and_never_carries_a_secret(
     masker = _masker([{"column": "msisdn", "strategy": "hash"}])
     sql = masker.projection("SELECT * FROM src", {"msisdn": "MSISDN"})
     assert sql == (
-        'SELECT * REPLACE (__fluid_mask_0(CAST("MSISDN" AS VARCHAR)) AS "MSISDN") '
+        f'SELECT * REPLACE ({masker._udf_name(0)}(CAST("MSISDN" AS VARCHAR)) AS "MSISDN") '
         "FROM (SELECT * FROM src)"
     )
     assert SALT not in sql

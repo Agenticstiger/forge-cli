@@ -248,8 +248,11 @@ def _mask(
     con = secure_duckdb_connect(":memory:", allow=allow)
     temps: List[Path] = []
     try:
-        for masker in maskers.values():
-            masker.install(con)
+        try:
+            for masker in maskers.values():
+                masker.install(con)
+        except MaskingPolicyError as exc:  # includes a missing numpy
+            raise _refusal("mask_rule_refused", str(exc)) from None
         for expose_id, path in files.items():
             try:
                 con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(path)}")

@@ -962,7 +962,10 @@ class LandingMasker:
         )
 
     def _udf_name(self, index: int) -> str:
-        return f"{_UDF_PREFIX}{index}"
+        # Per expose: two exposes with string rules share one connection (``fluid mask``),
+        # and a function of one name would give the second expose the first one's secret.
+        scope = hashlib.sha256(self.expose_id.encode("utf-8")).hexdigest()[:8]
+        return f"{_UDF_PREFIX}{scope}_{index}"
 
     def _string_rules(self) -> List[Tuple[int, MaskingRule]]:
         return [(i, r) for i, r in enumerate(self.rules) if not r.distorting]
