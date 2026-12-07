@@ -111,6 +111,13 @@ def test_one_threat_model_note_per_expose_with_a_distortion_rule():
     assert any("dues" in text for text in found) and any("account" in text for text in found)
 
 
+def test_the_note_does_not_say_a_band_or_a_contributor_key_strengthens_a_permute():
+    found = _threat_warnings(copy.deepcopy(_gym.CONTRACT))
+    for text in found:
+        assert "make scale and shift stronger, and permute has neither" in text
+        assert "band and a contributorKey make it stronger" not in text
+
+
 def test_no_threat_model_note_without_a_distortion_rule():
     doc = copy.deepcopy(_gym.CONTRACT)
     for expose in doc["exposes"]:

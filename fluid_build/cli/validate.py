@@ -1530,7 +1530,8 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
                 f"{', '.join(strategies)} protects against casual reading, not against analysis "
                 "of structured data: values in whole thousands reveal a scale factor, calendar "
                 "patterns reveal a shift, and level frequencies invert a permute; a "
-                "contributorKey and a wider band make it stronger"
+                "contributorKey and a wider band make scale and shift stronger, and permute "
+                "has neither"
             )
     if notes:
         _add_findings(
