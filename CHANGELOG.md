@@ -116,6 +116,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused too (`{{ '..' }}` would leave the workspace, and `{{ env_var('NAME') }}` would put a
   variable's value into the file name); `{{ env.NAME }}` is filled in by forge first and still works.
 
+- **A product's DAG can trigger on another product's expose, whatever its binding.**
+  `trigger.datasets` takes `{productId, exposeId}`, but `fluid generate schedule` refused another
+  product's, and an expose bound per environment (`{{ env.X }}`) had no asset for its own DAG to
+  declare, so products were chained by clock offsets. Every expose now has a logical asset,
+  `x-fluid://<productId>/<exposeId>`, which needs no binding: each task declares the logical asset of
+  every expose its build writes, next to the storage asset where the binding names one, and a
+  `{productId, exposeId}` dataset of any product resolves to it. A consumer needs nothing but the
+  producer's contract. Every part of it (product id, expose id, env) must match the schema's
+  identifier grammar, or generation is refused.
+  Airflow leaves an `x-` scheme alone, so the files load unchanged on Airflow 2.6 and 2.11 and on 3.x
+  (a CI job loads them in each). Upgrade: a `{productId, exposeId}` dataset of this contract now
+  resolves to the logical asset, not to the storage one. Generate the DAGs of a product and of the
+  products that trigger on it again together: a consumer that waits on another product's logical
+  asset fires only once that producer's DAGs have been generated again by this version, because an
+  older DAG file does not declare it. DAGs generated with `--env` carry the env as the last segment
+  (`x-fluid://<productId>/<exposeId>/<env>`, the env that is in the DAG id
+  `<product>__<env>__<build>`), so the DAGs of several environments of a product can share one
+  Airflow and a producer in one environment never starts a consumer in another: generate a producer
+  and its consumers with the same `--env`. A loop that runs through several products cannot be seen
+  from one contract. The table pool is unchanged (it counts storage assets only).
+
 ## [0.45.0] — 2026-12-07
 
 ### Added

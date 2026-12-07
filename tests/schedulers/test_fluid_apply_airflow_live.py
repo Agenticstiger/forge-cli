@@ -74,7 +74,7 @@ def _expected(dag: fluid_apply.ScheduledDag, major: str) -> Dict[str, Any]:
         "tasks": [task_id[t.build_id] for t in dag.tasks],
         "edges": sorted([task_id[u], task_id[t.build_id]] for t in dag.tasks for u in t.upstream),
         "rules": {task_id[t.build_id]: t.trigger_rule or "all_success" for t in dag.tasks},
-        "outlets": {task_id[t.build_id]: list(t.outlets) for t in dag.tasks},
+        "outlets": {task_id[t.build_id]: list(t.declared_outlets) for t in dag.tasks},
         "retries": {task_id[t.build_id]: t.retries for t in dag.tasks},
         "timetable": timetable,
     }

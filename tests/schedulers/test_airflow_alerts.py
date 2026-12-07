@@ -280,7 +280,10 @@ class TestTheOneBuildDag:
 
     def test_no_secret_and_no_connection_url_in_the_file(self) -> None:
         source = _all_kinds_dag()
-        assert "://" not in source.split('"""', 2)[2].replace("http://", "")
+        # A URL with a host and a password is what must not be here; the logical asset a task
+        # declares (x-fluid://<productId>/<exposeId>) is a name, with no host and no credential.
+        code = source.split('"""', 2)[2].replace("http://", "").replace("x-fluid://", "")
+        assert "://" not in code
         for conn in ("zenduty_oncall", "slack_data_alerts", "opsgenie_alerts", "alerts_audit"):
             assert repr(conn) in source
 

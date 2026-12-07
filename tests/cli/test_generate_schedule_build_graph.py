@@ -58,10 +58,14 @@ def test_the_events_graph_renders_from_the_contract_alone(
     assert daily.dag["dag_id"] == "platform.events__aws__daily-curated"
     assert daily.edges == [("daily-curated", "daily-users")]
     hourly = load_dag((tmp_path / "out" / "hourly_marts_dag.py").read_text(), monkeypatch)
-    assert hourly.dag["schedule"].assets == [
-        StubAsset("s3://lake/iceberg/curated/events_daily", "Asset")
+    # The dataset trigger names the expose, so it waits for its logical asset (the env of these
+    # DAGs last); the daily task declares that next to the storage asset of the table.
+    logical = StubAsset("x-fluid://platform.events/events_daily/aws", "Asset")
+    assert hourly.dag["schedule"].assets == [logical]
+    assert daily.tasks[0]["outlets"] == [
+        logical,
+        StubAsset("s3://lake/iceberg/curated/events_daily", "Asset"),
     ]
-    assert daily.tasks[0]["outlets"] == hourly.dag["schedule"].assets
 
 
 def test_each_task_runs_fluid_apply_for_its_own_build(

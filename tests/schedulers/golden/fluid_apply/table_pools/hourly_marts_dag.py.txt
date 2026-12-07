@@ -9,7 +9,10 @@ filled in (`--env` is left out when FLUID_ENV_NAME is empty):
 
 This DAG runs on SCHEDULE, and also when every asset in DATASETS has
 been updated since its last run. An asset is updated when a task that
-declares it in its outlets succeeds, in any DAG of this Airflow.
+declares it in its outlets succeeds, in any DAG of this Airflow. An
+x-fluid:// asset names an expose by its product and expose id, and by
+the env these DAGs are generated for (--env): every task that writes
+that expose declares it.
 
 Worker requirements:
 
@@ -74,7 +77,7 @@ FLUID_ENV_NAME = ''
 CONTRACT_ENV_NAMES = ''
 SCHEDULE = '0 * * * *'
 DATASETS = [
-    's3://lake/iceberg/curated/events_daily',
+    'x-fluid://platform.events/events_daily',
 ]
 TIMEZONE = 'UTC'
 FLUID_TABLE_POOLS = {
@@ -144,6 +147,7 @@ with DAG(
         append_env=True,
         skip_on_exit_code=None,
         outlets=[
+            Asset('x-fluid://platform.events/events_marts'),
             Asset('s3://lake/marts/events_hourly'),
         ],
         pool='fluid_tbl_s3_lake_marts_events_hourly_e779a14ea7',

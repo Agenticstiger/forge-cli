@@ -86,9 +86,11 @@ def test_without_the_new_fields_only_outlets_changed(case: str) -> None:
         assert _without_outlets(source) == before, name
 
 
-def test_the_cases_cover_files_with_and_without_outlets() -> None:
-    """A demo build lands a relative local path, which names no asset: its DAG is the earlier
-    one to the byte. The Spark build's S3 table is an asset, so its DAG gains outlets."""
+def test_every_dag_gains_the_logical_asset_of_what_it_writes() -> None:
+    """Every expose has a logical asset (``x-fluid://<productId>/<exposeId>``), whatever its
+    binding, so every DAG here gains outlets. The demo build lands a relative local path, which
+    names no storage asset, and declares only the logical one; the Spark build's S3 table has
+    both. The test above shows that outlets are all that changed."""
     changed = sorted(
         f"{case}/{name}"
         for case in CASES
@@ -96,7 +98,16 @@ def test_the_cases_cover_files_with_and_without_outlets() -> None:
         if _without_scheduler_run(source)
         != (GOLDEN / case / f"{name}.before.txt").read_text(encoding="utf-8")
     )
-    assert changed == ["spark/daily_curated_dag.py"]
+    assert changed == sorted(f"{case}/{name}" for case in CASES for name in _render(case))
+    declared = {
+        case: re.findall(r"Asset\('([^']*)'\)", source.split("with DAG(")[-1])
+        for case in ("demo", "spark")
+        for source in _render(case).values()
+    }
+    assert declared["demo"] == ["x-fluid://bronze.customer_subscriptions/subscriptions"]
+    assert declared["spark"][0].startswith("x-fluid://") and declared["spark"][1].startswith(
+        "s3://"
+    )
     befores = {p.relative_to(GOLDEN).as_posix() for p in GOLDEN.glob("*/*.before.txt")}
     assert befores == {f"{case}/{name}.before.txt" for case in CASES for name in _render(case)}
 
