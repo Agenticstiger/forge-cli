@@ -73,10 +73,19 @@ def _verify(workspace: Any, contract: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+def _job_name(contract: Dict[str, Any]) -> str:
+    """The name the emitter gives the contract's one dbt job: what the workspace must hold."""
+    from fluid_build.iac.providers.databricks import managed_objects
+
+    _tables, jobs = managed_objects(contract, {})
+    [job] = jobs
+    return job.name
+
+
 @pytest.fixture
 def workspace() -> RetentionWorkspace:
     ws = RetentionWorkspace()
-    ws.add_jobs("fluid dbx.fake.orders dbt_daily", 1)
+    ws.add_jobs(_job_name(_contract()), 1)
     return ws
 
 
