@@ -328,6 +328,33 @@ class _Perturbing:
 
 
 @dataclass(frozen=True)
+class _Hidden:
+    """The columns a table is read for beyond what it publishes: its contributors and grouping.
+
+    *released* is the part of *prepared* the profile releases: empty for a profile that releases
+    no perturbation (:class:`_Perturbing`).
+    """
+
+    keys: Mapping[str, Tuple[str, ...]]
+    prepared: Mapping[str, perturbed.ExposeOptIn]
+    released: Mapping[str, perturbed.ExposeOptIn]
+
+    def reads(self, names: Sequence[str], expose_id: str) -> List[str]:
+        """The columns read only for the contributors and the named grouping, in that order."""
+        found = self.prepared.get(expose_id)
+        wanted = [*self.keys.get(expose_id, ()), *(() if found is None else found.group_by)]
+        return [name for name in dict.fromkeys(wanted) if name not in names]
+
+    def held(
+        self, read: sources.SourceColumns, expose_id: str, extra: Sequence[str]
+    ) -> sources.SourceColumns:
+        """*read* held by the table's contributor key and the grouping its perturbation names."""
+        found = self.prepared.get(expose_id)
+        grouping = () if found is None else found.group_by
+        return _held(read, expose_id, self.keys.get(expose_id, ()), extra, grouping)
+
+
+@dataclass(frozen=True)
 class TableResult:
     """What the profile says about one expose, for the owner's summary."""
 
@@ -1533,13 +1560,7 @@ def _profile_once(
         )
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
-    perturbation = (
-        perturbing.prepared
-        if perturbing.prepared is not None
-        else _prepare_perturbation(
-            declared_contract, exposes, contributor_keys, rule, cwd, perturbing.enabled
-        )
-    )
+    hidden = _perturbation_of(perturbing, declared_contract, exposes, contributor_keys, rule, cwd)
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
     coarse_notes: List[Tuple[str, str]] = []
@@ -1616,7 +1637,7 @@ def _profile_once(
             with _timed(timings, "read", plan.expose_id):
                 history_plan = planned.history_plans.get(plan.expose_id)
                 names = _read_names(plan, fact_plans, query_plans, history_plan)
-                extra = _hidden_reads(names, contributor_keys, perturbation, plan.expose_id)
+                extra = hidden.reads(names, plan.expose_id)
                 reads.append(
                     _dates_read(
                         (
@@ -1624,7 +1645,7 @@ def _profile_once(
                             if history_plan is None
                             else replace(plan, columns=_joined(plan, history_plan))
                         ),
-                        _held_reads(
+                        hidden.held(
                             sources.read_columns(
                                 exposed.source,
                                 [*names, *extra],
@@ -1634,8 +1655,6 @@ def _profile_once(
                             ),
                             plan.expose_id,
                             extra,
-                            contributor_keys,
-                            perturbation,
                         ),
                     )
                 )
@@ -1650,7 +1669,7 @@ def _profile_once(
                 for plan in plans
             ]
             extras = [
-                _hidden_reads(names, contributor_keys, perturbation, plan.expose_id)
+                hidden.reads(names, plan.expose_id)
                 for plan, names in zip(plans, names_of, strict=True)
             ]
             names_of = [[*names, *extra] for names, extra in zip(names_of, extras, strict=True)]
@@ -1669,7 +1688,7 @@ def _profile_once(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    _held_reads(read, plan.expose_id, extra, contributor_keys, perturbation),
+                    hidden.held(read, plan.expose_id, extra),
                 )
             )
     spans, no_span = _date_spans(
@@ -1796,7 +1815,7 @@ def _profile_once(
                 followed_as_text.get(plan.expose_id, frozenset()),
                 _query_group_columns(query_plans, plan.expose_id),
                 coarse=coarse.get(plan.expose_id),
-                perturbation=perturbation.get(plan.expose_id) if perturbing.enabled else None,
+                perturbation=hidden.released.get(plan.expose_id),
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.
@@ -2026,6 +2045,25 @@ def _prepare_for_release(
     return _prepare_perturbation(contract, exposes, keys, rule, cwd, True)
 
 
+def _perturbation_of(
+    perturbing: _Perturbing,
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+    rule: disclosure.DisclosureRule,
+    cwd: Optional[Path],
+) -> "_Hidden":
+    """What a profile reads for the opt-in: what was prepared before the first read, or here."""
+    prepared = (
+        perturbing.prepared
+        if perturbing.prepared is not None
+        else _prepare_perturbation(
+            contract, exposes, contributor_keys, rule, cwd, perturbing.enabled
+        )
+    )
+    return _Hidden(contributor_keys, prepared, prepared if perturbing.enabled else {})
+
+
 def _prepare_perturbation(
     contract: Mapping[str, Any],
     exposes: Sequence[ExposeSource],
@@ -2057,31 +2095,6 @@ def _prepare_perturbation(
         )
     except perturbed.PerturbationRefused as exc:
         raise ProfileError(exc.event, str(exc), _NO_READ) from None
-
-
-def _hidden_reads(
-    names: Sequence[str],
-    contributor_keys: Mapping[str, Tuple[str, ...]],
-    perturbation: Mapping[str, perturbed.ExposeOptIn],
-    expose_id: str,
-) -> List[str]:
-    """The columns read only for the contributors and the named grouping, in that order."""
-    found = perturbation.get(expose_id)
-    wanted = [*contributor_keys.get(expose_id, ()), *(() if found is None else found.group_by)]
-    return [name for name in dict.fromkeys(wanted) if name not in names]
-
-
-def _held_reads(
-    read: sources.SourceColumns,
-    expose_id: str,
-    extra: Sequence[str],
-    contributor_keys: Mapping[str, Tuple[str, ...]],
-    perturbation: Mapping[str, perturbed.ExposeOptIn],
-) -> sources.SourceColumns:
-    """*read* held by the table's contributor key and the grouping its perturbation names."""
-    found = perturbation.get(expose_id)
-    key = contributor_keys.get(expose_id, ())
-    return _held(read, expose_id, key, extra, () if found is None else found.group_by)
 
 
 def _release_perturbations(
