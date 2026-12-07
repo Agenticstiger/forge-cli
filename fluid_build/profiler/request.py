@@ -841,6 +841,11 @@ def contract_unformed(
     request and the contract alone.
     """
     found: List[Tuple[str, str]] = []
+    # the privacy block's reason for a column it withholds stands before a coarse profile's
+    coarse = {
+        expose: names - frozenset(dict(plans[expose].withheld)) if expose in plans else names
+        for expose, names in (coarse or {}).items()
+    }
     if queries is not None:
         found.extend(queries.unanswered())
     for table in request.tables:
