@@ -2021,6 +2021,14 @@ _SPELLINGS = {
         _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
         _gcs("p.gym.dues"),
     ),
+    "bigquery whole path in backticks as text": (
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+        _gcs("`p.gym.dues`"),
+    ),
+    "bigquery whole path in backticks as a table": (
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+        _gcs({"table": "`p.gym.dues`"}),
+    ),
     "gcs and gs": (
         _gcs({"path": "gcs://depot/dues.parquet"}),
         _gcs({"path": "gs://depot/dues.parquet"}),
@@ -2104,6 +2112,10 @@ _DIFFERENT = {
     "quoted case on another platform label": (
         _warehouse({"database": "GYM", "schema": "PUBLIC", "table": '"dues"'}),
         _place({"database": "GYM", "schema": "PUBLIC", "table": '"DUES"'}, "aws", "table"),
+    ),
+    "bigquery case in a backticked path": (
+        _gcs("`p.GYM.dues`"),
+        _gcs("`p.gym.dues`"),
     ),
     "gs buckets": (
         _gcs({"path": "gcs://depot/dues.parquet"}),

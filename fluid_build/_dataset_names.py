@@ -104,14 +104,17 @@ def split_identifier(text: str, engine: str) -> Tuple[str, ...]:
 
     A quoted identifier keeps its case on an engine that does (Postgres and Snowflake) and loses
     its quotes; an unquoted one folds to lower case, and on Snowflake to upper case. BigQuery
-    keeps the case of every identifier.
+    keeps the case of every identifier, and a quoted piece of it is split on its dots (a whole
+    path in backticks names the same table as its three parts).
     """
     if not text:
         return ()
     keeps = engine in ("postgres", "snowflake")
     out = []
     for name, quoted in _pieces(text):
-        if engine == "bigquery" or (quoted and keeps):
+        if engine == "bigquery":
+            out.extend(name.split(".") if quoted else [name])
+        elif quoted and keeps:
             out.append(name)
         else:
             out.append(name.upper() if engine == "snowflake" else name.lower())
