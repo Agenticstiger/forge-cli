@@ -162,6 +162,7 @@ _TIMESTAMP_PAIR = (
     "its order is on the millisecond and its days are whole, which one check cannot hold together"
 )
 _KEY_COLUMN = "a key of a counted relationship, which its children per parent describe"
+_COARSE_COLUMN = "a sensitive column of a coarse profile, whose dates it does not release"
 _EXPOSURE_DATE = "an exposure is formed over DATE columns, whose days are whole"
 _NO_DAY_HISTOGRAM = "its first or last day bin holds fewer than the least cell, so its days have no outer edge to publish"
 
@@ -877,6 +878,8 @@ class DateStage:
     shared: Dict[str, TableDates] = field(default_factory=dict)
     #: The one lifetime of each parent table whose exposure is counted (:func:`choose_lifetimes`).
     lifetimes: Dict[str, Lifetime] = field(default_factory=dict)
+    #: A coarse profile's sensitive columns by table: a date pair that names one is not formed.
+    coarse_kept: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
 
     def pair_context(self, table: str) -> PairContext:
         """What a pair of *table* is counted and written with."""
@@ -951,6 +954,14 @@ def table_date_pairs(
     held = stage.held_of(table)
     dates = table_dates(stage.shared, plan, read, stage.backend)
     pairs, notes = _candidate_pairs(plan, held, asked)
+    kept = stage.coarse_kept.get(table, frozenset())
+    if kept:
+        notes.extend(
+            (f"date pair {start} to {end} of {table}", _COARSE_COLUMN)
+            for start, end in pairs
+            if start in kept or end in kept
+        )
+        pairs = [(start, end) for start, end in pairs if start not in kept and end not in kept]
     window = _window_pair(stage.raw_exposes[table]) if asked is None else None
     checks = _check_texts(stage.raw_exposes[table])
     context = stage.pair_context(table)

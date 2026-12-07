@@ -35,7 +35,7 @@ Nothing here names a value: a note names a table, columns and a reason.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import (
     TYPE_CHECKING,
@@ -86,6 +86,7 @@ _EPOCH_HOUR_OF_WEEK = 72
 _GROUPED_KEYS = ("groupBy", "groupByLink", "groupByBins", "per")
 _NO_VALUE = "no non-null record to form it over"
 _KEY_COLUMN = "a key of a counted relationship, which its children per parent describe"
+_COARSE_COLUMN = "a sensitive column of a coarse profile, whose calendar it does not release"
 _NOT_PUBLISHED = "its months are not published"
 _RANGE_BOUND = "its months are past the most a period holds"
 _BINNED = (
@@ -400,6 +401,7 @@ class _Table:
     held: FrozenSet[str]
     asked: Optional[RequestTable]
     timings: Optional["StageTimings"]
+    coarse_kept: FrozenSet[str] = frozenset()
 
     @property
     def timed(self) -> Tuple[Optional["StageTimings"], str]:
@@ -517,11 +519,13 @@ def calendar_asks(
     plan: "ExposePlan",
     asked: Optional[RequestTable],
     held: FrozenSet[str],
+    coarse_kept: FrozenSet[str] = frozenset(),
 ) -> Tuple[List[str], List[Tuple[str, str]]]:
     """The columns a table's calendar covers, in order, at most the format's bound.
 
     Decided by the contract and the request alone: the second value is each ask left out with
-    why (a key of a counted relationship, the columns past the bound).
+    why (a key of a counted relationship, a sensitive column of a coarse profile, the columns
+    past the bound).
     """
     notes: List[Tuple[str, str]] = []
     names = {each.name for each in plan.columns if each.domain == "timestamp"}
@@ -537,6 +541,12 @@ def calendar_asks(
             (f"calendar of {expose_id}.{each}", _KEY_COLUMN) for each in listed if each in held
         )
         listed = [each for each in listed if each not in held]
+    notes.extend(
+        (f"calendar of {expose_id}.{each}", _COARSE_COLUMN)
+        for each in listed
+        if each in coarse_kept
+    )
+    listed = [each for each in listed if each not in coarse_kept]
     limit = most_calendar_entries()
     if len(listed) > limit:
         notes.append(
@@ -563,7 +573,9 @@ def contract_unformed(
 
 def _calendar_columns(table: _Table, notes: List[Tuple[str, str]]) -> List[str]:
     """The columns a table's calendar covers, in order, at most the format's bound."""
-    listed, left_out = calendar_asks(table.expose_id, table.plan, table.asked, table.held)
+    listed, left_out = calendar_asks(
+        table.expose_id, table.plan, table.asked, table.held, table.coarse_kept
+    )
     notes.extend(left_out)
     return listed
 
@@ -842,6 +854,8 @@ class Structure:
     held: Mapping[str, FrozenSet[str]]
     asked: Mapping[str, RequestTable]
     timings: Optional["StageTimings"]
+    #: A coarse profile's sensitive columns by table: no calendar is formed for one.
+    coarse_kept: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
 
 
 def form_structure(inputs: Structure) -> List[Tuple[str, str]]:
@@ -872,6 +886,7 @@ def form_structure(inputs: Structure) -> List[Tuple[str, str]]:
             held=inputs.held.get(expose_id, frozenset()),
             asked=inputs.asked.get(expose_id),
             timings=inputs.timings,
+            coarse_kept=inputs.coarse_kept.get(expose_id, frozenset()),
         )
         with runner._timed(inputs.timings, "measure", expose_id):
             notes.extend(_form_table(table))

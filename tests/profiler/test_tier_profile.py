@@ -372,3 +372,57 @@ def test_an_unknown_tier_is_refused_by_the_parser(workspace, capsys):
     with pytest.raises(SystemExit):
         _run("--tier", "fine")
     assert "not a tier" in capsys.readouterr().err
+
+
+# -- what a coarse profile leaves out is named --------------------------------------------------
+
+
+def _two_dates(tmp_path, *, sensitive):
+    built = _gym.contract(paid_on="confidential" if sensitive else None)
+    built["exposes"][0]["contract"]["schema"].append({"name": "joined_on", "type": "date"})
+    data = [
+        {**each, "joined_on": f"2025-0{1 + n % 9}-0{1 + n % 7}"}
+        for n, each in enumerate(_gym.rows())
+    ]
+    return built, _gym.write(tmp_path, data)
+
+
+def test_a_calendar_and_a_date_pair_left_out_of_a_coarse_profile_are_named(tmp_path):
+    built, source = _two_dates(tmp_path, sensitive=True)
+    result = _gym.profile(built, source, release=COARSE)
+    named = dict(result.not_measured)
+    assert "calendar of dues.paid_on" in named
+    assert "date pair paid_on to joined_on of dues" in named
+    assert "calendar of dues.joined_on" not in named
+    assert [each["column"] for each in result.document["tables"]["dues"]["calendar"]] == [
+        "joined_on"
+    ]
+    assert "datePairs" not in result.document["tables"]["dues"]
+
+
+def test_a_calendar_and_a_date_pair_left_out_of_a_coarse_profile_are_not_counted(
+    tmp_path, monkeypatch
+):
+    from fluid_build.profiler import calendars, dates
+
+    formed = []
+    real_counts, real_pairs = calendars.calendar_counts, dates.pair_entries
+    monkeypatch.setattr(
+        calendars,
+        "calendar_counts",
+        lambda *a, **k: formed.append("calendar") or real_counts(*a, **k),
+    )
+    monkeypatch.setattr(
+        dates, "pair_entries", lambda *a, **k: formed.append(k.get("name")) or real_pairs(*a, **k)
+    )
+    built, source = _two_dates(tmp_path, sensitive=True)
+    _gym.profile(built, source, release=COARSE)
+    assert formed == ["calendar"]  # joined_on's calendar alone: no pair, not paid_on's calendar
+
+
+def test_a_profile_that_is_not_coarse_still_forms_the_calendar_and_the_date_pair(tmp_path):
+    built, source = _two_dates(tmp_path, sensitive=True)
+    result = _gym.profile(built, source, release=FULL)
+    table = result.document["tables"]["dues"]
+    assert {each["column"] for each in table["calendar"]} == {"paid_on", "joined_on"}
+    assert table["datePairs"]

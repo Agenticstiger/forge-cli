@@ -1391,15 +1391,17 @@ def profile_exposes(
             if request is not None
             else replace(result, uncovered=missing, no_span=spanless)
         )
+    kept_out = {each: found.sensitive for each, found in coarse.items()}
     dated = dates.DateStage(
-        raw_exposes, by_expose, tables_doc, backend, rule, tallies, fractional_bits, held, timings
-    )
+        raw_exposes, by_expose, tables_doc, backend, rule, tallies, fractional_bits, held, timings,
+        coarse_kept=kept_out,
+    )  # fmt: skip
     date_notes = _date_pair_tables(dated, plans, reads, blocks, asked)
     date_notes.extend(
         calendars.form_structure(
             calendars.Structure(
                 raw_exposes, plans, reads, declared, blocks, tables_doc, backend, rule, tallies,
-                fractional_bits, held, asked, timings,
+                fractional_bits, held, asked, timings, kept_out,
             )  # fmt: skip
         )
     )

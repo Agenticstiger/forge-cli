@@ -1054,6 +1054,7 @@ module = [
     "fluid_build.profiler.bundle",
     "fluid_build.profiler.calendars",
     "fluid_build.profiler.cell_suppression",
+    "fluid_build.profiler.confidentiality",
     "fluid_build.profiler.consumer_queries.__init__",
     "fluid_build.profiler.consumer_queries._allow",
     "fluid_build.profiler.consumer_queries._bounds",
