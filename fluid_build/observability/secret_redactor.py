@@ -281,7 +281,7 @@ _FERNET_TOKEN_RE = re.compile(r"\bgAAAAA[A-Za-z0-9_-]{20,}")
 # ``postgres://u:***@db/x`` into ``postgres://u:***REDACTED***@db/x``.
 #
 # Every layer calls this one function (the console, the log filter and the provider twins), so
-# they cannot drift: the CLAUDE.md "extend both" invariant, kept by one source of truth.
+# they cannot drift: the "extend every layer" rule of CLAUDE.md, kept by one source of truth.
 _URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,40}://")
 # What ends an authority, and what ends the run of text a URL sits in.
 _URL_AUTHORITY_END_RE = re.compile(r"[/?#]")

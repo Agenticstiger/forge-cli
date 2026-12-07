@@ -351,7 +351,7 @@ def _redact_string(text: str) -> str:
     redacted = _redact_jose_tokens(redacted, placeholder="[REDACTED]")
     # The password in the userinfo of a connection string: the global layer's scan, the one
     # function every layer calls, so a raw ``@`` or ``/`` in a password is read the same way
-    # here and cannot drift (CLAUDE.md "extend both").
+    # here and cannot drift (the "extend every layer" rule of AGENTS.md and CLAUDE.md).
     redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
 
     for pattern in SENSITIVE_PATTERNS:

@@ -188,14 +188,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   json`, with or without `--diagnostics`) and its SARIF are masked string by string: a `token=` or
   `api_key=` pair that ended a string took its closing quote with it, so `--diagnostics` and
   `--format sarif` printed a document `json.loads` refuses, and a bearer token did the same once
-  the shared rules masked it. The documents are otherwise byte for byte what they were. Some
-  passwords no reading can tell from a
-  host, a path or a query are masked only as far as the URL is read: one that holds an `@` and then
-  a `/`; one of digits only, or one that starts with a `/`, that holds a `/` (read as a port and a
-  path); one that holds a `[` and then a `/`; one that holds a raw `?`, `#` or quote together with a
-  `/`; and one with a quote before a second `@`. Each is left as it was before this change (the
-  local provider's logger still reads a `postgresql://` or `mysql://` password to the first `@`, as
-  it always did). An `@` after a `?`, a `#` or a quote is an `@` in a query, a fragment or the next
+  the shared rules masked it. The documents are otherwise what they were, byte for byte, except
+  that a keyword secret in them reads `***REDACTED***`, the shared marker, where it read
+  `<redacted>`, and that a `key=value` value holding a tab, a line feed or a no-break space ends
+  there, as one holding a space always did. Some passwords no reading can tell from a host, a path
+  or a query are masked only as far as the URL is read: one that holds an `@` and then a `/`; one
+  of digits only, or one that starts with a `/`, that holds a `/` (read as a port and a path); one
+  that holds a `[` and then a `/`; one that holds a raw `?`, `#` or quote together with a `/`; and
+  one with a quote before a second `@`. Each is left as it was before this change (the local
+  provider's logger still reads a `postgresql://` or `mysql://` password to the first `@`, as it
+  always did). An `@` after a `?`, a `#` or a quote is an `@` in a query, a fragment or the next
   value of a document, so a `password=` there is masked whole by the `key=value` rule. Upgrade
   note: a printed line costs 30 to 90 microseconds more; the local provider's logger keeps the
   scheme and the user of a `postgresql://` or `mysql://` URL where it hid them with the password;
