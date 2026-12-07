@@ -223,6 +223,23 @@ def test_a_distorted_profile_holds_the_block_the_spec_gives(tmp_path):
     assert list(block)[:4] == ["classification", "tier", "tables", "transforms"]
 
 
+def test_a_transforms_family_id_does_not_depend_on_the_secret(tmp_path, monkeypatch):
+    source = _gym.write(tmp_path, rows())
+    found = []
+    for secret_value in (SECRET, OTHER_SECRET):
+        monkeypatch.setenv(SECRET_ENV, secret_value)
+        found.append(_gym.profile(contract(family="dues_size"), source, release=DISTORTED))
+    ids = [
+        [(each["column"], each["family"]) for each in one.document["confidentiality"]["transforms"]]
+        for one in found
+    ]
+    assert ids[0] == ids[1]
+    assert ("amount", "dues_size") in ids[0]
+    # control: the secret does move the released values
+    assert found[0].canonical != found[1].canonical
+    assert found[0].document["tables"] != found[1].document["tables"]
+
+
 def test_the_same_secret_gives_identical_bytes_and_another_gives_another_profile(
     tmp_path, monkeypatch
 ):
