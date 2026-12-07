@@ -1338,7 +1338,7 @@ def _profile_once(
         why=why,
         joint=joint,
         coarse_notes=coarse_notes,
-        shifted=_shifted_by(reads_from) if checked else {},
+        shifted=_shifted_by(reads_from) if checked and reads_from is not None else {},
     )
     fact_plans, plans, asked, blocks = (
         planned.fact_plans,
