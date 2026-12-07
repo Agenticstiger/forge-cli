@@ -413,6 +413,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the facts it was given, as it does an answer rounded from the relaxation. An answer
   that broke a fact could read as a witness that a count is not pinned. It is now checked, and
   one that breaks a fact fails the program, so the release withholds the table whole.
+- **A refused privacy unit of a re-derived release names a step that works.** With `--rederive`,
+  `--privacy-unit`, `--unit-key`, `--release-table` and `--follow` are refused because the unit
+  comes from the release record, yet the refusal told the reader to pass them. It now names a new
+  release with a new release record, or a change of the unit in the contract.
 
 ### Security
 
