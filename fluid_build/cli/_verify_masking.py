@@ -133,6 +133,10 @@ def _unchecked(
     return None
 
 
+def _permute_passed(entries: Sequence[Mapping[str, Any]]) -> bool:
+    return any(e.get("strategy") == "permute" and e.get("status") == "pass" for e in entries)
+
+
 def dimension(
     entries: Sequence[Dict[str, Any]], *, ok: str, bad: str, problem: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -151,11 +155,15 @@ def dimension(
                 "columns": list(entries),
                 "message": "not checkable from the data" + (f": {kept}" if kept else ""),
             }
-        return {
-            "status": ok,
-            "columns": list(entries),
-            "message": f"every non-null value has its strategy's shape: {checked}",
-        }
+        message = f"every non-null value has its strategy's shape: {checked}"
+        if _permute_passed(entries):
+            # A file that was never masked holds only declared levels too, so the pass shows no
+            # relabelling; --strict counts it as not checkable, and the line must say so.
+            message += (
+                "; permute is not checkable from the data (a file that was never masked holds "
+                "the same levels), so --strict does not count it as applied"
+            )
+        return {"status": ok, "columns": list(entries), "message": message}
     return {
         "status": bad,
         "columns": list(entries),
@@ -414,17 +422,17 @@ def note_unchecked(
 ) -> Dict[str, Any]:
     """The severity with a SUCCESS reason that says masking could not be checked from the
     data, when it could not be: the other checks passed, and that is all the line may claim."""
-    if (
-        masking
-        and masking.get("status") == NOT_CHECKABLE
-        and severity.get("level") == "SUCCESS"
-        and severity.get("reason") == "All checks passed"
-    ):
-        return {
-            **severity,
-            "reason": "The other checks passed; masking is not checkable from the data",
-        }
-    return severity
+    if not masking or severity.get("level") != "SUCCESS":
+        return severity
+    if severity.get("reason") != "All checks passed":
+        return severity
+    if masking.get("status") == NOT_CHECKABLE:
+        what = "masking"
+    elif _permute_passed(masking.get("columns") or []):
+        what = "permute"
+    else:
+        return severity
+    return {**severity, "reason": f"The other checks passed; {what} is not checkable from the data"}
 
 
 def severity_problem(masking: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, str]]:

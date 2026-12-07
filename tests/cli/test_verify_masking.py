@@ -360,6 +360,20 @@ def test_strict_fails_a_permuted_column_whose_levels_a_cleartext_file_also_holds
     assert _verify(contract, "--strict", "--warn-only") == 0
 
 
+def test_a_permute_only_report_says_it_cannot_show_the_rule_was_applied(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert "not checkable from the data" in text.split("Dimension 2: Masking")[1]
+    assert "All checks passed" not in text
+    assert "--strict: 1 masking rule(s) cannot be checked" in text
+
+
 def test_a_value_outside_the_levels_fails_as_critical_and_is_only_counted(
     contract: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
