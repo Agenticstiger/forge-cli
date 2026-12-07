@@ -72,6 +72,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
   differential test runs random decimal predicates in DuckDB against the exact evaluator.
 
+- **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
+  pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`
+  (v0.24.4), and the digests of `python:3.12-slim` and `python:3.12`, follow their tags again
+  (the dbt container fallback's bootstrap image with them). The `--add security` workflow uploads
+  with `github/codeql-action/upload-sarif` v4.39.5, because v3 is deprecated in December 2026. v4
+  runs on the Node.js 24 runtime, so GitHub Enterprise Server needs 3.19 or newer (on 3.19 an
+  administrator enables GitHub Connect first); the generated workflow says so in its header. A
+  pipeline generated earlier keeps its pins until it is generated again.
+
 ## [0.45.0] — 2026-12-07
 
 ### Added
