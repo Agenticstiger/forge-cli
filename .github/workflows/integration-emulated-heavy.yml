@@ -699,10 +699,13 @@ jobs:
           cache: pip
 
       # Same action SHA, version and checksum as the jobs above and iac-tests.yml's
-      # first matrix entry: the provider is fetched by the same tofu everywhere.
+      # first matrix entry: the provider is fetched by the same tofu everywhere. The token
+      # only authenticates the action's release lookup (its default is an anonymous one, which
+      # a shared runner address can be refused with a 403 when several jobs start together).
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
         with:
+          github_token: ${{ github.token }}
           tofu_version: 1.12.12
           checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
 
@@ -740,9 +743,11 @@ jobs:
           # One identity that may do everything; the keys are the job's own, made up.
           printf '{"identities":[{"name":"ci","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
             "$STORE_ACCESS_KEY" "$STORE_SECRET_KEY" > "$RUNNER_TEMP/seaweedfs/s3.json"
+          # `mini` is SeaweedFS's one-process setup for small and development use: master,
+          # volume, filer and the S3 gateway on 8333, with the identity above.
           docker run -d --name "$STORE_CONTAINER" -p 127.0.0.1:8333:8333 \
             -v "$RUNNER_TEMP/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro" \
-            "$STORE_IMAGE" server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
+            "$STORE_IMAGE" mini -dir=/data -s3.config=/etc/seaweedfs/s3.json
           for i in $(seq 1 60); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ || true)
             if [ "$code" != "000" ] && [ -n "$code" ]; then
