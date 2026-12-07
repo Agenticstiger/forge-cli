@@ -59,6 +59,14 @@ EXECUTABLE = "executable"
 INFORMATIONAL = "informational"
 UNSUPPORTED = "unsupported"
 
+#: Why a rule has no SQL (``Rule.code``): the validator refuses the declaration, its binding has
+#: no FLUID SQL/1 dialect, it is declared with no operator to bound it, or it is unsupported
+#: for another reason (a link across platforms, an entry with no form, a malformed entry).
+CODE_REFUSED = "refused-by-validator"
+CODE_NO_DIALECT = "no-dialect"
+CODE_INFORMATIONAL = "informational"
+CODE_UNSUPPORTED = "unsupported"
+
 TableSql = Callable[[str], str]
 
 #: ODCS quality dimensions (Consumer impact matrix).
@@ -90,6 +98,8 @@ class Rule:
     description: str
     status: str
     reason: str = ""
+    #: A stable short code for ``reason`` (the ``CODE_*`` constants); empty for a rule with SQL.
+    code: str = ""
     severity: str = "error"
     band: Optional[Band] = NO_VIOLATION
     column: Optional[str] = None
@@ -191,7 +201,11 @@ _UNREADABLE = object()
 
 
 class _Refused(Exception):
-    """A declaration with no exact SQL: the message is the reason."""
+    """A declaration with no exact SQL: the message is the reason, ``code`` the stable kind."""
+
+    def __init__(self, message: str = "", code: str = CODE_UNSUPPORTED) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class _Compiler:
@@ -223,7 +237,7 @@ class _Compiler:
             return self.dialect
         dialect, why = platform_dialect(expose.raw)
         if dialect is None:
-            raise _Refused(why)
+            raise _Refused(why, CODE_NO_DIALECT)
         return dialect
 
     def same_dialect(self, dialect: str, other: Expose, how: str) -> None:
@@ -239,12 +253,14 @@ class _Compiler:
     def add(self, build: Callable[[], Rule], fallback: Dict[str, Any]) -> None:
         """Add the rule ``build`` makes, or an unsupported rule with the reason it fails."""
         refused = self.refusal(fallback["path"])
+        code = CODE_REFUSED
         if refused is None:
+            code = CODE_UNSUPPORTED
             try:
                 self.rules.append(build())
                 return
             except _Refused as why:
-                refused = str(why)
+                refused, code = str(why), why.code
             except (fs.FluidSqlError, _masks.MaskError, ValueError) as why:
                 refused = str(why) or type(why).__name__
             except (KeyError, TypeError, AttributeError, IndexError) as why:
@@ -253,7 +269,7 @@ class _Compiler:
                     f"the declaration is malformed ({type(why).__name__}: {why}); "
                     "run fluid validate on the contract"
                 )
-        self.rules.append(Rule(status=UNSUPPORTED, reason=refused, **fallback))
+        self.rules.append(Rule(status=UNSUPPORTED, reason=refused, code=code, **fallback))
 
     def run(self) -> List[Rule]:
         for expose in self.exposes:
@@ -302,6 +318,7 @@ class _Compiler:
                     Rule(
                         status=UNSUPPORTED,
                         reason="the entry has no form, or two (check, derive or dependency)",
+                        code=CODE_UNSUPPORTED,
                         **fallback,
                     )
                 )
@@ -469,7 +486,7 @@ class _Compiler:
             dialect = self.dialect_of(expose)
         except _Refused:
             # No SQL for the platform: the pattern alone still serves a regex consumer (ODCS).
-            return Rule(status=EXECUTABLE, pattern=pattern, **fallback)
+            return Rule(status=EXECUTABLE, pattern=pattern, code=CODE_NO_DIALECT, **fallback)
         query = _RowQuery(self, expose, dialect)
         column = query.column(None, fallback["column"])
         return Rule(
@@ -497,7 +514,7 @@ class _Compiler:
         self, expose: Expose, fallback: Dict[str, Any], block: Mapping[str, Any]
     ) -> Rule:
         if fallback["band"] is None:
-            return Rule(status=INFORMATIONAL, **fallback)
+            return Rule(status=INFORMATIONAL, code=CODE_INFORMATIONAL, **fallback)
         dialect = self.dialect_of(expose)
         query = _RowQuery(self, expose, dialect)
         name = fallback["column"]
@@ -614,6 +631,7 @@ class _Compiler:
                         description=f"{name} carries the attribute {attribute}",
                         status=UNSUPPORTED,
                         reason=reason,
+                        code=CODE_REFUSED,
                     )
                 )
 

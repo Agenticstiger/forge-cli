@@ -22,13 +22,13 @@ to this module, is the conformance suite that forge-cli and flux-expr/2 both run
   DB-API connection the caller holds and says whether each rule's band holds.
 
 Standard library only, and never imported by ``fluid --help``. The two rules functions
-live in :mod:`fluid_build.data_rules`; the two names here import them on the first call, so
+live in ``fluid_build.data_rules`` (private modules); the two names here import them on the call, so
 importing the language alone does not load the rules compiler.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from ._canonical import canonical, quote_name, quote_string
 from ._checker import (
@@ -66,12 +66,22 @@ from ._render import (
 from ._render_cel import CelUntranslatable, render_cel
 from ._types import AS_OF, BY_ENTITY, Column, ColumnType, Link, Model, SqlType, column_type
 
-if TYPE_CHECKING:
-    from ..data_rules._compile import Rule
 
+def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) -> List[Any]:
+    """Compile ``contract``'s rules about valid data into one ``Rule`` each, in contract order.
 
-def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) -> List[Rule]:
-    """Compile ``contract``'s rules about valid data (:func:`fluid_build.data_rules.compile_rules`).
+    ``contract`` is a contract mapping; a contract below ``fluidVersion`` 0.7.7, or with no
+    rules, gives ``[]``. ``dialect`` (one of :data:`DIALECTS`) renders every rule for that
+    engine and raises :class:`ValueError` for any other name; without it each rule is written
+    in the dialect of its expose's platform, and each expose is read as a table named by its
+    ``exposeId``, so the connection that runs the SQL must speak that dialect.
+
+    A ``Rule`` (``fluid_build.data_rules._compile.Rule``, an immutable dataclass) carries ``id``,
+    ``kind``, ``expose``, ``status`` (``executable``, ``informational`` or ``unsupported``),
+    ``reason`` and ``code`` (why a rule has no SQL), ``severity``, ``band`` (operator, value,
+    unit), ``column``, ``dialect`` and ``counts``, a function from a table renderer to the SQL
+    that counts the rule's covered and violating rows. Every declared rule is returned, also
+    one that has no SQL.
 
     The compiler is imported on the call, so importing this package does not load it.
     """
@@ -83,7 +93,30 @@ def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) ->
 def judge_rules(
     connection: Any, contract: Mapping[str, Any], dialect: Optional[str] = None
 ) -> Dict[str, Dict[str, Any]]:
-    """Run ``contract``'s rules on ``connection`` (:func:`fluid_build.data_rules.judge_rules`).
+    """Run ``contract``'s rules on ``connection`` and say whether each rule's band holds.
+
+    ``connection`` is a DB-API connection (``cursor()`` with ``execute`` and ``fetchall``);
+    forge imports no driver. It must speak the dialect the rules are written in: ``dialect``
+    when given, else each expose's platform dialect. Each expose is read as a table named by
+    its ``exposeId``. One cursor serves every rule and is closed at the end; a connection with
+    no ``cursor`` (one that executes itself) is used as it is and left open.
+
+    Returns one entry per rule :func:`compile_rules` returns, in compile order. A judged rule
+    is ``{"covered": int, "violating": int, "holds": bool}``. A rule that cannot be judged is
+    ``{"covered": None, "violating": None, "holds": None, "skipped": <code>}`` with a code of
+    ``duplicate-id``, ``refused-by-validator``, ``no-dialect``, ``informational`` or
+    ``unsupported``, so ``all(v["holds"] for v in result.values())`` is false whenever
+    anything was skipped. A contract below ``fluidVersion`` 0.7.7, or with no rules, returns
+    ``{}``, the only empty result.
+
+    A key is the rule's id when no other rule has it, and ``"<expose>:<id>"`` when another
+    rule has the same id or when the id spells another rule's key. When the same id appears
+    twice in one expose its key has one skipped entry (``duplicate-id``) and none of those
+    rules is judged.
+
+    Raises :class:`ValueError` before any query runs for a ``dialect`` that is not one of
+    :data:`DIALECTS`, an ``exposeId`` the engine cannot name, and a band with no exact SQL
+    (naming the rule), and :class:`ValueError` naming the rule for a malformed result row.
 
     The judge is imported on the call, so importing this package does not load it.
     """
