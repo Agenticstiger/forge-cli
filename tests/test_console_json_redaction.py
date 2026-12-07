@@ -148,6 +148,16 @@ def test_a_value_that_holds_escaped_white_space_is_masked_whole(white_space):
     assert "SE" + "CRET" not in _emit(document)
 
 
+def test_a_credential_key_after_a_string_that_holds_a_quote_and_a_colon_is_masked():
+    # The expression the walk replaced lost its place at the closing quote of "a" here, read the
+    # next string as a key, and left the value of "password" as it was.
+    document = '["a", ": ", 1, {"password": "x"}]'
+
+    parsed = json.loads(_emit(document))
+
+    assert parsed[3]["password"] == "***REDACTED***"
+
+
 def test_a_document_written_with_its_characters_keeps_them():
     document = json.dumps({"text": "café password=hunter2"}, indent=2, ensure_ascii=False)
 
