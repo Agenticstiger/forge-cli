@@ -337,3 +337,40 @@ class TestShiftedDateRange:
         assert "loans.borrowed_on" in shown and "out of range" in shown
         assert "9999" not in shown and "10000" not in shown
         assert not (tmp_path / out / "loans.parquet").exists()
+
+
+class TestAnExposeTheCommandCannotPlan:
+    def test_an_integer_exposeid_with_a_scale_rule_refuses_and_writes_nothing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        doc = {
+            "fluidVersion": "0.7.7",
+            "kind": "DataProduct",
+            "id": "library.loans",
+            "name": "Loans",
+            "exposes": [
+                {
+                    "exposeId": 7,
+                    "kind": "table",
+                    "binding": {
+                        "platform": "local",
+                        "format": "parquet",
+                        "location": {"path": "./out/loans.parquet"},
+                    },
+                    "policy": {"privacy": {"masking": [{"column": "fee", "strategy": "scale"}]}},
+                    "contract": {"schema": [{"name": "fee", "type": "DECIMAL(10,2)"}]},
+                }
+            ],
+        }
+        (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+        (tmp_path / "records").mkdir()
+        con = duckdb.connect()
+        con.execute("CREATE TABLE t AS SELECT 1.50::DECIMAL(10,2) AS fee")
+        con.execute(
+            f"COPY t TO '{(tmp_path / 'records' / '7.parquet').as_posix()}' (FORMAT parquet)"
+        )
+        con.close()
+        assert _mask("--expose", "7") != 0
+        assert "distortion plan" in capsys.readouterr().out
+        assert not (tmp_path / "masked" / "7.parquet").exists()

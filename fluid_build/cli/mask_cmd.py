@@ -188,6 +188,7 @@ def _mask(
         LandingMasker,
         MaskingPolicyError,
         masking_rules,
+        require_distortion_planned,
     )
     from fluid_build.data_rules import _compile
     from fluid_build.distortion._apply import DistortionPlan, measure_rule, safe_message
@@ -225,6 +226,7 @@ def _mask(
         for expose_id in needed:
             masker = LandingMasker.for_expose(exposes[expose_id])
             if masker is not None:
+                require_distortion_planned(masker.rules, plan, expose_id)
                 maskers[expose_id] = masker
     except (DistortionError, MaskingPolicyError) as exc:
         raise _refusal("mask_rule_refused", str(exc)) from None

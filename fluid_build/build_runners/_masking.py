@@ -933,6 +933,8 @@ class LandingMasker:
         plan = _distortion_plan(contract, _expose_label(expose), env) if contract else None
         if plan is not None and not plan.applies_to(_expose_label(expose)):
             plan = None
+        if contract:
+            require_distortion_planned(rules, plan, _expose_label(expose))
         if not rules and plan is None:
             return None
         if cursor_field and plan is not None:
@@ -1108,6 +1110,29 @@ class LandingMasker:
             for column, (kind, label) in self._plan.columns(self.expose_id).items():
                 columns.setdefault(column, {"strategy": kind, "family": label})
         return {"applied": "at_landing", "expose": self.expose_id, "columns": columns}
+
+
+def require_distortion_planned(rules: Sequence[MaskingRule], plan: Any, label: str) -> None:
+    """Refuse a distortion rule the ``plan`` does not carry for expose ``label``.
+
+    The plan is read by a string ``exposeId``; an expose spelled another way (an ``id``, a
+    number) gets none, and its scale, shift or permute rules would be skipped with the source
+    values landed. A landing never goes on without every one of them in its plan.
+    """
+    distorting = [r for r in rules if r.distorting]
+    if not distorting:
+        return
+    planned = plan.columns(label) if plan is not None else {}
+    for rule in distorting:
+        if _nfc_name(rule.column) not in planned:
+            raise MaskingPolicyError(
+                f"exposes[{label}].policy.privacy.masking: the {rule.strategy} rule on column "
+                f"{rule.column!r} has no place in the distortion plan, so it would not be "
+                "applied. The expose needs a string `exposeId` (an `id` or a number is not "
+                "read); nothing was landed.",
+                column=rule.column,
+                strategy=rule.strategy,
+            )
 
 
 def _nfc_name(name: str) -> str:
