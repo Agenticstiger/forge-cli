@@ -662,6 +662,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract's directory, a bundle's root, or the repository for a hybrid-reference build, never a
   repository that holds your home directory. A committed link to a profile elsewhere is refused
   before dbt starts, with the fix: keep the profile in the project, or export `DBT_PROFILES_DIR`.
+- A masking distortion refuses, before any write, a copy of one fact that does not move with its
+  original (a relationship's shared column, key pair or `asOf` column, or a shared attribute), a
+  landing whose rule reads another expose through a literal (`fluid mask` measures it), a dead-letter
+  row it cannot distort, and a shifted date outside years 1 to 9999. `fluid validate` reports a
+  distortion band that narrows the default one. `fluid verify` reports a masking dimension of only
+  `scale` and `shift` columns as not checkable from the data instead of a pass. A backslash in
+  `fluid mask --out` is a separator, and an unreadable input gives a message without engine text.
 
 ### Upgrade notes
 
