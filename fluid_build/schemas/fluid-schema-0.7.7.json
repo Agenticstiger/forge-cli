@@ -2376,7 +2376,7 @@
           "properties": {
             "masking": {
               "type": "array",
-              "description": "Columns to treat before they land. The DuckDB acquisition runner rewrites each named column inside the write, so the file, S3 object or BigQuery load and the DLQ receive the treated value; quality gates judge the source value first. A treated column lands as a string, so declare it with a string type (string, or VARCHAR under a schemaPolicy that compares source type names). A rule the build cannot apply (an unset salt or key, k_anonymity, a column the stream lacks, a non-string declared type, the incremental cursor) refuses the build rather than landing the column untreated. fluid verify checks every non-null value of a masked column for its strategy's shape, on a local file and, through Athena, on an S3+Glue table. The MCP output-port gateway drops masked columns from what it serves.",
+              "description": "Columns to treat before they land. The DuckDB acquisition runner rewrites each named column inside the write, so the file, S3 object or BigQuery load and the DLQ receive the treated value; quality gates judge the source value first. A string strategy (hash, mask, tokenize, encrypt) lands a string, so declare the column with a string type (string, or VARCHAR under a schemaPolicy that compares source type names); a distortion (scale, shift, permute) keeps the column's type and the contract's rules about valid data. A rule the build cannot apply (an unset salt or key, k_anonymity, a column the stream lacks, a non-string declared type, the incremental cursor) refuses the build rather than landing the column untreated. fluid verify checks every non-null value of a column treated by mask, hash, tokenize or encrypt for its strategy's shape, and the values of a permute column against its declared levels, on a local file and, through Athena, on an S3+Glue table; a scale or shift column leaves no value shape, so verify reports it as not checkable from the data (the run record of the landing says whether it was applied), and --strict fails on it. The MCP output-port gateway drops every column a masking rule names, whatever its strategy, from what it serves.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2390,13 +2390,16 @@
                   },
                   "strategy": {
                     "type": "string",
-                    "description": "hash: lowercase hex SHA-256 of salt || value, deterministic so joins work (64 hex characters). mask: every character but the first params.keepFirst and the last params.keepLast replaced by '*', length preserved. tokenize: HMAC-SHA256 token, 32 hex characters, the token the tokenize_pii preLand hook makes. encrypt: AES-GCM, written as 'aesgcm:v1:' + base64url(nonce || ciphertext || tag) with the column name as associated data; reversible with the key, not deterministic. k_anonymity: accepted by the schema but refused at landing: it is a property of a whole table over its quasi-identifiers, not of one value.",
+                    "description": "hash: lowercase hex SHA-256 of salt || value, deterministic so joins work (64 hex characters). mask: every character but the first params.keepFirst and the last params.keepLast replaced by '*', length preserved. tokenize: HMAC-SHA256 token, 32 hex characters, the token the tokenize_pii preLand hook makes. encrypt: AES-GCM, written as 'aesgcm:v1:' + base64url(nonce || ciphertext || tag) with the column name as associated data; reversible with the key, not deterministic. k_anonymity: accepted by the schema but refused at landing: it is a property of a whole table over its quasi-identifiers, not of one value. scale: a number (an integer, a decimal of at most 28 digits or a float) multiplied by a factor drawn from the secret, which moves it by 5 % to 15 % before rounding to the column's scale; a value whose change is below the column's rounding unit stays as it is (small integers); the type is kept. Threat model: this protects against casual reading, not against analysis of structured data. Whole-thousand values reveal the factor, and every ratio within a family survives; a contributorKey and a wider band make it stronger. shift: a date or a timestamp without a time zone moved by a number of whole days drawn from the secret (a timestamp with a time zone is refused: its local clock would show the offset); when any date or timestamp column of an expose is shifted, every one of that expose is, by the same offset (a contributor's own offset with policy.privacy.contributorKey); the type is kept. Threat model: this protects against casual reading, not against analysis of structured data. Calendar patterns (month ends, business days) reveal the offset, and every interval within an expose survives; a contributorKey and a wider band make it stronger. permute: the column's declared levels (an enum type's or a validationRules enum's) relabelled by a permutation drawn from the secret; the type is kept. Threat model: this protects against casual reading, not against analysis of structured data. Level frequencies survive, so the frequency rank inverts it; a permute has no band and no contributor key, so it is no stronger than its levels are many and evenly used. Each distortion is keyed by a secret read from params.secretEnv or params.secretKeyring, shares one parameter with the columns the contract's rules relate to it (its family, or the one params.family names), and recomputes the derived columns and summaries it forces. Nothing records a parameter: a run records the strategy, the column and the family. Every parameter is drawn from the secret and the product id: the id is NFC-normalised, a distortion refuses a contract whose id is missing, empty or not a string, changing the id's case or spelling re-keys every parameter, and two products that state the same id share their parameters by design.",
                     "enum": [
                       "mask",
                       "hash",
                       "tokenize",
                       "encrypt",
-                      "k_anonymity"
+                      "k_anonymity",
+                      "scale",
+                      "shift",
+                      "permute"
                     ]
                   },
                   "params": {
@@ -2428,6 +2431,50 @@
                         "maximum": 64,
                         "default": 4,
                         "description": "NEW in v0.7.6: mask only. Trailing characters left as they are, so +46701234567 lands as ********4567. A value no longer than keepFirst + keepLast is masked entirely."
+                      },
+                      "family": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+                        "description": "scale, shift and permute only. A name that gives the columns carrying it one parameter, where no rule relates them. Columns the contract's rules relate already share one; two names in one such family are refused. Name the family to keep its parameters across edits of the contract: a family left unnamed takes its key from its smallest distorted column, which a rule added or removed elsewhere can change."
+                      },
+                      "secretEnv": {
+                        "type": "string",
+                        "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
+                        "default": "FLUID_DISTORTION_SECRET",
+                        "description": "scale, shift and permute only. The environment variable holding the secret, at least 32 bytes. Unset, empty or too short, the run is refused. Not with secretKeyring."
+                      },
+                      "secretKeyring": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+                        "description": "scale, shift and permute only. The name of an entry of the fluid-cli OS keyring service that holds the secret. Not with secretEnv."
+                      },
+                      "minPercent": {
+                        "type": "number",
+                        "minimum": 5,
+                        "maximum": 99,
+                        "default": 5,
+                        "description": "scale only. The least a value moves, in percent. The band may widen and never narrow: this is at least 5, maxPercent is at least 15, and maxPercent minus minPercent is at least 10 percentage points."
+                      },
+                      "maxPercent": {
+                        "type": "number",
+                        "minimum": 15,
+                        "exclusiveMaximum": 100,
+                        "default": 15,
+                        "description": "scale only. The most a value moves, in percent. The band may widen and never narrow: this is at least 15, and maxPercent minus minPercent is at least 10 percentage points."
+                      },
+                      "minDays": {
+                        "type": "integer",
+                        "minimum": 3,
+                        "maximum": 3649,
+                        "default": 3,
+                        "description": "shift only. The fewest days a date moves. The band may widen and never narrow: this is at least 3, maxDays is at least 60, and maxDays minus minDays is at least 57 days."
+                      },
+                      "maxDays": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 3650,
+                        "default": 60,
+                        "description": "shift only. The most days a date moves. The band may widen and never narrow: this is at least 60, and maxDays minus minDays is at least 57 days."
                       }
                     }
                   },
@@ -2440,6 +2487,16 @@
                     "description": "Privacy masking rule labels."
                   }
                 }
+              }
+            },
+            "contributorKey": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "description": "Columns of this expose that name the party a record belongs to. A scale rule draws one factor per contributor and a shift rule one offset per contributor, so every record of a contributor moves the same way and its trend over time survives while its level is hidden.",
+              "items": {
+                "type": "string"
               }
             },
             "rowLevelPolicy": {

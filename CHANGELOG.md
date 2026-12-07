@@ -9,6 +9,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
+  a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
+  moves a date or a timestamp without a time zone by a whole number of days, and a `permute`
+  rule relabels the
+  declared levels of a column. The secret is read from the variable `params.secretEnv` names
+  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
+  never from the contract. The secret must be at least 32 bytes and is stretched with scrypt
+  before any parameter is derived; the scrypt step sees the secret alone. The contract's product
+  `id` enters the key of every family, named or derived, and the contributor parts, so two
+  products with different ids that share a secret draw different parameters. A distortion refuses,
+  before any read or write, a contract whose `id` is missing, empty or not a string. The id is
+  NFC-normalised; changing its case or spelling re-keys every parameter, and two products that
+  state the same id share their parameters by design. Columns the contract's rules relate share one parameter, so a
+  derived total still follows its inputs, a summary still sums its rows and every date order
+  holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
+  gives every contributor its own factor. The DuckDB runner applies the rules at landing and
+  refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
+  applies every masking rule to records already held, measures the contract's rules before and
+  after, refuses the write naming a rule that held and now fails, and writes
+  `masking.json`. `fluid verify` counts the values of a `permute` column that are not a
+  declared level. A run records the strategy,
+  the column and the family, never a factor, an offset, a permutation or the secret.
+  By default a `scale` factor moves a value by 5 % to 15 % before rounding, and a value whose
+  change is below the column's rounding unit stays as it is (small integers); every `shift` date
+  moves by 3 to 60 days. When any date or timestamp column of an expose is shifted, every one
+  of that expose is, by the same offset (with `contributorKey`, a contributor's own offset). A
+  column a `derive` or an equality `check` (`column = expression`) ties to a distorted one is
+  recomputed from the distorted inputs; a `check`, `when` or summary `filter` that relates a
+  distorted column to another column of its class that is neither distorted nor recomputed
+  refuses the run before any write, and so does a `permute` column a rule compares by order or
+  with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
+  and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
+  columns of one family state one band. A percentage has at most seven decimal places,
+  since a factor is held to nine; a finer bound is refused. A family left without `params.family` takes its key
+  from its smallest distorted column, so `fluid validate` warns once per such rule: name the
+  family to keep its parameters across edits of the contract. A landing reads the secret of and
+  plans only the families that touch the expose it writes, measures the expose's own rules on
+  the source and on the distorted records before the first file is written, fails the run when
+  a row bound for the dead-letter queue cannot be distorted, and never puts an engine message
+  that could hold a distorted value in the run record. A landing with several streams describes
+  every stream before the first one lands, so a column a rule cannot take refuses the run
+  before any file is written. `fluid mask` writes every expose a distortion forces it to write
+  (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
+  lists every rule it applied and, per scaled column, how many non-null values came back
+  unchanged (a count only), and lists the rules it could not measure with their reason.
+  `fluid verify` reports `scale` and `shift` columns as not checkable from the data, and under
+  `--strict` a `permute` column that passes its level check too (a file that was never masked
+  holds only declared levels). A `permute` is never the identity: a draw that leaves every level
+  where it was is replaced by the next draw, and a column with fewer than three levels (or an
+  enum that reads as different lists at commas and at pipes) is refused, since two levels have
+  one permutation that moves both and it is known without the secret. A run record carries the
+  `masking` section only when masked output was written (masked files or masked dead-letter
+  rows), also for a run that then failed, and not for a landing refused before any write. The
+  redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
+  YAML and mappings.
+  These strategies protect against casual reading, not against analysis of structured data:
+  each family holds one keyed constant, so values in whole thousands reveal a `scale` factor,
+  calendar patterns (month ends, business days) reveal a `shift` offset, and level frequencies
+  invert a `permute`. A `policy.privacy.contributorKey` and a wider band make `scale` and `shift`
+  stronger; a `permute` has neither. The
+  schema descriptions say so, and `fluid validate` notes it once for each expose that carries one.
+  A `permute` on a column with fewer than three declared levels is refused by the plan and by
+  the landing, and the message names the column and never a level; `fluid validate` shows a note
+  for it ahead of the run, naming the column. Both are notes: `--strict` does not count them.
+  A build of a contract whose `id` is not a string writes no run record, instead of a traceback.
+  The CLI's schema check rejects such an id before a run, so only a runner called directly meets it.
+  The `masking` schema description and the MCP output-port gateway's docstring now say what the
+  code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
+  and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
+  data (nor, under `--strict`, show that a `permute` was applied); the gateway drops every column a masking rule names, whatever its strategy.
 - **A contract can state its own version.** A root `version` (a semantic version) names the
   contract as a whole; each expose keeps its own. It is part of the 0.7.7 preview schema, so a
   0.7.6 contract that sets it is told to declare 0.7.7. The validation report and the ODPS,
@@ -36,6 +106,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rule. Forge imports no database driver for it. `import fluid_build.fluid_sql` and both
   functions load the standard library only (PyYAML now loads when the build manifest is first
   read), and an import contract keeps it that way.
+
+### Known limits
+
+- `fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute`
+  rule, because the data alone cannot show the rule was applied. A follow-up will bind the run
+  record to the digest of the output file.
+
+### Security
+
+- A masking distortion refuses, before any write, a copy of one fact that does not move with its
+  original or holds another kind of value (a relationship's shared column, key pair or `asOf`
+  column, or a shared attribute), a landing whose rule reads another expose and is not a plain
+  column set against a plain column of one family (`fluid mask` measures it), a scaled pair
+  compared other than by `<=`, `>=` or `=` or declared with two types, a column recomputed from a
+  distorted one set against a column that does not move, a dead-letter row it cannot distort, a
+  shifted date outside years 1 to 9999, and a `shift` of a timestamp with a time zone (its local
+  clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
+  band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
+  and `shift` columns as not checkable from the data instead of a pass, counts such an expose
+  apart from a match, and its summary says the other checks passed and masking is not
+  checkable. Under `--strict` (or `--fail-on-warning`) a rule that is not checkable fails the
+  run, since a file that was never masked passes it: that holds for `scale`, `shift` and
+  `permute` alike (a `permute` column that passes its level check counts the same way, and its
+  masking line says so). `--warn-only` downgrades that to a warning, and it downgrades the
+  other gates too (drift, freshness, reconcile), not the masking gate alone.
+  A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
+  without engine text. A rule over an expose a distortion touches that the contract SQL cannot
+  parse (for example a derived column using a function the dialect lacks) is refused, naming the
+  expose and the rule, before any read or write, instead of releasing the derived column unmoved
+  beside the column it is derived from.
 
 ### Changed
 

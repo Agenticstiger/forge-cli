@@ -59,7 +59,9 @@ _CREDENTIAL_KEY_WORDS = (
     r"routing[_-]?key|integration[_-]?key|genie[_-]?key|"
     # the short spelling of a password, and the keys that sign (``pwd`` is a dict-key name only:
     # as an assignment it would eat the text after ``MYSQL_PWD=<value>``)
-    r"passwd|signing[_-]?key|hmac[_-]?key"
+    r"passwd|signing[_-]?key|hmac[_-]?key|"
+    # the secret a keyed distortion (scale, shift, permute) draws its parameters from
+    r"distortion[_-]?key"
 )
 
 _REDACTED = "***REDACTED***"
@@ -87,6 +89,8 @@ _SENSITIVE_KEY_PARTS = (
     "connection_string",
     "connection_url",
     "credential",
+    "distortion_key",
+    "distortionkey",
     "hmac_key",
     "hmackey",
     # Opsgenie's key, and the camelCase spellings of PagerDuty's two (a JSON body's

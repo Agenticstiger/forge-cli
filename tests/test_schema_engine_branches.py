@@ -3,6 +3,12 @@
 
 """Branch-coverage tests for fluid_build.policy.schema_engine"""
 
+import json
+from pathlib import Path
+
+import pytest
+
+import fluid_build
 from fluid_build.policy.schema_engine import (
     PolicyCategory,
     PolicyEnforcementResult,
@@ -384,6 +390,45 @@ class TestSchemaBasedPolicyEngine:
         engine = SchemaBasedPolicyEngine(contract)
         engine._enforce_access_control_policies()
         assert any("Invalid masking" in v.message for v in engine.result.violations)
+
+    @pytest.mark.parametrize("strategy", ["scale", "shift", "permute"])
+    def test_distortion_strategies_are_valid(self, strategy):
+        contract = self._make_contract(
+            exposes=[
+                {
+                    "exposeId": "e1",
+                    "contract": {"schema": []},
+                    "policy": {
+                        "privacy": {"masking": [{"column": "amount", "strategy": strategy}]},
+                        "authz": {},
+                    },
+                }
+            ]
+        )
+        engine = SchemaBasedPolicyEngine(contract)
+        engine._enforce_access_control_policies()
+        assert not any("Invalid masking" in v.message for v in engine.result.violations)
+
+    def test_every_schema_masking_strategy_is_valid(self):
+        schemas = Path(fluid_build.__file__).parent / "schemas"
+        found = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                strategy = node.get("properties", {}).get("strategy")
+                if isinstance(strategy, dict) and "k_anonymity" in strategy.get("enum", []):
+                    found.append(set(strategy["enum"]))
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        for path in sorted(schemas.glob("fluid-schema-*.json")):
+            walk(json.loads(path.read_text(encoding="utf-8")))
+        assert any("scale" in enum for enum in found)
+        for enum in found:
+            assert enum <= set(SchemaBasedPolicyEngine.MASKING_STRATEGIES)
 
     # -- Data quality policies --
 

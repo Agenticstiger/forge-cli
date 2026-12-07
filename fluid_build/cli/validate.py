@@ -1412,6 +1412,10 @@ def _run_contract_rules(
 
         # --- The owner's privacy rules for a release (0.7.7) ------------------
         _privacy_check(validation_result, contract, args, logger)
+        _distortion_family_check(validation_result, contract)
+        _distortion_threat_check(validation_result, contract)
+        _distortion_levels_check(validation_result, contract)
+        _distortion_rule_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
@@ -1473,6 +1477,150 @@ def _privacy_check(
         validation_result.is_valid = False
         if args.verbose:
             info(logger, f"Privacy policy check failed: {type(exc).__name__}")
+
+
+def _distortion_family_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """One warning for each ``scale``, ``shift`` or ``permute`` rule that names no family.
+
+    A family left unnamed takes its key from its smallest distorted column, so a rule added or
+    removed elsewhere can re-key the release. Read from the raw contract: no masking import.
+    """
+    warnings: List[str] = []
+    for expose in _dict_exposes(contract):
+        for rule in _masking_rule_list(expose):
+            if not isinstance(rule, dict) or rule.get("strategy") not in _DISTORTIONS:
+                continue
+            params = rule.get("params")
+            if not (isinstance(params, dict) and params.get("family")):
+                warnings.append(
+                    f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
+                    f"{rule.get('column')} ({rule.get('strategy')}) names no params.family; "
+                    "name the family to keep its parameters across edits of the contract"
+                )
+    if warnings:
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_privacy",
+            [],
+            warnings,
+            [],
+            anchor="exposes",
+        )
+
+
+def _distortion_threat_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """One note for each expose that carries a ``scale``, ``shift`` or ``permute`` rule.
+
+    These strategies keep one keyed constant per family, so they protect against casual reading
+    and not against analysis of structured data. The contract is right as written, so this is a
+    note and ``--strict`` does not fail on it. Read from the raw contract: no masking import.
+    """
+    notes: List[str] = []
+    for expose in _dict_exposes(contract):
+        strategies = sorted(
+            {
+                str(rule.get("strategy"))
+                for rule in _masking_rule_list(expose)
+                if isinstance(rule, dict) and rule.get("strategy") in _DISTORTIONS
+            }
+        )
+        if strategies:
+            notes.append(
+                f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
+                f"{', '.join(strategies)} protects against casual reading, not against analysis "
+                "of structured data: values in whole thousands reveal a scale factor, calendar "
+                "patterns reveal a shift, and level frequencies invert a permute; a "
+                "contributorKey and a wider band make scale and shift stronger, and permute "
+                "has neither"
+            )
+    if notes:
+        _add_findings(
+            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+        )
+
+
+def _distortion_levels_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """One note for each ``permute`` rule on a column with fewer than three declared levels.
+
+    A landing refuses such a column (two levels have one permutation that moves both), so the
+    note names the column and says why. A note, not a warning: ``--strict`` does not fail on
+    it. It never names a level.
+    """
+    notes: List[str] = []
+    try:
+        from fluid_build.data_rules import _model
+        from fluid_build.distortion._apply import declared_levels
+
+        by_id = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
+    except Exception:  # noqa: BLE001 - a contract that cannot be read is reported elsewhere
+        return
+    for expose in _dict_exposes(contract):
+        found = by_id.get(expose.get("exposeId"))
+        if found is None:
+            continue
+        for rule in _masking_rule_list(expose):
+            if not isinstance(rule, dict) or rule.get("strategy") != "permute":
+                continue
+            column = rule.get("column")
+            if not isinstance(column, str):
+                continue
+            try:
+                count = len(declared_levels(found, column))
+            except Exception:  # noqa: BLE001 - the landing reports what it cannot read
+                continue
+            if count < 3:
+                notes.append(
+                    f"exposes[{expose.get('exposeId')}].policy.privacy.masking: permute on "
+                    f"column {column} has fewer than three declared levels, so a landing "
+                    "refuses it: a permutation of two levels has one form that moves both, "
+                    "known without the secret"
+                )
+    if notes:
+        _add_findings(
+            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+        )
+
+
+_DISTORTIONS = ("scale", "shift", "permute")
+
+
+def _dict_exposes(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The contract's exposes that are mappings; a malformed ``exposes`` is a schema error
+    reported elsewhere, never a traceback here."""
+    exposes = contract.get("exposes")
+    return [e for e in exposes if isinstance(e, dict)] if isinstance(exposes, list) else []
+
+
+def _masking_rule_list(expose: Dict[str, Any]) -> List[Any]:
+    """The expose's ``policy.privacy.masking`` list, or ``[]`` when any level is not the shape
+    the schema asks for."""
+    policy = expose.get("policy")
+    privacy = policy.get("privacy") if isinstance(policy, dict) else None
+    rules = privacy.get("masking") if isinstance(privacy, dict) else None
+    return rules if isinstance(rules, list) else []
+
+
+def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """An error for each ``scale``, ``shift`` or ``permute`` rule a landing would refuse as
+    written: a band that narrows the default one, a bound out of range, a secret named
+    wrongly. Each rule is read by the parser the landing uses, one at a time."""
+    from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
+
+    errors: List[str] = []
+    for expose in _dict_exposes(contract):
+        for rule in _masking_rule_list(expose):
+            if not isinstance(rule, dict) or rule.get("strategy") not in _DISTORTIONS:
+                continue
+            single = {**expose, "policy": {"privacy": {"masking": [rule]}}}
+            try:
+                masking_rules(single)
+            except MaskingPolicyError as exc:
+                errors.append(str(exc))
+    if errors:
+        _add_findings(
+            validation_result, contract, "contract_privacy", errors, [], [], anchor="exposes"
+        )
 
 
 def _privacy_tie_notes(contract: Dict[str, Any]) -> List[str]:

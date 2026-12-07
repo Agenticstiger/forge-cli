@@ -142,7 +142,7 @@ def add_data_dimensions(
     into an error.
     """
     from fluid_build.cli._verify_athena import _landed_rows, _row_count_dimension
-    from fluid_build.cli._verify_masking import bigquery_plan, severity_problem
+    from fluid_build.cli._verify_masking import bigquery_plan, note_unchecked, severity_problem
 
     table_id = str(result["table_id"])
     expose_id = str(expose.get("exposeId") or expose.get("id") or "")
@@ -188,7 +188,9 @@ def add_data_dimensions(
     masking_problem = severity_problem(masking)
     if masking_problem is not None:
         problems.append(masking_problem)
-    result["severity"] = _escalate(dict(result.get("severity") or {}), problems, row_count)
+    result["severity"] = note_unchecked(
+        _escalate(dict(result.get("severity") or {}), problems, row_count), masking
+    )
     if problems:
         result["status"] = "mismatch"
     metadata = result.setdefault("metadata", {})

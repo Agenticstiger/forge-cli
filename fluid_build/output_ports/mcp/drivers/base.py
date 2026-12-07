@@ -611,11 +611,13 @@ class EngineDriver(ABC):
         serving (Phase-3 OAuth lands that), so the safe default is
         the union of all denials.
 
-        Privacy ``masking`` rules with strategy ``mask`` / ``hash`` /
-        ``tokenize`` / ``encrypt`` likewise drop the column today;
-        Phase-2 will render the actual masking expression in the
-        engine. This is safer than returning the raw value with a
-        comment-only mask annotation.
+        Every column a privacy ``masking`` rule names is dropped the
+        same way, whatever the strategy (``mask`` / ``hash`` /
+        ``tokenize`` / ``encrypt``, and also ``scale`` / ``shift`` /
+        ``permute``, which are applied at landing and do not stop the
+        gateway from dropping the column); Phase-2 will render the
+        actual masking expression in the engine. This is safer than
+        returning the raw value with a comment-only mask annotation.
         """
         restricted: Set[str] = set()
         policy = expose.get("policy") or {}
