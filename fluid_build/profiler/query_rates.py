@@ -546,6 +546,11 @@ def _named_withheld(
         for kind, text in (("query", query.sql), ("view", query.unit_sql)):
             if text is not None and (plan.reason or "").startswith(_CHECK_REFUSES[kind]):
                 reason = _withheld_read(kind, text, declared, withheld)
+        pair = (query.table or "", query.group_by or "")
+        grouped = (plan.reason or "").startswith("its groupBy ")
+        if reason is None and grouped and pair in withheld and query.group_by is not None:
+            # the column the query groups by is withheld, so the planned schema holds no such column
+            reason = f"its groupBy {pair[1]} is {pair[0]}.{pair[1]}: {withheld[pair]}"
         named.append(plan if reason is None else replace(plan, reason=reason))
     return tuple(named)
 

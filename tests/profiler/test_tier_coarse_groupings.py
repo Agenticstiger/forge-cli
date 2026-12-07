@@ -335,3 +335,14 @@ def test_a_calendar_and_a_date_pair_are_matched_on_their_columns_not_on_a_key_or
         with pytest.raises(conf.ConfidentialityError):
             conf.check_coarse(sensitive_document, held, conf.DEFAULT_COARSENING, {})
 
+
+def test_a_query_whose_only_sensitive_use_is_its_group_by_is_named_with_the_coarse_reason(tmp_path):
+    result = _gym.profile(
+        _gym.contract(),
+        _gym.write(tmp_path),
+        request=_request("SELECT region FROM dues", "club"),
+    )
+    (named,) = [why for what, why in result.not_measured if what.startswith("query")]
+    assert asked_for.COARSE_FACT in named
+    assert "dues.club" in named
+    assert "is not a column" not in named
