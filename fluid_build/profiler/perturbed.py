@@ -27,8 +27,13 @@ cells, each group's mean as the registry spells a mean, from the released sum an
 measured one. None of the cells is withheld, so secondary suppression does not run on the
 grouping.
 
-**When it does not apply.** The column is written as it is without the opt-in, byte for byte, and
-the profile names the column and the reason (never a value), whenever:
+**When it does not apply.** The column is not perturbed, and every figure of it that states a
+sum is withheld: the ``sum`` metric, the ungrouped mean, every grouped mean (by columns, bins or a
+link, every group) and the monthly period means, as a secondary suppression (``D``). Its counts,
+and every statistic that states no sum, are written as the checks write them, and the profile
+names the column and the reason (never a value). A sum written exactly beside a released run of
+the same records and secret would give back, by difference, what the noise hides, so a fallback
+never states one. It does so whenever:
 
 - a cell is withheld by the output check as small or as holding two values, a contributor total
   is below zero, or the audit fails (:mod:`fluid_build.distortion._cells`);
@@ -42,6 +47,8 @@ the profile names the column and the reason (never a value), whenever:
   binned number's sum, say): only ``O``, ``T``, ``M`` and the complements of a dominated group
   are lifted;
 - the column's type states no scale (a double, a plain decimal), so there is no place to round.
+  This one is written as the checks write it, byte for byte: no run of such a column is ever
+  perturbed, so nothing released stands beside it.
 
 No draw is made again after one fails.
 
@@ -349,22 +356,17 @@ def prepare(
 
 #: The contributor whose key has a null part; every record of it is one unit.
 _NULL_KEY = "\x00null"
-_LEFT_OUT_UNREAD = "rows no group holds cannot be read, so the sum is withheld"
-_NOT_FORMED = (
-    "the cells of the grouping do not add up to the column's total, so the sum is withheld"
-)
-_NO_OWNERS = "the records do not name their contributors and groups, so the sum is withheld"
+_ALL_SUMS = "so every sum of the column is withheld"
+_LEFT_OUT_UNREAD = f"rows no group holds cannot be read, {_ALL_SUMS}"
+_NOT_FORMED = f"the cells of the grouping do not add up to the column's total, {_ALL_SUMS}"
+_NO_OWNERS = f"the records do not name their contributors and groups, {_ALL_SUMS}"
 _CANNOT_STATE = (
-    "a group of the grouping is withheld for a reason other than dominance, so the sum is "
-    "withheld"
+    f"a group of the grouping is withheld for a reason other than dominance, {_ALL_SUMS}"
 )
-_OTHER_GROUPING = "another grouped mean of the column publishes a cell, so the sum is withheld"
-_PERIODS = "the monthly periods publish a sum of the column, so the sum is withheld"
-_HELD_LEVEL = (
-    "a group of the grouping is held back by the level histogram or a query, so the sum is "
-    "withheld"
-)
-_NOT_LIFTED = "the sum is withheld for a reason other than dominance, so it stays withheld"
+_OTHER_GROUPING = f"another grouped mean of the column publishes a cell, {_ALL_SUMS}"
+_PERIODS = f"the monthly periods publish a sum of the column, {_ALL_SUMS}"
+_HELD_LEVEL = f"a group of the grouping is held back by the level histogram or a query, {_ALL_SUMS}"
+_NOT_LIFTED = f"the sum is withheld for a reason other than dominance, {_ALL_SUMS}"
 _NO_SCALE = "the column's type states no scale, so the sum is not perturbed"
 
 
@@ -506,8 +508,8 @@ def apply(
 
     *pending* holds the table's records and their contributors and every declared mean as
     ``(statistic, measured, written entry)``; *table_doc* is the table as the checks wrote it,
-    its periods included. A column that cannot be released so stays as the checks wrote it, and
-    is named in the owners' notes. The counts of withheld statistics in *tally* follow what is
+    its periods included. A column that cannot be released so is not perturbed: every sum of it is
+    withheld (the rest as the checks wrote it), and it is named in the owners' notes. The counts of withheld statistics in *tally* follow what is
     written.
     """
     opt, owners = pending.opt, pending.read.owners
@@ -536,12 +538,16 @@ def _column(
     read, expose_id = pending.read, pending.expose_id
     doc = table_doc["columns"].get(name)
     owners = read.owners
+
+    def fall(reason: str) -> List[Tuple[str, Fraction]]:
+        return _fall_back(owners, doc, table_doc, name, reason, tally)
+
     raw = read.values.get(name)
     if doc is None or doc.get("domain") != "number" or owners is None or raw is None:
         return []
     groups = owners.groups
     if groups is None or len(owners.keys) != len(raw) or len(groups) != len(raw):
-        return _decline(owners, name, _NO_OWNERS)
+        return fall(_NO_OWNERS)
     mine = [each for each in pending.means if each.statistic.column == name]
     named = [each for each in mine if _names_grouping(each, opt.group_by)]
     positions = [at for at, value in enumerate(raw) if value is not None]
@@ -557,25 +563,25 @@ def _column(
     measured_total = sum(exact, Fraction(0))
     formed = sum((sum(t.values(), Fraction(0)) for t in cells.totals), Fraction(0))
     if formed != measured_total:
-        return _decline(owners, name, _NOT_FORMED)
+        return fall(_NOT_FORMED)
     matched = _match(named, cells)
     if matched is None:
-        return _decline(owners, name, _NOT_FORMED)
+        return fall(_NOT_FORMED)
     release = cells.release(opt, rule, opt.scales[name])
     if release.withheld or release.total is None or release.total_audit is None:
-        return _decline(owners, name, release.reason)
+        return fall(release.reason)
     refusal = _gates(doc, table_doc, name, mine, named)
     if refusal is not None:
-        return _decline(owners, name, refusal)
+        return fall(refusal)
     if any(
         group.get("status") not in {*_LIFTED, disclosure.SECONDARY}
         for each in named
         for group in each.entry["groups"]
     ):
-        return _decline(owners, name, _CANNOT_STATE)
+        return fall(_CANNOT_STATE)
     failed = _cells.audit(release.cells, release.total_audit, rule, (), opt.table.hole)
     if failed is not None:
-        return _decline(owners, name, failed)
+        return fall(failed)
     by_name = dict(zip(cells.names, release.values, strict=True))
     return _write(
         expose_id, name, table_doc["columns"][name], matched, by_name, release, measured_total,
@@ -590,7 +596,7 @@ def _gates(
     mine: Sequence[DeclaredMean],
     named: Sequence[DeclaredMean],
 ) -> Optional[str]:
-    """The reason the column must stay as the checks wrote it, from what is written, or ``None``."""
+    """The reason the column must fall back, from what is written, or ``None``."""
     chosen = {id(each) for each in named}
     for each in mine:
         if id(each) in chosen or not _is_grouped(each.statistic):
@@ -657,6 +663,65 @@ def _match(
 def _decline(owners: Any, name: str, reason: str) -> List[Tuple[str, Fraction]]:
     owners.decline(f"{name} cell perturbation", reason)
     return []
+
+
+#: The members of a withheld metric: a published one holds its value besides.
+_WITHHELD_METRIC = frozenset({"definition", "status", "sampleSize", "disclosure"})
+
+
+def _withheld_group(group: Dict[str, Any], tally: "Counter[str]") -> Dict[str, Any]:
+    """A published group as withheld whole (the group alone, no count), its tally moved."""
+    if group.get("status") != disclosure.FREE:
+        return group
+    tally[disclosure.FREE] -= 1
+    tally[disclosure.SECONDARY] += 1
+    return {"group": group.get("group", ""), "status": disclosure.SECONDARY}
+
+
+def _withhold_sums(
+    doc: Dict[str, Any], table_doc: Dict[str, Any], name: str, tally: "Counter[str]"
+) -> None:
+    """Withhold every figure of the column that states a sum of it, as a secondary suppression.
+
+    These are the ``sum`` metric, every mean of the column (the ungrouped one and every grouped
+    one, by columns, bins or a link) and the monthly period means of it. A figure the checks
+    already withheld keeps the status they gave it. Counts and every other statistic of the
+    column stay as the checks wrote them.
+    """
+    written = doc.get("metrics", {}).get("sum")
+    if written is not None and written.get("status") == disclosure.FREE:
+        for member in [each for each in written if each not in _WITHHELD_METRIC]:
+            del written[member]
+        written["status"] = disclosure.SECONDARY
+        tally[disclosure.FREE] -= 1
+        tally[disclosure.SECONDARY] += 1
+    for entry in doc.get("statistics", ()):
+        if entry.get("definition") == "mean/1":
+            entry["groups"] = [_withheld_group(each, tally) for each in entry["groups"]]
+    for period in table_doc.get("periods", ()):
+        for statistic in period.get("statistics", ()):
+            if statistic.get("of") == name:
+                statistic["groups"] = [_withheld_group(each, tally) for each in statistic["groups"]]
+
+
+def _fall_back(
+    owners: Any,
+    doc: Optional[Dict[str, Any]],
+    table_doc: Dict[str, Any],
+    name: str,
+    reason: str,
+    tally: "Counter[str]",
+) -> List[Tuple[str, Fraction]]:
+    """A column that is not perturbed: every sum of it is withheld, and the reason is named.
+
+    The figures the checks wrote for it would differ from a released run's by what the noise
+    adds: a run that fell back and a run that released would then give the column's exact total
+    beside a perturbed one, and the difference of the two is the very thing the noise hides. So a
+    fallback states no sum of the column, whatever made it fall back.
+    """
+    if doc is not None:
+        _withhold_sums(doc, table_doc, name, tally)
+    return _decline(owners, name, reason)
 
 
 def _write(

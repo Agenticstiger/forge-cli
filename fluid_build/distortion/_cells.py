@@ -92,9 +92,11 @@ C_POS = Fraction(2)
 #: The smallest share of the largest unit a row moves a cell by.
 DEFAULT_HOLE = Decimal("0.05")
 
-NEGATIVE_UNIT = "a unit holds a negative amount, so the sum is withheld"
-AUDIT_FAILED = "perturbation did not clear the audit"
-_COUNT_CELL = "the cell is too small or holds at most two values, so the sum is withheld"
+NEGATIVE_UNIT = "a unit holds a negative amount, so every sum of the column is withheld"
+AUDIT_FAILED = "perturbation did not clear the audit, so every sum of the column is withheld"
+_COUNT_CELL = (
+    "the cell is too small or holds at most two values, so every sum of the column is withheld"
+)
 
 
 def validate_base(base: Number | str) -> Fraction:

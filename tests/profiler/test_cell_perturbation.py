@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -419,6 +419,69 @@ def perturbed_entries(result) -> List[Dict[str, Any]]:
     return [each for each in block.get("sensitiveStatistics", ()) if each.get("perturbed")]
 
 
+def without_sums(plain, name: str = "amount") -> Tuple[Dict[str, Any], int]:
+    """The tables of a run that left a column as the checks wrote it, with every figure of it that
+    states a sum withheld as a secondary suppression: what a fallback writes. And how many figures
+    that moved from published to withheld."""
+    tables: Dict[str, Any] = json.loads(json.dumps(plain.document["tables"]))
+    moved = 0
+    for table in tables.values():
+        entry = table["columns"][name]
+        written = entry.get("metrics", {}).get("sum")
+        if written is not None and written["status"] == "F":
+            entry["metrics"]["sum"] = {
+                each: written[each] for each in ("definition", "status", "sampleSize", "disclosure")
+            }
+            entry["metrics"]["sum"]["status"] = "D"
+            moved += 1
+        found = list(entry.get("statistics", ()))
+        found += [
+            statistic
+            for period in table.get("periods", ())
+            for statistic in period.get("statistics", ())
+            if statistic.get("of") == name
+        ]
+        for statistic in found:
+            if statistic.get("definition") != "mean/1":
+                continue
+            for at, each in enumerate(statistic["groups"]):
+                if each["status"] == "F":
+                    statistic["groups"][at] = {"group": each["group"], "status": "D"}
+                    moved += 1
+    return tables, moved
+
+
+def assert_falls_back_with_sums_withheld(result, plain) -> None:
+    """*result* is *plain* with the column's sums withheld, and its tallies say so."""
+    expected, moved = without_sums(plain)
+    assert result.document["tables"] == expected
+    assert result.published == plain.published - moved
+    assert result.withheld.get("D", 0) == plain.withheld.get("D", 0) + moved
+
+
+def stated_sums(result, name: str = "amount") -> List[Fraction]:
+    """Every figure of the column that a profile states as a sum, each as the number it is."""
+    table = result.document["tables"][EXPOSE]
+    entry = table["columns"][name]
+    found: List[Fraction] = []
+    written = entry.get("metrics", {}).get("sum", {})
+    if "value" in written:
+        found.append(Fraction(written["value"]))
+    statistics = list(entry.get("statistics", ()))
+    statistics += [
+        statistic
+        for period in table.get("periods", ())
+        for statistic in period.get("statistics", ())
+        if statistic.get("of") == name
+    ]
+    for statistic in statistics:
+        if statistic.get("definition") == "mean/1":
+            found.extend(
+                Fraction(int(each["Sx"]), GRID) for each in statistic["groups"] if "Sx" in each
+            )
+    return found
+
+
 def suppressed(tmp_path, rows, **options):
     return profile(tmp_path, rows, contract(perturb=False), **options)
 
@@ -484,7 +547,7 @@ def test_a_cell_that_cannot_be_perturbed_sends_the_grouping_back_whole(tmp_path,
     rows = dues(extra=extra)
     plain = suppressed(tmp_path, rows)
     result = profile(tmp_path, rows)
-    assert result.document["tables"] == plain.document["tables"]
+    assert_falls_back_with_sums_withheld(result, plain)
     assert not perturbed_entries(result)
     assert result.document["confidentiality"]["tier"] == ["full"]
     ((what, why),) = [each for each in result.not_measured if "perturbation" in each[0]]
@@ -599,10 +662,11 @@ def test_another_grouped_mean_that_publishes_a_cell_sends_the_grouping_back_whol
     for number in range(12):
         monkeypatch.setenv(SECRET_ENV, f"another-secret-{number:02d}-" + "z" * 32)
         both = profile(tmp_path, rows, groupings=("region", "zone"))
-        assert both.document["tables"] == plain.document["tables"]
+        assert_falls_back_with_sums_withheld(both, plain)
         assert both.not_measured == (("dues.amount cell perturbation", perturbed._OTHER_GROUPING),)
         assert not perturbed_entries(both)
         assert group(grouped(both), "harbor")["status"] == "O"
+        assert stated_sums(both) == []
 
 
 def test_the_ungrouped_total_is_perturbed_when_no_bundle_declares_a_grouping(tmp_path):
@@ -891,7 +955,7 @@ def test_a_binned_sum_the_checks_withheld_is_not_replaced_by_a_noisy_one(tmp_pat
     plain = profile(tmp_path, rows, contract(perturb=False, amount_rules=rules), bundle=False)
     assert column(plain)["metrics"]["sum"]["status"] == "D"
     result = profile(tmp_path, rows, contract(amount_rules=rules), bundle=False)
-    assert result.document["tables"] == plain.document["tables"]
+    assert_falls_back_with_sums_withheld(result, plain)
     assert column(result)["metrics"]["sum"]["status"] == "D"
     assert result.not_measured == (("dues.amount cell perturbation", perturbed._NOT_LIFTED),)
 
@@ -906,9 +970,135 @@ def test_a_group_the_level_histogram_holds_back_sends_the_grouping_back_whole(tm
     held = {each["group"] for each in grouped(plain)["groups"] if each["status"] == "D"}
     assert held
     result = profile(tmp_path, rows, **options)
-    assert result.document["tables"] == plain.document["tables"]
+    assert_falls_back_with_sums_withheld(result, plain)
     assert result.not_measured == (("dues.amount cell perturbation", perturbed._HELD_LEVEL),)
     assert not perturbed_entries(result)
+
+
+# -- a run that falls back is differenced against a run that releases ----------------------------
+
+_SECRETS = [f"fallback-secret-{number:02d}-" + "k" * 32 for number in range(5)]
+_HELD = {"levels": {"region": [*REGIONS, "zeta"]}, "histogram": "region"}
+_ZONE = {"groupings": ("region", "zone")}
+
+
+def recovered(released, fallback, rows, region: str = "harbor") -> Optional[float]:
+    """How far, in p times the largest club's dues, a fallback run's figures give that club's dues
+    when taken against a released run of the same records and secret; ``None`` when the fallback
+    states no total to take them from.
+
+    The total less every cell the run states exactly leaves the cells it holds back; those are
+    taken from the released run, bar the region's own, and what is left is the second club and
+    the largest.
+    """
+    written = column(fallback)["metrics"]["sum"]
+    if "value" not in written:
+        return None
+    exact = {
+        each["group"]: Fraction(int(each["Sx"]), GRID)
+        for each in grouped(fallback)["groups"]
+        if each["status"] == "F"
+    }
+    hidden = [each["group"] for each in grouped(fallback)["groups"] if each["status"] != "F"]
+    union = Fraction(written["value"]) - sum(exact.values(), Fraction(0))
+    estimate = union - sum(
+        (released_cell(released, name) for name in hidden if name != region), Fraction(0)
+    )
+    ranked = sorted(contributor_totals(rows, region), reverse=True)
+    return float(abs(estimate - ranked[1] - ranked[0]) / (P * ranked[0]))
+
+
+@pytest.mark.parametrize("options", [_HELD, _ZONE], ids=["held-level", "zone"])
+def test_a_fallback_run_set_against_a_released_run_gives_back_no_club(
+    tmp_path, monkeypatch, options
+):
+    rows = dues(dominated=("harbor",))
+    live = 0
+    for secret_text in _SECRETS:
+        monkeypatch.setenv(SECRET_ENV, secret_text)
+        released = profile(tmp_path, rows)
+        fallback = profile(tmp_path, rows, **options)
+        assert perturbed_entries(released) and not perturbed_entries(fallback)
+        assert fallback.not_measured
+        # the same run with the checks' own figures (what a fallback wrote before) is the attack
+        plain = suppressed(tmp_path, rows, **options)
+        known = recovered(released, plain, rows)
+        assert known is not None
+        live += known < 1
+        # now: the fallback states no sum of the column, so there is nothing to take
+        assert recovered(released, fallback, rows) is None
+        assert stated_sums(fallback) == []
+        assert column(fallback)["metrics"]["sum"]["status"] == "D"
+    assert live == len(_SECRETS)
+
+
+@pytest.mark.parametrize("options", [_HELD, _ZONE], ids=["held-level", "zone"])
+def test_no_exact_sum_of_the_column_is_in_a_fallback_run(tmp_path, options):
+    rows = dues(dominated=("harbor",))
+    fallback = profile(tmp_path, rows, **options)
+    exact = {measured_sum(rows), *(measured_sum(rows, name) for name in REGIONS)}
+    assert not exact & set(stated_sums(fallback))
+    seen = {str(leaf) for leaf in leaves(fallback.document["tables"][EXPOSE]["columns"]["amount"])}
+    assert str(plain_text(measured_sum(rows))) not in seen
+    for entry in column(fallback)["statistics"]:
+        if entry["definition"] == "mean/1":
+            for each in entry["groups"]:
+                assert each["status"] != "F" and "Sx" not in each and "k" not in each
+    # counts and every figure that states no sum are written as the checks write them
+    plain = suppressed(tmp_path, rows, **options)
+    assert column(fallback)["metrics"]["count"] == column(plain)["metrics"]["count"]
+    assert column(fallback)["metrics"]["min"] == column(plain)["metrics"]["min"]
+    _stats.load_backend().check_document(fallback.canonical.decode("utf-8"))
+
+
+def test_a_fallback_withholds_the_sums_of_every_grouping_and_of_the_periods():
+    tally: "Counter[str]" = Counter({"F": 9})
+    free = {"group": "a", "k": 20, "Sx": "1", "status": "F"}
+    doc: Dict[str, Any] = {
+        "metrics": {
+            "sum": {
+                "definition": "sum/1",
+                "status": "F",
+                "sampleSize": {"min": 1},
+                "disclosure": "x",
+                "value": "5",
+            }
+        },
+        "statistics": [
+            {"definition": "mean/1", "groups": [dict(free), {"group": "b", "status": "O"}]},
+            {"definition": "mean/1", "groupByBins": {"column": "z"}, "groups": [dict(free)]},
+            {"definition": "mean/1", "groupByLink": {"relationship": "r"}, "groups": [dict(free)]},
+            {"definition": "levelHistogram/1", "groups": [dict(free)]},
+        ],
+    }
+    table = {
+        "columns": {"amount": doc},
+        "periods": [
+            {
+                "column": "paid",
+                "statistics": [
+                    {"of": "amount", "definition": "mean/1", "groups": [dict(free)]},
+                    {"of": "other", "definition": "mean/1", "groups": [dict(free)]},
+                ],
+            }
+        ],
+    }
+    perturbed._withhold_sums(doc, table, "amount", tally)
+    assert doc["metrics"]["sum"] == {
+        "definition": "sum/1",
+        "status": "D",
+        "sampleSize": {"min": 1},
+        "disclosure": "x",
+    }
+    first, binned, linked, histogram = doc["statistics"]
+    assert first["groups"] == [{"group": "a", "status": "D"}, {"group": "b", "status": "O"}]
+    assert binned["groups"] == [{"group": "a", "status": "D"}]
+    assert linked["groups"] == [{"group": "a", "status": "D"}]
+    assert histogram["groups"] == [free]
+    mine, other = table["periods"][0]["statistics"]
+    assert mine["groups"] == [{"group": "a", "status": "D"}]
+    assert other["groups"] == [free]
+    assert tally == {"F": 9 - 5, "D": 5}
 
 
 def _dated(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -958,7 +1148,8 @@ def test_monthly_periods_that_publish_a_sum_of_the_column_send_the_grouping_back
     periods = plain.document["tables"][EXPOSE]["periods"][0]["statistics"]
     assert any(each["of"] == "amount" and _publishes(each) for each in periods)
     result = profile(tmp_path, rows, _with_dates(contract()), bundle=False)
-    assert result.document["tables"] == plain.document["tables"]
+    assert_falls_back_with_sums_withheld(result, plain)
+    assert stated_sums(result) == []
     assert result.not_measured[-1] == ("dues.amount cell perturbation", perturbed._PERIODS)
     assert not perturbed_entries(result)
 

@@ -401,7 +401,8 @@ def test_audit_differencing_failure_falls_back_with_the_reason() -> None:
     # The cell passes on its own, but the total minus the other cell sits on x1 + x2.
     total = AuditCell(Fraction(955 + 400), Fraction(0), Fraction(0), False)
     assert audit(cells, total, RULE) == AUDIT_FAILED
-    assert AUDIT_FAILED == "perturbation did not clear the audit"
+    assert AUDIT_FAILED.startswith("perturbation did not clear the audit")
+    assert "every sum of the column is withheld" in AUDIT_FAILED
 
 
 def test_audit_additivity_is_exact() -> None:
