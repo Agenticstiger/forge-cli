@@ -362,21 +362,6 @@ def _involved(table: str, statistic: Mapping[str, Any]) -> Set[Tuple[str, str]]:
     return found
 
 
-def _strings(node: Any) -> Set[str]:
-    """Every string value and every key anywhere in *node*."""
-    found: Set[str] = set()
-    if isinstance(node, Mapping):
-        for key, value in node.items():
-            found.add(str(key))
-            found |= _strings(value)
-    elif isinstance(node, (list, tuple)):
-        for each in node:
-            found |= _strings(each)
-    elif isinstance(node, str):
-        found.add(node)
-    return found
-
-
 def _definitions(node: Any, steps: Tuple[Any, ...]) -> Iterator[Tuple[Tuple[Any, ...], Any]]:
     """Each object that holds ``definition`` below *node*, with its steps from the root."""
     if isinstance(node, Mapping):
@@ -390,10 +375,37 @@ def _definitions(node: Any, steps: Tuple[Any, ...]) -> Iterator[Tuple[Tuple[Any,
             yield from _definitions(value, (*steps, index))
 
 
-def _named(table: str, node: Any, sensitive: Mapping[str, FrozenSet[str]]) -> Set[Tuple[str, str]]:
-    """The sensitive columns of *table* that a string anywhere in *node* names."""
-    found = _strings(node)
-    return {(table, name) for name in sensitive.get(table, frozenset()) if name in found}
+def _held(
+    document: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+    only: Optional[Iterable[str]] = None,
+) -> Set[Tuple[str, str]]:
+    """The sensitive columns the document holds, of the tables in *only* (all when ``None``)."""
+    tables = document.get("tables", {})
+    wanted = None if only is None else set(only)
+    found: Set[Tuple[str, str]] = set()
+    for table, names in sensitive.items():
+        if wanted is not None and table not in wanted:
+            continue
+        columns = tables.get(table, {}).get("columns", {}) if isinstance(tables, Mapping) else {}
+        found |= {(table, column) for column in names if column in columns}
+    return found
+
+
+def history_columns(history: Mapping[str, Any]) -> Set[str]:
+    """The columns a table's ``history`` names: its entity, start, end and tracked columns."""
+    found: Set[str] = set()
+    entity = history.get("entity")
+    for each in entity if isinstance(entity, list) else ():
+        if isinstance(each, str):
+            found.add(each)
+    for key in ("start", "end"):
+        if isinstance(history.get(key), str):
+            found.add(history[key])
+    tracked = history.get("columns")
+    if isinstance(tracked, Mapping):
+        found.update(each for each in tracked if isinstance(each, str))
+    return found
 
 
 def _in_table(
@@ -419,7 +431,19 @@ def _in_table(
         period = held[steps[3]]
         return {(table_id, period.get("column")), (table_id, statistic.get("of"))}
     entry = held[steps[3]] if isinstance(held, list) and len(steps) > 3 else held
-    return _named(table_id, entry, sensitive) | _involved(table_id, statistic)
+    named: Set[Tuple[str, Any]]
+    if section == "calendar" and isinstance(entry, Mapping):
+        named = {(table_id, entry.get("column"))}
+    elif section == "datePairs" and isinstance(entry, Mapping):
+        named = {(table_id, entry.get("start")), (table_id, entry.get("end"))}
+    elif section == "history" and isinstance(entry, Mapping):
+        named = {(table_id, each) for each in history_columns(entry)}
+    else:
+        # a section this build does not know: every sensitive column of the table the document holds
+        return _held(document, sensitive, [table_id]) | _involved(table_id, statistic)
+    return {(table, column) for table, column in named if isinstance(column, str)} | _involved(
+        table_id, statistic
+    )
 
 
 def _in_relationship(
@@ -448,6 +472,22 @@ def _in_relationship(
     }
 
 
+def _in_reads(
+    document: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+    given: Optional[Iterable[Tuple[str, str]]],
+    unknown: Set[Tuple[str, str]],
+) -> Set[Tuple[str, str]]:
+    """The sensitive columns the document holds among the columns *given*; *unknown* if not given."""
+    if given is None:
+        return unknown
+    return {
+        (table, column)
+        for table, column in given
+        if (table, column) in _held(document, sensitive, [table])
+    }
+
+
 def _in_query(
     document: Mapping[str, Any],
     index: int,
@@ -459,33 +499,38 @@ def _in_query(
     A query whose reads are not given is taken to read every sensitive column the document
     holds: the block never states fewer than a query touches.
     """
-    held = document.get("tables", {})
-
-    def present(table: str, column: str) -> bool:
-        columns = held.get(table, {}).get("columns", {}) if isinstance(held, Mapping) else {}
-        return column in columns
-
     given = None
     if reads is not None:
         given = reads.get(document["queries"][index].get("name"))
-    if given is None:
-        return {
-            (table, column)
-            for table, names in sensitive.items()
-            for column in names
-            if present(table, column)
-        }
-    return {
-        (table, column)
-        for table, column in given
-        if column in sensitive.get(table, frozenset()) and present(table, column)
-    }
+    return _in_reads(document, sensitive, given, _held(document, sensitive))
+
+
+def _in_fact(
+    document: Mapping[str, Any],
+    index: int,
+    sensitive: Mapping[str, FrozenSet[str]],
+    reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]],
+) -> Set[Tuple[str, str]]:
+    """The sensitive columns the document holds that fact *index* reads.
+
+    A fact whose columns are not given is taken to read every sensitive column of its table (the
+    table its name starts with) that the document holds.
+    """
+    name = document["invariants"][index].get("name")
+    given = None if reads is None or not isinstance(name, str) else reads.get(name)
+    tables = [
+        table
+        for table in document.get("tables", {})
+        if isinstance(name, str) and name.startswith(f"{table}.")
+    ]
+    return _in_reads(document, sensitive, given, _held(document, sensitive, tables))
 
 
 def sensitive_statistics(
     document: Mapping[str, Any],
     sensitive: Mapping[str, FrozenSet[str]],
     reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
+    facts_read: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
 ) -> List[Dict[str, Any]]:
     """The ``sensitiveStatistics`` entries of *document*: each statistic and metric that
     involves a sensitive column, sorted by ``at`` by code point, ``columns`` sorted and distinct.
@@ -500,7 +545,9 @@ def sensitive_statistics(
 
     A consumer query involves the sensitive columns it reads, filters on or groups by: *reads*
     gives them for each query (by name) as ``(exposeId, column)`` pairs. A query that *reads*
-    does not give involves every sensitive column the document holds.
+    does not give involves every sensitive column the document holds. A fact involves the
+    sensitive columns it reads: *facts_read* gives them for each fact (by name); a fact it does
+    not give involves every sensitive column of its table that the document holds.
     """
     reached: Dict[str, Set[Tuple[str, str]]] = {}
     for top, part in document.items():
@@ -512,15 +559,14 @@ def sensitive_statistics(
                 involved = _in_table(document, steps, statistic, sensitive)
             elif top == "relationships":
                 involved = _in_relationship(document, steps, statistic)
-            elif top == "references" and len(steps) > 1 and isinstance(steps[1], str):
-                involved = _named(steps[1], part[steps[1]], sensitive)
             elif top == "queries" and len(steps) > 1 and isinstance(steps[1], int):
                 involved = _in_query(document, steps[1], sensitive, reads)
+            elif top == "invariants" and len(steps) > 1 and isinstance(steps[1], int):
+                involved = _in_fact(document, steps[1], sensitive, facts_read)
             else:
-                entry = document[top]
-                if isinstance(entry, list) and len(steps) > 1:
-                    entry = entry[steps[1]]
-                involved = {each for table in sensitive for each in _named(table, entry, sensitive)}
+                # a section that holds no column of its own (a reference table is released only
+                # where no column is sensitive): every sensitive column the document holds
+                involved = _held(document, sensitive)
             reached[at] = involved
     entries: List[Dict[str, Any]] = []
     for at in sorted(reached):
@@ -545,6 +591,7 @@ def build_block(
     release: Release,
     transforms: Sequence[Mapping[str, str]] = (),
     reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
+    facts_read: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
 ) -> Dict[str, Any]:
     """The ``confidentiality`` block for *document*, keys in the spec's order.
 
@@ -553,7 +600,8 @@ def build_block(
     ``transforms`` are the columns a distorted release moved, each ``{table, column, kind,
     family}``: those the document holds, sorted by table and then column; a distorted release
     that moved none the document holds is refused. ``reads`` gives, for each consumer query the
-    document holds (by name), the ``(exposeId, column)`` pairs it reads, filters on or groups by.
+    document holds (by name), the ``(exposeId, column)`` pairs it reads, filters on or groups by;
+    ``facts_read`` gives the same for each fact the document holds.
     """
     top, own = table_classifications(contract, expose_ids)
     block: Dict[str, Any] = {"classification": top, "tier": list(release.tiers)}
@@ -581,7 +629,7 @@ def build_block(
     if release.coarse:
         assert release.coarsening is not None
         block["coarsening"] = release.coarsening.to_document()
-    statistics = sensitive_statistics(document, sensitive, reads)
+    statistics = sensitive_statistics(document, sensitive, reads, facts_read)
     if statistics:
         block["sensitiveStatistics"] = statistics
     return block
@@ -779,6 +827,7 @@ def check_coarse(
     sensitive: Mapping[str, FrozenSet[str]],
     limits: Coarsening,
     queried: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
+    facts_read: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
 ) -> None:
     """Refuse a document that holds, of a sensitive column, what a coarse profile does not.
 
@@ -826,7 +875,7 @@ def check_coarse(
             if named:
                 _check_clique_domains(where, clique, held, limits)
         history = table.get("history")
-        if isinstance(history, Mapping) and _names_any(history, held):
+        if isinstance(history, Mapping) and history_columns(history) & held:
             raise _refuse(f"tables.{table_id}.history", "a history of a sensitive column")
         for section, fields in (("calendar", ("column",)), ("datePairs", ("start", "end"))):
             for each in table.get(section) or ():
@@ -834,6 +883,12 @@ def check_coarse(
                     raise _refuse(
                         f"tables.{table_id}.{section}", "a sensitive column is not released"
                     )
+                for statistic in each.get("statistics", ()) if isinstance(each, Mapping) else ():
+                    if section == "datePairs" and statistic.get("groupBy") in held:
+                        raise _refuse(
+                            f"tables.{table_id}.{section}",
+                            "a statistic grouped by a sensitive column",
+                        )
         for position, period in enumerate(table.get("periods", ())):
             if period.get("column") in held:
                 raise _refuse(
@@ -841,7 +896,7 @@ def check_coarse(
                 )
     _check_relationships(document, sensitive, limits)
     _check_queries(document, sensitive, queried)
-    for entry in sensitive_statistics(document, sensitive, queried):
+    for entry in sensitive_statistics(document, sensitive, queried, facts_read):
         if len(entry["columns"]) > 1:
             raise _refuse(entry["at"], "a statistic involves two sensitive columns")
 
@@ -905,12 +960,3 @@ def _check_clique_domains(
         for name, listed in zip(columns, levels, strict=False):
             if name in held and len(listed) > limits.max_levels + 1:
                 raise _refuse(where, "more levels than maxLevels")
-
-
-def _names_any(node: Any, names: FrozenSet[str]) -> bool:
-    """Whether a string value or a key anywhere in *node* is one of *names*."""
-    if isinstance(node, Mapping):
-        return any(key in names or _names_any(value, names) for key, value in node.items())
-    if isinstance(node, (list, tuple)):
-        return any(_names_any(each, names) for each in node)
-    return isinstance(node, str) and node in names

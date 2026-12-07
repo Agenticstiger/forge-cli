@@ -1657,9 +1657,15 @@ def _profile_once(
                 for plan in query_plans.plans
                 if plan.reason is None
             }
+            # the columns each answered fact reads
+            fact_reads = {
+                plan.name: tuple((plan.table, column) for column in plan.columns)
+                for plan in fact_plans
+                if plan.reason is None
+            }
             try:
                 if limits is not None:
-                    confidentiality.check_coarse(built, sensitive, limits, query_reads)
+                    confidentiality.check_coarse(built, sensitive, limits, query_reads, fact_reads)
                 block = confidentiality.build_block(
                     document=built,
                     contract=declared_contract,
@@ -1668,6 +1674,7 @@ def _profile_once(
                     release=release,
                     transforms=() if reads_from is None else reads_from.transforms(),
                     reads=query_reads,
+                    facts_read=fact_reads,
                 )
             except confidentiality.ConfidentialityError as exc:
                 raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None
