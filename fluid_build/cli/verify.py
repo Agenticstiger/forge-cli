@@ -281,9 +281,10 @@ Use Cases:
         action="store_true",
         help=(
             "Downgrade --reconcile-dbt / --reconcile-lineage / --state-drift drift, "
-            "a missed freshness objective (qos.freshnessSLO), and the failure of a "
-            "--strict run that verified nothing, to a warning (exit 0). Reports it "
-            "but does not fail the build."
+            "a missed freshness objective (qos.freshnessSLO), a masking rule (scale, "
+            "shift or permute) the data cannot show, and the failure of a --strict run that "
+            "verified nothing, to a warning (exit 0). It downgrades all of these "
+            "together. Reports it but does not fail the build."
         ),
     )
 
@@ -1175,7 +1176,9 @@ def _verify_local_file(
         dimensions["masking"] = masking
 
     overall_status = (
-        "match" if all(d.get("status") == "match" for d in dimensions.values()) else "mismatch"
+        "match"
+        if all(d.get("status") in ("match", "skip") for d in dimensions.values())
+        else "mismatch"
     )
 
     return {
@@ -1200,11 +1203,11 @@ def _local_file_severity(
     otherwise. Same keys as :func:`assess_drift_severity`, so the summary
     and the ``--strict`` exit code treat it like every other verifier.
     """
-    from fluid_build.cli._verify_masking import severity_problem
+    from fluid_build.cli._verify_masking import note_unchecked, severity_problem
 
     masking_problem = severity_problem(masking)
     if structure.get("status") != "mismatch" and masking_problem is None:
-        return assess_drift_severity([], [], [], [], True)
+        return note_unchecked(assess_drift_severity([], [], [], [], True), masking)
     missing = list(structure.get("missing_fields") or [])
     extra = list(structure.get("extra_fields") or [])
     reasons = []
@@ -1252,6 +1255,34 @@ def _count_verify_result(
         f"[{severity.get('level', 'UNKNOWN')}]"
     )
     return (0, 1, 0)
+
+
+def _masking_not_checkable(result: Dict[str, Any]) -> bool:
+    """Whether the only masking rules of a verified expose are ones the data cannot show."""
+    masking = (result.get("dimensions") or {}).get("masking")
+    return isinstance(masking, dict) and masking.get("status") == "skip"
+
+
+def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[str]:
+    """``expose.column (strategy)`` for each masking rule the data cannot show.
+
+    A ``scale`` or ``shift`` keeps the column's type and leaves no value shape, so a file that
+    was never masked reads like a masked one; the dimension reports such a rule as ``info``.
+    A ``permute`` column that passes its level check is the same: a file that was never masked
+    holds only declared levels too.
+    """
+    masking = (result.get("dimensions") or {}).get("masking")
+    if not isinstance(masking, dict):
+        return []
+    return [
+        f"{expose_name}.{entry.get('column')} ({entry.get('strategy')})"
+        for entry in masking.get("columns") or []
+        if isinstance(entry, dict)
+        and (
+            entry.get("status") == "info"
+            or (entry.get("strategy") == "permute" and entry.get("status") == "pass")
+        )
+    ]
 
 
 def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
@@ -1321,6 +1352,9 @@ def _render_constraints_hint(constraints: Dict[str, Any]) -> None:
 def _render_masking_dimension(masking: Dict[str, Any], ok: str, heading: str) -> None:
     """Console view of the masking dimension (``_verify_masking``): counts, never values."""
     cprint(heading)
+    if masking.get("status") == "skip":
+        cprint(f"      ⚪ {masking.get('message', 'not checkable from the data')}", markup=False)
+        return
     if masking.get("status") == ok:
         cprint(f"      ✅ PASS - {masking.get('message', '')}", markup=False)
         return
@@ -1329,7 +1363,7 @@ def _render_masking_dimension(masking: Dict[str, Any], ok: str, heading: str) ->
     if not columns:
         cprint(f"         {masking.get('message', '')}", markup=False)
     for entry in columns:
-        icon = "✅" if entry.get("status") == "pass" else "❌"
+        icon = {"pass": "✅", "info": "⚪"}.get(entry.get("status"), "❌")
         cprint(
             f"         {icon} {entry.get('column')} ({entry.get('strategy')}): "
             f"{entry.get('message', '')}",
@@ -2070,6 +2104,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     # Display results with dimensional analysis
     match_count = 0
+    not_checkable_count = 0
     mismatch_count = 0
     error_count = 0
     # Exposes forge has no verifier for. Reported, never counted as a failure —
@@ -2099,6 +2134,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # factually wrong for an extra column (a schema-structure mismatch
     # graded INFO) — name what is actually being downgraded instead.
     downgraded_drift: List[str] = []
+    # Masking rules the data cannot show (``scale``, ``shift``): an unmasked file passes them,
+    # so a ``--strict`` gate may not.
+    unchecked_masking: List[str] = []
 
     for expose_name, result in results.items():
         expose_config = exposes_to_verify.get(expose_name, {})
@@ -2178,11 +2216,15 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         severity = result.get("severity", {})
         dimensions = result.get("dimensions", {})
         metadata = result.get("metadata", {})
+        unchecked_masking.extend(_masking_unchecked_rules(expose_name, result))
 
         if result.get("kind") == "local_file":
             _render_local_file_result(result, bool(getattr(args, "show_diffs", False)))
             _tally = _count_verify_result(expose_name, status, severity, downgraded_drift)
-            match_count += _tally[0]
+            if _tally[0] and _masking_not_checkable(result):
+                not_checkable_count += 1
+            else:
+                match_count += _tally[0]
             mismatch_count += _tally[1]
             critical_mismatch_count += _tally[2]
             continue
@@ -2270,7 +2312,10 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 cprint(f"      • {action}", markup=False)
 
         _tally = _count_verify_result(expose_name, status, severity, downgraded_drift)
-        match_count += _tally[0]
+        if _tally[0] and _masking_not_checkable(result):
+            not_checkable_count += 1
+        else:
+            match_count += _tally[0]
         mismatch_count += _tally[1]
         critical_mismatch_count += _tally[2]
 
@@ -2391,6 +2436,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # Exposes, not checks: a skipped expose is counted here and verified nothing.
     cprint(f"Total exposes: {len(results)}")
     success(f"Match: {match_count}")
+    if not_checkable_count:
+        cprint(f"⚪ Not checkable from the data: {not_checkable_count}")
     warning(f"Mismatch: {mismatch_count}")
     console_error(f"Error: {error_count}")
     if unsupported_count:
@@ -2422,6 +2469,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             },
             "results": results,
         }
+        if not_checkable_count:
+            report["summary"]["not_checkable"] = not_checkable_count
         if release_block is not None:
             report["release"] = release_block
         if getattr(args, "require_every_port", False):
@@ -2514,6 +2563,20 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     checked_count = verified_ports + probe_check_count
     if _nothing_verified_fails(args, checked_count, unsupported_exposes, not_built_exposes):
         return 1
+    if unchecked_masking and (args.strict or getattr(args, "fail_on_warning", False)):
+        what = (
+            f"{len(unchecked_masking)} masking rule(s) cannot be checked from the data "
+            f"({', '.join(unchecked_masking)}); a file that was never masked would pass them"
+        )
+        if getattr(args, "warn_only", False):
+            warning(f"--warn-only: {what}. Not failing the build.")
+        else:
+            flag = "--strict" if args.strict else "--fail-on-warning"
+            console_error(
+                f"{flag}: {what}. Check the run record of the landing, or pass --warn-only "
+                "if the rule is expected to stay unchecked."
+            )
+            return 1
 
     # Exit with error code if strict mode and CRITICAL issues found.
     # Non-critical mismatches (e.g. nullable-vs-required constraint

@@ -258,3 +258,250 @@ def test_what_the_runner_lands_passes_and_a_cleartext_copy_fails(
     )
     assert _verify(path, "--strict") == 1
     assert _report(path)["severity"]["level"] == "CRITICAL"
+
+
+# ── Type-keeping strategies ─────────────────────────────────────────────
+
+
+def _levels(contract: Path, rules: List[Dict[str, Any]]) -> None:
+    doc = yaml.safe_load(contract.read_text(encoding="utf-8"))
+    doc["exposes"][0]["policy"]["privacy"]["masking"] = rules
+    zip_column = doc["exposes"][0]["contract"]["schema"][2]
+    zip_column["validationRules"] = [{"type": "enum", "constraint": "north,south,east"}]
+    zip_column["placeholders"] = {"values": ["unknown"]}
+    contract.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def test_scale_and_shift_are_reported_as_not_checkable_from_the_data(contract: Path) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract) == 0
+    (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
+    assert entry["strategy"] == "scale" and entry["status"] == "info"
+    assert entry["status"] != "pass"
+    assert "not checkable from the data" in entry["message"]
+    assert "verified" not in entry["message"]
+
+
+def test_a_dimension_of_scale_and_shift_only_is_not_a_pass(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract) == 0
+    masking = _report(contract)["dimensions"]["masking"]
+    assert masking["status"] == "skip"
+    assert "not checkable from the data" in masking["message"]
+    shown = capsys.readouterr().out
+    assert "PASS - every non-null value" not in shown
+    assert "not checkable from the data" in shown
+
+
+def test_the_summary_of_a_contract_that_cannot_be_checked_says_so(contract: Path) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract) == 0
+    reason = _report(contract)["severity"]["reason"]
+    assert reason != "All checks passed"
+    assert "passed" in reason and "masking is not checkable from the data" in reason
+
+
+def test_a_permuted_column_is_still_checked_next_to_a_scaled_one(contract: Path) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "cleartext-value"), (2, "c", "south")])
+
+    assert _verify(contract, "--strict") == 1
+    masking = _report(contract)["dimensions"]["masking"]
+    assert masking["status"] == "mismatch"
+    by = {e["column"]: e for e in masking["columns"]}
+    assert by["id"]["status"] == "info" and by["zip"]["status"] == "fail"
+
+
+def test_a_permuted_column_that_holds_passes_next_to_a_scaled_one(contract: Path) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract) == 0
+    masking = _report(contract)["dimensions"]["masking"]
+    assert masking["status"] == "match"
+
+
+def test_permuted_values_that_are_declared_levels_or_placeholders_pass(contract: Path) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "unknown"), (2, "c", None)])
+
+    assert _verify(contract) == 0
+    (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
+    assert (entry["status"], entry["offending"], entry["non_null"]) == ("pass", 0, 2)
+
+
+def test_strict_fails_a_permuted_column_whose_levels_a_cleartext_file_also_holds(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    # Never masked: every value is still a declared level, so the domain check passes.
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract) == 0
+    capsys.readouterr()
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    assert "--strict: 1 masking rule(s) cannot be checked" in shown.out + shown.err
+    assert "zip (permute)" in shown.out + shown.err
+    assert _verify(contract, "--strict", "--warn-only") == 0
+
+
+def test_a_permute_only_report_says_it_cannot_show_the_rule_was_applied(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert "not checkable from the data" in text.split("Dimension 2: Masking")[1]
+    assert "All checks passed" not in text
+    assert "--strict: 1 masking rule(s) cannot be checked" in text
+
+
+def test_a_value_outside_the_levels_fails_as_critical_and_is_only_counted(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "cleartext-value"), (2, "c", "south")])
+
+    assert _verify(contract, "--strict") == 1
+    result = _report(contract)
+    assert result["severity"]["level"] == "CRITICAL"
+    (entry,) = result["dimensions"]["masking"]["columns"]
+    assert (entry["status"], entry["offending"], entry["non_null"]) == ("fail", 1, 3)
+    assert "cleartext-value" not in (contract.parent / "report.json").read_text(encoding="utf-8")
+    assert "cleartext-value" not in capsys.readouterr().out
+
+
+def test_permute_without_declared_levels_fails_the_dimension(contract: Path) -> None:
+    _with_rules(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 1
+    (entry,) = _report(contract)["dimensions"]["masking"]["columns"]
+    assert entry["status"] == "fail" and "declared levels" in entry["message"]
+
+
+def test_the_cloud_plans_count_values_outside_the_levels(contract: Path) -> None:
+    from fluid_build.cli import _verify_masking as vm
+
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    expose = yaml.safe_load(contract.read_text(encoding="utf-8"))["exposes"][0]
+
+    athena, finish = vm.athena_plan(expose, ["id", "msisdn", "zip"])
+    assert "count_if" in athena[1] and "'north'" in athena[1] and "'unknown'" in athena[1]
+    bigquery, params, _ = vm.bigquery_plan(expose, ["id", "msisdn", "zip"])
+    assert "COUNTIF" in bigquery[1] and params == []
+    masking = finish([3, 1])
+    assert masking is not None and masking["status"] == "fail"
+
+
+def test_the_roll_up_counts_an_expose_that_cannot_be_checked_apart_from_a_match(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract) == 0
+    shown = capsys.readouterr().out
+    assert "Match: 0" in shown
+    assert "Not checkable from the data: 1" in shown
+    summary = json.loads((contract.parent / "report.json").read_text(encoding="utf-8"))["summary"]
+    assert summary["match"] == 0 and summary["not_checkable"] == 1
+
+
+def test_the_roll_up_still_counts_a_checked_expose_as_a_match(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 0
+    shown = capsys.readouterr().out
+    assert "Match: 1" in shown and "Not checkable" not in shown
+
+
+def test_strict_fails_a_rule_the_data_cannot_show(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    # A file that was never masked: the source values, untouched.
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    assert "id (scale)" in shown.out + shown.err
+    assert "not checkable" in shown.out + shown.err
+
+
+def test_strict_fails_a_scaled_column_next_to_a_permuted_one_that_holds(contract: Path) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract, "--strict") == 1
+
+
+def test_the_failure_is_named_for_the_flag_that_asked_for_it(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--fail-on-warning") == 1
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert "--fail-on-warning: 1 masking rule(s) cannot be checked" in text
+    assert "--strict: 1 masking rule(s)" not in text
+
+    assert _verify(contract, "--strict") == 1
+    shown = capsys.readouterr()
+    assert "--strict: 1 masking rule(s) cannot be checked" in shown.out + shown.err
+
+
+def test_the_warn_only_help_lists_the_uncheckable_masking_rule() -> None:
+    parser = argparse.ArgumentParser(prog="fluid")
+    sub = parser.add_subparsers(dest="cmd")
+    verify_cmd.register(sub)
+    action = next(a for a in sub.choices["verify"]._actions if "--warn-only" in a.option_strings)
+    assert "masking rule" in " ".join(action.help.split())
+
+
+def test_warn_only_lets_an_uncheckable_rule_pass_strict(contract: Path) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict", "--warn-only") == 0
+
+
+def test_a_rule_that_cannot_be_checked_is_not_drawn_as_a_failure(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "cleartext-value"), (2, "c", "south")])
+
+    _verify(contract)
+    shown = capsys.readouterr().out
+    assert "❌ zip (permute)" in shown
+    assert "❌ id (scale)" not in shown
+    assert "⚪ id (scale)" in shown

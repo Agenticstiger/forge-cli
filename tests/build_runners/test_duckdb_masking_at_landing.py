@@ -480,7 +480,7 @@ def test_an_s3_destination_gets_the_same_treated_rows(tmp_path, monkeypatch):
     assert rc == 0, record
     (copy,) = [s for s in statements if s.startswith("COPY")]
     assert f"TO '{S3_OBJECT}'" in copy
-    assert '__fluid_mask_0(CAST("msisdn" AS VARCHAR)) AS "msisdn"' in copy
+    assert re.search(r'__fluid_mask_[0-9a-f]{8}_0\(CAST\("msisdn" AS VARCHAR\)\) AS "msisdn"', copy)
     rows = _landed(diverted)
     assert rows[0]["msisdn"] == _sha("+46701234567")
     assert record["facets"]["landed"]["destinations"] == {"subs": S3_OBJECT}

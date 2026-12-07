@@ -152,7 +152,7 @@ SENSITIVE_PATTERNS = [
         r"routing[_-]?key|integration[_-]?key|genie[_-]?key|"
         # the short and run-together spellings of a password, and the keys that sign (mirrors
         # the global layer)
-        r"passwd|signing[_-]?key|hmac[_-]?key|"
+        r"passwd|signing[_-]?key|hmac[_-]?key|distortion[_-]?key|"
         # an Iceberg REST catalog's OAuth2 ``credential`` (``<client id>:<secret>``), as a
         # local Spark run's configuration sets it (build_runners/spark/_local.py)
         r"credentials?"
@@ -293,6 +293,8 @@ SENSITIVE_KEYS = {
     "signingkey",
     "hmac_key",
     "hmackey",
+    "distortion_key",
+    "distortionkey",
 }
 
 

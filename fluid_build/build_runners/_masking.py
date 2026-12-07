@@ -109,6 +109,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
@@ -120,10 +121,25 @@ MASK = "mask"
 TOKENIZE = "tokenize"
 ENCRYPT = "encrypt"
 K_ANONYMITY = "k_anonymity"
+SCALE = "scale"
+SHIFT = "shift"
+PERMUTE = "permute"
 
-#: Every strategy the contract schema's enum accepts (fluid-schema 0.7.1 to 0.7.7).
-SCHEMA_STRATEGIES: Tuple[str, ...] = (MASK, HASH, TOKENIZE, ENCRYPT, K_ANONYMITY)
-#: The strategies a value can be put through at landing.
+#: The strategies that keep a column's type: a keyed number factor, a keyed number of days
+#: and a keyed relabelling of the declared levels (``fluid_build/distortion``). They are
+#: applied by :mod:`fluid_build.distortion._apply`, not by a per-value function.
+DISTORTION_STRATEGIES: Tuple[str, ...] = (SCALE, SHIFT, PERMUTE)
+#: Every strategy the contract schema's enum accepts (fluid-schema 0.7.1 to 0.7.7; the
+#: distortion strategies from 0.7.7).
+SCHEMA_STRATEGIES: Tuple[str, ...] = (
+    MASK,
+    HASH,
+    TOKENIZE,
+    ENCRYPT,
+    K_ANONYMITY,
+    *DISTORTION_STRATEGIES,
+)
+#: The strategies a value can be put through at landing as a string: each lands a string.
 LANDING_STRATEGIES: Tuple[str, ...] = (HASH, MASK, TOKENIZE, ENCRYPT)
 
 # The default variable names are credential-shaped on purpose: the repo's own
@@ -166,17 +182,42 @@ _TAG_BYTES = 16
 # the run record, instead of being looked up and named as a missing variable.
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 
-_SECRET_PARAM = {HASH: "saltEnv", TOKENIZE: "keyEnv", ENCRYPT: "keyEnv"}
+#: The variable a distortion reads its secret from unless the rule names another
+#: (``distortion._keys.DEFAULT_SECRET_ENV``; a test pins that they agree).
+DEFAULT_DISTORTION_SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret
+
+#: A distortion family's name: letters, digits and underscores, starting with a letter.
+_FAMILY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,62}")
+
+_SECRET_PARAM = {
+    HASH: "saltEnv",
+    TOKENIZE: "keyEnv",
+    ENCRYPT: "keyEnv",
+    SCALE: "secretEnv",
+    SHIFT: "secretEnv",
+    PERMUTE: "secretEnv",
+}
 _DEFAULT_SECRET_ENV = {
     HASH: DEFAULT_SALT_ENV,
     TOKENIZE: DEFAULT_TOKENIZATION_KEY_ENV,
     ENCRYPT: DEFAULT_ENCRYPTION_KEY_ENV,
 }
+_DISTORTION_PARAMS = ("family", "secretEnv", "secretKeyring")
+#: The bands a distortion may widen, never narrow: percentages of a scale factor's move and
+#: whole days of a shift (``distortion._draws`` holds the same defaults; a test pins that).
+DEFAULT_MIN_PERCENT, DEFAULT_MAX_PERCENT = 5, 15
+DEFAULT_MIN_DAYS, DEFAULT_MAX_DAYS = 3, 60
+MAX_SHIFT_DAYS = 3650
+#: A factor is held to nine decimal places, so a percentage has seven.
+MAX_PERCENT_PLACES = 7
 _ALLOWED_PARAMS: Dict[str, Tuple[str, ...]] = {
     HASH: ("saltEnv",),
     MASK: ("keepFirst", "keepLast"),
     TOKENIZE: ("keyEnv",),
     ENCRYPT: ("keyEnv",),
+    SCALE: _DISTORTION_PARAMS + ("minPercent", "maxPercent"),
+    SHIFT: _DISTORTION_PARAMS + ("minDays", "maxDays"),
+    PERMUTE: _DISTORTION_PARAMS,
 }
 #: A param with one of these names carries a secret in the contract itself.
 _LITERAL_SECRET_PARAMS = ("salt", "key", "secret", "hmacKey", "encryptionKey", "password")
@@ -263,12 +304,28 @@ class MaskingRule:
     strategy: str
     keep_first: int = DEFAULT_KEEP_FIRST
     keep_last: int = DEFAULT_KEEP_LAST
-    #: The environment variable holding the salt or key; ``None`` for ``mask``.
+    #: The environment variable holding the salt or key; ``None`` for ``mask``. For a
+    #: distortion, the variable the rule names (``None``: the default variable).
     secret_env: Optional[str] = None
+    #: A distortion's family name, when the rule names one.
+    family: Optional[str] = None
+    #: The keyring entry a distortion reads its secret from, instead of a variable.
+    secret_keyring: Optional[str] = field(default=None, repr=False)
+    #: A scale's band as percentages (``None``: the default), a shift's as whole days.
+    min_percent: Optional[Decimal] = None
+    max_percent: Optional[Decimal] = None
+    min_days: Optional[int] = None
+    max_days: Optional[int] = None
 
     @property
     def appliable(self) -> bool:
+        """Whether the rule lands a string a per-value function made (not a distortion)."""
         return self.strategy in LANDING_STRATEGIES
+
+    @property
+    def distorting(self) -> bool:
+        """Whether the rule keeps the column's type and is applied by ``distortion``."""
+        return self.strategy in DISTORTION_STRATEGIES
 
     @property
     def shape(self) -> Optional[str]:
@@ -308,6 +365,10 @@ class MaskingRule:
             ]
             but = " and ".join(k for k in kept if k)
             return f"'{MASK_CHAR}' in place of every character" + (f" but {but}" if but else "")
+        if self.strategy == PERMUTE:
+            return "a declared level of the column, or one of its placeholders"
+        if self.distorting:
+            return f"the column's own type kept ({self.strategy} keeps the type)"
         return f"no per-value shape: {self.strategy} is not applied to values"
 
     def matches_shape(self, value: Any) -> bool:
@@ -323,9 +384,24 @@ class MaskingRule:
         if self.strategy == MASK:
             out["keepFirst"] = self.keep_first
             out["keepLast"] = self.keep_last
+        if self.family:
+            out["family"] = self.family
         if self.secret_env:
             out[_SECRET_PARAM[self.strategy]] = self.secret_env
+        if self.secret_keyring:
+            out["secretKeyring"] = self.secret_keyring
         return out
+
+    @property
+    def band(self) -> Tuple[Any, Any]:
+        """The effective band: percentages for ``scale``, days for ``shift``."""
+        if self.strategy == SCALE:
+            low = self.min_percent if self.min_percent is not None else DEFAULT_MIN_PERCENT
+            high = self.max_percent if self.max_percent is not None else DEFAULT_MAX_PERCENT
+            return Decimal(low), Decimal(high)
+        low_d = self.min_days if self.min_days is not None else DEFAULT_MIN_DAYS
+        high_d = self.max_days if self.max_days is not None else DEFAULT_MAX_DAYS
+        return low_d, high_d
 
 
 def _expose_label(expose: Mapping[str, Any]) -> str:
@@ -385,7 +461,8 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
     params = raw.get("params") or {}
     if not isinstance(params, Mapping):
         raise MaskingPolicyError(
-            f"{where}: params for column {column!r} must be a mapping, got {params!r}",
+            f"{where}: params for column {column!r} must be a mapping, got "
+            f"{type(params).__name__}",
             column=column,
             strategy=strategy,
         )
@@ -416,6 +493,8 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
             keep_first=_int_param(params, "keepFirst", DEFAULT_KEEP_FIRST, where, column, strategy),
             keep_last=_int_param(params, "keepLast", DEFAULT_KEEP_LAST, where, column, strategy),
         )
+    if strategy in DISTORTION_STRATEGIES:
+        return _parse_distortion(params, where, column, strategy)
     param = _SECRET_PARAM[strategy]
     env_name = params.get(param, _DEFAULT_SECRET_ENV[strategy])
     if not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name):
@@ -427,6 +506,155 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
             strategy=strategy,
         )
     return MaskingRule(column=column, strategy=strategy, secret_env=env_name)
+
+
+def _parse_distortion(
+    params: Mapping[str, Any], where: str, column: str, strategy: str
+) -> MaskingRule:
+    """A ``scale``, ``shift`` or ``permute`` rule: a family name and where its secret is read.
+
+    Name the family with ``params.family`` to keep its parameters across edits of the
+    contract: a family left unnamed takes its key from its smallest distorted column, so a
+    rule added or removed elsewhere can change which column that is and re-key the release.
+    """
+    family = params.get("family")
+    if family is not None and (not isinstance(family, str) or not _FAMILY_RE.fullmatch(family)):
+        raise MaskingPolicyError(
+            f"{where}: params.family for column {column!r} must be a name of letters, digits "
+            "and underscores, starting with a letter (at most 63 characters)",
+            column=column,
+            strategy=strategy,
+        )
+    env_name = params.get("secretEnv")
+    keyring = params.get("secretKeyring")
+    if env_name is not None and keyring is not None:
+        raise MaskingPolicyError(
+            f"{where}: column {column!r} names both params.secretEnv and params.secretKeyring; "
+            "the secret is read from one place",
+            column=column,
+            strategy=strategy,
+        )
+    if env_name is not None and (
+        not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name)
+    ):
+        raise MaskingPolicyError(
+            f"{where}: params.secretEnv for column {column!r} must be the NAME of an "
+            "environment variable in upper case ([A-Z_][A-Z0-9_]*), not a secret; its "
+            "value is not repeated here",
+            column=column,
+            strategy=strategy,
+        )
+    if keyring is not None and (
+        not isinstance(keyring, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", keyring)
+    ):
+        raise MaskingPolicyError(
+            f"{where}: params.secretKeyring for column {column!r} must be the name of a "
+            "keyring entry (letters, digits and _ . : -), not a secret; its value is not "
+            "repeated here",
+            column=column,
+            strategy=strategy,
+        )
+    bands: Dict[str, Any] = {}
+    if strategy == SCALE:
+        low = _band_param(params, "minPercent", DEFAULT_MIN_PERCENT, where, column, strategy)
+        high = _band_param(params, "maxPercent", DEFAULT_MAX_PERCENT, where, column, strategy)
+        if high >= 100:
+            raise MaskingPolicyError(
+                f"{where}: params.maxPercent for column {column!r} must be below 100",
+                column=column,
+                strategy=strategy,
+            )
+        for name, bound in (("minPercent", low), ("maxPercent", high)):
+            # _band_param returns a finite value, so the exponent is an int; the isinstance
+            # narrows typeshed's int | Literal['n', 'N', 'F'] for the type checker
+            exponent = bound.normalize().as_tuple().exponent
+            if isinstance(exponent, int) and exponent < -(MAX_PERCENT_PLACES):
+                raise MaskingPolicyError(
+                    f"{where}: params.{name} for column {column!r} has more than "
+                    f"{MAX_PERCENT_PLACES} decimal places; a factor is held to nine decimal "
+                    "places, so a finer bound would not be the one applied",
+                    column=column,
+                    strategy=strategy,
+                )
+        if high - low < DEFAULT_MAX_PERCENT - DEFAULT_MIN_PERCENT:
+            raise MaskingPolicyError(
+                f"{where}: params.maxPercent minus params.minPercent for column {column!r} "
+                f"must be at least {DEFAULT_MAX_PERCENT - DEFAULT_MIN_PERCENT} percentage "
+                "points, the spread of the default band: a band may widen and never narrow",
+                column=column,
+                strategy=strategy,
+            )
+        bands = {"min_percent": low, "max_percent": high}
+    elif strategy == SHIFT:
+        low_days = _band_param(
+            params, "minDays", DEFAULT_MIN_DAYS, where, column, strategy, whole=True
+        )
+        high_days = _band_param(
+            params, "maxDays", DEFAULT_MAX_DAYS, where, column, strategy, whole=True
+        )
+        if high_days > MAX_SHIFT_DAYS:
+            raise MaskingPolicyError(
+                f"{where}: params.maxDays for column {column!r} must be at most {MAX_SHIFT_DAYS}",
+                column=column,
+                strategy=strategy,
+            )
+        if high_days - low_days < DEFAULT_MAX_DAYS - DEFAULT_MIN_DAYS:
+            raise MaskingPolicyError(
+                f"{where}: params.maxDays minus params.minDays for column {column!r} must be "
+                f"at least {DEFAULT_MAX_DAYS - DEFAULT_MIN_DAYS} days, the spread of the "
+                "default band: a band may widen and never narrow",
+                column=column,
+                strategy=strategy,
+            )
+        bands = {"min_days": int(low_days), "max_days": int(high_days)}
+    return MaskingRule(
+        column=column,
+        strategy=strategy,
+        secret_env=env_name,
+        family=family,
+        secret_keyring=keyring,
+        **bands,
+    )
+
+
+def _band_param(
+    params: Mapping[str, Any],
+    name: str,
+    floor: int,
+    where: str,
+    column: str,
+    strategy: str,
+    *,
+    whole: bool = False,
+) -> Decimal:
+    """A band bound a contract may set: a number (a whole number for days) not below the
+    default, which is its floor, since a band may widen and never narrow."""
+    raw = params.get(name)
+    if raw is None:
+        return Decimal(floor)
+    kind = "a whole number" if whole else "a number"
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
+        raise MaskingPolicyError(
+            f"{where}: params.{name} for column {column!r} must be {kind}",
+            column=column,
+            strategy=strategy,
+        )
+    value = Decimal(str(raw))
+    if not value.is_finite() or (whole and value != value.to_integral_value()):
+        raise MaskingPolicyError(
+            f"{where}: params.{name} for column {column!r} must be {kind}",
+            column=column,
+            strategy=strategy,
+        )
+    if value < floor:
+        raise MaskingPolicyError(
+            f"{where}: params.{name} for column {column!r} is below {floor}, the floor "
+            "of the default band; a band may widen and never narrow",
+            column=column,
+            strategy=strategy,
+        )
+    return value
 
 
 def masking_rules(
@@ -674,13 +902,16 @@ def require_udf_dependencies() -> None:
 class LandingMasker:
     """The masking a build applies: rules plus the functions that apply them.
 
-    The secrets live only inside ``_functions``' closures, and neither the
-    dataclass ``repr`` nor :meth:`facet` shows them.
+    The secrets live only inside ``_functions``' closures (and the distortion plan's keys),
+    and neither the dataclass ``repr`` nor :meth:`facet` shows them. String strategies are
+    DuckDB UDFs; ``scale``, ``shift`` and ``permute`` are SQL layers of a
+    :class:`~fluid_build.distortion._apply.DistortionPlan`, which keep the column's type.
     """
 
     expose_id: str
     rules: Tuple[MaskingRule, ...]
     _functions: Dict[str, Callable[[str], str]] = field(default_factory=dict, repr=False)
+    _plan: Any = field(default=None, repr=False)
 
     @classmethod
     def for_expose(
@@ -689,46 +920,60 @@ class LandingMasker:
         *,
         cursor_field: Optional[str] = None,
         environ: Optional[Mapping[str, str]] = None,
+        contract: Optional[Mapping[str, Any]] = None,
     ) -> Optional["LandingMasker"]:
         """Everything that can be refused before a byte moves. ``None``: no rules.
 
         ``cursor_field`` is the incremental cursor, which cannot be masked: the
-        next run filters the source on the landed maximum.
+        next run filters the source on the landed maximum. ``contract`` is the whole
+        contract, which the distortion rules are planned from: a family spans exposes.
         """
         rules = masking_rules(expose)
-        if not rules or expose is None:
+        if expose is None:
             return None
-        check_declared_types(expose, rules)
-        if cursor_field:
-            for rule in rules:
-                if rule.column.lower() == cursor_field.lower():
-                    raise MaskingPolicyError(
-                        f"column {rule.column!r} is the incremental cursor_field; masking it "
-                        "would make the next run filter the source on a treated value. Mask "
-                        "another column or use another cursor.",
-                        column=rule.column,
-                        strategy=rule.strategy,
-                    )
+        if rules:
+            check_declared_types(expose, rules)
+        _refuse_masked_cursor(rules, cursor_field)
         env = os.environ if environ is None else environ
-        functions: Dict[str, Callable[[str], str]] = {}
-        for rule in rules:
-            secret = _read_secret(rule, env) if rule.secret_env else None
-            functions[rule.column] = _value_function(rule, secret)
-        return cls(expose_id=_expose_label(expose), rules=tuple(rules), _functions=functions)
+        label = _expose_label(expose)
+        plan = _distortion_plan_for(contract, label, env)
+        if contract:
+            require_distortion_planned(rules, plan, label)
+        if not rules and plan is None:
+            return None
+        _refuse_distorted_cursor(plan, label, cursor_field)
+        return cls(
+            expose_id=label,
+            rules=tuple(rules),
+            _functions=_string_functions(rules, env),
+            _plan=plan,
+        )
 
     def _udf_name(self, index: int) -> str:
-        return f"{_UDF_PREFIX}{index}"
+        # Per expose: two exposes with string rules share one connection (``fluid mask``),
+        # and a function of one name would give the second expose the first one's secret.
+        scope = hashlib.sha256(self.expose_id.encode("utf-8")).hexdigest()[:8]
+        return f"{_UDF_PREFIX}{scope}_{index}"
+
+    def _string_rules(self) -> List[Tuple[int, MaskingRule]]:
+        return [(i, r) for i, r in enumerate(self.rules) if not r.distorting]
+
+    @property
+    def needs_udfs(self) -> bool:
+        return bool(self._string_rules())
 
     def install(self, con: Any) -> None:
-        """Register one scalar UDF per rule on ``con`` (VARCHAR in, VARCHAR out).
+        """Register one scalar UDF per string rule on ``con`` (VARCHAR in, VARCHAR out).
 
         DuckDB's default null handling passes NULL through untouched. ``encrypt``
         is registered with ``side_effects`` so DuckDB never folds two calls
         into one: each value gets its own nonce. Without numpy this raises
         :class:`MaskingDependencyMissing` before registering anything.
         """
+        if not self.needs_udfs:
+            return
         require_udf_dependencies()
-        for index, rule in enumerate(self.rules):
+        for index, rule in self._string_rules():
             con.create_function(
                 self._udf_name(index),
                 self._functions[rule.column],
@@ -756,21 +1001,206 @@ class LandingMasker:
             resolved[rule.column] = actual
         return resolved
 
-    def projection(self, select_sql: str, columns: Mapping[str, str]) -> str:
-        """``select_sql`` with every masked column replaced by its treated value."""
+    def distorted(self, con: Any, select_sql: str) -> str:
+        """``select_sql`` with its distortion layers (itself when the expose has none)."""
+        if self._plan is None:
+            return select_sql
+        from fluid_build.distortion._keys import DistortionError
+
+        try:
+            return str(self._plan.layer(con, self.expose_id, select_sql))
+        except DistortionError as exc:
+            raise MaskingPolicyError(str(exc)) from None
+
+    @property
+    def has_distortion(self) -> bool:
+        """Whether a distortion plan is active: an engine message may then hold a distorted
+        value, so a run record keeps :func:`~fluid_build.distortion._apply.safe_message`."""
+        return self._plan is not None
+
+    def check_before_landing(self, con: Any, select_sql: str, stream: str) -> None:
+        """Refuse what the stream's records cannot take (a missing column, a type a distortion
+        cannot keep, a rule of the expose that held on the source and fails on the distorted
+        records), so a run with several streams refuses before the first one lands. Nothing it
+        builds outlives the call."""
+        if self._plan is None:
+            return
+        self.landed_columns(con, select_sql, stream)
+        try:
+            distorted = self.distorted(con, select_sql)
+            self._check_rules(con, select_sql, distorted)
+        finally:
+            self._plan.close(con)
+
+    def _check_rules(self, con: Any, source_sql: str, distorted_sql: str) -> None:
+        """Measure the expose's own executable rules on the source and on the distorted
+        records; refuse, naming the id, one that held and now fails."""
+        from fluid_build.data_rules import _compile
+        from fluid_build.distortion._apply import measure_rule
+
+        rules = [
+            r
+            for r in _compile.compile_rules(self._plan.contract, dialect="duckdb")
+            if r.expose == self.expose_id
+            and r.status == _compile.EXECUTABLE
+            and r.counts is not None
+            and not r.reads
+        ]
+        if not rules:
+            return
+        views = {"source": "__fluid_landing_source", "distorted": "__fluid_landing_distorted"}
+        con.execute(f'CREATE OR REPLACE TEMP VIEW "{views["source"]}" AS {source_sql}')
+        con.execute(f'CREATE OR REPLACE TEMP VIEW "{views["distorted"]}" AS {distorted_sql}')
+        broken: List[str] = []
+        try:
+            for rule in rules:
+                if not measure_rule(con, rule, lambda _e: f'"{views["source"]}"'):
+                    continue
+                if not measure_rule(con, rule, lambda _e: f'"{views["distorted"]}"'):
+                    broken.append(rule.id)
+        finally:
+            for view in views.values():
+                con.execute(f'DROP VIEW IF EXISTS "{view}"')
+        if broken:
+            raise MaskingPolicyError(
+                f"exposes[{self.expose_id}]: the distorted records would break "
+                f"{len(broken)} rule(s) that held on the source: {', '.join(sorted(set(broken)))}"
+                "; nothing was written"
+            )
+
+    def projection(self, select_sql: str, columns: Mapping[str, str], con: Any = None) -> str:
+        """``select_sql`` with every masked column replaced by its treated value.
+
+        ``con`` is needed when the expose has a distortion rule: its layers read the
+        records' types.
+        """
+        if self._plan is not None:
+            if con is None:  # pragma: no cover - the runner always passes it
+                raise MaskingPolicyError("a distortion is applied on a connection")
+            select_sql = self.distorted(con, select_sql)
         replaced = []
-        for index, rule in enumerate(self.rules):
+        for index, rule in self._string_rules():
             ident = _quote_ident(columns.get(rule.column, rule.column))
             replaced.append(f"{self._udf_name(index)}(CAST({ident} AS VARCHAR)) AS {ident}")
+        if not replaced:
+            return select_sql
         return f"SELECT * REPLACE ({', '.join(replaced)}) FROM ({select_sql})"
 
     def facet(self) -> Dict[str, Any]:
         """``facets.masking`` of the run record."""
-        return {
-            "applied": "at_landing",
-            "expose": self.expose_id,
-            "columns": {rule.column: rule.describe() for rule in self.rules},
-        }
+        columns: Dict[str, Any] = {}
+        for rule in self.rules:
+            if rule.distorting and self._plan is not None:
+                kind, label = self._plan.columns(self.expose_id).get(
+                    _nfc_name(rule.column), (rule.strategy, rule.family or "")
+                )
+                columns[rule.column] = {"strategy": kind, "family": label}
+            else:
+                columns[rule.column] = rule.describe()
+        if self._plan is not None:
+            for column, (kind, label) in self._plan.columns(self.expose_id).items():
+                columns.setdefault(column, {"strategy": kind, "family": label})
+        return {"applied": "at_landing", "expose": self.expose_id, "columns": columns}
+
+
+def _refuse_masked_cursor(rules: Sequence[MaskingRule], cursor_field: Optional[str]) -> None:
+    """Refuse a masking rule on the incremental cursor: the next run filters the source on the
+    landed maximum, so a treated value would break it."""
+    if not cursor_field:
+        return
+    for rule in rules:
+        if rule.column.lower() == cursor_field.lower():
+            raise MaskingPolicyError(
+                f"column {rule.column!r} is the incremental cursor_field; masking it "
+                "would make the next run filter the source on a treated value. Mask "
+                "another column or use another cursor.",
+                column=rule.column,
+                strategy=rule.strategy,
+            )
+
+
+def _distortion_plan_for(
+    contract: Optional[Mapping[str, Any]], label: str, env: Mapping[str, str]
+) -> Any:
+    """The contract's distortion plan when it applies to expose ``label``, else ``None``."""
+    plan = _distortion_plan(contract, label, env) if contract else None
+    if plan is not None and not plan.applies_to(label):
+        return None
+    return plan
+
+
+def _refuse_distorted_cursor(plan: Any, label: str, cursor_field: Optional[str]) -> None:
+    """Refuse an incremental cursor a distortion changes (a rule on it, or a column recomputed
+    from one)."""
+    if not cursor_field or plan is None:
+        return
+    for column in plan.columns(label):
+        if column.lower() == cursor_field.lower():
+            raise MaskingPolicyError(
+                f"exposes[{label}]: the incremental cursor "
+                f"{cursor_field!r} is changed by a distortion (a rule on it, or a "
+                "column recomputed from one): the next run filters the source on the "
+                "landed maximum, so it cannot be distorted",
+                column=column,
+                strategy="distortion",
+            )
+
+
+def _string_functions(
+    rules: Sequence[MaskingRule], env: Mapping[str, str]
+) -> Dict[str, Callable[[str], str]]:
+    """The value function of each string (non distorting) rule, keyed by column."""
+    functions: Dict[str, Callable[[str], str]] = {}
+    for rule in rules:
+        if rule.distorting:
+            continue
+        secret = _read_secret(rule, env) if rule.secret_env else None
+        functions[rule.column] = _value_function(rule, secret)
+    return functions
+
+
+def require_distortion_planned(rules: Sequence[MaskingRule], plan: Any, label: str) -> None:
+    """Refuse a distortion rule the ``plan`` does not carry for expose ``label``.
+
+    The plan is read by a string ``exposeId``; an expose spelled another way (an ``id``, a
+    number) gets none, and its scale, shift or permute rules would be skipped with the source
+    values landed. A landing never goes on without every one of them in its plan.
+    """
+    distorting = [r for r in rules if r.distorting]
+    if not distorting:
+        return
+    planned = plan.columns(label) if plan is not None else {}
+    for rule in distorting:
+        if _nfc_name(rule.column) not in planned:
+            raise MaskingPolicyError(
+                f"exposes[{label}].policy.privacy.masking: the {rule.strategy} rule on column "
+                f"{rule.column!r} has no place in the distortion plan, so it would not be "
+                "applied. The expose needs a string `exposeId` (an `id` or a number is not "
+                "read); nothing was landed.",
+                column=rule.column,
+                strategy=rule.strategy,
+            )
+
+
+def _nfc_name(name: str) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFC", name)
+
+
+def _distortion_plan(contract: Mapping[str, Any], landed: str, environ: Mapping[str, str]) -> Any:
+    """The contract's :class:`DistortionPlan` for landing ``landed``, or ``None``. A distortion
+    that cannot be applied is a masking refusal, with the secret's variable named."""
+    from fluid_build.distortion._keys import DistortionError, DistortionSecretMissing
+
+    try:
+        from fluid_build.distortion._apply import DistortionPlan
+
+        return DistortionPlan.build(contract, landed=landed, environ=environ)
+    except DistortionSecretMissing as exc:
+        raise MaskingSecretMissing(str(exc)) from None
+    except DistortionError as exc:
+        raise MaskingPolicyError(str(exc)) from None
 
 
 def masked_column_types(expose: Optional[Mapping[str, Any]]) -> Dict[str, str]:

@@ -665,3 +665,21 @@ def test_a_hyphenated_credential_key_is_masked_by_both_layers(key: str, clean_re
 def test_an_ordinary_office_or_discord_url_stays() -> None:
     line = "see https://learn.microsoft.com/office and https://discord.com/channels/1/2"
     assert redact_secret_text(line) == line and redact_string(line) == line
+
+
+# ── the distortion key ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["distortion_key", "distortionKey", "distortion_secret"])
+def test_a_distortion_key_is_masked_as_a_dict_key_by_both_layers(name: str) -> None:
+    payload = {name: PW, "region": "eu"}
+    for redacted in (redact_value(payload), redact_dict(payload)):
+        assert PW not in str(redacted) and redacted["region"] == "eu", name
+
+
+@pytest.mark.parametrize("name", ["distortion_key", "distortionKey", "distortion_secret"])
+@pytest.mark.parametrize("form", ["{n}={v}", "{n}: {v}", '{n}: "{v}"', "export {n}={v}"])
+def test_a_distortion_key_is_masked_as_text_by_both_layers(name: str, form: str) -> None:
+    line = form.format(n=name, v=PW)
+    assert PW not in redact_secret_text(line), line
+    assert PW not in redact_string(line), line

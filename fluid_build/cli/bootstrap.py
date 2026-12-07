@@ -649,6 +649,16 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
         ),
     ),
     CoreCommand(
+        "mask_cmd",
+        "mask",
+        (
+            _cmd(
+                "mask",
+                "Apply a contract's masking rules to records (type-keeping distortion included)",
+            ),
+        ),
+    ),
+    CoreCommand(
         "scaffold_ide",
         "scaffold-ide",
         (
