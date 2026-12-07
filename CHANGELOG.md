@@ -664,10 +664,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before dbt starts, with the fix: keep the profile in the project, or export `DBT_PROFILES_DIR`.
 - A masking distortion refuses, before any write, a copy of one fact that does not move with its
   original or holds another kind of value (a relationship's shared column, key pair or `asOf`
-  column, or a shared attribute), a
-  landing whose rule reads another expose and is not a plain column set against a plain column of
-  one family (`fluid mask` measures it), a dead-letter row it cannot distort, and a shifted date
-  outside years 1 to 9999. `fluid validate` reports a
+  column, or a shared attribute), a landing whose rule reads another expose and is not a plain
+  column set against a plain column of one family (`fluid mask` measures it), a dead-letter row it
+  cannot distort, and a shifted date outside years 1 to 9999. `fluid validate` reports a
   distortion band that narrows the default one. `fluid verify` reports a masking dimension of only
   `scale` and `shift` columns as not checkable from the data instead of a pass, and its summary line says the
   other checks passed and masking is not checkable. A backslash in
