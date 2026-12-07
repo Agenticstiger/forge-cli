@@ -1479,9 +1479,18 @@ def _profile_once(
             else replace(result, uncovered=missing, no_span=spanless)
         )
     kept_out = {each: found.sensitive for each, found in coarse.items()}
+    shifted = (
+        {}
+        if reads_from is None
+        else {
+            (each["table"], each["column"]): each["family"]
+            for each in reads_from.shifts()
+            if each["kind"] == "shift"
+        }
+    )
     dated = dates.DateStage(
         raw_exposes, by_expose, tables_doc, backend, rule, tallies, fractional_bits, held, timings,
-        coarse_kept=kept_out,
+        coarse_kept=kept_out, shifted=shifted,
     )  # fmt: skip
     date_notes = _date_pair_tables(dated, plans, reads, blocks, asked)
     date_notes.extend(
@@ -1695,6 +1704,10 @@ class _ReadsFrom:
         """The columns the records had moved, for the block."""
         return ()
 
+    def shifts(self) -> Sequence[Mapping[str, str]]:
+        """The columns the records are moved in, which a statistic pairing two dates reads."""
+        return self.transforms()
+
     def finish(self, built: Dict[str, Any]) -> None:
         """Last say on the built document, before its bytes are formed."""
 
@@ -1741,6 +1754,9 @@ class _ExactReads(_ReadsFrom):
             self.names[exposed.expose_id] = list(asked)
             found.append(_only(self.records[exposed.expose_id], asked))
         return found
+
+    def shifts(self) -> Sequence[Mapping[str, str]]:
+        return () if self.prepared is None else self.prepared.transforms
 
 
 class _MovedReads(_ReadsFrom):

@@ -157,3 +157,67 @@ def test_a_coarse_profile_never_lists_two_sensitive_columns_in_one_entry(tmp_pat
     result = shop._profile_shop(tmp_path, _contract(sensitive=everything), release=COARSE)
     for entry in result.document["confidentiality"].get("sensitiveStatistics", ()):
         assert len(entry["columns"]) == 1
+
+
+# -- a distorted profile --------------------------------------------------------------------------
+
+SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret
+SECRET = "shop-profile-secret-0123456789abcdef-0123456789"  # pragma: allowlist secret
+DISTORTED = conf.Release(("distorted",))
+
+
+def _shifted(rule: bool, *, child: bool = False) -> Dict[str, Any]:
+    """The shop with the customers' sign-up shifted, and the orders' placed date too when *child*."""
+    built = _contract(rule=rule)
+    masking = [{"column": "signup", "strategy": "shift"}]
+    built["exposes"][0]["policy"] = {"privacy": {"masking": masking}}
+    if child:
+        built["exposes"][1]["policy"] = {
+            "privacy": {"masking": [{"column": "placed", "strategy": "shift"}]}
+        }
+    return built
+
+
+def test_a_distorted_profile_forms_no_relationship_dates_between_a_shifted_and_a_loose_date(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    result = shop._profile_shop(tmp_path, _shifted(rule=False), release=DISTORTED)
+    (relationship,) = result.document["relationships"]
+    pairs = [(each["parent"], each["child"]) for each in relationship.get("dates", ())]
+    assert ("signup", "placed") not in pairs
+    assert ("left_on", "placed") not in pairs
+    text = " | ".join(f"{what} {why}" for what, why in result.not_measured)
+    assert "dates customers.signup to orders.placed" in text
+    assert "moved its two dates apart" in text
+
+
+def test_two_dates_moved_apart_are_one_shifted_and_one_not_or_in_two_families():
+    from types import SimpleNamespace
+
+    from fluid_build.profiler import dates
+
+    stage = SimpleNamespace(
+        shifted={("t", "a"): "one", ("t", "b"): "one", ("t", "c"): "two", ("u", "d"): "one"}
+    )
+    apart = lambda first, second: dates.DateStage.apart(stage, first, second)  # noqa: E731
+    assert not apart(("t", "a"), ("t", "b"))
+    assert not apart(("t", "a"), ("u", "d"))
+    assert apart(("t", "a"), ("t", "c"))
+    assert apart(("t", "a"), ("t", "e"))
+    assert apart(("t", "e"), ("t", "a"))
+    # two dates nothing moved were not moved apart
+    assert not apart(("t", "e"), ("u", "f"))
+
+
+def test_a_distorted_profile_keeps_the_dates_two_shifted_columns_share(tmp_path, monkeypatch):
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    result = shop._profile_shop(tmp_path, _shifted(rule=True, child=True), release=DISTORTED)
+    block = result.document["confidentiality"]
+    assert {(each["table"], each["column"]) for each in block["transforms"]} >= {
+        ("customers", "signup"),
+        ("orders", "placed"),
+    }
+    (relationship,) = result.document["relationships"]
+    pairs = {(each["parent"], each["child"]) for each in relationship["dates"]}
+    assert ("signup", "placed") in pairs

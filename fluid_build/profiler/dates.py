@@ -163,6 +163,10 @@ _TIMESTAMP_PAIR = (
 )
 _KEY_COLUMN = "a key of a counted relationship, which its children per parent describe"
 _COARSE_COLUMN = "a sensitive column of a coarse profile, whose dates it does not release"
+_SHIFTED_APART = (
+    "the masking rules moved its two dates apart (a different shift family, or only one of "
+    "them is shifted), so their days would show the offset"
+)
 _EXPOSURE_DATE = "an exposure is formed over DATE columns, whose days are whole"
 _NO_DAY_HISTOGRAM = "its first or last day bin holds fewer than the least cell, so its days have no outer edge to publish"
 
@@ -880,6 +884,9 @@ class DateStage:
     lifetimes: Dict[str, Lifetime] = field(default_factory=dict)
     #: A coarse profile's sensitive columns by table: a date pair that names one is not formed.
     coarse_kept: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    #: A distorted profile's shifted columns, ``(table, column)`` to the shift family: a pair of
+    #: dates that are not moved together is not formed.
+    shifted: Mapping[Tuple[str, str], str] = field(default_factory=dict)
 
     def pair_context(self, table: str) -> PairContext:
         """What a pair of *table* is counted and written with."""
@@ -894,6 +901,12 @@ class DateStage:
     def held_of(self, table: str) -> FrozenSet[str]:
         """The columns of *table* a pair, date or exposure leaves to another statistic."""
         return self.held.get(table, frozenset())
+
+    def apart(self, first: Tuple[str, str], second: Tuple[str, str]) -> bool:
+        """Whether two ``(table, column)`` dates were moved by different offsets: one shifted
+        and the other not, or the two in different shift families."""
+        moved = (self.shifted.get(first), self.shifted.get(second))
+        return moved[0] != moved[1]
 
 
 def _bounded(items: Sequence[Any], what: str) -> Tuple[List[Any], List[Tuple[str, str]]]:
@@ -962,6 +975,9 @@ def table_date_pairs(
             if start in kept or end in kept
         )
         pairs = [(start, end) for start, end in pairs if start not in kept and end not in kept]
+    apart = [(start, end) for start, end in pairs if stage.apart((table, start), (table, end))]
+    notes.extend((f"date pair {start} to {end} of {table}", _SHIFTED_APART) for start, end in apart)
+    pairs = [each for each in pairs if each not in apart]
     window = _window_pair(stage.raw_exposes[table]) if asked is None else None
     checks = _check_texts(stage.raw_exposes[table])
     context = stage.pair_context(table)
@@ -1229,6 +1245,16 @@ def _relationship_pairs(
         for parent, child in pairs
         if parent not in kept_parent and child not in kept_child
     ]
+    apart = [
+        (parent, child)
+        for parent, child in pairs
+        if stage.apart((sides.parent, parent), (sides.child, child))
+    ]
+    left_out.extend(
+        (f"dates {sides.parent}.{parent} to {sides.child}.{child} of {sides.link}", _SHIFTED_APART)
+        for parent, child in apart
+    )
+    pairs = [each for each in pairs if each not in apart]
     kept, notes = _bounded(pairs, f"dates of {sides.link}")
     return kept, [*left_out, *notes]
 
@@ -1449,6 +1475,8 @@ def _exposure_reason(
     kept = stage.coarse_kept.get(table, frozenset())
     if start in kept or (end is not None and end in kept):
         return _COARSE_COLUMN, None
+    if end is not None and stage.apart((table, start), (table, end)):
+        return _SHIFTED_APART, None
     reason = first_reason(
         [(dates, start, held, table)] + ([] if end is None else [(dates, end, held, table)]),
         _EXPOSURE_DATE,
