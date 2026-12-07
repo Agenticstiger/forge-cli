@@ -806,6 +806,88 @@ def test_childless_is_not_stated_when_a_parent_has_no_child(tmp_path):
     assert "structural" not in _relationship(result)
 
 
+def _gym_contract(least: Any = None) -> Dict[str, Any]:
+    """A gym's accounts and their plans; the relationship declares *least* plans per account."""
+    relationship: Dict[str, Any] = {
+        "name": "holder",
+        "to": "accounts",
+        "fromColumns": ["account_id"],
+        "toColumns": ["account_id"],
+        "cardinality": "many_to_one",
+    }
+    if least is not None:
+        relationship["minChildren"] = least
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "gym",
+        "exposes": [
+            {
+                "exposeId": "accounts",
+                "contract": {
+                    "schema": [
+                        {"name": "account_id", "type": "int"},
+                        {"name": "joined", "type": "date"},
+                    ]
+                },
+            },
+            {
+                "exposeId": "plans",
+                "contract": {
+                    "schema": [
+                        {"name": "plan_id", "type": "int"},
+                        {"name": "account_id", "type": "int"},
+                        {"name": "started", "type": "date"},
+                    ]
+                },
+                "semantics": {"relationships": [relationship]},
+            },
+        ],
+    }
+
+
+def _profile_gym(tmp_path, contract, *, without: Sequence[int] = ()):
+    """Three hundred accounts, each with one to three plans, except those *without* any."""
+    accounts = [{"account_id": n, "joined": _signup(n).isoformat()} for n in range(CUSTOMERS)]
+    plans = [
+        {
+            "plan_id": n * 3 + k,
+            "account_id": n,
+            "started": (_signup(n) + timedelta(days=30 * k)).isoformat(),
+        }
+        for n in range(CUSTOMERS)
+        if n not in without
+        for k in range(1 + n % 3)
+    ]
+    return profile_exposes(
+        contract,
+        [
+            ExposeSource("accounts", _write(tmp_path / "a.ndjson", accounts)),
+            ExposeSource("plans", _write(tmp_path / "p.ndjson", plans)),
+        ],
+        backend=load_backend(),
+    )
+
+
+@pytest.mark.parametrize("least", [1, 2, 1.0])
+def test_childless_is_stated_for_a_relationship_that_declares_a_least_child_count(tmp_path, least):
+    # Every account holds a plan, and the relationship says so: the class of accounts with no plan
+    # is empty by the contract, not by a count.
+    result = _profile_gym(tmp_path, _gym_contract(least))
+    assert _relationship(result)["structural"] == ["childless"]
+    load_profile_text(result.canonical.decode("utf-8"))
+
+
+@pytest.mark.parametrize("least", [None, 0, True, "1", -1])
+def test_no_least_child_count_of_one_or_more_states_no_childless_class(tmp_path, least):
+    assert "structural" not in _relationship(_profile_gym(tmp_path, _gym_contract(least)))
+
+
+def test_a_least_child_count_the_records_break_states_no_childless_class(tmp_path):
+    result = _profile_gym(tmp_path, _gym_contract(1), without=(5,))
+    assert "structural" not in _relationship(result)
+
+
 def _active(start: date, end: Optional[date], low: date, high: date) -> int:
     first = max(start, low)
     last = high if end is None or end < start else min(end, high)

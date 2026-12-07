@@ -39,9 +39,10 @@ zeros. Never any other zero, and none inferred from the records: a rule the reco
 level it empties holds a record) changes nothing, and neither does a rule that is not there.
 
 **Structural classes.** ``structural: ["childless"]`` is written only where the contract declares
-the parent's aggregate ``count`` of the child through the relationship and checks it ``>= 1``
-(and no parent has no child, which a record counts), so the class of parents with no child is
-empty by the contract and not by a count.
+the parent's aggregate ``count`` of the child through the relationship and checks it ``>= 1``, or
+declares ``minChildren`` of 1 or more on the relationship, its short form (and no parent has no
+child, which a record counts), so the class of parents with no child is empty by the contract and
+not by a count.
 
 **Exposure.** ``children`` (the child rows whose parent's start is known) and ``activeDays``
 (the whole days those parents are active inside a window) are ``count/1`` metrics under the
@@ -1033,12 +1034,34 @@ def _is_at_least_one(node: nodes.Node, column: str) -> bool:
     return (operator == ">=" and bound == 1) or (operator == ">" and bound == 0)
 
 
+def least_child_declared(child: Mapping[str, Any], relationship: str) -> bool:
+    """Whether the *child* expose declares ``minChildren`` of 1 or more on *relationship*.
+
+    ``minChildren`` (FLUID 0.7.7) is the least number of rows of the declaring expose that each
+    row of its target has: from 1 up, every parent has a child. A value that is not a whole number
+    of 1 or more (a boolean, a text, a fraction) declares nothing here; the validator names it.
+    """
+    semantics = child.get("semantics")
+    declared = semantics.get("relationships") if isinstance(semantics, Mapping) else None
+    for entry in declared if isinstance(declared, list) else ():
+        if not isinstance(entry, Mapping) or entry.get("name") != relationship:
+            continue
+        least = entry.get("minChildren")
+        if isinstance(least, bool):
+            return False
+        if isinstance(least, float) and least.is_integer():
+            return least >= 1
+        return isinstance(least, int) and least >= 1
+    return False
+
+
 def childless_declared(parent: Mapping[str, Any], child: str, relationship: str) -> bool:
     """Whether the contract declares every parent has a child through *relationship*.
 
     The parent expose holds an unconditional ``derive`` of an aggregate ``count`` of the *child*
     expose through *relationship* with no ``filter`` (every child row counts), and an
-    unconditional ``check`` that the derived column is at least 1.
+    unconditional ``check`` that the derived column is at least 1. The short form, a
+    ``minChildren`` on the relationship itself, is :func:`least_child_declared`.
     """
     contract = parent.get("contract")
     rules = contract.get("invariants") if isinstance(contract, Mapping) else None
@@ -1277,10 +1300,12 @@ def _date_entries(
 
 def _is_childless(stage: DateStage, sides: _Sides) -> bool:
     """Whether the class of parents with no child is empty by the contract."""
+    name = sides.relationship.name
     if not (
         stage.rule.zeros_disclosive
-        and childless_declared(
-            stage.raw_exposes[sides.parent], sides.child, sides.relationship.name
+        and (
+            childless_declared(stage.raw_exposes[sides.parent], sides.child, name)
+            or least_child_declared(stage.raw_exposes[sides.child], name)
         )
     ):
         return False

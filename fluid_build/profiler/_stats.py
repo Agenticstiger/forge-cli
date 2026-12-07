@@ -1629,7 +1629,8 @@ def load_backend() -> StatisticsBackend:
 #: next major. 0.11.0 is the first release that holds request format 1-2-0, rank correlations,
 #: the follows reach of a release and profile format 1-4-0; 0.13.0 the first that holds request
 #: format 1-3-0 and profile format 1-5-0 (noisy history members, ``nullCount/2``, noisy query
-#: rates with a unit).
+#: rates with a unit); 0.15.0 the first that holds profile format 1-6-0 (a tracked column's
+#: structural moves), request format 1-4-0 (class weights) and decimal contract digests.
 FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.15,<1"
 #: The extra carries the range, and pip replaces a copy outside it (the 0.0.1
 #: placeholder, or a release newer than this module knows).

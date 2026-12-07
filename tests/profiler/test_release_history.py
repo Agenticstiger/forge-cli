@@ -11,6 +11,7 @@ that covers the charge of ``m_T``). The counts behind each member are in
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import logging
@@ -493,3 +494,203 @@ def test_the_history_note_says_an_entity_is_kept_whole_or_dropped_whole():
     notes = " ".join(_profile_follow.unknown_values_notes(_plan().table(TABLE).plan, TABLE))
     assert "kept whole or dropped whole under one parent row" in notes
     assert "more versions than the cap under it is not described" in notes
+
+
+# ---- the moves the lifecycle rules out ------------------------------------------------------------
+
+
+def _closed_tier() -> Any:
+    """The gym contract, with a lifecycle that lets a tier move from basic to plus and no other way."""
+    found = gym.contract()
+    (card,) = found["exposes"][1]["semantics"]["entities"]
+    card["lifecycle"] = {"transitions": [{"column": "tier", "from": "basic", "to": "plus"}]}
+    return found
+
+
+def _open_tier() -> Any:
+    """A lifecycle that lists every move of the tier: it rules out none."""
+    found = gym.contract()
+    (card,) = found["exposes"][1]["semantics"]["entities"]
+    card["lifecycle"] = {
+        "transitions": [
+            {"column": "tier", "from": "basic", "to": "plus"},
+            {"column": "tier", "from": "plus", "to": "basic"},
+        ]
+    }
+    return found
+
+
+def _upgrades_only() -> Any:
+    """The gym's cards, with the one card that went from plus to basic going the other way."""
+    rows = gym.versions()
+    for row in rows:
+        if row["card_no"] == "104":
+            row["tier"] = "basic" if row["valid_from"] == "2026-01-01" else "plus"
+    return gym.tables(rows)
+
+
+def _ruled_plan(contract_: Any = None) -> fr.FollowReleasePlan:
+    return gym.follow_plan(
+        gym.request(history={}), contract_=_closed_tier() if contract_ is None else contract_
+    )
+
+
+def test_a_ruled_out_move_is_a_structural_pair_whose_cells_are_the_text_zero():
+    held = _upgrades_only()
+    plain, _ = gym.draw(gym.follow_plan(gym.request(history={})), held)
+    ruled, _ = gym.draw(_ruled_plan(), held)
+    written = gym.history_of(ruled)
+    entry = written["columns"]["tier"]
+    assert entry["structural"] == [{"from": "plus", "to": "basic"}]
+    groups = {group["group"]: group for group in entry["transitions"]["groups"]}
+    assert groups["plus"]["noisyCounts"][0] == "0"
+    assert "structural" not in written["columns"]["access"]
+    # every other cell is the one the release draws without the rule
+    rest = copy.deepcopy(written)
+    del rest["columns"]["tier"]["structural"]
+    (own,) = (
+        group
+        for group in rest["columns"]["tier"]["transitions"]["groups"]
+        if group["group"] == "plus"
+    )
+    other = {
+        group["group"]: group
+        for group in gym.history_of(plain)["columns"]["tier"]["transitions"]["groups"]
+    }["plus"]
+    own["noisyCounts"][0] = other["noisyCounts"][0]
+    assert rest == gym.history_of(plain)
+
+
+def test_a_release_with_a_ruled_out_move_names_format_1_6_0_and_covers_everything_it_published():
+    drawn, _ = gym.draw(_ruled_plan(), _upgrades_only())
+    assert drawn.document["_schemaURL"] == document.SCHEMA_URL_1_6_0
+    privacy = drawn.document["privacy"]
+    assert privacy["covers"] == "full" and "leavesOut" not in privacy
+    FakeBackend().check_document(drawn.canonical.decode("utf-8"))
+    held = _loaded(drawn)
+    assert held is not None
+    assert held.columns["tier"].structural is not None
+    assert len(held.columns["tier"].structural) == 1
+
+
+def test_a_lifecycle_that_rules_out_no_move_writes_the_bytes_it_wrote():
+    held = _upgrades_only()
+    plain, _ = gym.draw(gym.follow_plan(gym.request(history={})), held)
+    open_, _ = gym.draw(_ruled_plan(_open_tier()), held)
+    assert open_.canonical == plain.canonical
+    assert open_.document["_schemaURL"] == document.SCHEMA_URL_1_5_0
+    assert "covers" not in open_.document["privacy"]
+
+
+def test_records_that_hold_a_ruled_out_move_refuse_the_release_and_name_no_count():
+    # card 104 goes from plus to basic in the gym's own records
+    with pytest.raises(release.ReleaseRefused) as refused:
+        gym.draw(_ruled_plan())
+    assert refused.value.event == "profile_history_move_ruled_out"
+    message = str(refused.value)
+    assert f"{TABLE}.tier" in message and "lifecycle.transitions" in message
+    assert not any(char.isdigit() for char in message)
+    assert refused.value.context["written"] == "nothing"
+
+
+def test_a_ruled_out_move_of_an_entity_the_truncation_drops_still_refuses_the_release():
+    # member 5 holds five versions of one card, more than the four the follow keeps: the card is
+    # dropped whole, and its move from plus to basic is still a record the release read
+    rows = _upgrades_only()[TABLE]
+    days = ("2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01", "2026-05-01")
+    tiers = ("basic", "plus", "basic", "plus", "plus")
+    rows = [row for row in rows if row["card_no"] != "106"]
+    for day, nxt, tier in zip(days, (*days[1:], None), tiers, strict=True):
+        rows.append(
+            {
+                "card_no": "106",
+                "member_id": "5",
+                "tier": tier,
+                "access": "day",
+                "valid_from": day,
+                "valid_to": nxt,
+            }
+        )
+    with pytest.raises(release.ReleaseRefused) as refused:
+        gym.draw(_ruled_plan(), gym.tables(rows))
+    assert refused.value.event == "profile_history_move_ruled_out"
+
+
+def test_the_release_with_a_ruled_out_move_draws_the_same_bytes_again_from_its_record():
+    plan = _ruled_plan()
+    drawn, rows = gym.draw(plan, _upgrades_only())
+    record = fr.build_follow_record(plan, drawn, SEED, request_bytes=b"r", contract_digest=None)
+    assert fr.check_follow_record(plan, record) == {}
+    again = fr.draw_follow(plan, rows, SEED, FakeBackend(), cliques={}, producer=gym.PRODUCER)
+    assert again.canonical == drawn.canonical
+
+
+def test_a_scan_that_cannot_classify_the_document_keeps_the_release_as_it_was(monkeypatch):
+    from fluid_build.profiler.dp import cover
+
+    held = _upgrades_only()
+    plain, _ = gym.draw(gym.follow_plan(gym.request(history={})), held)
+    monkeypatch.setattr(cover, "leaves_out", lambda found, reach: None)
+    kept, _ = gym.draw(_ruled_plan(), held)
+    assert kept.canonical == plain.canonical
+    assert kept.document["_schemaURL"] == document.SCHEMA_URL_1_5_0
+    assert "covers" not in kept.document["privacy"]
+    assert "structural" not in gym.history_of(kept)["columns"]["tier"]
+
+
+def test_a_cover_that_names_a_part_is_stated_partial_and_the_engine_reads_it(monkeypatch):
+    from fluid_build.profiler.dp import cover
+
+    monkeypatch.setattr(cover, "leaves_out", lambda found, reach: ("the invariants",))
+    drawn, _ = gym.draw(_ruled_plan(), _upgrades_only())
+    privacy = drawn.document["privacy"]
+    assert privacy["covers"] == "partial" and privacy["leavesOut"] == ["the invariants"]
+    FakeBackend().check_document(drawn.canonical.decode("utf-8"))
+
+
+def _three_tiers() -> Any:
+    """The gym contract with a third tier: basic to team and team to plus, never basic to plus."""
+    found = gym.contract()
+    version = found["exposes"][1]
+    for column in version["contract"]["schema"]:
+        if column["name"] == "tier":
+            column["type"] = "enum('basic','plus','team')"
+    (card,) = version["semantics"]["entities"]
+    card["lifecycle"] = {
+        "transitions": [
+            {"column": "tier", "from": "basic", "to": "team"},
+            {"column": "tier", "from": "team", "to": "plus"},
+        ]
+    }
+    return found
+
+
+def _card(card: str, member: Optional[str], tier: str, start: str, end: Optional[str]) -> Any:
+    return {
+        "card_no": card,
+        "member_id": member,
+        "tier": tier,
+        "access": "day",
+        "valid_from": start,
+        "valid_to": end,
+    }
+
+
+def test_a_version_the_follow_drops_cannot_make_a_ruled_out_move_consecutive_unnoticed():
+    # card 107 moves basic, team, plus, and every step is listed; its middle version names no
+    # member, so the follow drops it and the kept versions would read as one basic to plus move
+    rows = [
+        _card("107", "1", "basic", "2026-01-01", "2026-02-01"),
+        _card("107", None, "team", "2026-02-01", "2026-03-01"),
+        _card("107", "1", "plus", "2026-03-01", None),
+        _card("108", "2", "basic", "2026-01-01", "2026-02-01"),
+        _card("108", "2", "team", "2026-02-01", None),
+    ]
+    plan = gym.follow_plan(gym.request(history={}), contract_=_three_tiers())
+    with pytest.raises(release.ReleaseRefused) as refused:
+        gym.draw(plan, gym.tables(rows))
+    assert refused.value.event == "profile_history_move_ruled_out"
+    message = str(refused.value)
+    assert f"{TABLE}.tier" in message and "lifecycle.transitions" in message
+    assert not any(char.isdigit() for char in message)
+    assert refused.value.context["written"] == "nothing"

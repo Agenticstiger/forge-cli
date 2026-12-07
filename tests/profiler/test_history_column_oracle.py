@@ -40,7 +40,9 @@ at rounding base 1, where the published row count is exact.
 
 A column that a declared ``endMarker`` or ``currentFlag`` names holds its marked value on a last
 version alone; the profile withholds such a column whole, decided by the plan. Those universes
-(``marker``) enumerate only the worlds that keep to the declaration.
+(``marker``) enumerate only the worlds that keep to the declaration, and so do those of a column
+the lifecycle's ``transitions`` close (``transitions``), whose ruled-out moves are zeros the
+contract states.
 
 Each universe also names the mutants that must pin a count, so the audit is known to see what it is
 for: the per-cell publication the profile had before (``per_cell``), a release whose model leaves out
@@ -50,7 +52,9 @@ the versions position by position, wider than what a reader knows (``no_walks``)
 the contract's word that a column is ``required`` over the records (``trusts_required``), the joint
 check applied to a column a marker names (``joint_on_marker``), that check with the group a
 marker empties left out of it (``exempt_structural``), and the decision that matches a marker's
-value to a level by its spelling (``spelled_marker``): ``2.0`` names no level ``'2'`` there.
+value to a level by its spelling (``spelled_marker``): ``2.0`` names no level ``'2'`` there; and
+a release that writes the ruled-out moves as zeros but leaves them out of the model it audits
+against (``unheld_ruled_out``).
 
 The default run holds two universes (about half a minute); the rest take longer, run with::
 
@@ -127,6 +131,9 @@ class Universe:
     #: Rows outside the history (no start): a world may hold single rows at each level that no
     #: entity's version holds.
     outside: bool = False
+    #: The moves the lifecycle's ``transitions`` list for the column; every other change is ruled
+    #: out, and only the worlds that keep to that are enumerated.
+    transitions: Tuple[Tuple[str, str], ...] = ()
 
 
 D1 = Universe("d1", ("A", "B"), 3, 5, 2, 1, True, published=0, mutants=("per_cell",))
@@ -171,6 +178,15 @@ M4 = replace(
     levels=("1", "2"),
     marker_value=2.0,
     mutants=("spelled_marker",),
+)
+#: A column the lifecycle's transitions close: A may move to B, and B never moves back.
+T1 = replace(
+    M2,
+    name="t1",
+    marker="",
+    transitions=(("A", "B"),),
+    published=33,
+    mutants=("unheld_ruled_out",),
 )
 #: A second tracked column beside a column of three levels.
 F7 = Universe("f7", ("A", "B", "C"), 2, 5, 2, 1, False, second=SECOND, only_rows=4, published=1)
@@ -220,6 +236,17 @@ def _worlds(universe: Universe) -> List[World]:
     if universe.marker:
         marked = universe.levels[-1]  # on a last version alone, as the contract declares
         found = [world for world in found if all(marked not in chain[:-1] for chain in world)]
+    if universe.transitions:
+        allowed = set(universe.transitions)  # and staying at a level, always allowed
+        found = [
+            world
+            for world in found
+            if all(
+                a == b or (a, b) in allowed
+                for chain in world
+                for a, b in zip(chain, chain[1:], strict=False)
+            )
+        ]
     return found
 
 
@@ -249,6 +276,10 @@ def _contract(universe: Universe) -> Dict[str, Any]:
                     universe.levels[-1] if universe.marker_value is None else universe.marker_value
                 ),
             },
+        }
+    if universe.transitions:
+        entity["lifecycle"] = {
+            "transitions": [{"column": "tier", "from": a, "to": b} for a, b in universe.transitions]
         }
     return {
         "fluidVersion": "0.7.7",
@@ -904,13 +935,13 @@ _RELEASED = history._released_entries
 
 
 def _small_band_entries(
-    context: Any, column: Any, stations: Any, marker: Any
+    context: Any, column: Any, stations: Any, marker: Any, **kwargs: Any
 ) -> Any:  # pragma: no cover - the mutant
     """A release that writes the band of a withheld change count the rule protects.
 
     The band every small count shares pins no value, yet tells a reader the count is small.
     """
-    found = _RELEASED(context, column, stations, marker)
+    found = _RELEASED(context, column, stations, marker, **kwargs)
     if found is None:
         return found
     table = history._version_table(column, stations)
@@ -926,11 +957,13 @@ def _small_band_entries(
 _BUILT = history._version_model
 
 
-def _credited_model(table: Any, walks: Any, structural: Any, published: Any) -> Any:
+def _credited_model(
+    table: Any, walks: Any, structural: Any, published: Any, ruled: Any = frozenset()
+) -> Any:
     """The models of a version table, with its readers told that no walk holds a second version."""  # pragma: no cover - the mutant
     from fluid_build.profiler import cell_suppression
 
-    found = _BUILT(table, walks, structural, published)
+    found = _BUILT(table, walks, structural, published, ruled)
     if found is None:
         return found
     reader, targets, told, doc = found
@@ -938,6 +971,13 @@ def _credited_model(table: Any, walks: Any, structural: Any, published: Any) -> 
     pairs = cell_suppression.Sum(tuple(range(2 * size, 2 * size + size * size)))
     none = cell_suppression.Fact(pairs, 0, 0)
     return reader.holding(none), targets, told, tuple(each.holding(none) for each in doc)
+
+
+def _unheld_model(
+    table: Any, walks: Any, structural: Any, published: Any, ruled: Any = frozenset()
+) -> Any:  # pragma: no cover - the mutant
+    """The models of a version table without the moves the contract rules out."""
+    return _BUILT(table, walks, structural, published)
 
 
 def _mutate(monkeypatch: pytest.MonkeyPatch, mutant: str) -> None:
@@ -964,6 +1004,9 @@ def _mutate(monkeypatch: pytest.MonkeyPatch, mutant: str) -> None:
         monkeypatch.setattr(history, "_entries", _exempt_entries)
     elif mutant == "small_band":
         monkeypatch.setattr(history, "_released_entries", _small_band_entries)
+    elif mutant == "unheld_ruled_out":
+        # the ruled-out moves written as zeros, but left out of what the release audits against
+        monkeypatch.setattr(history, "_version_model", _unheld_model)
     elif mutant == "trusts_required":
         monkeypatch.setattr(history, "_holds_no_null", _trusts_required)
     else:  # pragma: no cover - a typo in a universe
@@ -1124,6 +1167,12 @@ def test_m1_a_column_an_end_marker_names_pins_no_count(monkeypatch):
 @pytest.mark.timeout(780)
 def test_m2_a_column_an_end_marker_names_pins_no_count_where_zeros_are_disclosive(monkeypatch):
     _audit_universe(M2, monkeypatch)
+
+
+@needs_full
+@pytest.mark.timeout(900)
+def test_t1_a_column_the_transitions_close_pins_no_count_where_zeros_are_disclosive(monkeypatch):
+    _audit_universe(T1, monkeypatch)
 
 
 @needs_full

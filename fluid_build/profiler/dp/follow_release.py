@@ -82,6 +82,7 @@ from fluid_build.profiler._stats import Request, StatisticsBackend
 from fluid_build.profiler.dp import (
     bounding,
     consistency,
+    cover,
     follow_references,
     history_release,
     query_release,
@@ -185,6 +186,7 @@ __all__ = [
     "draw_follow",
     "encode_follow_rows",
     "measure_counts",
+    "references_below_p3",
     "truncated",
     "follow_parts",
     "plan_follow_release",
@@ -2148,7 +2150,7 @@ def measure_counts(
             assert held is not None  # a member of a history is a part of a plan that holds it
             if table.table not in history_counts:
                 history_counts[table.table] = history_release.history_counts(
-                    held, rows.histories[table.table], kept[table.table]
+                    held, rows.histories[table.table], kept[table.table], table.table
                 )
             found[table.label] = history_counts[table.table][table.label[len(table.table) + 1 :]]
         elif table.kind in (CLIQUE, LEVELS, BINS, NULLCOUNT, *PAIRS):
@@ -2286,15 +2288,15 @@ def _format_of(
     *,
     references: bool = False,
 ) -> str:
-    """Format 1-4-0, which a release that follows its child rows always wrote, or 1-5-0 when the
+    """Format 1-4-0, which a release that follows its child rows always wrote, 1-5-0 when the
     tables or the queries hold a form only that holds (a column's ``nullCount/2``, a noisy
-    query)."""
+    query), or 1-6-0 when a history lists a tracked column's structural pairs."""
     needed = document.schema_url_for(
         tables, relationships=relationships, queries=queries, references=references
     )
     return (
-        document.SCHEMA_URL_1_5_0
-        if needed == document.SCHEMA_URL_1_5_0
+        needed
+        if needed in (document.SCHEMA_URL_1_5_0, document.SCHEMA_URL_1_6_0)
         else document.SCHEMA_URL_1_4_0
     )
 
@@ -2311,12 +2313,44 @@ def _domains_of(plan: FollowReleasePlan) -> Dict[str, Dict[str, str]]:
     return domains
 
 
+def _holds_structural_pairs(plan: FollowReleasePlan) -> bool:
+    """A history of the plan lists the moves the contract's lifecycle rules out."""
+    return any(each.plan.history is not None and each.plan.history.ruled for each in plan.tables)
+
+
 def _document(
     plan: FollowReleasePlan,
     tables: Sequence[ReleasedTable],
     values_of: Mapping[str, Sequence[str]],
     producer: Optional[str],
     selection_version: Optional[str],
+) -> Dict[str, Any]:
+    """The document of the release.
+
+    A history that lists structural pairs makes it a document of format 1-6-0, whose ``privacy``
+    block states the cover (:mod:`~fluid_build.profiler.dp.cover`). Where the scan that states it
+    meets something it cannot classify, the document is written as it was before the pairs: the
+    ruled-out moves are cells drawn like any other, the earlier format, no cover.
+    """
+    if _holds_structural_pairs(plan):
+        built = _build_document(
+            plan, tables, values_of, producer, selection_version, structural=True
+        )
+        named = cover.leaves_out(built, plan.reach)
+        if named is not None:
+            cover.state(built, named)
+            return built
+    return _build_document(plan, tables, values_of, producer, selection_version, structural=False)
+
+
+def _build_document(
+    plan: FollowReleasePlan,
+    tables: Sequence[ReleasedTable],
+    values_of: Mapping[str, Sequence[str]],
+    producer: Optional[str],
+    selection_version: Optional[str],
+    *,
+    structural: bool,
 ) -> Dict[str, Any]:
     domains = _domains_of(plan)
     out_tables: Dict[str, Any] = {}
@@ -2330,7 +2364,9 @@ def _document(
                 for item in tables
                 if item.table == each.table and item.kind == HISTORY
             }
-            block["history"] = history_release.history_block(each.plan.history, members, values_of)
+            block["history"] = history_release.history_block(
+                each.plan.history, members, values_of, structural=structural
+            )
         for name, domain in domains.get(each.table, {}).items():
             block["columns"].setdefault(name, {"domain": domain})
         out_tables[each.table] = block
@@ -2423,7 +2459,30 @@ def unit_block(plan: FollowReleasePlan) -> Dict[str, Any]:
     }
 
 
-def _options_block(plan: FollowReleasePlan) -> Dict[str, Any]:
+def references_below_p3(
+    plan: FollowReleasePlan, written: Optional[Mapping[str, Any]] = None
+) -> bool:
+    """Whether the tables the release writes whole keep its profile from the strongest grade.
+
+    A profile of format 1-6-0 (a history lists structural pairs) treats a table the unit does not
+    reach and that relates into none it reaches as fixed public data; any other profile that holds
+    a ``references`` section is graded below P3, whatever its noise. With the *written* document,
+    the format it names decides: a release that fell back to the earlier format is graded as one.
+    """
+    if not plan.references:
+        return False
+    if written is not None and written.get("_schemaURL") != document.SCHEMA_URL_1_6_0:
+        return True
+    if not _holds_structural_pairs(plan):
+        return True
+    edges = [(parent, child) for parent, _, child, _ in plan.relationships]
+    fixed = cover.fixed_references(plan.references, plan.reach, edges)
+    return len(fixed) != len(plan.references)
+
+
+def _options_block(
+    plan: FollowReleasePlan, written: Optional[Mapping[str, Any]] = None
+) -> Dict[str, Any]:
     found: Dict[str, Any] = {}
     if plan.selects and plan.clique_method != "aim":
         found["cliqueMethod"] = plan.clique_method
@@ -2434,7 +2493,16 @@ def _options_block(plan: FollowReleasePlan) -> Dict[str, Any]:
         # profile gets follows from them, and a re-derivation computes all three again
         found["referenceTables"] = ",".join(plan.references)
         found["referenceRows"] = follow_references.rows_digest(plan.references)
-        found["grade"] = follow_references.BELOW_P3
+        if (
+            written is not None
+            and _holds_structural_pairs(plan)
+            and written.get("_schemaURL") != document.SCHEMA_URL_1_6_0
+        ):
+            # the cover scan could not classify the document, so it was written in the earlier
+            # format with no cover, which the grade reads as a profile that holds no fixed table
+            found["cover"] = "unstated"
+        if references_below_p3(plan, written):
+            found["grade"] = follow_references.BELOW_P3
     return found
 
 
@@ -2468,7 +2536,7 @@ def build_follow_record(
         privacy_loss={"rho": decimal_text(plan.rho)},
         selection=selection_block,
         tables=tuple(table.as_record() for table in release.tables),
-        options=_options_block(release.plan or plan),
+        options=_options_block(release.plan or plan, release.document),
         versions={
             "forge-cli": _version("data-product-forge"),
             "flux-stats": _version("flux-stats"),
@@ -2554,7 +2622,14 @@ def check_follow_record(
     _check_references_read(plan, record)
     if _plain_weights(record.weights) != weights_block(plan.weights, plan.split):
         raise _mismatch("its weights differ")
-    if dict(record.options) != _options_block(admit(plan, by_table)[0]):
+    admitted = admit(plan, by_table)[0]
+    stated = dict(record.options)
+    # the plan alone cannot say whether the cover scan fell back to the earlier format, which
+    # grades every reference table below P3; a record that states it says so in its options
+    written = (
+        {"_schemaURL": document.SCHEMA_URL_1_5_0} if stated.get("cover") == "unstated" else None
+    )
+    if stated != _options_block(admitted, written):
         raise _mismatch("its options differ")
     _, expected = describe(plan, by_table)
     if [dict(item) for item in record.tables] != [table.as_record() for table in expected]:
