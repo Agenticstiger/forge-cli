@@ -561,7 +561,7 @@ def _run_serve(args, logger: logging.Logger) -> int:
     )
 
 
-def _consumer_refusal(args, contract, expose_id: str) -> Optional[str]:
+def _consumer_refusal(args: Any, contract: Any, expose_id: str) -> Optional[str]:
     """Why ``--consumer`` may not be served this expose at full fidelity, or ``None``.
 
     ``None`` without the flag and for a consumer the contract states no audience or clearance

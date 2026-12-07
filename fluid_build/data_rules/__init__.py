@@ -32,15 +32,20 @@ def _version(contract: Mapping[str, Any]) -> tuple:
     return tuple(int(part) for part in parts)
 
 
+def rules_apply(contract: Any) -> bool:
+    """Whether ``contract`` declares a schema (0.7.7 or later) that carries these fields."""
+    if not isinstance(contract, Mapping):
+        return False
+    version = _version(contract)
+    return bool(version) and version >= FIRST_VERSION
+
+
 def lint_contract(contract: Mapping[str, Any]) -> List[Finding]:
     """The data-rules findings for ``contract``; none below 0.7.7, where the schema
     refuses the fields and says to declare 0.7.7 as the ``fluidVersion``."""
-    if not isinstance(contract, Mapping):
-        return []
-    version = _version(contract)
-    if not version or version < FIRST_VERSION:
+    if not rules_apply(contract):
         return []
     return lint(contract)
 
 
-__all__ = ["FIRST_VERSION", "Finding", "lint_contract"]
+__all__ = ["FIRST_VERSION", "Finding", "lint_contract", "rules_apply"]

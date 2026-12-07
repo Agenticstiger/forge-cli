@@ -1403,6 +1403,7 @@ def _run_contract_rules(
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
+        _consumer_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
@@ -1715,37 +1716,379 @@ def _composition_check(
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
-    """The data-rules lint (:mod:`fluid_build.data_rules`): errors and notes.
+    """The data-rules lint (:mod:`fluid_build.data_rules`): errors, warnings and notes.
 
     Invariants, identifier formats, placeholders and shared attributes, with their
     FLUID SQL/1 texts parsed and type-checked against the exposes they are written
     for. Nothing below 0.7.7, where the schema refuses the fields. Fails closed: a
     crash is an error, so a contract is never passed with the check switched off.
     """
-    try:
+
+    def produce() -> Sequence[Any]:
         from fluid_build.data_rules import lint_contract
 
-        findings = lint_contract(contract)
-    except Exception as exc:  # noqa: BLE001 — reported, never swallowed
+        return lint_contract(contract)
+
+    _report_findings(
+        validation_result,
+        "Data-rules",
+        "invariants, identifier formats, placeholders and shared attributes",
+        produce,
+    )
+
+
+def _report_findings(
+    validation_result: ValidationResult,
+    name: str,
+    unchecked: str,
+    produce: Callable[[], Sequence[Any]],
+) -> None:
+    """Add what *produce* finds as errors, warnings and notes, as each severity says.
+
+    Fails closed: a crash is an error saying what was NOT checked, never a pass.
+    """
+    try:
+        findings = produce()
+    except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         validation_result.add_error(
-            f"Data-rules check could not run ({type(exc).__name__}: {exc}); the contract's "
-            "invariants, identifier formats, placeholders and shared attributes were NOT checked",
+            f"{name} check could not run ({type(exc).__name__}: {exc}); the contract's "
+            f"{unchecked} were NOT checked",
             event="contract_check_failed",
             pointer="",
         )
         return
     for finding in findings:
-        add = (
-            validation_result.add_error
-            if finding.severity == "error"
-            else validation_result.add_note
-        )
+        add = {
+            "error": validation_result.add_error,
+            "warning": validation_result.add_warning,
+        }.get(finding.severity, validation_result.add_note)
         add(
             finding.display,
             event="contract_data_rules",
             pointer=finding.pointer,
             fix=finding.fix or None,
         )
+
+
+def _consumer_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """What the contract's consumers (0.7.7) are, and are not, served.
+
+    Each ``consumers[]`` entry that repeats an earlier entry's name, each ``exposeIds`` entry
+    that names no expose, each that an external consumer names of a restricted expose or one that
+    holds a restricted column (no tier of it leaves the organisation), each external consumer
+    without ``exposeIds`` beside such an expose, and each expose that offers a distorted tier but holds a sensitive column no
+    distortion rule moves in every row. The last runs for any contract that offers a distorted
+    tier, whether or not it lists consumers. Errors and warnings print as the data-rules lint's
+    do. Nothing below 0.7.7. Fails closed: a crash is an error.
+    """
+    _report_findings(
+        validation_result,
+        "Consumer",
+        "consumers",
+        lambda: _consumer_findings(contract),
+    )
+
+
+def _consumer_findings(contract: Mapping[str, Any]) -> List[Any]:
+    """The findings of :func:`_consumer_check`, in contract order; none below 0.7.7."""
+    from fluid_build.data_rules import Finding as finding
+    from fluid_build.data_rules import rules_apply
+
+    if not rules_apply(contract):
+        return []
+    from fluid_build.profiler import confidentiality, distorted
+
+    found = contract.get("consumers")
+    listed: List[Any] = found if isinstance(found, list) else []
+    exposes = contract.get("exposes")
+    ids = list(
+        dict.fromkeys(
+            each["exposeId"]
+            for each in (exposes if isinstance(exposes, list) else ())
+            if isinstance(each, Mapping)
+            and isinstance(each.get("exposeId"), str)
+            and each["exposeId"]
+        )
+    )
+    if not listed and not any(distorted.offers_distortion(contract, each) for each in ids):
+        return []  # nothing to check
+    try:
+        _, classes = confidentiality.table_classifications(contract, ids)
+        # a table that holds a restricted column is as restricted as one so classified
+        classes = {
+            each: (
+                "restricted"
+                if "restricted" in confidentiality.column_sensitivities(contract, each).values()
+                else level
+            )
+            for each, level in classes.items()
+        }
+    except confidentiality.ConfidentialityError:
+        classes = {}  # the schema names a classification that is not one
+    out: List[Any] = []
+    _consumer_entries(listed, ids, classes, finding, out)
+    _unmoved_sensitive(contract, listed, ids, classes, finding, out)
+    return out
+
+
+def _consumer_entries(
+    listed: List[Any],
+    ids: List[str],
+    classes: Mapping[str, str],
+    finding: Any,
+    out: List[Any],
+) -> None:
+    seen: set[str] = set()
+    for index, raw in enumerate(listed):
+        entry = raw if isinstance(raw, Mapping) else {}
+        name = entry.get("name")
+        if not isinstance(name, str):
+            continue
+        label = f"consumers[{name}]"
+        if name in seen:
+            out.append(
+                finding(
+                    "error",
+                    label,
+                    ("consumers", index, "name"),
+                    f"more than one consumer is named {name!r}: which entry a run means "
+                    "cannot be told, so it is refused",
+                    "give each consumer its own name",
+                )
+            )
+        seen.add(name)
+        audience = entry.get("audience")
+        external = isinstance(audience, str) and audience.lower() == "external"
+        if external and "exposeIds" not in entry:
+            out.extend(_external_without_ids(label, index, classes, finding))
+        listed_ids = entry.get("exposeIds")
+        for position, expose_id in enumerate(listed_ids if isinstance(listed_ids, list) else ()):
+            if isinstance(expose_id, str):
+                out.extend(
+                    _expose_id_findings(
+                        label,
+                        ("consumers", index, "exposeIds", position),
+                        expose_id,
+                        (expose_id in ids, external and classes.get(expose_id) == "restricted"),
+                        finding,
+                    )
+                )
+
+
+def _external_without_ids(
+    label: str, index: int, classes: Mapping[str, str], finding: Any
+) -> List[Any]:
+    shut = sorted(each for each, level in classes.items() if level == "restricted")
+    if not shut:
+        return []
+    return [
+        finding(
+            "warning",
+            label,
+            ("consumers", index, "audience"),
+            "the consumer is external and lists no exposeIds, and the contract "
+            f"holds restricted exposes ({', '.join(shut)}): no tier of them leaves "
+            "the organisation, so it is never served them",
+            "list the exposeIds it reads",
+        )
+    ]
+
+
+def _expose_id_findings(
+    label: str, path: Tuple[Any, ...], expose_id: str, state: Tuple[bool, bool], finding: Any
+) -> List[Any]:
+    """The finding for one ``exposeIds`` entry: *state* is (the contract holds the expose, the
+    consumer is external and the expose is restricted)."""
+    held, shut = state
+    if not held:
+        return [
+            finding(
+                "error",
+                label,
+                path,
+                f"exposeIds names {expose_id!r}, which is no expose of the contract",
+                "name an exposeId the contract declares",
+            )
+        ]
+    if shut:
+        return [
+            finding(
+                "error",
+                label,
+                path,
+                f"the consumer is external and names exposes[{expose_id}], which is "
+                "restricted: no tier of it leaves the organisation",
+                "take it out of exposeIds, or make the consumer internal",
+            )
+        ]
+    return []
+
+
+def _coarse_serves(contract: Mapping[str, Any], name: str, expose_id: str) -> bool:
+    """Whether the consumer's clearance allows the expose at the coarse tier."""
+    from fluid_build.policy import clearance
+
+    try:
+        who = clearance.consumer(contract, name)
+        return clearance.decide(contract, who, [expose_id], ("coarse",)).allowed
+    except clearance.ClearanceError:
+        return False
+
+
+def _unmoved_what(
+    reached: Any, expose_id: str, unmoved: List[str], lowers: bool, nfc: Callable[[str], str]
+) -> str:
+    """What an expose with sensitive columns no distortion rule moves in every row holds."""
+    if reached.plan_failed:
+        return (
+            "has no distorted tier, because the distortion plan cannot be built from its "
+            "masking rules"
+        )
+    why = list(
+        dict.fromkeys(
+            reason
+            for name in unmoved
+            for reason in (
+                (
+                    reached.why_partial(expose_id, name)
+                    if nfc(name) in reached.partial.get(expose_id, ())
+                    else reached.why_unstated(expose_id, name)
+                ),
+            )
+            if reason
+        )
+    )
+    if lowers:
+        head = (
+            f"holds sensitive columns no distortion rule moves ({', '.join(unmoved)}), "
+            "so a distorted tier of it does not lower its class"
+        )
+    else:
+        head = (
+            "holds sensitive columns no distortion rule moves in every row "
+            f"({', '.join(unmoved)}), so they keep a distorted tier from serving an "
+            "external consumer"
+        )
+    return head + "".join(f"; {each}" for each in why)
+
+
+def _unmoved_sensitive(
+    contract: Mapping[str, Any],
+    listed: List[Any],
+    ids: List[str],
+    classes: Mapping[str, str],
+    finding: Any,
+    out: List[Any],
+) -> None:
+    """Each expose that offers a distorted tier (a ``scale``, ``shift`` or ``permute`` masking
+    rule on it) and holds a sensitive column the rules do not all move in every row, whatever
+    its class. A warning for the expose, and one for each external consumer it is in scope of,
+    which is refused a distorted tier of it (and, but for a restricted expose, served the
+    coarse tier)."""
+    import unicodedata
+
+    from fluid_build.profiler import confidentiality, distorted
+
+    def nfc(text: str) -> str:
+        return unicodedata.normalize("NFC", text)
+
+    every = [expose_id for expose_id in classes if expose_id in ids]
+    if not any(distorted.offers_distortion(contract, each) for each in every):
+        return
+    reached = distorted.reach(contract, every)
+    # an expose with no rule of its own is checked too when the distortion reaches it: a column
+    # it derives from a moved one is moved in some rows only, or cannot be stated
+    opted = [
+        expose_id
+        for expose_id in every
+        if distorted.offers_distortion(contract, expose_id)
+        or reached.partial.get(expose_id)
+        or (reached.unstated or {}).get(expose_id)
+    ]
+    try:
+        sensitive = confidentiality.sensitive_columns(contract, opted)
+    except confidentiality.ConfidentialityError:
+        return
+    entries = [each if isinstance(each, Mapping) else {} for each in listed]
+    for expose_id in (each for each in opted if sensitive.get(each)):
+        unmoved = sorted(
+            name
+            for name in sensitive.get(expose_id, ())
+            if nfc(name) not in reached.moved.get(expose_id, ())
+        )
+        if not unmoved:
+            continue
+        what = _unmoved_what(
+            reached,
+            expose_id,
+            unmoved,
+            classes.get(expose_id) in ("confidential", "restricted"),
+            nfc,
+        )
+        out.extend(_unmoved_findings(contract, entries, expose_id, what, classes, finding))
+
+
+def _unmoved_findings(
+    contract: Mapping[str, Any],
+    entries: List[Mapping[str, Any]],
+    expose_id: str,
+    what: str,
+    classes: Mapping[str, str],
+    finding: Any,
+) -> List[Any]:
+    """A warning for each external consumer the expose is in scope of (none for a restricted
+    expose, which no tier of leaves the organisation), else one for the expose."""
+    externals = [
+        (index, entry)
+        for index, entry in enumerate(entries)
+        if classes.get(expose_id) != "restricted"
+        and isinstance(entry.get("name"), str)
+        and isinstance(entry.get("audience"), str)
+        and entry["audience"].lower() == "external"
+        and (not isinstance(entry.get("exposeIds"), list) or expose_id in entry["exposeIds"])
+    ]
+    found: List[Any] = []
+    for index, entry in externals:
+        coarse = _coarse_serves(contract, entry["name"], expose_id)
+        found.append(
+            finding(
+                "warning",
+                f"consumers[{entry['name']}]",
+                ("consumers", index, "audience"),
+                f"the consumer {entry['name']!r} is external and exposes[{expose_id}] "
+                f"{what}: a distorted tier is refused for this consumer, "
+                + (
+                    "and the coarse tier serves it"
+                    if coarse
+                    else "and no tier its clearance allows serves it"
+                ),
+                (
+                    "rule every sensitive column, or serve the consumer at a coarse tier only"
+                    if coarse
+                    else "rule every sensitive column, or raise the consumer's clearance"
+                ),
+            )
+        )
+    if not externals:
+        exposes = contract.get("exposes")
+        position = next(
+            (
+                n
+                for n, each in enumerate(exposes if isinstance(exposes, list) else ())
+                if isinstance(each, Mapping) and each.get("exposeId") == expose_id
+            ),
+            0,
+        )
+        found.append(
+            finding(
+                "warning",
+                f"exposes[{expose_id}]",
+                ("exposes", position, "policy", "privacy", "masking"),
+                f"it {what}",
+                "add a rule for each unmoved column, or serve it at a coarse tier",
+            )
+        )
+    return found
 
 
 def _authoring_lint_check(

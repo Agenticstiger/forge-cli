@@ -203,10 +203,10 @@ def test_the_description_does_not_claim_present_tense_lineage_consumption():
     assert "they feed lineage terminal nodes" not in description
 
 
-def test_only_the_clearance_module_reads_the_key():
+def test_only_the_clearance_check_and_its_lint_read_the_key():
     """The 0.7.6 description stays true because 0.7.6 refuses the two fields the 0.7.7 preview
-    adds (audience, clearance), and the one module that reads them is the clearance check.
-    Another reader means the description needs another look."""
+    adds (audience, clearance), and the clearance check and the validator lint that names
+    consumers are the only readers. Another reader means the description needs another look."""
     import re
     from pathlib import Path
 
@@ -219,4 +219,7 @@ def test_only_the_clearance_module_reads_the_key():
         for path in root.rglob("*.py")
         if reader.search(path.read_text(encoding="utf-8"))
     ]
-    assert hits == ["policy/clearance.py"], f"consumers has other readers ({hits})"
+    assert sorted(hits) == [
+        "cli/validate.py",
+        "policy/clearance.py",
+    ], f"consumers has other readers ({hits})"
