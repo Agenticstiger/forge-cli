@@ -1610,15 +1610,21 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
 def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
     """An error for exposes over one binding that a perturbed sum would not hold alike.
 
-    If an expose opts in to ``sensitiveSums: perturb``, every other expose over the same
-    binding that declares one of its sensitive number columns must opt in alike, or it would
-    write the exact sum beside the perturbed one, from whichever run or extract. The message
-    names the exposes and the columns, no value and no place. Nothing is read.
+    If an expose opts in to ``sensitiveSums: perturb``, the rule is held column by column: for
+    each sensitive number column it perturbs, every other expose over the same binding that
+    declares that column must opt in with the same treatment of it (grouping, contributor key,
+    secret, base share, the column's scale and the sensitive columns that are not numbers), or
+    it would write the exact sum beside the perturbed one, from whichever run or extract. An
+    expose that does not declare the column is not held to it. The message names the exposes
+    and the column, no value and no place. Nothing is read, and the profiler is imported only
+    when an expose opts in.
     """
+    from fluid_build._privacy_opt_in import any_opt_in
+
+    if not any_opt_in(contract):
+        return
     from fluid_build.profiler import perturbed
 
-    if not perturbed._any_opt_in(contract):
-        return
     try:
         perturbed.check_contract(contract)
     except perturbed.PerturbationRefused as exc:

@@ -125,6 +125,7 @@ from typing import (
 from urllib.parse import urlsplit
 
 from fluid_build import _dataset_names as names
+from fluid_build import _privacy_opt_in as opt_in
 from fluid_build.distortion import _cells
 from fluid_build.distortion._keys import (
     DistortionError,
@@ -154,7 +155,9 @@ __all__ = [
     "scale_of",
 ]
 
-_OPT_IN = "perturb"
+_OPT_IN = opt_in.OPT_IN
+_privacy = opt_in.privacy
+_any_opt_in = opt_in.any_opt_in
 _MEMBERS = frozenset({"groupBy", "basePercent", "secretEnv", "secretKeyring"})
 _DISTORTING = frozenset({"scale", "shift", "permute"})
 _INTEGER_TYPES = frozenset(
@@ -225,12 +228,6 @@ def scale_of(type_name: Any) -> Optional[int]:
     """The decimal scale a column type states: 0 for a whole number type, ``None`` if unstated."""
     found = _stated(type_name)
     return None if found is None else found[1]
-
-
-def _privacy(expose: Mapping[str, Any]) -> Mapping[str, Any]:
-    policy = expose.get("policy")
-    found = policy.get("privacy") if isinstance(policy, Mapping) else None
-    return found if isinstance(found, Mapping) else {}
 
 
 def _asks(privacy: Mapping[str, Any], where: str) -> bool:
@@ -618,13 +615,6 @@ def _treatment(
     if expose_id in parsed:
         return parsed[expose_id][0]
     return None if expose_id in wanted else _treatment_of(contract, expose, rule)
-
-
-def _any_opt_in(contract: Mapping[str, Any]) -> bool:
-    """Whether any expose of the contract opts in (a plain read: nothing is looked up)."""
-    return any(
-        _privacy(each).get("sensitiveSums") == _OPT_IN for each in iter_exposes(dict(contract))
-    )
 
 
 def _source_groups(

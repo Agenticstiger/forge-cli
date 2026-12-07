@@ -2209,6 +2209,56 @@ def test_validate_does_not_look_for_twins_when_no_expose_opts_in(monkeypatch):
     assert _twin_errors(_validated(plain)) == []
 
 
+_VALIDATE_IN_A_FRESH_PROCESS = """
+import json, logging, sys
+from types import SimpleNamespace
+from fluid_build.cli.validate import _validate_contract_for_version
+from fluid_build.schema_manager import FluidSchemaManager, SchemaVersion
+
+built = json.loads(sys.argv[1])
+args = SimpleNamespace(offline=True, quiet=True, verbose=False, strict=False, schema_version=None)
+result = _validate_contract_for_version(
+    built, SchemaVersion.parse("0.7.7"), args, FluidSchemaManager(), logging.getLogger("fresh")
+)
+messages = [getattr(each, "message", str(each)) for each in result.errors]
+print(json.dumps({
+    "loaded": "fluid_build.profiler.perturbed" in sys.modules,
+    "twins": [each for each in messages if "read one source" in each],
+}))
+"""
+
+
+def _validate_in_a_fresh_process(built: Dict[str, Any]) -> Dict[str, Any]:
+    import os
+    import subprocess
+    import sys
+
+    root = Path(perturbed.__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    done = subprocess.run(
+        [sys.executable, "-c", _VALIDATE_IN_A_FRESH_PROCESS, json.dumps(built)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+        timeout=240,
+    )
+    found: Dict[str, Any] = json.loads(done.stdout.strip().splitlines()[-1])
+    return found
+
+
+def test_validating_a_contract_that_opts_in_to_nothing_does_not_import_the_profiler():
+    plain = _bound(_suppress, {"path": "d.csv"})
+    plain["exposes"][0]["policy"]["privacy"] = {"sensitiveSums": "suppress"}
+    found = _validate_in_a_fresh_process(plain)
+    assert found["loaded"] is False and found["twins"] == []
+
+
+def test_validating_a_contract_that_opts_in_still_refuses_twins():
+    found = _validate_in_a_fresh_process(_bound(_suppress, {"path": "d.csv"}))
+    assert found["loaded"] is True and len(found["twins"]) == 1
+
+
 @pytest.mark.parametrize("privacy", ["x", ["x"], 7, None], ids=["text", "list", "number", "null"])
 def test_validate_of_a_malformed_privacy_block_reports_the_schema_error_and_does_not_crash(
     privacy,
