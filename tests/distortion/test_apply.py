@@ -197,6 +197,23 @@ class TestRefusals:
         ] = "enum('basic','plus','family')"
         assert _plan(doc) is not None
 
+    @pytest.mark.parametrize("constraint", ["A|B, C", "A,B | C"])
+    def test_permute_on_an_enum_read_two_ways_is_refused_with_a_named_reason(self, constraint):
+        doc = _world.contract()
+        column = _gym.expose(doc, "account")["contract"]["schema"][3]
+        column["type"] = "VARCHAR"
+        column["validationRules"] = [{"type": "enum", "constraint": constraint}]
+        with pytest.raises(_apply.DistortionRefused, match="plan_tier") as err:
+            _plan(doc)
+        assert "ambiguous" in str(err.value)
+
+    def test_permute_on_an_enum_every_reading_agrees_on_is_accepted(self):
+        doc = _world.contract()
+        column = _gym.expose(doc, "account")["contract"]["schema"][3]
+        column["type"] = "VARCHAR"
+        column["validationRules"] = [{"type": "enum", "constraint": "a, b, c"}]
+        assert _plan(doc) is not None
+
     def test_scale_on_a_wide_decimal_is_refused(self):
         doc = _world.contract()
         _gym.expose(doc, "dues")["contract"]["schema"][5]["type"] = "DECIMAL(30,2)"

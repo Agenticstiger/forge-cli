@@ -1044,10 +1044,44 @@ def _rule_levels(column: Mapping[str, Any]) -> List[str]:
     return levels
 
 
+def _ambiguous_enum(column: Mapping[str, Any]) -> bool:
+    """Whether a ``validationRules`` enum reads as several values at commas and as several,
+    different values at ``|`` too (``A|B, C``, ``A,B | C``).
+
+    :func:`_rule_levels` takes the union of the two readings, so a scale or shift column, and
+    the level check of ``verify``, accept every value either reading allows. A relabelling
+    cannot: the tests downstream read the constraint one way or the other, so a permuted level
+    would fail one of them. A row that is the literal ``A|B|C`` of an ``A|B|C`` constraint (one
+    value at commas, three at ``|``) is the rare case this does not cover: the gate accepts it
+    and :func:`_rule_levels` does not list it."""
+    from fluid_build.util.column_type import read_enum_list
+
+    rules = column.get("validationRules")
+    for rule in rules if isinstance(rules, list) else []:
+        if not isinstance(rule, Mapping) or str(rule.get("type") or "").strip().lower() != "enum":
+            continue
+        constraint = rule.get("constraint")
+        if not isinstance(constraint, str):
+            continue
+        by_comma = read_enum_list(constraint)
+        by_pipe = read_enum_list(constraint, "|,")
+        if len(by_comma) > 1 and len(by_pipe) > 1 and by_comma != by_pipe:
+            return True
+    return False
+
+
 def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
     """The declared levels of a column ``permute`` relabels. Refuses a column with fewer
     than three: two levels have one permutation that moves both, so the mapping would be the
     swap, known without the secret."""
+    entry = expose.columns.get(fs_nfc(req.column))
+    if entry is not None and _ambiguous_enum(entry[1]):
+        raise DistortionRefused(
+            f"{expose.expose_id}.{req.column} has ambiguous enum levels: its validationRules "
+            "enum reads as different value lists at commas and at pipes, and the downstream "
+            "tests read it one way or the other, so a permuted level could fail one of them. "
+            "Write the levels one way (a comma list, or enum('a', 'b', ...))"
+        )
     levels = declared_levels(expose, req.column)
     if len(levels) < 2:
         raise DistortionRefused(
