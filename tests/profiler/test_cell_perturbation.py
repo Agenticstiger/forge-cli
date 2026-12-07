@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
@@ -193,7 +194,7 @@ def _money(n: int, low: int = 12, spread: int = 14) -> str:
 def dues(
     *, dominated: Sequence[str] = DOMINATED, extra: Sequence[Tuple[str, str, str]] = ()
 ) -> List[Dict[str, Any]]:
-    """Harbor and hill: one club pays almost all of it. Lake: two clubs. The rest: a dozen each."""
+    """Harbor and hill: one club pays almost all of it. Grove: two clubs. The rest: a dozen each."""
     rows: List[Dict[str, Any]] = []
 
     def add(region: str, club: str, amount: str) -> None:
@@ -833,7 +834,10 @@ def test_the_secret_is_not_in_the_text_of_a_refusal(tmp_path, monkeypatch, no_re
 
 # -- the words the module and its messages use -------------------------------------------------
 
-_BANNED = re.compile("differ" + "ential|" + r"\b" + "D" + "P" + r"\b|free" + "ze", re.IGNORECASE)
+_BANNED = re.compile(
+    "differ" + "ential|" + r"\b" + "D" + "P" + r"\b|free" + "ze|" + r"\b" + "la" + "ke" + r"\b",
+    re.IGNORECASE,
+)
 
 
 def test_the_wording_of_the_code_the_schema_and_the_refusals_is_neutral():
@@ -1158,36 +1162,37 @@ def _publishes(statistic: Dict[str, Any]) -> bool:
     return any(each["status"] == "F" for each in statistic["groups"])
 
 
-def _inversion_samples(tmp_path, rows, monkeypatch):
-    found: Dict[Tuple[str, int], List[Fraction]] = defaultdict(list)
-    spans: Dict[str, Fraction] = {}
-    for number in range(60):
-        monkeypatch.setenv(SECRET_ENV, f"inversion-secret-{number:03d}-" + "x" * 32)
-        result = profile(tmp_path, rows)
-        for region in DOMINATED:
-            ranked = sorted(contributor_totals(rows, region), reverse=True)
-            x1, x2 = ranked[0], ranked[1]
-            rest = measured_sum(rows, region) - x1 - x2
-            cell = released_cell(result, region)
-            sign = 1 if cell > measured_sum(rows, region) else -1
-            found[(region, sign)].append((cell - x2 - rest) / x1)
-            spans[region] = x1
-    return found, spans
+def _interval_of_x1(cell: _cells.AuditCell, table: _cells.NoiseTable) -> Tuple[Fraction, Fraction]:
+    """The values of the largest club's dues that agree with a released cell, knowing the
+    mechanism, the sign, the second club and the rest, over every magnitude the table holds."""
+    constant = _cells.negative_constant(RULE) if cell.sign < 0 else _cells.C_POS
+    divisors = [
+        1 + cell.sign * P * (constant + _cells.DOMINATED_SPREAD * magnitude)
+        for magnitude in {abs(each) for each in table.rows}
+    ]
+    observed = cell.released - cell.x2 - cell.rest
+    candidates = [observed / each for each in divisors]
+    return min(candidates), max(candidates)
 
 
 def test_knowing_the_sign_and_the_rest_leaves_the_top_club_in_an_interval_of_p_x1_or_more(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, releases
 ):
     rows = dues()
-    found, spans = _inversion_samples(tmp_path, rows, monkeypatch)
-    assert len(found) == 2 * len(DOMINATED)
-    for (region, _), ratios in found.items():
-        assert len(ratios) >= 8
-        low, high = min(ratios), max(ratios)
-        for ratio in ratios:
-            # the x1 values that agree with this figure, over what the draws could have been
-            width = abs(ratio) * (1 / low - 1 / high) * spans[region]
-            assert width >= Fraction(1, 2) * P * spans[region]
+    seen: Dict[int, int] = defaultdict(int)
+    for number in range(40):
+        monkeypatch.setenv(SECRET_ENV, f"inversion-secret-{number:03d}-" + "x" * 32)
+        profile(tmp_path, rows)
+        table = _cells.NoiseTable(perturbed.read_key(perturbed.SecretSource(SECRET_ENV, None)))
+        for cell in releases[-1].cells:
+            if not cell.dominated:
+                continue
+            low, high = _interval_of_x1(cell, table)
+            # the whole bound, with no factor taken off it, and the true club inside
+            assert high - low >= P * cell.x1
+            assert low - Fraction(1, 100) <= cell.x1 <= high + Fraction(1, 100)
+            seen[cell.sign] += 1
+    assert seen[1] > 10 and seen[-1] > 10
 
 
 def _spanning_world() -> List[Dict[str, Any]]:
@@ -1234,7 +1239,8 @@ def test_the_key_is_read_once_for_each_place_it_is_named(monkeypatch):
     monkeypatch.setattr(perturbed, "read_key", counting)
     sensitive = {each: frozenset({"amount"}) for each in (EXPOSE, "dues_two")}
     keys = {each: ("club",) for each in (EXPOSE, "dues_two")}
-    found = perturbed.prepare(built, [EXPOSE, "dues_two"], keys, sensitive)
+    apart = {each: (f"{each}.ndjson", None) for each in (EXPOSE, "dues_two", "dues_three")}
+    found = perturbed.prepare(built, [EXPOSE, "dues_two"], keys, sensitive, sources=apart)
     assert len(found) == 2 and len(counted) == 1
     assert found[EXPOSE].key is found["dues_two"].key
     other = json.loads(json.dumps(built["exposes"][1]))
@@ -1248,6 +1254,7 @@ def test_the_key_is_read_once_for_each_place_it_is_named(monkeypatch):
         [EXPOSE, "dues_two", "dues_three"],
         {**keys, "dues_three": ("club",)},
         {**sensitive, "dues_three": frozenset({"amount"})},
+        sources=apart,
     )
     assert len(counted) == 2
 
@@ -1333,3 +1340,171 @@ def test_a_rule_that_leaves_no_room_is_refused_before_reading(tmp_path, no_readi
     assert refused.event == "profile_perturbation_invalid"
     assert refused.context["read"].startswith("nothing")
     assert not _BANNED.search(str(refused)) and not re.search(r"\d", str(refused))
+
+
+# -- every gate that sends a column back is pinned ---------------------------------------------------
+
+
+def _mean(*, queried=False, statuses=("F",), left_out=False, shown=None):
+    return perturbed.DeclaredMean(
+        statistic=SimpleNamespace(group_by="region", grouping=None, column="amount"),
+        measured=SimpleNamespace(left_out_unread=left_out, groups=[]),
+        entry={"groupBy": "region", "groups": [{"status": each} for each in statuses]},
+        shown=shown,
+        queried=queried,
+    )
+
+
+def _gate(named, doc=None):
+    column_doc = doc if doc is not None else {"metrics": {}, "statistics": []}
+    return perturbed._gates(column_doc, {"columns": {"amount": column_doc}}, "amount", named, named)
+
+
+def test_a_query_that_groups_by_the_named_column_holds_back_a_group_that_is_not_published():
+    assert _gate([_mean(queried=True, statuses=("F", "O"))]) == perturbed._HELD_LEVEL
+    assert _gate([_mean(queried=True, statuses=("F", "F"))]) is None
+    assert _gate([_mean(queried=False, statuses=("F", "O"))]) is None
+
+
+def test_an_ungrouped_mean_withheld_for_a_reason_other_than_dominance_keeps_the_column_back():
+    def with_mean(status):
+        return {
+            "metrics": {},
+            "statistics": [{"definition": "mean/1", "groups": [{"status": status}]}],
+        }
+
+    assert _gate([_mean()], with_mean("A")) == perturbed._NOT_LIFTED
+    assert _gate([_mean()], with_mean("D")) == perturbed._NOT_LIFTED
+    for lifted in ("F", "O", "T", "M"):
+        assert _gate([_mean()], with_mean(lifted)) is None
+
+
+def test_rows_no_group_holds_that_cannot_be_read_keep_the_column_back():
+    assert _gate([_mean(left_out=True)]) == perturbed._LEFT_OUT_UNREAD
+    assert _gate([_mean(left_out=False)]) is None
+
+
+def test_a_named_group_withheld_for_a_reason_other_than_dominance_cannot_be_stated():
+    for status in ("A", "C", "R"):
+        assert _gate([_mean(statuses=("F", status))]) == perturbed._CANNOT_STATE
+    for lifted in ("F", "O", "T", "M", "D"):
+        assert _gate([_mean(statuses=("F", lifted))]) is None
+
+
+def test_every_decline_note_says_the_sums_of_the_column_are_withheld():
+    for note in (
+        perturbed._LEFT_OUT_UNREAD,
+        perturbed._NOT_FORMED,
+        perturbed._NO_OWNERS,
+        perturbed._CANNOT_STATE,
+        perturbed._OTHER_GROUPING,
+        perturbed._PERIODS,
+        perturbed._HELD_LEVEL,
+        perturbed._NOT_LIFTED,
+        _cells.NEGATIVE_UNIT,
+        _cells.AUDIT_FAILED,
+        _cells._COUNT_CELL,
+    ):
+        assert "every sum of the column is withheld" in note
+        assert not re.search(r"\d", note) and not _BANNED.search(note)
+
+
+# -- one unit in two exposes, and two releases of one source -------------------------------------------
+
+
+def _two_exposes(group_by_two: Sequence[str] = ("region",)) -> Dict[str, Any]:
+    built = contract()
+    second = json.loads(json.dumps(built["exposes"][0]))
+    second["exposeId"] = "dues_two"
+    second["policy"]["privacy"]["perturbation"]["groupBy"] = list(group_by_two)
+    built["exposes"].append(second)
+    return built
+
+
+def _cell_in(result, expose: str, region: str) -> Fraction:
+    (entry,) = [
+        each
+        for each in result.document["tables"][expose]["columns"]["amount"]["statistics"]
+        if each["definition"] == "mean/1" and each.get("groupBy") == "region"
+    ]
+    return Fraction(int(group(entry, region)["Sx"]), GRID)
+
+
+def test_one_club_in_two_exposes_over_different_sources_gets_one_draw(tmp_path, monkeypatch):
+    rows = dues(dominated=("harbor", "hill"))
+    other = [{**row, "club": row["club"] + "x"} if row["club"] != "atlas" else row for row in rows]
+    first_dir, second_dir = tmp_path / "one", tmp_path / "two"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    ones = block({"region": sorted(REGIONS), "zone": ["z1", "z2", "z3", "z4"]})
+    twos = replace(ones, expose_id="dues_two")
+    matched = 0
+    for number in range(4):
+        monkeypatch.setenv(SECRET_ENV, f"two-expose-secret-{number:02d}-" + "t" * 32)
+        result = profile_exposes(
+            _two_exposes(),
+            [
+                ExposeSource(EXPOSE, write(first_dir, rows)),
+                ExposeSource("dues_two", write(second_dir, other)),
+            ],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+            bundles={EXPOSE: ones, "dues_two": twos},
+        )
+        if len(perturbed_entries(result)) < 6:
+            continue
+        for region in ("harbor", "hill"):
+            top = max(contributor_totals(rows, region))
+            one = (_cell_in(result, EXPOSE, region) - measured_sum(rows, region)) / top
+            two = (_cell_in(result, "dues_two", region) - measured_sum(other, region)) / top
+            assert abs(one - two) < Fraction(1, 500)
+            matched += 1
+    assert matched >= 4
+
+
+@pytest.mark.parametrize(
+    "second",
+    [("term",), ("region", "zone")],
+    ids=["another-column", "another-columns"],
+)
+def test_two_exposes_over_one_source_that_name_different_groupings_are_refused(
+    tmp_path, no_reading, second
+):
+    path = write(tmp_path, dues())
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            _two_exposes(second),
+            [ExposeSource(EXPOSE, path), ExposeSource("dues_two", path)],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+        )
+    assert caught.value.event == "profile_perturbation_invalid"
+    assert caught.value.context["read"].startswith("nothing")
+    assert "groupBy" in str(caught.value) and not _BANNED.search(str(caught.value))
+    assert not re.search(r"\d", str(caught.value))
+
+
+def test_two_exposes_over_one_source_that_differ_in_the_key_or_the_secret_are_refused(
+    monkeypatch,
+):
+    sensitive = {each: frozenset({"amount"}) for each in (EXPOSE, "dues_two")}
+    keys = {EXPOSE: ("club",), "dues_two": ("club",)}
+    sources = {each: ("d.ndjson", None) for each in (EXPOSE, "dues_two")}
+    perturbed.prepare(_two_exposes(), [EXPOSE, "dues_two"], keys, sensitive, sources=sources)
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.prepare(
+            _two_exposes(),
+            [EXPOSE, "dues_two"],
+            {**keys, "dues_two": ("club", "term")},
+            sensitive,
+            sources=sources,
+        )
+    assert caught.value.event == "profile_perturbation_invalid"
+    built = _two_exposes()
+    built["exposes"][1]["policy"]["privacy"]["perturbation"]["secretEnv"] = OTHER_ENV
+    monkeypatch.setenv(OTHER_ENV, OTHER_SECRET)
+    with pytest.raises(perturbed.PerturbationRefused):
+        perturbed.prepare(built, [EXPOSE, "dues_two"], keys, sensitive, sources=sources)
+    # another source is another release: nothing to compare
+    apart = {EXPOSE: ("d.ndjson", None), "dues_two": ("e.ndjson", None)}
+    perturbed.prepare(_two_exposes(("term",)), [EXPOSE, "dues_two"], keys, sensitive, sources=apart)

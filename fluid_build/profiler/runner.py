@@ -2015,7 +2015,14 @@ def _prepare_perturbation(
             sensitive = confidentiality.sensitive_columns(contract, ids)
         except confidentiality.ConfidentialityError:
             sensitive = {}  # the profile refuses it, by name, where it reads the sensitivities
-        return perturbed.prepare(contract, ids, contributor_keys, sensitive, rule)
+        return perturbed.prepare(
+            contract,
+            ids,
+            contributor_keys,
+            sensitive,
+            rule,
+            {each.expose_id: (each.source, each.table) for each in exposes},
+        )
     except perturbed.PerturbationRefused as exc:
         raise ProfileError(exc.event, str(exc), _NO_READ) from None
 

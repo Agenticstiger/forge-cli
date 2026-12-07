@@ -53,15 +53,19 @@ never states one. It does so whenever:
 No draw is made again after one fails.
 
 **Limits.** Profiles of the column from before the opt-in combine with later ones: publish one or
-the other. With the sign of a dominated cell's noise known from outside, the largest contributor
-is bounded to an interval about ``p`` times its size wide or more, the known limit of noise
-infusion. The engine refuses the new contract fields until its next spec pin.
+the other, and do not change ``perturbation.groupBy`` between profiles of one source (two exposes
+of one source that differ in it, in the contributor key or in the secret are refused). A reader
+with a loose prior on a dominant contributor's total can usually tell the sign of its noise from
+the figure itself; with the sign known, the largest contributor is bounded to an interval at
+least ``p`` times its size wide, the known limit of noise infusion. The total has no noise of its
+own: it is the exact sum of cells that each pass the width check. The engine refuses the new contract fields until its next spec pin.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -298,11 +302,15 @@ def prepare(
     contributor_keys: Mapping[str, Tuple[str, ...]],
     sensitive: Mapping[str, FrozenSet[str]],
     rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
+    sources: Optional[Mapping[str, Tuple[str, Optional[str]]]] = None,
 ) -> Dict[str, ExposeOptIn]:
     """The exposes of *expose_ids* that opt in, each with its key, or the refusal.
 
     *rule* is the output rule the profile applies: one with a dominance share or a p-ratio of 0,
-    or that leaves no room for the noise of a dominated cell, is refused for an opt-in.
+    or that leaves no room for the noise of a dominated cell, is refused for an opt-in. *sources*
+    gives each expose's source and table as the profile reads them (the contract's binding
+    location when an expose is not named there): two opted-in exposes over one source must agree
+    on the grouping, the contributor key and the place of the secret.
 
     Every refusal is of the contract and the environment alone: nothing has been read. The
     secret is read once for each distinct place it is named (the environment variable or the
@@ -311,6 +319,7 @@ def prepare(
     wanted = set(expose_ids)
     found: Dict[str, ExposeOptIn] = {}
     keyed: Dict[Tuple[Any, Any], Tuple[DistortionKey, _cells.NoiseTable]] = {}
+    releases: Dict[str, Tuple[str, Tuple[Any, ...]]] = {}
     for expose in iter_exposes(dict(contract)):
         expose_id = expose.get("exposeId")
         if not isinstance(expose_id, str) or expose_id not in wanted:
@@ -363,7 +372,51 @@ def prepare(
             keyed[place] = (key, _cells.NoiseTable(key))
         key, table = keyed[place]
         found[expose_id] = ExposeOptIn(key, table, base, scales, group_by, unscaled)
+        _agree(
+            releases,
+            _source_of(expose, sources),
+            expose_id,
+            (group_by, contributor_keys[expose_id], place),
+        )
     return found
+
+
+def _source_of(
+    expose: Mapping[str, Any], sources: Optional[Mapping[str, Tuple[str, Optional[str]]]]
+) -> str:
+    """The text that names where an expose's records are read from."""
+    expose_id = str(expose.get("exposeId"))
+    named = None if sources is None else sources.get(expose_id)
+    if named is not None:
+        where, table = named
+        if "://" not in where:
+            where = os.path.realpath(where)
+        return json.dumps([where, table])
+    binding = expose.get("binding")
+    location = binding.get("location") if isinstance(binding, Mapping) else None
+    return json.dumps(["binding", location], sort_keys=True, default=str)
+
+
+def _agree(
+    releases: Dict[str, Tuple[str, Tuple[Any, ...]]],
+    source: str,
+    expose_id: str,
+    settings: Tuple[Any, ...],
+) -> None:
+    """Refuse two opted-in exposes of one source that release it under different settings.
+
+    Two releases of the same records that name different groupings (or contributors, or secrets)
+    draw their noise independently, and the figures of the one set against the figures of the
+    other give back what the noise hides.
+    """
+    earlier = releases.setdefault(source, (expose_id, settings))
+    if earlier[1] != settings:
+        raise PerturbationRefused(
+            "profile_perturbation_invalid",
+            f"exposes[{earlier[0]}] and exposes[{expose_id}] release one source and differ in "
+            "perturbation.groupBy, contributorKey or the place of the secret: two releases of "
+            "the same records must agree on all three",
+        )
 
 
 #: The contributor whose key has a null part; every record of it is one unit.
@@ -586,12 +639,6 @@ def _column(
     refusal = _gates(doc, table_doc, name, mine, named)
     if refusal is not None:
         return fall(refusal)
-    if any(
-        group.get("status") not in {*_LIFTED, disclosure.SECONDARY}
-        for each in named
-        for group in each.entry["groups"]
-    ):
-        return fall(_CANNOT_STATE)
     failed = _cells.audit(release.cells, release.total_audit, rule, (), opt.table.span)
     if failed is not None:
         return fall(failed)
@@ -634,6 +681,12 @@ def _gates(
             group.key not in each.shown.published for group in each.measured.groups
         ):
             return _HELD_LEVEL
+    if any(
+        group.get("status") not in {*_LIFTED, disclosure.SECONDARY}
+        for each in named
+        for group in each.entry["groups"]
+    ):
+        return _CANNOT_STATE
     return None
 
 
