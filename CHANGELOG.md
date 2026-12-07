@@ -178,9 +178,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all
   is refused before any record is read (`profile_review_needs_tier`, which replaces
   `profile_review_needs_distorted`). It lists, for each statistic of a sensitive column that the
-  profile releases, the relative distance between the released figure and the one measured on the
-  same records: counts rounded to the base or to a share of their group, bins merged, levels folded
-  into `other`, and values distorted. A statistic the profile withholds is not listed. The layout is
+  profile releases, the relative distance between the released figure and the exact one measured
+  on the same records (no rounding, nothing merged or folded), the same on every tier: counts
+  rounded to the base or to a share of their group, bins merged, levels folded into `other`, and
+  values distorted. A full profile's count rounded to the base shows its distance too. A statistic the profile withholds is not listed. The layout is
   the one a distorted profile already wrote, so one reader serves every tier. The same guarantees
   hold: the file is never inside the profile, and a bundle, a sealed release archive and a
   release's copied files refuse it by name and by mark.

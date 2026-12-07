@@ -1291,17 +1291,15 @@ def profile_exposes(
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
-        recorded = _RecordedReads() if review and release is not None and release.coarse else None
+        recorded = _RecordedReads() if review and release is not None else None
         result = _profile_once(
             contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
             fractional_bits=fractional_bits, bundles=bundles, request=request,
             row_floor=row_floor, timings=timings, strict=strict, release=release,
             reads_from=recorded,
         )  # fmt: skip
-        if not review or release is None:
-            return result
         if recorded is None:
-            return replace(result, distances=_unmoved(result.document))
+            return result
         return replace(
             result,
             distances=distorted.Distances(
@@ -1358,18 +1356,6 @@ def profile_exposes(
         }
         found = distorted.Distances(by_at=merged, bands=found.bands)
     return replace(result, distances=found)
-
-
-def _unmoved(document: Mapping[str, Any]) -> "distorted.Distances":
-    """The distances of a full release: each statistic it releases is the one measured."""
-    block = document.get("confidentiality")
-    entries = block.get("sensitiveStatistics", ()) if isinstance(block, Mapping) else ()
-    found: Dict[str, Fraction] = {}
-    for entry in entries:
-        node = review_file.resolve(document, entry["at"])
-        if node is not None and review_file.is_released(node):
-            found[entry["at"]] = Fraction(0)
-    return distorted.Distances(by_at=found, bands={})
 
 
 def _measured_counts(

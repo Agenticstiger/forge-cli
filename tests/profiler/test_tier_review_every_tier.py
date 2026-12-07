@@ -119,7 +119,10 @@ def test_a_full_profile_writes_no_review_file_unless_review_out_is_given(workspa
     body, found = _distances(workspace / "mine.inside-review.json")
     assert body["insideOnly"] is True
     assert body["profileDigest"] == document.digest_of((workspace / "q.json").read_bytes())
-    assert set(found.values()) <= {"0.000000"}
+    # a count rounded to the base 5 lies a distance from the exact count of the same records, as
+    # on a coarse profile
+    assert found and any(text != "0.000000" for text in found.values())
+    assert all(len(text.split(".")[1]) == 6 for text in found.values())
 
 
 @pytest.mark.parametrize("tier", ["coarse", "distorted", "coarse,distorted"])

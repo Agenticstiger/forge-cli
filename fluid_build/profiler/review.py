@@ -6,8 +6,9 @@
 A profile released at a coarse, a distorted or a full tier is written for others. Beside it, for
 the owner alone, goes a review file (``<profile>.inside-review.json``) holding, for each
 statistic of a sensitive column that the profile releases, the relative distance between the
-released figure and the one measured on the same records: counts rounded to a share of their
-group, bins merged, levels folded, values distorted. A statistic the profile withholds is not
+released figure and the exact one measured on the same records (no rounding, nothing merged or
+folded): counts rounded to the base or to a share of their group, bins merged, levels folded,
+values distorted. A statistic the profile withholds is not
 listed, and no measured value, released value or factor is written, only the distances.
 
 The file is never part of the profile, and anything that packs files refuses it
