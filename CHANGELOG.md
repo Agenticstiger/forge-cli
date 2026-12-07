@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
+  exponent (`12.5`, `4e7`) was refused as a binary float, so a table written by a tool that writes
+  numbers as numbers had to be rewritten with every amount a string. It is read as the decimal it
+  spells (`12.50` stays `12.50`, `4e7` is `40000000`), never as a binary float, and the same table
+  as JSON lines and as Parquet gives byte-identical profiles. A column whose type states a scale
+  takes its numbers at that scale. A number with a fraction digit past it (`1.234` in a
+  `decimal(10,2)` column, `2.5` in an integer column), a number too long to write out, and `NaN`
+  or an infinity are each refused, naming the column and the line and never the value. A string
+  such as `"12.50"` is read as before.
+
 ## [0.45.0] — 2026-12-07
 
 ### Added

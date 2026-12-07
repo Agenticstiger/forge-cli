@@ -6,13 +6,17 @@
 ``--source`` names the table's records in one of three ways:
 
 * a newline-delimited JSON file (``.ndjson``, ``.jsonl``): the committed-slice
-  format of flux-engine's fidelity check (SEAM-FIDELITY-SPEC §4), read as its
-  ``read_slice`` reads one, with the standard library: one JSON object per line,
-  blank lines skipped, keys in NFC, and a binary floating-point number refused
-  (KERNEL-SPEC §2.1) so that ``"12.50"`` is read exactly and ``12.5`` is not read
-  at all. A line ends at ``\\n``, as the NDJSON format says; ``read_slice`` uses
-  ``str.splitlines``, which also ends one at U+2028 inside a string, a line this
-  reader keeps whole.
+  format of flux-engine's fidelity check (SEAM-FIDELITY-SPEC §4), read with the
+  standard library: one JSON object per line, blank lines skipped, keys in NFC.
+  A JSON number is read exactly, as the decimal it spells and never as a binary
+  float: ``12.50`` is ``Decimal("12.50")``, an exponent form such as ``1.25e1`` is
+  written out (``12.5``), and ``NaN`` and the infinities are refused. A column
+  whose type states a scale (the *scales* of :func:`read_columns`) takes its
+  numbers at that scale, as a Parquet decimal column of the same table holds them,
+  and a number with a fraction digit past it is refused. A string is passed on as
+  it is written (``"12.50"``). A line ends at ``\\n``, as the NDJSON format says;
+  ``read_slice`` uses ``str.splitlines``, which also ends one at U+2028 inside a
+  string, a line this reader keeps whole.
 * a CSV or Parquet file, through DuckDB, inside the sandbox ``fluid init
   --discover`` reads with (:mod:`fluid_build.providers._duckdb_sandbox`), allowed
   that one file and nothing else. A CSV is read with every column as text
@@ -47,6 +51,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
@@ -178,12 +183,18 @@ def read_columns(
     *,
     table: Optional[str] = None,
     cwd: Optional[Path] = None,
+    scales: Optional[Mapping[str, int]] = None,
 ) -> SourceColumns:
     """Read every record of the table *source* names, keeping *columns*.
 
     *table* names the table of a database source (``name`` or ``schema.name``)
     and is refused for a file, which is one table. A relative path is read
     against *cwd* (default: the process's working directory).
+
+    *scales* gives the scale some columns' types state (``decimal(10,2)`` is 2, an
+    integer type 0). A JSON-lines file takes the numbers of such a column at that scale
+    and refuses one with a fraction digit past it; any other source holds its values
+    already typed and ignores it.
     """
     if not columns:
         raise SourceError("no column to read")
@@ -208,7 +219,7 @@ def read_columns(
     if not path.is_file():
         raise SourceError(f"{path} is not a file")
     if kind == "ndjson":
-        return _read_ndjson(path, columns)
+        return _read_ndjson(path, columns, scales or {})
     return _read_file_with_duckdb(path, kind, columns)
 
 
@@ -275,20 +286,75 @@ def _wire(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-class _BinaryFloat(Exception):
+#: The most digits a JSON number may need written out without an exponent. The statistics
+#: reader refuses a longer one (``flux_stats.spelling.MOST_DIGITS``); it is refused here,
+#: before the digits are formed, because ``1e999999999`` is twelve characters and names a
+#: number of a billion digits.
+_MOST_DIGITS = 1000
+
+
+class _NotFinite(Exception):
     pass
 
 
-def _refuse_float(_text: str) -> Any:
-    raise _BinaryFloat
+class _TooLong(Exception):
+    pass
+
+
+def _exact_number(text: str) -> Decimal:
+    """A JSON number that is not an integer, as the exact decimal it spells, without an exponent.
+
+    ``4e7`` is ``40000000`` and ``1.5E-3`` is ``0.0015``; the digits written are kept
+    (``12.50`` stays ``12.50``), and minus zero is zero. Refuses (:class:`_TooLong`) a number
+    that needs more than :data:`_MOST_DIGITS` digits written out.
+    """
+    try:
+        parsed = Decimal(text)
+        _, digits, exponent = parsed.as_tuple()
+    except (InvalidOperation, ValueError, OverflowError):
+        raise _TooLong from None
+    if not isinstance(exponent, int):  # a JSON number is never NaN or infinite here
+        raise _NotFinite
+    written = len(digits) + exponent if exponent >= 0 else max(len(digits), -exponent)
+    if written > _MOST_DIGITS:
+        raise _TooLong
+    if not any(digits):  # zero keeps the fraction digits it writes, and has no sign
+        return Decimal((0, (0,), min(exponent, 0)))
+    return Decimal(format(parsed, "f"))
 
 
 def _refuse_constant(_text: str) -> Any:
-    raise _BinaryFloat
+    raise _NotFinite
 
 
-def _read_ndjson(path: Path, columns: Sequence[str]) -> SourceColumns:
+#: What :func:`_at_scale` returns for a number with a fraction digit past the scale.
+_PAST_SCALE = object()
+
+
+def _at_scale(value: Any, scale: int) -> Any:
+    """A JSON number of a column whose type states *scale*, held at that scale; else *value* as it is.
+
+    A scale of 0 gives an integer; any other gives the decimal with exactly *scale* fraction
+    digits. Returns :data:`_PAST_SCALE` for a number with a fraction digit past the scale. A
+    string, a boolean, a null and anything else that is not a number is returned as it came.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+        return value
+    if isinstance(value, int):
+        return value if scale == 0 else Decimal(f"{value}.{'0' * scale}")
+    text = format(value, "f")
+    whole, _, fraction = text.partition(".")
+    fraction = fraction.rstrip("0")
+    if len(fraction) > scale:
+        return _PAST_SCALE
+    if scale == 0:
+        return int(whole)
+    return Decimal(f"{whole}.{fraction.ljust(scale, '0')}")
+
+
+def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) -> SourceColumns:
     values: Dict[str, List[Any]] = {name: [] for name in columns}
+    stated = {name: scales[name] for name in columns if name in scales}
     rows = 0
     try:
         handle = path.open("r", encoding="utf-8", newline="\n")
@@ -304,7 +370,16 @@ def _read_ndjson(path: Path, columns: Sequence[str]) -> SourceColumns:
                 for name in columns:
                     if name not in row:
                         raise SourceError(f"column {name!r} is absent from {path} line {number}")
-                    values[name].append(_wire(row[name]))
+                    item = _wire(row[name])
+                    if name in stated:
+                        held = _at_scale(item, stated[name])
+                        if held is _PAST_SCALE:
+                            raise SourceError(
+                                f"{path} line {number}: column {name!r} holds a number with more "
+                                f"fraction digits than the scale of {stated[name]} its type states"
+                            )
+                        item = held
+                    values[name].append(item)
                 rows += 1
     except UnicodeDecodeError:
         raise SourceError(f"{path} is not UTF-8 text") from None
@@ -315,12 +390,14 @@ def _read_ndjson(path: Path, columns: Sequence[str]) -> SourceColumns:
 
 def _json_line(line: str, path: Path, number: int) -> Mapping[str, Any]:
     try:
-        record = json.loads(line, parse_float=_refuse_float, parse_constant=_refuse_constant)
-    except _BinaryFloat:
+        record = json.loads(line, parse_float=_exact_number, parse_constant=_refuse_constant)
+    except _NotFinite:
         raise SourceError(
-            f"{path} line {number} carries a binary floating-point number: write numbers "
-            'as exact decimal strings ("12.50"), as a FLUX slice does (KERNEL-SPEC §2.1)'
+            f"{path} line {number} carries a number that is not a finite number: "
+            "write a number as digits, with a decimal point or an exponent if it needs one"
         ) from None
+    except _TooLong:
+        raise SourceError(f"{path} line {number} holds a number too long to read") from None
     except json.JSONDecodeError as exc:
         raise SourceError(f"{path} line {number} is not JSON: {exc.msg}") from None
     except RecursionError:

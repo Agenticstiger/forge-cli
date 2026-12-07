@@ -55,14 +55,89 @@ def test_a_line_ends_at_a_newline_only(tmp_path):
     assert read_columns(str(path), ["a"]).values == {"a": ["x y"]}
 
 
-@pytest.mark.parametrize("number", ["98.76", "4e7", "NaN", "-Infinity"])
-def test_a_binary_float_in_a_slice_is_refused_without_quoting_it(tmp_path, number):
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity"])
+def test_a_number_that_is_not_finite_is_refused_without_quoting_it(tmp_path, number):
     path = _ndjson(tmp_path / "s.ndjson", '{"a": "1"}', f'{{"a": {number}}}')
     with pytest.raises(SourceError) as raised:
         read_columns(str(path), ["a"])
     message = str(raised.value)
-    assert "line 2" in message and "binary floating-point" in message
+    assert "line 2" in message and "not a finite number" in message
     assert number not in message
+
+
+@pytest.mark.parametrize(
+    "written, read",
+    [
+        ("98.76", Decimal("98.76")),
+        ("12.50", Decimal("12.50")),
+        ("-0.5", Decimal("-0.5")),
+        ("4e7", Decimal("40000000")),
+        ("1E+2", Decimal("100")),
+        ("1.5e-3", Decimal("0.0015")),
+        ("-0.0", Decimal("0.0")),
+        ("7", 7),
+    ],
+)
+def test_a_json_number_is_read_exactly_and_without_an_exponent(tmp_path, written, read):
+    path = _ndjson(tmp_path / "s.ndjson", f'{{"a": {written}}}')
+    (value,) = read_columns(str(path), ["a"]).values["a"]
+    assert value == read and type(value) is type(read)
+    assert str(value) == str(read)
+
+
+def test_a_number_is_never_read_as_a_binary_float(tmp_path):
+    path = _ndjson(tmp_path / "s.ndjson", '{"a": 0.1}', '{"a": 1e3}', '{"a": 5}')
+    values = read_columns(str(path), ["a"]).values["a"]
+    assert not any(isinstance(each, float) for each in values)
+
+
+@pytest.mark.parametrize("written", ["1e999999999", "1e-999999999", "1" + "0" * 1100 + ".5"])
+def test_a_number_too_long_to_write_out_is_refused_before_it_is_formed(tmp_path, written):
+    path = _ndjson(tmp_path / "s.ndjson", f'{{"a": {written}}}')
+    with pytest.raises(SourceError, match=r"line 1 holds a number too long to read"):
+        read_columns(str(path), ["a"])
+
+
+def test_a_number_is_set_to_the_scale_its_column_states(tmp_path):
+    path = _ndjson(
+        tmp_path / "s.ndjson",
+        '{"a": 12.5, "n": 3, "w": 7.0}',
+        '{"a": 4, "n": 1.50, "w": 8}',
+        '{"a": 1.230, "n": 2e0, "w": -0.0}',
+        '{"a": "9.99", "n": "text", "w": null}',
+    )
+    read = read_columns(str(path), ["a", "n", "w"], scales={"a": 2, "n": 1, "w": 0})
+    assert [str(each) for each in read.values["a"]] == ["12.50", "4.00", "1.23", "9.99"]
+    assert [str(each) for each in read.values["n"]] == ["3.0", "1.5", "2.0", "text"]
+    assert read.values["w"] == [7, 8, 0, None]
+    assert [type(each) for each in read.values["w"][:3]] == [int, int, int]
+
+
+@pytest.mark.parametrize(
+    "written, scale", [("1.234", 2), ("12.5", 0), ("0.001", 2), ("1e-3", 2), ("2.5e0", 0)]
+)
+def test_a_number_with_more_digits_than_its_scale_is_refused_naming_the_column(
+    tmp_path, written, scale
+):
+    path = _ndjson(tmp_path / "s.ndjson", '{"fine": 1}', f'{{"fine": {written}}}')
+    with pytest.raises(SourceError) as raised:
+        read_columns(str(path), ["fine"], scales={"fine": scale})
+    message = str(raised.value)
+    assert "'fine'" in message and "line 2" in message
+    assert f"scale of {scale}" in message and "fraction digits" in message
+    assert written not in message
+
+
+def test_a_boolean_and_a_null_pass_a_scale_untouched(tmp_path):
+    path = _ndjson(tmp_path / "s.ndjson", '{"a": true}', '{"a": false}', '{"a": null}')
+    assert read_columns(str(path), ["a"], scales={"a": 2}).values["a"] == [True, False, None]
+    assert read_columns(str(path), ["a"], scales={"a": 0}).values["a"] == [True, False, None]
+
+
+def test_a_scale_names_no_column_the_read_leaves_out(tmp_path):
+    path = _ndjson(tmp_path / "s.ndjson", '{"a": 1.234, "b": 2}')
+    read = read_columns(str(path), ["b"], scales={"a": 0, "b": 2})
+    assert [str(each) for each in read.values["b"]] == ["2.00"]
 
 
 @pytest.mark.parametrize(
@@ -390,3 +465,25 @@ def test_a_database_is_attached_read_only(monkeypatch, sqlite_db):
     read_columns(f"sqlite:///{sqlite_db}", ["qty"], table="order lines")
     assert seen.get("read_only") is True
     assert sources.local_file(f"sqlite:///{sqlite_db}") == sqlite_db
+
+
+def test_a_type_that_states_a_scale_past_any_number_a_file_holds_states_none():
+    from fluid_build.profiler.runner import column_scales
+
+    contract = {
+        "exposes": [
+            {
+                "exposeId": "loan",
+                "contract": {
+                    "schema": [
+                        {"name": "fine", "type": "decimal(10,2)"},
+                        {"name": "count", "type": "integer"},
+                        {"name": "huge", "type": "decimal(38,50000000)"},
+                        {"name": "bare", "type": "decimal"},
+                        {"name": "label", "type": "string"},
+                    ]
+                },
+            }
+        ]
+    }
+    assert column_scales(contract, "loan") == {"fine": 2, "count": 0}
