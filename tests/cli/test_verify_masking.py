@@ -380,3 +380,27 @@ def test_the_cloud_plans_count_values_outside_the_levels(contract: Path) -> None
     assert "COUNTIF" in bigquery[1] and params == []
     masking = finish([3, 1])
     assert masking is not None and masking["status"] == "fail"
+
+
+def test_the_roll_up_counts_an_expose_that_cannot_be_checked_apart_from_a_match(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 0
+    shown = capsys.readouterr().out
+    assert "Match: 0" in shown
+    assert "Not checkable from the data: 1" in shown
+    summary = json.loads((contract.parent / "report.json").read_text(encoding="utf-8"))["summary"]
+    assert summary["match"] == 0 and summary["not_checkable"] == 1
+
+
+def test_the_roll_up_still_counts_a_checked_expose_as_a_match(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 0
+    shown = capsys.readouterr().out
+    assert "Match: 1" in shown and "Not checkable" not in shown

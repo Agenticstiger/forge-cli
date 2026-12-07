@@ -1256,6 +1256,12 @@ def _count_verify_result(
     return (0, 1, 0)
 
 
+def _masking_not_checkable(result: Dict[str, Any]) -> bool:
+    """Whether the only masking rules of a verified expose are ones the data cannot show."""
+    masking = (result.get("dimensions") or {}).get("masking")
+    return isinstance(masking, dict) and masking.get("status") == "skip"
+
+
 def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     """Console view of a :func:`_verify_local_file` result.
 
@@ -2075,6 +2081,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     # Display results with dimensional analysis
     match_count = 0
+    not_checkable_count = 0
     mismatch_count = 0
     error_count = 0
     # Exposes forge has no verifier for. Reported, never counted as a failure —
@@ -2187,7 +2194,10 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if result.get("kind") == "local_file":
             _render_local_file_result(result, bool(getattr(args, "show_diffs", False)))
             _tally = _count_verify_result(expose_name, status, severity, downgraded_drift)
-            match_count += _tally[0]
+            if _tally[0] and _masking_not_checkable(result):
+                not_checkable_count += 1
+            else:
+                match_count += _tally[0]
             mismatch_count += _tally[1]
             critical_mismatch_count += _tally[2]
             continue
@@ -2275,7 +2285,10 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 cprint(f"      • {action}", markup=False)
 
         _tally = _count_verify_result(expose_name, status, severity, downgraded_drift)
-        match_count += _tally[0]
+        if _tally[0] and _masking_not_checkable(result):
+            not_checkable_count += 1
+        else:
+            match_count += _tally[0]
         mismatch_count += _tally[1]
         critical_mismatch_count += _tally[2]
 
@@ -2396,6 +2409,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # Exposes, not checks: a skipped expose is counted here and verified nothing.
     cprint(f"Total exposes: {len(results)}")
     success(f"Match: {match_count}")
+    if not_checkable_count:
+        cprint(f"⚪ Not checkable from the data: {not_checkable_count}")
     warning(f"Mismatch: {mismatch_count}")
     console_error(f"Error: {error_count}")
     if unsupported_count:
@@ -2427,6 +2442,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             },
             "results": results,
         }
+        if not_checkable_count:
+            report["summary"]["not_checkable"] = not_checkable_count
         if release_block is not None:
             report["release"] = release_block
         if getattr(args, "require_every_port", False):
