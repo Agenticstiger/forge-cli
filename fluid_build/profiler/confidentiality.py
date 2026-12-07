@@ -469,7 +469,8 @@ def _in_relationship(
         if entry.get("end") is not None:
             found.add((parent_table, entry["end"]))
     else:
-        found |= _involved(parent_table, statistic) | _involved(child_table, statistic)
+        # a relationship statistic's groupBy and groupByBins are columns of the parent table
+        found |= _involved(parent_table, statistic)
     return {
         (table, column)
         for table, column in found
@@ -970,7 +971,7 @@ def _check_relationships(
         for position, statistic in enumerate(relationship.get("statistics", ())):
             _check_statistic(
                 f"{where}.statistics[{position}]", False, statistic,
-                held_parent | held_child, parent, limits, sensitive,
+                held_parent, parent, limits, sensitive,
             )  # fmt: skip
 
 
