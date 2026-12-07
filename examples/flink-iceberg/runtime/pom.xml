@@ -14,7 +14,7 @@
          edit moves every route to the same jar. -->
     <jackson.version>2.23.0</jackson.version>
     <commons-lang3.version>3.22.0</commons-lang3.version>
-    <snappy-java.version>1.1.10.9</snappy-java.version>
+    <snappy-java.version>1.1.10.12</snappy-java.version>
     <lz4-java.version>1.14.1</lz4-java.version>
   </properties>
   <dependencyManagement>
