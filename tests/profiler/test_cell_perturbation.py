@@ -1238,6 +1238,7 @@ def test_the_key_is_read_once_for_each_place_it_is_named(monkeypatch):
     second = json.loads(json.dumps(built["exposes"][0]))
     second["exposeId"] = "dues_two"
     built["exposes"].append(second)
+    _own_bindings(built)
     counted: List[Any] = []
     real = perturbed.read_key
 
@@ -1256,6 +1257,7 @@ def test_the_key_is_read_once_for_each_place_it_is_named(monkeypatch):
     other["exposeId"] = "dues_three"
     other["policy"]["privacy"]["perturbation"]["secretEnv"] = OTHER_ENV
     built["exposes"].append(other)
+    _own_bindings(built)
     monkeypatch.setenv(OTHER_ENV, OTHER_SECRET)
     counted.clear()
     perturbed.prepare(
@@ -1431,6 +1433,13 @@ def _with_twin(change: Any) -> Dict[str, Any]:
     return built
 
 
+def _own_bindings(built: Dict[str, Any]) -> Dict[str, Any]:
+    """Each expose bound to a dataset of its own: only a run's source can make them one."""
+    for each in built["exposes"]:
+        each["binding"]["location"] = {"path": f"{each['exposeId']}.csv"}
+    return built
+
+
 def _two_exposes(group_by_two: Sequence[str] = ("region",)) -> Dict[str, Any]:
     def name(expose: Dict[str, Any]) -> None:
         expose["policy"]["privacy"]["perturbation"]["groupBy"] = list(group_by_two)
@@ -1519,7 +1528,9 @@ def test_two_exposes_over_one_source_that_differ_in_the_key_or_the_secret_are_re
         perturbed.prepare(built, [EXPOSE, "dues_two"], keys, sensitive, sources=sources)
     # another source is another release: nothing to compare
     apart = {EXPOSE: ("d.ndjson", None), "dues_two": ("e.ndjson", None)}
-    perturbed.prepare(_two_exposes(("term",)), [EXPOSE, "dues_two"], keys, sensitive, sources=apart)
+    perturbed.prepare(
+        _own_bindings(_two_exposes(("term",))), [EXPOSE, "dues_two"], keys, sensitive, sources=apart
+    )
 
 
 # -- one source, one treatment ---------------------------------------------------------------------
@@ -1612,9 +1623,19 @@ def _prepare_two(built: Dict[str, Any], one: Any, two: Any, cwd: Optional[Path] 
     )
 
 
-def test_exposes_over_different_sources_may_be_treated_otherwise():
+def _apart(change: Any) -> Dict[str, Any]:
+    """A twin of another binding: the contract does not name one dataset for both."""
+
+    def moved(expose: Dict[str, Any]) -> None:
+        change(expose)
+        expose["binding"]["location"] = {"path": "elsewhere.csv"}
+
+    return _with_twin(moved)
+
+
+def test_exposes_over_different_bindings_and_sources_may_be_treated_otherwise():
     for change in (_suppress, _absent, _not_sensitive, _other_scale, _other_base):
-        _prepare_two(_with_twin(change), ("a.ndjson", None), ("b.ndjson", None))
+        _prepare_two(_apart(change), ("a.ndjson", None), ("b.ndjson", None))
     built = _with_twin(_suppress)
     built["exposes"][1]["binding"]["location"] = {"path": "elsewhere.csv"}
     perturbed.prepare(
@@ -1630,13 +1651,20 @@ def _alike(built: Dict[str, Any], one: Any, two: Any, cwd: Optional[Path] = None
     """Whether two spellings of a source are held to one treatment (the twin names a grouping)."""
     try:
         _prepare_two(built, one, two, cwd)
-    except perturbed.PerturbationRefused:
+    except perturbed.PerturbationRefused as refused:
+        assert "not treated alike" in str(refused) and "groupBy" in str(refused)
         return True
     return False
 
 
 def _differing() -> Dict[str, Any]:
-    return _two_exposes(("term",))
+    """Two exposes of two bindings that name different groupings: alike only if one source."""
+
+    def name(expose: Dict[str, Any]) -> None:
+        expose["policy"]["privacy"]["perturbation"]["groupBy"] = ["term"]
+        expose["binding"]["location"] = {"path": "elsewhere.csv"}
+
+    return _with_twin(name)
 
 
 def test_one_file_in_every_spelling_is_one_source(tmp_path, monkeypatch):
@@ -1667,13 +1695,12 @@ def test_a_file_that_is_not_there_is_one_source_by_its_normal_path(tmp_path):
     assert not _alike(_differing(), (ghost, None), (str(tmp_path / "other.ndjson"), None))
 
 
-def test_a_file_that_the_file_system_spells_in_another_case_is_one_source(tmp_path):
+def test_a_file_in_another_case_is_one_source_where_the_file_system_says_so(tmp_path):
     path = tmp_path / "d.ndjson"
     path.write_text("{}\n", encoding="utf-8")
     upper = tmp_path / "D.NDJSON"
-    if not upper.exists():
-        pytest.skip("a file system that tells the two cases apart")
-    assert _alike(_differing(), (str(path), None), (str(upper), None), tmp_path)
+    # a file system that folds the case says one file; one that does not says two
+    assert _alike(_differing(), (str(path), None), (str(upper), None), tmp_path) == upper.exists()
 
 
 def test_one_database_table_in_every_spelling_is_one_source():
@@ -1684,6 +1711,232 @@ def test_one_database_table_in_every_spelling_is_one_source():
     assert not _alike(_differing(), one, ("postgres://db.example/other", "public.dues"))
     assert not _alike(_differing(), one, ("postgres://db.example:5433/gym", "public.dues"))
     assert not _alike(_differing(), one, ("mysql://db.example/gym", "public.dues"))
+
+
+def test_a_table_named_without_its_schema_is_in_the_engines_default_schema():
+    one = ("postgres://db.example/gym", "dues")
+    assert _alike(_differing(), one, ("postgres://db.example/gym", "public.dues"))
+    assert _alike(_differing(), ("postgres://db.example/gym", "Public.Dues"), one)
+    assert not _alike(_differing(), one, ("postgres://db.example/gym", "billing.dues"))
+    # the other engine's default schema is not guessed
+    mysql = ("mysql://db.example/gym", "dues")
+    assert not _alike(_differing(), mysql, ("mysql://db.example/gym", "public.dues"))
+
+
+# -- one binding, one treatment: a property of the contract, not of a run -----------------------------
+
+
+def _bound(change: Any, location: Any) -> Dict[str, Any]:
+    """A twin of the same binding in a contract that both name *location*."""
+    built = _with_twin(change)
+    for each in built["exposes"]:
+        each["binding"]["location"] = location
+    return built
+
+
+def _copy_elsewhere(tmp_path: Path, path: str) -> str:
+    other = tmp_path / "extract"
+    other.mkdir()
+    target = other / "copy.ndjson"
+    target.write_bytes(Path(path).read_bytes())
+    return str(target)
+
+
+def _profile_alone(built: Dict[str, Any], expose: str, source: str, cwd: Path) -> Any:
+    return profile_exposes(
+        built, [ExposeSource(expose, source)], backend=_stats.load_backend(), cwd=cwd
+    )
+
+
+def _refused_as_twins(refused: ProfileError) -> None:
+    _refuses_one_source_two_ways(refused)
+    assert "amount" in str(refused)
+    assert "/" not in str(refused) and "s3" not in str(refused)
+
+
+@pytest.mark.parametrize("change", [_suppress, _absent], ids=["suppress", "no-opt-in"])
+@pytest.mark.parametrize("alone", [EXPOSE, "dues_two"])
+def test_twins_of_one_binding_are_refused_whichever_one_a_run_profiles_from_another_extract(
+    tmp_path, no_reading, change, alone
+):
+    path = write(tmp_path, dues())
+    built = _bound(change, {"path": path})
+    extract = _copy_elsewhere(tmp_path, path)
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(built, alone, extract, tmp_path)
+    _refused_as_twins(caught.value)
+
+
+@pytest.mark.parametrize("change", [_suppress, _absent], ids=["suppress", "no-opt-in"])
+@pytest.mark.parametrize("alone", [EXPOSE, "dues_two"])
+def test_twins_bound_to_a_cloud_dataset_are_refused_when_a_run_reads_a_local_extract(
+    tmp_path, no_reading, change, alone
+):
+    path = write(tmp_path, dues())
+    built = _bound(change, {"path": "s3://lake/gym/dues.parquet"})
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(built, alone, path, tmp_path)
+    _refused_as_twins(caught.value)
+
+
+def test_a_twin_added_to_the_contract_later_is_refused_in_a_run_that_does_not_name_it(
+    tmp_path, no_reading, monkeypatch
+):
+    path = write(tmp_path, dues())
+    first = contract()
+    first["exposes"][0]["binding"]["location"] = {"path": path}
+    perturbed.prepare(
+        first,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: (path, None)},
+    )  # alone, it is fine
+    later = _bound(_suppress, {"path": path})
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(later, EXPOSE, path, tmp_path)
+    _refused_as_twins(caught.value)
+
+
+def test_twins_of_one_binding_are_refused_by_validate_alone():
+    from fluid_build.cli.validate import _perturbation_twin_check
+    from fluid_build.schema_manager import ValidationResult
+
+    def errors(built: Dict[str, Any]) -> List[str]:
+        result = ValidationResult(True, [], [])
+        _perturbation_twin_check(result, built)
+        return [getattr(each, "message", str(each)) for each in result.errors]
+
+    assert errors(contract()) == []
+    assert errors(_apart(_suppress)) == []
+    found = errors(_bound(_suppress, {"path": "s3://lake/gym/dues.parquet"}))
+    assert len(found) == 1
+    assert "dues" in found[0] and "dues_two" in found[0] and "amount" in found[0]
+    assert "s3" not in found[0] and "lake" not in found[0] and not re.search(r"\d", found[0])
+    assert not _BANNED.search(found[0])
+    # no opt-in anywhere: nothing to hold
+    plain = _bound(_suppress, {"path": "d.csv"})
+    for each in plain["exposes"]:
+        each["policy"]["privacy"] = {"sensitiveSums": "suppress"}
+    assert errors(plain) == []
+
+
+def test_a_contract_with_no_opt_in_does_not_look_at_any_binding(tmp_path, monkeypatch):
+    def looked(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a binding was looked at")
+
+    monkeypatch.setattr(perturbed, "_identity", looked)
+    built = _bound(_suppress, {"path": "d.csv"})
+    built["exposes"][0]["policy"]["privacy"]["sensitiveSums"] = "suppress"
+    built["exposes"][0]["policy"]["privacy"].pop("perturbation")
+    perturbed.check_contract(built)
+    perturbed.prepare(
+        built,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: ("d.ndjson", None)},
+    )
+
+
+def test_a_binding_with_a_nul_byte_does_not_crash_a_profile_and_is_refused_as_a_twin(
+    tmp_path, no_reading
+):
+    path = write(tmp_path, dues())
+    odd = {"path": "d\x00.csv"}
+    # no opt-in: the second expose's binding is never looked at, and the profile reads normally
+    plain = _with_twin(_suppress)
+    for each in plain["exposes"]:
+        each["policy"]["privacy"] = {"contributorKey": ["club"]}
+    plain["exposes"][1]["binding"]["location"] = odd
+    perturbed.prepare(
+        plain,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: (path, None)},
+        cwd=tmp_path,
+    )
+    # opted in, the same binding on both: one source that is treated otherwise, refused
+    built = _bound(_suppress, odd)
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(built, EXPOSE, path, tmp_path)
+    _refuses_one_source_two_ways(caught.value)
+    # opted in, a sibling of another binding: nothing to compare, no crash
+    built = _apart(_suppress)
+    built["exposes"][1]["binding"]["location"] = odd
+    perturbed.prepare(
+        built,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: (path, None)},
+        cwd=tmp_path,
+    )
+
+
+def _projecting(expose: Dict[str, Any]) -> None:
+    _absent(expose)
+    expose["contract"]["schema"] = [
+        each for each in expose["contract"]["schema"] if each["name"] != "amount"
+    ]
+
+
+def test_an_expose_over_the_same_file_that_does_not_declare_the_column_is_not_a_twin(tmp_path):
+    path = write(tmp_path, dues())
+    _prepare_two(_with_twin(_projecting), (path, None), (path, None), tmp_path)
+    built = _bound(_projecting, {"path": path})
+    perturbed.check_contract(built, cwd=tmp_path)
+
+
+@pytest.mark.parametrize("change", [_other_scale, _other_base, _suppress])
+def test_an_expose_that_declares_the_column_and_treats_it_otherwise_is_still_a_twin(
+    tmp_path, change
+):
+    path = write(tmp_path, dues())
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        _prepare_two(_with_twin(change), (path, None), (path, None), tmp_path)
+    assert "not treated alike" in str(caught.value) and "amount" in str(caught.value)
+
+
+def test_a_sensitive_column_that_is_not_a_number_is_part_of_the_treatment(tmp_path):
+    def fee(sensitive: bool) -> Any:
+        def add(expose: Dict[str, Any]) -> None:
+            column: Dict[str, Any] = {"name": "fee", "type": "money"}
+            if sensitive:
+                column["sensitivity"] = "confidential"
+            expose["contract"]["schema"].append(column)
+
+        return add
+
+    built = contract()
+    fee(True)(built["exposes"][0])
+    second = json.loads(json.dumps(built["exposes"][0]))
+    second["exposeId"] = "dues_two"
+    second["contract"]["schema"][-1].pop("sensitivity")
+    built["exposes"].append(second)
+    ids = [EXPOSE, "dues_two"]
+    sensitive = {EXPOSE: frozenset({"amount", "fee"}), "dues_two": frozenset({"amount"})}
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.prepare(
+            built,
+            ids,
+            {each: ("club",) for each in ids},
+            sensitive,
+            sources={each: ("d.ndjson", None) for each in ids},
+        )
+    assert "not treated alike" in str(caught.value)
+    # the same on both is fine
+    fee(True)(built["exposes"][1])
+    built["exposes"][1]["contract"]["schema"].pop(-2)
+    sensitive["dues_two"] = frozenset({"amount", "fee"})
+    perturbed.prepare(
+        built,
+        ids,
+        {each: ("club",) for each in ids},
+        sensitive,
+        sources={each: ("d.ndjson", None) for each in ids},
+    )
 
 
 # -- the audit is held to the table's own span ----------------------------------------------------

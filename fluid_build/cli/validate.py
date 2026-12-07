@@ -1399,6 +1399,7 @@ def _run_contract_rules(
         _distortion_threat_check(validation_result, contract)
         _distortion_levels_check(validation_result, contract)
         _distortion_rule_check(validation_result, contract)
+        _perturbation_twin_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
@@ -1603,6 +1604,30 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
     if errors:
         _add_findings(
             validation_result, contract, "contract_privacy", errors, [], [], anchor="exposes"
+        )
+
+
+def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """An error for exposes over one binding that a perturbed sum would not hold alike.
+
+    If an expose opts in to ``sensitiveSums: perturb``, every other expose over the same
+    binding that declares one of its sensitive number columns must opt in alike, or it would
+    write the exact sum beside the perturbed one, from whichever run or extract. The message
+    names the exposes and the columns, no value and no place. Nothing is read.
+    """
+    if not any(
+        isinstance(each, dict)
+        and ((each.get("policy") or {}).get("privacy") or {}).get("sensitiveSums") == "perturb"
+        for each in contract.get("exposes") or []
+    ):
+        return
+    from fluid_build.profiler import perturbed
+
+    try:
+        perturbed.check_contract(contract)
+    except perturbed.PerturbationRefused as exc:
+        _add_findings(
+            validation_result, contract, "contract_privacy", [str(exc)], [], [], anchor="exposes"
         )
 
 

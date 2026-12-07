@@ -57,9 +57,13 @@ No draw is made again after one fails.
 
 **Limits.** Profiles of the column from before the opt-in combine with later ones: publish one or
 the other, and do not change ``perturbation.groupBy`` between profiles of one source (every
-expose over a source that an opted-in expose reads, those a run does not profile too, must opt in
-with the same grouping, contributor key, secret, base share and sensitive number columns with
-their scales, or the profile is refused). A reader with a loose prior on a dominant
+expose over the binding an opted-in expose names, or over the source a run reads for it, those a
+run does not profile too, and those another run profiles alone, must opt in with the same
+grouping, contributor key, secret, base share and sensitive columns with their scales, or the
+contract is refused by ``fluid validate`` and the profile before any record is read). One contract
+is held to it, not the world: another contract, or a copy of the records in another file, that
+reads the same data without the opt-in is not seen, and publishes the exact sum. A database host
+spelled another way (``localhost`` and ``127.0.0.1``) is not known to be the same host. A reader with a loose prior on a dominant
 contributor's total can usually tell the sign of its noise from the figure itself; with the sign
 known, the largest contributor is bounded to an interval at least ``p`` times its size wide, the
 known limit of noise infusion. The total has no noise of its own: it is the exact sum of cells
@@ -119,6 +123,7 @@ __all__ = [
     "Pending",
     "PerturbationRefused",
     "apply",
+    "check_contract",
     "note_mean",
     "opted_in",
     "pending",
@@ -444,20 +449,32 @@ def _parse(
     scales, other = _scales(expose, sensitive or frozenset(), where)
     _refuse_distorted(privacy, scales, where)
     place = (perturbation.get("secretEnv"), perturbation.get("secretKeyring"))
-    settings = (group_by, contributor_keys[expose_id], place, base, tuple(sorted(scales.items())))
+    settings = (
+        group_by,
+        contributor_keys[expose_id],
+        place,
+        base,
+        tuple(sorted(scales.items())),
+        tuple(sorted(other)),
+    )
     return settings, other, place
 
 
 _DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
+#: The schema a table named without one is in, by engine (``dues`` and ``public.dues`` are one).
+_DEFAULT_SCHEMAS = {"postgres": "public"}
 _LOCATION_KEYS = ("path", "uri", "url", "file", "location")
 
 
 def _file_identity(path: Path) -> Hashable:
     """A file by the device and inode the file system gives it, else by its normal real path."""
-    resolved = os.path.realpath(path)
+    try:
+        resolved = os.path.realpath(path)
+    except ValueError:
+        return ("path", str(path))
     try:
         found = os.stat(resolved)
-    except OSError:
+    except (OSError, ValueError):
         return ("path", resolved)
     return ("inode", found.st_dev, found.st_ino)
 
@@ -468,7 +485,9 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
     A file is read as the profiler reads it (``~``, a ``file://`` URL, a path against *cwd*) and
     taken by its device and inode, so a link or a spelling in another case is the same file. A
     database is its engine, host (in lower case), port (the engine's default if none), database
-    and table (in lower case); the user and the password name no other source.
+    and table (in lower case, in the engine's default schema if it names none); the user and the
+    password name no other source. A host spelled another way (``localhost`` and ``127.0.0.1``)
+    is not known to be the same host.
     """
     scheme = source_reader._scheme(where)
     named = (table or "").lower()
@@ -479,11 +498,17 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
             port = parts.port or _DEFAULT_PORTS.get(engine)
         except ValueError:
             return ("text", where, named)
+        schema = _DEFAULT_SCHEMAS.get(engine)
+        if schema is not None and named and "." not in named:
+            named = f"{schema}.{named}"
         return ("database", engine, (parts.hostname or "").lower(), port, parts.path, named)
-    path = source_reader.local_file(where, cwd=cwd or Path.cwd())
-    if path is None:
+    try:
+        path = source_reader.local_file(where, cwd=cwd or Path.cwd())
+        if path is None:
+            return ("text", where, named)
+        return ("file", _file_identity(path), named)
+    except (OSError, ValueError):
         return ("text", where, named)
-    return ("file", _file_identity(path), named)
 
 
 def _binding_source(expose: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
@@ -500,14 +525,9 @@ def _binding_source(expose: Mapping[str, Any]) -> Tuple[Optional[str], Optional[
     return None, None
 
 
-def _identity_of(
-    expose: Mapping[str, Any],
-    sources: Optional[Mapping[str, Tuple[str, Optional[str]]]],
-    cwd: Optional[Path],
-) -> Hashable:
-    """Where an expose's records are read from: the run's source, else the contract's binding."""
-    named = None if sources is None else sources.get(str(expose.get("exposeId")))
-    where, table = named if named is not None else _binding_source(expose)
+def _binding_identity(expose: Mapping[str, Any], cwd: Optional[Path]) -> Hashable:
+    """The logical binding of an expose: the dataset and table the contract names for it."""
+    where, table = _binding_source(expose)
     if where is None:
         binding = json.dumps(expose.get("binding"), sort_keys=True, default=str)
         return ("binding", binding)
@@ -550,6 +570,93 @@ def _treatment(
     return None if expose_id in wanted else _treatment_of(contract, expose, rule)
 
 
+def _any_opt_in(contract: Mapping[str, Any]) -> bool:
+    """Whether any expose of the contract opts in (a plain read: nothing is looked up)."""
+    return any(
+        _privacy(each).get("sensitiveSums") == _OPT_IN for each in iter_exposes(dict(contract))
+    )
+
+
+def _source_groups(
+    contract: Mapping[str, Any],
+    identities: Any,
+) -> List[List[Mapping[str, Any]]]:
+    """The exposes of the contract, those that share any identity together (union-find)."""
+    exposes = [
+        each for each in iter_exposes(dict(contract)) if isinstance(each.get("exposeId"), str)
+    ]
+    parent = list(range(len(exposes)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    seen: Dict[Hashable, int] = {}
+    for index, each in enumerate(exposes):
+        for identity in identities(each):
+            if identity in seen:
+                parent[find(index)] = find(seen[identity])
+            else:
+                seen[identity] = index
+    groups: Dict[int, List[Mapping[str, Any]]] = {}
+    for index, each in enumerate(exposes):
+        groups.setdefault(find(index), []).append(each)
+    return list(groups.values())
+
+
+def _hold_alike(
+    contract: Mapping[str, Any],
+    group: Sequence[Mapping[str, Any]],
+    treat: Any,
+) -> None:
+    """Refuse a group of exposes over one source if an opted-in one is treated otherwise.
+
+    Only the exposes that declare a sensitive number column of an opted-in one are compared
+    with it (one that does not declare it writes no sum of it), and an expose that opts in
+    always is. The refusal names the exposes and the columns, no value and no place.
+    """
+    treated = [(each, treat(each)) for each in group]
+    opted = [found for _, found in treated if found is not None]
+    if not opted:
+        return
+    columns = {name for found in opted if len(found) > 4 for name, _ in found[4]}
+    members = [
+        (each, found)
+        for each, found in treated
+        if found is not None or columns & {name for name, _ in _declared_columns(each)}
+    ]
+    (first, want), *rest = members
+    for other, found in rest:
+        if found != want:
+            raise PerturbationRefused(
+                "profile_perturbation_invalid",
+                f"exposes[{first['exposeId']}] and exposes[{other['exposeId']}] read one "
+                f"source and are not treated alike for {', '.join(sorted(columns)) or 'its sums'}"
+                ": each must opt in with the same perturbation.groupBy, contributorKey, place of "
+                "the secret, basePercent, and the same sensitive columns with the same scales",
+            )
+
+
+def check_contract(
+    contract: Mapping[str, Any],
+    rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
+    cwd: Optional[Path] = None,
+) -> None:
+    """Refuse a contract whose exposes over one binding are not treated alike.
+
+    A property of the contract, read from the bindings it names and nothing else: whichever run
+    or extract a figure comes from. If an expose opts in, every other expose over the same
+    binding that declares one of its sensitive number columns must opt in with the same
+    treatment, or it would write the sum exactly beside a perturbed one. Nothing is read.
+    """
+    if not _any_opt_in(contract):
+        return
+    for group in _source_groups(contract, lambda each: [_binding_identity(each, cwd)]):
+        _hold_alike(contract, group, lambda each: _treatment_of(contract, each, rule))
+
+
 def _agree(
     contract: Mapping[str, Any],
     wanted: "set[str]",
@@ -564,26 +671,24 @@ def _agree(
     shares draw their noise independently, and an expose that opts out or leaves a column
     unperturbed writes its exact sum: the figures of the one set against the figures of the
     other give back what the noise hides. Every expose of the contract is held to it, those the
-    run does not profile too. The refusal names the exposes and no value.
+    run does not profile too. An expose has every identity that applies: its binding, and the
+    source the run reads for it; exposes that share any identity are one source. A group the run
+    profiles is checked when any expose of it opts in, whether or not that one is profiled.
     """
-    same: Dict[Hashable, List[Mapping[str, Any]]] = {}
-    for each in iter_exposes(dict(contract)):
-        if isinstance(each.get("exposeId"), str):
-            same.setdefault(_identity_of(each, sources, cwd), []).append(each)
-    for group in same.values():
-        if not any(each["exposeId"] in parsed for each in group):
+    if not _any_opt_in(contract):
+        return
+
+    def identities(each: Mapping[str, Any]) -> List[Hashable]:
+        found: List[Hashable] = [_binding_identity(each, cwd)]
+        named = None if sources is None else sources.get(str(each["exposeId"]))
+        if named is not None:
+            found.append(_identity(named[0], named[1], cwd))
+        return found
+
+    for group in _source_groups(contract, identities):
+        if not any(each["exposeId"] in wanted for each in group):
             continue
-        first, *rest = group
-        want = _treatment(contract, first, wanted, parsed, rule)
-        for other in rest:
-            if _treatment(contract, other, wanted, parsed, rule) != want:
-                raise PerturbationRefused(
-                    "profile_perturbation_invalid",
-                    f"exposes[{first['exposeId']}] and exposes[{other['exposeId']}] read one "
-                    "source and are not treated alike: each must opt in with the same "
-                    "perturbation.groupBy, contributorKey, place of the secret, basePercent, "
-                    "and the same sensitive number columns with the same scales",
-                )
+        _hold_alike(contract, group, lambda each: _treatment(contract, each, wanted, parsed, rule))
 
 
 #: The contributor whose key has a null part; every record of it is one unit.
