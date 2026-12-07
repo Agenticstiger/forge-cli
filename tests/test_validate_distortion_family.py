@@ -115,3 +115,23 @@ def test_no_threat_model_warning_without_a_distortion_rule():
     for expose in doc["exposes"]:
         expose.get("policy", {}).get("privacy", {}).pop("masking", None)
     assert _threat_warnings(doc) == []
+
+
+@pytest.mark.parametrize("policy", ["open", ["privacy"], 5, {"privacy": "none"}, {"privacy": []}])
+def test_a_policy_that_is_not_a_mapping_is_not_a_traceback(policy):
+    from fluid_build.cli.validate import _distortion_rule_check
+
+    doc = copy.deepcopy(_gym.CONTRACT)
+    doc["exposes"][0]["policy"] = policy
+    for check in (_distortion_family_check, _distortion_rule_check):
+        check(ValidationResult(True, [], []), doc)
+
+
+@pytest.mark.parametrize("exposes", [5, "dues", {"exposeId": "dues"}, None])
+def test_exposes_that_is_not_a_list_is_not_a_traceback(exposes):
+    from fluid_build.cli.validate import _distortion_rule_check, _distortion_threat_check
+
+    doc = copy.deepcopy(_gym.CONTRACT)
+    doc["exposes"] = exposes
+    for check in (_distortion_family_check, _distortion_rule_check, _distortion_threat_check):
+        check(ValidationResult(True, [], []), doc)

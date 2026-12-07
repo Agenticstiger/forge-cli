@@ -1485,17 +1485,9 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
     removed elsewhere can re-key the release. Read from the raw contract: no masking import.
     """
     warnings: List[str] = []
-    for expose in contract.get("exposes") or []:
-        if not isinstance(expose, dict):
-            continue
-        privacy = (expose.get("policy") or {}).get("privacy") or {}
-        rules = privacy.get("masking") if isinstance(privacy, dict) else None
-        for rule in rules if isinstance(rules, list) else []:
-            if not isinstance(rule, dict) or rule.get("strategy") not in (
-                "scale",
-                "shift",
-                "permute",
-            ):
+    for expose in _dict_exposes(contract):
+        for rule in _masking_rule_list(expose):
+            if not isinstance(rule, dict) or rule.get("strategy") not in _DISTORTIONS:
                 continue
             params = rule.get("params")
             if not (isinstance(params, dict) and params.get("family")):
@@ -1522,18 +1514,12 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
     These strategies keep one keyed constant per family, so they protect against casual reading
     and not against analysis of structured data. Read from the raw contract: no masking import.
     """
-    exposes = contract.get("exposes")
     warnings: List[str] = []
-    for expose in exposes if isinstance(exposes, list) else []:
-        if not isinstance(expose, dict):
-            continue
-        policy = expose.get("policy")
-        privacy = policy.get("privacy") if isinstance(policy, dict) else None
-        rules = privacy.get("masking") if isinstance(privacy, dict) else None
+    for expose in _dict_exposes(contract):
         strategies = sorted(
             {
                 str(rule.get("strategy"))
-                for rule in (rules if isinstance(rules, list) else [])
+                for rule in _masking_rule_list(expose)
                 if isinstance(rule, dict) and rule.get("strategy") in _DISTORTIONS
             }
         )
@@ -1554,6 +1540,22 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
 _DISTORTIONS = ("scale", "shift", "permute")
 
 
+def _dict_exposes(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The contract's exposes that are mappings; a malformed ``exposes`` is a schema error
+    reported elsewhere, never a traceback here."""
+    exposes = contract.get("exposes")
+    return [e for e in exposes if isinstance(e, dict)] if isinstance(exposes, list) else []
+
+
+def _masking_rule_list(expose: Dict[str, Any]) -> List[Any]:
+    """The expose's ``policy.privacy.masking`` list, or ``[]`` when any level is not the shape
+    the schema asks for."""
+    policy = expose.get("policy")
+    privacy = policy.get("privacy") if isinstance(policy, dict) else None
+    rules = privacy.get("masking") if isinstance(privacy, dict) else None
+    return rules if isinstance(rules, list) else []
+
+
 def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
     """An error for each ``scale``, ``shift`` or ``permute`` rule a landing would refuse as
     written: a band that narrows the default one, a bound out of range, a secret named
@@ -1561,17 +1563,9 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
     from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
 
     errors: List[str] = []
-    for expose in contract.get("exposes") or []:
-        if not isinstance(expose, dict):
-            continue
-        privacy = (expose.get("policy") or {}).get("privacy") or {}
-        rules = privacy.get("masking") if isinstance(privacy, dict) else None
-        for rule in rules if isinstance(rules, list) else []:
-            if not isinstance(rule, dict) or rule.get("strategy") not in (
-                "scale",
-                "shift",
-                "permute",
-            ):
+    for expose in _dict_exposes(contract):
+        for rule in _masking_rule_list(expose):
+            if not isinstance(rule, dict) or rule.get("strategy") not in _DISTORTIONS:
                 continue
             single = {**expose, "policy": {"privacy": {"masking": [rule]}}}
             try:
