@@ -1058,6 +1058,43 @@ def test_the_review_path_is_checked_again_just_before_the_review_file_is_written
     assert json.loads(kept)["confidentiality"]["tier"] == ["distorted"]
 
 
+def test_the_review_path_is_checked_again_just_before_the_profile_is_written(
+    workspace, capsys, monkeypatch
+):
+    from fluid_build.profiler import runner
+
+    real = runner.profile_exposes
+
+    def linking(*args, **kwargs):
+        result = real(*args, **kwargs)
+        # a link made after the paths were checked and before anything is written: the review
+        # path now names a file the profile would be written into
+        (workspace / "p.json").write_bytes(b"kept")
+        (workspace / "r.json").hardlink_to(workspace / "p.json")
+        return result
+
+    monkeypatch.setattr(runner, "profile_exposes", linking)
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "dues.ndjson",
+            "--tier",
+            "distorted",
+            "--out",
+            "p.json",
+            "--review-out",
+            "r.json",
+        ]
+    )
+    assert rc == 1
+    assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
+    # nothing was written into the linked file
+    assert (workspace / "p.json").read_bytes() == b"kept"
+
+
 # -- the band quantities of a mean and a quantile are those of the published groups -----------
 
 
