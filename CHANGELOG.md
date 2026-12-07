@@ -7,111 +7,153 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] — 2026-12-07
+
 ### Added
 
-- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
-  a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
-  moves a date or a timestamp without a time zone by a whole number of days, and a `permute`
-  rule relabels the
-  declared levels of a column. The secret is read from the variable `params.secretEnv` names
-  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
-  never from the contract. The secret must be at least 32 bytes and is stretched with scrypt
-  before any parameter is derived; the scrypt step sees the secret alone. The contract's product
-  `id` enters the key of every family, named or derived, and the contributor parts, so two
-  products with different ids that share a secret draw different parameters. A distortion refuses,
-  before any read or write, a contract whose `id` is missing, empty or not a string. The id is
-  NFC-normalised; changing its case or spelling re-keys every parameter, and two products that
-  state the same id share their parameters by design. Columns the contract's rules relate share one parameter, so a
-  derived total still follows its inputs, a summary still sums its rows and every date order
-  holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
-  gives every contributor its own factor. The DuckDB runner applies the rules at landing and
-  refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
-  applies every masking rule to records already held, measures the contract's rules before and
-  after, refuses the write naming a rule that held and now fails, and writes
-  `masking.json`. `fluid verify` counts the values of a `permute` column that are not a
-  declared level. A run records the strategy,
-  the column and the family, never a factor, an offset, a permutation or the secret.
-  By default a `scale` factor moves a value by 5 % to 15 % before rounding, and a value whose
-  change is below the column's rounding unit stays as it is (small integers); every `shift` date
-  moves by 3 to 60 days. When any date or timestamp column of an expose is shifted, every one
-  of that expose is, by the same offset (with `contributorKey`, a contributor's own offset). A
-  column a `derive` or an equality `check` (`column = expression`) ties to a distorted one is
-  recomputed from the distorted inputs; a `check`, `when` or summary `filter` that relates a
-  distorted column to another column of its class that is neither distorted nor recomputed
-  refuses the run before any write, and so does a `permute` column a rule compares by order or
-  with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
-  and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
-  columns of one family state one band. A percentage has at most seven decimal places,
-  since a factor is held to nine; a finer bound is refused. A family left without `params.family` takes its key
-  from its smallest distorted column, so `fluid validate` warns once per such rule: name the
-  family to keep its parameters across edits of the contract. A landing reads the secret of and
-  plans only the families that touch the expose it writes, measures the expose's own rules on
-  the source and on the distorted records before the first file is written, fails the run when
-  a row bound for the dead-letter queue cannot be distorted, and never puts an engine message
-  that could hold a distorted value in the run record. A landing with several streams describes
-  every stream before the first one lands, so a column a rule cannot take refuses the run
-  before any file is written. `fluid mask` writes every expose a distortion forces it to write
-  (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
-  lists every rule it applied and, per scaled column, how many non-null values came back
-  unchanged (a count only), and lists the rules it could not measure with their reason.
-  `fluid verify` reports `scale` and `shift` columns as not checkable from the data, and under
-  `--strict` a `permute` column that passes its level check too (a file that was never masked
-  holds only declared levels). A `permute` is never the identity: a draw that leaves every level
-  where it was is replaced by the next draw, and a column with fewer than three levels (or an
-  enum that reads as different lists at commas and at pipes) is refused, since two levels have
-  one permutation that moves both and it is known without the secret. A run record carries the
-  `masking` section only when masked output was written (masked files or masked dead-letter
-  rows), also for a run that then failed, and not for a landing refused before any write. The
-  redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
-  YAML and mappings.
-  These strategies protect against casual reading, not against analysis of structured data:
-  each family holds one keyed constant, so values in whole thousands reveal a `scale` factor,
-  calendar patterns (month ends, business days) reveal a `shift` offset, and level frequencies
-  invert a `permute`. A `policy.privacy.contributorKey` and a wider band make `scale` and `shift`
-  stronger; a `permute` has neither. The
-  schema descriptions say so, and `fluid validate` notes it once for each expose that carries one.
-  A `permute` on a column with fewer than three declared levels is refused by the plan and by
-  the landing, and the message names the column and never a level; `fluid validate` shows a note
-  for it ahead of the run, naming the column. Both are notes: `--strict` does not count them.
-  A build of a contract whose `id` is not a string writes no run record, instead of a traceback.
-  The CLI's schema check rejects such an id before a run, so only a runner called directly meets it.
-  The `masking` schema description and the MCP output-port gateway's docstring now say what the
-  code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
-  and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
-  data (nor, under `--strict`, show that a `permute` was applied); the gateway drops every column a masking rule names, whatever its strategy.
+- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies a
+  number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule moves a
+  date or a timestamp without a time zone by a whole number of days, and a `permute` rule relabels
+  the declared levels of a column. The secret is read from the variable `params.secretEnv` names
+  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names, never
+  from the contract. The secret must be at least 32 bytes and is stretched with scrypt before any
+  parameter is derived; the scrypt step sees the secret alone. The contract's product `id` enters
+  the key of every family, named or derived, and the contributor parts, so two products with
+  different ids that share a secret draw different parameters. A distortion refuses, before any read
+  or write, a contract whose `id` is missing, empty or not a string. The id is NFC-normalised;
+  changing its case or spelling re-keys every parameter, and two products that state the same id
+  share their parameters by design. Columns the contract's rules relate share one parameter, so a
+  derived total still follows its inputs, a summary still sums its rows and every date order holds;
+  `params.family` joins columns no rule relates, and `policy.privacy.contributorKey` gives every
+  contributor its own factor. The DuckDB runner applies the rules at landing and refuses what it
+  cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR` applies every
+  masking rule to records already held, measures the contract's rules before and after, refuses the
+  write naming a rule that held and now fails, and writes `masking.json`. `fluid verify` counts the
+  values of a `permute` column that are not a declared level. A run records the strategy, the column
+  and the family, never a factor, an offset, a permutation or the secret. By default a `scale`
+  factor moves a value by 5 % to 15 % before rounding, and a value whose change is below the
+  column's rounding unit stays as it is (small integers); every `shift` date moves by 3 to 60 days.
+  When any date or timestamp column of an expose is shifted, every one of that expose is, by the
+  same offset (with `contributorKey`, a contributor's own offset). A column a `derive` or an
+  equality `check` (`column = expression`) ties to a distorted one is recomputed from the distorted
+  inputs; a `check`, `when` or summary `filter` that relates a distorted column to another column of
+  its class that is neither distorted nor recomputed refuses the run before any write, and so does a
+  `permute` column a rule compares by order or with a text literal. `minPercent`, `maxPercent`,
+  `minDays` and `maxDays` may widen those bands and never narrow them (the spread stays at least 10
+  percentage points and 57 days), and the columns of one family state one band. A percentage has at
+  most seven decimal places, since a factor is held to nine; a finer bound is refused. A family left
+  without `params.family` takes its key from its smallest distorted column, so `fluid validate`
+  warns once per such rule: name the family to keep its parameters across edits of the contract. A
+  landing reads the secret of and plans only the families that touch the expose it writes, measures
+  the expose's own rules on the source and on the distorted records before the first file is
+  written, fails the run when a row bound for the dead-letter queue cannot be distorted, and never
+  puts an engine message that could hold a distorted value in the run record. A landing with several
+  streams describes every stream before the first one lands, so a column a rule cannot take refuses
+  the run before any file is written. `fluid mask` writes every expose a distortion forces it to
+  write (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
+  lists every rule it applied and, per scaled column, how many non-null values came back unchanged
+  (a count only), and lists the rules it could not measure with their reason. `fluid verify` reports
+  `scale` and `shift` columns as not checkable from the data, and under `--strict` a `permute`
+  column that passes its level check too (a file that was never masked holds only declared levels).
+  A `permute` is never the identity: a draw that leaves every level where it was is replaced by the
+  next draw, and a column with fewer than three levels (or an enum that reads as different lists at
+  commas and at pipes) is refused, since two levels have one permutation that moves both and it is
+  known without the secret. A run record carries the `masking` section only when masked output was
+  written (masked files or masked dead-letter rows), also for a run that then failed, and not for a
+  landing refused before any write. The redaction of logs and run records masks `distortion_key` and
+  `distortionKey` in assignments, YAML and mappings. These strategies protect against casual
+  reading, not against analysis of structured data: each family holds one keyed constant, so values
+  in whole thousands reveal a `scale` factor, calendar patterns (month ends, business days) reveal a
+  `shift` offset, and level frequencies invert a `permute`. A `policy.privacy.contributorKey` and a
+  wider band make `scale` and `shift` stronger; a `permute` has neither. The schema descriptions say
+  so, and `fluid validate` notes it once for each expose that carries one. A `permute` on a column
+  with fewer than three declared levels is refused by the plan and by the landing, and the message
+  names the column and never a level; `fluid validate` shows a note for it ahead of the run, naming
+  the column. Both are notes: `--strict` does not count them. A build of a contract whose `id` is
+  not a string writes no run record, instead of a traceback. The CLI's schema check rejects such an
+  id before a run, so only a runner called directly meets it. The `masking` schema description and
+  the MCP output-port gateway's docstring now say what the code does: `fluid verify` checks the
+  shape of `mask`, `hash`, `tokenize` and `encrypt` columns and the levels of a `permute` column,
+  and cannot check a `scale` or `shift` column from the data (nor, under `--strict`, show that a
+  `permute` was applied); the gateway drops every column a masking rule names, whatever its
+  strategy.
 - **A contract can state its own version.** A root `version` (a semantic version) names the
   contract as a whole; each expose keeps its own. It is part of the 0.7.7 preview schema, so a
   0.7.6 contract that sets it is told to declare 0.7.7. The validation report and the ODPS,
   ODCS, Data Mesh Manager and OPDS exports state it, and a per-port ODCS contract still shows
   the port's own version first. A contract that states none has none, and each export keeps its
-  default. The ODCS and ODPS importers write it back when the declared schema has a root
-  `version`; otherwise it stays in the round-trip bucket, which an edited root `version` wins
-  over. `get_contract_version` now returns this version (or `None`), and the schema version
-  moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
+  default (`1.0.0`). The ODCS and ODPS importers write it back when the declared schema has a
+  root `version`; otherwise it stays in the round-trip bucket, which an edited root `version`
+  wins over. `get_expose_versions` lists each expose's version.
 - **A program can judge a contract's rules about valid data on its own connection.**
   `fluid_build.fluid_sql.compile_rules(contract, dialect=None)` compiles every rule into the SQL
-  that counts its covered and violating rows, and `judge_rules(connection, contract,
-  dialect=None)` runs the ones it can on a DB-API connection the caller holds, with the band
-  compared exactly, as the generated dbt tests do. It answers for every rule `compile_rules`
-  returns: a judged rule is `{"covered", "violating", "holds"}`, and a rule it cannot judge is
-  `{"covered": None, "violating": None, "holds": None, "skipped": <code>}`, so
-  `all(v["holds"] for v in result.values())` is false whenever anything was skipped. The codes
-  are `duplicate-id`, `refused-by-validator`, `no-dialect` (the binding has no FLUID SQL/1
-  dialect), `informational` (declared with no operator) and `unsupported`. A contract below
-  `fluidVersion` 0.7.7, or with no rules, returns `{}`, the only empty result. A rule's key is
-  its id when no other rule has it, and `"<expose>:<id>"` when another rule has the same id or
-  the id spells another rule's key; the same id twice in one expose gives that key one skipped
-  `duplicate-id` entry and none of those rules is judged. A malformed result row (a NULL or non-whole count, a row of the wrong width,
-  a verdict other than a bool, 0, 1 or the text `0`, `1`, `false`, `true`) is refused naming
-  the rule. Forge imports no database driver for it. `import fluid_build.fluid_sql` and both
-  functions load the standard library only (PyYAML now loads when the build manifest is first
-  read), and an import contract keeps it that way.
+  that counts its covered and violating rows, and `judge_rules(connection, contract, dialect=None)`
+  runs the ones it can on a DB-API connection the caller holds, with the band compared exactly, as
+  the generated dbt tests do. It answers for every rule `compile_rules` returns: a judged rule is
+  `{"covered", "violating", "holds"}`, and a rule it cannot judge is `{"covered": None, "violating":
+  None, "holds": None, "skipped": <code>}`, so `all(v["holds"] for v in result.values())` is false
+  whenever anything was skipped. The codes are `duplicate-id`, `refused-by-validator`, `no-dialect`
+  (the binding has no FLUID SQL/1 dialect), `informational` (declared with no operator) and
+  `unsupported`. A contract below `fluidVersion` 0.7.7, or with no rules, returns `{}`, the only
+  empty result. A rule's key is its id when no other rule has it, and `"<expose>:<id>"` when another
+  rule has the same id or the id spells another rule's key; the same id twice in one expose gives
+  that key one skipped `duplicate-id` entry and none of those rules is judged. A malformed result
+  row (a NULL or non-whole count, a row of the wrong width, a verdict other than a bool, 0, 1 or the
+  text `0`, `1`, `false`, `true`) is refused naming the rule. Forge imports no database driver for
+  it. `import fluid_build.fluid_sql` and both functions load the standard library only (PyYAML now
+  loads when the build manifest is first read), and an import contract keeps it that way.
 
-### Known limits
+### Changed
 
-- `fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute`
-  rule, because the data alone cannot show the rule was applied. A follow-up will bind the run
-  record to the digest of the output file.
+- **`get_contract_version` returns the contract's own version, which breaks Python callers that
+  read the schema version from it.** It returned the contract's `fluidVersion` (`0.7.3`); it now
+  returns the root `version`, or `None` when the contract states none or states something that is
+  not a non-empty string. The schema version is read with the new `get_fluid_version`. A caller
+  that used `get_contract_version` for the schema version must switch, and one that shows a
+  version must decide what to show for `None`.
+- **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
+  exponent (`12.5`, `4e7`) was refused as a binary float, so a table written by a tool that writes
+  numbers as numbers had to be rewritten with every amount a string. It is read as the decimal it
+  spells (`12.50` stays `12.50`, `4e7` is `40000000`), never as a binary float, and the same table
+  as JSON lines and as Parquet gives byte-identical profiles. A column whose type states a scale
+  takes its numbers at that scale: in an integer column `7.0` is `7`, and in a `decimal(10,2)`
+  column `4` is `4.00` (the values are equal, so no statistic and no digest moves). A number with
+  a fraction digit past the scale (`1.234` in a `decimal(10,2)` column, `2.5` in an integer
+  column) is refused naming the column and the line, and never the value. `NaN` or an infinity,
+  and a number that needs more than a thousand digits written out, are refused too: those name the
+  line, and the column too where the scale is what finds the number too long. A string such as
+  `"12.50"` is read as before. `fluid profile`, a private release and `fluid privacy-audit` all
+  read a JSON-lines table this way.
+- **The dependency and action pins are updated.** The release, AWS credentials, Node setup and
+  actionlint actions each point to the commit of a newer release tag, the CI tool locks are
+  regenerated for uv 0.13.12, and the Python 3.14-slim base image digest is refreshed. The Flink
+  example runtime takes newer flink, maven, temurin, snappy-java and lz4-java versions, and the
+  examples raise their floors to idna 3.21, pandas 3.1.2, google-cloud-bigquery 3.47.1,
+  google-cloud-storage 3.17.3 and google-cloud-logging 3.17.2.
+
+### Fixed
+
+- **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
+  column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was
+  accepted on a column of type `enum('a (b)', 'c, d')`. The lint now takes the levels from the type
+  as well, read as the FLUID 0.7.7 type pattern writes them (a quoted string with its own quote
+  doubled, or a list of words, each kept as written and NFC-normalized), and refuses a literal
+  only when neither the type nor a rule lists it. A type with an empty list, or one the pattern
+  does not derive, lists no level. The FLUID SQL/1 conformance vectors are 1.3.0, with a model
+  whose columns carry their levels in the type alone.
+- **A comparison, `IN`, `BETWEEN`, `CASE` or `COALESCE` over a `ROUND` to many places no longer
+  fails on a value of 1 or more.** The SQL rendering cast every number operand to a decimal of the
+  largest static scale, and `ROUND(x, s)` has the static scale `s` whatever `x` holds, so
+  `ROUND(net, 38) = net` cast `1.25` to `DECIMAL(38, 38)`, which holds no integer digit, and the
+  engine raised "value is out of range". The cast now takes the largest scale a value can hold,
+  which for `ROUND(x, s)` is `x`'s when that is below `s`, and a division's dividend keeps up to
+  18 places of its static scale, so no quotient digit is lost. No verdict changes, but a `ROUND` to
+  more places than its argument holds now casts at the argument's scale, so the rendered SQL of
+  `ROUND(i, 2) = i` over an integer `i` reads `DECIMAL(38, 0)` where it read `DECIMAL(38, 2)`;
+  code that pins or digests rendered SQL sees that. Operands that no decimal of 38 digits holds
+  together still raise instead of comparing a rounded value. The conformance vectors add a scale
+  of 38 beside a value of 1 or more, and a differential test runs random decimal predicates in
+  DuckDB against the exact evaluator.
 
 ### Security
 
@@ -137,40 +179,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expose and the rule, before any read or write, instead of releasing the derived column unmoved
   beside the column it is derived from.
 
-### Changed
+### Upgrade notes
 
-- **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
-  exponent (`12.5`, `4e7`) was refused as a binary float, so a table written by a tool that writes
-  numbers as numbers had to be rewritten with every amount a string. It is read as the decimal it
-  spells (`12.50` stays `12.50`, `4e7` is `40000000`), never as a binary float, and the same table
-  as JSON lines and as Parquet gives byte-identical profiles. A column whose type states a scale
-  takes its numbers at that scale. A number with a fraction digit past it (`1.234` in a
-  `decimal(10,2)` column, `2.5` in an integer column), a number too long to write out, and `NaN`
-  or an infinity are each refused, naming the column and the line and never the value. A string
-  such as `"12.50"` is read as before.
+- **`get_contract_version` no longer returns the schema version.** Python code that called it to
+  read a contract's `fluidVersion` must call `get_fluid_version`; the old call now returns the
+  contract's root `version`, or `None`.
+- **Rendered SQL over a `ROUND` moves, so a saved plan is out of date.** A `ROUND` to more places
+  than its argument holds, and a negation, sum, difference, product, `CASE` or `COALESCE` over
+  one, and a division whose dividend is one, now cast at a smaller scale. The SQL that is
+  rendered from a contract's data rules changes where it appears: in the generated Databricks
+  OpenTofu module (its data-quality checks), in the dbt tests, and in the ODCS quality export.
+  Verdicts do not change. A plan saved by 0.45.0 for such a contract no longer matches what
+  `fluid generate iac` writes and can be refused as stale: run `fluid plan` again before
+  `fluid apply`. A digest or a pinned copy of the rendered SQL moves too.
+- **`fluid validate` is stricter about `enum(...)` columns.** A string literal in a data rule that
+  is compared with a column whose type lists levels must be one of those levels (or one of the
+  column's `validationRules` enum values). A rule that 0.45.0 accepted because only the rule
+  enum was checked can now fail `enum-literal`: correct the literal or list the level.
+- **The FLUID SQL/1 conformance vectors are 1.3.0.** A tool that reads the bundled vectors
+  and pins their version sees the change.
+- **The exports state the contract's root `version` only.** ODCS, ODPS, Data Mesh Manager and OPDS
+  read `metadata.version` in 0.45.0 and no longer do: a contract that still carries
+  `metadata.version` (no 0.7.x schema accepts it) exports `1.0.0` where it exported that value (OPDS
+  first takes a `_v1.2` style version from the contract's id). Move it to the root `version`, which
+  is part of the 0.7.7 schema. The catalog entry, the plan metadata and the validation report read
+  the root `version` as before, but now only a non-empty string counts; a contract with none keeps
+  the defaults (`1.0.0` in the catalog entry, `unknown` in the plan metadata).
+- **A JSON-lines number is read as a decimal.** A table that 0.45.0 refused for a number with a
+  fraction or an exponent is now read, and the profile of a number column reads the digits
+  as written (`12.50`). `fluid privacy-audit` refuses a fraction in a column it reads as a
+  category (a level or a label) with `privacy_audit_value_unreadable`, naming the column and the
+  row. Write such a level as a string.
 
-### Fixed
+### Known issues
 
-- **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
-  column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was
-  accepted on a column of type `enum('a (b)', 'c, d')`. The lint now takes the levels from the type
-  as well, read as the FLUID 0.7.7 type pattern writes them (a quoted string with its own quote
-  doubled, or a list of words, each kept as written and NFC-normalized), and refuses a literal
-  only when neither the type nor a rule lists it. A type with an empty list, or one the pattern
-  does not derive, lists no level. The FLUID SQL/1 conformance vectors are 1.3.0, with a model
-  whose columns carry their levels in the type alone.
-- **A comparison, `IN`, `BETWEEN`, `CASE` or `COALESCE` over a `ROUND` to many places no longer
-  fails on a value of 1 or more.** The SQL rendering cast every number operand to a decimal of the
-  largest static scale, and `ROUND(x, s)` has the static scale `s` whatever `x` holds, so
-  `ROUND(net, 38) = net` cast `1.25` to `DECIMAL(38, 38)`, which holds no integer digit, and the
-  engine raised "value is out of range". The cast now takes the largest scale a value can hold,
-  which for `ROUND(x, s)` is `x`'s when that is below `s`, and a division's dividend keeps up to
-  18 places of its static scale, so no quotient digit is lost. No verdict changes, but a `ROUND` to more places than its argument holds now casts at the
-  argument's scale, so the rendered SQL of `ROUND(i, 2) = i` over an integer `i` reads
-  `DECIMAL(38, 0)` where it read `DECIMAL(38, 2)`; code that pins or digests rendered SQL sees
-  that. Operands that no decimal of 38 digits holds together still raise instead of comparing a
-  rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
-  differential test runs random decimal predicates in DuckDB against the exact evaluator.
+- **`fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute`
+  rule.** The data alone cannot show the rule was applied. A later release binds the run record
+  to the digest of the output file.
+- **An older flux-stats left in place breaks `fluid profile --request` badly, not politely.** If
+  forge is upgraded without the `[profile]` extra and flux-stats 0.13 or 0.14 stays installed, a
+  request that names a contract digest stops with a `TypeError` instead of the install message,
+  because forge checks that flux-stats imports and not its version. Nothing is written. Upgrade
+  flux-stats with `pip install -U 'data-product-forge[profile]'`.
+- **A withheld history of a foreign key still tells that a row is null or outside the published
+  keys.** A key a history follows reads a value that is none of the referenced table's keys as a
+  NULL, and a key that holds a NULL has both members of its history withheld whole, so a
+  withheld status there shows that at least one row was null or outside the keys: one bit, which
+  the profile's per-key counts no longer give. A later release removes it.
+- **An owner alert in the workspace trash is dropped from the state only where forge can read
+  it.** Without `databricks-sdk`, or when the read fails, `fluid apply` and `fluid plan --tofu`
+  leave the alert in the state with a note, and `fluid apply` then fails as in 0.44.0 (`failed
+  to delete alert_v2`: `Alert <id> is already trashed`, or `failed to update alert_v2`). Install
+  `databricks-sdk` and run again, or delete the alert permanently with
+  `DELETE /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`,
+  which recreates it. A saved plan made before the alert was trashed meets the trashed alert at
+  apply and says to run the apply again.
+- **A private release counts a foreign key per key only where a history follows it.** The
+  per-key counts of a key into a table published whole belong to the profile without
+  `--privacy-unit`; a plain per-key count in a private release needs a change to which public
+  tables it writes.
+- **The complements of a grouped statistic follow the complement rule, not an interval audit of
+  the whole table.** A reader who holds a declared range and the published bins can still narrow
+  the sum of the groups withheld together. The tests audit each of their worlds with the
+  profile's integer-program audit.
 
 ## [0.45.0] — 2026-12-07
 
