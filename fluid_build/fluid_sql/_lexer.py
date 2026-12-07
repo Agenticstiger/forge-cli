@@ -23,7 +23,11 @@ as ``net``.
 
 Hand-written after flux-expr/1's lexer (flux-engine ``flux_engine/expr/lexer.py``,
 NFC first); sqlglot is not used because its tree merges constructs that FLUID
-SQL/1 tells apart (founder decision, 2026-11-16).
+SQL/1 tells apart (founder decision, 2026-11-16). Re-measured on 2026-12-07: a
+sqlglot parser passed every vector only by keeping this lexer and the node tree
+(net +116 lines), needed a raised recursion limit for 64-deep expressions, and
+could not render date arithmetic, half-to-even rounding or exact decimals for
+every dialect.
 """
 
 from __future__ import annotations
