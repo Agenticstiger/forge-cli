@@ -22,13 +22,13 @@ to this module, is the conformance suite that forge-cli and flux-expr/2 both run
   DB-API connection the caller holds and says whether each rule's band holds.
 
 Standard library only, and never imported by ``fluid --help``. The two rules functions
-live in :mod:`fluid_build.data_rules` and load on first use (PEP 562), so importing the
-language alone does not load the rules compiler.
+live in :mod:`fluid_build.data_rules`; the two names here import them on the first call, so
+importing the language alone does not load the rules compiler.
 """
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 from ._canonical import canonical, quote_name, quote_string
 from ._checker import (
@@ -66,26 +66,30 @@ from ._render import (
 from ._render_cel import CelUntranslatable, render_cel
 from ._types import AS_OF, BY_ENTITY, Column, ColumnType, Link, Model, SqlType, column_type
 
-#: Names this package serves from :mod:`fluid_build.data_rules` on first access.
-_RULES = {
-    "compile_rules": "fluid_build.data_rules._compile",
-    "judge_rules": "fluid_build.data_rules._judge",
-}
+if TYPE_CHECKING:
+    from ..data_rules._compile import Rule
 
 
-def __getattr__(name: str) -> Any:
-    module = _RULES.get(name)
-    if module is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
+def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) -> List[Rule]:
+    """Compile ``contract``'s rules about valid data (:func:`fluid_build.data_rules.compile_rules`).
 
-    value = getattr(importlib.import_module(module), name)
-    globals()[name] = value
-    return value
+    The compiler is imported on the call, so importing this package does not load it.
+    """
+    from ..data_rules._compile import compile_rules as _compile_rules
+
+    return _compile_rules(contract, dialect)
 
 
-def __dir__() -> List[str]:
-    return sorted(set(globals()) | set(_RULES))
+def judge_rules(
+    connection: Any, contract: Mapping[str, Any], dialect: Optional[str] = None
+) -> Dict[str, Dict[str, Any]]:
+    """Run ``contract``'s rules on ``connection`` (:func:`fluid_build.data_rules.judge_rules`).
+
+    The judge is imported on the call, so importing this package does not load it.
+    """
+    from ..data_rules._judge import judge_rules as _judge_rules
+
+    return _judge_rules(connection, contract, dialect)
 
 
 __all__ = [

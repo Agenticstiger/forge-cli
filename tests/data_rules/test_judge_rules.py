@@ -90,14 +90,20 @@ def library_contract() -> Dict[str, Any]:
 
 LIBRARY_DDL = [
     "CREATE TABLE books (book_id VARCHAR, title VARCHAR, copies INTEGER, price DECIMAL(8,2))",
-    "INSERT INTO books VALUES ('b1','Emma',3,10.00),('b2','Persuasion',0,8.50),"
-    "('b3','Dracula',2,12.00)",
-    "CREATE TABLE loans (loan_id VARCHAR, book_id VARCHAR, patron_id VARCHAR, loaned DATE, "
-    "due DATE, fine DECIMAL(8,2))",
-    "INSERT INTO loans VALUES ('loan1','b1','p1','2026-01-02','2026-01-16',0),"
-    "('loan2','b2','p1','2026-01-10','2026-01-05',2.50),"
-    "('loan3','b3','p2','2026-02-01','2026-02-15',7.00),"
-    "('loan4','bx','p2','2026-03-01','2026-03-15',0)",
+    (
+        "INSERT INTO books VALUES ('b1','Emma',3,10.00),('b2','Persuasion',0,8.50),"
+        "('b3','Dracula',2,12.00)"
+    ),
+    (
+        "CREATE TABLE loans (loan_id VARCHAR, book_id VARCHAR, patron_id VARCHAR, loaned DATE, "
+        "due DATE, fine DECIMAL(8,2))"
+    ),
+    (
+        "INSERT INTO loans VALUES ('loan1','b1','p1','2026-01-02','2026-01-16',0),"
+        "('loan2','b2','p1','2026-01-10','2026-01-05',2.50),"
+        "('loan3','b3','p2','2026-02-01','2026-02-15',7.00),"
+        "('loan4','bx','p2','2026-03-01','2026-03-15',0)"
+    ),
     "CREATE TABLE patrons (patron_id VARCHAR, name VARCHAR)",
     "INSERT INTO patrons VALUES ('p1','Ada'),('p2','Grace')",
 ]

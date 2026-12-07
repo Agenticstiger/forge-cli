@@ -60,8 +60,8 @@ ignore_imports =
 [importlinter:contract:rules-api-standard-library]
 name = the FLUID SQL/1 language and the rules API import the standard library only
 type = forbidden
-# The language (fluid_sql) and the rules compiler and judge it serves (PEP 562, on first
-# access) are reached by programs that render or judge data rules without the command line.
+# The language (fluid_sql) and the rules compiler and judge it serves (imported on the first
+# call) are reached by programs that render or judge data rules without the command line.
 # Every third party forge installs is forbidden here, directly or through any chain, and so
 # are the forge packages that would pull one in. The dbt writer (data_rules._dbt, Jinja) is
 # not on this path. tests/fluid_sql/test_light_import.py audits the same rule at run time,

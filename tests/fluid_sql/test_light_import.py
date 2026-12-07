@@ -87,13 +87,32 @@ def test_the_rules_path_loads_only_the_named_forge_modules() -> None:
     assert "fluid_build.data_rules._dbt" not in probe["rules"]["forge"]
 
 
-def test_the_rules_api_is_reached_from_the_language_package() -> None:
+def test_the_rules_api_is_reached_from_the_language_package(monkeypatch) -> None:
     from fluid_build import fluid_sql
-    from fluid_build.data_rules._compile import compile_rules
-    from fluid_build.data_rules._judge import judge_rules
+    from fluid_build.data_rules import _compile, _judge
 
-    assert fluid_sql.compile_rules is compile_rules
-    assert fluid_sql.judge_rules is judge_rules
+    calls = []
+
+    def compile_rules(contract, dialect=None):
+        calls.append(("compile", contract, dialect))
+        return ["rule"]
+
+    def judge_rules(connection, contract, dialect=None):
+        calls.append(("judge", connection, contract, dialect))
+        return {"rule": {"covered": 1, "violating": 0, "holds": True}}
+
+    monkeypatch.setattr(_compile, "compile_rules", compile_rules)
+    monkeypatch.setattr(_judge, "judge_rules", judge_rules)
+    contract = {"fluidVersion": "0.7.7"}
+
+    assert fluid_sql.compile_rules(contract, "duckdb") == ["rule"]
+    assert fluid_sql.judge_rules("connection", contract, "duckdb") == {
+        "rule": {"covered": 1, "violating": 0, "holds": True}
+    }
+    assert calls == [
+        ("compile", contract, "duckdb"),
+        ("judge", "connection", contract, "duckdb"),
+    ]
     assert {"compile_rules", "judge_rules"} <= set(fluid_sql.__all__)
 
 
@@ -103,8 +122,10 @@ def test_dir_lists_the_rules_api_before_first_use() -> None:
             sys.executable,
             "-I",
             "-c",
-            "import fluid_build.fluid_sql as fs; print('judge_rules' in dir(fs), "
-            "'compile_rules' in dir(fs))",
+            (
+                "import fluid_build.fluid_sql as fs; print('judge_rules' in dir(fs), "
+                "'compile_rules' in dir(fs))"
+            ),
         ],
         capture_output=True,
         text=True,
