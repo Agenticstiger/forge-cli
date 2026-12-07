@@ -17,11 +17,18 @@ to this module, is the conformance suite that forge-cli and flux-expr/2 both run
   runs (§2.8; one of :data:`DIALECTS`, :func:`render_duckdb` for DuckDB), and
   :func:`render_cel` the CEL a Confluent data-contract rule runs (refusing what has
   no exact form).
+- :func:`compile_rules` compiles a contract's rules about valid data into the SQL that
+  counts each rule's covered and violating rows, and :func:`judge_rules` runs them on a
+  DB-API connection the caller holds and says whether each rule's band holds.
 
-Standard library only, and never imported by ``fluid --help``.
+Standard library only, and never imported by ``fluid --help``. The two rules functions
+live in :mod:`fluid_build.data_rules`; the two names here import them on the first call, so
+importing the language alone does not load the rules compiler.
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 from ._canonical import canonical, quote_name, quote_string
 from ._checker import (
@@ -59,7 +66,35 @@ from ._render import (
 from ._render_cel import CelUntranslatable, render_cel
 from ._types import AS_OF, BY_ENTITY, Column, ColumnType, Link, Model, SqlType, column_type
 
+if TYPE_CHECKING:
+    from ..data_rules._compile import Rule
+
+
+def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) -> List[Rule]:
+    """Compile ``contract``'s rules about valid data (:func:`fluid_build.data_rules.compile_rules`).
+
+    The compiler is imported on the call, so importing this package does not load it.
+    """
+    from ..data_rules._compile import compile_rules as _compile_rules
+
+    return _compile_rules(contract, dialect)
+
+
+def judge_rules(
+    connection: Any, contract: Mapping[str, Any], dialect: Optional[str] = None
+) -> Dict[str, Dict[str, Any]]:
+    """Run ``contract``'s rules on ``connection`` (:func:`fluid_build.data_rules.judge_rules`).
+
+    The judge is imported on the call, so importing this package does not load it.
+    """
+    from ..data_rules._judge import judge_rules as _judge_rules
+
+    return _judge_rules(connection, contract, dialect)
+
+
 __all__ = [
+    "compile_rules",
+    "judge_rules",
     "as_of_columns",
     "as_of_condition",
     "as_of_nonempty",

@@ -183,6 +183,7 @@ _PREVIEW_FIELDS = {
 #: Top-level fields of the 0.7.7 preview: the object that holds them is the contract itself.
 _PREVIEW_ROOT_FIELDS = {
     "privacy": "the owner's privacy rules for releases",
+    "version": "the contract's own version",
 }
 
 

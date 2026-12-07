@@ -20,6 +20,7 @@ from fluid_build.forge.product_types import (
     PRODUCT_TYPE_TO_ODPS_TYPE,
 )
 from fluid_build.providers.base import ProviderError
+from fluid_build.util.contract import get_contract_version
 
 from .base import (
     ExportCtx,
@@ -59,7 +60,7 @@ def to_odps(ctx: ExportCtx) -> None:
     odps["kind"] = KIND
     odps["id"] = product_id
     odps["name"] = name
-    odps["version"] = str(metadata.get("version", "1.0.0"))
+    odps["version"] = get_contract_version(ctx.fluid) or "1.0.0"
     # ``lifecycle.state`` is the field the FLUID schema defines and users set;
     # ``metadata.status`` is one the schema forbids, so reading it alone meant
     # every Bitol ODPS export shipped the hard-coded "draft" — an active data

@@ -432,6 +432,22 @@ def column_domain(type_name: Any) -> Tuple[Optional[str], Optional[str]]:
     return None, "the type is not one fluid profile reads"
 
 
+def stated_scale(type_name: Any) -> Optional[int]:
+    """The scale a FLUID column type states: 0 for an integer type, the scale of a decimal,
+    numeric or number type (``decimal(10,2)`` is 2; ``decimal(10)`` is 0), else ``None``.
+
+    A decimal with no stated scale, ``money`` and every other type state none.
+    """
+    text = re.sub(r"\s+", "", str(type_name or "").lower())
+    base = _base_type(type_name)
+    if base in _INTEGER_TYPES:
+        return 0
+    if base not in _SCALED_TYPES:
+        return None
+    stated = re.fullmatch(r"[a-z]+\((\d+)(?:,(\d+))?\)", text)
+    return None if stated is None else int(stated.group(2) or 0)
+
+
 def is_whole_number(type_name: Any) -> bool:
     """Whether a FLUID column type holds whole numbers only: an integer type, or a decimal, numeric
     or number type that states a scale of 0 (``decimal(10)`` and ``decimal(10, 0)``).
@@ -439,14 +455,33 @@ def is_whole_number(type_name: Any) -> bool:
     A decimal with no stated scale, ``money`` and a scale above 0 are not: their values may carry
     a fraction.
     """
-    text = re.sub(r"\s+", "", str(type_name or "").lower())
-    base = _base_type(type_name)
-    if base in _INTEGER_TYPES:
-        return True
-    if base not in _SCALED_TYPES:
-        return False
-    stated = re.fullmatch(r"[a-z]+\((\d+)(?:,(\d+))?\)", text)
-    return stated is not None and int(stated.group(2) or 0) == 0
+    return stated_scale(type_name) == 0
+
+
+#: The largest scale a file's numbers are held at; a type that states more is read as stating none.
+_MOST_SCALE = 1000
+
+
+def column_scales(contract: Mapping[str, Any], expose_id: str) -> Dict[str, int]:
+    """The scale each column of *expose_id* states, for the columns whose type states one.
+
+    Every declared column is listed, profiled or not: a column read for a fact, a query or a
+    history is read at its scale too (:func:`fluid_build.profiler.sources.read_columns`).
+    """
+    expose = next(
+        (item for item in iter_exposes(dict(contract)) if item.get("exposeId") == expose_id), None
+    )
+    body = expose.get("contract") if expose is not None else None
+    schema = body.get("schema") if isinstance(body, Mapping) else None
+    scales: Dict[str, int] = {}
+    for entry in schema if isinstance(schema, list) else ():
+        if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+            scale = stated_scale(entry.get("type"))
+            # a scale past the digits a number may write out (sources._MOST_DIGITS) is no
+            # scale a file's numbers are held at: its zeros would be allocated for every value
+            if scale is not None and scale <= _MOST_SCALE:
+                scales[entry["name"]] = scale
+    return scales
 
 
 def expose_ids(contract: Mapping[str, Any]) -> List[str]:
@@ -1190,7 +1225,13 @@ def profile_exposes(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    sources.read_columns(exposed.source, names, table=exposed.table, cwd=cwd),
+                    sources.read_columns(
+                        exposed.source,
+                        names,
+                        table=exposed.table,
+                        cwd=cwd,
+                        scales=column_scales(contract, exposed.expose_id),
+                    ),
                 )
             )
     spans, no_span = _date_spans(

@@ -621,7 +621,7 @@ jobs:
       # AWS STS exchanges for credentials via an IAM role's trust
       # policy. No long-lived secrets in the repo.
       - name: Assume AWS role via OIDC
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5  # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
           aws-region: eu-west-1

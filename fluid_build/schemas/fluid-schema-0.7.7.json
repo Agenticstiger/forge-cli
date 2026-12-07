@@ -128,6 +128,10 @@
       "type": "string",
       "minLength": 1
     },
+    "version": {
+      "$ref": "#/$defs/semver",
+      "description": "NEW in v0.7.7: The version of the contract as a whole, a semantic version. Each expose keeps its own `version`. Optional: a contract that states none has none."
+    },
     "description": {
       "description": "NEW in v0.7.6: Either a plain string — unchanged meaning, it becomes `purpose` on export — or the structured object. While this was a string, an export of a valid contract could only ever carry `description.purpose`: `usage` and `limitations` had no home a contract could declare, so every ODCS and ODPS export left them empty. `fluid odps import` restores the object to the root `description` when the schema version the imported contract declares accepts an object, and also keeps a verbatim copy in `extensions.odps.metadata.description` so the ODPS leg stays an exact fixed point. All three fields therefore survive a FLUID → ODPS → FLUID cycle and reach both the ODCS and the ODPS export afterwards. Importing against a version whose root `description` is a string still roots `purpose` alone, with the object recoverable from that bucket.",
       "oneOf": [
