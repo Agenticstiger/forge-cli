@@ -1509,12 +1509,13 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
 
 
 def _distortion_threat_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
-    """One warning for each expose that carries a ``scale``, ``shift`` or ``permute`` rule.
+    """One note for each expose that carries a ``scale``, ``shift`` or ``permute`` rule.
 
     These strategies keep one keyed constant per family, so they protect against casual reading
-    and not against analysis of structured data. Read from the raw contract: no masking import.
+    and not against analysis of structured data. The contract is right as written, so this is a
+    note and ``--strict`` does not fail on it. Read from the raw contract: no masking import.
     """
-    warnings: List[str] = []
+    notes: List[str] = []
     for expose in _dict_exposes(contract):
         strategies = sorted(
             {
@@ -1524,16 +1525,16 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
             }
         )
         if strategies:
-            warnings.append(
+            notes.append(
                 f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
                 f"{', '.join(strategies)} protects against casual reading, not against analysis "
                 "of structured data: values in whole thousands reveal a scale factor, calendar "
                 "patterns reveal a shift, and level frequencies invert a permute; a "
                 "contributorKey and a wider band make it stronger"
             )
-    if warnings:
+    if notes:
         _add_findings(
-            validation_result, contract, "contract_privacy", [], warnings, [], anchor="exposes"
+            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
         )
 
 

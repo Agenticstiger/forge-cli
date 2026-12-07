@@ -98,19 +98,20 @@ def _threat_warnings(doc):
 
     result = ValidationResult(True, [], [])
     _distortion_threat_check(result, doc)
-    return [w.message if hasattr(w, "message") else str(w) for w in result.warnings]
+    assert not result.warnings
+    return [n.message if hasattr(n, "message") else str(n) for n in result.notes]
 
 
-def test_one_threat_model_warning_per_expose_with_a_distortion_rule():
+def test_one_threat_model_note_per_expose_with_a_distortion_rule():
     doc = copy.deepcopy(_gym.CONTRACT)
     found = _threat_warnings(doc)
-    # dues has scale and shift rules, account has a permute rule: two exposes, two warnings
+    # dues has scale and shift rules, account has a permute rule: two exposes, two notes
     assert len(found) == 2
     assert all("casual reading" in text for text in found)
     assert any("dues" in text for text in found) and any("account" in text for text in found)
 
 
-def test_no_threat_model_warning_without_a_distortion_rule():
+def test_no_threat_model_note_without_a_distortion_rule():
     doc = copy.deepcopy(_gym.CONTRACT)
     for expose in doc["exposes"]:
         expose.get("policy", {}).get("privacy", {}).pop("masking", None)
@@ -135,3 +136,27 @@ def test_exposes_that_is_not_a_list_is_not_a_traceback(exposes):
     doc["exposes"] = exposes
     for check in (_distortion_family_check, _distortion_rule_check, _distortion_threat_check):
         check(ValidationResult(True, [], []), doc)
+
+
+def test_strict_validate_of_a_valid_distortion_contract_exits_zero_and_prints_the_note(
+    tmp_path, monkeypatch, capsys
+):
+    import yaml
+
+    from fluid_build.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    doc = copy.deepcopy(_gym.CONTRACT)
+    for expose in doc["exposes"]:
+        for rule in expose.get("policy", {}).get("privacy", {}).get("masking", []):
+            rule["params"] = {"family": "gym_family"}
+    # One plain table: the gym's links and checks raise their own warnings, not this test's.
+    doc["exposes"] = [e for e in doc["exposes"] if e["exposeId"] == "account"]
+    doc["exposes"][0].pop("semantics")
+    doc["exposes"][0]["contract"].pop("invariants")
+    doc["exposes"][0]["policy"]["privacy"].pop("contributorKey", None)
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+    code = main(["validate", "contract.fluid.yaml", "--strict"])
+    out = capsys.readouterr()
+    assert code == 0, out.out + out.err
+    assert "casual reading" in out.out + out.err
