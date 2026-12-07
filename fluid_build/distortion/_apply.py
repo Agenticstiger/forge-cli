@@ -178,7 +178,15 @@ class _Entry:
 def _describe_types(con: Any, sql: str) -> Dict[str, Tuple[str, str]]:
     """``{lower-cased name: (actual name, DuckDB type)}`` of a select."""
     rows = con.execute(f"DESCRIBE {sql}").fetchall()
-    return {str(r[0]).lower(): (str(r[0]), str(r[1]).upper()) for r in rows}
+    return {str(r[0]).lower(): (str(r[0]), _upper_type(str(r[1]))) for r in rows}
+
+
+def _upper_type(text: str) -> str:
+    """The type name in upper case, the labels of an ``ENUM`` left as they are: a label is a
+    value, and a cast to the type with its labels upper-cased would not find it."""
+    if text[:5].upper() == "ENUM(":
+        return "ENUM" + text[4:]
+    return text.upper()
 
 
 class DistortionPlan:

@@ -279,3 +279,27 @@ class TestBands:
         )
         with pytest.raises(_apply.DistortionRefused, match="different bands"):
             _plan(doc)
+
+
+class TestEnumColumn:
+    def test_a_permuted_duckdb_enum_column_keeps_the_case_of_its_labels(self):
+        c = duckdb.connect()
+        try:
+            _world.load(c)
+            c.execute("DROP TABLE account")
+            c.execute(
+                "CREATE TABLE account (account_id INTEGER, club_id INTEGER, joined_on DATE, "
+                "plan_tier ENUM('basic','Plus','premium','family','student'))"
+            )
+            for row in _world.ACCOUNTS:
+                tier = row[3] if row[3] != "premium" else "Plus"
+                c.execute("INSERT INTO account VALUES (?, ?, ?, ?)", [*row[:3], tier])
+            doc = _world.contract()
+            _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = (
+                "enum('basic','Plus','premium','family','student')"
+            )
+            out = _world.distort(c, _plan(doc))
+        finally:
+            c.close()
+        levels = {"basic", "Plus", "premium", "family", "student"}
+        assert {r[3] for r in out["account"]} <= levels
