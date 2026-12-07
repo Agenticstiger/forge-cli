@@ -190,13 +190,14 @@ def read_fingerprint(workdir: str) -> Optional[Dict[str, str]]:
     return record  # type: ignore[return-value]
 
 
-def write_fingerprint(workdir: str, endpoint: Optional[str], bucket: str, key: str) -> None:
+def write_fingerprint(workdir: str, endpoint: Optional[str], bucket: str, key: str) -> bool:
     """Record that ``workdir``'s state (``bucket`` and ``key``) lives at ``endpoint`` (``None``
     for AWS S3). The bucket and key are in it so that the record guards without the workdir's
     ``.terraform``, which anyone may remove.
 
-    Owner-only, written beside the module and replaced whole. A failure is logged and ignored:
-    the record is a guard, and a read-only workdir must not fail an init that succeeded."""
+    Owner-only, written beside the module and replaced whole. A failure is logged and ignored
+    (``False``): the record is a guard, and a read-only workdir must not fail an init that
+    succeeded. It holds the normalised endpoint, the bucket and the key, never a credential."""
     target = Path(workdir) / FINGERPRINT_FILE
     temporary = None
     try:
@@ -205,6 +206,7 @@ def write_fingerprint(workdir: str, endpoint: Optional[str], bucket: str, key: s
             json.dump({"endpoint": endpoint or "", "bucket": bucket, "key": key}, handle)
             handle.write("\n")
         os.replace(temporary, target)
+        return True
     except OSError as exc:
         logger.debug("s3_endpoint_fingerprint_not_written: %s", type(exc).__name__)
         if temporary is not None:
@@ -212,6 +214,7 @@ def write_fingerprint(workdir: str, endpoint: Optional[str], bucket: str, key: s
                 os.unlink(temporary)
             except OSError:
                 pass
+        return False
 
 
 def changed_endpoint_error(before: str, now: Optional[str]) -> S3EndpointError:

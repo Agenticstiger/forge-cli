@@ -538,3 +538,28 @@ def test_the_doctor_row_says_what_is_wrong_with_the_endpoint_and_how_to_fix_it(m
     assert row["status"] == "failed"
     assert "AWS_ENDPOINT_URL_S3 is not an http(s) URL" in row["detail"]
     assert "ftp://" not in row["detail"]
+
+
+def test_the_first_record_says_so_once_and_the_file_holds_no_credential(init, caplog, monkeypatch):
+    # An operator can see when protection began; the line echoes no URL, and the file holds the
+    # normalised endpoint, the bucket and the key, and nothing else.
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "hunter2-secret-key")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDHUNTER2")
+    init.module()
+    env = {
+        "AWS_ENDPOINT_URL_S3": "http://127.0.0.1:9000",
+        "AWS_SECRET_ACCESS_KEY": "hunter2-secret-key",
+    }
+    with caplog.at_level(logging.INFO, logger="fluid_build.iac.runner"):
+        assert init.run(env)[0].ok
+        assert init.run(env)[0].ok
+    lines = [r for r in caplog.records if "s3_endpoint_recorded" in r.getMessage()]
+    assert len(lines) == 1, "said at the first record only"
+    assert "127.0.0.1" not in lines[0].getMessage() and "hunter2" not in lines[0].getMessage()
+    document = json.loads((init.root / s3.FINGERPRINT_FILE).read_text())
+    assert document == {
+        "endpoint": "http://127.0.0.1:9000",
+        "bucket": MODULE["s3"]["bucket"],
+        "key": MODULE["s3"]["key"],
+    }
+    assert "hunter2" not in (init.root / s3.FINGERPRINT_FILE).read_text()

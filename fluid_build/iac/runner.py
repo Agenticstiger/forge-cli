@@ -304,6 +304,8 @@ class _S3Init(NamedTuple):
     #: The state object (the module's bucket and key), for the endpoint record.
     bucket: str = ""
     key: str = ""
+    #: The workdir already holds an endpoint record (so protection began earlier).
+    recorded: bool = False
 
 
 def _module_s3_backend(workdir: str) -> Optional[Dict[str, Any]]:
@@ -389,7 +391,12 @@ def _s3_backend_args(workdir: str, *, env: Mapping[str, str], force_copy: bool =
     ):
         args.append("-reconfigure")
     return _S3Init(
-        args, True, endpoint, str(config.get("bucket") or ""), str(config.get("key") or "")
+        args,
+        True,
+        endpoint,
+        str(config.get("bucket") or ""),
+        str(config.get("key") or ""),
+        record is not None,
     )
 
 
@@ -431,8 +438,19 @@ def tofu_init(
     if plugin_dir:
         args.append(f"-plugin-dir={plugin_dir}")
     result = _run(args, workdir=workdir, env=env, command="init")
-    if s3.s3 and result.ok:
-        write_fingerprint(workdir, s3.endpoint, s3.bucket, s3.key)
+    if s3.s3 and result.ok and write_fingerprint(workdir, s3.endpoint, s3.bucket, s3.key):
+        if not s3.recorded:
+            logger.info(
+                json.dumps(
+                    {
+                        "event": "s3_endpoint_recorded",
+                        "message": "This workdir now records the S3 endpoint its state is "
+                        "initialised at (s3-endpoint.json: the endpoint, the bucket and the "
+                        "key, no credential). A later run with another endpoint under the same "
+                        "bucket and key is refused.",
+                    }
+                )
+            )
     return result
 
 
