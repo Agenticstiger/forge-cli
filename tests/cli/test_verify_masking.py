@@ -434,3 +434,19 @@ def test_warn_only_lets_an_uncheckable_rule_pass_strict(contract: Path) -> None:
     _land(contract, _treated())
 
     assert _verify(contract, "--strict", "--warn-only") == 0
+
+
+def test_a_rule_that_cannot_be_checked_is_not_drawn_as_a_failure(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "cleartext-value"), (2, "c", "south")])
+
+    _verify(contract)
+    shown = capsys.readouterr().out
+    assert "❌ zip (permute)" in shown
+    assert "❌ id (scale)" not in shown
+    assert "⚪ id (scale)" in shown

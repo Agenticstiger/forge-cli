@@ -1356,7 +1356,7 @@ def _render_masking_dimension(masking: Dict[str, Any], ok: str, heading: str) ->
     if not columns:
         cprint(f"         {masking.get('message', '')}", markup=False)
     for entry in columns:
-        icon = "✅" if entry.get("status") == "pass" else "❌"
+        icon = {"pass": "✅", "info": "⚪"}.get(entry.get("status"), "❌")
         cprint(
             f"         {icon} {entry.get('column')} ({entry.get('strategy')}): "
             f"{entry.get('message', '')}",
