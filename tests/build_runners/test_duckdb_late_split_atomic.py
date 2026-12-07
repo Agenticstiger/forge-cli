@@ -51,7 +51,9 @@ def test_a_failed_rewrite_of_the_main_file_leaves_the_landed_file_and_no_temp(
         runner_mod, "_connect_for_destination", lambda ctx: _FailsWritingTheMainFile(real(ctx))
     )
     assert _run(tmp_path, contract) == 0
-    lake = tmp_path / "lake"
+    landing_dir = tmp_path / Path(contract["exposes"][0]["binding"]["location"]["path"]).parent
     # The landing wrote both rows; the failed split must not have truncated them.
-    assert _seqs(lake / "events.parquet", "parquet") == [1, 2]
-    assert [p.name for p in lake.iterdir() if ".tmp" in p.name or p.name.startswith(".")] == []
+    assert _seqs(landing_dir / "events.parquet", "parquet") == [1, 2]
+    assert [
+        p.name for p in landing_dir.iterdir() if ".tmp" in p.name or p.name.startswith(".")
+    ] == []

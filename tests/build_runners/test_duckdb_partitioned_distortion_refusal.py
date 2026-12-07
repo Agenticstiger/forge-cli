@@ -43,5 +43,6 @@ def test_a_refusal_part_way_through_the_rows_leaves_no_partition_file(tmp_path, 
             break
     else:
         pytest.fail("no secret shifted the last date forward")
-    landed = workspace / "lake" / "orders"
+    landing_dir = Path(expose["binding"]["location"]["path"]).parent
+    landed = workspace / landing_dir / "orders"
     assert not landed.exists() or P._files(landed) == []
