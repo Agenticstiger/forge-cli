@@ -392,17 +392,47 @@ def has_only_unscheduled_builds(contract: Mapping[str, Any]) -> bool:
     return bool(builds) and all(is_unscheduled_build(b) for b in builds)
 
 
-def get_contract_version(contract: Mapping[str, Any]) -> Optional[str]:
-    """
-    Get the FLUID schema version from a contract.
+def get_fluid_version(contract: Mapping[str, Any]) -> Optional[str]:
+    """The schema version a contract declares (its ``fluidVersion``, e.g. ``'0.7.3'``).
 
-    Args:
-        contract: The contract dictionary
+    This is the version of the FLUID schema the contract is written against, not the
+    version of the contract itself (see :func:`get_contract_version`).
 
-    Returns:
-        The fluidVersion string (e.g., '0.7.3')
+    Returns ``None`` when the contract declares none.
     """
     return contract.get("fluidVersion")
+
+
+def get_contract_version(contract: Mapping[str, Any]) -> Optional[str]:
+    """The version the contract states for itself (its root ``version``, e.g. ``'1.2.0'``).
+
+    Only a non-empty string counts. Returns ``None`` when the contract states no
+    version (or a value that is not a string): there is no default, so a caller
+    decides what to show for a contract that has none.
+    """
+    version = contract.get("version")
+    return version if isinstance(version, str) and version.strip() else None
+
+
+def get_expose_versions(contract: Mapping[str, Any]) -> Dict[str, str]:
+    """``{exposeId: version}`` for each expose that states a string version.
+
+    An expose with no id, or with no version (or an empty or non-string one), is left out.
+    """
+    versions: Dict[str, str] = {}
+    for expose in get_exposes(contract):
+        if not isinstance(expose, Mapping):
+            continue
+        expose_id = expose.get("exposeId") or expose.get("id")
+        version = expose.get("version")
+        if (
+            isinstance(expose_id, str)
+            and expose_id
+            and isinstance(version, str)
+            and version.strip()
+        ):
+            versions[expose_id] = version
+    return versions
 
 
 def get_expose_contract(expose: Mapping[str, Any]) -> Optional[Dict[str, Any]]:

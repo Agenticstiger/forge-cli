@@ -42,6 +42,7 @@ from fluid_build.providers.odcs.mappers.normalize import (
     _normalize_owner,
     _supports_extensions,
     metadata_keys_for,
+    place_version,
     resolve_declared_version,
 )
 from fluid_build.providers.odcs.mappers.types import (
@@ -785,11 +786,10 @@ def _to_fluid_document(
     if odps.get("status"):
         bucket["status"] = odps["status"]
 
-    # The product's own version string: a Bitol top-level field with no FLUID
-    # root home (``fluidVersion`` is the schema's version, not the product's).
-    version = metadata.pop("version", None)
-    if version:
-        bucket["version"] = version
+    # The product's own version string: a Bitol top-level field. It has a FLUID
+    # root home only where the declared schema has a root ``version`` (and the value
+    # suits it); everywhere else it rides in the bucket.
+    place_version(doc, bucket, declared_version, metadata.pop("version", None), work.get("version"))
 
     tenant = metadata.pop("tenant", None)
     if tenant:
@@ -1147,9 +1147,12 @@ def _rehydrate_document(fluid: Mapping[str, Any]) -> Mapping[str, Any]:
         metadata[PASSTHROUGH_KEY] = dict(bucket["metadata"])
     if isinstance(bucket.get("metadata_extra"), Mapping):
         metadata.update(bucket["metadata_extra"])
-    for key in ("version", "tenant"):
-        if bucket.get(key):
-            metadata[key] = bucket[key]
+    if bucket.get("tenant"):
+        metadata["tenant"] = bucket["tenant"]
+    # The exporters read the root ``version``. The bucket's copy fills it in only while
+    # the root has none, so an edit to the root wins.
+    if bucket.get("version") and not work.get("version"):
+        work["version"] = str(bucket["version"])
 
     # Replay the source document's verbatim Bitol status spelling, but only
     # while it still agrees with ``lifecycle.state``: ``draft`` and
