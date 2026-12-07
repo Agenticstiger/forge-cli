@@ -249,3 +249,30 @@ class TestSafeMessage:
 
     def test_a_refusal_of_this_package_is_kept(self):
         assert _apply.safe_message(_apply.DistortionRefused("a rule of dues")) == "a rule of dues"
+
+
+class TestBandDecimalPlaces:
+    @staticmethod
+    def _rules(params):
+        expose = {
+            "policy": {
+                "privacy": {"masking": [{"column": "x", "strategy": "scale", "params": params}]}
+            }
+        }
+        return masking_rules(expose)
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"minPercent": 12.3456789012, "maxPercent": 40},
+            {"minPercent": 5, "maxPercent": 99.99999999999},
+            {"minPercent": 5, "maxPercent": 99.99999999},
+        ],
+    )
+    def test_a_bound_finer_than_a_factor_can_hold_is_refused_by_name(self, params):
+        with pytest.raises(MaskingPolicyError, match="decimal places"):
+            self._rules(params)
+
+    def test_a_bound_a_factor_can_hold_is_accepted(self):
+        (rule,) = self._rules({"minPercent": 12.3456789, "maxPercent": 99.9999999})
+        assert rule.band[1] < 100

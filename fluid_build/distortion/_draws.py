@@ -62,6 +62,11 @@ class ScaleBand:
         low, high = Decimal(self.low), Decimal(self.high)
         if not (Decimal(0) < low < high < Decimal(1)):
             raise ValueError("a scale band needs 0 < low < high < 1, so it keeps a hole around 1")
+        if any(bound != bound.quantize(_QUANTUM) for bound in (low, high)):
+            raise ValueError(
+                f"a scale band bound has at most {FACTOR_PLACES} decimal places as a fraction, "
+                "the places a factor is held to"
+            )
         object.__setattr__(self, "low", low)
         object.__setattr__(self, "high", high)
 

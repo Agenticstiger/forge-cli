@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses the run before any write, and so does a `permute` column a rule compares by order or
   with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
   and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
-  columns of one family state one band. A family left without `params.family` takes its key
+  columns of one family state one band. A percentage has at most seven decimal places,
+  since a factor is held to nine; a finer bound is refused. A family left without `params.family` takes its key
   from its smallest distorted column, so `fluid validate` warns once per such rule: name the
   family to keep its parameters across edits of the contract. A landing reads the secret of and
   plans only the families that touch the expose it writes, measures the expose's own rules on

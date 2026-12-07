@@ -139,3 +139,20 @@ class TestBand:
             d.ScaleBand(Decimal("0.2"), Decimal("0.1"))
         with pytest.raises(ValueError):
             d.ScaleBand(Decimal("0.05"), Decimal("1"))
+
+
+class TestBandDecimals:
+    def test_a_band_bound_with_more_than_nine_decimals_is_refused(self):
+        with pytest.raises(ValueError, match="decimal places"):
+            d.ScaleBand(Decimal("0.123456789012"), Decimal("0.5"))
+        with pytest.raises(ValueError, match="decimal places"):
+            d.ScaleBand(Decimal("0.05"), Decimal("0.99999999999"))
+
+    def test_the_widest_accepted_band_never_gives_a_factor_of_zero_or_leaves_the_band(self):
+        band = d.ScaleBand(Decimal("0.123456789"), Decimal("0.999999999"))
+        low, high = 1 + band.low, 1 + band.high
+        for tail_up in (True, False):
+            for v in [0.0, 1e-12, 0.25, 0.5, 0.75, 0.999999, 1.0 - 2**-53]:
+                f = d.factor_from_draws(tail_up, v, band)
+                assert f > 0
+                assert low <= f <= high or 2 - high <= f <= 2 - low

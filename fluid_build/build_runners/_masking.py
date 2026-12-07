@@ -208,6 +208,8 @@ _DISTORTION_PARAMS = ("family", "secretEnv", "secretKeyring")
 DEFAULT_MIN_PERCENT, DEFAULT_MAX_PERCENT = 5, 15
 DEFAULT_MIN_DAYS, DEFAULT_MAX_DAYS = 3, 60
 MAX_SHIFT_DAYS = 3650
+#: A factor is held to nine decimal places, so a percentage has seven.
+MAX_PERCENT_PLACES = 7
 _ALLOWED_PARAMS: Dict[str, Tuple[str, ...]] = {
     HASH: ("saltEnv",),
     MASK: ("keepFirst", "keepLast"),
@@ -563,6 +565,15 @@ def _parse_distortion(
                 column=column,
                 strategy=strategy,
             )
+        for name, bound in (("minPercent", low), ("maxPercent", high)):
+            if bound.normalize().as_tuple().exponent < -(MAX_PERCENT_PLACES):
+                raise MaskingPolicyError(
+                    f"{where}: params.{name} for column {column!r} has more than "
+                    f"{MAX_PERCENT_PLACES} decimal places; a factor is held to nine decimal "
+                    "places, so a finer bound would not be the one applied",
+                    column=column,
+                    strategy=strategy,
+                )
         if high - low < DEFAULT_MAX_PERCENT - DEFAULT_MIN_PERCENT:
             raise MaskingPolicyError(
                 f"{where}: params.maxPercent minus params.minPercent for column {column!r} "
