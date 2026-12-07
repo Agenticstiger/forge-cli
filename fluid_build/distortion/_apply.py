@@ -1637,7 +1637,8 @@ def _check_copies(
     another kind of value. The copy would then differ from its original by the parameter."""
     from ._families import _Contract
 
-    classes = _Contract(contract).classes
+    fc = _Contract(contract)
+    classes = fc.classes
     distorted = {Member(t.expose, t.column): t for t in targets.values()}
     recomputed = {Member(e.expose, e.target) for group in entries.values() for e in group}
     for members, why in copy_ties(contract):
@@ -1659,6 +1660,13 @@ def _check_copies(
                 "neither distorted nor recomputed: the copy would no longer match its original, "
                 f"and their difference would show the parameter. Give {names} a {kind} rule "
                 "(or the same params.family)"
+            )
+        scaled = sorted(m for m in members if m in distorted and distorted[m].kind == SCALE)
+        if len({_declared_type(fc, m) for m in scaled}) > 1:
+            raise DistortionRefused(
+                f"{why} ties {', '.join(m.label for m in scaled)}, scaled copies of one fact "
+                "declared with different types: each rounds at its own scale, so the copies "
+                "would no longer match. Declare them with one declared type"
             )
 
 

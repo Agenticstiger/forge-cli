@@ -172,3 +172,36 @@ def test_a_distorted_copy_tied_to_a_column_with_no_type_class_refuses(variant, j
     for landed in (None, "loans"):
         with pytest.raises(_apply.DistortionRefused, match="members.member_joined"):
             _plan(doc, landed=landed)
+
+
+def _scaled_copies(variant: str, own_type: str, other_type: str) -> Dict[str, Any]:
+    """``loans.member_joined`` and ``members.member_joined``: one fact, both scaled."""
+    doc = _world_of(variant, [{"column": "member_joined", "strategy": "scale"}])
+    loans, members = doc["exposes"]
+    loans["policy"]["privacy"]["masking"].append({"column": "member_joined", "strategy": "scale"})
+    loans["contract"]["schema"][3]["type"] = own_type
+    members["contract"]["schema"][1]["type"] = other_type
+    return doc
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+@pytest.mark.parametrize(
+    ("own", "other"),
+    [
+        ("DECIMAL(10,2)", "DECIMAL(12,4)"),
+        ("DECIMAL(10,2)", "INTEGER"),
+        ("DOUBLE", "DECIMAL(10,2)"),
+    ],
+)
+def test_scaled_copies_declared_with_different_types_refuse(variant, own, other):
+    doc = _scaled_copies(variant, own, other)
+    for landed in (None, "loans"):
+        with pytest.raises(_apply.DistortionRefused) as raised:
+            _plan(doc, landed=landed)
+        text = str(raised.value)
+        assert "member_joined" in text and "declared type" in text
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+def test_scaled_copies_declared_with_one_type_are_fine(variant):
+    assert _plan(_scaled_copies(variant, "DECIMAL(10,2)", "decimal(10, 2)")) is not None
