@@ -178,7 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`privacy_audit_privacy_policy_invalid`).
 - **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
   a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
-  moves a date or timestamp by a whole number of days, and a `permute` rule relabels the
+  moves a date or a timestamp without a time zone by a whole number of days, and a `permute`
+  rule relabels the
   declared levels of a column. The secret is read from the variable `params.secretEnv` names
   (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
   never from the contract. Columns the contract's rules relate share one parameter, so a
@@ -665,12 +666,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A masking distortion refuses, before any write, a copy of one fact that does not move with its
   original or holds another kind of value (a relationship's shared column, key pair or `asOf`
   column, or a shared attribute), a landing whose rule reads another expose and is not a plain
-  column set against a plain column of one family (`fluid mask` measures it), a dead-letter row it
-  cannot distort, and a shifted date outside years 1 to 9999. `fluid validate` reports a
-  distortion band that narrows the default one. `fluid verify` reports a masking dimension of only
-  `scale` and `shift` columns as not checkable from the data instead of a pass, and its summary line says the
-  other checks passed and masking is not checkable. A backslash in
-  `fluid mask --out` is a separator, and an unreadable input gives a message without engine text.
+  column set against a plain column of one family (`fluid mask` measures it), a scaled pair
+  compared other than by `<=`, `>=` or `=` or declared with two types, a column recomputed from a
+  distorted one set against a column that does not move, a dead-letter row it cannot distort, a
+  shifted date outside years 1 to 9999, and a `shift` of a timestamp with a time zone (its local
+  clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
+  band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
+  and `shift` columns as not checkable from the data instead of a pass, counts such an expose
+  apart from a match, and its summary says the other checks passed and masking is not checkable.
+  A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
+  without engine text.
 
 ### Upgrade notes
 

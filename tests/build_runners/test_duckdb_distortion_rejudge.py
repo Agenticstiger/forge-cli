@@ -70,7 +70,13 @@ class TestDeadLetterRowRefusesBeforeAnyWrite:
         assert "unlisted" not in T._run_text(record)
 
 
-def _account_world(tmp_path: Path, invariants, landed: str, amount_type: str = "DECIMAL(10,2)"):
+def _account_world(
+    tmp_path: Path,
+    invariants,
+    landed: str,
+    amount_type: str = "DECIMAL(10,2)",
+    paid_type: str = "DATE",
+):
     from decimal import Decimal
 
     accounts = T._table(
@@ -81,7 +87,7 @@ def _account_world(tmp_path: Path, invariants, landed: str, amount_type: str = "
     )
     dues = T._table(
         tmp_path,
-        f"dues_id INTEGER, account_id INTEGER, paid_on DATE, amount {amount_type}",
+        f"dues_id INTEGER, account_id INTEGER, paid_on {paid_type}, amount {amount_type}",
         [(1, 1, dt.date(2024, 1, 10), Decimal("110.00"))],
         "dues",
     )
@@ -102,7 +108,7 @@ def _account_world(tmp_path: Path, invariants, landed: str, amount_type: str = "
         [
             {"name": "dues_id", "type": "INTEGER"},
             {"name": "account_id", "type": "INTEGER"},
-            {"name": "paid_on", "type": "DATE"},
+            {"name": "paid_on", "type": paid_type},
             {"name": "amount", "type": amount_type},
         ],
         [{"column": "amount", "strategy": "scale"}, {"column": "paid_on", "strategy": "shift"}],
@@ -218,6 +224,17 @@ class TestBareComparisonsUnderScale:
         contract = _account_world(tmp_path, [{"id": "date_rule", "check": check}], "dues")
         rc, record = T._run(tmp_path, contract)
         assert rc == 0, T._run_text(record)
+
+    def test_a_zoned_timestamp_in_a_shifted_family_refuses(self, tmp_path):
+        landed = "dues"
+        invariants = [{"id": "zoned_rule", "check": "paid_on >= account.joined_on"}]
+        contract = _account_world(
+            tmp_path, invariants, landed, paid_type="TIMESTAMP WITH TIME ZONE"
+        )
+        rc, record = T._run(tmp_path, contract)
+        assert rc != 0
+        assert "time zone" in T._run_text(record)
+        assert T._landed(tmp_path, landed) == []
 
 
 class TestShiftedDateStaysInTheRepresentableRange:

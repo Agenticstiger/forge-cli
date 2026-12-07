@@ -75,7 +75,7 @@ _INTEGER_TYPES = (
 )
 _FLOAT_TYPES = ("FLOAT", "DOUBLE")
 _DECIMAL = re.compile(r"DECIMAL\((\d+),\s*(\d+)\)")
-_TEMPORAL_TYPES = ("DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE")
+_TEMPORAL_TYPES = ("DATE", "TIMESTAMP")
 _WIDE_DECLARED = ("hugeint", "uhugeint", "int128", "uint128")
 
 DERIVED = "derived"
@@ -698,10 +698,17 @@ class DistortionPlan:
         joins: List[str],
     ) -> str:
         where = f"{t.expose}.{t.column}"
+        if db_type == "TIMESTAMP WITH TIME ZONE":
+            # An instant moved by whole days keeps its local clock in one zone and not in
+            # another, and a daylight saving change then shows the offset: refused, whatever
+            # type the contract declares.
+            raise DistortionRefused(
+                f"{where}: shift takes a DATE or a TIMESTAMP; the records hold a timestamp with "
+                "a time zone, whose local clock would show the offset. Land it as a TIMESTAMP"
+            )
         if db_type not in _TEMPORAL_TYPES:
             raise DistortionRefused(
-                f"{where}: shift takes a DATE, TIMESTAMP or TIMESTAMP WITH TIME ZONE; the "
-                f"records hold it as {db_type}"
+                f"{where}: shift takes a DATE or a TIMESTAMP; the records hold it as {db_type}"
             )
         if (t.family.key, SHIFT) not in contributor_joins:
             band = t.shift_band()
