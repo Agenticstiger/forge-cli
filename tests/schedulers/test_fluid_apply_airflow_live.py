@@ -65,6 +65,8 @@ _OR_TIME = {"2": "DatasetOrTimeSchedule", "3": "AssetOrTimeSchedule"}
 def _expected(dag: fluid_apply.ScheduledDag, major: str) -> Dict[str, Any]:
     only = len(dag.tasks) == 1
     single = "fluid_keepalive" if dag.keepalive else "fluid_apply"
+    if dag.maintains is not None:
+        single = "fluid_maintain"
     task_id = {t.build_id: (single if only else t.build_id) for t in dag.tasks}
     if dag.schedule.datasets and dag.schedule.cron is not None:
         timetable = _OR_TIME[major]
@@ -74,7 +76,7 @@ def _expected(dag: fluid_apply.ScheduledDag, major: str) -> Dict[str, Any]:
         "tasks": [task_id[t.build_id] for t in dag.tasks],
         "edges": sorted([task_id[u], task_id[t.build_id]] for t in dag.tasks for u in t.upstream),
         "rules": {task_id[t.build_id]: t.trigger_rule or "all_success" for t in dag.tasks},
-        "outlets": {task_id[t.build_id]: list(t.outlets) for t in dag.tasks},
+        "outlets": {task_id[t.build_id]: list(t.declared_outlets) for t in dag.tasks},
         "retries": {task_id[t.build_id]: t.retries for t in dag.tasks},
         "timetable": timetable,
     }
@@ -94,8 +96,8 @@ def test_every_snapshot_contract_loads_in_airflow(major: str, tmp_path: Path) ->
         for name, source in files.items():
             (folder / name).write_text(source, encoding="utf-8")
         product = fluid_apply.validate_id(contract["id"], kind="contract.id")
-        for dag in fluid_apply.scheduled_dags(contract):
-            dag_id = fluid_apply.dag_id_for(product, dag.build_id, env)
+        for dag in fluid_apply.scheduled_dags(contract, env=env):
+            dag_id = fluid_apply.dag_id_for(product, dag.key, env)
             expected[f"{case}:{dag_id}"] = _expected(dag, major)
     env_vars = {
         "PATH": os.environ.get("PATH", ""),

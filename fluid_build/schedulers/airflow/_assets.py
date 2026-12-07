@@ -30,7 +30,17 @@ a DAG whose provider URI is malformed, loads it.
 
 A value the worker fills in at run time (``{{ env.X }}``, ``${X}``) cannot name an asset: the URI
 is fixed when the DAG is generated. Neither can a relative local path, nor a binding that names
-no address. Such an expose gets no asset, and :func:`expose_asset_uri` says why.
+no address. Such an expose gets no storage asset, and :func:`expose_asset_uri` says why.
+
+Every expose also has a **logical asset**, ``x-fluid://<productId>/<exposeId>`` and, for the DAGs of an
+overlay env, ``.../<env>`` (:func:`logical_asset_uri`), which needs no binding: the ids and the env are
+known when the DAG is generated. A task that writes the expose declares it next to the storage asset,
+and a ``{productId, exposeId}`` dataset of any product resolves to it, so a consumer needs nothing but
+the producer's contract and the ``--env`` it is generated with. Airflow skips
+its semantic checks for a scheme that starts with ``x-`` (``_sanitize_uri`` returns such a URI
+unchanged in 2.9 and later, and in the Airflow 3 SDK; 2.6 to 2.8 check only its length and the reserved
+``airflow`` scheme), so it loads as written on every version fluid renders for. Dagster's ``AssetKey``
+is the same idea: a key that names the asset, apart from where it is stored.
 """
 
 from __future__ import annotations
@@ -58,6 +68,18 @@ _URI_CHARS_RE = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 _SCHEME_PARTS = {"bigquery": 2, "snowflake": 3, "databricks": 3, "postgres": 3}
 #: Provider schemes whose sanitizer requires a host (or bucket) first.
 _HOST_FIRST = frozenset({"s3", "gs", "kafka", *_SCHEME_PARTS})
+
+
+#: The scheme of a logical asset. ``x-`` is the prefix Airflow leaves alone (see the module docs).
+LOGICAL_SCHEME = "x-fluid"
+
+#: The FLUID schema's ``$defs.identifier``: starts and ends with a letter, digit or underscore, and
+#: holds only those and ``.`` and ``-`` between. Nothing in it needs escaping in a URI.
+_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.\-]*[A-Za-z0-9_])?")
+_IDENTIFIER_RULE = (
+    "start and end with a letter, digit or underscore, and hold only letters, digits, '_', '.' "
+    "and '-'"
+)
 
 
 class NotAddressable(ValueError):
@@ -205,6 +227,38 @@ def expose_asset_uri(expose: Mapping[str, Any]) -> Tuple[Optional[str], str]:
     return uri, ""
 
 
+def _identifier(value: Any, field: str) -> str:
+    if not (isinstance(value, str) and _IDENTIFIER_RE.fullmatch(value)):
+        shown = repr(value)[:60]
+        raise NotAddressable(f"{field} {shown} is not a valid identifier: {_IDENTIFIER_RULE}")
+    return value
+
+
+def logical_asset_uri(product_id: Any, expose_id: Any, env: Optional[str] = None) -> str:
+    """``x-fluid://<productId>/<exposeId>``, with a last segment ``/<env>`` for the DAGs of an env.
+
+    The logical asset of an expose of any product, built by this one function: the producer's
+    tasks declare it and a consumer's ``{productId, exposeId}`` trigger names it, so the two cannot
+    drift. ``env`` is the overlay env ``fluid generate schedule --env`` passes, the one
+    ``fluid_apply.dag_id_for`` puts in the DAG id (``<product>__<env>__<build>``): the DAGs of
+    several envs of one product can share one Airflow, so a dev producer must not start a prod
+    consumer. A producer and a consumer generated with the same ``--env`` agree, and with different
+    ones never do; with no env there is no segment, as there is none in the DAG id. Every part must
+    match the schema's identifier grammar, which keeps every URI delimiter out of it, and the URI
+    must fit Airflow's length cap; otherwise :class:`NotAddressable` names the part and the rule.
+    """
+    parts = [_identifier(product_id, "productId"), _identifier(expose_id, "exposeId")]
+    if env:
+        parts.append(_identifier(env, "env"))
+    uri = f"{LOGICAL_SCHEME}://" + "/".join(parts)
+    if len(uri) > MAX_URI:
+        raise NotAddressable(
+            f"the logical asset {uri[:60]!r}... would be longer than Airflow's {MAX_URI} "
+            "characters: shorten the product, expose or env id"
+        )
+    return uri
+
+
 def _refuse_unsafe(raw: Any) -> str:
     """``raw`` when it can be a URI fixed in a DAG file at all."""
     if not isinstance(raw, str) or not raw:
@@ -277,4 +331,11 @@ def normalize_dataset_uri(raw: Any) -> str:
     return urlunsplit((scheme, _provider_netloc(raw, scheme, parts.netloc, path), path, "", ""))
 
 
-__all__ = ["MAX_URI", "NotAddressable", "expose_asset_uri", "normalize_dataset_uri"]
+__all__ = [
+    "LOGICAL_SCHEME",
+    "MAX_URI",
+    "NotAddressable",
+    "expose_asset_uri",
+    "logical_asset_uri",
+    "normalize_dataset_uri",
+]

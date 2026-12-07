@@ -172,6 +172,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
   differential test runs random decimal predicates in DuckDB against the exact evaluator.
 
+- **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
+  pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`
+  (v0.24.4), and the digests of `python:3.12-slim` and `python:3.12`, follow their tags again
+  (the dbt container fallback's bootstrap image with them). The `--add security` workflow uploads
+  with `github/codeql-action/upload-sarif` v4.39.5, because v3 is deprecated in December 2026. v4
+  runs on the Node.js 24 runtime, so GitHub Enterprise Server needs 3.19 or newer (on 3.19 an
+  administrator enables GitHub Connect first); the generated workflow says so in its header. A
+  pipeline generated earlier keeps its pins until it is generated again.
+
+- **The generated Jenkinsfile compiles on current Jenkins.** The approval stage ended with
+  `milestone(label: 'apply approved')`, which the current pipeline-milestone-step plugin refuses (a
+  named milestone needs its `ordinal`), so the first build of an adopted pipeline failed at parse
+  time, before any stage ran. The stage now runs `milestone(ordinal: 1)` before the approval and
+  `milestone(ordinal: 2)` after it, the plugin's own idiom. (The generated file sets
+  `disableConcurrentBuilds()`, so builds of a job queue one after another and the milestones order
+  nothing; if you allow concurrent builds, the approved build aborts older builds still waiting at
+  the approval.) The header says which of the listed plugins `workflow-aggregator` and `git` do not
+  bring (`lockable-resources`, `junit`, and `copyartifact` with `--diff-last-applied`), which a bare
+  Jenkins image lacks. A CI job now posts every generated Jenkinsfile, in both install modes, to a
+  real Jenkins' declarative linter. Generate the Jenkinsfile again to pick the fix up.
+
+- **A dbt-duckdb build on the local platform finds its database.** The generated profile named
+  `target/dev.duckdb`, a path relative to the contract's directory, where dbt runs, so a dbt project
+  in a folder of its own (`repository: ./dbt`) failed at its first query with `Cannot open file ...
+  No such file or directory`: DuckDB creates the file but not the directories above it. The default
+  is now `<dbt project>/target/dev.duckdb`, and forge makes that directory before dbt starts (a dry
+  run makes nothing). A container run keeps the relative default, since its working directory is the
+  mounted project. Upgrade: a database path a contract names (`execution.runtime.resources.path` or
+  `build.properties.path`) must now resolve inside the contract's workspace (the repository, for a
+  hybrid-reference build) or inside a directory you list in `FLUID_DUCKDB_ALLOWED_DIRS`, with `~` and
+  symlinks followed, because DuckDB creates that file; a path outside both is refused, naming the
+  field. Keep the file inside the project, list its directory, or point `DBT_PROFILES_DIR` at a
+  profile of your own. A relative path is still read from the contract's directory, and its directory
+  is now made for you. `:memory:` (named or not) and `md:<name>` (MotherDuck) pass as before. A
+  MotherDuck value with options (its connection string can carry the token), a URL, and any `name:`
+  prefix DuckDB reads as an extension (`s3://...`, `sqlite:x.db`) are refused. dbt prints the path
+  in its errors and logs and forge records it, so a `{{ env.NAME }}` for a credential-shaped
+  variable (`..._TOKEN`, `..._PASSWORD`, `..._KEY` and the other names forge treats as secrets) is
+  not filled into it, nor is a credential's value that a plan already filled in: export
+  `motherduck_token` for MotherDuck instead. A path longer than 1024 characters is refused. dbt renders every
+  profile value as Jinja after forge has checked the path, so a path with `{{`, `{%` or `{#` is
+  refused too (`{{ '..' }}` would leave the workspace, and `{{ env_var('NAME') }}` would put a
+  variable's value into the file name); `{{ env.NAME }}` is filled in by forge first and still works.
+
+- **A product's DAG can trigger on another product's expose, whatever its binding.**
+  `trigger.datasets` takes `{productId, exposeId}`, but `fluid generate schedule` refused another
+  product's, and an expose bound per environment (`{{ env.X }}`) had no asset for its own DAG to
+  declare, so products were chained by clock offsets. Every expose now has a logical asset,
+  `x-fluid://<productId>/<exposeId>`, which needs no binding: each task declares the logical asset of
+  every expose its build writes, next to the storage asset where the binding names one, and a
+  `{productId, exposeId}` dataset of any product resolves to it. A consumer needs nothing but the
+  producer's contract. Every part of it (product id, expose id, env) must match the schema's
+  identifier grammar, or generation is refused.
+  Airflow leaves an `x-` scheme alone, so the files load unchanged on Airflow 2.6 and 2.11 and on 3.x
+  (a CI job loads them in each). Upgrade: a `{productId, exposeId}` dataset of this contract now
+  resolves to the logical asset, not to the storage one. Generate the DAGs of a product and of the
+  products that trigger on it again together: a consumer that waits on another product's logical
+  asset fires only once that producer's DAGs have been generated again by this version, because an
+  older DAG file does not declare it. DAGs generated with `--env` carry the env as the last segment
+  (`x-fluid://<productId>/<exposeId>/<env>`, the env that is in the DAG id
+  `<product>__<env>__<build>`), so the DAGs of several environments of a product can share one
+  Airflow and a producer in one environment never starts a consumer in another: generate a producer
+  and its consumers with the same `--env`. A loop that runs through several products cannot be seen
+  from one contract. The table pool is unchanged (it counts storage assets only).
+
 ## [0.45.0] — 2026-12-07
 
 ### Added

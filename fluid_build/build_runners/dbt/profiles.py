@@ -20,15 +20,17 @@ import json
 import logging
 import os
 import re
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 import yaml
 
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
+from fluid_build.util.env_templates import placeholder_names
 
 from .._path_safety import is_inside, repo_root_of, workspace_root_of
 from ..base import _resolve_env_placeholders
@@ -377,13 +379,364 @@ def _list_profile_targets(
     return set(outputs.keys())
 
 
+# ── The DuckDB database a generated profile names ──────────────────────────────
+
+#: The database a DuckDB profile gets when the build names none: a file under the dbt project's
+#: own ``target`` directory (dbt-duckdb passes ``path`` to ``duckdb.connect`` unchanged, and
+#: DuckDB creates the file but not the directories above it).
+_DUCKDB_DEFAULT = "target/dev.duckdb"
+
+#: ``name:`` at the start of a value, as DuckDB reads it (``ExtensionHelper::
+#: ExtractExtensionPrefixFromPath``): two or more letters, digits or underscores before the first
+#: colon name an extension or a URL scheme. ``sqlite:x.db`` opens ``x.db`` through the sqlite
+#: extension, from the working directory, and ``s3://b/k`` is a URL, so neither is a file this
+#: module can confine. One letter before the colon (``C:\``) is a Windows drive, and a ``.`` or a
+#: ``/`` before it (``a.b:c``, ``dir/a:b``) makes the whole value a file name.
+_SCHEME_RE = re.compile(r"[A-Za-z0-9_]{2,}:")
+
+#: An in-memory database: ``:memory:``, or ``:memory:<name>`` for one connections can share.
+_MEMORY_RE = re.compile(r":memory:[A-Za-z0-9_.-]{0,128}")
+
+#: A MotherDuck database a contract may name: ``md:<name>`` (dbt-duckdb reads the ``md`` and
+#: ``motherduck`` schemes), with no connection options.
+_MOTHERDUCK_RE = re.compile(r"(?:md|motherduck):(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,254})?")
+
+#: What dbt reads as Jinja: it renders every string of a profile after forge wrote it, so
+#: ``{{ '..' }}`` is ``..`` and ``{{ env_var('NAME') }}`` is a variable's value, whatever the path
+#: looked like when forge checked it. (``{{ env.NAME }}`` is forge's own placeholder, filled in
+#: before this point.)
+_JINJA_RE = re.compile(r"\{[{%#]")
+
+
+@dataclass(frozen=True)
+class DuckDBSite:
+    """Where a generated DuckDB profile will be used, so a path it names has one meaning.
+
+    On the host dbt runs in the contract's directory (``base``), so a relative path means a
+    file there, and the default is a file under the dbt project, which a relative ``target/``
+    would miss unless the contract sits in it. In a container the project is mounted as the
+    working directory, so the relative default is right and a path stays as written.
+    """
+
+    project_dir: Path
+    #: The directory dbt runs in on the host: the contract's directory.
+    base: Path
+    #: Where a file the project names may sit (:func:`_profile_workspace`).
+    workspace: Path
+    #: Whether dbt runs in a container, asked only when the profile is a DuckDB one.
+    in_container: Callable[[], bool]
+    #: Create the directory the file goes in. Off for a dry run, which writes nothing.
+    prepare: bool = True
+
+
+def _on_the_host() -> bool:
+    return False
+
+
+@dataclass(frozen=True)
+class DbtRun:
+    """How a build's dbt will run, which decides where a DuckDB database its profile names lives."""
+
+    #: Asked only for a DuckDB profile: whether dbt runs in a container. Default: on the host.
+    in_container: Callable[[], bool] = _on_the_host
+    #: Create the directory the database goes in. Off for a dry run, which writes nothing.
+    prepare: bool = True
+
+
+def _duckdb_error(
+    build: Mapping[str, Any], field: str, what: str, why: str, fix: str
+) -> DbtProfileError:
+    """The refusal for a DuckDB database path: the field is named, never the value."""
+    return DbtProfileError(
+        what=f"build '{build.get('id', 'unknown')}' {what} ({field})",
+        why=why,
+        fix=fix,
+        doc=doc_url(),
+        extras={"field": field},
+    )
+
+
+#: The longest database path forge takes: macOS's PATH_MAX, which no real database file's name
+#: comes near. The value check below tells a path that holds a credential's value from one that
+#: does not, so a path of any length would let a contract carry many guesses at a credential in one
+#: run; a path past this is refused before anything is compared with the environment.
+_MAX_DUCKDB_PATH = 1024
+
+
+def _refuse_credentials_in_path(
+    build: Mapping[str, Any], field: str, written: str, resolved: str
+) -> None:
+    """Refuse a DuckDB path that carries a credential. dbt prints the path back (errors, run
+    logs) and forge records it in the apply log, and a MotherDuck name is sent to the service, so a
+    ``{{ env.NAME }}`` for a credential-shaped variable (:func:`_is_credential_name`), or a path
+    that already holds a credential's value (a plan resolves the contract's placeholders before
+    this runner sees them, :func:`_credentials_in`), is not resolved into it. Names the variable,
+    never the value. The names are read the way the resolver reads them (``placeholder_names``: any
+    run of non-space characters, so ``{{ env.MD-TOKEN }}`` and ``{{ env.a.password }}`` count), not
+    as identifiers, which is what lets a variable of such a name through. A path past
+    :data:`_MAX_DUCKDB_PATH` is refused first, whatever it holds."""
+    if len(resolved) > _MAX_DUCKDB_PATH:
+        raise _duckdb_error(
+            build,
+            field,
+            f"is longer than {_MAX_DUCKDB_PATH} characters",
+            "No database file has a path that long, and a long value would let a contract test "
+            "many guesses at a credential in one run.",
+            "Name a shorter path, or leave it out for target/dev.duckdb under the dbt project.",
+        )
+    named = sorted({n for n in placeholder_names(written) if _is_credential_name(n)})
+    held = [] if named else sorted(_credentials_in(resolved))
+    if named or held:
+        listed = ", ".join(named or held)
+        raise _duckdb_error(
+            build,
+            field,
+            (
+                f"reads {listed}, which looks like a credential"
+                if named
+                else f"holds the value of {listed}, which looks like a credential"
+            ),
+            "The database path is printed in dbt's errors and run logs and recorded in the apply "
+            "log, and a MotherDuck name is sent to the service, so a credential in it would be "
+            "disclosed.",
+            "Name the location with a variable outside the password/secret/token/key family, or "
+            "leave the path out for target/dev.duckdb under the dbt project; for MotherDuck write "
+            "md:<database> and export motherduck_token in the environment that runs the build.",
+        )
+
+
+_DUCKDB_KEEP_INSIDE = (
+    "Keep the database file inside the project (leave the path out for target/dev.duckdb under "
+    "the dbt project), list its directory in FLUID_DUCKDB_ALLOWED_DIRS in the shell or CI "
+    "environment that runs the build, or export DBT_PROFILES_DIR there to use a profile kept "
+    "outside it."
+)
+
+
+def _operator_dirs(build: Mapping[str, Any], field: str) -> Tuple[Path, ...]:
+    """The directories the operator lists in ``FLUID_DUCKDB_ALLOWED_DIRS``: the DuckDB sandbox's
+    own list (``providers/_duckdb_sandbox.py``), set in the shell or CI environment and never by
+    a project ``.env`` (``credentials/protected_env.py``), so a file there is the operator's to
+    allow. An entry the sandbox refuses (a relative one, or ``/``) is refused here too."""
+    from fluid_build.providers._duckdb_sandbox import OPERATOR_DIRS_ENV, operator_allowed_dirs
+
+    try:
+        return tuple(Path(entry) for entry in operator_allowed_dirs())
+    except FluidUserError as exc:
+        raise DbtProfileError(
+            what=f"build '{build.get('id', 'unknown')}' cannot read {OPERATOR_DIRS_ENV} ({field})",
+            why=exc.why,
+            fix=exc.fix,
+            doc=doc_url(),
+            extras={"field": field, "variable": OPERATOR_DIRS_ENV},
+        ) from None
+
+
+def _refuse_jinja(build: Mapping[str, Any], field: str, *, resolved: bool) -> DbtProfileError:
+    """The refusal for a DuckDB path dbt would evaluate: written by the contract, or (``resolved``)
+    holding the delimiters in the directories above the database file."""
+    if resolved:
+        return _duckdb_error(
+            build,
+            field,
+            "has a database path that dbt would read as Jinja",
+            "dbt renders every value of a profile as Jinja before it opens the file, and a "
+            "directory name in this path holds '{{', '{%' or '{#'.",
+            "Move the project, or the database file, to a path without them.",
+        )
+    return _duckdb_error(
+        build,
+        field,
+        "gives its DuckDB database a path with Jinja",
+        "dbt renders every value of a profile as Jinja after forge has checked the path as text: "
+        "{{ '..' }} becomes .. and {{ env_var('NAME') }} puts a variable's value into the file "
+        "name, so such a path could name a file other than the one that was checked. "
+        "{{ env.NAME }} is filled in by forge first and is fine.",
+        "Write a plain path inside the project, or leave the path out for target/dev.duckdb "
+        "under the dbt project.",
+    )
+
+
+def _is_directory(path: Path) -> bool:
+    """Whether ``path`` is a directory. ``os.stat`` answers for one it cannot look into
+    (anything but a clear yes is a no, and dbt reports the rest): ``Path.is_dir()`` raised for
+    it up to Python 3.13 and answers False from 3.14."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _prepare_duckdb_directory(
+    build: Mapping[str, Any], field: str, directory: Path, site: DuckDBSite
+) -> None:
+    """Create ``directory``, where the database file goes: DuckDB makes the file and not the
+    directories above it, so a first run fails with "No such file or directory" without this."""
+    if not site.prepare:
+        return
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError as exc:
+        raise _duckdb_error(
+            build,
+            field,
+            "cannot create the directory for its DuckDB database: "
+            + errno.errorcode.get(exc.errno or 0, "OSError"),
+            "DuckDB creates the database file but not the directories above it, so forge "
+            "creates them inside the project before dbt starts, and the operating system "
+            "refused.",
+            "Create the directory yourself and make it writable, or choose a path inside a "
+            "directory dbt can write.",
+        ) from None
+
+
+def _host_duckdb_file(build: Mapping[str, Any], field: str, text: str, site: DuckDBSite) -> str:
+    """A database file a contract names, for a host run: where DuckDB would open it, confined
+    to the project's workspace, or to a directory the operator lists in
+    ``FLUID_DUCKDB_ALLOWED_DIRS``, before any directory is made."""
+    try:
+        candidate = Path(text).expanduser()  # DuckDB expands a leading ~ itself
+        if not candidate.is_absolute():
+            candidate = site.base / candidate
+        resolved = Path(os.path.realpath(candidate))
+    except (ValueError, OSError, RuntimeError):
+        raise _duckdb_error(
+            build,
+            field,
+            "names a DuckDB database path that cannot be used",
+            "The value is not a file path the operating system can resolve.",
+            "Write a plain path inside the project, or leave the path out.",
+        ) from None
+    if not is_inside(resolved, site.workspace) and not any(
+        is_inside(resolved, root) for root in _operator_dirs(build, field)
+    ):
+        raise _duckdb_error(
+            build,
+            field,
+            "names a DuckDB database outside its project",
+            "dbt creates that file, so a path the contract names would choose which file on "
+            "this machine is created or overwritten (a leading ~ and symlinks count).",
+            _DUCKDB_KEEP_INSIDE,
+        )
+    if _JINJA_RE.search(str(resolved)):
+        raise _refuse_jinja(build, field, resolved=True)
+    if _is_directory(resolved):
+        raise _duckdb_error(
+            build,
+            field,
+            "names a directory, not a DuckDB database file",
+            "DuckDB opens the path as one file.",
+            "Name a file, such as target/dev.duckdb.",
+        )
+    _prepare_duckdb_directory(build, field, resolved.parent, site)
+    return str(resolved)
+
+
+def _duckdb_output(
+    build: Mapping[str, Any],
+    raw_resources: Mapping[str, Any],
+    resources: Mapping[str, Any],
+    props: Mapping[str, Any],
+    site: Optional[DuckDBSite],
+) -> Dict[str, Any]:
+    """The DuckDB output of a profile: its database path (:func:`_duckdb_database`) and threads.
+    ``raw_resources`` is what the contract wrote, before its ``{{ env.NAME }}`` was filled in."""
+    if resources.get("path"):
+        field, written = "execution.runtime.resources.path", raw_resources.get("path")
+    else:
+        field, written = "build.properties.path", (build.get("properties") or {}).get("path")
+    return {
+        "type": "duckdb",
+        "path": _duckdb_database(
+            build, field, resources.get("path") or props.get("path"), site, written
+        ),
+        "threads": int(resources.get("threads") or props.get("threads") or 4),
+    }
+
+
+def _default_duckdb_path(build: Mapping[str, Any], site: Optional[DuckDBSite]) -> str:
+    """The database of a build that names none: ``<dbt project>/target/dev.duckdb`` on the host,
+    its directory made (:func:`_prepare_duckdb_directory`); a container run, or a caller that does
+    not say where dbt runs, keeps the relative default, as the mounted project is its working
+    directory."""
+    if site is None or site.in_container():
+        return _DUCKDB_DEFAULT
+    target = site.project_dir / "target"
+    default_field = "the default database under the dbt project"
+    if _JINJA_RE.search(str(target)):
+        raise _refuse_jinja(build, default_field, resolved=True)
+    _prepare_duckdb_directory(build, default_field, target, site)
+    return str(target / "dev.duckdb")
+
+
+def _duckdb_database(
+    build: Mapping[str, Any],
+    field: str,
+    value: Any,
+    site: Optional[DuckDBSite],
+    written: Any,
+) -> str:
+    """The ``path`` of the DuckDB output for ``build``; ``value`` is the contract's, with its
+    ``{{ env.NAME }}`` filled in, and ``written`` as it was written.
+
+    No credential reaches it (:func:`_refuse_credentials_in_path`). ``:memory:`` (named or not)
+    and ``md:<name>`` (MotherDuck) are not files and pass as written; a MotherDuck
+    value with options is refused, because its connection string can carry the token
+    (``md:<name>?motherduck_token=...``, MotherDuck's documented form), which belongs in the
+    ``motherduck_token`` environment variable and not in a contract. Any other URL is refused.
+    A file the contract names is confined to the project's workspace (:class:`DuckDBSite`); with
+    no ``site`` (the caller does not say where dbt runs) and in a container, a path is kept as
+    written.
+    """
+    if not value:
+        return _default_duckdb_path(build, site)
+    text = str(value)
+    _refuse_credentials_in_path(build, field, str(written), text)
+    if _JINJA_RE.search(text):
+        raise _refuse_jinja(build, field, resolved=False)
+    if _MEMORY_RE.fullmatch(text):
+        return text
+    scheme = _SCHEME_RE.match(text)
+    if scheme:
+        if scheme.group(0)[:-1].lower() in ("md", "motherduck"):
+            if _MOTHERDUCK_RE.fullmatch(text):
+                return text
+            raise _duckdb_error(
+                build,
+                field,
+                "gives its MotherDuck database more than a name",
+                "A MotherDuck connection string can carry options, among them the token, so a "
+                "contract that writes one commits a credential and chooses how it is sent.",
+                "Write md:<database> and export motherduck_token in the environment that runs "
+                "the build.",
+            )
+        raise _duckdb_error(
+            build,
+            field,
+            "names its DuckDB database by URL or extension prefix",
+            "The database dbt writes is a file inside the project, ':memory:' or a MotherDuck "
+            "database (md:<name>). Another 'name:' prefix is a URL (s3://...) or an extension "
+            "(sqlite:x.db opens x.db from the working directory), which would reach storage the "
+            "contract chooses.",
+            _DUCKDB_KEEP_INSIDE,
+        )
+    if site is None or site.in_container():
+        return text
+    return _host_duckdb_file(build, field, text, site)
+
+
 def _build_generated_dbt_profile(
-    build: Dict[str, Any], project_config: Dict[str, Any]
+    build: Dict[str, Any],
+    project_config: Dict[str, Any],
+    *,
+    site: Optional[DuckDBSite] = None,
 ) -> Optional[Dict[str, Any]]:
     """The profile for ``build``'s platform, credentials from the environment.
 
     Raises :class:`DbtProfileError` for a contract value that would choose where
-    an environment credential goes, or what dbt evaluates around it.
+    an environment credential goes, or what dbt evaluates around it. A DuckDB profile
+    needs ``site`` to give its database a place (:class:`DuckDBSite`), and creates the
+    directory the file goes in.
     """
     execution = build.get("execution") or {}
     runtime = execution.get("runtime") or {}
@@ -675,11 +1028,7 @@ def _build_generated_dbt_profile(
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
     if platform in {"duckdb", "local"}:
-        output = {
-            "type": "duckdb",
-            "path": str(resources.get("path") or props.get("path") or "target/dev.duckdb"),
-            "threads": int(resources.get("threads") or props.get("threads") or 4),
-        }
+        output = _duckdb_output(build, raw_resources, resources, props, site)
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
     return None
@@ -724,9 +1073,12 @@ def _refuse_databricks_auth(build: Dict[str, Any]) -> None:
 
 
 def _create_temp_dbt_profiles_dir(
-    build: Dict[str, Any], project_config: Dict[str, Any]
+    build: Dict[str, Any],
+    project_config: Dict[str, Any],
+    *,
+    site: Optional[DuckDBSite] = None,
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
-    generated_profile = _build_generated_dbt_profile(build, project_config)
+    generated_profile = _build_generated_dbt_profile(build, project_config, site=site)
     if not generated_profile:
         return None, None
     if _writes_databricks_output(generated_profile):
@@ -759,6 +1111,7 @@ def resolve_dbt_profiles_dir(
     project_config: Dict[str, Any],
     *,
     contract_dir: Optional[Path] = None,
+    run: DbtRun = DbtRun(),
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
     """The directory whose ``profiles.yml`` dbt reads for *build*, and the
     temporary directory to clean up when forge wrote the profile itself.
@@ -774,6 +1127,9 @@ def resolve_dbt_profiles_dir(
     the project supplies must resolve inside the project
     (:func:`_refuse_profile_outside_the_project`). A relative ``profiles_dir``
     is read from the contract's directory, where dbt runs.
+
+    A profile forge writes with a DuckDB database also gets the place that database lives
+    (:class:`DuckDBSite`, from ``run``).
     """
     props = build.get("properties") or {}
     base = contract_dir if contract_dir is not None else project_dir
@@ -800,7 +1156,8 @@ def resolve_dbt_profiles_dir(
             )
             return candidate, None
 
-    generated = _create_temp_dbt_profiles_dir(build, project_config)
+    site = DuckDBSite(project_dir, base, workspace, run.in_container, run.prepare)
+    generated = _create_temp_dbt_profiles_dir(build, project_config, site=site)
     if generated[0] is None:
         # No --profiles-dir: dbt reads profiles.yml from its working directory.
         _refuse_profile_outside_the_project(build, base / "profiles.yml", workspace, "profiles.yml")

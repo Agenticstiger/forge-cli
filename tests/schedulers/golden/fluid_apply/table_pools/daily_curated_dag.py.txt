@@ -134,6 +134,7 @@ with DAG(
         retries=3,
         execution_timeout=timedelta(seconds=32400),
         outlets=[
+            Asset('x-fluid://platform.events/events_daily'),
             Asset('s3://lake/iceberg/curated/events_daily'),
         ],
         pool='fluid_tbl_s3_lake_iceberg_curated_events_daily_5eba624a13',
@@ -154,6 +155,7 @@ with DAG(
         execution_timeout=timedelta(seconds=32400),
         trigger_rule='all_success',
         outlets=[
+            Asset('x-fluid://platform.events/users_daily'),
             Asset('s3://lake/iceberg/curated/users_daily'),
         ],
         pool='fluid_tbl_s3_lake_iceberg_curated_users_daily_5123a69a78',

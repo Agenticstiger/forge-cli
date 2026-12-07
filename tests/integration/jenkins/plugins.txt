@@ -1,0 +1,11 @@
+# The plugins a generated Jenkinsfile lists (JenkinsTemplate.required_plugins, with the
+# copyartifact baseline), and the two the approval stage and the linter come from, each at the
+# version the Jenkins stable update center served for core 2.580.3 on 2026-12-07.
+# jenkins-plugin-cli reads "name:version".
+workflow-aggregator:608.v67378e9d3db_1
+git:5.11.0
+lockable-resources:1615.vda_dd7556473b_
+junit:1458.1460.vd53b_087eeb_2c
+copyartifact:805.v9d1393350780
+pipeline-milestone-step:152.v6e22b_8cfc66c
+pipeline-model-definition:2.2293.v6e7193cec599

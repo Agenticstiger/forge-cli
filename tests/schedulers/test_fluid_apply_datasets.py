@@ -26,6 +26,8 @@ from tests.cli._schedule_dag_fixtures import (
 from tests.schedulers.fluid_apply_fixtures import SPARK_CONTRACT, events_pipeline
 
 DAILY = "s3://lake/iceberg/curated/events_daily"
+#: The logical asset of the same expose: what a ``{productId, exposeId}`` dataset names.
+LOGICAL = "x-fluid://platform.events/events_daily"
 RAW = "s3://lake/iceberg/raw/events"
 
 
@@ -70,8 +72,8 @@ def test_a_dataset_trigger_runs_when_every_dataset_updates(monkeypatch, airflow3
     source = _files(contract)["consumer_dag.py"]
     loaded = load_dag(source, monkeypatch, airflow3=airflow3)
     kind = "Asset" if airflow3 else "Dataset"
-    assert loaded.dag["schedule"] == [StubAsset(DAILY, kind), StubAsset("bigquery://p/d/t", kind)]
-    assert loaded.namespace["DATASETS"] == [DAILY, "bigquery://p/d/t"]
+    assert loaded.dag["schedule"] == [StubAsset(LOGICAL, kind), StubAsset("bigquery://p/d/t", kind)]
+    assert loaded.namespace["DATASETS"] == [LOGICAL, "bigquery://p/d/t"]
     assert "SCHEDULE" not in loaded.namespace
     assert "This DAG runs when every asset in DATASETS has been updated since its last run." in (
         " ".join(source.split())
@@ -105,7 +107,7 @@ def test_schedule_and_dataset_runs_on_the_cron_or_the_datasets(monkeypatch, airf
     kind = "Asset" if airflow3 else "Dataset"
     assert loaded.dag["schedule"] == StubAssetOrTime(
         StubCron("0 * * * *", "Europe/Berlin"),
-        [StubAsset(DAILY, kind)],
+        [StubAsset(LOGICAL, kind)],
         "AssetOrTimeSchedule" if airflow3 else "DatasetOrTimeSchedule",
     )
     assert loaded.namespace["SCHEDULE"] == "0 * * * *"
@@ -122,9 +124,9 @@ def test_the_events_pipeline_runs_hourly_and_after_the_daily_batch(monkeypatch):
         ("daily-users", "all_success"),
     ]
     assert daily.edges == [("daily-curated", "daily-users")]
-    assert daily.tasks[0]["outlets"] == [StubAsset(DAILY, "Asset")]
+    assert daily.tasks[0]["outlets"] == [StubAsset(LOGICAL, "Asset"), StubAsset(DAILY, "Asset")]
     hourly = load_dag(files["hourly_marts_dag.py"], monkeypatch)
-    assert hourly.dag["schedule"].assets == [StubAsset(DAILY, "Asset")]
+    assert hourly.dag["schedule"].assets == [StubAsset(LOGICAL, "Asset")]
     assert hourly.dag["schedule"].timetable == StubCron("0 * * * *", "UTC")
 
 
@@ -137,12 +139,13 @@ def test_a_dataset_trigger_counts_as_a_scheduled_build():
 # --- what a dataset names ---------------------------------------------------------------------
 
 
-def test_another_products_expose_is_named_by_its_uri():
-    message = _refused(
-        _with_consumer({"type": "dataset", "datasets": [_expose_ref("x", "sales.orders")]})
-    )
-    assert "names sales.orders/x, an expose of another product" in message
-    assert "write its asset URI as a string" in message
+def test_another_products_expose_resolves_to_its_logical_asset(monkeypatch):
+    """Nothing here can see that product's contract, and nothing needs to: every DAG fluid renders
+    for it declares ``x-fluid://<productId>/<exposeId>`` on the tasks that write the expose."""
+    contract = _with_consumer({"type": "dataset", "datasets": [_expose_ref("x", "sales.orders")]})
+    loaded = load_dag(_files(contract)["consumer_dag.py"], monkeypatch)
+    assert loaded.namespace["DATASETS"] == ["x-fluid://sales.orders/x"]
+    assert loaded.dag["schedule"] == [StubAsset("x-fluid://sales.orders/x", "Asset")]
 
 
 def test_an_expose_the_contract_does_not_declare_is_refused():
@@ -157,12 +160,15 @@ def test_an_expose_written_only_by_a_stream_would_never_fire():
     assert "the trigger would never fire" in message
 
 
-def test_an_expose_that_names_no_asset_is_refused_with_why():
+def test_an_expose_bound_per_environment_still_has_a_logical_asset(monkeypatch):
+    """The issue: a binding filled in per environment has no storage asset, so a consumer could
+    not trigger on it. Its logical asset needs no binding."""
     contract = _with_consumer({"type": "dataset", "datasets": [_expose_ref("events_daily")]})
     contract["exposes"][1]["binding"]["location"]["bucket"] = "{{ env.LAKE_BUCKET }}"
-    message = _refused(contract)
-    assert "expose 'events_daily' names no Airflow asset" in message
-    assert "filled in on the worker at run time" in message
+    files = _files(contract)
+    assert load_dag(files["consumer_dag.py"], monkeypatch).namespace["DATASETS"] == [LOGICAL]
+    producer = load_dag(files["daily_curated_dag.py"], monkeypatch)
+    assert producer.tasks[0]["outlets"] == [StubAsset(LOGICAL, "Asset")]
 
 
 @pytest.mark.parametrize(
@@ -211,8 +217,11 @@ def test_each_task_declares_the_assets_its_build_writes(monkeypatch):
         _files(events_pipeline())["daily_curated_dag.py"], monkeypatch, airflow3=False
     )
     assert [t["outlets"] for t in loaded.tasks] == [
-        [StubAsset(DAILY, "Dataset")],
-        [StubAsset("s3://lake/iceberg/curated/users_daily", "Dataset")],
+        [StubAsset(LOGICAL, "Dataset"), StubAsset(DAILY, "Dataset")],
+        [
+            StubAsset("x-fluid://platform.events/users_daily", "Dataset"),
+            StubAsset("s3://lake/iceberg/curated/users_daily", "Dataset"),
+        ],
     ]
 
 
@@ -238,11 +247,11 @@ def test_a_build_without_outputs_writes_every_expose_no_build_claims():
     assert dag.tasks[0].outlets == ("bigquery://pr/d/x",)
 
 
-def test_an_expose_that_names_no_asset_is_no_outlet():
+def test_an_expose_that_names_no_storage_asset_has_only_its_logical_outlet(monkeypatch):
     contract = copy.deepcopy(SPARK_CONTRACT)
     contract["exposes"][1]["binding"]["location"]["bucket"] = "{{ env.LAKE }}"
-    source = _files(contract)["daily_curated_dag.py"]
-    assert "outlets=" not in source and "import Asset" not in source
+    loaded = load_dag(_files(contract)["daily_curated_dag.py"], monkeypatch)
+    assert [t["outlets"] for t in loaded.tasks] == [[StubAsset(LOGICAL, "Asset")]]
 
 
 # --- loops ------------------------------------------------------------------------------------
@@ -291,11 +300,21 @@ def _uris(dags: List[fluid_apply.ScheduledDag]) -> List[tuple]:
 
 
 def test_a_dataset_given_twice_is_one_asset():
-    contract = _with_consumer(
-        {"type": "dataset", "datasets": [_expose_ref("events_daily"), DAILY + "/"]}
+    """Spellings of one URI, and the same expose named twice, are one asset. The logical asset of
+    an expose and the storage address it lands at are two assets, each written by its task."""
+    twice = _with_consumer(
+        {
+            "type": "dataset",
+            "datasets": [
+                _expose_ref("events_daily"),
+                _expose_ref("events_daily"),
+                DAILY,
+                DAILY + "/",
+            ],
+        }
     )
-    consumer = [d for d in fluid_apply.scheduled_dags(contract) if d.build_id == "consumer"]
-    assert _uris(consumer) == [("consumer", (DAILY,), ((),))]
+    consumer = [d for d in fluid_apply.scheduled_dags(twice) if d.build_id == "consumer"]
+    assert _uris(consumer) == [("consumer", (LOGICAL, DAILY), ((),))]
 
 
 def test_a_schedule_and_dataset_trigger_needs_a_recurring_cron():
