@@ -3383,3 +3383,24 @@ def test_no_exception_escapes_the_opt_in_for_a_contract_of_the_wrong_shape():
                 pass
         except Exception as exc:  # noqa: BLE001 - the test is that none escapes
             raise AssertionError(f"seed {seed}: {type(exc).__name__}: {exc}") from exc
+
+
+# -- a contributor value that cannot be encoded ---------------------------------------------------
+
+
+def test_a_contributor_that_cannot_be_encoded_falls_back_with_a_reason_and_no_value(tmp_path):
+    rows = dues()
+    rows[3] = {**rows[3], "club": "pa\udc00ss"}
+    result = profile(tmp_path, rows, bundle=False)
+    ((what, why),) = [each for each in result.not_measured if "perturbation" in each[0]]
+    assert what == "dues.amount cell perturbation" and why == perturbed._UNENCODABLE
+    shown = json.dumps(result.document) + repr(result.not_measured)
+    assert "pa" + "ss" not in shown and "udc00" not in shown
+    assert column(result)["metrics"]["sum"]["status"] != disclosure.FREE
+    assert not perturbed_entries(result)
+
+
+def test_a_group_that_cannot_be_encoded_does_not_stop_the_profile(tmp_path):
+    rows = dues()
+    rows[3] = {**rows[3], "region": "ha\udc00rbor"}
+    assert profile(tmp_path, rows, bundle=False).document

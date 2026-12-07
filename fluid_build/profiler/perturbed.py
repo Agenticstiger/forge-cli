@@ -860,6 +860,7 @@ _PERIODS = f"the monthly periods publish a sum of the column, {_ALL_SUMS}"
 _HELD_LEVEL = f"a group of the grouping is held back by the level histogram or a query, {_ALL_SUMS}"
 _NOT_LIFTED = f"the sum is withheld for a reason other than dominance, {_ALL_SUMS}"
 _NO_SCALE = f"the column's type states no scale, {_ALL_SUMS}"
+_UNENCODABLE = f"a contributor's value cannot be encoded, {_ALL_SUMS}"
 _NOT_SCALAR = f"a group of the grouping is not a single value, {_ALL_SUMS}"
 
 
@@ -1084,7 +1085,10 @@ def _column(
     matched = _match(named, cells)
     if matched is None:
         return fall(_NOT_FORMED)
-    release = cells.release(opt, rule, opt.scales[name])
+    try:
+        release = cells.release(opt, rule, opt.scales[name])
+    except UnicodeEncodeError:  # a lone surrogate, say, from a document read as text
+        return fall(_UNENCODABLE)
     if release.withheld or release.total is None or release.total_audit is None:
         return fall(release.reason)
     refusal = _gates(doc, table_doc, name, mine, named)
