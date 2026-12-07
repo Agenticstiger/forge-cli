@@ -31,7 +31,7 @@ import os
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 COMMAND = "mask"
 EXTENSIONS = ("parquet", "csv", "jsonl")
@@ -192,6 +192,7 @@ def _mask(
     from fluid_build.data_rules import _compile
     from fluid_build.distortion._apply import DistortionPlan, measure_rule, safe_message
     from fluid_build.distortion._keys import DistortionError
+    from fluid_build.providers._duckdb_compat import first_row
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
 
     exposes = {
@@ -343,10 +344,12 @@ def _mask(
             for expose_id in needed:
                 temp = out_dir / f".{expose_id}.parquet.{uuid.uuid4().hex}.tmp"
                 temps.append(temp)
-                row = con.execute(
-                    f"COPY (SELECT * FROM {_rel('out', expose_id)}) TO {_literal(temp)} "
-                    "(FORMAT parquet)"
-                ).fetchone()
+                row = first_row(
+                    con.execute(
+                        f"COPY (SELECT * FROM {_rel('out', expose_id)}) TO {_literal(temp)} "
+                        "(FORMAT parquet)"
+                    )
+                )
                 counts[expose_id] = int(row[0]) if row else 0
         except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
             raise _refusal(
@@ -356,7 +359,9 @@ def _mask(
         document = _document(needed, records, counts, held, failing, unmeasured, len(runnable))
         mask_temp = out_dir / f".masking.json.{uuid.uuid4().hex}.tmp"
         temps.append(mask_temp)
-        mask_temp.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", "utf-8")
+        mask_temp.write_text(
+            json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
         for expose_id, temp in zip(needed, temps, strict=False):
             os.replace(temp, out_dir / f"{expose_id}.parquet")
         os.replace(mask_temp, out_dir / "masking.json")

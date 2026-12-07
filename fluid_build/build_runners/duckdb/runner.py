@@ -2255,16 +2255,18 @@ def _check_dlq_rows_distort(
     quality_gates: Any,
 ) -> None:
     """Treat the rows the gates would route to the dead-letter file before the first COPY, so
-    a row that cannot be distorted fails the run while nothing is written. The rows are read
-    in chunks and dropped; the engine's own refusal reaches the caller."""
+    a row that cannot be distorted fails the run while nothing is written. The rows are folded
+    into one hash and dropped; the engine's own refusal reaches the caller."""
     good_where, bad_where, _reasons = _build_quality_predicates(quality_gates)
     if not good_where:
         return
     bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
     columns = masker.landed_columns(con, sel, stream)
-    cursor = con.execute(masker.projection(bad_sel, columns, con))
-    while cursor.fetchmany(1000):
-        pass
+    # hash() of the whole row reads every projected column, so the engine evaluates each
+    # distortion (and raises its refusal) without holding the rows or reading a result partway.
+    first_row(
+        con.execute(f"SELECT max(hash(t)) FROM ({masker.projection(bad_sel, columns, con)}) AS t")
+    )
 
 
 def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:

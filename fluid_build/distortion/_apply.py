@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
+from fluid_build.providers._duckdb_compat import first_row, one_row
 from fluid_build.providers._sql_safety import quote_identifier_for, quote_string_literal
 
 from . import _draws
@@ -376,7 +377,7 @@ class DistortionPlan:
         for name in names:
             value, skip, col = mine[name]
             parts.append(f"count(*) FILTER (WHERE NOT ({skip}) AND {value} = {col})")
-        row = con.execute(f"SELECT {', '.join(parts)} FROM ({base_sql}) AS t {joins}").fetchone()
+        row = one_row(con.execute(f"SELECT {', '.join(parts)} FROM ({base_sql}) AS t {joins}"))
         return {name: int(row[i] or 0) for i, name in enumerate(names)}
 
     def _check_contributors(self) -> None:
@@ -1580,7 +1581,7 @@ def measure_rule(con: Any, rule: Any, table: Callable[[str], str]) -> Optional[b
     """Whether the compiled rule's band holds on the relations ``table`` names, or ``None``
     when it could not be measured. The engine's message is dropped: it can hold a value."""
     try:
-        row = con.execute(rule.measure(table)).fetchone()
+        row = first_row(con.execute(rule.measure(table)))
     except Exception:  # noqa: BLE001 - named by the rule's id only
         return None
     return band_holds(rule.band, row[0] if row else 0) if rule.band is not None else None
