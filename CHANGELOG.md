@@ -171,6 +171,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that. Operands that no decimal of 38 digits holds together still raise instead of comparing a
   rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
   differential test runs random decimal predicates in DuckDB against the exact evaluator.
+- **A local Iceberg binding is refused, not written as a plain file.** An expose bound to
+  `platform: local` with `format: iceberg` (or `iceberg-table`, any case) passed `fluid validate`
+  and `fluid plan`, and `fluid apply` then wrote a file at `location.path`, reported success and
+  created no table in the catalog. `fluid validate`, `fluid plan` and `fluid apply` now stop,
+  naming the expose and the binding, and give two ways out: set `binding.format: parquet`, or land
+  the table with a Spark build whose `properties.parameters.spark.runtime` is `local`, which writes
+  it through the catalog. The same stop applies in the local planner, the local provider's writer
+  and the embedded-SQL landing, so a build run by any of them refuses before it writes. Only an
+  expose a build the local provider runs is refused: a Spark build on `runtime: local`, a
+  streaming sink's runner and a job that runs outside forge-cli keep writing their Iceberg
+  output, and `fluid apply --mode reconcile` and `--mode maintain`, which write no file, are
+  not stopped. Upgrade note: a contract that relied on the silent file must set `format: parquet`
+  (the file it got before) or move the table to a Spark build.
 
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`

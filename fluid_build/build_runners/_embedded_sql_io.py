@@ -100,7 +100,9 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set,
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.binding_paths import (
     ENV_PLACEHOLDER_RE,
+    asks_local_provider_for_iceberg,
     is_remote_uri,
+    local_iceberg_why_and_fix,
     local_provider_landing,
     resolve_binding_path,
 )
@@ -1104,6 +1106,7 @@ def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, whe
     with nothing where the contract said it would be.
     """
     fmt = _normalize_format(binding.get("format")) or "unset"
+    _refuse_local_iceberg(binding, where)
     _refuse_partitioned_table(binding, where)
     text = str(path or "")
     scheme = text.split("://", 1)[0].lower() if is_remote_uri(text) else ""
@@ -1135,6 +1138,27 @@ def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, whe
             doc=doc_url(),
             extras={"platform": platform, "format": fmt},
         )
+
+
+def _refuse_local_iceberg(binding: Mapping[str, Any], where: str) -> None:
+    """Refuse a local binding of an Iceberg format: the local writer lands a file, not a table.
+
+    Every expose that reaches the embedded-SQL landing is one this path writes
+    (a Spark build on ``runtime: local`` never comes through it), so a local
+    Iceberg binding here would be reported as applied with no table in the
+    catalog.
+    """
+    if not asks_local_provider_for_iceberg(binding):
+        return
+    why, fix = local_iceberg_why_and_fix(binding)
+    fmt = str(binding.get("format") or "").strip()
+    raise EmbeddedSqlLandingError(
+        what=f"{where}: the local provider cannot write format {fmt}",
+        why=why,
+        fix=fix,
+        doc=doc_url(),
+        extras={"platform": str(binding.get("platform") or "").strip() or "unset", "format": fmt},
+    )
 
 
 def _refuse_partitioned_table(binding: Mapping[str, Any], where: str) -> None:
@@ -1251,6 +1275,7 @@ def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Li
                 extras={"exposeId": extra_id, "platform": platform or "unset"},
             )
         if platform in _LOCAL_PLATFORMS and path:
+            _refuse_local_iceberg(binding, f"expose {extra_id}")
             continue  # written as a local file beside the first expose
         warnings.append(
             f"expose {extra_id} is named in the build's outputs, but binds "
@@ -1456,6 +1481,7 @@ def refuse_unlandable_stage_exposes(contract: Mapping[str, Any], build: Mapping[
         platform = str(binding.get("platform") or "").strip().lower()
         path = raw_loc.get("path")
         if platform in {"", "local"} and not (path and is_remote_uri(str(path))):
+            _refuse_local_iceberg(binding, f"expose {expose_id}")
             continue
         raise EmbeddedSqlLandingError(
             what=(
