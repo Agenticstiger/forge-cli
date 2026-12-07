@@ -268,3 +268,13 @@ class TestBackslashInThePath:
             assert read(written / "dues.parquet") != read(workspace / "records" / "dues.parquet")
         finally:
             con.close()
+
+
+class TestUnreadableInput:
+    def test_an_unreadable_record_file_gives_a_message_without_engine_text(self, workspace, capsys):
+        (workspace / "records" / "dues.parquet").write_bytes(b"garden-marker-0123 not a parquet")
+        assert _mask() == 1
+        shown = capsys.readouterr().out
+        assert "garden-marker-0123" not in shown
+        assert "nothing was written" in shown
+        assert not (workspace / "masked" / "masking.json").exists()

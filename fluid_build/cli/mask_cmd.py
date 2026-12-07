@@ -248,7 +248,14 @@ def _mask(
         for masker in maskers.values():
             masker.install(con)
         for expose_id, path in files.items():
-            con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(path)}")
+            try:
+                con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(path)}")
+            except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
+                raise _refusal(
+                    "mask_failed",
+                    f"reading the records of expose {expose_id} failed ({safe_message(exc)}); "
+                    "nothing was written",
+                ) from None
         rules = list(_compile.compile_rules(contract, dialect="duckdb"))
         runnable = [
             r
