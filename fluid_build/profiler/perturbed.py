@@ -61,6 +61,7 @@ infusion. The engine refuses the new contract fields until its next spec pin.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -296,8 +297,12 @@ def prepare(
     expose_ids: Sequence[str],
     contributor_keys: Mapping[str, Tuple[str, ...]],
     sensitive: Mapping[str, FrozenSet[str]],
+    rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
 ) -> Dict[str, ExposeOptIn]:
     """The exposes of *expose_ids* that opt in, each with its key, or the refusal.
+
+    *rule* is the output rule the profile applies: one with a dominance share or a p-ratio of 0,
+    or that leaves no room for the noise of a dominated cell, is refused for an opt-in.
 
     Every refusal is of the contract and the environment alone: nothing has been read. The
     secret is read once for each distinct place it is named (the environment variable or the
@@ -322,6 +327,13 @@ def prepare(
                     "sensitiveSums to perturb, or remove perturbation",
                 )
             continue
+        if not _cells.has_room(rule):
+            raise PerturbationRefused(
+                "profile_perturbation_invalid",
+                f"{where}.sensitiveSums is perturb and the output rule leaves no room for its "
+                "noise: its dominance share and p-ratio must be above zero and narrow enough "
+                "to leave it room, or use sensitiveSums: suppress",
+            )
         if perturbation is None:
             perturbation = {}
         if not isinstance(perturbation, Mapping) or set(perturbation) - _MEMBERS:
@@ -443,9 +455,10 @@ class _Cells:
         self, opt: ExposeOptIn, rule: disclosure.DisclosureRule, scale: int
     ) -> _cells.GroupingRelease:
         keyed = []
-        for totals in self.totals:
+        for name, totals in zip(self.names, self.totals, strict=True):
             units = [_cells.unit_key(opt.key, _parts(key)) for key in totals]
-            keyed.append((_cells.cell_key(units), list(totals.values()), units))
+            identity = json.dumps(_parts(name), separators=(",", ":"))
+            keyed.append((_cells.cell_key(units), list(totals.values()), units, identity))
         merged = holding.merge_totals(self.totals)
         whole = [total for total in merged.values() if total != 0]
         return _cells.release_grouping(keyed, opt.table, rule, opt.base, scale, total_units=whole)
@@ -579,7 +592,7 @@ def _column(
         for group in each.entry["groups"]
     ):
         return fall(_CANNOT_STATE)
-    failed = _cells.audit(release.cells, release.total_audit, rule, (), opt.table.hole)
+    failed = _cells.audit(release.cells, release.total_audit, rule, (), opt.table.span)
     if failed is not None:
         return fall(failed)
     by_name = dict(zip(cells.names, release.values, strict=True))

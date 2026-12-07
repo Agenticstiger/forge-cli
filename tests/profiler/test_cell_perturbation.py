@@ -1265,3 +1265,71 @@ def test_a_number_key_part_has_one_text_whatever_it_is_read_as():
     assert perturbed._text(1.5) == perturbed._text(Decimal("1.50")) == "1.5"
     assert perturbed._text(True) == "true"
     assert perturbed._text("a") == "a"
+
+
+# -- one source, one secret: the same cell has the same noise ---------------------------------------
+
+
+def test_two_contracts_that_differ_only_in_their_id_give_the_same_noise(tmp_path, releases):
+    rows = dues()
+    first_contract, second_contract = contract(), contract()
+    second_contract["id"] = "gym.fees"
+    first = profile(tmp_path, rows, first_contract)
+    other = profile(tmp_path, rows, second_contract)
+    one, two = releases
+    assert [c.released for c in one.cells] == [c.released for c in two.cells]
+    assert one.total == two.total
+    assert released_sum(first) == released_sum(other)
+    assert [each["Sx"] for each in grouped(first)["groups"]] == [
+        each["Sx"] for each in grouped(other)["groups"]
+    ]
+
+
+# -- a dominated cell is keyed on its group and its largest club ------------------------------------
+
+
+def _share(result, rows, region: str) -> Fraction:
+    """How far a region's released cell lies from its measured sum, in its largest club's dues."""
+    top = max(contributor_totals(rows, region))
+    return (released_cell(result, region) - measured_sum(rows, region)) / top
+
+
+def test_a_second_club_that_takes_a_new_id_each_run_does_not_redraw_the_cell(tmp_path, monkeypatch):
+    rows = dues(dominated=("harbor",), extra=[("harbor", "bolt", "40.00")])
+    monkeypatch.setenv(SECRET_ENV, "churn-secret-00-" + "c" * 32)
+    shares = set()
+    for number in range(6):
+        renamed = [
+            {**row, "club": f"visitor{number}"} if row["club"] == "bolt" else row for row in rows
+        ]
+        result = profile(tmp_path, renamed)
+        assert perturbed_entries(result)
+        shares.add(round(_share(result, renamed, "harbor"), 4))
+    assert len(shares) == 1
+
+
+def test_two_regions_that_share_their_two_largest_clubs_draw_independently(tmp_path, monkeypatch):
+    rows = dues(
+        dominated=("harbor", "hill"),
+        extra=[("harbor", "bolt", "40.00"), ("hill", "bolt", "40.00")],
+    )
+    different = 0
+    for number in range(4):
+        monkeypatch.setenv(SECRET_ENV, f"pair-secret-{number:02d}-" + "p" * 32)
+        result = profile(tmp_path, rows)
+        if not perturbed_entries(result):
+            continue
+        # with one draw for both, the noise is the same multiple of each region's largest club
+        different += abs(_share(result, rows, "harbor") - _share(result, rows, "hill")) > 0.001
+    assert different >= 2
+
+
+@pytest.mark.parametrize(("k", "p"), [("0", "0.1"), ("0.9", "0")])
+def test_a_rule_that_leaves_no_room_is_refused_before_reading(tmp_path, no_reading, k, p):
+    built = contract()
+    with pytest.raises(ProfileError) as caught:
+        profile(tmp_path, dues(), built, rule=replace(RULE, dominance_k=k, p_ratio=p))
+    refused = caught.value
+    assert refused.event == "profile_perturbation_invalid"
+    assert refused.context["read"].startswith("nothing")
+    assert not _BANNED.search(str(refused)) and not re.search(r"\d", str(refused))

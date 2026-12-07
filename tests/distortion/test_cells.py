@@ -30,13 +30,21 @@ from fluid_build.distortion._cells import (
     negative_constant,
     negative_share,
     perturb_cell,
+    reach,
     release_grouping,
     round_half_away,
     unit_key,
     validate_base,
 )
 from fluid_build.distortion._keys import DistortionKey
-from fluid_build.profiler.disclosure import ACRO_DEFAULT
+from fluid_build.profiler.disclosure import (
+    ACRO_DEFAULT,
+    CONCENTRATION,
+    DOMINANCE_BY_ONE,
+    DOMINANCE_BY_TWO,
+    DisclosureRule,
+    check_sum,
+)
 
 SECRET_A = b"club-secret-aaaaaaaaaaaaaaaaaaaaaaaaaaaa-01"
 SECRET_B = b"club-secret-bbbbbbbbbbbbbbbbbbbbbbbbbbbb-02"
@@ -72,12 +80,12 @@ def _ck_with_sign(table: NoiseTable, positive: bool) -> int:
 
 
 def _sign_of(table: NoiseTable, keys: Sequence[int]) -> int:
-    uniform, _ = table.top_draw(keys[:2])
+    uniform, _ = table.top_draw("", keys[0])
     return -1 if Fraction(uniform, 2**64) < negative_share(RULE, table) else 1
 
 
 def _keys_with_sign(table: NoiseTable, sign: int, count: int, seed: int = 0) -> List[int]:
-    """Unit keys whose two first units (the two largest in the tests) draw ``sign``."""
+    """Unit keys whose first unit (the largest in the tests) draws ``sign`` in the cell ``""``."""
     rng = random.Random(seed)
     while True:
         keys = [rng.getrandbits(64) for _ in range(count)]
@@ -153,10 +161,12 @@ def test_table_order_is_keyed(
 def test_table_lookups_use_the_top_twelve_bits(table_a: NoiseTable) -> None:
     ck = (5 << 52) | 12345
     assert table_a.row(ck) == table_a.rows[5]
-    uniform, magnitude = table_a.top_draw([3, 9])
+    uniform, magnitude = table_a.top_draw("harbor", 9)
     assert 0 <= uniform < 2**64
     assert magnitude in {abs(each) for each in table_a.rows}
-    assert table_a.top_draw([9, 3]) == (uniform, magnitude)
+    assert table_a.top_draw("harbor", 9) == (uniform, magnitude)
+    assert table_a.top_draw("hill", 9) != (uniform, magnitude)
+    assert table_a.top_draw("harbor", 3) != (uniform, magnitude)
     assert table_a.mean_magnitude == sum(abs(each) for each in table_a.rows) / TABLE_ROWS
 
 
@@ -254,32 +264,72 @@ def test_the_sign_is_unbiased_and_the_noise_has_mean_zero(table_a: NoiseTable) -
     assert abs(negatives / count - float(q)) < 0.03
 
 
-def test_a_dominated_cells_draw_is_keyed_on_its_two_largest_units_only(
+def test_a_dominated_cells_draw_is_keyed_on_its_group_and_its_largest_unit_only(
     table_a: NoiseTable,
 ) -> None:
     keys = _keys(len(BIG), 3)
-    base = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 6, keys)
+    base = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 6, keys, "harbor")
     noise = Fraction(base.value) - sum(BIG)
-    # a small unit comes: another cell key and another unit, the same two largest units
+    # a small unit comes: another cell key and another unit, the same largest unit
     more_keys = [*keys, 12345]
-    more = perturb_cell([*BIG, 4], table_a, cell_key(more_keys), RULE, DEFAULT_BASE, 6, more_keys)
+    more = perturb_cell(
+        [*BIG, 4], table_a, cell_key(more_keys), RULE, DEFAULT_BASE, 6, more_keys, "harbor"
+    )
     assert Fraction(more.value) - (sum(BIG) + 4) == noise
     # a small unit goes, and another key replaces another small unit
     swapped = [*keys[:5], 777, *keys[6:]]
-    other = perturb_cell(BIG, table_a, cell_key(swapped), RULE, DEFAULT_BASE, 6, swapped)
+    other = perturb_cell(BIG, table_a, cell_key(swapped), RULE, DEFAULT_BASE, 6, swapped, "harbor")
     assert Fraction(other.value) - sum(BIG) == noise
     # the order the units come in changes nothing
     order = list(range(len(BIG)))
     random.Random(1).shuffle(order)
     shuffled = perturb_cell(
         [BIG[i] for i in order], table_a, cell_key(keys), RULE, DEFAULT_BASE, 6,
-        [keys[i] for i in order],
+        [keys[i] for i in order], "harbor",
     )  # fmt: skip
     assert Fraction(shuffled.value) - sum(BIG) == noise
-    # a change of one of the two largest units draws again
+    # a change of the largest unit draws again
     changed = [777, *keys[1:]]
-    moved = perturb_cell(BIG, table_a, cell_key(changed), RULE, DEFAULT_BASE, 6, changed)
+    moved = perturb_cell(BIG, table_a, cell_key(changed), RULE, DEFAULT_BASE, 6, changed, "harbor")
     assert Fraction(moved.value) - sum(BIG) != noise
+
+
+def test_a_churning_second_largest_unit_does_not_move_a_dominated_cells_draw(
+    table_a: NoiseTable,
+) -> None:
+    """A club that takes a new id each run and becomes the second largest redraws nothing."""
+    keys = _keys(len(BIG), 4)
+    base = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 6, keys, "harbor")
+    noise = Fraction(base.value) - sum(BIG)
+    rng = random.Random(5)
+    for second in (9, 40, 400):
+        totals = [BIG[0], second, *BIG[2:]]
+        for _ in range(20):
+            fresh = [keys[0], rng.getrandbits(64), *keys[2:]]
+            res = perturb_cell(
+                totals, table_a, cell_key(fresh), RULE, DEFAULT_BASE, 6, fresh, "harbor"
+            )
+            assert not res.withheld
+            moved = Fraction(res.value) - sum(totals)
+            # the same sign and the same magnitude row: the noise is the same multiple of p * x1
+            assert moved == noise
+
+
+def test_two_cells_that_share_their_two_largest_units_draw_independently(
+    table_a: NoiseTable,
+) -> None:
+    keys = _keys(len(BIG), 6)
+    noise = {}
+    for name in ("harbor", "hill", "grove", "quay", "park", "ridge", "orchard", "meadow"):
+        res = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 9, keys, name)
+        noise[name] = Fraction(res.value) - sum(BIG)
+    assert len(set(noise.values())) == len(noise)
+    # the same group draws the same, whatever the cell is called in another run
+    again = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 9, keys, "harbor")
+    assert Fraction(again.value) - sum(BIG) == noise["harbor"]
+    # and the one cell of the whole records is a group of its own
+    whole = perturb_cell(BIG, table_a, cell_key(keys), RULE, DEFAULT_BASE, 9, keys)
+    assert Fraction(whole.value) - sum(BIG) not in noise.values()
 
 
 def test_a_dominated_cell_needs_the_keys_of_its_units(table_a: NoiseTable) -> None:
@@ -446,11 +496,11 @@ def test_audit_passes_every_released_dominated_cell_of_either_sign(
 ) -> None:
     for seed in range(60):
         keys = _keys_with_sign(table_a, sign, len(BIG), 500 + seed)
-        out = release_grouping([(cell_key(keys), BIG, keys)], table_a, RULE, DEFAULT_BASE, 2)
+        out = release_grouping([(cell_key(keys), BIG, keys, "")], table_a, RULE, DEFAULT_BASE, 2)
         assert not out.withheld and out.total_audit is not None
         assert out.cells[0].sign == sign
         assert out.cells[0].rest == sum(BIG) - 950 - 14
-        assert audit(out.cells, out.total_audit, RULE, hole=table_a.hole) is None
+        assert audit(out.cells, out.total_audit, RULE, span=table_a.span) is None
 
 
 def test_the_sign_is_not_in_the_text_of_a_cell(table_a: NoiseTable) -> None:
@@ -478,9 +528,9 @@ def _regions() -> list:
     mid = [100 + 3 * i for i in range(14)]
     low = [60 + i for i in range(12)]
     return [
-        (2 << 52, BIG, _keys(len(BIG), 1)),
-        (9 << 52, mid, _keys(len(mid), 2)),
-        (40 << 52, low, _keys(len(low), 3)),
+        (2 << 52, BIG, _keys(len(BIG), 1), "harbor"),
+        (9 << 52, mid, _keys(len(mid), 2), "hill"),
+        (40 << 52, low, _keys(len(low), 3), "grove"),
     ]
 
 
@@ -494,7 +544,7 @@ def test_grouping_total_is_the_exact_sum_of_the_released_cells(table_a: NoiseTab
     assert [c.released for c in out.cells] == [Fraction(v) for v in out.values]
     assert out.cells[0].dominated and out.cells[0].x1 == 950 and out.cells[0].x2 == 14
     assert not out.cells[1].dominated
-    every = [t for _, ts, _ in _regions() for t in ts]
+    every = [t for _, ts, _, _ in _regions() for t in ts]
     assert out.total_audit.x1 == max(every)
     assert out.total_audit.x2 == sorted(every)[-2]
 
@@ -514,7 +564,7 @@ def test_grouping_differencing_equals_the_direct_check(table_a: NoiseTable) -> N
 
 
 def test_grouping_with_a_small_cell_falls_back_whole(table_a: NoiseTable) -> None:
-    cells = [*_regions(), (77 << 52, [10, 20, 30], _keys(3, 4))]
+    cells = [*_regions(), (77 << 52, [10, 20, 30], _keys(3, 4), "quay")]
     out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, 0)
     assert out.withheld
     assert out.reason == _cells._COUNT_CELL
@@ -523,7 +573,7 @@ def test_grouping_with_a_small_cell_falls_back_whole(table_a: NoiseTable) -> Non
 
 
 def test_grouping_with_a_negative_unit_names_that_reason(table_a: NoiseTable) -> None:
-    cells = [*_regions(), (5 << 52, [10, -1] + [30] * 10, _keys(12, 5))]
+    cells = [*_regions(), (5 << 52, [10, -1] + [30] * 10, _keys(12, 5), "park")]
     out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, 0)
     assert out.withheld and out.reason == NEGATIVE_UNIT and out.total is None
 
@@ -537,10 +587,10 @@ def test_an_accurate_size_band_grouping_sends_the_regions_back_to_suppression(
     east = [100 + 2 * i for i in range(12)]
     west = [40 + i for i in range(12)]
     regions = [
-        (1 << 52, [top, *north_small], _keys_with_sign(table_a, 1, 12)),
-        (_ck_with_small_row(table_a, 0), south, _keys(12, 1)),
-        (_ck_with_small_row(table_a, 1), east, _keys(12, 2)),
-        (_ck_with_small_row(table_a, 2), west, _keys(12, 3)),
+        (1 << 52, [top, *north_small], _keys_with_sign(table_a, 1, 12), ""),
+        (_ck_with_small_row(table_a, 0), south, _keys(12, 1), "south"),
+        (_ck_with_small_row(table_a, 1), east, _keys(12, 2), "east"),
+        (_ck_with_small_row(table_a, 2), west, _keys(12, 3), "west"),
     ]
     bands = [
         (_ck_with_small_row(table_a, 3), [top, *south]),
@@ -558,7 +608,7 @@ def test_an_accurate_size_band_grouping_sends_the_regions_back_to_suppression(
         assert not band.withheld and band.value is not None
         released.append(band.value)
     band_sum = sum(released)
-    true_total = sum(sum(u) for _, u, _ in regions)
+    true_total = sum(sum(u) for _, u, _, _ in regions)
     assert abs(band_sum - true_total) < P * top
     failed = audit(grouped.cells, grouped.total_audit, RULE, other_totals=[Fraction(band_sum)])
     assert failed == AUDIT_FAILED
@@ -606,8 +656,8 @@ def test_audit_checks_a_dominated_total_directly() -> None:
 
 def test_a_unit_spanning_two_cells_counts_once_in_the_total(table_a: NoiseTable) -> None:
     others = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-    first = (1 << 52, [60, *others], _keys(13, 6))
-    second = (9 << 52, [60, *others], _keys(13, 7))
+    first = (1 << 52, [60, *others], _keys(13, 6), "harbor")
+    second = (9 << 52, [60, *others], _keys(13, 7), "hill")
     merged = [120, *[2 * each for each in others]]
     joined = release_grouping([first, second], table_a, RULE, DEFAULT_BASE, 0, total_units=merged)
     assert not joined.withheld and joined.total_audit is not None
@@ -618,3 +668,99 @@ def test_a_unit_spanning_two_cells_counts_once_in_the_total(table_a: NoiseTable)
     assert apart.total_audit.x1 == 60
     assert joined.values == apart.values
     assert joined.total == apart.total
+
+
+# the bound on what a dominated cell holds below its two largest units
+
+
+def _rule(n: int, k: str, p: str) -> DisclosureRule:
+    return DisclosureRule("r", 3, True, 1, n, k, p)
+
+
+def _cell_of_units(rng: random.Random, n: int) -> List[int]:
+    """Units of every shape: heavy tailed, ``n`` of one size over a tail, a few near ties."""
+    shape = rng.randrange(3)
+    count = rng.randint(3, 9)
+    if shape == 0:
+        return [int(10 ** rng.uniform(0, 4)) + 1 for _ in range(count)]
+    if shape == 1:
+        big = rng.randint(50, 1000)
+        tail = [rng.randint(1, max(2, big // rng.randint(2, 40))) for _ in range(count)]
+        return [big] * min(n, count) + tail
+    base = rng.randint(100, 1000)
+    return [base - rng.randint(0, 30) for _ in range(min(n, count))] + [
+        rng.randint(1, 8) for _ in range(rng.randint(1, 4))
+    ]
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
+def test_reach_bounds_rest_over_x1_in_every_cell_the_rule_flags(n: int) -> None:
+    rng = random.Random(1000 + n)
+    flagged = 0
+    for k in ("0.3", "0.5", "0.7", "0.9", "0.99"):
+        for p in ("0.01", "0.1", "0.3", "0.9"):
+            rule = _rule(n, k, p)
+            bound = reach(rule)
+            for _ in range(400):
+                totals = _cell_of_units(rng, n)
+                if check_sum(totals, rule).status not in (
+                    DOMINANCE_BY_ONE,
+                    DOMINANCE_BY_TWO,
+                    CONCENTRATION,
+                ):
+                    continue
+                ranked = sorted(totals, reverse=True)
+                flagged += 1
+                assert Fraction(sum(ranked) - ranked[0] - ranked[1], ranked[0]) <= bound, (
+                    totals,
+                    n,
+                    k,
+                    p,
+                )
+    assert flagged > 500
+
+
+def test_reach_is_nearly_reached_by_units_of_one_size() -> None:
+    rule = _rule(4, "0.5", "0.1")
+    assert reach(rule) == 6
+    cell = [100, 100, 100, 100, 99, 98, 97, 96]
+    assert check_sum(cell, rule).status == CONCENTRATION
+    ratio = Fraction(sum(cell) - 200, 100)
+    assert Fraction(58, 10) <= ratio <= reach(rule)
+
+
+@pytest.mark.parametrize(("k", "p"), [("0", "0.1"), ("0.9", "0"), ("0", "0")])
+def test_a_rule_with_a_share_or_ratio_of_zero_has_no_room_and_no_bound(k: str, p: str) -> None:
+    rule = _rule(2, k, p)
+    assert not has_room(rule)
+    with pytest.raises(ValueError):
+        reach(rule)
+
+
+# the width of the inversion on the table's own range
+
+
+def _brute_width_per_unit(table: NoiseTable, sign: int) -> Fraction:
+    """The width of the interval of x1 for a figure Y of 1, over every magnitude the table holds."""
+    constant = negative_constant(RULE) if sign < 0 else C_POS
+    divisors = [
+        1 + sign * P * (constant + DOMINATED_SPREAD * magnitude)
+        for magnitude in {abs(each) for each in table.rows}
+    ]
+    return max(1 / each for each in divisors) - min(1 / each for each in divisors)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_the_inversion_check_flips_where_a_brute_force_interval_reaches_p_x1(
+    table_a: NoiseTable, sign: int
+) -> None:
+    x1, x2, rest = Fraction(950), Fraction(14), Fraction(81)
+    boundary = P * x1 / _brute_width_per_unit(table_a, sign)
+    for factor, clears in ((Fraction(1001, 1000), True), (Fraction(999, 1000), False)):
+        released = boundary * factor + x2 + rest
+        cell = AuditCell(released, x1, x2, True, rest, sign)
+        assert _cells._inversion_clears(cell, RULE, table_a.span) is clears
+    assert table_a.span == (
+        min(abs(each) for each in table_a.rows),
+        max(abs(each) for each in table_a.rows),
+    )
