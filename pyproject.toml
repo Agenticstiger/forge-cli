@@ -1091,6 +1091,7 @@ module = [
     "fluid_build.profiler.history",
     "fluid_build.profiler.holding",
     "fluid_build.profiler.per_entity",
+    "fluid_build.profiler.perturbed",
     "fluid_build.profiler.query_rates",
     "fluid_build.profiler.ranks",
     "fluid_build.profiler.references",

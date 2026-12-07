@@ -636,6 +636,7 @@ def build_block(
     transforms: Sequence[Mapping[str, str]] = (),
     reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
     facts_read: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
+    perturbed: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """The ``confidentiality`` block for *document*, keys in the spec's order.
 
@@ -645,10 +646,21 @@ def build_block(
     family}``: those the document holds, sorted by table and then column; a distorted release
     that moved none the document holds is refused. ``reads`` gives, for each consumer query the
     document holds (by name), the ``(exposeId, column)`` pairs it reads, filters on or groups by;
-    ``facts_read`` gives the same for each fact the document holds.
+    ``facts_read`` gives the same for each fact the document holds. ``perturbed`` holds the
+    pointers of the statistics whose figures carry cell perturbation: each such entry of
+    ``sensitiveStatistics`` is marked ``perturbed``, and the tier then names ``distorted``
+    (beside ``coarse`` where the release is coarse) with no ``transforms`` of its own.
     """
     top, own = table_classifications(contract, expose_ids)
-    block: Dict[str, Any] = {"classification": top, "tier": list(release.tiers)}
+    statistics = sensitive_statistics(document, sensitive, reads, facts_read)
+    marked = set(perturbed)
+    tiers = list(release.tiers)
+    if any(each["at"] in marked for each in statistics):
+        for each in statistics:
+            if each["at"] in marked:
+                each["perturbed"] = True
+        tiers = [name for name in _TIERS if name in {*tiers, "distorted"} and name != "full"]
+    block: Dict[str, Any] = {"classification": top, "tier": tiers}
     tables: Dict[str, Any] = {}
     held = document.get("tables", {})
     for expose_id in expose_ids:
@@ -673,7 +685,6 @@ def build_block(
     if release.coarse:
         assert release.coarsening is not None
         block["coarsening"] = release.coarsening.to_document()
-    statistics = sensitive_statistics(document, sensitive, reads, facts_read)
     if statistics:
         block["sensitiveStatistics"] = statistics
     return block

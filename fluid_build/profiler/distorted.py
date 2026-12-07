@@ -889,7 +889,8 @@ def place(document: Dict[str, Any], found: Distances) -> None:
     """Write each band into its entry of the document's ``sensitiveStatistics``, in place."""
     for entry in document["confidentiality"].get("sensitiveStatistics", ()):
         band = found.bands.get(entry["at"])
-        if band is not None:
+        if band is not None and not entry.get("perturbed"):
+            # a perturbed entry holds no band: the reader refuses both on one entry
             entry["distortion"] = band
 
 

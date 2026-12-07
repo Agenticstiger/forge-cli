@@ -335,6 +335,9 @@ class TableResult:
     #: Each end of a date or timestamp column published rounded to a calendar unit:
     #: ``(column, "min" or "max", unit)``.
     rounded_extremes: Tuple[Tuple[str, str, str], ...] = ()
+    #: Each statistic released with cell perturbation, by pointer, with the relative distance
+    #: of its figures from the measured ones (:mod:`fluid_build.profiler.perturbed`).
+    perturbed: Tuple[Tuple[str, Fraction], ...] = ()
 
 
 #: The bins a parent's number of children is counted in: 0, 1, 2, 3 to 4, 5 to 9, 10 to 19,
@@ -1322,15 +1325,17 @@ def profile_exposes(
             reads_from=recorded,
         )  # fmt: skip
         if recorded is None:
-            return result
-        return replace(
-            result,
-            distances=distorted.Distances(
-                by_at=review_file.count_distances(
-                    result.document, _measured_counts(recorded, *again)
+            return _with_perturbed(result)
+        return _with_perturbed(
+            replace(
+                result,
+                distances=distorted.Distances(
+                    by_at=review_file.count_distances(
+                        result.document, _measured_counts(recorded, *again)
+                    ),
+                    bands={},
                 ),
-                bands={},
-            ),
+            )
         )
     # Records first, then measure: the profile of the distorted records is the one released. The
     # same profile of the records as they were, kept in memory, gives each figure of a scaled
@@ -1347,7 +1352,7 @@ def profile_exposes(
             if release.coarse
             else confidentiality.Release(("full",))
         ),
-        reads_from=exact,
+        reads_from=exact, perturb=False,
     )  # fmt: skip
     exact.document = undistorted.document
     moved = _MovedReads(exact)
@@ -1362,7 +1367,20 @@ def profile_exposes(
         replay.records = dict(exact.records)
         counts = review_file.count_distances(result.document, _measured_counts(replay, *again))
         found = _with_counts(found, counts)
-    return replace(result, distances=found)
+    return _with_perturbed(replace(result, distances=found))
+
+
+def _with_perturbed(result: ProfileResult) -> ProfileResult:
+    """*result* with the distance of each perturbed statistic added to its review distances."""
+    found = {at: distance for each in result.tables for at, distance in each.perturbed}
+    if not found or result.distances is None:
+        return result
+    return replace(
+        result,
+        distances=distorted.Distances(
+            by_at={**result.distances.by_at, **found}, bands=result.distances.bands
+        ),
+    )
 
 
 def _with_counts(
@@ -1402,7 +1420,7 @@ def _measured_counts(
         contract, exposes, backend=backend, cwd=cwd, rule=replace(rule, rounding_base=1),
         producer=producer, fractional_bits=fractional_bits, bundles=bundles, request=request,
         row_floor=row_floor, strict=strict, release=confidentiality.Release(("full",)),
-        reads_from=recorded,
+        reads_from=recorded, perturb=False,
     )  # fmt: skip
     return measured.document
 
@@ -1423,8 +1441,12 @@ def _profile_once(
     strict: bool = False,
     release: Optional[confidentiality.Release] = None,
     reads_from: Optional["_ReadsFrom"] = None,
+    perturb: bool = True,
 ) -> ProfileResult:
     """One profile of *exposes*, its records read from the sources, or from *reads_from*.
+
+    With *perturb* an expose that opts in releases its sensitive sums with cell perturbation
+    (:mod:`fluid_build.profiler.perturbed`); a profile read only to be compared leaves it off.
 
     With a *release* the document holds a ``confidentiality`` block (format 1-7-0), and a coarse
     release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`).
@@ -1480,7 +1502,9 @@ def _profile_once(
         )
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
-    _prepare_perturbation(declared_contract, exposes, contributor_keys)
+    perturbation = (
+        _prepare_perturbation(declared_contract, exposes, contributor_keys) if perturb else {}
+    )
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
     coarse_notes: List[Tuple[str, str]] = []
@@ -1737,6 +1761,7 @@ def _profile_once(
                 followed_as_text.get(plan.expose_id, frozenset()),
                 _query_group_columns(query_plans, plan.expose_id),
                 coarse=coarse.get(plan.expose_id),
+                perturbation=perturbation.get(plan.expose_id),
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.
@@ -1902,6 +1927,7 @@ def _profile_once(
                     transforms=() if reads_from is None else reads_from.transforms(),
                     reads=query_reads,
                     facts_read=fact_reads,
+                    perturbed=[at for each in results for at, _ in each.perturbed],
                 )
             except confidentiality.ConfidentialityError as exc:
                 raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None
@@ -4452,6 +4478,7 @@ def _profile_table(
     as_text: FrozenSet[str] = frozenset(),
     queried: FrozenSet[str] = frozenset(),
     coarse: Optional["_Coarse"] = None,
+    perturbation: Optional[perturbed.ExposeOptIn] = None,
 ) -> Tuple[Dict[str, Any], TableResult]:
     """One table of the document, from one read of its records, and its summary.
 
@@ -4508,6 +4535,7 @@ def _profile_table(
         for column in plan.columns
     }
     left_out: List[Tuple[str, str]] = list(declared.left_out) if declared is not None else []
+    means: List[Tuple[DeclaredStatistic, MeasuredStatistic, Dict[str, Any]]] = []
     if declared is not None:
         left_out.extend(
             _declare_statistics(
@@ -4521,8 +4549,17 @@ def _profile_table(
                 (timings, plan.expose_id),
                 queried,
                 coarse,
+                means,
             )
         )
+    released = (
+        perturbed.apply(
+            perturbation, plan.expose_id, read, columns_doc, means, backend, rule, tally,
+            fractional_bits,
+        )  # fmt: skip
+        if perturbation is not None
+        else perturbed.Outcome()
+    )
     table_doc: Dict[str, Any] = {"columns": columns_doc}
     row_count = (
         _row_count(read.row_count, rule, tally) if asked is None or asked.row_count else None
@@ -4537,6 +4574,7 @@ def _profile_table(
         partly_withheld_statistics=some_published,
         left_out=tuple(left_out),
         rounded_extremes=tuple(rounded),
+        perturbed=released.perturbed,
     )
 
 
@@ -4725,8 +4763,11 @@ def _declare_statistics(
     timed: Tuple[Optional[StageTimings], str] = (None, ""),
     queried: FrozenSet[str] = frozenset(),
     coarse: Optional["_Coarse"] = None,
+    means: Optional[List[Tuple[DeclaredStatistic, MeasuredStatistic, Dict[str, Any]]]] = None,
 ) -> List[Tuple[str, str]]:
     """Form every declared statistic and add it to its column; return those left out.
+
+    With *means*, each declared mean is added to it as ``(statistic, measured, written entry)``.
 
     The rows of each statistic are built from the one read of the table. A
     statistic no record forms a group of (a grouped one over an empty table) has
@@ -4780,6 +4821,8 @@ def _declare_statistics(
             share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
+        if means is not None and statistic.kind == "mean":
+            means.append((statistic, measured, entry))
         if (
             read.owners is not None
             and statistic.kind == "mean"

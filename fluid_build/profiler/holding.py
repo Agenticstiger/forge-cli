@@ -172,12 +172,19 @@ class Owners:
     table: str
     keys: Tuple[Key, ...]
     negatives: Set[str] = field(default_factory=set)
+    #: Statistics released as the checks leave them, with why a cell perturbation did not apply.
+    declined: Dict[str, str] = field(default_factory=dict)
 
     def note(self, what: str) -> None:
         self.negatives.add(f"{self.table}.{what}")
 
+    def decline(self, what: str, reason: str) -> None:
+        """Record that *what* is released as the checks leave it, for *reason* (no value)."""
+        self.declined[f"{self.table}.{what}"] = reason
+
     def notes(self) -> List[Tuple[str, str]]:
-        return [(what, NEGATIVE) for what in sorted(self.negatives)]
+        found = [(what, NEGATIVE) for what in sorted(self.negatives)]
+        return found + sorted(self.declined.items())
 
 
 def declared_keys(
