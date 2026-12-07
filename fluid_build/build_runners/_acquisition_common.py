@@ -805,6 +805,12 @@ def write_run_record(
     (dlt's ``duration_seconds`` / per-stream ``error``, meltano's
     ``cursor_advanced``).
     """
+    if not isinstance(ctx.product_id, str) or not isinstance(ctx.build_id, str):
+        # No run record is written for an id that is not a string: there is no directory to name.
+        # The CLI's schema check rejects such an id before a run, so this guard only meets one
+        # when a runner is called directly; the record is skipped, not the run.
+        LOG.info("run_record_skipped_without_string_id")
+        return
     state_store.write_run_record(
         ctx.product_id,
         ctx.build_id,

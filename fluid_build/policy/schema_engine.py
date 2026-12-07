@@ -142,7 +142,16 @@ class SchemaBasedPolicyEngine:
     SENSITIVE_TYPES = {"pii", "phi", "confidential", "restricted"}
 
     # Masking strategies
-    MASKING_STRATEGIES = {"mask", "hash", "tokenize", "encrypt", "k_anonymity"}
+    MASKING_STRATEGIES = {
+        "mask",
+        "hash",
+        "tokenize",
+        "encrypt",
+        "k_anonymity",
+        "scale",
+        "shift",
+        "permute",
+    }
 
     # Valid classification levels
     CLASSIFICATIONS = {"Public", "Internal", "Confidential", "Restricted"}
@@ -354,7 +363,7 @@ class SchemaBasedPolicyEngine:
                             message=f"Invalid masking strategy: {strategy}",
                             field=masking_rule.get("column"),
                             expose_id=expose_id,
-                            remediation=f"Use one of: {', '.join(self.MASKING_STRATEGIES)}",
+                            remediation=f"Use one of: {', '.join(sorted(self.MASKING_STRATEGIES))}",
                         )
                     )
 

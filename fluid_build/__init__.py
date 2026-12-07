@@ -13,16 +13,6 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
-import yaml
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
-    try:
-        import tomli as tomllib  # type: ignore[no-redef]
-    except ModuleNotFoundError:  # pragma: no cover - optional fallback
-        tomllib = None  # type: ignore[assignment]
-
 try:
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as _pkg_version
@@ -54,6 +44,17 @@ except PackageNotFoundError:
         git_version = _version_from_git_checkout()
         if git_version:
             return git_version
+
+        # Imported here, not at module scope: on Python 3.10 the TOML reader is the tomli
+        # backport, a third party, and ``import fluid_build.fluid_sql`` loads the standard
+        # library only.
+        try:
+            import tomllib
+        except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+            try:
+                import tomli as tomllib  # type: ignore[no-redef]
+            except ModuleNotFoundError:  # pragma: no cover - optional fallback
+                tomllib = None  # type: ignore[assignment]
 
         if tomllib is not None:
             pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
@@ -98,6 +99,10 @@ def _load_manifest() -> Dict[str, Any]:
     global _MANIFEST
     if _MANIFEST is None:
         if _MANIFEST_PATH.exists():
+            # Imported here, not at module scope: ``import fluid_build.fluid_sql`` (and with it
+            # the rules API) loads the standard library only, and PyYAML is a third party.
+            import yaml
+
             with open(_MANIFEST_PATH, encoding="utf-8") as f:
                 _MANIFEST = yaml.safe_load(f)
         else:
