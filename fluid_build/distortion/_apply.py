@@ -424,6 +424,7 @@ class DistortionPlan:
                             "time and cannot keep the summary equal to its rows. Distort the "
                             "records of the whole contract with fluid mask instead"
                         )
+        self._check_cross_literals(landed)
         for family_key in {t.family.key for t in self.targets.values() if t.kind != PERMUTE}:
             touched = self._touched_by(family_key)
             if any(self.contributors.get(e) for e in touched) and touched != {landed}:
@@ -435,6 +436,39 @@ class DistortionPlan:
                         f"only {landed}, so the parameters could not be kept equal across them. "
                         "Distort the records with fluid mask instead"
                     )
+
+    def _check_cross_literals(self, landed: str) -> None:
+        """Refuse a rule that reads another expose, touches a distorted column of the landed
+        expose and carries a literal: one landing cannot measure it, and it need not hold on
+        the distorted values (``a <= other.c + 10`` is not kept by scaling both sides)."""
+        from ._families import _Contract
+
+        fc = _Contract(self.contract)
+        distorted = {Member(t.expose, t.column) for t in self.targets.values()}
+        converted = {(i.expose, i.index) for g in self.entries.values() for e in g for i in e.invs}
+        for expose_id, expose in fc.exposes.items():
+            for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
+                decl = _as_dict(raw)
+                if "derive" in decl or (expose_id, j) in converted:
+                    continue
+                invariant = str(decl.get("id") or f"invariants_{j}")
+                for _field, tree, base in _fields(fc, expose_id, decl):
+                    members = {
+                        fc.resolve(base, node.relationship, node.name)
+                        for node in n.walk(tree)
+                        if isinstance(node, n.Column)
+                    }
+                    members.discard(None)
+                    if len({m.expose for m in members}) < 2:
+                        continue
+                    hit = sorted(m for m in members if m in distorted and m.expose == landed)
+                    if hit and _carries_literal(tree):
+                        raise DistortionRefused(
+                            f"invariant {invariant} of {expose_id} reads another expose, relates "
+                            f"{hit[0].label} (distorted) through a literal, and a landing of one "
+                            "expose cannot show that it still holds: fluid mask measures it on "
+                            "the records of the whole contract"
+                        )
 
     # -- applying ------------------------------------------------------------------------
 
@@ -1254,6 +1288,30 @@ def _requests(
                 requests.append(Request(expose_id, column, SHIFT, None, implied=True))
                 rules[(expose_id, column)] = first
     return requests, rules
+
+
+def _carries_literal(tree: n.Node) -> bool:
+    """Whether a rule holds a literal that a distortion does not carry along: a number other
+    than zero, a text or a date, outside a factor, a divisor, a day count or the difference of
+    two dates."""
+    safe: Set[int] = set()
+    for node in n.walk(tree):
+        if isinstance(node, n.DateAdd):
+            safe |= {id(x) for x in n.walk(node.count)}
+        elif isinstance(node, n.Arith) and node.op in ("*", "/"):
+            safe |= {id(x) for x in (node.left, node.right) if isinstance(x, n.Number)}
+        elif isinstance(node, n.Compare) and any(
+            isinstance(x, n.DateDiff) for side in (node.left, node.right) for x in n.walk(side)
+        ):
+            safe |= {id(x) for x in n.walk(node)}
+    for node in n.walk(tree):
+        if id(node) in safe:
+            continue
+        if isinstance(node, n.Number) and node.text.strip("0.") != "":
+            return True
+        if isinstance(node, (n.String, n.Date)):
+            return True
+    return False
 
 
 _ORDER_OPS = ("<", "<=", ">", ">=")

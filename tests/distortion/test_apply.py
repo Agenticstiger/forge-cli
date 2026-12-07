@@ -7,6 +7,7 @@ in any output."""
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal
 
 import pytest
@@ -150,7 +151,8 @@ class TestNoParameterEscapes:
         params = [str(_draws.scale_factor(key, plan.targets[("dues", "amount")].family.key))]
         params += [str(_draws.shift_days(key, plan.targets[("dues", "paid_on")].family.key))]
         for text in params + [_world.SECRET]:
-            assert text not in sql
+            # as a whole token: a generated table name may hold the same digits
+            assert not re.search(rf"(?<![\w.]){re.escape(text)}(?![\w.])", sql)
         assert _world.SECRET not in repr(plan.records("dues"))
 
     def test_an_overflow_names_the_column_and_no_value(self, con):

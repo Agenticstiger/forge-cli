@@ -68,3 +68,78 @@ class TestDeadLetterRowRefusesBeforeAnyWrite:
         assert T._landed(tmp_path) == []
         assert not list((tmp_path / "out").rglob("*.parquet"))
         assert "unlisted" not in T._run_text(record)
+
+
+def _account_world(tmp_path: Path, invariants, landed: str):
+    from decimal import Decimal
+
+    accounts = T._table(
+        tmp_path,
+        "account_id INTEGER, joined_on DATE, credit DECIMAL(10,2)",
+        [(1, dt.date(2024, 1, 1), Decimal("100.00"))],
+        "account",
+    )
+    dues = T._table(
+        tmp_path,
+        "dues_id INTEGER, account_id INTEGER, paid_on DATE, amount DECIMAL(10,2)",
+        [(1, 1, dt.date(2024, 1, 10), Decimal("110.00"))],
+        "dues",
+    )
+    account = T._expose(
+        "account",
+        [
+            {"name": "account_id", "type": "INTEGER"},
+            {"name": "joined_on", "type": "DATE"},
+            {"name": "credit", "type": "DECIMAL(10,2)"},
+        ],
+        [
+            {"column": "credit", "strategy": "scale"},
+            {"column": "joined_on", "strategy": "shift"},
+        ],
+    )
+    due = T._expose(
+        "dues",
+        [
+            {"name": "dues_id", "type": "INTEGER"},
+            {"name": "account_id", "type": "INTEGER"},
+            {"name": "paid_on", "type": "DATE"},
+            {"name": "amount", "type": "DECIMAL(10,2)"},
+        ],
+        [{"column": "amount", "strategy": "scale"}, {"column": "paid_on", "strategy": "shift"}],
+        invariants,
+    )
+    due["semantics"] = {
+        "relationships": [
+            {
+                "name": "account",
+                "to": "account",
+                "fromColumns": ["account_id"],
+                "toColumns": ["account_id"],
+                "cardinality": "many_to_one",
+            }
+        ]
+    }
+    source = {"account": accounts, "dues": dues}[landed]
+    return T._contract(source, [account, due], stream=landed, output=landed)
+
+
+class TestRuleThatReadsAnotherExpose:
+    @pytest.mark.parametrize("landed", ["account", "dues"])
+    def test_a_literal_across_exposes_refuses_before_a_write(self, tmp_path, landed):
+        invariants = [{"id": "slack_within_credit", "check": "amount <= account.credit + 10"}]
+        contract = _account_world(tmp_path, invariants, landed)
+        rc, record = T._run(tmp_path, contract)
+        assert rc != 0
+        text = T._run_text(record)
+        assert "slack_within_credit" in text and "fluid mask" in text
+        assert T._landed(tmp_path, landed) == []
+
+    def test_a_plain_comparison_in_one_family_still_lands(self, tmp_path):
+        invariants = [
+            {"id": "paid_after_joining", "check": "paid_on >= account.joined_on"},
+            {"id": "within_credit", "check": "amount <= account.credit"},
+        ]
+        contract = _account_world(tmp_path, invariants, "dues")
+        rc, record = T._run(tmp_path, contract)
+        assert rc == 0, T._run_text(record)
+        assert len(T._landed(tmp_path, "dues")) == 1
