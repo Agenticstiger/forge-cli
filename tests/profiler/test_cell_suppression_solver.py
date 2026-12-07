@@ -197,15 +197,20 @@ class _Undecided:
         return cell_suppression._highspy().HighsModelStatus.kUnboundedOrInfeasible
 
 
-def _undecided_with_an_objective(monkeypatch: Any) -> None:
-    """HiGHS answers each program that has an objective with "unbounded or infeasible", and
-    solves a program with no objective as it is."""
+def _answering_with_an_objective(answer: Any) -> Any:
+    """A ``_Program._run`` that answers each program that has an objective with ``answer()``,
+    and solves a program with no objective as it is."""
     run = cell_suppression._Program._run
 
-    def undecided(program: Any, kind: str, weights: List[float]) -> Any:
-        return _Undecided() if any(weights) else run(program, kind, weights)
+    def answered(program: Any, kind: str, weights: List[float]) -> Any:
+        return answer() if any(weights) else run(program, kind, weights)
 
-    monkeypatch.setattr(cell_suppression._Program, "_run", undecided)
+    return answered
+
+
+def _undecided_with_an_objective(monkeypatch: Any) -> None:
+    """HiGHS answers each program that has an objective with "unbounded or infeasible"."""
+    monkeypatch.setattr(cell_suppression._Program, "_run", _answering_with_an_objective(_Undecided))
 
 
 def test_an_undecided_program_whose_model_holds_a_table_is_unbounded(monkeypatch):
@@ -239,21 +244,46 @@ class _Unbounded:
         return cell_suppression._highspy().HighsModelStatus.kUnbounded
 
 
+def _assert_the_program_fails(monkeypatch, run: Any) -> None:
+    """With ``_Program._run`` replaced by ``run``, the least count of a one-fact model fails the
+    program: the release withholds the table whole rather than read the answer."""
+    _fresh_programs(monkeypatch)
+    monkeypatch.setattr(cell_suppression._Program, "_run", run)
+    solver = cell_suppression._Solver(Model(2, (Fact(Sum((0, 1)), 1, None),)))
+    with pytest.raises(cell_suppression.SolverFailure):
+        solver.table(Sum((0,)))
+
+
 @pytest.mark.parametrize("answer", [_Unbounded, _Undecided])
 def test_a_least_count_read_as_unbounded_fails_the_program(monkeypatch, answer):
     # every cell is at least zero, so a count has a least value: HiGHS saying it has none (outright,
     # or "unbounded or infeasible" of a model that holds a table) contradicts itself, and the
     # program fails, so the release withholds the table whole rather than skip the model
-    _fresh_programs(monkeypatch)
-    run = cell_suppression._Program._run
+    _assert_the_program_fails(monkeypatch, _answering_with_an_objective(answer))
 
-    def unbounded(program: Any, kind: str, weights: List[float]) -> Any:
-        return answer() if any(weights) else run(program, kind, weights)
 
-    monkeypatch.setattr(cell_suppression._Program, "_run", unbounded)
-    solver = cell_suppression._Solver(Model(2, (Fact(Sum((0, 1)), 1, None),)))
-    with pytest.raises(cell_suppression.SolverFailure):
-        solver.table(Sum((0,)))
+class _BreaksAFact:
+    """An integer program's answer that reads as optimal but whose cells break a fact."""
+
+    class _Solution:
+        col_value = [0.0, 0.0]
+
+    def getModelStatus(self) -> Any:  # noqa: N802 (highspy's name)
+        return cell_suppression._highspy().HighsModelStatus.kOptimal
+
+    def getSolution(self) -> Any:  # noqa: N802 (highspy's name)
+        return self._Solution()
+
+
+def test_an_integer_answer_that_breaks_a_fact_is_not_read_as_a_table(monkeypatch):
+    # the answer is checked against every fact before it is used as a table, as a relaxation's
+    # rounded answer is; one that breaks a fact fails the program, so the release withholds the
+    # table whole rather than read the answer as a witness
+
+    def run(program: Any, kind: str, weights: List[float]) -> Any:
+        return None if kind == "relaxed" else _BreaksAFact()
+
+    _assert_the_program_fails(monkeypatch, run)
 
 
 def test_a_program_with_no_objective_that_says_unbounded_or_infeasible_holds_no_table(

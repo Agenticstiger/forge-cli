@@ -521,6 +521,9 @@ class _Program:
         found = solver.getModelStatus()
         if found == status.kOptimal:
             cells = [int(round(each)) for each in solver.getSolution().col_value]
+            # The answer is used as a table only when it holds every fact, as a relaxation's is.
+            if not self._holds(_numpy().asarray(cells, dtype=float)):
+                raise SolverFailure("the integer program's answer breaks a fact of the model")
             return "table", cells
         if found == status.kInfeasible:
             return "none", None

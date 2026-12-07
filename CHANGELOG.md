@@ -408,6 +408,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`fluid apply` says what to do when `--env` differs from the plan's environment.** The refusal
   (`apply_env_differs_from_plan`) now names both environments and gives the next step: apply with
   the planned `--env`, or plan again with the one meant.
+- **An integer program's answer is used as a table only after it is checked.** The release's
+  audit of a count read an optimal answer of its integer program as a table without checking it
+  against the facts it was given, as it does an answer rounded from the relaxation. An answer
+  that broke a fact could read as a witness that a count is not pinned. It is now checked, and
+  one that breaks a fact fails the program, so the release withholds the table whole.
 
 ### Security
 
