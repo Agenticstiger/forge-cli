@@ -514,7 +514,9 @@ def _in_fact(
     """The sensitive columns the document holds that fact *index* reads.
 
     A fact whose columns are not given is taken to read every sensitive column of its table (the
-    table its name starts with) that the document holds.
+    table its name starts with) that the document holds. When no table's name is a prefix of the
+    fact's name (or the name is not a string), it is taken to read every sensitive column of every
+    table the document holds, so the block over-lists and never under-lists.
     """
     name = document["invariants"][index].get("name")
     given = None if reads is None or not isinstance(name, str) else reads.get(name)
@@ -523,7 +525,7 @@ def _in_fact(
         for table in document.get("tables", {})
         if isinstance(name, str) and name.startswith(f"{table}.")
     ]
-    return _in_reads(document, sensitive, given, _held(document, sensitive, tables))
+    return _in_reads(document, sensitive, given, _held(document, sensitive, tables or None))
 
 
 def sensitive_statistics(

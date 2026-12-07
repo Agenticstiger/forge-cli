@@ -208,6 +208,17 @@ def test_a_fact_whose_columns_are_not_given_is_listed_with_the_sensitive_columns
     assert given == []
 
 
+def test_a_fact_of_no_known_table_is_listed_under_every_sensitive_column_held():
+    document = {
+        "tables": {"t": {"columns": {"status": {}, "other": {}}}, "u": {"columns": {"name": {}}}},
+        "invariants": [{"name": "garden.rule", "statistics": [_stat()]}],
+    }
+    (entry,) = conf.sensitive_statistics(document, HELD)
+    assert entry["columns"] == [{"table": "t", "column": "status"}]
+    (again,) = conf.sensitive_statistics(document, HELD, facts_read={"library.rule": []})
+    assert again["columns"] == [{"table": "t", "column": "status"}]
+
+
 def test_a_coarse_check_refuses_a_date_pair_grouped_by_a_sensitive_column():
     pair = {"start": "s", "end": "e", "statistics": [_stat(groupBy="status")]}
     with pytest.raises(conf.ConfidentialityError):
