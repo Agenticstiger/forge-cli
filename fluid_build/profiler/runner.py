@@ -931,6 +931,28 @@ def _plan_history_asks(
     return asks, plans, blocks
 
 
+def _check_reads_from(
+    reads_from: "_ReadsFrom",
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    withheld: Mapping[str, FrozenSet[str]],
+) -> None:
+    """:meth:`_ReadsFrom.check`, a refusal of it as the profile's own, before any record is read."""
+    try:
+        reads_from.check(contract, [each.expose_id for each in exposes], withheld)
+    except distorted.DistortedRefused as exc:
+        raise ProfileError(exc.event, str(exc), _NO_READ) from None
+
+
+def _shifted_by(reads_from: "_ReadsFrom") -> Dict[Tuple[str, str], str]:
+    """The ``(table, column)`` the records are shifted in, to the shift family."""
+    return {
+        (each["table"], each["column"]): each["family"]
+        for each in reads_from.shifts()
+        if each["kind"] == "shift"
+    }
+
+
 def _plan_profile(
     contract: Mapping[str, Any],
     exposes: Sequence[ExposeSource],
@@ -946,6 +968,7 @@ def _plan_profile(
     why: Optional[Mapping[Tuple[str, str], str]] = None,
     joint: Optional[Mapping[str, FrozenSet[str]]] = None,
     coarse_notes: Sequence[Tuple[str, str]] = (),
+    shifted: Optional[Mapping[Tuple[str, str], str]] = None,
 ) -> _Planned:
     """Check the call and plan every table, relationship and request ask before a record is read.
 
@@ -1091,6 +1114,7 @@ def _plan_profile(
             fractional_bits,
             joint,
             coarse_notes,
+            shifted,
         )
     history_asks: Dict[str, Optional[Tuple[str, ...]]] = {}
     history_plans: Dict[str, ExposePlan] = {}
@@ -1294,6 +1318,12 @@ def _profile_once(
             if request is not None:
                 # what a coarse profile cannot hold of what the request asks is named, not read
                 request, coarse_notes = asked_for.coarse_request(request, sensitive)
+    checked = False
+    if strict and request is not None and reads_from is not None:
+        # the dates a distortion moves apart are known from the contract: check the plan first,
+        # so that --strict can refuse an ask for them before anything is read
+        _check_reads_from(reads_from, declared_contract, exposes, withheld)
+        checked = True
     planned = _plan_profile(
         contract,
         exposes,
@@ -1308,6 +1338,7 @@ def _profile_once(
         why=why,
         joint=joint,
         coarse_notes=coarse_notes,
+        shifted=_shifted_by(reads_from) if checked else {},
     )
     fact_plans, plans, asked, blocks = (
         planned.fact_plans,
@@ -1359,7 +1390,8 @@ def _profile_once(
                 )
     else:
         try:
-            reads_from.check(declared_contract, [each.expose_id for each in exposes], withheld)
+            if not checked:
+                reads_from.check(declared_contract, [each.expose_id for each in exposes], withheld)
             names_of = [
                 _read_names(
                     plan, fact_plans, query_plans, planned.history_plans.get(plan.expose_id)
@@ -2141,6 +2173,7 @@ def _refuse_unformable(
     fractional_bits: int,
     joint: Optional[Mapping[str, FrozenSet[str]]] = None,
     coarse_notes: Sequence[Tuple[str, str]] = (),
+    shifted: Optional[Mapping[Tuple[str, str], str]] = None,
 ) -> None:
     """``--strict``: refuse the request when the contract shows an ask of it cannot be formed.
 
@@ -2200,6 +2233,7 @@ def _refuse_unformable(
             held,
             [each for each in relationships if not each.entity],
             coarse_kept=joint,
+            shifted=shifted,
         )
     )
     for each in relationships:

@@ -60,3 +60,138 @@ def test_a_shifted_date_that_leaves_the_date_range_is_refused_naming_the_column(
     assert "source" not in str(refused.value).lower()
     assert refused.value.context == {"written": "nothing"}
     assert edge not in str(refused.value)
+
+
+_REQUEST_URL = (
+    "https://agenticstiger.github.io/flux/engine/spec/profile-request/1-5-0/FluxProfileRequest.json"
+)
+
+
+def _members_and_dues(*, dues_shifted: bool = False):
+    def table(expose_id, columns, masking):
+        entry = {
+            "exposeId": expose_id,
+            "kind": "table",
+            "contract": {"schema": columns},
+            "policy": {"privacy": {"masking": masking}},
+        }
+        return entry
+
+    built = {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "gym.members",
+        "exposes": [
+            table(
+                "members",
+                [
+                    {"name": "member_id", "type": "int"},
+                    {"name": "joined", "type": "date", "sensitivity": "confidential"},
+                ],
+                [{"column": "joined", "strategy": "shift"}],
+            ),
+            table(
+                "dues",
+                [
+                    {"name": "due_id", "type": "int"},
+                    {"name": "member_id", "type": "int"},
+                    {"name": "paid_on", "type": "date", "sensitivity": "confidential"},
+                ],
+                [{"column": "paid_on", "strategy": "shift"}] if dues_shifted else [],
+            ),
+        ],
+    }
+    built["exposes"][1]["semantics"] = {
+        "relationships": [
+            {
+                "name": "paid_by",
+                "to": "members",
+                "fromColumns": ["member_id"],
+                "toColumns": ["member_id"],
+                "cardinality": "many_to_one",
+            }
+        ]
+    }
+    return built
+
+
+def _asked_dates():
+    import json
+
+    from fluid_build.profiler._stats import load_backend
+
+    text = json.dumps(
+        {
+            "_schemaURL": _REQUEST_URL,
+            "tables": {
+                "members": {
+                    "rowCount": True,
+                    "columns": {
+                        "member_id": {"domain": "number"},
+                        "joined": {"domain": "timestamp"},
+                    },
+                },
+                "dues": {
+                    "rowCount": True,
+                    "columns": {
+                        "member_id": {"domain": "number"},
+                        "paid_on": {"domain": "timestamp"},
+                    },
+                },
+            },
+            "relationships": [
+                {
+                    "parent": {"table": "members", "columns": ["member_id"]},
+                    "child": {"table": "dues", "columns": ["member_id"]},
+                    "statistics": ["marginalHistogram/1"],
+                    "dates": [{"parent": "joined", "child": "paid_on"}],
+                }
+            ],
+            "transforms": [{"table": "members", "column": "joined", "kind": "shift"}],
+        }
+    )
+    return load_backend().read_request(text, name="dues.yml")
+
+
+def _profile_members(tmp_path, *, strict: bool):
+    from fluid_build.profiler._stats import load_backend
+    from fluid_build.profiler.runner import ExposeSource, profile_exposes
+
+    import json
+
+    rows = {
+        "members": [{"member_id": n, "joined": f"2026-01-{1 + n % 28:02d}"} for n in range(300)],
+        "dues": [
+            {"due_id": n, "member_id": n % 300, "paid_on": f"2026-02-{1 + n % 28:02d}"}
+            for n in range(600)
+        ],
+    }
+    paths = {}
+    for name, each in rows.items():
+        paths[name] = tmp_path / f"{name}.ndjson"
+        paths[name].write_text("".join(json.dumps(row) + "\n" for row in each), encoding="utf-8")
+    return profile_exposes(
+        _members_and_dues(),
+        [ExposeSource(name, str(path)) for name, path in paths.items()],
+        backend=load_backend(),
+        request=_asked_dates(),
+        release=DISTORTED,
+        strict=strict,
+    )
+
+
+def test_strict_refuses_before_reading_dates_the_masking_rules_move_apart(tmp_path, no_reading):
+    with pytest.raises(ProfileError) as refused:
+        _profile_members(tmp_path, strict=True)
+    assert refused.value.event == "profile_request_not_formed"
+    named = " ".join(f"{why} {what}" for why, what in refused.value.context.items())
+    assert "dates members.joined to dues.paid_on" in named
+    assert "moved its two dates apart" in named
+    assert refused.value.context.get("read") == "nothing: no record was read"
+
+
+def test_without_strict_dates_moved_apart_are_named_not_measured(tmp_path):
+    result = _profile_members(tmp_path, strict=False)
+    text = " | ".join(f"{what} {why}" for what, why in result.not_measured)
+    assert "dates members.joined to dues.paid_on" in text
+    assert "moved its two dates apart" in text
