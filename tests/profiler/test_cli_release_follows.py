@@ -421,3 +421,57 @@ def test_cliques_and_ranks_of_a_reached_table_are_released_and_drawn_again(
     (rich_workspace / "account.profile.json").unlink()
     assert main(_again()) == 0
     assert (rich_workspace / "account.profile.json").read_bytes() == written
+
+
+# ---------------------------------------------------------------------------
+# Weights
+# ---------------------------------------------------------------------------
+
+
+def test_a_follows_release_splits_rho_by_the_request_weights_and_draws_again(
+    workspace, registry, capsys, monkeypatch
+):
+    path = workspace / "billing.profile-request.yml"
+    asked = yaml.safe_load(path.read_text(encoding="utf-8"))
+    asked["_schemaURL"] = asked["_schemaURL"].replace("1-2-0", "1-4-0")
+    asked["weights"] = {"columns": 1, "linked": 1, "relationships": 2}
+    path.write_text(yaml.safe_dump(asked, sort_keys=False), encoding="utf-8")
+    from fluid_build.profiler import sources
+
+    seen = []
+    real = sources.read_columns
+
+    def read(*args, **kwargs):
+        if not seen:
+            seen.append(capsys.readouterr().err)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "read_columns", read)
+    assert main(_argv()) == 0
+    assert "Budget by class (the request's weights): columns rho 0.25" in " ".join(seen[0].split())
+    out = _out(capsys)
+    assert (
+        "Budget by class (the request's weights): columns rho 0.25, linked rho 0.25, "
+        "relationships rho 0.5." in out
+    )
+    written = (workspace / "account.profile.json").read_bytes()
+    _read(written)
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    # no table chooses cliques here, so each part of a class states floor(S_c / N_c, 12)
+    by_kind = {"relationship": "relationships", "link": "linked"}
+    rho = {each["class"]: Fraction(each["rho"]) for each in stored["weights"]["classes"]}
+    assert rho == {
+        "columns": Fraction(1, 4),
+        "linked": Fraction(1, 4),
+        "relationships": Fraction(1, 2),
+    }
+    classes = [by_kind.get(entry.get("kind"), "columns") for entry in stored["tables"]]
+    counts = {name: classes.count(name) for name in rho}
+    unit = Fraction(1, 10**12)
+    expected = [(rho[name] / counts[name]) // unit * unit for name in classes]
+    assert [Fraction(entry["share"]) for entry in stored["tables"]] == expected
+    stated = sorted(Fraction(block["privacyLoss"]["rho"]) for block in _blocks(json.loads(written)))
+    assert stated == sorted(expected)
+    (workspace / "account.profile.json").unlink()
+    assert main(_again()) == 0
+    assert (workspace / "account.profile.json").read_bytes() == written

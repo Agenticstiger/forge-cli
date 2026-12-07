@@ -442,8 +442,10 @@ lineage = [
 # 0.13.0 is the first release that holds profile format 1-5-0 and the profile request
 # format 1-3-0: a noisy member of a history, nullCount/2 and a noisy query rate with
 # its unit.
-# 0.15.0 is the first release that holds profile format 1-6-0: a history's structural
-# pairs and the cover a privacy block states.
+# 0.15.0 is the first release that holds profile format 1-6-0 (a history's structural
+# pairs and the cover a privacy block states), the profile request format 1-4-0, whose
+# weights split a private release's budget by class (flux_stats.request), and the canonical
+# form that writes a contract's decimals as numbers for its digest (flux_stats.canonical).
 # highspy (MIT) is the Python interface of the HiGHS solver; it solves the integer programs of
 # the cell-level audit, which bounds what a reader can work out of a history's withheld cells
 # (fluid_build/profiler/cell_suppression.py). The audit builds each model as a HiGHS program once

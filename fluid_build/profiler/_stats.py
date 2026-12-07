@@ -334,7 +334,11 @@ class Request:
     """A profile request as the registry reads it: what a profile may measure and publish.
 
     ``contract_digest`` is ``None`` when the request names none. ``queries`` are the consumers'
-    queries a request of format 1-1-0 asks a rate of, each kept whole.
+    queries a request of format 1-1-0 asks a rate of, each kept whole. ``weights`` are the
+    relative weights a request of format 1-4-0 gives the classes of statistics, as
+    ``(class, weight)`` in class name order, and ``asked_classes`` the classes it asks something
+    of, in name order: both as flux-stats reads them (PROFILE-REQUEST-SPEC section 9), never
+    parsed here.
     """
 
     contract_digest: Optional[str]
@@ -343,6 +347,8 @@ class Request:
     relationships: Tuple[RequestRelationship, ...] = ()
     facts: Tuple[RequestFact, ...] = ()
     queries: Tuple[RequestQuery, ...] = ()
+    weights: Tuple[Tuple[str, int], ...] = ()
+    asked_classes: Tuple[str, ...] = ()
 
     def table(self, expose_id: str) -> Optional[RequestTable]:
         return next((each for each in self.tables if each.expose_id == expose_id), None)
@@ -793,7 +799,8 @@ class StatisticsBackend(Protocol):
         """The digest a request names its contract by, of the contract in *text*.
 
         As ``fluxsim init`` takes it: ``sha256:`` and the hex of the RFC 8785 bytes of the
-        canonical form of the one FLUID contract the exact YAML reader finds. Raises
+        canonical form of the one FLUID contract the exact YAML reader finds, each decimal
+        written as the number the specification's validator reads for it. Raises
         :class:`RequestRefused` for text that holds no such contract, or not exactly one.
         """
 
@@ -1035,6 +1042,8 @@ class _FluxStatsBackend:
                 )
                 for query in _asked(asked, "queries")
             ),
+            weights=tuple((str(name), int(weight)) for name, weight in _asked(asked, "weights")),
+            asked_classes=_asked_classes(asked),
         )
 
     def contract_digest(self, text: str, *, name: str) -> str:
@@ -1054,7 +1063,11 @@ class _FluxStatsBackend:
                     "FLX-3105",
                     f"{name} holds {len(contracts)} FLUID contracts; a request names exactly one",
                 )
-            canonical = rfc8785.dumps(self._canonical.canonicalise(contracts[0]))
+            # A decimal is written as the number the specification's validator reads, as
+            # `fluxsim init` writes the digest; every other document keeps the string form.
+            canonical = rfc8785.dumps(
+                self._canonical.canonicalise(contracts[0], decimals_as_numbers=True)
+            )
         except self._refused as error:
             raise RequestRefused(error.code.code, error.detail or error.code.title) from None
         return "sha256:" + hashlib.sha256(canonical).hexdigest()
@@ -1617,7 +1630,7 @@ def load_backend() -> StatisticsBackend:
 #: the follows reach of a release and profile format 1-4-0; 0.13.0 the first that holds request
 #: format 1-3-0 and profile format 1-5-0 (noisy history members, ``nullCount/2``, noisy query
 #: rates with a unit); 0.15.0 the first that holds profile format 1-6-0 (a tracked column's
-#: structural moves).
+#: structural moves), request format 1-4-0 (class weights) and decimal contract digests.
 FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.15,<1"
 #: The extra carries the range, and pip replaces a copy outside it (the 0.0.1
 #: placeholder, or a release newer than this module knows).
@@ -1644,6 +1657,21 @@ def _unavailable(error: ImportError) -> StatisticsUnavailable:
         f"FLUX shares with its fidelity check, and flux-stats {state}. It needs "
         f"{FLUX_STATS_REQUIREMENT}; install it with: {FLUX_STATS_INSTALL_COMMAND}"
     )
+
+
+def _asked_classes(request: Any) -> Tuple[str, ...]:
+    """The classes of statistics *request* asks something of, as flux-stats names them.
+
+    A reader older than request format 1-4-0 has no classes to name, and a request it accepts
+    holds no weights, so it gives none.
+    """
+    if not hasattr(request, "weights"):
+        return ()
+    try:
+        from flux_stats.request import asked_classes
+    except ImportError:
+        return ()
+    return tuple(asked_classes(request))
 
 
 def _asked(owner: Any, name: str) -> Tuple[Any, ...]:

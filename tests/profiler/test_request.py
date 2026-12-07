@@ -135,6 +135,50 @@ def test_forge_takes_the_contract_digest_fluxsim_init_took(workspace):
         assert backend.contract_digest(CONTRACT, name="shop.fluid.yaml") == asked.contract_digest
 
 
+def _with_a_decimal(text):
+    old = "  - exposeId: orders\n    kind: table\n"
+    assert old in text
+    return text.replace(old, old + "    qos:\n      completenessTarget: 0.95\n", 1)
+
+
+def _specification_digest(text):
+    """The digest the specification's validator names a contract by.
+
+    Its YAML load reads ``0.95`` as a number, which RFC 8785 then writes; ``fluxsim init``
+    writes this digest into the request, so the request and the bundle agree.
+    """
+    import hashlib
+
+    import rfc8785
+    import yaml
+
+    return "sha256:" + hashlib.sha256(rfc8785.dumps(yaml.safe_load(text))).hexdigest()
+
+
+def test_a_contract_digest_is_the_one_the_specification_gives(workspace):
+    with_a_decimal = _with_a_decimal(CONTRACT)
+    assert _specification_digest(CONTRACT) == _asked(workspace).contract_digest
+    for backend in (FakeBackend(), load_backend()):
+        assert backend.contract_digest(
+            with_a_decimal, name="shop.fluid.yaml"
+        ) == _specification_digest(with_a_decimal)
+
+
+def test_a_contract_with_a_decimal_profiles_with_the_request_init_writes_for_it(
+    workspace, registry, capsys
+):
+    text = _with_a_decimal(CONTRACT)
+    (workspace / "shop.fluid.yaml").write_text(text, encoding="utf-8")
+    written = REQUEST.replace(_asked(workspace).contract_digest, _specification_digest(text))
+    (workspace / "decimal.yml").write_text(written, encoding="utf-8")
+    asked = registry.read_request(written, name="decimal.yml")
+    assert asked_for.check_contract_file(workspace / "shop.fluid.yaml", asked, registry) is True
+    rc = main(_argv("--out", "p.json", request="decimal.yml"))
+    out = capsys.readouterr().out
+    assert rc == 0 and "its contract digest is this contract's" in out, out
+    assert (workspace / "p.json").is_file()
+
+
 def test_the_profile_answers_exactly_what_the_request_lists(workspace):
     asked = _asked(workspace)
     result = _profile(workspace, asked)

@@ -878,3 +878,393 @@ def test_the_command_help_lists_the_flags_and_an_example(capsys):
     assert "private release (differential privacy)" in text and "--rederive" in text
     assert "a release under differential privacy" in text
     assert "an entity owns every row that belongs to it" in text
+
+
+# ---- weights ------------------------------------------------------------------------------------
+
+REQUEST_URL_1_4_0 = (
+    "https://agenticstiger.github.io/flux/engine/spec/profile-request/1-4-0/FluxProfileRequest.json"
+)
+
+
+def _weigh(workspace, weights=None):
+    """The orders request with ``status`` and ``channel`` as clique columns, and *weights*."""
+    import yaml
+
+    path = workspace / "orders.profile-request.yml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["tables"]["orders"]["cliqueColumns"] = ["status", "channel"]
+    document["_schemaURL"] = REQUEST_URL_1_4_0.replace("1-4-0", "1-2-0")
+    if weights is not None:
+        document["_schemaURL"] = REQUEST_URL_1_4_0
+        document["weights"] = dict(weights)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
+def _losses(document):
+    """Each statistic's share, by what it measures: the clique, or a column's histogram."""
+    table = document["tables"]["orders"]
+    found = {
+        ",".join(each["columns"]): each["noise"]["privacyLoss"]["rho"]
+        for each in table.get("cliques", [])
+    }
+    for name, column in table["columns"].items():
+        for statistic in column.get("statistics", []):
+            found[name] = statistic["noise"]["privacyLoss"]["rho"]
+    return found
+
+
+def test_a_release_splits_rho_by_the_request_weights_and_states_each_share(
+    workspace, registry, selected, capsys
+):
+    from flux_stats.profile import load_profile_text
+
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv()) == 0
+    out = " ".join(_out(capsys).split())
+    text = (workspace / "orders.profile.json").read_text(encoding="utf-8")
+    load_profile_text(text)
+    document = json.loads(text)
+    # cliques: 0.75, a tenth of it choosing them; columns: 0.25 for the one histogram of amount
+    assert _losses(document) == {"status,channel": "0.675", "amount": "0.25"}
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert stored["weights"] == {
+        "source": "request",
+        "classes": [
+            {"class": "cliques", "weight": 3, "rho": "0.75"},
+            {"class": "columns", "weight": 1, "rho": "0.25"},
+        ],
+    }
+    assert stored["selection"]["rho"] == "0.075"
+    assert "Budget by class (the request's weights): cliques rho 0.75, columns rho 0.25." in out
+    assert "rho 1 in all (zero-concentrated): 0.075 choosing the cliques, 0.925 measuring" in out
+
+
+def test_the_owner_weights_replace_the_request_weights(workspace, registry, selected, capsys):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--class-weights", "columns=1,cliques=1")) == 0
+    out = " ".join(_out(capsys).split())
+    document = json.loads((workspace / "orders.profile.json").read_text(encoding="utf-8"))
+    assert _losses(document) == {"status,channel": "0.45", "amount": "0.5"}
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert stored["weights"]["source"] == "owner"
+    assert [each["weight"] for each in stored["weights"]["classes"]] == [1, 1]
+    assert "Budget by class (the owner's weights, --class-weights): cliques rho 0.5" in out
+
+
+def test_the_owner_weights_weigh_a_request_that_holds_none(workspace, registry, selected, capsys):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", "cliques=1,columns=3")) == 0
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert stored["weights"]["classes"][1] == {"class": "columns", "weight": 3, "rho": "0.75"}
+
+
+def test_the_request_weights_set_aside_split_rho_as_without_weights(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--ignore-request-weights")) == 0
+    out = " ".join(_out(capsys).split())
+    document = json.loads((workspace / "orders.profile.json").read_text(encoding="utf-8"))
+    assert _losses(document) == {"status,channel": "0.45", "amount": "0.45"}
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert stored["weights"] == {"source": "none"}
+    assert stored["selection"]["rho"] == "0.1"
+    assert "the request's weights are set aside (--ignore-request-weights)" in out
+
+
+def test_a_release_without_weights_states_none_and_prints_no_budget_by_class(
+    workspace, registry, selected, capsys
+):
+    assert main(_argv()) == 0
+    assert "Budget by class" not in _out(capsys)
+    assert "weights" not in json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "flags, said",
+    [
+        (["--class-weights", "kiosk=1,cliques=1,columns=1"], "not one of"),
+        (["--class-weights", "cliques=1"], "does not weigh the class columns"),
+        (["--class-weights", "cliques=1,columns=1,dates=1"], "weighs the class dates"),
+        (["--class-weights", "cliques=1,columns=0"], "whole number from 1 to 1000000"),
+        (["--class-weights", "cliques=1,columns=1000001"], "whole number from 1 to 1000000"),
+        (["--class-weights", "cliques=1,columns=x9"], "whole number from 1 to 1000000"),
+        (["--class-weights", "cliques=1,cliques=2,columns=1"], "names the class cliques twice"),
+        (["--class-weights", "cliques"], "CLASS=N"),
+        (["--class-weights", ""], "CLASS=N"),
+    ],
+)
+def test_owner_weights_the_request_cannot_take_are_refused_before_a_record_is_read(
+    workspace, registry, selected, capsys, flags, said
+):
+    _weigh(workspace)
+    (workspace / "orders.csv").unlink()
+    assert main(_argv(*flags)) == 1
+    out = " ".join(_out(capsys).split())
+    assert "profile_release_class_weights" in out and said in out, out
+    assert "kiosk" not in out and "x9" not in out
+    assert not (workspace / "rec.json").exists()
+    assert selected == []
+
+
+def test_an_unknown_class_is_never_echoed_and_the_classes_are_listed(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", "\x1b[31mred=1,cliques=1,columns=1")) == 1
+    out = _out(capsys)
+    assert "red" not in out and "\x1b" not in out
+    assert "cliques, columns, dates, history, linked, nullCounts, queries" in " ".join(out.split())
+
+
+def test_the_two_weight_flags_cannot_be_given_together(workspace, registry, selected, capsys):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    argv = _argv("--class-weights", "cliques=1,columns=1", "--ignore-request-weights")
+    assert main(argv) == 1
+    assert "profile_release_weights_conflict" in _out(capsys)
+
+
+@pytest.mark.parametrize(
+    "flags", [["--class-weights", "cliques=1,columns=1"], ["--ignore-request-weights"]]
+)
+def test_a_weight_flag_needs_a_private_release(workspace, registry, selected, capsys, flags):
+    argv = [
+        "profile",
+        "orders.fluid.yaml",
+        "--request",
+        "orders.profile-request.yml",
+        "--source",
+        "orders=orders.csv",
+        *flags,
+    ]
+    assert main(argv) == 1
+    assert "profile_release_needs_record" in _out(capsys)
+
+
+def test_a_weighted_release_is_drawn_again_and_its_weights_flags_are_refused(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--class-weights", "cliques=2,columns=1")) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0
+    assert (workspace / "orders.profile.json").read_bytes() == first
+    (workspace / "orders.profile.json").unlink()
+    for flags in (["--class-weights", "cliques=2,columns=1"], ["--ignore-request-weights"]):
+        capsys.readouterr()
+        assert main(_again(*flags)) == 1
+        assert "profile_release_rederive_disagrees" in _out(capsys)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda w: w["classes"][0].update(rho="0.7"),
+        lambda w: w["classes"][0].update(weight=3),
+        lambda w: w.update(source="request"),
+        lambda w: w.update(source="none") or w.pop("classes"),
+        lambda w: w.update(source="elsewhere"),
+        lambda w: w["classes"].append({"class": "dates", "weight": 1, "rho": "0"}),
+    ],
+)
+def test_a_record_whose_weights_were_changed_refuses_and_writes_nothing(
+    workspace, registry, selected, capsys, edit
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--class-weights", "cliques=2,columns=1")) == 0
+    (workspace / "orders.profile.json").unlink()
+    path = workspace / "rec.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    edit(stored["weights"])
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
+    assert "profile_release_record_mismatch" in _out(capsys)
+    assert not (workspace / "orders.profile.json").exists()
+
+
+def test_a_record_without_weights_for_a_request_that_holds_some_refuses(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv()) == 0
+    (workspace / "orders.profile.json").unlink()
+    path = workspace / "rec.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored.pop("weights")
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
+    assert "profile_release_record_mismatch" in _out(capsys)
+
+
+def test_no_true_count_appears_in_what_a_weighted_release_prints_logs_or_writes(
+    workspace, registry, selected, capsys, caplog
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    test_no_true_count_appears_in_what_a_release_prints_logs_or_writes_beyond_the_noise(
+        workspace, registry, selected, capsys, caplog
+    )
+
+
+def test_a_release_with_the_request_weights_set_aside_is_drawn_again(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--ignore-request-weights")) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0, _out(capsys)
+    assert (workspace / "orders.profile.json").read_bytes() == first
+
+
+def test_a_release_with_the_request_weights_is_drawn_again(workspace, registry, selected, capsys):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv()) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0, _out(capsys)
+    assert (workspace / "orders.profile.json").read_bytes() == first
+
+
+def test_a_release_with_owner_weights_on_a_request_without_weights_is_drawn_again(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", "cliques=1,columns=3")) == 0
+    first = (workspace / "orders.profile.json").read_bytes()
+    (workspace / "orders.profile.json").unlink()
+    capsys.readouterr()
+    assert main(_again()) == 0, _out(capsys)
+    assert (workspace / "orders.profile.json").read_bytes() == first
+
+
+@pytest.mark.parametrize("weights", [{"source": "none"}, {"source": "request", "classes": []}])
+def test_a_record_that_sets_aside_or_names_request_weights_the_request_lacks_refuses(
+    workspace, registry, selected, capsys, weights
+):
+    _weigh(workspace)
+    assert main(_argv()) == 0
+    (workspace / "orders.profile.json").unlink()
+    path = workspace / "rec.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["weights"] = weights
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
+    assert "profile_release_record_mismatch" in _out(capsys)
+    assert not (workspace / "orders.profile.json").exists()
+
+
+@pytest.mark.parametrize(
+    "owner, value",
+    [(None, True), (None, "1"), ("cliques=1,columns=1", True), ("cliques=1,columns=1", 1.0)],
+)
+def test_a_record_weight_that_is_not_a_plain_whole_number_refuses(
+    workspace, registry, selected, capsys, owner, value
+):
+    _weigh(workspace, {"cliques": 1, "columns": 1})
+    assert main(_argv(*(["--class-weights", owner] if owner else []))) == 0
+    (workspace / "orders.profile.json").unlink()
+    path = workspace / "rec.json"
+    text = path.read_text(encoding="utf-8")
+    stored = json.loads(text)
+    stored["weights"]["classes"][0]["weight"] = value
+    text = json.dumps(stored)
+    if isinstance(value, float):
+        text = text.replace('"weight": 1.0', '"weight": 1')  # the reader takes no float
+        stored = json.loads(text)
+        stored["weights"]["classes"][0]["weight"] = True
+        text = json.dumps(stored)
+    path.write_text(text, encoding="utf-8")
+    capsys.readouterr()
+    assert main(_again()) == 1
+    assert "profile_release_record_mismatch" in _out(capsys)
+
+
+def test_owner_weights_take_spaces_around_names_and_numbers(workspace, registry, selected):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", " cliques = 1 , columns= 3 ")) == 0
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert [each["weight"] for each in stored["weights"]["classes"]] == [1, 3]
+
+
+@pytest.mark.parametrize("number", ["01", "0000001", "+1", "1_0"])
+def test_owner_weights_with_a_leading_zero_or_a_sign_are_refused_with_the_rule(
+    workspace, registry, selected, capsys, number
+):
+    _weigh(workspace)
+    assert main(_argv("--class-weights", f"cliques=1,columns={number}")) == 1
+    out = " ".join(_out(capsys).split())
+    assert "profile_release_class_weights" in out
+    assert "without a leading zero" in out
+
+
+def test_the_help_says_how_the_weight_flags_behave():
+    from fluid_build.cli._profile_release import HELP
+
+    text = " ".join(HELP.split())
+    assert "--class-weights takes one list" in text
+    assert "on a request that holds no weights changes nothing" in text
+    assert all(len(line) <= 100 for line in HELP.splitlines()[:240] if "class" in line)
+
+
+def _stderr_at_read(monkeypatch, capsys):
+    """What was written to stderr when the first record is read."""
+    from fluid_build.profiler import sources
+
+    seen = []
+    real = sources.read_columns
+
+    def read(*args, **kwargs):
+        if not seen:
+            seen.append(capsys.readouterr().err)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "read_columns", read)
+    return seen
+
+
+def test_the_budget_by_class_is_on_stderr_before_a_record_is_read(
+    workspace, registry, selected, capsys, monkeypatch
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    seen = _stderr_at_read(monkeypatch, capsys)
+    assert main(_argv()) == 0
+    (before,) = seen
+    line = "Budget by class (the request's weights): cliques rho 0.75, columns rho 0.25."
+    assert line in " ".join(before.split())
+    assert _numbers(before, workspace) == set()
+
+
+def test_a_release_without_weights_writes_nothing_to_stderr_before_the_read(
+    workspace, registry, selected, capsys, monkeypatch
+):
+    seen = _stderr_at_read(monkeypatch, capsys)
+    assert main(_argv()) == 0
+    assert seen == [""]
+
+
+def test_an_owner_record_that_lists_too_few_classes_is_a_record_mismatch(
+    workspace, registry, selected, capsys
+):
+    _weigh(workspace, {"cliques": 3, "columns": 1})
+    assert main(_argv("--class-weights", "cliques=2,columns=1")) == 0
+    path = workspace / "rec.json"
+    original = path.read_text(encoding="utf-8")
+    for classes in ([], lambda listed: listed[:1]):
+        (workspace / "orders.profile.json").unlink(missing_ok=True)
+        stored = json.loads(original)
+        listed = stored["weights"]["classes"]
+        stored["weights"]["classes"] = classes if isinstance(classes, list) else classes(listed)
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        capsys.readouterr()
+        assert main(_again()) == 1
+        out = _out(capsys)
+        assert "profile_release_record_mismatch" in out
+        assert "profile_release_class_weights" not in out

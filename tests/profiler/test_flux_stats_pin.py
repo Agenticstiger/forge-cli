@@ -41,8 +41,8 @@ def test_the_requirement_is_a_range_of_released_versions():
     assert requirement.url is None  # PyPI refuses a URL in Requires-Dist
     assert requirement.marker is None  # flux-stats supports Python 3.10, the floor here
     assert requirement.specifier.contains("0.15.0")
-    assert not requirement.specifier.contains("0.14.0")  # no format 1-6-0
-    assert not requirement.specifier.contains("0.13.0")  # no format 1-6-0
+    assert not requirement.specifier.contains("0.14.0")  # no format 1-6-0 or request 1-4-0
+    assert not requirement.specifier.contains("0.13.0")  # no format 1-6-0 or request 1-4-0
     # From 0.9 flux-stats is versioned by its own formats and API: a later 0.x minor keeps
     # what is imported, so the range runs to the next major.
     assert not requirement.specifier.contains("0.12.0")  # no format 1-5-0 or request 1-3-0

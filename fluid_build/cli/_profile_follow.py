@@ -250,6 +250,11 @@ def report(
     if drawn.selection_rho:
         spent = f"{release.decimal_text(drawn.selection_rho)} choosing the cliques, " + spent
     say(f"Privacy loss: rho {total} in all (zero-concentrated): {spent}.", soft_wrap=True)
+    from fluid_build.cli._profile_release import budget_words
+
+    budget = budget_words(plan)
+    if budget is not None:
+        say(budget, soft_wrap=True)
     epsilon = release.epsilon_at_delta(plan.rho)
     say(
         f"For information, rho {total} is epsilon {epsilon} at delta {release.DELTA_TEXT} "
