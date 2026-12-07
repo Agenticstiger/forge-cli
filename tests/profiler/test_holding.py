@@ -32,6 +32,13 @@ def test_totals_add_each_contributors_records():
     }
 
 
+def test_the_totals_the_checks_read_are_the_same_totals_without_the_listing_order():
+    owners, values = _records()
+    held = holding.held_totals(owners, values)
+    assert held == holding.totals_by_contributor(owners, values)
+    assert sorted(map(str, held)) == sorted(map(str, holding.totals_by_contributor(owners, values)))
+
+
 def test_totals_come_out_in_key_order_whatever_order_the_records_arrive_in():
     owners, values = _records()
     expected = holding.contributor_totals(owners, values)

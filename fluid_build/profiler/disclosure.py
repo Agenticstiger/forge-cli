@@ -522,9 +522,28 @@ def check_sum_held(
     verdict = check_sum(values, rule)
     if not verdict.published:
         return verdict
-    if holding.has_negative_total(owners, values):
+    totals = holding.held_totals(owners, values).values()
+    if any(total < 0 for total in totals):
         return Verdict(WITHHELD, holding.NEGATIVE)
-    return check_sum(holding.contributor_totals(owners, values), rule, "contributors")
+    return check_sum(list(totals), rule, "contributors")
+
+
+def _record_level_mean(
+    values: Sequence[Exact], encoded: Sequence[int], fractional_bits: int, rule: DisclosureRule
+) -> Verdict:
+    """Checks 2 to 4 of :func:`check_mean` on the records, as a mean without a key runs them."""
+    verdict = check_sum(values, rule)
+    if verdict.published:
+        verdict = check_sum(encoded, rule)
+    if verdict.published:
+        common, scaled = _on_common_scale(values)
+        residues = [
+            (whole << fractional_bits) - units * common
+            for whole, units in zip(scaled, encoded, strict=True)
+        ]
+        if any(residues):
+            verdict = check_sum(residues, rule)
+    return verdict
 
 
 def check_mean(
@@ -571,23 +590,14 @@ def check_mean(
     if owners:
         # Every record-level check first, as without a key (a key only adds strictness), then
         # the same checks on one total per contributor (the same sum, in the same order).
-        verdict = check_sum(values, rule)
-        if verdict.published:
-            verdict = check_sum(encoded, rule)
-        if verdict.published:
-            record_common, record_scaled = _on_common_scale(values)
-            record_residues = [
-                (whole << fractional_bits) - units * record_common
-                for whole, units in zip(record_scaled, encoded, strict=True)
-            ]
-            if any(record_residues):
-                verdict = check_sum(record_residues, rule)
+        verdict = _record_level_mean(values, encoded, fractional_bits, rule)
         if not verdict.published:
             return verdict
-        if holding.has_negative_total(owners, values):
+        totals = holding.held_totals(owners, values).values()
+        if any(total < 0 for total in totals):
             return Verdict(WITHHELD, holding.NEGATIVE)
-        values = holding.contributor_totals(owners, values)
-        encoded = [int(total) for total in holding.contributor_totals(owners, encoded)]
+        values = list(totals)
+        encoded = [int(total) for total in holding.held_totals(owners, encoded).values()]
     # The values times their common denominator, so each check runs on integers.
     common, scaled = _on_common_scale(values)
     unit = "contributors" if owners else "records"

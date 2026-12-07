@@ -101,17 +101,26 @@ def _sorted(totals: Mapping[Key, Exact]) -> Dict[Key, Exact]:
     return {key: totals[key] for key in sorted(totals, key=_order)}
 
 
-def totals_by_contributor(owners: Sequence[Key], values: Sequence[Exact]) -> Dict[Key, Exact]:
-    """The total of each contributor's *values*, in the order of the keys.
+def held_totals(owners: Sequence[Key], values: Sequence[Exact]) -> Dict[Key, Exact]:
+    """The total of each contributor's *values*, in no promised order.
 
-    *owners* and *values* pair up record by record. Exact: nothing is rounded.
+    The checks read the totals as a set (their verdicts do not depend on the order), so they
+    skip the sort :func:`totals_by_contributor` does for a caller that lists them.
     """
     if len(owners) != len(values):
         raise ValueError("each value has one contributor")
     totals: Dict[Key, Exact] = {}
     for owner, value in zip(owners, values, strict=True):
         totals[owner] = totals.get(owner, 0) + value
-    return _sorted(totals)
+    return totals
+
+
+def totals_by_contributor(owners: Sequence[Key], values: Sequence[Exact]) -> Dict[Key, Exact]:
+    """The total of each contributor's *values*, in the order of the keys.
+
+    *owners* and *values* pair up record by record. Exact: nothing is rounded.
+    """
+    return _sorted(held_totals(owners, values))
 
 
 def contributor_totals(owners: Sequence[Key], values: Sequence[Exact]) -> List[Exact]:
