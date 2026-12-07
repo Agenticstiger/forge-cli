@@ -76,9 +76,19 @@ def build_name(product: str, build_id: str, target: Optional[Target]) -> str:
     return _bounded(f"{PREFIX} {product} {build_id}{where}")
 
 
-def results_alert_name(product: str) -> str:
+def results_alert_name(product: str, target: Target) -> str:
     """The display name of the alert ``fluid test --results-alert`` keeps over a product's
-    results. It is found by this name in the folder the flag names and kept in no state."""
+    results table (``target``). It is found by this name in the folder the flag names and kept
+    in no state, so two products, or two results tables, never share one."""
+    return _bounded(f"{PREFIX} {product}: failed checks ({target.full_name})")
+
+
+def earlier_results_alert_name(product: str) -> str:
+    """The name releases before the target was part of it gave that alert: the product alone.
+
+    Only ``fluid test --results-alert`` uses it, to adopt such an alert (rename it in place and
+    point it at the results table it is given) instead of leaving it emailing next to a new one;
+    the alert is kept in no state, so nothing else would find it."""
     return _bounded(f"{PREFIX} {product}: failed checks")
 
 
@@ -126,6 +136,7 @@ __all__ = [
     "alert_name",
     "build_name",
     "build_target",
+    "earlier_results_alert_name",
     "results_alert_name",
     "upload_root",
 ]

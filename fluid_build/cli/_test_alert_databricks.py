@@ -5,8 +5,10 @@
 
 The alert (Alerts V2, ``/api/2.0/alerts``) counts the failed checks of the product's latest
 run and emails ``metadata.owner.email`` when there is any. It is found by its display name,
-``fluid <product id>: failed checks``, inside the folder the flag names, so every run on any
-machine finds the same one and no state file is kept.
+``fluid <product id>: failed checks (<results table>)``, inside the folder the flag names, so every
+run on any machine finds the same one and no state file is kept. One made by an earlier release
+under the product's name alone is renamed in place and pointed at the results table, never
+left beside a new one.
 
 - Missing: the folder is made (``workspace/mkdirs``) and the alert created.
 - Present with this definition: left alone.
@@ -47,7 +49,14 @@ MAX_LIST_PAGES = 50
 #: The query's one column.
 SOURCE_COLUMN = "failed"
 
-_UPDATABLE = ("query_text", "warehouse_id", "custom_summary", "evaluation", "schedule")
+_UPDATABLE = (
+    "display_name",
+    "query_text",
+    "warehouse_id",
+    "custom_summary",
+    "evaluation",
+    "schedule",
+)
 
 #: The refusal of a folder every workspace user may change, or one whose permissions are unknown.
 UNSAFE_FOLDER = "test_results_alert_unsafe_folder"
@@ -143,10 +152,11 @@ def _after_results(check: Callable[..., str], contract: Mapping[str, Any], folde
         raise CLIError(1, exc.event, exc.context) from None
 
 
-def display_name(product: str) -> str:
+def display_name(product: str, table: Tuple[str, str, str]) -> str:
+    """``fluid <product>: failed checks (<results table>)``, one alert per product and table."""
     from fluid_build.iac.providers import databricks_names as names
 
-    return names.results_alert_name(product)
+    return names.results_alert_name(product, names.Target(*table))
 
 
 def alert_query(table: Tuple[str, str, str], product: str) -> str:
@@ -169,7 +179,7 @@ def alert_body(
     from fluid_build.iac.providers import databricks_alerts as owner_alert
 
     return {
-        "display_name": display_name(product),
+        "display_name": display_name(product, table),
         "parent_path": folder,
         "query_text": alert_query(table, product),
         "warehouse_id": warehouse,
@@ -222,6 +232,8 @@ def _recipients(evaluation: Any) -> List[str]:
 def changed_fields(current: Mapping[str, Any], want: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """``(word, top-level field)`` for each part of the stored alert that differs."""
     found: List[Tuple[str, str]] = []
+    if current.get("display_name") != want["display_name"]:
+        found.append(("name", "display_name"))
     if _recipients(current.get("evaluation")) != _recipients(want["evaluation"]):
         found.append(("recipients", "evaluation"))
     if current.get("query_text") != want["query_text"]:
@@ -368,8 +380,8 @@ def check_folder(
 class _Alerts(_Rest):
     """The alert's calls: ``do``, and the lookup of every alert of one name in a folder."""
 
-    def matches(self, folder: str, name: str) -> List[Dict[str, Any]]:
-        """Every live alert of this name in ``folder``, in full."""
+    def matches(self, folder: str, *names: str) -> List[Dict[str, Any]]:
+        """Every live alert of one of these names in ``folder``, in full."""
         wanted = _folder_key(folder)
         found: List[Dict[str, Any]] = []
         token: Optional[str] = None
@@ -381,7 +393,7 @@ class _Alerts(_Rest):
                 query["page_token"] = token
             page = self.do("GET", ALERTS_PATH, query=query)
             for entry in page.get("alerts") or []:
-                if not isinstance(entry, dict) or entry.get("display_name") != name:
+                if not isinstance(entry, dict) or entry.get("display_name") not in names:
                     continue
                 if str(entry.get("lifecycle_state") or "").upper() == "DELETED":
                     continue
@@ -410,11 +422,54 @@ class _Alerts(_Rest):
             1,
             "test_results_alert_list_too_long",
             {
-                "results_alert": f"{folder}/{name}",
+                "results_alert": f"{folder}/{names[0]}",
                 "why": "the workspace has more alerts than forge reads, so it cannot tell "
                 "whether this one exists",
             },
         )
+
+
+def _sides(
+    listed: List[Dict[str, Any]], name: str, earlier: str
+) -> Tuple[List[Dict[str, Any]], bool, bool]:
+    """``(the alerts to work on, whether they are adopted, whether an earlier one is left)``.
+
+    An alert an earlier release made under the product's name alone, in the same folder, is
+    adopted when none has the current name: it is renamed and pointed at this results table, so
+    no second alert is left emailing beside it. It is kept in no state, so nothing else would
+    find it. When both exist the earlier one is only named, to be moved to the trash."""
+    found = [a for a in listed if a.get("display_name") == name]
+    made_before = [a for a in listed if a.get("display_name") == earlier]
+    if not found and made_before:
+        return made_before, True, False
+    return found, False, bool(found and made_before)
+
+
+def _replace_existing(
+    api: "_Alerts", current: Mapping[str, Any], want: Mapping[str, Any]
+) -> Tuple[str, str, str]:
+    """Bring the alert that is there to ``want``: ``(action, note, its id)``."""
+    alert_id = str(current.get("id") or "")
+    changes = changed_fields(current, want)
+    paused = str((current.get("schedule") or {}).get("pause_status") or "").upper() == "PAUSED"
+    action, note = "unchanged", ""
+    if changes:
+        body = {k: want[k] for k in _UPDATABLE}
+        if paused:
+            body["schedule"] = {**want["schedule"], "pause_status": "PAUSED"}
+        mask = ",".join(dict.fromkeys(field for _word, field in changes))
+        api.do(
+            "PATCH",
+            f"{ALERTS_PATH}/{quote(alert_id, safe='')}",
+            query={"update_mask": mask},
+            body={k: body[k] for k in mask.split(",")},
+        )
+        action = "updated"
+        words = ", ".join(word for word, _field in changes)
+        note = f" (replaced: {words}; edits made in the workspace are replaced)"
+    if paused:
+        note += " (paused: resume it in the workspace to be emailed)"
+    return action, note, alert_id
 
 
 def ensure_alert(
@@ -447,14 +502,17 @@ def ensure_alert(
                 "why": "the results rows carry another product id than the contract's",
             },
         )
-    name = display_name(product)
+    from fluid_build.iac.providers import databricks_names as names
+
+    name = display_name(product, table)
+    earlier = names.earlier_results_alert_name(product)
     where = f"{folder}/{name}"
     try:
         client = (client_factory or default_client)()
         warehouse = warehouse_id or warehouse_id_from_env()
         want = alert_body(table, product, recipient, warehouse, folder)
         api = _Alerts(client)
-        found = api.matches(folder, name)
+        found, adopted, stray = _sides(api.matches(folder, name, earlier), name, earlier)
         if len(found) > 1:
             raise CLIError(
                 1,
@@ -479,29 +537,9 @@ def ensure_alert(
             alert_id = str(created.get("id") or "")
             action, note = "created", ""
         else:
-            current = found[0]
-            alert_id = str(current.get("id") or "")
-            changes = changed_fields(current, want)
-            paused = (
-                str((current.get("schedule") or {}).get("pause_status") or "").upper() == "PAUSED"
-            )
-            action, note = "unchanged", ""
-            if changes:
-                body = {k: want[k] for k in _UPDATABLE}
-                if paused:
-                    body["schedule"] = {**want["schedule"], "pause_status": "PAUSED"}
-                mask = ",".join(dict.fromkeys(field for _word, field in changes))
-                api.do(
-                    "PATCH",
-                    f"{ALERTS_PATH}/{quote(alert_id, safe='')}",
-                    query={"update_mask": mask},
-                    body={k: body[k] for k in mask.split(",")},
-                )
-                action = "updated"
-                words = ", ".join(word for word, _field in changes)
-                note = f" (replaced: {words}; edits made in the workspace are replaced)"
-            if paused:
-                note += " (paused: resume it in the workspace to be emailed)"
+            action, note, alert_id = _replace_existing(api, found[0], want)
+            if adopted:
+                note += f" (an earlier forge-cli made it as {earlier!r}: renamed in place)"
     except CLIError:
         raise
     except Exception as exc:  # noqa: BLE001 - every failure becomes one safe message
@@ -516,6 +554,12 @@ def ensure_alert(
             context["fix"] = f"Install the Databricks extra: {DATABRICKS_EXTRA_INSTALL}"
         raise CLIError(1, "test_results_alert_failed", context) from None
     _status(f"Alert {action}: {where}{note}")
+    if stray:
+        _status(
+            f"Note: an alert named {earlier!r} is also in {folder}. An earlier forge-cli made it, "
+            "and it keeps emailing the owner: if it is not another deployment's, move it to the "
+            "trash in the workspace"
+        )
     return {"action": action, "alert_id": alert_id, "recipient": recipient}
 
 

@@ -56,10 +56,21 @@ def test_a_build_is_named_after_its_product_its_id_and_where_it_runs():
     assert names.build_name("sales.orders", "transform", None) == "fluid sales.orders transform"
 
 
-def test_the_results_alert_keeps_the_name_every_existing_alert_has():
-    # Found by this name in the folder the flag names and kept in no state: renaming it would
-    # leave the alert an earlier run made in place, still emailing.
-    assert names.results_alert_name("library.loans") == "fluid library.loans: failed checks"
+def test_the_results_alert_is_named_after_the_product_and_its_results_table():
+    target = Target("main", "dq", "results")
+    assert names.results_alert_name("library.loans", target) == (
+        "fluid library.loans: failed checks (main.dq.results)"
+    )
+    # Two results tables, or two products, never share one name in a folder.
+    other = Target("main", "dq", "results_b")
+    assert names.results_alert_name("library.loans", target) != names.results_alert_name(
+        "library.loans", other
+    )
+
+
+def test_the_name_an_earlier_release_gave_the_results_alert_is_the_product_alone():
+    # Kept only so that `fluid test --results-alert` can adopt such an alert in place.
+    assert names.earlier_results_alert_name("library.loans") == "fluid library.loans: failed checks"
 
 
 @pytest.mark.parametrize(
