@@ -342,3 +342,44 @@ class TestEnumLevelsOfAConstraint:
         column["validationRules"] = [{"type": "enum", "constraint": "A|B|C"}]
         levels, _values, _prefixes = vm._known(expose, "plan_tier")
         assert levels == ("A", "B", "C")
+
+
+class TestSentinelsAreComparedAsTypedValues:
+    def test_a_decimal_placeholder_written_without_its_scale_stays(self, con):
+        doc = _world.contract()
+        _gym.expose(doc, "dues")["contract"]["schema"][5]["placeholders"] = {"values": ["-1"]}
+        con.execute("UPDATE dues SET amount = -1, total = -1 WHERE dues_id = 105")
+        out = _by(_world.distort(con, _plan(doc))["dues"])
+        assert out[105][5] == Decimal("-1.00")
+        assert out[100][5] != Decimal("30.00")
+
+    def test_a_timestamp_window_open_end_written_as_a_date_stays(self, con):
+        doc = _world.contract()
+        club = _gym.expose(doc, "club")
+        club["semantics"] = {
+            "entities": [{"name": "club", "type": "natural", "expr": "club_id"}],
+            "dimensions": [
+                {
+                    "name": "begins",
+                    "type": "time",
+                    "expr": "opened_on",
+                    "typeParams": {"validityParams": {"isStart": True}},
+                },
+                {
+                    "name": "ends",
+                    "type": "time",
+                    "expr": "closed_at",
+                    "typeParams": {"validityParams": {"isEnd": True, "openEnd": "9999-12-31"}},
+                },
+            ],
+        }
+        club["contract"]["schema"].append({"name": "closed_at", "type": "TIMESTAMP"})
+        club["policy"]["privacy"].setdefault("masking", []).append(
+            {"column": "closed_at", "strategy": "shift"}
+        )
+        con.execute("ALTER TABLE club ADD COLUMN closed_at TIMESTAMP")
+        con.execute("UPDATE club SET closed_at = TIMESTAMP '9999-12-31 00:00:00' WHERE club_id = 1")
+        con.execute("UPDATE club SET closed_at = TIMESTAMP '2030-01-01 08:30:00' WHERE club_id = 2")
+        out = _by(_world.distort(con, _plan(doc))["club"])
+        assert out[1][4] == dt.datetime(9999, 12, 31)
+        assert out[2][4] != dt.datetime(2030, 1, 1, 8, 30)

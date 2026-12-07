@@ -594,7 +594,7 @@ class DistortionPlan:
             else:
                 value = self._permute_value(con, t, col, db_type, key)
             skip = [f"{col} IS NULL"]
-            exempt = _untouched_sql(expose, t.column, col)
+            exempt = _untouched_sql(expose, t.column, col, db_type)
             if exempt:
                 skip.append(exempt)
             if t.kind == SCALE:
@@ -923,8 +923,13 @@ def _if_none(value: Any) -> str:
     return f"DATE {_lit(value.isoformat())}" if hasattr(value, "isoformat") else _lit(str(value))
 
 
-def _untouched_sql(expose: Any, column: str, col_sql: str) -> str:
-    """The condition under which a column's value stays as it is, besides NULL."""
+def _untouched_sql(expose: Any, column: str, col_sql: str, db_type: str) -> str:
+    """The condition under which a column's value stays as it is, besides NULL.
+
+    A placeholder or an open end is compared as the column's own type holds it, with the
+    sentinel cast to that type: the text of a DECIMAL(10, 2) ``-1`` is ``-1.00`` and the text
+    of a timestamp has a time, so a comparison of texts alone would miss both. The comparison
+    of texts stays too, for a column whose type reads the sentinel differently."""
     from fluid_build.data_rules._compile import placeholder_sql
 
     model_col = expose.model.columns.get(column)
@@ -934,9 +939,15 @@ def _untouched_sql(expose: Any, column: str, col_sql: str) -> str:
     parts: List[str] = []
     if values or prefixes:
         parts.append(placeholder_sql("duckdb", text, values, prefixes))
+    typed = [f"{col_sql} = TRY_CAST({_lit(v)} AS {db_type})" for v in dict.fromkeys(values)]
     window = expose.window
     if window is not None and window.open_end is not None and fs_nfc(window.end_column) == column:
         parts.append(f"{text} = {_lit(window.open_end)}")
+        typed.append(f"{col_sql} = TRY_CAST({_lit(window.open_end)} AS {db_type})")
+        if db_type.startswith("TIMESTAMP"):
+            typed.append(f"TRY_CAST({col_sql} AS DATE) = TRY_CAST({_lit(window.open_end)} AS DATE)")
+    if typed:
+        parts.append("COALESCE(" + " OR ".join(typed) + ", FALSE)")
     return " OR ".join(parts)
 
 
