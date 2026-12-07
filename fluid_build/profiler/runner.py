@@ -1338,9 +1338,9 @@ def profile_exposes(
         timings=timings, strict=strict, release=release, reads_from=moved,
     )  # fmt: skip
     found = moved.distances
-    if review and release.coarse and found is not None:
-        # a coarse and distorted release also moved the counts: each is compared with the
-        # count of the records as they were, before the limits and before the distortion
+    if review and found is not None:
+        # a distorted release (coarse or not) also rounds the counts: each is compared with the
+        # count of the records as they were, before any limit, rounding or distortion
         replay = _RecordedReads()
         replay.records = dict(exact.records)
         counts = review_file.count_distances(
@@ -1350,9 +1350,11 @@ def profile_exposes(
                 fractional_bits, bundles, request, row_floor, strict,
             ),  # fmt: skip
         )
+        # a distorted release alone lists what it distorts, as before; with a coarse tier the
+        # counts of every statistic it releases are listed too
+        listed = sorted({*found.by_at, *counts} if release.coarse else found.by_at)
         merged = {
-            at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0)))
-            for at in sorted({*found.by_at, *counts})
+            at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
         }
         found = distorted.Distances(by_at=merged, bands=found.bands)
     return replace(result, distances=found)

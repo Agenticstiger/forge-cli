@@ -290,3 +290,19 @@ def test_a_distance_is_written_as_the_same_six_places_everywhere():
     body = json.loads(review.build("sha256:x", {"/b": Fraction(1), "/a": Fraction(0)}))
     assert [each["at"] for each in body["distances"]] == ["/a", "/b"]
     assert body["insideOnly"] is True
+
+
+# -- the counts of a distorted release are measured as on every other tier -------------------------
+
+
+def test_a_distorted_profile_measures_its_counts_exactly_as_every_other_tier_does(workspace):
+    # 1203 payments: the count rounded to the base 5 lies a distance from the exact count
+    _gym.write(workspace, rows(1203))
+    count = "/tables/dues/columns/amount/metrics/count"
+    found = {}
+    for tier in ("coarse", "distorted", "coarse,distorted"):
+        assert _run("--tier", tier, "--out", f"{tier[:3]}.json") == 0
+        _, found[tier] = _distances(workspace / f"{tier[:3]}.inside-review.json")
+    assert Fraction(found["coarse"][count]) > 0
+    assert Fraction(found["distorted"][count]) > 0
+    assert found["distorted"][count] == found["coarse"][count]
