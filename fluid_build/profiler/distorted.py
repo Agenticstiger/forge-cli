@@ -53,6 +53,8 @@ _UNDER_5 = Fraction(5, 100)
 _ROW = "__fluid_row"
 _ROWS_PER_INSERT_PARAMS = 8000
 _NO_READ = {"read": "nothing: no record was read"}
+#: The engine's own text for a shifted date that leaves the years 1 to 9999.
+_SHIFT_RANGE = "the shifted date is out of range"
 
 
 class DistortedRefused(ValueError):
@@ -644,10 +646,27 @@ class Distorter:
 
     @staticmethod
     def _fetch(con: Any, view: str, expose_id: str, names: Sequence[str]) -> sources.SourceColumns:
+        from fluid_build.distortion._apply import safe_message
+
         relation = f'(SELECT * FROM "{view}" ORDER BY "{_ROW}") AS t'
-        rows, values = sources._fetch(
-            con, relation, list(names), subject=f"the distorted records of {expose_id}"
-        )
+        try:
+            rows, values = sources._fetch(
+                con, relation, list(names), subject=f"the distorted records of {expose_id}"
+            )
+        except sources.SourceError as exc:
+            # the view fails while it is read: when the engine's own text says a shifted date left
+            # the date range, the distortion refuses, naming the column, not the source
+            cause = exc.__context__
+            text = "" if cause is None else safe_message(cause)
+            if text.endswith(_SHIFT_RANGE):
+                where = text[: -len(_SHIFT_RANGE)].rstrip(": ") or expose_id
+                raise DistortedRefused(
+                    "profile_distorted_refused",
+                    f"{where}: the shift moves a date outside the date range (years 1 to 9999) "
+                    "with this secret; nothing was written",
+                    before_reading=False,
+                ) from None
+            raise
         return sources.SourceColumns(
             description=f"the distorted records of {expose_id}", row_count=rows, values=values
         )

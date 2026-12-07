@@ -40,3 +40,23 @@ def test_an_unmasked_number_without_precision_is_refused_before_any_record_is_re
     assert refused.value.event == "profile_distorted_type"
     assert "dues.visits" in str(refused.value)
     assert refused.value.context.get("read") == "nothing: no record was read"
+
+
+@pytest.mark.parametrize(("index", "edge"), [(0, "9999-12-31"), (3, "0001-01-01")])
+def test_a_shifted_date_that_leaves_the_date_range_is_refused_naming_the_column(
+    tmp_path, monkeypatch, index, edge
+):
+    # for each of these secrets the shift of this edge date overflows the years 1 to 9999
+    monkeypatch.setenv(
+        "FLUID_DISTORTION_SECRET", f"gym-profile-secret-{index}-0123456789abcdef-0123456789"
+    )
+    data = rows(300)
+    data[5]["paid_on"] = edge
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(contract(), _gym.write(tmp_path, data), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_refused"
+    assert "dues.paid_on" in str(refused.value)
+    assert "date range" in str(refused.value)
+    assert "source" not in str(refused.value).lower()
+    assert refused.value.context == {"written": "nothing"}
+    assert edge not in str(refused.value)
