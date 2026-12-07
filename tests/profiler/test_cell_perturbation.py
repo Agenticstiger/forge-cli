@@ -2747,7 +2747,7 @@ def _dated_file(tmp_path: Path) -> str:
 
 
 def _dropping_the_key(built: Dict[str, Any]) -> Dict[str, Any]:
-    built["exposes"][0]["policy"]["privacy"].pop("contributorKey")
+    _drop_key(built["exposes"][0])
     return built
 
 
@@ -3208,10 +3208,7 @@ def test_a_group_that_cannot_name_a_cell_falls_back_with_a_reason_and_no_value(t
 
 
 def _with_odd_sibling(built: Dict[str, Any], odd: Any) -> Dict[str, Any]:
-    sibling = copy.deepcopy(built["exposes"][0])
-    sibling["exposeId"] = odd
-    sibling["binding"]["location"] = {"path": "elsewhere.csv"}
-    built["exposes"].append(sibling)
+    _copy_of(built, odd, "elsewhere.csv", lambda expose: None)
     return built
 
 
