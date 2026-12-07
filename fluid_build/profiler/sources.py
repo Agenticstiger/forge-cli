@@ -371,6 +371,23 @@ def _is_too_long(value: Any) -> bool:
     return False
 
 
+def _held(item: Any, scale: Optional[int], path: Path, number: int, name: str) -> Any:
+    """The value of one cell, held at its column's *scale* when the type states one.
+
+    Refuses a number too long to write out, and one with a fraction digit past the scale,
+    naming the column and the line and never the value.
+    """
+    where = f"{path} line {number}: column {name!r} holds a number"
+    held = item if scale is None else _at_scale(item, scale)
+    if _is_too_long(held):
+        raise SourceError(f"{where} too long to read")
+    if held is _PAST_SCALE:
+        raise SourceError(
+            f"{where} with more fraction digits than the scale of {scale} its type states"
+        )
+    return held
+
+
 def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) -> SourceColumns:
     values: Dict[str, List[Any]] = {name: [] for name in columns}
     stated = {name: scales[name] for name in columns if name in scales}
@@ -389,24 +406,7 @@ def _read_ndjson(path: Path, columns: Sequence[str], scales: Mapping[str, int]) 
                 for name in columns:
                     if name not in row:
                         raise SourceError(f"column {name!r} is absent from {path} line {number}")
-                    item = _wire(row[name])
-                    if name in stated:
-                        held = _at_scale(item, stated[name])
-                        if _is_too_long(held):
-                            raise SourceError(
-                                f"{path} line {number}: column {name!r} holds a number too long "
-                                "to read"
-                            )
-                        if held is _PAST_SCALE:
-                            raise SourceError(
-                                f"{path} line {number}: column {name!r} holds a number with more "
-                                f"fraction digits than the scale of {stated[name]} its type states"
-                            )
-                        item = held
-                    elif _is_too_long(item):
-                        raise SourceError(
-                            f"{path} line {number}: column {name!r} holds a number too long to read"
-                        )
+                    item = _held(_wire(row[name]), stated.get(name), path, number, name)
                     values[name].append(item)
                 rows += 1
     except UnicodeDecodeError:
