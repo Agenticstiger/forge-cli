@@ -10,7 +10,7 @@ COPY src src
 RUN mvn --batch-mode --no-transfer-progress package
 
 # flink:1.20.5-scala_2.12-java17
-FROM flink:1.20.5-scala_2.12-java17@sha256:a8c0a2e94f655905ee995dac7b28df30641dbc00f7dee59fe0a8a2331392bab4
+FROM flink:1.20.5-scala_2.12-java17@sha256:b5f45470f4fb459b074e9da0ffe6ccf1f6b653d99b315a7b74563ceb5c2df2b8
 COPY --from=build /build/target/forge-sql-runner.jar /opt/flink/usrlib/forge-sql-runner.jar
 COPY --from=build /build/target/dependency/*.jar /opt/flink/lib/
 RUN mkdir -p /opt/flink/plugins/s3-fs-hadoop && \
