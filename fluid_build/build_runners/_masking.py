@@ -566,7 +566,10 @@ def _parse_distortion(
                 strategy=strategy,
             )
         for name, bound in (("minPercent", low), ("maxPercent", high)):
-            if bound.normalize().as_tuple().exponent < -(MAX_PERCENT_PLACES):
+            # _band_param returns a finite value, so the exponent is an int; the isinstance
+            # narrows typeshed's int | Literal['n', 'N', 'F'] for the type checker
+            exponent = bound.normalize().as_tuple().exponent
+            if isinstance(exponent, int) and exponent < -(MAX_PERCENT_PLACES):
                 raise MaskingPolicyError(
                     f"{where}: params.{name} for column {column!r} has more than "
                     f"{MAX_PERCENT_PLACES} decimal places; a factor is held to nine decimal "
