@@ -131,7 +131,7 @@ def object_identity(where: str) -> Optional[Tuple[Any, ...]]:
     the bucket are in lower case. The key keeps its case, without a trailing or a doubled slash.
     An Azure object is its account (in lower case), container and key, whether it is named by
     ``abfs``, ``abfss``, ``wasb`` or ``wasbs`` (``container@account.<host>``) or by the
-    ``https`` form of the blob or data lake host.
+    ``https`` form of the blob or dfs host.
     """
     try:
         parts = urlsplit(where.strip())
