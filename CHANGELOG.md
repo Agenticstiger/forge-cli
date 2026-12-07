@@ -207,6 +207,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`. A reference that cannot be
   read (no such contract or file, two contracts for one id, a path outside those directories, a
   non-local binding, a DuckDB database) stays "not executed" and says why, naming the path.
+- **A uniqueness rule over several columns checks their combination.** `selector:
+  "site_id,changed_at"` was reported "not executed ... Write one rule per column" by
+  `fluid test` and refused or turned into a column named `site_id,changed_at` by the other
+  surfaces. It is now one composite key: a row with a NULL in any key column is left out of both
+  counts (as Soda and datacontract-cli leave it out), so (S1,d1), (S1,d1), (S2,d2) is 2/3 and
+  fails a threshold of 1.0. `fluid test`, the Databricks dbt job and Lakeflow checks, the SodaCL
+  export (`duplicate_count(a, b) = 0`), the ODCS export (one object-level `duplicateValues`
+  check naming the columns) and the dbt tests (`fluid_unique_combination`, a macro forge writes
+  next to the schema, no dbt_utils) all read it that way. A column named twice, an empty name or
+  a column the schema does not declare is refused with the fix, and `fluid validate` warns
+  (`contract_dq_rule_not_executed`, also for a column list on a freshness rule). Upgrade note: a
+  composite rule that was "not executed" now runs and can fail a gate; single-column rules are
+  unchanged.
 
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`

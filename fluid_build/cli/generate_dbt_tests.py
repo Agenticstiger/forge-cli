@@ -85,9 +85,10 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
         "--macros-dir",
         default=None,
         help=(
-            "Macro folder the fluid_rule test macro is written to (as fluid/fluid_rule.sql), "
-            "when the contract declares invariants. Default: the first macro-paths entry of "
-            "the nearest dbt_project.yml above --out (macros/ when it names none)."
+            "Macro folder the test macros are written to: fluid/fluid_rule.sql when the "
+            "contract declares invariants, fluid/fluid_unique_combination.sql for a uniqueness "
+            "rule over several columns. Default: the first macro-paths entry of the nearest "
+            "dbt_project.yml above --out (macros/ when it names none)."
         ),
     )
     _add_coverage_arguments(p)
@@ -171,6 +172,15 @@ def run(args, logger: logging.Logger) -> int:
     )
     if macro_path is not None:
         _check_macro_target(macro_path)
+    from ..engines.dbt._test_mapping import UNIQUE_COMBINATION_MACRO_FILE
+
+    combo_path = (
+        _macro_path(out_path, getattr(args, "macros_dir", None), UNIQUE_COMBINATION_MACRO_FILE)
+        if rendered.uses_unique_combination
+        else None
+    )
+    if combo_path is not None:
+        _check_macro_target(combo_path)
     # Refuse to clobber a non-managed file — prevents accidental overwrite
     # of a hand-curated schema.yml. The user can explicitly delete the
     # file (or pass a different --out) to re-emit.
@@ -199,6 +209,12 @@ def run(args, logger: logging.Logger) -> int:
         macro_path.parent.mkdir(parents=True, exist_ok=True)
         macro_path.write_text(MACRO, encoding="utf-8")
         info(logger, "dbt_tests_macro_written", out=str(macro_path))
+    if combo_path is not None:
+        from ..engines.dbt._test_mapping import UNIQUE_COMBINATION_MACRO
+
+        combo_path.parent.mkdir(parents=True, exist_ok=True)
+        combo_path.write_text(UNIQUE_COMBINATION_MACRO, encoding="utf-8")
+        info(logger, "dbt_tests_macro_written", out=str(combo_path))
     for skipped in rendered.skipped:
         if skipped.adapters:
             logger.warning(
@@ -342,7 +358,7 @@ def _selected_adapters(contract: Any, named: list) -> dict:
     return chosen or dict(ADAPTERS)
 
 
-def _macro_path(out_path: Path, macros_dir: str | None) -> Path:
+def _macro_path(out_path: Path, macros_dir: str | None, file: str | None = None) -> Path:
     """Where the ``fluid_rule`` macro goes: ``<macros dir>/fluid/fluid_rule.sql``.
 
     dbt loads a generic test only from the project's macro paths (a ``.sql`` file under
@@ -351,22 +367,29 @@ def _macro_path(out_path: Path, macros_dir: str | None) -> Path:
     """
     from ..data_rules._dbt import MACRO_FILE
 
+    target = file or MACRO_FILE
+    why = (
+        "the contract declares a uniqueness rule over several columns, which runs as the "
+        "fluid_unique_combination dbt test"
+        if target != MACRO_FILE
+        else "the contract declares invariants, which run as the fluid_rule dbt test"
+    )
     if macros_dir:
-        return Path(macros_dir) / MACRO_FILE
+        return Path(macros_dir) / target
     # absolute(), not resolve(): --out inside the project through a symlinked folder still
     # belongs to the project the path names.
     out_abs = Path(os.path.abspath(out_path))
     for folder in [out_abs.parent, *out_abs.parents]:
         project = folder / "dbt_project.yml"
         if project.is_file():
-            return folder / _first_macro_path(project) / MACRO_FILE
+            return folder / _first_macro_path(project) / target
     raise CLIError(
         1,
         "dbt_tests_no_macro_dir",
         {
             "path": str(out_path),
             "detail": (
-                "the contract declares invariants, which run as the fluid_rule dbt test, and "
+                f"{why}, and "
                 f"no dbt_project.yml was found above {out_path} to put its macro in. Pass "
                 "--macros-dir <your project's macro folder>, or write --out inside the project."
             ),

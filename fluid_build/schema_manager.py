@@ -11,6 +11,7 @@ against the official FLUID schema repository.
 from __future__ import annotations
 
 import functools
+import importlib
 import json
 import logging
 import re
@@ -1114,6 +1115,7 @@ class FluidSchemaManager:
                 # Read apart from the schema's verdict: it looks at the ids only and skips every
                 # other shape, so a contract with this and another problem reports both in one run.
                 is_valid = self._validate_unique_build_ids(contract, result) and is_valid
+                self._warn_unexecuted_dq_rules(contract, result)
             else:
                 # Fallback to a minimal required-field check only when the
                 # jsonschema library is unavailable (jsonschema is a hard
@@ -1221,6 +1223,39 @@ class FluidSchemaManager:
                 pointer=json_pointer(["builds", position, "id"]),
             )
         return len(result.errors) == before
+
+    def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
+        """A warning for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
+        reports as not executed whatever the data holds (``quality_engine.rule_not_executed``:
+        a uniqueness key with a repeated, undeclared or non-identifier column, a column list on a
+        one-column rule). Warnings only: a rule that runs and fails is a result of ``fluid
+        test``, not of validate."""
+        exposes = contract.get("exposes")
+        if not isinstance(exposes, list):
+            return
+        # By name, not ``from ... import``: ``_error_catalog`` (a tier-0 leaf) reaches this module,
+        # and the engine's own deferred build_runners edge would put one behind that leaf.
+        engine = importlib.import_module("fluid_build.providers.quality_engine")
+        expose_columns, rule_not_executed = engine.expose_columns, engine.rule_not_executed
+
+        for i, expose in enumerate(exposes):
+            spec = expose.get("contract") if isinstance(expose, dict) else None
+            dq = spec.get("dq") if isinstance(spec, dict) else None
+            rules = dq.get("rules") if isinstance(dq, dict) else None
+            if not isinstance(rules, list):
+                continue
+            columns = expose_columns(expose)
+            for j, rule in enumerate(rules):
+                found = rule_not_executed(rule, columns)
+                if found is None:
+                    continue
+                reason, fix = found
+                result.add_warning(
+                    f"exposes[{i}].contract.dq.rules[{j}]: rule {rule.get('id')!r} {reason}, "
+                    f"so fluid test reports it as not executed and nothing is checked. {fix}.",
+                    event="contract_dq_rule_not_executed",
+                    pointer=json_pointer(["exposes", i, "contract", "dq", "rules", j]),
+                )
 
     def _validate_with_jsonschema(
         self,
