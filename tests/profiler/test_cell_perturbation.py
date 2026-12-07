@@ -1876,6 +1876,180 @@ def test_a_binding_with_a_nul_byte_does_not_crash_a_profile_and_is_refused_as_a_
     )
 
 
+def _place(location: Any, platform: str = "aws", form: str = "parquet") -> Dict[str, Any]:
+    return {"platform": platform, "format": form, "location": location}
+
+
+def _gcs(location: Any) -> Dict[str, Any]:
+    return _place(location, "gcp", "gcs_file")
+
+
+def _warehouse(location: Any) -> Dict[str, Any]:
+    return _place(location, "snowflake", "snowflake_table")
+
+
+def _postgres(location: Any) -> Dict[str, Any]:
+    return _place(location, "postgres", "postgres_table")
+
+
+_SPELLINGS = {
+    "s3 and s3a": (
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"path": "s3a://lake/gym/dues.parquet"}),
+    ),
+    "s3 and s3n": (
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"path": "s3n://lake/gym/dues.parquet"}),
+    ),
+    "scheme case": (
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"path": "S3://lake/gym/dues.parquet"}),
+    ),
+    "host case": (
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"path": "s3://LAKE/gym/dues.parquet"}),
+    ),
+    "trailing slash": (
+        _place({"path": "s3://lake/gym/dues/"}),
+        _place({"path": "s3://lake/gym/dues"}),
+    ),
+    "doubled slash": (
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"path": "s3://lake/gym//dues.parquet"}),
+    ),
+    "bucket and path, and the url": (
+        _place({"bucket": "lake", "path": "gym/dues.parquet"}),
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+    ),
+    "text and mapping": (
+        _place("s3://lake/gym/dues.parquet"),
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+    ),
+    "gs and https": (
+        _gcs({"path": "gs://lake/dues.parquet"}),
+        _gcs({"path": "https://storage.googleapis.com/lake/dues.parquet"}),
+    ),
+    "gs, bucket and path": (
+        _gcs({"bucket": "lake", "path": "dues.parquet"}),
+        _gcs({"path": "gs://lake/dues.parquet"}),
+    ),
+    "the format label": (
+        _place({"path": "s3://lake/gym/dues.parquet"}, form="parquet"),
+        _place({"path": "s3://lake/gym/dues.parquet"}, form="other"),
+    ),
+    "the platform label": (
+        _place({"path": "s3://lake/gym/dues.parquet"}, "aws"),
+        _place({"path": "s3://lake/gym/dues.parquet"}, "other"),
+    ),
+    "bigquery format": (
+        _place({"project": "p", "dataset": "gym", "table": "dues"}, "gcp", "bigquery_table"),
+        _place({"project": "p", "dataset": "gym", "table": "dues"}, "gcp", "other"),
+    ),
+    "snowflake case": (
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _warehouse({"database": "gym", "schema": "public", "table": "dues"}),
+    ),
+    "snowflake quotes": (
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": '"DUES"'}),
+    ),
+    "snowflake dotted": (
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _warehouse({"table": "gym.public.dues"}),
+    ),
+    "postgres default schema": (
+        _postgres({"host": "db", "database": "gym", "schema": "public", "table": "dues"}),
+        _postgres({"host": "db", "database": "gym", "table": "dues"}),
+    ),
+    "postgres quotes": (
+        _postgres({"path": "postgres://db/gym", "table": "public.dues"}),
+        _postgres({"path": "postgres://db/gym", "table": '"public"."dues"'}),
+    ),
+    "postgres mapping and url": (
+        _postgres({"host": "db", "database": "gym", "table": "dues"}),
+        _postgres({"path": "postgres://user@DB:5432/gym", "table": "public.dues"}),
+    ),
+}
+
+_DIFFERENT = {
+    "buckets": (
+        _place({"bucket": "gym-prod", "path": "dues.parquet"}),
+        _place({"bucket": "gym-archive", "path": "dues.parquet"}),
+    ),
+    "buckets in the url": (
+        _place({"path": "s3://gym-prod/dues.parquet"}),
+        _place({"path": "s3://gym-archive/dues.parquet"}),
+    ),
+    "keys": (
+        _place({"path": "s3://lake/gym/dues.parquet"}),
+        _place({"path": "s3://lake/gym/fees.parquet"}),
+    ),
+    "stores": (
+        _place({"path": "s3://lake/dues.parquet"}),
+        _gcs({"path": "gs://lake/dues.parquet"}),
+    ),
+    "key case": (_place({"path": "s3://lake/Dues"}), _place({"path": "s3://lake/dues"})),
+    "bigquery datasets": (
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+        _gcs({"project": "p", "dataset": "club", "table": "dues"}),
+    ),
+    "snowflake quoted case": (
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": '"dues"'}),
+    ),
+    "postgres schemas": (
+        _postgres({"host": "db", "database": "gym", "table": "dues"}),
+        _postgres({"host": "db", "database": "gym", "schema": "billing", "table": "dues"}),
+    ),
+    "postgres quoted case": (
+        _postgres({"path": "postgres://db/gym", "table": "public.dues"}),
+        _postgres({"path": "postgres://db/gym", "table": '"public"."Dues"'}),
+    ),
+}
+
+
+def _bound_twice(one: Any, other: Any) -> Dict[str, Any]:
+    """An opted-in expose bound as *one*, and a plain twin of it bound as *other*."""
+    built = _with_twin(_suppress)
+    built["exposes"][0]["binding"] = json.loads(json.dumps(one))
+    built["exposes"][1]["binding"] = json.loads(json.dumps(other))
+    return built
+
+
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_one_dataset_in_two_spellings_is_refused_as_twins_by_validate(spelling):
+    one, other = _SPELLINGS[spelling]
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.check_contract(_bound_twice(one, other))
+    assert "not treated alike" in str(caught.value)
+    assert "dues" in str(caught.value) and "dues_two" in str(caught.value)
+    with pytest.raises(perturbed.PerturbationRefused):
+        perturbed.check_contract(_bound_twice(other, one))
+
+
+@pytest.mark.parametrize("alone", [EXPOSE, "dues_two"])
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_one_dataset_in_two_spellings_is_refused_as_twins_before_a_write_in_a_run(
+    tmp_path, no_reading, spelling, alone
+):
+    path = write(tmp_path, dues())
+    one, other = _SPELLINGS[spelling]
+    with pytest.raises(ProfileError) as caught:
+        _profile_alone(_bound_twice(one, other), alone, path, tmp_path)
+    _refuses_one_source_two_ways(caught.value)
+    assert "amount" in str(caught.value) and "/" not in str(caught.value)
+
+
+@pytest.mark.parametrize("different", _DIFFERENT)
+def test_two_datasets_are_not_twins_and_each_profiles_alone(tmp_path, different):
+    one, other = _DIFFERENT[different]
+    built = _bound_twice(one, other)
+    perturbed.check_contract(built)
+    path = write(tmp_path, dues())
+    for each in (EXPOSE, "dues_two"):
+        _profile_alone(built, each, path, tmp_path)
+
+
 def _projecting(expose: Dict[str, Any]) -> None:
     _absent(expose)
     expose["contract"]["schema"] = [

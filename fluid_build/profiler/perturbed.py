@@ -62,12 +62,16 @@ run does not profile too, and those another run profiles alone, must opt in with
 grouping, contributor key, secret, base share and sensitive columns with their scales, or the
 contract is refused by ``fluid validate`` and the profile before any record is read). One contract
 is held to it, not the world: another contract, or a copy of the records in another file, that
-reads the same data without the opt-in is not seen, and publishes the exact sum. A database host
-spelled another way (``localhost`` and ``127.0.0.1``) is not known to be the same host. A reader with a loose prior on a dominant
-contributor's total can usually tell the sign of its noise from the figure itself; with the sign
-known, the largest contributor is bounded to an interval at least ``p`` times its size wide, the
-known limit of noise infusion. The total has no noise of its own: it is the exact sum of cells
-that each pass the width check.
+reads the same data without the opt-in is not seen, and publishes the exact sum. Bindings are
+compared by the dataset they name, not by how they spell it (:mod:`fluid_build._dataset_names`):
+``s3``, ``s3a`` and ``s3n`` are one store, a bucket and a path are the URL they make, the bucket is
+part of the dataset, identifiers fold as their engine folds them, and the format and platform
+labels do not matter. A database host spelled another way (``localhost`` and ``127.0.0.1``) is
+not known to be the same host. A reader with a loose prior on a dominant contributor's total can
+usually tell the sign of its noise from the figure itself; with the sign known, the largest
+contributor is bounded to an interval at least ``p`` times its size wide, the known limit of noise
+infusion. The total has no noise of its own: it is the exact sum of cells that each pass the width
+check.
 
 Repeated releases are not free. A reader who knows by how much the largest contributor's total
 changed between two releases learns that cell's noise factor, and so its total. Renaming a
@@ -102,6 +106,7 @@ from typing import (
 )
 from urllib.parse import urlsplit
 
+from fluid_build import _dataset_names as names
 from fluid_build.distortion import _cells
 from fluid_build.distortion._keys import (
     DistortionError,
@@ -460,9 +465,6 @@ def _parse(
     return settings, other, place
 
 
-_DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
-#: The schema a table named without one is in, by engine (``dues`` and ``public.dues`` are one).
-_DEFAULT_SCHEMAS = {"postgres": "public"}
 _LOCATION_KEYS = ("path", "uri", "url", "file", "location")
 
 
@@ -483,25 +485,26 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
     """What a source is, however it is spelled: the same file or table gives the same value.
 
     A file is read as the profiler reads it (``~``, a ``file://`` URL, a path against *cwd*) and
-    taken by its device and inode, so a link or a spelling in another case is the same file. A
-    database is its engine, host (in lower case), port (the engine's default if none), database
-    and table (in lower case, in the engine's default schema if it names none); the user and the
-    password name no other source. A host spelled another way (``localhost`` and ``127.0.0.1``)
-    is not known to be the same host.
+    taken by its device and inode, so a link or a spelling in another case is the same file. An
+    object store is its store, bucket and key (``s3``, ``s3a`` and ``s3n`` are one store, as are
+    ``gs`` and the ``https`` form of a bucket). A database is its engine, host (in lower case),
+    port (the engine's default if none), database and table (as the engine folds it, in the
+    engine's default schema if it names none); the user and the password name no other source.
+    A host spelled another way (``localhost`` and ``127.0.0.1``) is not known to be the same.
     """
     scheme = source_reader._scheme(where)
     named = (table or "").lower()
+    stored = names.object_identity(where)
+    if stored is not None:
+        return (*stored, named)
     engine = source_reader.DATABASE_SCHEMES.get(scheme)
     if engine is not None and engine != "sqlite":
         try:
             parts = urlsplit(where)
-            port = parts.port or _DEFAULT_PORTS.get(engine)
+            port = parts.port
         except ValueError:
             return ("text", where, named)
-        schema = _DEFAULT_SCHEMAS.get(engine)
-        if schema is not None and named and "." not in named:
-            named = f"{schema}.{named}"
-        return ("database", engine, (parts.hostname or "").lower(), port, parts.path, named)
+        return names.database_identity(engine, parts.hostname or "", port, parts.path, table)
     try:
         path = source_reader.local_file(where, cwd=cwd or Path.cwd())
         if path is None:
@@ -512,26 +515,43 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
 
 
 def _binding_source(expose: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-    """The source and table the contract's binding names, when it names a place as text."""
+    """The source and table the contract's binding names, when it names a place as text.
+
+    A bucket and a path name the object store URL they make.
+    """
     binding = expose.get("binding")
     location = binding.get("location") if isinstance(binding, Mapping) else None
+    platform = binding.get("platform") if isinstance(binding, Mapping) else None
     if isinstance(location, str):
         return location, None
     if isinstance(location, Mapping):
         table = location.get("table")
+        table = table if isinstance(table, str) else None
+        url = names.bucket_url(location, platform)
+        if url is not None:
+            return url, table
         for key in _LOCATION_KEYS:
             if isinstance(location.get(key), str):
-                return location[key], table if isinstance(table, str) else None
+                return location[key], table
     return None, None
 
 
 def _binding_identity(expose: Mapping[str, Any], cwd: Optional[Path]) -> Hashable:
-    """The logical binding of an expose: the dataset and table the contract names for it."""
+    """The logical binding of an expose: the dataset and table the contract names for it.
+
+    Only the location counts: the format and the platform label do not make another dataset.
+    """
     where, table = _binding_source(expose)
-    if where is None:
-        binding = json.dumps(expose.get("binding"), sort_keys=True, default=str)
-        return ("binding", binding)
-    return _identity(where, table, cwd)
+    if where is not None:
+        return _identity(where, table, cwd)
+    binding = expose.get("binding")
+    location = binding.get("location") if isinstance(binding, Mapping) else None
+    platform = binding.get("platform") if isinstance(binding, Mapping) else None
+    found = names.table_identity(location, platform)
+    if found is not None:
+        return found
+    named = location if location is not None else binding
+    return ("binding", json.dumps(named, sort_keys=True, default=str))
 
 
 def _treatment_of(
