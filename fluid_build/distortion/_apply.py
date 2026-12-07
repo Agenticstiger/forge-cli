@@ -292,6 +292,7 @@ class DistortionPlan:
                     f"({', '.join(columns)}): one permutation relabels them all, so they must "
                     "declare the same levels"
                 )
+        _refuse_unparsed_rules(doc, targets)
         entries, order, converted = _recomputation(doc, targets)
         _check_permute_use(contract, doc, targets)
         _check_related(contract, doc, targets, entries, converted)
@@ -991,6 +992,53 @@ def _contributors(
             )
         out[expose_id] = tuple(names)
     return out
+
+
+def _refuse_unparsed_rules(
+    doc: Mapping[str, Any], targets: Mapping[Tuple[str, str], _Target]
+) -> None:
+    """Refuse a rule of a touched expose whose text the contract SQL cannot parse.
+
+    The reads of such a rule cannot be known, so a column derived from a moved one would be
+    released unmoved beside it. An expose is touched when a rule or a family member sits in
+    it, or when a summary of it reads a touched expose. A derive's expression, a ``when`` and a
+    summary's filter are refused whenever they do not parse; a ``check`` that does not parse is
+    refused when it holds an equality and names a column that moves (it may set a column equal
+    to an expression, which is recomputed like a derive), and otherwise stays a rule the data
+    check reports as not measured. Only the rule's id and expose are named, never its text."""
+    moved: Set[Member] = {Member(t.expose, t.column) for t in targets.values()}
+    for t in targets.values():
+        moved.update(t.family.members)
+    touched: Set[str] = {m.expose for m in moved}
+    names = {m.column.lower() for m in moved}
+    words = re.compile(r"[\w$]+", re.UNICODE)
+    equality = re.compile(r"(?<![<>!=])=(?!=)")
+    for expose_id, expose in doc.items():
+        for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
+            decl = _as_dict(raw)
+            aggregate = _as_dict(decl.get("aggregate"))
+            child = aggregate.get("from")
+            if expose_id not in touched and not (isinstance(child, str) and child in touched):
+                continue
+            texts = [(decl.get(k), False) for k in ("expr", "when")]
+            texts.append((aggregate.get("filter"), False))
+            texts.append((decl.get("check"), True))
+            for text, plain in texts:
+                if not isinstance(text, str):
+                    continue
+                try:
+                    fs.parse(text)
+                except fs.FluidSqlError:
+                    if plain and not (
+                        equality.search(text)
+                        and any(w.lower() in names for w in words.findall(text))
+                    ):
+                        continue
+                    raise DistortionRefused(
+                        f"invariant {decl.get('id') or f'invariants_{j}'} of {expose_id} is not "
+                        "FLUID SQL/1, so the distortion cannot tell which columns it reads; "
+                        "correct the rule or remove it"
+                    ) from None
 
 
 def _reads(doc: Mapping[str, Any], expose_id: str, text: Any) -> List[Tuple[Optional[str], Member]]:

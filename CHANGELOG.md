@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
+  a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
+  moves a date or a timestamp without a time zone by a whole number of days, and a `permute`
+  rule relabels the
+  declared levels of a column. The secret is read from the variable `params.secretEnv` names
+  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
+  never from the contract. Columns the contract's rules relate share one parameter, so a
+  derived total still follows its inputs, a summary still sums its rows and every date order
+  holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
+  gives every contributor its own factor. The DuckDB runner applies the rules at landing and
+  refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
+  applies every masking rule to records already held, measures the contract's rules before and
+  after, refuses the write naming a rule that held and now fails, and writes
+  `masking.json`. `fluid verify` counts the values of a `permute` column that are not a
+  declared level. A run records the strategy,
+  the column and the family, never a factor, an offset, a permutation or the secret.
+  By default a `scale` factor moves a value by 5 % to 15 % before rounding, and a value whose
+  change is below the column's rounding unit stays as it is (small integers); every `shift` date
+  moves by 3 to 60 days. When any date or timestamp column of an expose is shifted, every one
+  of that expose is, by the same offset (with `contributorKey`, a contributor's own offset). A
+  column a `derive` or an equality `check` (`column = expression`) ties to a distorted one is
+  recomputed from the distorted inputs; a `check`, `when` or summary `filter` that relates a
+  distorted column to another column of its class that is neither distorted nor recomputed
+  refuses the run before any write, and so does a `permute` column a rule compares by order or
+  with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
+  and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
+  columns of one family state one band. A family left without `params.family` takes its key
+  from its smallest distorted column, so `fluid validate` warns once per such rule: name the
+  family to keep its parameters across edits of the contract. A landing reads the secret of and
+  plans only the families that touch the expose it writes, measures the expose's own rules on
+  the source and on the distorted records before the first file is written, fails the run when
+  a row bound for the dead-letter queue cannot be distorted, and never puts an engine message
+  that could hold a distorted value in the run record. A landing with several streams describes
+  every stream before the first one lands, so a column a rule cannot take refuses the run
+  before any file is written. `fluid mask` writes every expose a distortion forces it to write
+  (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
+  lists every rule it applied and, per scaled column, how many non-null values came back
+  unchanged (a count only), and lists the rules it could not measure with their reason.
+  `fluid verify` reports `scale` and `shift` columns as not checkable from the data. The
+  redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
+  YAML and mappings.
+
+### Security
+
+- A masking distortion refuses, before any write, a copy of one fact that does not move with its
+  original or holds another kind of value (a relationship's shared column, key pair or `asOf`
+  column, or a shared attribute), a landing whose rule reads another expose and is not a plain
+  column set against a plain column of one family (`fluid mask` measures it), a scaled pair
+  compared other than by `<=`, `>=` or `=` or declared with two types, a column recomputed from a
+  distorted one set against a column that does not move, a dead-letter row it cannot distort, a
+  shifted date outside years 1 to 9999, and a `shift` of a timestamp with a time zone (its local
+  clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
+  band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
+  and `shift` columns as not checkable from the data instead of a pass, counts such an expose
+  apart from a match, and its summary says the other checks passed and masking is not checkable.
+  A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
+  without engine text. A rule over an expose a distortion touches that the contract SQL cannot
+  parse (for example a derived column using a function the dialect lacks) is refused, naming the
+  expose and the rule, before any read or write, instead of releasing the derived column unmoved
+  beside the column it is derived from.
+
 ## [0.45.0] — 2026-12-07
 
 ### Added
@@ -176,47 +239,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the wrong type or range, an expose or column the contract does not declare) refuses the
     profile (`profile_privacy_policy_invalid`) and the audit
     (`privacy_audit_privacy_policy_invalid`).
-- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
-  a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
-  moves a date or a timestamp without a time zone by a whole number of days, and a `permute`
-  rule relabels the
-  declared levels of a column. The secret is read from the variable `params.secretEnv` names
-  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
-  never from the contract. Columns the contract's rules relate share one parameter, so a
-  derived total still follows its inputs, a summary still sums its rows and every date order
-  holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
-  gives every contributor its own factor. The DuckDB runner applies the rules at landing and
-  refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
-  applies every masking rule to records already held, measures the contract's rules before and
-  after, refuses the write naming a rule that held and now fails, and writes
-  `masking.json`. `fluid verify` counts the values of a `permute` column that are not a
-  declared level. A run records the strategy,
-  the column and the family, never a factor, an offset, a permutation or the secret.
-  By default a `scale` factor moves a value by 5 % to 15 % before rounding, and a value whose
-  change is below the column's rounding unit stays as it is (small integers); every `shift` date
-  moves by 3 to 60 days. When any date or timestamp column of an expose is shifted, every one
-  of that expose is, by the same offset (with `contributorKey`, a contributor's own offset). A
-  column a `derive` or an equality `check` (`column = expression`) ties to a distorted one is
-  recomputed from the distorted inputs; a `check`, `when` or summary `filter` that relates a
-  distorted column to another column of its class that is neither distorted nor recomputed
-  refuses the run before any write, and so does a `permute` column a rule compares by order or
-  with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
-  and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
-  columns of one family state one band. A family left without `params.family` takes its key
-  from its smallest distorted column, so `fluid validate` warns once per such rule: name the
-  family to keep its parameters across edits of the contract. A landing reads the secret of and
-  plans only the families that touch the expose it writes, measures the expose's own rules on
-  the source and on the distorted records before the first file is written, fails the run when
-  a row bound for the dead-letter queue cannot be distorted, and never puts an engine message
-  that could hold a distorted value in the run record. A landing with several streams describes
-  every stream before the first one lands, so a column a rule cannot take refuses the run
-  before any file is written. `fluid mask` writes every expose a distortion forces it to write
-  (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
-  lists every rule it applied and, per scaled column, how many non-null values came back
-  unchanged (a count only), and lists the rules it could not measure with their reason.
-  `fluid verify` reports `scale` and `shift` columns as not checkable from the data. The
-  redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
-  YAML and mappings.
 
 - **An example Databricks contract, `examples/databricks-unity-catalog/`.** One Unity Catalog
   table with a reader group. Its README names the environment it needs (`DATABRICKS_HOST`, a
@@ -663,19 +685,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract's directory, a bundle's root, or the repository for a hybrid-reference build, never a
   repository that holds your home directory. A committed link to a profile elsewhere is refused
   before dbt starts, with the fix: keep the profile in the project, or export `DBT_PROFILES_DIR`.
-- A masking distortion refuses, before any write, a copy of one fact that does not move with its
-  original or holds another kind of value (a relationship's shared column, key pair or `asOf`
-  column, or a shared attribute), a landing whose rule reads another expose and is not a plain
-  column set against a plain column of one family (`fluid mask` measures it), a scaled pair
-  compared other than by `<=`, `>=` or `=` or declared with two types, a column recomputed from a
-  distorted one set against a column that does not move, a dead-letter row it cannot distort, a
-  shifted date outside years 1 to 9999, and a `shift` of a timestamp with a time zone (its local
-  clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
-  band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
-  and `shift` columns as not checkable from the data instead of a pass, counts such an expose
-  apart from a match, and its summary says the other checks passed and masking is not checkable.
-  A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
-  without engine text.
 
 ### Upgrade notes
 
