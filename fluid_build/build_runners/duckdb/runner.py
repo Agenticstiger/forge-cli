@@ -2810,8 +2810,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         # The split moved rows out of the file the COPY wrote.
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
-    if masker is not None:
-        # Which columns were treated and how; variable names only, no secret.
+    if masker is not None and run_state != RunState.FAILED:
+        # Which columns were treated and how; variable names only, no secret. Only for a run
+        # that landed something: a failed run applied nothing, whatever the contract declares.
         facets["masking"] = masker.facet()
 
     return RunResult(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import shutil
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List
@@ -295,3 +296,27 @@ def test_a_permute_column_with_a_single_level_refuses_and_records_nothing_applie
     assert rc != 0
     assert not (tmp_path / "out" / "loans.parquet").exists()
     assert "applied" not in json.dumps(record.get("facets", {}).get("masking", {}))
+
+
+def test_a_refused_landing_records_no_masking_section(tmp_path):
+    contract = _contract(tmp_path, RULES)
+    source = Path(contract["builds"][0]["properties"]["source"]["connection"]["uri"])
+    folder = tmp_path / "src"
+    folder.mkdir()
+    shutil.copy(source, folder / "loans.parquet")
+    con = duckdb.connect()
+    con.execute(
+        f"COPY (SELECT * REPLACE ('poetry-OUTSIDE' AS shelf) FROM '{source}') "
+        f"TO '{folder / 'loans2.parquet'}' (FORMAT parquet)"
+    )
+    con.close()
+    properties = contract["builds"][0]["properties"]["source"]
+    properties["connection"]["uri"] = str(folder)
+    properties["streams"] = ["loans", "loans2"]
+
+    rc, record, written = _run(tmp_path, contract)
+
+    assert rc != 0
+    assert record["state"] == "failed"
+    assert "masking" not in record.get("facets", {})
+    assert "OUTSIDE" not in written.read_text(encoding="utf-8")
