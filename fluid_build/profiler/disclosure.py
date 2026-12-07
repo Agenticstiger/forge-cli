@@ -462,8 +462,13 @@ def check_magnitude(contributions: Iterable[Exact], rule: DisclosureRule) -> Ver
     return PUBLISHED
 
 
-def check_sum(contributions: Sequence[Exact], rule: DisclosureRule) -> Verdict:
+def check_sum(
+    contributions: Sequence[Exact], rule: DisclosureRule, unit: str = "records"
+) -> Verdict:
     """Check a sum the way a magnitude table's cell is checked, one contribution per record.
+
+    *unit* names what a contribution is in the reason the minimum cell gives: ``records``, or
+    ``contributors`` when each contribution is a contributor's total.
 
     In order, the first that fires decides:
 
@@ -483,7 +488,7 @@ def check_sum(contributions: Sequence[Exact], rule: DisclosureRule) -> Verdict:
     if not counted.published:
         if contributors == 0:
             return counted
-        return Verdict(SMALL_COUNT, f"fewer than {rule.minimum_cell} records contribute to the sum")
+        return Verdict(SMALL_COUNT, f"fewer than {rule.minimum_cell} {unit} contribute to the sum")
     distinct = set(values)
     if len(distinct) <= 2 and distinct != {0} and distinct:
         # An all-zero sum is 0 whatever the count, so it gives no count back.
@@ -503,7 +508,7 @@ def check_sum_held(
     """
     if holding.has_negative_total(owners, values):
         return Verdict(WITHHELD, holding.NEGATIVE)
-    return check_sum(holding.contributor_totals(owners, values), rule)
+    return check_sum(holding.contributor_totals(owners, values), rule, "contributors")
 
 
 def check_mean(
@@ -555,9 +560,10 @@ def check_mean(
         encoded = [int(total) for total in holding.contributor_totals(owners, encoded)]
     # The values times their common denominator, so each check runs on integers.
     common, scaled = _on_common_scale(values)
-    verdict = check_sum(scaled, rule)
+    unit = "contributors" if owners else "records"
+    verdict = check_sum(scaled, rule, unit)
     if verdict.published:
-        verdict = check_sum(encoded, rule)
+        verdict = check_sum(encoded, rule, unit)
     if verdict.published:
         # What each value loses below its grid point, times the same common denominator.
         residues = [
@@ -565,7 +571,7 @@ def check_mean(
             for whole, units in zip(scaled, encoded, strict=True)
         ]
         if any(residues):
-            verdict = check_sum(residues, rule)
+            verdict = check_sum(residues, rule, unit)
     return verdict
 
 

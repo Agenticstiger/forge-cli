@@ -182,6 +182,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one a distorted profile already wrote, so one reader serves every tier. The same guarantees
   hold: the file is never inside the profile, and a bundle, a sealed release archive and a
   release's copied files refuse it by name and by mark.
+- **`activeDays` of a keyed parent table is checked by contributor.** When the parent table of a
+  relationship declares `policy.privacy.contributorKey`, the days each contributor is active are
+  summed first, and the dominance checks and the minimum cell read those totals. The statistic
+  names `<rule>-by-contributor`. A minimum cell checked by contributor now says that fewer than N
+  contributors (not records) contribute.
 
 ### Changed
 

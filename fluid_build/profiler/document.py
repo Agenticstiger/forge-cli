@@ -298,7 +298,7 @@ def build_document(
         "tables": {expose_id: dict(table) for expose_id, table in tables.items()},
     }
     held = holding.rule_name(rule.name)
-    if _names_rule(built["tables"], held):
+    if _names_rule([built["tables"], relationships], held):
         # a statistic checked by contributor: the same fields, applied to each contributor
         built["disclosureRules"][held] = rule.to_document()
     if references:

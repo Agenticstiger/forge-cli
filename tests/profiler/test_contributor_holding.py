@@ -329,3 +329,82 @@ def test_a_key_column_read_only_for_the_key_is_dropped_from_the_read():
     assert set(held.values) == {"amount"}
     assert held.owners is not None and held.owners.keys == (("a",), ("a",), None)
     assert runner._held(read, "dues", [], []) is read
+
+
+# -- the minimum cell names what it counts -----------------------------------------------------
+
+
+def test_a_minimum_cell_checked_by_contributor_says_contributors_not_records():
+    totals = [1, 2, 3]
+    held = disclosure.check_sum_held([("a",), ("b",), ("c",)], totals, RULE)
+    assert held.status == disclosure.SMALL_COUNT
+    assert held.reason == f"fewer than {RULE.minimum_cell} contributors contribute to the sum"
+    plain = disclosure.check_sum(totals, RULE)
+    assert plain.reason == f"fewer than {RULE.minimum_cell} records contribute to the sum"
+    values = [1, 2, 3] * 5
+    owners = [("a",), ("b",), ("c",)] * 5
+    mean = disclosure.check_mean(values, values, 16, RULE, owners)
+    assert mean.status == disclosure.SMALL_COUNT
+    assert "contributors" in mean.reason and "records" not in mean.reason
+    sparse = [1, 2, 3, *([0] * 12)]
+    unkeyed = disclosure.check_mean(sparse, sparse, 16, RULE)
+    assert "records" in unkeyed.reason and "contributors" not in unkeyed.reason
+
+
+def test_the_reason_a_grouped_cell_is_small_names_contributors_when_keyed(tmp_path):
+    rows = [each for each in _dues() if each["region"] != "west"]
+    for n in range(12):  # twelve records, three clubs
+        rows.append({"amount": str(1 + n % 7), "region": "west", "club": f"trio{n % 3}"})
+    reasons = []
+    real = disclosure.check_sum
+
+    def spy(*args, **kwargs):
+        verdict = real(*args, **kwargs)
+        reasons.append(verdict.reason)
+        return verdict
+
+    import unittest.mock as mock
+
+    with mock.patch.object(disclosure, "check_sum", spy):
+        _profile(tmp_path, rows)
+    small = [each for each in reasons if each and each.startswith("fewer than")]
+    assert small and all("contributors contribute" in each for each in small)
+
+
+# -- a key beside the distorted tier -------------------------------------------------------------
+
+
+def test_the_holding_step_runs_on_the_distorted_records_and_the_key_is_never_published(tmp_path):
+    import unittest.mock as mock
+
+    from fluid_build.profiler import confidentiality as conf
+    from tests.profiler import _gym
+    from tests.profiler.test_tier_distorted import contract, rows
+
+    built = contract(rules=("amount", "paid_on"), contributor=True)
+    # the key column is one the privacy block withholds: it is read, for the distortion and the
+    # holding step, and never published
+    built["privacy"] = {
+        "formalDpRequired": False,
+        "sensitiveColumns": [{"expose": "dues", "column": "club"}],
+    }
+    source = _gym.write(tmp_path, rows())
+    for tier in (("distorted",), ("coarse", "distorted")):
+        seen = []
+        real = disclosure.check_sum_held
+
+        def spy(owners, values, rule, _real=real, _seen=seen):
+            _seen.append((len(set(owners)), sum(values)))
+            return _real(owners, values, rule)
+
+        release = conf.Release(tier, conf.DEFAULT_COARSENING if "coarse" in tier else None)
+        with mock.patch.object(disclosure, "check_sum_held", spy):
+            result = _gym.profile(built, source, release=release)
+        _checked(result)
+        column = result.document["tables"]["dues"]["columns"]["amount"]
+        assert column["metrics"]["sum"]["disclosure"] == HELD
+        assert HELD in result.document["disclosureRules"]
+        assert b"club" not in result.canonical
+        # the undistorted records are checked first (the band), the distorted ones are released
+        assert len(seen) == 2 and seen[0][1] != seen[1][1]
+        assert seen[0][0] == seen[1][0] == 12

@@ -86,7 +86,7 @@ from typing import (
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as nodes
-from fluid_build.profiler import defaults, disclosure, sources
+from fluid_build.profiler import defaults, disclosure, holding, sources
 from fluid_build.profiler._stats import (
     DeclaredStatistic,
     EdgeDecision,
@@ -1154,14 +1154,19 @@ def _count_metric(
     verdict: disclosure.Verdict,
     shown: int,
     behind: int,
+    named: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """A ``count/1`` metric as the document spells it: withheld when *verdict* does not publish."""
+    """A ``count/1`` metric as the document spells it: withheld when *verdict* does not publish.
+
+    *named* is the name of the rule the check was made under, when it is not the rule's own (a
+    check by contributor).
+    """
     metric = next(each for each in backend.metrics() if each.name == "count")
     entry: Dict[str, Any] = {
         "definition": metric.identifier,
         "status": verdict.status,
         "sampleSize": disclosure.sample_size(behind, rule),
-        "disclosure": rule.name,
+        "disclosure": rule.name if named is None else named,
     }
     if verdict.published:
         entry.update(metric.spell(shown))
@@ -1523,7 +1528,13 @@ def _exposure_entry(
         "start": start,
         **({"end": end} if end is not None else {}),
         "children": _children_metric(stage.backend, stage.rule, stage.tallies[0], children),
-        "activeDays": _days_metric(stage.backend, stage.rule, stage.tallies[0], days),
+        "activeDays": _days_metric(
+            stage.backend,
+            stage.rule,
+            stage.tallies[0],
+            days,
+            stage.by_expose[sides.parent][1].owners,
+        ),
         "window": {"start": str(window[0]), "end": str(window[1])},
     }
 
@@ -1597,6 +1608,7 @@ def _days_metric(
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
     days: Mapping[int, int],
+    owners: Optional[holding.Owners] = None,
 ) -> Dict[str, Any]:
     """``activeDays``: a sum over the parents with a start, so the count of them and the sum rule.
 
@@ -1605,15 +1617,30 @@ def _days_metric(
     of the sum. No other lifetime of the parent table publishes its days beside it
     (:func:`choose_lifetimes`), so no difference of two of them is left to check. The sum is
     exact, as a ``sum`` metric is.
+
+    With *owners*, the parent table's contributors by row, the days are summed per contributor
+    first and the dominance checks and the minimum cell read those totals (the holding step,
+    :mod:`fluid_build.profiler.holding`); the rule is then named ``<rule>-by-contributor``.
     """
     parents = len(days)
+    held = owners is not None and len(owners.keys) > max(days, default=-1)
     verdict = disclosure.check_count(parents, rule)
     if verdict.published:
         verdict = disclosure.check_rounding(parents, rule)
     if verdict.published:
-        verdict = disclosure.check_sum([Fraction(each) for each in days.values()], rule)
+        if held and owners is not None:
+            verdict = disclosure.check_sum_held(
+                [owners.keys[row] for row in days],
+                [Fraction(each) for each in days.values()],
+                rule,
+            )
+        else:
+            verdict = disclosure.check_sum([Fraction(each) for each in days.values()], rule)
     total = sum(days.values())
-    return _count_metric(backend, rule, tally, total, verdict, total, parents)
+    return _count_metric(
+        backend, rule, tally, total, verdict, total, parents,
+        holding.rule_name(rule.name) if held else None,
+    )  # fmt: skip
 
 
 # ---------------------------------------------------------------------------
