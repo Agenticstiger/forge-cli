@@ -337,7 +337,13 @@ class _Audit:
         monkeypatch.setattr(sources, "read_columns", self._read)
 
     def _read(
-        self, source: str, names: Sequence[str], *, table: Any = None, cwd: Any = None
+        self,
+        source: str,
+        names: Sequence[str],
+        *,
+        table: Any = None,
+        cwd: Any = None,
+        scales: Any = None,
     ) -> Any:
         rows: List[Dict[str, Any]] = []
         for member, chain in enumerate(self.current["world"]):

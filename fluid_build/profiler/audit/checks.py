@@ -248,6 +248,8 @@ def _category(value: Any) -> str:
     are one level. Raises :class:`UnicodeEncodeError` for text that cannot be stored."""
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, Decimal):  # a fraction is no category; fluid profile refuses it too
+        raise ValueError
     text = str(value)
     text.encode("utf-8")
     return unicodedata.normalize("NFC", text)

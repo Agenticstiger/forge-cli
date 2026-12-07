@@ -149,7 +149,7 @@ def _audit(
     (expose,) = [e["exposeId"] for e in contract["exposes"]]
     current: Dict[str, Tuple[Row, ...]] = {}
 
-    def read_columns(source, names, *, table=None, cwd=None):
+    def read_columns(source, names, *, table=None, cwd=None, scales=None):
         world = current["world"]
         return sources.SourceColumns(
             description="world",
@@ -297,7 +297,7 @@ RELATIONSHIP_CONTRACT: Mapping[str, Any] = {
 def _read_parents_and_children(monkeypatch: pytest.MonkeyPatch, current: Dict[str, Any]) -> None:
     """Have every read return ``current["counts"]``'s parents and their children."""
 
-    def read_columns(source, names, *, table=None, cwd=None):
+    def read_columns(source, names, *, table=None, cwd=None, scales=None):
         counts = current["counts"]
         if source == "org":
             values = [f"p{n}" for n in range(len(counts))]

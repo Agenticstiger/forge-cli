@@ -100,6 +100,16 @@ def test_a_value_that_is_no_number_is_refused_with_its_column_and_row_never_its_
     assert "mulch-77" not in message
 
 
+def test_a_fraction_in_a_category_column_is_refused_as_a_profile_refuses_it():
+    from decimal import Decimal
+
+    read = SimpleNamespace(row_count=2, values={"bed": ["north", Decimal("12.50")]})
+    with pytest.raises(AuditRefused) as raised:
+        checks.prepare_table("source", read, [BED])
+    assert "bed" in str(raised.value) and "row 2" in str(raised.value)
+    assert "12.50" not in str(raised.value)
+
+
 def test_a_value_that_is_no_instant_is_refused():
     read = SimpleNamespace(row_count=1, values={"planted": ["not-a-day-4411"]})
     with pytest.raises(AuditRefused) as raised:
