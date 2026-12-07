@@ -102,8 +102,10 @@ def test_a_column_with_no_type_lists_only_what_the_contract_adds():
 
 def test_a_column_reads_its_levels_once_however_often_it_is_asked():
     column = _column("enum('a', 'b')", enum=("b", "z"))
-    assert column.levels is column.levels
-    assert column.level_set is column.level_set
+    levels = column.levels
+    level_set = column.level_set
+    assert column.levels is levels
+    assert column.level_set is level_set
     assert column.level_set == frozenset(("a", "b", "z"))
 
 
