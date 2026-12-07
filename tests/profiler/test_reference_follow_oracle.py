@@ -259,7 +259,13 @@ class _Audit:
         monkeypatch.setattr(sources, "read_columns", self._read)
 
     def _read(
-        self, source: str, names: Sequence[str], *, table: Any = None, cwd: Any = None
+        self,
+        source: str,
+        names: Sequence[str],
+        *,
+        table: Any = None,
+        cwd: Any = None,
+        scales: Any = None,
     ) -> Any:
         if source == "branch":
             values = {"branch_id": self.keys, "city": [f"town {key}" for key in self.keys]}

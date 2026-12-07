@@ -27,7 +27,7 @@ import pytest
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql._render import duckdb_column
-from fluid_build.fluid_sql._types import Model
+from fluid_build.fluid_sql._types import Column, Model, column_type
 from fluid_build.fluid_sql._vectors import build_models, decode, load_vectors
 from fluid_build.providers._sql_safety import quote_identifier_for
 
@@ -151,6 +151,8 @@ _WIDE = {
     "n": "decimal(18,2)",
     "m": "decimal(10,2)",
     "q": "bigint",
+    "w": "decimal(38,18)",
+    "r": "decimal(5,4)",
 }
 
 
@@ -175,11 +177,42 @@ _WIDE = {
             Fraction("7.25"),
         ),
         ("ROUND(n, 38, 'HALF_TO_EVEN')", fs.VALUE, {"n": "12.35"}, Fraction("12.35")),
+        # ROUND(x, 38) is of scale 38 and holds the digits x does: the cast keeps what the value
+        # holds, so a value of 1 or more still fits where DECIMAL(38, 38) holds none.
+        ("ROUND(n, 38) = n", fs.PREDICATE, {"n": "1.25"}, True),
+        ("ROUND(n, 38) = n", fs.PREDICATE, {"n": "9999999999999999.99"}, True),
+        ("COALESCE(ROUND(n, 38), n)", fs.VALUE, {"n": "1.25"}, Fraction("1.25")),
+        (
+            "CASE WHEN q > 1 THEN ROUND(n, 38) ELSE m END",
+            fs.VALUE,
+            {"n": "1.25", "m": "7.25", "q": "3"},
+            Fraction("1.25"),
+        ),
+        ("ROUND(n, 38) BETWEEN 1 AND 2", fs.PREDICATE, {"n": "1.25"}, True),
+        ("ROUND(n, 38) IN (1.25, 2)", fs.PREDICATE, {"n": "1.25"}, True),
+        ("ROUND(n, 38) IS NOT DISTINCT FROM n", fs.PREDICATE, {"n": "1.25"}, True),
+        ("ROUND(n * 1.5, 38) = n * 1.5", fs.PREDICATE, {"n": "1.25"}, True),
+        ("ROUND(ROUND(n, 38), 38) = n", fs.PREDICATE, {"n": "1.25"}, True),
+        ("ROUND(n, 38) / 4 = 0.3125", fs.PREDICATE, {"n": "1.25"}, True),
+        (
+            "COALESCE(ROUND(n * r, 38), r)",
+            fs.VALUE,
+            {"n": "10.00", "r": "0.1900"},
+            Fraction(19, 10),
+        ),
+        # Two wide declared decimals still compare at the larger scale, exactly: nothing is
+        # rounded to make their widths fit.
+        ("a = w", fs.PREDICATE, {"a": "1.00", "w": "1.000000000000000001"}, False),
+        ("a < w", fs.PREDICATE, {"a": "1.00", "w": "1.000000000000000001"}, True),
+        (
+            "COALESCE(a, w)",
+            fs.VALUE,
+            {"a": None, "w": "1.000000000000000001"},
+            Fraction(10**18 + 1, 10**18),
+        ),
     ],
 )
 def test_wide_decimals_keep_their_scale(text, site, row, expected, connection) -> None:
-    from fluid_build.fluid_sql._types import Column, column_type
-
     model = Model("wide", {name: Column(name, t, column_type(t)) for name, t in _WIDE.items()})
     tree = fs.parse(text)
     checked = fs.check(tree, model, site)
@@ -194,3 +227,15 @@ def test_wide_decimals_keep_their_scale(text, site, row, expected, connection) -
     assert got == expected, rendered
     decoded = {k: (None if v is None else Fraction(v)) for k, v in row.items()}
     assert fs.evaluate(tree, decoded, predicate=site == fs.PREDICATE) == expected
+
+
+def test_operands_no_decimal_of_38_digits_holds_together_raise_instead_of_rounding(connection):
+    """A decimal(38,38) holds no value of 1 or more, so no common type keeps it exactly beside
+    the literal 1. The engine raises rather than compare a rounded value: never a wrong verdict."""
+    model = Model("m", {"d": Column("d", "decimal(38,38)", column_type("decimal(38,38)"))})
+    tree = fs.parse("d = 1")
+    checked = fs.check(tree, model, fs.PREDICATE)
+    rendered = fs.render_duckdb(tree, checked, duckdb_column("t"), predicate=True)
+    sql = f'SELECT {rendered} FROM (SELECT CAST(? AS DECIMAL(38, 38)) AS "d") AS "t"'
+    with pytest.raises(duckdb.ConversionException):
+        connection.execute(sql, ["0.5"])

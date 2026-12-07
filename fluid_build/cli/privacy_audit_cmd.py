@@ -509,7 +509,12 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         names = [column.name for column in columns]
         for role, location in located.items():
             try:
-                read = sources.read_columns(location, names, table=tables.get(role))
+                read = sources.read_columns(
+                    location,
+                    names,
+                    table=tables.get(role),
+                    scales=runner.column_scales(contract, expose_id),
+                )
             except sources.SourceError as exc:
                 raise sources.SourceError(f"the {checks._role(role)} records: {exc}") from None
             prepared[role] = checks.prepare_table(role, read, columns)

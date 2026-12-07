@@ -336,7 +336,9 @@ class ContractValidator:
 
         # Initialize report
         contract_id = self.contract.get("id", "unknown")
-        contract_version = self.contract.get("version", "0.0.0")
+        from ..util.contract import get_contract_version
+
+        contract_version = get_contract_version(self.contract) or "0.0.0"
 
         self.report = ValidationReport(
             contract_path=str(self.contract_path),

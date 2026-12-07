@@ -12,6 +12,7 @@ import pytest
 
 from fluid_build.util.column_type import (
     read_enum_list,
+    read_type_enum_levels,
     split_param_list,
     split_type_params,
     write_enum_list,
@@ -166,3 +167,81 @@ def test_any_list_without_a_control_character_reads_back():
             "".join(rng.choices(alphabet, k=rng.randint(0, 5))) for _ in range(rng.randint(1, 4))
         ]
         assert read_enum_list(write_enum_list(values)) == values, values
+
+
+@pytest.mark.parametrize(
+    "declared, expected",
+    [
+        ("enum('a (b)', 'c, d', 'O''Brien')", ("a (b)", "c, d", "O'Brien")),
+        ("enum('IE', 'GB')", ("IE", "GB")),
+        ("Enum('IE', 'GB')", ("IE", "GB")),
+        ("ENUM( 'x'  ,'y' )", ("x", "y")),
+        ('enum("say ""hi""", "a, b")', ('say "hi"', "a, b")),
+        # A level keeps the text as written: its case and the spaces inside it.
+        ("enum('a  B', ' c')", ("a  B", " c")),
+        ("enum('')", ("",)),
+        # An unquoted level is a word list, as the 0.7.7 type pattern writes it.
+        ("enum(gold, in review)", ("gold", "in review")),
+        ("enum(a-b_c 1, 'x')", ("a-b_c 1", "x")),
+        ("enum('a', 'a')", ("a", "a")),
+    ],
+)
+def test_read_type_enum_levels(declared, expected):
+    assert read_type_enum_levels(declared) == expected
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        # Not an enum, or an enum that lists nothing.
+        "string",
+        "varchar(10)",
+        "decimal(5,2)",
+        "enum",
+        "enum()",
+        "enum(  )",
+        # A list the 0.7.7 grammar refuses names no level: the schema reports it, not the lint.
+        "enum('a' 'b')",
+        "enum('a', )",
+        "enum(, 'a')",
+        "enum(a b!)",
+        "enum('a" + TAB + "b')",
+        "enum('a'",
+        "enum('a', 'b') extra",
+        "enum(enum('a'))",
+        "xenum('a')",
+        "enum ('a') (b)",
+        "",
+        None,
+        42,
+    ],
+)
+def test_a_type_that_lists_no_enum_level_reads_as_none(declared):
+    assert read_type_enum_levels(declared) == ()
+
+
+def test_an_enum_type_may_hold_a_space_before_the_list():
+    assert read_type_enum_levels("enum ('a', 'b')") == ("a", "b")
+
+
+def test_read_type_enum_levels_reads_each_level_back_from_what_write_enum_list_wrote():
+    rng = random.Random(20261206)
+    alphabet = ("a", "B", " ", ",", "(", ")", "'", '"', "-", "|")
+    for _ in range(5000):
+        values = [
+            "".join(rng.choices(alphabet, k=rng.randint(0, 5))) for _ in range(rng.randint(1, 4))
+        ]
+        quoted = "enum(" + ", ".join("'" + v.replace("'", "''") + "'" for v in values) + ")"
+        assert read_type_enum_levels(quoted) == tuple(values), values
+
+
+def test_a_hostile_enum_type_reads_in_linear_time():
+    started = time.perf_counter()
+    for text in (
+        "enum(" + "'a'," * 20000 + "'z')",
+        "enum(" + "'" * 40001 + ")",
+        "enum(" + "a " * 20000 + ")",
+        "enum('" + "a''" * 20000 + "')",
+    ):
+        read_type_enum_levels(text)
+    assert time.perf_counter() - started < 2.0

@@ -354,10 +354,12 @@ def _build_facts(run: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
 
 def _contract_facts(contract: Mapping[str, Any]) -> Dict[str, Any]:
     """Identity facts only: nothing from the contract's body beyond its id and versions."""
+    from ..util.contract import get_contract_version
+
     facts: Dict[str, Any] = {
         "product_id": contract.get("id"),
         "product_name": contract.get("name"),
-        "contract_version": contract.get("version"),
+        "contract_version": get_contract_version(contract),
         "fluid_version": contract.get("fluidVersion"),
     }
     try:

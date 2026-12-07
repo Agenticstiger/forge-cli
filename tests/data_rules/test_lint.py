@@ -614,6 +614,54 @@ def test_a_literal_outside_a_quoted_enum_list_names_each_value_once():
     assert "kind's values ('base_fee', 'usage', 'fee, late')" in finding.text
 
 
+def _enum_typed_kind(contract: Dict[str, Any], declared: str, rules: bool = False) -> None:
+    """Declare invoice_lines.kind with an ``enum(...)`` type, and leave off its enum rule."""
+    column = _column(contract, "invoice_lines", "kind")
+    column["type"] = declared
+    if not rules:
+        column.pop("validationRules", None)
+
+
+def test_a_literal_outside_the_enum_type_of_a_column_is_refused():
+    """RFC 2.3: the levels an ``enum(...)`` type lists close the column, as an enum rule does."""
+    contract = _contract()
+    _enum_typed_kind(contract, "enum('base_fee', 'usage', 'fee, late', 'a (b)')")
+    check = _invariant(contract, "invoices", "billed_base_fee_from_lines")["aggregate"]
+    check["filter"] = "kind = 'a(b)'"
+    finding = _only(_lint(contract))
+    _expect(finding, "error", "/exposes/0/contract/invariants/2/aggregate/filter", "'a(b)'")
+    assert "kind's values ('base_fee', 'usage', 'fee, late', 'a (b)')" in finding.text
+    assert finding.fix == "use one of the column's enum values"
+
+
+def test_a_literal_the_enum_type_lists_is_accepted_whatever_it_holds():
+    contract = _contract()
+    _enum_typed_kind(contract, "ENUM('base_fee', 'usage', 'fee, late', 'O''Brien', 'a (b)')")
+    check = _invariant(contract, "invoices", "billed_base_fee_from_lines")["aggregate"]
+    check["filter"] = "kind IN ('base_fee', 'fee, late', 'O''Brien', 'a (b)')"
+    assert _errors(contract) == []
+
+
+def test_a_literal_either_the_type_or_the_rule_lists_is_accepted():
+    contract = _contract()
+    _enum_typed_kind(contract, "enum('base_fee', 'late')", rules=True)
+    check = _invariant(contract, "invoices", "billed_base_fee_from_lines")["aggregate"]
+    check["filter"] = "kind IN ('base_fee', 'usage', 'late')"
+    assert _errors(contract) == []
+    check["filter"] = "kind = 'other'"
+    finding = _only(_lint(contract))
+    assert "kind's values (base_fee, usage, late)" in finding.text
+
+
+def test_an_enum_type_that_lists_nothing_readable_refuses_no_literal():
+    contract = _contract()
+    check = _invariant(contract, "invoices", "billed_base_fee_from_lines")["aggregate"]
+    check["filter"] = "kind = 'anything'"
+    for declared in ("enum()", "enum('a' 'b')", "enum('a', )"):
+        _enum_typed_kind(contract, declared)
+        assert _errors(contract) == [], declared
+
+
 def test_null_literal_as_a_comparison_operand():
     contract = _contract()
     _invariant(contract, "invoices", "due_after_issue")["check"] = "NULL = NULL"
