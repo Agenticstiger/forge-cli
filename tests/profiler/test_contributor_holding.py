@@ -374,8 +374,14 @@ def test_the_reason_a_grouped_cell_is_small_names_contributors_when_keyed(tmp_pa
 # -- a key beside the distorted tier -------------------------------------------------------------
 
 
-def test_the_holding_step_runs_on_the_distorted_records_and_the_key_is_never_published(tmp_path):
+def test_the_holding_step_runs_on_the_distorted_records_and_the_key_is_never_published(
+    tmp_path, monkeypatch
+):
     import unittest.mock as mock
+
+    # the distortion's own secret, set here: the test does not lean on another module's fixture
+    secret = "gym-profile-secret-0123456789abcdef-0123456789"  # pragma: allowlist secret
+    monkeypatch.setenv("FLUID_DISTORTION_SECRET", secret)
 
     from fluid_build.profiler import confidentiality as conf
     from tests.profiler import _gym
@@ -408,3 +414,93 @@ def test_the_holding_step_runs_on_the_distorted_records_and_the_key_is_never_pub
         # the undistorted records are checked first (the band), the distorted ones are released
         assert len(seen) == 2 and seen[0][1] != seen[1][1]
         assert seen[0][0] == seen[1][0] == 12
+
+
+# -- a key only ever makes the checks stricter ----------------------------------------------------
+
+
+def _late_rows() -> List[Dict[str, Any]]:
+    """A 0/1 column: 40 clubs, club n pays n % 7 + 3 dues, the first (n % 4) of them late."""
+    rows = []
+    for n in range(40):
+        for m in range(n % 7 + 3):
+            rows.append({"fee": "1" if m < n % 4 else "0", "club": f"c{n:02d}"})
+    rows.append({"fee": "1", "club": "c00"})
+    rows.append({"fee": "0", "club": "c01"})
+    return rows
+
+
+def test_a_two_valued_column_is_withheld_with_a_key_as_without_one(tmp_path):
+    rows = _late_rows()
+    plain = _fee_column(_fees(rows, key=False, tmp_path=tmp_path))
+    held = _fee_column(_fees(rows, tmp_path=tmp_path))
+    assert plain["metrics"]["sum"]["status"] == "C"
+    assert held["metrics"]["sum"]["status"] == "C"
+    (mean,) = [each for each in held["statistics"] if each["definition"] == "mean/1"]
+    assert mean["groups"][0]["status"] == "C"
+    assert "value" not in held["metrics"]["sum"]
+
+
+def test_a_grouped_mean_of_a_two_valued_column_is_withheld_with_a_key(tmp_path):
+    rows = []
+    for region in ("north", "south", "west"):
+        for club in range(16):
+            for due in range(club % 5 + 3):
+                rows.append(
+                    {
+                        "amount": "1" if due < club % 4 else "0",
+                        "region": region,
+                        "club": f"club{club:02d}",
+                    }
+                )
+    plain = _profile(tmp_path, rows, key=None)
+    held = _profile(tmp_path, rows)
+    for region in ("north", "south", "west"):
+        assert _group(_entry(plain, "amount"), region)["status"] == "C"
+        assert _group(_entry(held, "amount"), region)["status"] == "C"
+    _checked(held)
+
+
+# -- the review of the groups a negative total names ----------------------------------------------
+
+
+def test_a_negative_total_in_a_group_the_profile_withholds_is_not_named(tmp_path):
+    rows = _dues(dominated=False)
+    rows = [each for each in rows if each["region"] != "south"]
+    rows += [{"amount": "-5", "region": "south", "club": "club00"} for _ in range(3)]
+    result = _profile(tmp_path, rows)
+    assert _group(_entry(result, "amount"), "south")["status"] == "A"
+    assert not [each for each in result.not_measured if "total is negative" in each[1]]
+
+
+# -- a mismatch between the owners and the read is an internal error ------------------------------
+
+
+def test_owners_that_do_not_pair_with_the_read_are_an_internal_error():
+    from fluid_build.profiler import holding, runner
+
+    owners = holding.Owners("dues", (("a",), ("b",)))
+    with pytest.raises(AssertionError):
+        runner._present_owners([1, 2, 3], owners)
+    assert runner._present_owners([1, None], owners) == [("a",)]
+
+
+def test_active_days_owners_shorter_than_the_rows_are_an_internal_error():
+    from collections import Counter
+
+    from fluid_build.profiler import dates, holding
+
+    owners = holding.Owners("members", (("a",), ("b",)))
+    with pytest.raises(AssertionError):
+        dates._days_metric(_stats.load_backend(), RULE, Counter(), {0: 3, 5: 4}, owners)
+
+
+# -- the reasons say what the check reads ---------------------------------------------------------
+
+
+def test_a_dominance_reason_under_a_key_says_contributors():
+    owners = [("big",)] * 30 + [(f"small{n}",) for n in range(12)]
+    values = [8 + n % 5 for n in range(30)] + [1 + n % 5 for n in range(12)]
+    verdict = disclosure.check_sum_held(owners, values, RULE)
+    assert not verdict.published
+    assert "contributor" in verdict.reason and "record" not in verdict.reason

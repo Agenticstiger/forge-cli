@@ -169,8 +169,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<rule>-by-contributor` in its `disclosure` field, and `disclosureRules` carries it with the
   same fields. A contributor whose total is negative withholds the statistic (`C`), named under
   Not measured; a key that names a column the table does not declare is refused before any record
-  is read. The key columns are read and never published. A table without a key writes the bytes
-  it wrote before.
+  is read. The key columns are read and never published. A key only adds strictness: records
+  that hold at most two values (or share one residue) still withhold a sum or a mean as without a
+  key, and a negative total is named only for a statistic the profile would otherwise release. A
+  table without a key writes the bytes it wrote before.
 - **The review file is written on every release tier.** A coarse or a distorted profile (and a
   request that makes the release either) writes `<profile name>.inside-review.json` beside it, and
   a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all

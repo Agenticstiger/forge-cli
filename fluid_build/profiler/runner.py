@@ -601,8 +601,10 @@ def _present_owners(
     read: Sequence[Any], owners: Optional[holding.Owners]
 ) -> Optional[List[holding.Key]]:
     """The contributors of the records of *read* that hold a value, or ``None`` with no key."""
-    if owners is None or len(owners.keys) != len(read):
+    if owners is None:
         return None
+    if len(owners.keys) != len(read):
+        raise AssertionError("each record of a keyed table has one contributor")
     return [key for key, value in zip(owners.keys, read, strict=True) if value is not None]
 
 
@@ -1272,9 +1274,10 @@ def profile_exposes(
     """Profile each of *exposes* of *contract*, each from its own source, into one document.
 
     With *review* the result's ``distances`` holds, for each statistic of a sensitive column the
-    profile releases, how far it lies from the same records measured before the tier changed them
-    (:mod:`fluid_build.profiler.review`): a coarse release reads its records once and measures them
-    twice, and a full release lies no distance away.
+    profile releases, how far it lies from the same records measured exactly (no rounding of a
+    count, nothing merged or folded; :mod:`fluid_build.profiler.review`): a full or coarse release
+    reads its records once and measures them twice, so a count rounded to the base shows its
+    distance on every tier.
 
     With a *release* the document holds a ``confidentiality`` block (format 1-7-0), a coarse
     release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`)
@@ -4735,7 +4738,11 @@ def _declare_statistics(
             share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
-        if read.owners is not None and statistic.kind == "mean" and _held_negative(measured):
+        if (
+            read.owners is not None
+            and statistic.kind == "mean"
+            and _held_negative(statistic, measured, rule, fractional_bits)
+        ):
             read.owners.note(statistic.description)
     return left_out
 
@@ -4825,7 +4832,9 @@ def _statistic_rows(
     ]
     for position in statistic.outside or ():
         found[position][statistic.column] = None
-    if read.owners is not None and len(read.owners.keys) == len(found):
+    if read.owners is not None:
+        if len(read.owners.keys) != len(found):
+            raise AssertionError("each record of a keyed table has one contributor")
         for row, owner in zip(found, read.owners.keys, strict=True):
             row[holding.ROW_KEY] = owner
     return found
@@ -5369,11 +5378,20 @@ def _check_group(
     raise AssertionError(f"no disclosure rule for declared statistic {statistic.identifier!r}")
 
 
-def _held_negative(measured: MeasuredStatistic) -> bool:
-    """Whether a contributor's total in any group of a mean (or the rows left out) is below zero."""
-    groups = [*measured.groups, *([measured.left_out] if measured.left_out is not None else [])]
+def _held_negative(
+    statistic: DeclaredStatistic,
+    measured: MeasuredStatistic,
+    rule: disclosure.DisclosureRule,
+    fractional_bits: int,
+) -> bool:
+    """Whether a contributor's total withholds a group of a mean the profile would release.
+
+    A group a count rule withholds first (too few records) and the rows no group holds are not
+    asked: only a group whose own check reaches the totals can be withheld for a negative one.
+    """
     return any(
-        group.owners and holding.has_negative_total(group.owners, group.values) for group in groups
+        _check_group(statistic, group, rule, fractional_bits)[0].reason == holding.NEGATIVE
+        for group in measured.groups
     )
 
 

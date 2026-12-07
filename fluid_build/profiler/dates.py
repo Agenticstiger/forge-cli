@@ -1623,7 +1623,9 @@ def _days_metric(
     :mod:`fluid_build.profiler.holding`); the rule is then named ``<rule>-by-contributor``.
     """
     parents = len(days)
-    held = owners is not None and len(owners.keys) > max(days, default=-1)
+    held = owners is not None
+    if owners is not None and len(owners.keys) <= max(days, default=-1):
+        raise AssertionError("each parent row of a keyed table has one contributor")
     verdict = disclosure.check_count(parents, rule)
     if verdict.published:
         verdict = disclosure.check_rounding(parents, rule)
