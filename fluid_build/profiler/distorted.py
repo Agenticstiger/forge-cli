@@ -558,7 +558,10 @@ class Distorter:
         db_types = [duckdb_type(types[name], f"{expose_id}.{name}") for name in names]
         columns = ", ".join(
             [f'"{_ROW}" BIGINT']
-            + [f'"{name}" {kind}' for name, kind in zip(names, db_types, strict=True)]
+            + [
+                f"{sources._quote_ident(name)} {kind}"
+                for name, kind in zip(names, db_types, strict=True)
+            ]
         )
         con.execute(f'CREATE TEMP TABLE "{table}" ({columns})')
         width = len(names) + 1

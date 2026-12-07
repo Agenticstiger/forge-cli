@@ -306,6 +306,49 @@ def _moved_records(tmp_path, built, data):
     return read[0], moved[0]
 
 
+def _plan_closes(tmp_path, monkeypatch, *, break_a_value):
+    """Run the move of the dues and say how many tables the plan held when it was closed."""
+    from fluid_build.profiler.runner import ExposeSource, _ExactReads, _MovedReads
+
+    exact = _ExactReads()
+    exact.check(contract(), ["dues"])
+    names = [["amount", "paid_on", "club", "region"]]
+    exposes = [ExposeSource("dues", _gym.write(tmp_path, rows()))]
+    exact.read(exposes, names, tmp_path)
+    if break_a_value:
+        exact.records["dues"].values["amount"][3] = "not a number"
+    plan = exact.prepared.plan
+    held = []
+    real = plan.close
+
+    def close(con):
+        held.append(len(plan._created))
+        real(con)
+
+    monkeypatch.setattr(plan, "close", close)
+    try:
+        _MovedReads(exact).read(exposes, names, tmp_path)
+    except ProfileError:
+        pass
+    except distorted.DistortedRefused:
+        pass
+    return held, plan
+
+
+def test_the_plan_is_closed_after_a_move_and_leaves_no_table_on_the_connection(
+    tmp_path, monkeypatch
+):
+    held, plan = _plan_closes(tmp_path, monkeypatch, break_a_value=False)
+    assert held and held[0] > 0
+    assert plan._created == []
+
+
+def test_the_plan_is_closed_when_a_record_cannot_be_read(tmp_path, monkeypatch):
+    held, plan = _plan_closes(tmp_path, monkeypatch, break_a_value=True)
+    assert len(held) == 1
+    assert plan._created == []
+
+
 def test_a_scaled_amount_never_equals_its_measured_one_except_zero(tmp_path):
     data = rows()
     data[5]["amount"] = "0.00"
@@ -378,6 +421,51 @@ def test_shift_and_permute_columns_move_and_keep_their_type(tmp_path):
     assert moved.values["paid_on"] != exact.values["paid_on"]
     assert sorted(set(moved.values["club"])) == sorted(set(exact.values["club"]))
     assert moved.values["club"] != exact.values["club"]
+
+
+def test_a_column_name_with_a_quote_is_loaded_and_read_back_whole():
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    odd = 'amount "gross"'
+    built = {
+        "exposes": [
+            {
+                "exposeId": "dues",
+                "contract": {
+                    "schema": [{"name": odd, "type": "int"}, {"name": "x", "type": "int"}]
+                },
+            }
+        ]
+    }
+    prepared = distorted.Prepared(plan=None, order=(), reads={}, transforms=(), scaled=frozenset())
+    mover = distorted.Distorter(built, prepared)
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
+    try:
+        read = sources.SourceColumns("dues", 2, {odd: [1, 2], "x": [3, 4]})
+        mover._load(con, "t", "dues", read)
+        con.execute("CREATE TEMP VIEW v AS SELECT * FROM t")
+        found = mover._fetch(con, "v", "dues", [odd, "x"])
+    finally:
+        con.close()
+    assert found.values[odd] == [1, 2]
+    assert found.values["x"] == [3, 4]
+
+
+def test_a_column_name_with_a_control_character_is_refused_by_name_not_by_value():
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    built = {
+        "exposes": [{"exposeId": "dues", "contract": {"schema": [{"name": "a\nb", "type": "int"}]}}]
+    }
+    prepared = distorted.Prepared(plan=None, order=(), reads={}, transforms=(), scaled=frozenset())
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
+    try:
+        with pytest.raises(sources.SourceError):
+            distorted.Distorter(built, prepared)._load(
+                con, "t", "dues", sources.SourceColumns("dues", 1, {"a\nb": [1]})
+            )
+    finally:
+        con.close()
 
 
 # -- the bands -----------------------------------------------------------------------------------
