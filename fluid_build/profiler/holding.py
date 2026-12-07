@@ -172,6 +172,9 @@ class Owners:
     table: str
     keys: Tuple[Key, ...]
     negatives: Set[str] = field(default_factory=set)
+    #: When the table opts in to cell perturbation: each record's group of the grouping the
+    #: contract names (the values of its columns, or ``None`` when one is null), never published.
+    groups: Optional[Tuple[Key, ...]] = None
     #: Statistics released as the checks leave them, with why a cell perturbation did not apply.
     declined: Dict[str, str] = field(default_factory=dict)
 

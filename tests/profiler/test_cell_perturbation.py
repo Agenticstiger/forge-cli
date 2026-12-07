@@ -14,7 +14,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections import defaultdict
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -24,6 +26,7 @@ import pytest
 from fluid_build.distortion import _cells
 from fluid_build.profiler import (
     _stats,
+    calendars,
     confidentiality,
     disclosure,
     distorted,
@@ -40,14 +43,15 @@ pytestmark = pytest.mark.unit
 EXPOSE = "dues"
 TWO_SOURCES = {"secretEnv": "A_KEY", "secretKeyring": "an-entry"}  # pragma: allowlist secret
 LOWER_ENV = {"secretEnv": "lower"}  # pragma: allowlist secret
+OTHER_ENV = "OTHER_SUMS_SECRET"  # pragma: allowlist secret
 SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret (a variable name)
 _ABSOLUTE = {"type": "absolute", "value": "5"}
 GRID = 2**16
 RULE = disclosure.ACRO_DEFAULT
 P = RULE.p
 
-REGIONS = ("harbor", "hill", "lake", "meadow", "orchard", "park", "quay", "ridge")
-DOMINATED = ("harbor", "hill", "lake")
+REGIONS = ("harbor", "hill", "grove", "meadow", "orchard", "park", "quay", "ridge")
+DOMINATED = ("harbor", "hill", "grove")
 
 
 @pytest.fixture(autouse=True)
@@ -75,8 +79,13 @@ def contract(
     masking: Optional[List[Dict[str, Any]]] = None,
     sensitivity: Optional[str] = "confidential",
     top: Optional[Dict[str, Any]] = None,
+    group_by: Optional[Sequence[str]] = ("region",),
+    amount_type: str = "decimal(10,2)",
+    amount_rules: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    amount: Dict[str, Any] = {"name": "amount", "type": "decimal(10,2)"}
+    amount: Dict[str, Any] = {"name": "amount", "type": amount_type}
+    if amount_rules is not None:
+        amount["validationRules"] = amount_rules
     if sensitivity is not None:
         amount["sensitivity"] = sensitivity
     privacy: Dict[str, Any] = {}
@@ -86,8 +95,12 @@ def contract(
         privacy["sensitiveSums"] = "perturb"
     if sums is not None:
         privacy["sensitiveSums"] = sums
-    if perturbation is not None:
-        privacy["perturbation"] = perturbation
+    if perturbation is not None or privacy.get("sensitiveSums") == "perturb":
+        named: Dict[str, Any] = {}
+        if privacy.get("sensitiveSums") == "perturb" and group_by is not None:
+            named["groupBy"] = list(group_by)
+        named.update(perturbation or {})
+        privacy["perturbation"] = named
     if masking is not None:
         privacy["masking"] = masking
     built: Dict[str, Any] = {
@@ -106,6 +119,7 @@ def contract(
                         {"name": "region", "type": "string"},
                         {"name": "club", "type": "string"},
                         {"name": "term", "type": "string"},
+                        {"name": "zone", "type": "string"},
                     ]
                 },
                 "policy": {"privacy": privacy},
@@ -117,23 +131,56 @@ def contract(
     return built
 
 
-def block(regions: Sequence[str] = REGIONS, groupings: Sequence[str] = ("region",)) -> BundleBlock:
+ZONES = {
+    "harbor": "z1",
+    "meadow": "z1",
+    "hill": "z2",
+    "orchard": "z2",
+    "grove": "z3",
+    "park": "z3",
+    "quay": "z4",
+    "ridge": "z4",
+}
+_TOLERANCE = {"type": "distance", "measure": "totalVariation", "max": "0.1"}
+
+
+def block(
+    levels: Optional[Dict[str, Sequence[str]]] = None,
+    groupings: Sequence[str] = ("region",),
+    histogram: Optional[str] = None,
+) -> BundleBlock:
+    declared = {
+        "region": REGIONS,
+        "zone": sorted(set(ZONES.values())),
+        "term": ("spring", "summer"),
+        **(levels or {}),
+    }
     columns: Dict[str, Any] = {
         "amount": {"range": {"min": "-1000", "max": "1000"}, "null": "exclude"},
         "region": {
-            "support": {"values": sorted(regions)},
+            "support": {"values": sorted(declared["region"])},
             "maxCardinality": 16,
+            "null": "fail",
+        },
+        "zone": {
+            "support": {"values": sorted(declared["zone"])},
+            "maxCardinality": 8,
             "null": "fail",
         },
         "term": {"support": {"values": ["spring", "summer"]}, "maxCardinality": 2, "null": "fail"},
     }
+    properties: List[Dict[str, Any]] = [
+        {"property": "mean", "column": "amount", "groupBy": each, "tolerance": _ABSOLUTE}
+        for each in groupings
+    ]
+    if histogram is not None:
+        properties.append(
+            {"property": "levelHistogram", "column": histogram, "tolerance": _TOLERANCE}
+        )
     raw = {
         "records": {"min": 4, "max": 100000},
         "columns": columns,
-        "properties": [
-            {"property": "mean", "column": "amount", "groupBy": each, "tolerance": _ABSOLUTE}
-            for each in groupings
-        ],
+        "properties": properties,
         "budget": {"maxChecksPerState": 20},
     }
     return BundleBlock(raw=raw, simulation="s.flux.yml", expose_id=EXPOSE)
@@ -151,7 +198,15 @@ def dues(
 
     def add(region: str, club: str, amount: str) -> None:
         term = "spring" if len(rows) % 2 == 0 else "summer"
-        rows.append({"amount": amount, "region": region, "club": club, "term": term})
+        rows.append(
+            {
+                "amount": amount,
+                "region": region,
+                "club": club,
+                "term": term,
+                "zone": ZONES.get(region, "z9"),
+            }
+        )
 
     for region in REGIONS:
         if region in ("harbor", "hill") and region in dominated:
@@ -159,13 +214,13 @@ def dues(
                 add(region, "atlas", "50.00")
             for n in range(11):
                 add(region, f"{region}{n:02d}", _money(n, 2, 4))
-        elif region == "lake" and region in dominated:
+        elif region == "grove" and region in dominated:
             for _ in range(18):
                 add(region, "birch", "50.00")
             for _ in range(16):
                 add(region, "cedar", "50.00")
             for n in range(12):
-                add(region, f"lake{n:02d}", _money(n, 6, 8))
+                add(region, f"grove{n:02d}", _money(n, 6, 8))
         else:
             for n in range(36):
                 add(region, f"{region}{n % 12:02d}", _money(n * 3 + len(region), 15, 40))
@@ -187,15 +242,22 @@ def profile(
     built: Optional[Dict[str, Any]] = None,
     *,
     groupings: Sequence[str] = ("region",),
+    levels: Optional[Dict[str, Sequence[str]]] = None,
+    histogram: Optional[str] = None,
+    bundle: bool = True,
     **options: Any,
 ):
-    regions = sorted({each["region"] for each in rows})
+    found = {
+        each: sorted({row[each] for row in rows if row[each] is not None})
+        for each in ("region", "zone")
+    }
+    found.update(levels or {})
     return profile_exposes(
         built if built is not None else contract(),
         [ExposeSource(EXPOSE, write(tmp_path, rows))],
         backend=_stats.load_backend(),
         cwd=tmp_path,
-        bundles={EXPOSE: block(regions, groupings)},
+        bundles={EXPOSE: block(found, groupings, histogram)} if bundle else None,
         **options,
     )
 
@@ -256,10 +318,7 @@ def test_a_named_variable_is_the_one_read(tmp_path, no_reading, monkeypatch):
 
 def test_a_formal_guarantee_requirement_refuses_a_perturbed_release(tmp_path, no_reading):
     refused = _refused(tmp_path, contract(top={"formalDpRequired": True}))
-    assert refused.event in (
-        "profile_policy_needs_formal_privacy",
-        "profile_perturbation_formal_guarantee",
-    )
+    assert refused.event == "profile_policy_needs_formal_privacy"
 
 
 def test_perturbation_without_a_contributor_key_is_refused(tmp_path, no_reading):
@@ -440,20 +499,41 @@ def test_a_withheld_cell_is_named_without_a_value(tmp_path):
     assert result.not_measured == (("dues.amount cell perturbation", _cells._COUNT_CELL),)
 
 
-def test_the_totals_add_up_exactly(tmp_path):
+@pytest.fixture
+def releases(monkeypatch):
+    """Every grouping the core releases while a profile runs, as the core returns it."""
+    seen: List[_cells.GroupingRelease] = []
+    real = _cells.release_grouping
+
+    def record(*args: Any, **kwargs: Any) -> _cells.GroupingRelease:
+        found = real(*args, **kwargs)
+        seen.append(found)
+        return found
+
+    monkeypatch.setattr(_cells, "release_grouping", record)
+    return seen
+
+
+def test_the_totals_add_up_exactly(tmp_path, releases):
     rows = dues()
     result = profile(tmp_path, rows)
+    (internal,) = releases
+    assert not internal.withheld
+    # exactly, in the release itself: the total is the sum of the cells, none of them rounded again
+    assert internal.total == sum(internal.values, type(internal.total)(0))
+    assert Fraction(internal.total) == sum((c.released for c in internal.cells), Fraction(0))
+    # and what is written is that total: the sum metric spells it, the ungrouped mean holds it
     total = released_sum(result)
-    cells = [released_cell(result, name) for name in REGIONS]
-    assert abs(sum(cells) - total) <= Fraction(len(REGIONS), GRID)
-    assert int(ungrouped(result)["groups"][0]["Sx"]) == (total * GRID).__floor__()
+    assert total == Fraction(internal.total)
     assert total != measured_sum(rows)
-    assert (
-        ungrouped(result)["groups"][0]["k"]
-        == grouped(result)["groups"][0]["k"]
-        + sum(each["k"] for each in grouped(result)["groups"][1:])
-        or True
+    assert int(ungrouped(result)["groups"][0]["Sx"]) == (total * GRID).__floor__()
+    # each written mean is its cell on the grid, at most one grid step below it
+    written = [Fraction(int(each["Sx"]), GRID) for each in grouped(result)["groups"]]
+    assert len(written) == len(internal.values) == len(REGIONS)
+    assert sorted(written) == sorted(
+        Fraction(value) - (Fraction(value) % Fraction(1, GRID)) for value in internal.values
     )
+    assert ungrouped(result)["groups"][0]["k"] == disclosure.round_count(len(rows), RULE)
 
 
 @pytest.mark.parametrize("region", DOMINATED)
@@ -465,10 +545,12 @@ def test_no_dominated_region_lets_the_second_largest_club_estimate_the_top_club(
     cell = released_cell(result, region)
     slack = Fraction(2, GRID)
     assert abs(cell - x2 - x1) >= P * x1 - slack
-    assert abs((cell - x2) - x1) >= P * x1 - slack
     rest = sum((released_cell(result, name) for name in REGIONS if name != region), Fraction(0))
     differenced = released_sum(result) - rest
     assert abs(differenced - x2 - x1) >= P * x1 - 8 * slack
+    # the total of a run with no bundle is the same figure, so it gives no other estimate
+    bare = released_sum(profile(tmp_path, rows, bundle=False))
+    assert abs(bare - rest - x2 - x1) >= P * x1 - 8 * slack
 
 
 def test_two_secrets_give_two_tables_and_one_secret_gives_one(tmp_path, monkeypatch):
@@ -506,32 +588,65 @@ def plain_text(value: Fraction) -> str:
     return text
 
 
-def test_a_second_grouping_that_gives_the_cells_back_sends_the_first_back_whole(tmp_path):
+def test_another_grouped_mean_that_publishes_a_cell_sends_the_grouping_back_whole(
+    tmp_path, monkeypatch
+):
     rows = dues(dominated=("harbor",))
     alone = profile(tmp_path, rows)
     assert all(each["status"] == "F" for each in grouped(alone)["groups"])
-    both = profile(tmp_path, rows, groupings=("region", "term"))
-    plain = suppressed(tmp_path, rows, groupings=("region", "term"))
-    assert both.document["tables"] == plain.document["tables"]
-    assert both.not_measured == (("dues.amount cell perturbation", _cells.AUDIT_FAILED),)
-    assert not perturbed_entries(both)
-    assert grouped(both)["groups"][0]["status"] == "O"
+    plain = suppressed(tmp_path, rows, groupings=("region", "zone"))
+    assert any(each["status"] == "F" for each in grouped(plain, "zone")["groups"])
+    for number in range(12):
+        monkeypatch.setenv(SECRET_ENV, f"another-secret-{number:02d}-" + "z" * 32)
+        both = profile(tmp_path, rows, groupings=("region", "zone"))
+        assert both.document["tables"] == plain.document["tables"]
+        assert both.not_measured == (("dues.amount cell perturbation", perturbed._OTHER_GROUPING),)
+        assert not perturbed_entries(both)
+        assert group(grouped(both), "harbor")["status"] == "O"
 
 
-def test_the_ungrouped_total_is_perturbed_when_no_grouping_is_declared(tmp_path):
+def test_the_ungrouped_total_is_perturbed_when_no_bundle_declares_a_grouping(tmp_path):
     rows = dues()
-    result = profile_exposes(
-        contract(),
-        [ExposeSource(EXPOSE, write(tmp_path, rows))],
-        backend=_stats.load_backend(),
-        cwd=tmp_path,
-    )
+    result = profile(tmp_path, rows, bundle=False)
     total = released_sum(result)
     assert total != measured_sum(rows)
-    assert abs(total - measured_sum(rows)) <= measured_sum(rows) / 10
+    assert abs(total - measured_sum(rows)) <= measured_sum(rows) / 4
     assert int(ungrouped(result)["groups"][0]["Sx"]) == (total * GRID).__floor__()
     assert len(perturbed_entries(result)) == 2
     assert result.document["confidentiality"]["tier"] == ["distorted"]
+
+
+def test_a_run_without_a_bundle_releases_the_total_a_run_with_one_does(tmp_path):
+    rows = dues()
+    with_bundle = profile(tmp_path, rows)
+    without = profile(tmp_path, rows, bundle=False)
+    assert released_sum(without) == released_sum(with_bundle) != measured_sum(rows)
+    assert ungrouped(without)["groups"] == ungrouped(with_bundle)["groups"]
+
+
+def test_a_grouping_of_two_columns_is_formed_from_the_records_with_no_bundle(tmp_path, releases):
+    rows = dues()
+    result = profile(tmp_path, rows, contract(group_by=["region", "zone"]), bundle=False)
+    (internal,) = releases
+    assert len(internal.values) == len(REGIONS)
+    assert released_sum(result) == Fraction(internal.total) != measured_sum(rows)
+    assert len(perturbed_entries(result)) == 2
+
+
+def test_a_group_whose_key_holds_a_null_is_one_more_cell_that_is_never_written(tmp_path, releases):
+    rows = dues(extra=[(None, f"n{n:02d}", f"{8 + 2 * n}.00") for n in range(14)])
+    result = profile(tmp_path, rows, bundle=False)
+    (internal,) = releases
+    assert len(internal.values) == len(REGIONS) + 1
+    assert released_sum(result) == Fraction(internal.total)
+    assert len(perturbed_entries(result)) == 2
+
+
+def test_a_null_group_too_small_to_perturb_sends_the_column_back_whole(tmp_path):
+    rows = dues(extra=[(None, "n0", "9.00"), (None, "n1", "8.00")])
+    result = profile(tmp_path, rows, bundle=False)
+    assert result.not_measured == (("dues.amount cell perturbation", _cells._COUNT_CELL),)
+    assert not perturbed_entries(result)
 
 
 # -- what the profile states ------------------------------------------------------------------
@@ -676,6 +791,7 @@ def test_the_wording_of_the_code_the_schema_and_the_refusals_is_neutral():
     "built",
     [
         contract(key=None),
+        contract(group_by=None),
         contract(masking=[{"column": "amount", "strategy": "scale"}]),
         contract(perturb=False, perturbation={}),
         contract(perturbation={"basePercent": 5}),
@@ -700,7 +816,261 @@ def test_missing_secret_message_is_neutral(tmp_path, no_reading, monkeypatch):
 @pytest.mark.parametrize(
     ("type_name", "scale"),
     [("decimal(10,2)", 2), ("int", 0), ("bigint", 0), ("decimal(10)", 0), ("numeric(8, 3)", 3)]
-    + [("decimal", None), ("money", None), ("string", None)],
+    + [("decimal", None), ("money", None), ("string", None), ("decimal(1,3000000)", 3000000)],
 )
 def test_the_scale_of_a_column_type(type_name, scale):
     assert perturbed.scale_of(type_name) == scale
+
+
+# -- the grouping the contract names, the scale, and the other channels ---------------------------
+
+
+def _with_group_by(group_by: Any) -> Dict[str, Any]:
+    built = contract(group_by=None)
+    built["exposes"][0]["policy"]["privacy"]["perturbation"]["groupBy"] = group_by
+    return built
+
+
+@pytest.mark.parametrize(
+    "group_by",
+    [
+        None,
+        [],
+        "region",
+        [3],
+        [""],
+        ["region", "region"],
+        ["nowhere"],
+        ["amount", "region", "club", "term", "zone", "a", "b", "c", "d"],
+    ],
+    ids=["missing", "empty", "text", "number", "blank", "twice", "undeclared", "nine"],
+)
+def test_a_grouping_the_contract_does_not_name_well_is_refused_before_reading(
+    tmp_path, no_reading, group_by
+):
+    built = contract(group_by=None) if group_by is None else _with_group_by(group_by)
+    refused = _refused(tmp_path, built)
+    assert refused.event == "profile_perturbation_invalid"
+    assert "groupBy" in str(refused)
+    assert refused.context["read"].startswith("nothing")
+
+
+@pytest.mark.parametrize(
+    "type_name",
+    [
+        "decimal(10,50)",
+        "decimal(5,6)",
+        "decimal(40,39)",
+        "decimal(1,3000000)",
+        "decimal(1," + "9" * 6000 + ")",
+    ],
+)
+def test_a_scale_past_the_cap_is_refused_before_reading_and_at_once(
+    tmp_path, no_reading, type_name
+):
+    started = time.perf_counter()
+    refused = _refused(tmp_path, contract(amount_type=type_name))
+    assert refused.event == "profile_perturbation_invalid"
+    assert "amount" in str(refused)
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("type_name", ["decimal"])
+def test_a_sensitive_number_with_no_stated_scale_is_named_and_left_as_it_is(tmp_path, type_name):
+    rows = dues()
+    plain = profile(tmp_path, rows, contract(perturb=False, amount_type=type_name), bundle=False)
+    result = profile(tmp_path, rows, contract(amount_type=type_name), bundle=False)
+    assert result.document["tables"] == plain.document["tables"]
+    assert not perturbed_entries(result)
+    assert result.not_measured == (("dues.amount cell perturbation", perturbed._NO_SCALE),)
+
+
+def test_a_binned_sum_the_checks_withheld_is_not_replaced_by_a_noisy_one(tmp_path):
+    rules = [{"type": "range", "constraint": ">= -1000 AND <= 1000"}]
+    rows = dues()
+    plain = profile(tmp_path, rows, contract(perturb=False, amount_rules=rules), bundle=False)
+    assert column(plain)["metrics"]["sum"]["status"] == "D"
+    result = profile(tmp_path, rows, contract(amount_rules=rules), bundle=False)
+    assert result.document["tables"] == plain.document["tables"]
+    assert column(result)["metrics"]["sum"]["status"] == "D"
+    assert result.not_measured == (("dues.amount cell perturbation", perturbed._NOT_LIFTED),)
+
+
+def test_a_group_the_level_histogram_holds_back_sends_the_grouping_back_whole(tmp_path):
+    rows = dues()
+    options: Dict[str, Any] = {
+        "levels": {"region": [*REGIONS, "zeta"]},
+        "histogram": "region",
+    }
+    plain = suppressed(tmp_path, rows, **options)
+    held = {each["group"] for each in grouped(plain)["groups"] if each["status"] == "D"}
+    assert held
+    result = profile(tmp_path, rows, **options)
+    assert result.document["tables"] == plain.document["tables"]
+    assert result.not_measured == (("dues.amount cell perturbation", perturbed._HELD_LEVEL),)
+    assert not perturbed_entries(result)
+
+
+def _dated(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each record paid in one of six months, in turn."""
+    return [{**each, "paid": f"2026-0{1 + at % 6}-15"} for at, each in enumerate(rows)]
+
+
+def _with_dates(built: Dict[str, Any]) -> Dict[str, Any]:
+    expose = built["exposes"][0]
+    expose["contract"]["schema"].append(
+        {
+            "name": "paid",
+            "type": "date",
+            "validationRules": [
+                {"type": "range", "constraint": ">= '2026-01-01' and <= '2026-06-30'"}
+            ],
+        }
+    )
+    expose["semantics"] = {"defaultAggTimeDimension": "paid"}
+    return built
+
+
+def _published_periods(monkeypatch) -> None:
+    """Make the table's monthly periods publish a month of the column, as a profile without the
+    opt-in does when no month is dominated."""
+    real = calendars.table_periods
+
+    def publish(table):
+        found, notes = real(table)
+        for period in found:
+            for statistic in period["statistics"]:
+                statistic["groups"] = [
+                    {"group": "2026-01", "k": 50, "Sx": "65536", "status": "F"},
+                    *[{"group": f"2026-0{n}", "status": "D"} for n in range(2, 7)],
+                ]
+        return found, notes
+
+    monkeypatch.setattr(calendars, "table_periods", publish)
+
+
+def test_monthly_periods_that_publish_a_sum_of_the_column_send_the_grouping_back_whole(
+    tmp_path, monkeypatch
+):
+    rows = _dated(dues())
+    _published_periods(monkeypatch)
+    plain = profile(tmp_path, rows, _with_dates(contract(perturb=False)), bundle=False)
+    periods = plain.document["tables"][EXPOSE]["periods"][0]["statistics"]
+    assert any(each["of"] == "amount" and _publishes(each) for each in periods)
+    result = profile(tmp_path, rows, _with_dates(contract()), bundle=False)
+    assert result.document["tables"] == plain.document["tables"]
+    assert result.not_measured[-1] == ("dues.amount cell perturbation", perturbed._PERIODS)
+    assert not perturbed_entries(result)
+
+
+def _publishes(statistic: Dict[str, Any]) -> bool:
+    return any(each["status"] == "F" for each in statistic["groups"])
+
+
+def _inversion_samples(tmp_path, rows, monkeypatch):
+    found: Dict[Tuple[str, int], List[Fraction]] = defaultdict(list)
+    spans: Dict[str, Fraction] = {}
+    for number in range(60):
+        monkeypatch.setenv(SECRET_ENV, f"inversion-secret-{number:03d}-" + "x" * 32)
+        result = profile(tmp_path, rows)
+        for region in DOMINATED:
+            ranked = sorted(contributor_totals(rows, region), reverse=True)
+            x1, x2 = ranked[0], ranked[1]
+            rest = measured_sum(rows, region) - x1 - x2
+            cell = released_cell(result, region)
+            sign = 1 if cell > measured_sum(rows, region) else -1
+            found[(region, sign)].append((cell - x2 - rest) / x1)
+            spans[region] = x1
+    return found, spans
+
+
+def test_knowing_the_sign_and_the_rest_leaves_the_top_club_in_an_interval_of_p_x1_or_more(
+    tmp_path, monkeypatch
+):
+    rows = dues()
+    found, spans = _inversion_samples(tmp_path, rows, monkeypatch)
+    assert len(found) == 2 * len(DOMINATED)
+    for (region, _), ratios in found.items():
+        assert len(ratios) >= 8
+        low, high = min(ratios), max(ratios)
+        for ratio in ratios:
+            # the x1 values that agree with this figure, over what the draws could have been
+            width = abs(ratio) * (1 / low - 1 / high) * spans[region]
+            assert width >= Fraction(1, 2) * P * spans[region]
+
+
+def _spanning_world() -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+
+    def add(region: str, club: str, amount: str) -> None:
+        term = "spring" if len(rows) % 2 == 0 else "summer"
+        rows.append({"amount": amount, "region": region, "club": club, "term": term, "zone": "z9"})
+
+    for region in ("harbor", "hill", "grove"):
+        for _ in range(8):
+            add(region, "atlas", "50.00")
+        for n in range(11):
+            add(region, f"{region}{n:02d}", _money(n, 2, 4))
+    return rows
+
+
+def test_a_club_in_three_regions_counts_once_in_the_total_the_audit_checks(tmp_path, monkeypatch):
+    rows = _spanning_world()
+    refused = 0
+    for number in range(30):
+        monkeypatch.setenv(SECRET_ENV, f"spanning-secret-{number:03d}-" + "q" * 32)
+        result = profile(tmp_path, rows)
+        if result.not_measured:
+            assert result.not_measured == (("dues.amount cell perturbation", _cells.AUDIT_FAILED),)
+            refused += 1
+    # the club is a dominant contributor of the whole only when its three parts are one: a run
+    # that took its largest part as its total would never ask this of the total
+    assert refused >= 1
+
+
+def test_the_key_is_read_once_for_each_place_it_is_named(monkeypatch):
+    built = contract()
+    second = json.loads(json.dumps(built["exposes"][0]))
+    second["exposeId"] = "dues_two"
+    built["exposes"].append(second)
+    counted: List[Any] = []
+    real = perturbed.read_key
+
+    def counting(source: Any, **kwargs: Any):
+        counted.append(source)
+        return real(source, **kwargs)
+
+    monkeypatch.setattr(perturbed, "read_key", counting)
+    sensitive = {each: frozenset({"amount"}) for each in (EXPOSE, "dues_two")}
+    keys = {each: ("club",) for each in (EXPOSE, "dues_two")}
+    found = perturbed.prepare(built, [EXPOSE, "dues_two"], keys, sensitive)
+    assert len(found) == 2 and len(counted) == 1
+    assert found[EXPOSE].key is found["dues_two"].key
+    other = json.loads(json.dumps(built["exposes"][1]))
+    other["exposeId"] = "dues_three"
+    other["policy"]["privacy"]["perturbation"]["secretEnv"] = OTHER_ENV
+    built["exposes"].append(other)
+    monkeypatch.setenv(OTHER_ENV, OTHER_SECRET)
+    counted.clear()
+    perturbed.prepare(
+        built,
+        [EXPOSE, "dues_two", "dues_three"],
+        {**keys, "dues_three": ("club",)},
+        {**sensitive, "dues_three": frozenset({"amount"})},
+    )
+    assert len(counted) == 2
+
+
+def test_a_number_key_part_has_one_text_whatever_it_is_read_as():
+    from decimal import Decimal
+
+    assert (
+        perturbed._text(1)
+        == perturbed._text(1.0)
+        == perturbed._text(Decimal("1.00"))
+        == perturbed._text(Fraction(1))
+        == "1"
+    )
+    assert perturbed._text(1.5) == perturbed._text(Decimal("1.50")) == "1.5"
+    assert perturbed._text(True) == "true"
+    assert perturbed._text("a") == "a"

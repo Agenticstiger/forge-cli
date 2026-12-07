@@ -123,12 +123,28 @@ def _privacy(doc):
     "members",
     [
         {"sensitiveSums": "suppress"},
-        {"sensitiveSums": "perturb"},
-        {"sensitiveSums": "perturb", "perturbation": {}},
-        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 10}},
-        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 12.5, "secretEnv": "GYM_KEY"}},
-        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 100}},
-        {"sensitiveSums": "perturb", "perturbation": {"secretKeyring": "gym-entry"}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["region"]}},
+        {
+            "sensitiveSums": "perturb",
+            "perturbation": {"groupBy": ["a", "b", "c", "d", "e", "f", "g", "h"]},
+        },
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["region"], "basePercent": 10}},
+        {
+            "sensitiveSums": "perturb",
+            "perturbation": {
+                "groupBy": ["region"],
+                "basePercent": 12.5,
+                "secretEnv": "GYM_KEY",  # pragma: allowlist secret
+            },
+        },
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["region"], "basePercent": 100}},
+        {
+            "sensitiveSums": "perturb",
+            "perturbation": {
+                "groupBy": ["region"],
+                "secretKeyring": "gym-entry",  # pragma: allowlist secret
+            },
+        },
     ],
 )
 def test_cell_perturbation_shapes_are_accepted(manager, members):
@@ -143,14 +159,31 @@ def test_cell_perturbation_shapes_are_accepted(manager, members):
     [
         {"sensitiveSums": "noise"},
         {"sensitiveSums": True},
-        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 5}},
-        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 101}},
-        {"sensitiveSums": "perturb", "perturbation": {"secretEnv": "K", "secretKeyring": "e"}},
-        {"sensitiveSums": "perturb", "perturbation": {"secretEnv": "lower"}},
-        {"sensitiveSums": "perturb", "perturbation": {"unknown": 1}},
+        {"sensitiveSums": "perturb"},
+        {"sensitiveSums": "perturb", "perturbation": {}},
+        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 10}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": []}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["a", "a"]}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": list("abcdefghi")}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": "region"}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": [""]}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["r"], "basePercent": 5}},
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["r"], "basePercent": 101}},
+        {
+            "sensitiveSums": "perturb",
+            "perturbation": {"groupBy": ["r"], "secretEnv": "K", "secretKeyring": "e"},
+        },
+        {
+            "sensitiveSums": "perturb",
+            "perturbation": {
+                "groupBy": ["r"],
+                "secretEnv": "lower",  # pragma: allowlist secret
+            },
+        },
+        {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["r"], "unknown": 1}},
         {"sensitiveSums": "perturb", "perturbation": "x"},
-        {"perturbation": {"basePercent": 10}},
-        {"sensitiveSums": "suppress", "perturbation": {"basePercent": 10}},
+        {"perturbation": {"groupBy": ["r"], "basePercent": 10}},
+        {"sensitiveSums": "suppress", "perturbation": {"groupBy": ["r"], "basePercent": 10}},
     ],
 )
 def test_bad_cell_perturbation_shapes_are_refused(manager, members):

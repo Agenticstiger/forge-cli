@@ -3,29 +3,52 @@
 
 """Cell perturbation in a profile: a sensitive sum dominance would withhold, released with noise.
 
-An expose opts in with ``policy.privacy.sensitiveSums: perturb``. Its sensitive number columns
-then have their sum released with keyed noise (:mod:`fluid_build.distortion._cells`) where the
-output check would have withheld it for dominance: the cells of one grouping and their total
-together, so the figures add up and none of them is the measured one. A grouping that cannot be
-released this way (a small cell, a cell of two values, a negative contributor total, a cell the
-audit refuses) is written exactly as it is without the opt-in, and the profile names why.
+An expose opts in with ``policy.privacy.sensitiveSums: perturb`` and names a grouping with
+``policy.privacy.perturbation.groupBy`` (one to eight of its columns). Its sensitive number
+columns then have their sum released with keyed noise (:mod:`fluid_build.distortion._cells`)
+where the output check would have withheld it for dominance: the cells of that grouping and
+their total together, so the figures add up and none of them is the measured one.
 
 This module holds the opt-in, its refusals (all before any record is read) and the release.
-The runner calls :func:`prepare` before it reads anything and :func:`apply` for each table.
+The runner calls :func:`prepare` before it reads anything, keeps what :func:`apply` needs while
+it measures each table, and calls :func:`apply` for each table once the table's other
+statistics, its periods included, are formed.
 
-**What is released.** For each sensitive number column, one grouping: the first declared grouped
-``mean`` of the column in the order the block lists them, or the single cell of all records when
-there is none. Its units are contributors (the contract's ``contributorKey``). Every cell is
-perturbed together with a total that is the exact sum of the released cells, and the total is
-what the ungrouped ``sum`` and the ungrouped ``mean/1`` of the column state. Each group's mean is
-written as the registry spells a mean, from the released sum and never from the measured one.
-None of the cells is withheld, so secondary suppression does not run on the grouping. The
-released cells and the total are audited together with every other grouped mean of the column.
+**The named grouping.** Every run of an opted-in expose forms the grouping the contract names
+from the records: the contributors' totals in each group of the named columns, a group whose
+key holds a null as one more cell that is never written. It does so whether or not a declared
+grouped mean publishes it. Its units are contributors (the contract's ``contributorKey``). Every
+cell is perturbed together with a total that is the exact sum of the released cells, and the
+total is what the ungrouped ``sum`` and the ungrouped ``mean/1`` of the column state, in every
+profile of the expose. A profile with a bundle and one without it therefore release the same
+total from the same records and the same secret, and differencing them gives nothing. A declared
+grouped ``mean`` of the column by the one column the contract names is written from the released
+cells, each group's mean as the registry spells a mean, from the released sum and never from the
+measured one. None of the cells is withheld, so secondary suppression does not run on the
+grouping.
 
-**When it does not apply.** A cell the output check withholds as small or as holding two values,
-a contributor total below zero, rows no group holds that cannot be read, or an audit that fails:
-the column is then written as it is without the opt-in, byte for byte, and the profile names the
-column and the reason (never a value). No draw is made again.
+**When it does not apply.** The column is written as it is without the opt-in, byte for byte, and
+the profile names the column and the reason (never a value), whenever:
+
+- a cell is withheld by the output check as small or as holding two values, a contributor total
+  is below zero, or the audit fails (:mod:`fluid_build.distortion._cells`);
+- another grouped mean of the column (by a column, the bins of a number, or a link) publishes at
+  least one cell, or the monthly periods publish a sum of the column: either would give a cell of
+  another grouping beside the released ones;
+- a group of the named grouping is held back by the level histogram of its column, or a consumer
+  query groups by that column and a group is not published: the sum would give back what the
+  histogram withholds;
+- a ``sum`` or an ungrouped mean of the column is withheld for a reason other than dominance (a
+  binned number's sum, say): only ``O``, ``T``, ``M`` and the complements of a dominated group
+  are lifted;
+- the column's type states no scale (a double, a plain decimal), so there is no place to round.
+
+No draw is made again after one fails.
+
+**Limits.** Profiles of the column from before the opt-in combine with later ones: publish one or
+the other. With the sign of a dominated cell's noise known from outside, the largest contributor
+is bounded to an interval about ``p`` times its size wide or more, the known limit of noise
+infusion. The engine refuses the new contract fields until its next spec pin.
 """
 
 from __future__ import annotations
@@ -36,7 +59,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from fluid_build.distortion import _cells
 from fluid_build.distortion._keys import (
@@ -47,13 +70,15 @@ from fluid_build.distortion._keys import (
     read_key,
 )
 from fluid_build.policy._common import iter_exposes
-from fluid_build.profiler import confidentiality, disclosure, holding
+from fluid_build.profiler import confidentiality, disclosure, holding, references
 from fluid_build.profiler import review as review_file
 from fluid_build.util.ref_confinement import format_pointer
 
 __all__ = [
+    "DeclaredMean",
     "ExposeOptIn",
     "Outcome",
+    "Pending",
     "PerturbationRefused",
     "apply",
     "opted_in",
@@ -62,13 +87,27 @@ __all__ = [
 ]
 
 _OPT_IN = "perturb"
-_MEMBERS = frozenset({"basePercent", "secretEnv", "secretKeyring"})
+_MEMBERS = frozenset({"groupBy", "basePercent", "secretEnv", "secretKeyring"})
 _DISTORTING = frozenset({"scale", "shift", "permute"})
 _INTEGER_TYPES = frozenset(
     "int integer int2 int4 int8 int16 int32 int64 tinyint smallint mediumint bigint long "
     "longint serial bigserial".split()
 )
 _SCALED_TYPES = frozenset("decimal dec numeric number".split())
+#: The most decimal places a perturbed column may state, and the most columns of the grouping.
+MOST_SCALE = 38
+MOST_GROUP_COLUMNS = 8
+_GROUPED_KEYS = ("groupBy", "groupByBins", "groupByLink")
+#: The statuses of a figure that dominance withheld, or that is free: the ones a perturbed sum may
+#: replace. A complement of a dominated group (``D``) is lifted on the named grouping only.
+_LIFTED = frozenset(
+    {
+        disclosure.FREE,
+        disclosure.DOMINANCE_BY_ONE,
+        disclosure.DOMINANCE_BY_TWO,
+        disclosure.CONCENTRATION,
+    }
+)
 
 
 class PerturbationRefused(Exception):
@@ -88,20 +127,32 @@ class ExposeOptIn:
     base: Fraction
     #: The sensitive number columns whose sum is perturbed, each with its decimal scale.
     scales: Mapping[str, int]
+    #: The columns of the grouping the contract names.
+    group_by: Tuple[str, ...] = ()
+    #: The sensitive columns whose type states no scale: if they hold numbers, nothing is perturbed.
+    unscaled: FrozenSet[str] = frozenset()
+
+
+def _stated(type_name: Any) -> Optional[Tuple[Optional[int], int]]:
+    """The precision (``None`` for a whole number type) and scale a column type states."""
+    text = re.sub(r"\s+", "", str(type_name or "").lower())
+    base = re.sub(r"\(.*\)$", "", text)
+    if base in _INTEGER_TYPES:
+        return None, 0
+    if base not in _SCALED_TYPES:
+        return None
+    stated = re.fullmatch(r"[a-z]+\((\d{1,12})(?:,(\d{1,12}))?\)", text)
+    if stated is None:
+        # a number written with more digits than any scale is a scale above the most
+        long = re.fullmatch(r"[a-z]+\((\d+)(?:,(\d+))?\)", text)
+        return (10**12, 10**12) if long is not None else None
+    return int(stated.group(1)), int(stated.group(2) or 0)
 
 
 def scale_of(type_name: Any) -> Optional[int]:
     """The decimal scale a column type states: 0 for a whole number type, ``None`` if unstated."""
-    text = re.sub(r"\s+", "", str(type_name or "").lower())
-    base = re.sub(r"\(.*\)$", "", text)
-    if base in _INTEGER_TYPES:
-        return 0
-    if base not in _SCALED_TYPES:
-        return None
-    stated = re.fullmatch(r"[a-z]+\((\d+)(?:,(\d+))?\)", text)
-    if stated is None:
-        return None
-    return int(stated.group(2) or 0)
+    found = _stated(type_name)
+    return None if found is None else found[1]
 
 
 def _privacy(expose: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -153,18 +204,69 @@ def _source(perturbation: Mapping[str, Any], where: str) -> SecretSource:
         raise PerturbationRefused("profile_perturbation_invalid", f"{where}: {exc}") from None
 
 
-def _scales(expose: Mapping[str, Any], sensitive: FrozenSet[str]) -> Dict[str, int]:
-    """The sensitive columns of the expose that hold numbers of a stated scale, by column."""
+def _declared_columns(expose: Mapping[str, Any]) -> List[Tuple[str, Any]]:
+    """The expose's declared columns as ``(name, type)``, in the contract's order."""
     body = expose.get("contract")
     schema = body.get("schema") if isinstance(body, Mapping) else None
+    return [
+        (str(entry["name"]), entry.get("type"))
+        for entry in (schema if isinstance(schema, list) else ())
+        if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+    ]
+
+
+def _group_by(
+    perturbation: Mapping[str, Any], expose: Mapping[str, Any], where: str
+) -> Tuple[str, ...]:
+    """The columns of the grouping the contract names, each a declared column of the expose."""
+    raw = perturbation.get("groupBy")
+    if (
+        not isinstance(raw, list)
+        or not 1 <= len(raw) <= MOST_GROUP_COLUMNS
+        or not all(isinstance(each, str) and each for each in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        raise PerturbationRefused(
+            "profile_perturbation_invalid",
+            f"{where}.groupBy names the columns of the grouping: one to {MOST_GROUP_COLUMNS} "
+            "distinct columns of the expose, which sensitiveSums: perturb needs",
+        )
+    declared = {name for name, _ in _declared_columns(expose)}
+    for name in raw:
+        if name not in declared:
+            raise PerturbationRefused(
+                "profile_perturbation_invalid",
+                f"{where}.groupBy names {name}, which is not a column the expose declares",
+            )
+    return tuple(raw)
+
+
+def _scales(
+    expose: Mapping[str, Any], sensitive: FrozenSet[str], where: str
+) -> Tuple[Dict[str, int], FrozenSet[str]]:
+    """The sensitive columns of the expose that hold numbers of a stated scale, by column.
+
+    A scale above the most, or above the stated precision, is refused (a hostile type would
+    stall the rounding). The second value is the sensitive columns whose type states none.
+    """
     found: Dict[str, int] = {}
-    for entry in schema if isinstance(schema, list) else ():
-        if not isinstance(entry, Mapping) or entry.get("name") not in sensitive:
+    unstated = set()
+    for name, type_name in _declared_columns(expose):
+        if name not in sensitive:
             continue
-        scale = scale_of(entry.get("type"))
-        if scale is not None:
-            found[str(entry["name"])] = scale
-    return found
+        stated = _stated(type_name)
+        if stated is None:
+            unstated.add(name)
+            continue
+        precision, scale = stated
+        if scale > MOST_SCALE or (precision is not None and scale > precision):
+            raise PerturbationRefused(
+                "profile_perturbation_invalid",
+                f"{where}: column {name} states a scale above {MOST_SCALE} or above its "
+                "precision, which a perturbed sum does not round to",
+            )
+        found[name] = scale
+    return found, frozenset(unstated)
 
 
 def _refuse_distorted(privacy: Mapping[str, Any], scales: Mapping[str, int], where: str) -> None:
@@ -191,10 +293,12 @@ def prepare(
     """The exposes of *expose_ids* that opt in, each with its key, or the refusal.
 
     Every refusal is of the contract and the environment alone: nothing has been read. The
-    secret is read here, once for each expose, and named only by where it was looked for.
+    secret is read once for each distinct place it is named (the environment variable or the
+    keyring entry), however many exposes name it, and named only by where it was looked for.
     """
     wanted = set(expose_ids)
     found: Dict[str, ExposeOptIn] = {}
+    keyed: Dict[Tuple[Any, Any], Tuple[DistortionKey, _cells.NoiseTable]] = {}
     for expose in iter_exposes(dict(contract)):
         expose_id = expose.get("exposeId")
         if not isinstance(expose_id, str) or expose_id not in wanted:
@@ -216,7 +320,8 @@ def prepare(
         if not isinstance(perturbation, Mapping) or set(perturbation) - _MEMBERS:
             raise PerturbationRefused(
                 "profile_perturbation_invalid",
-                f"{where}.perturbation holds basePercent, secretEnv and secretKeyring only",
+                f"{where}.perturbation holds groupBy, basePercent, secretEnv and secretKeyring "
+                "only",
             )
         if expose_id not in contributor_keys:
             raise PerturbationRefused(
@@ -225,15 +330,20 @@ def prepare(
                 "declare the primary key columns as contributorKey, so that each record is its "
                 "own unit",
             )
+        group_by = _group_by(perturbation, expose, f"{where}.perturbation")
         base = _base(perturbation, f"{where}.perturbation")
         source = _source(perturbation, f"{where}.perturbation")
-        scales = _scales(expose, sensitive.get(expose_id, frozenset()))
+        scales, unscaled = _scales(expose, sensitive.get(expose_id, frozenset()), where)
         _refuse_distorted(privacy, scales, where)
-        try:
-            key = read_key(source)
-        except DistortionSecretMissing as exc:
-            raise PerturbationRefused("profile_perturbation_secret_missing", str(exc)) from None
-        found[expose_id] = ExposeOptIn(key, _cells.NoiseTable(key), base, scales)
+        place = (perturbation.get("secretEnv"), perturbation.get("secretKeyring"))
+        if place not in keyed:
+            try:
+                key = read_key(source)
+            except DistortionSecretMissing as exc:
+                raise PerturbationRefused("profile_perturbation_secret_missing", str(exc)) from None
+            keyed[place] = (key, _cells.NoiseTable(key))
+        key, table = keyed[place]
+        found[expose_id] = ExposeOptIn(key, table, base, scales, group_by, unscaled)
     return found
 
 
@@ -243,10 +353,42 @@ _LEFT_OUT_UNREAD = "rows no group holds cannot be read, so the sum is withheld"
 _NOT_FORMED = (
     "the cells of the grouping do not add up to the column's total, so the sum is withheld"
 )
-_NO_OWNERS = "the groups do not name their contributors, so the sum is withheld"
-_CANNOT_STATE = "a cell the output check withheld is too small to state, so the sum is withheld"
+_NO_OWNERS = "the records do not name their contributors and groups, so the sum is withheld"
+_CANNOT_STATE = (
+    "a group of the grouping is withheld for a reason other than dominance, so the sum is "
+    "withheld"
+)
+_OTHER_GROUPING = "another grouped mean of the column publishes a cell, so the sum is withheld"
+_PERIODS = "the monthly periods publish a sum of the column, so the sum is withheld"
+_HELD_LEVEL = (
+    "a group of the grouping is held back by the level histogram or a query, so the sum is "
+    "withheld"
+)
+_NOT_LIFTED = "the sum is withheld for a reason other than dominance, so it stays withheld"
+_NO_SCALE = "the column's type states no scale, so the sum is not perturbed"
 
-_Mean = Tuple[Any, Any, Dict[str, Any]]
+
+class DeclaredMean(NamedTuple):
+    """A declared mean as measured and written, with what holds its groups back."""
+
+    statistic: Any
+    measured: Any
+    entry: Dict[str, Any]
+    #: The published level histogram of the ``groupBy`` column (the levels it holds back are not
+    #: published), or ``None`` when there is none or a query groups by the column.
+    shown: Any
+    #: Whether a consumer query groups by the statistic's column.
+    queried: bool
+
+
+@dataclass
+class Pending:
+    """What one table keeps for :func:`apply` while the rest of the profile is measured."""
+
+    opt: ExposeOptIn
+    expose_id: str
+    read: Any
+    means: Sequence[DeclaredMean]
 
 
 @dataclass(frozen=True)
@@ -257,11 +399,19 @@ class Outcome:
 
 
 def _text(part: Any) -> str:
-    """The canonical text of one key value: the same value gives the same text from any source."""
+    """The canonical text of one key value: the same value gives the same text from any source.
+
+    A number is spelled as the profiler spells a number (no exponent, no trailing zeros), so 1,
+    1.0 and Decimal("1.00") are one value.
+    """
     if isinstance(part, bool):
         return "true" if part else "false"
-    if isinstance(part, Decimal):
-        return format(part.normalize(), "f")
+    if isinstance(part, (int, float, Decimal, Fraction)):
+        try:
+            exact = Fraction(str(part)) if isinstance(part, (float, Decimal)) else Fraction(part)
+            return references.decimal_text(exact)
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return str(part)
     if isinstance(part, (dt.datetime, dt.date)):
         return part.isoformat()
     if isinstance(part, (bytes, bytearray)):
@@ -274,13 +424,17 @@ def _parts(key: holding.Key) -> Tuple[str, ...]:
 
 
 class _Cells:
-    """The cells of one grouping: each a mapping of contributor to its non-zero total."""
+    """The cells of the named grouping: each a mapping of contributor to its non-zero total."""
 
     def __init__(self) -> None:
+        self.names: List[holding.Key] = []
         self.totals: List[Dict[holding.Key, holding.Exact]] = []
 
-    def add(self, owners: Sequence[holding.Key], values: Sequence[Fraction]) -> None:
+    def add(
+        self, name: holding.Key, owners: Sequence[holding.Key], values: Sequence[Fraction]
+    ) -> None:
         found = holding.totals_by_contributor(owners, values)
+        self.names.append(name)
         self.totals.append({key: total for key, total in found.items() if total != 0})
 
     def release(
@@ -309,33 +463,40 @@ def _is_grouped(statistic: Any) -> bool:
     return bool(statistic.group_by is not None or statistic.grouping is not None)
 
 
-def _other_totals(others: Sequence[_Mean]) -> List[Fraction]:
-    """The exact sum of the published cells of each other grouped mean of the column."""
-    found: List[Fraction] = []
-    for _, measured, entry in others:
-        published = Fraction(0)
-        for group, written in zip(measured.groups, entry["groups"], strict=True):
-            if written.get("status") == disclosure.FREE:
-                published += sum((Fraction(value) for value in group.values), Fraction(0))
-        found.append(published)
-    return found
-
-
-def _written_small(entries: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether any written group was withheld for being too small to state."""
-    return any(
-        each.get("status") in (disclosure.SMALL_COUNT, disclosure.WITHHELD)
-        for entry in entries
-        for each in entry["groups"]
+def _names_grouping(each: DeclaredMean, group_by: Tuple[str, ...]) -> bool:
+    """Whether a declared mean is by the one column that the contract's grouping names."""
+    return (
+        len(group_by) == 1
+        and each.entry.get("groupBy") == group_by[0]
+        and "groupByBins" not in each.entry
+        and "groupByLink" not in each.entry
     )
 
 
+def _publishes_a_cell(entry: Mapping[str, Any]) -> bool:
+    return any(each.get("status") == disclosure.FREE for each in entry.get("groups", ()))
+
+
+def _period_sums(doc: Mapping[str, Any], name: str) -> bool:
+    """Whether the table's monthly periods publish a sum of the column."""
+    return any(
+        statistic.get("of") == name and _publishes_a_cell(statistic)
+        for period in doc.get("periods", ())
+        for statistic in period.get("statistics", ())
+    )
+
+
+def _ungrouped(doc: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        entry
+        for entry in doc.get("statistics", [])
+        if entry.get("definition") == "mean/1" and not any(key in entry for key in _GROUPED_KEYS)
+    ]
+
+
 def apply(
-    opt: ExposeOptIn,
-    expose_id: str,
-    read: Any,
-    columns_doc: Dict[str, Dict[str, Any]],
-    means: Sequence[_Mean],
+    pending: Pending,
+    table_doc: Dict[str, Any],
     backend: Any,
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
@@ -343,76 +504,154 @@ def apply(
 ) -> Outcome:
     """Release each sensitive column's sum of this table with cell perturbation, in place.
 
-    *read* holds the table's records and their contributors, *columns_doc* the table as the
-    checks wrote it, and *means* every declared mean as ``(statistic, measured, written entry)``.
-    A column that cannot be released so stays as the checks wrote it, and is named in the
-    owners' notes. The counts of withheld statistics in *tally* follow what is written.
+    *pending* holds the table's records and their contributors and every declared mean as
+    ``(statistic, measured, written entry)``; *table_doc* is the table as the checks wrote it,
+    its periods included. A column that cannot be released so stays as the checks wrote it, and
+    is named in the owners' notes. The counts of withheld statistics in *tally* follow what is
+    written.
     """
+    opt, owners = pending.opt, pending.read.owners
+    columns_doc: Dict[str, Dict[str, Any]] = table_doc["columns"]
     perturbed: List[Tuple[str, Fraction]] = []
+    for name in sorted(opt.unscaled):
+        doc = columns_doc.get(name)
+        if doc is not None and doc.get("domain") == "number" and owners is not None:
+            _decline(owners, name, _NO_SCALE)
     for name in sorted(opt.scales):
-        done = _column(
-            opt, expose_id, read, columns_doc, means, backend, rule, tally, fractional_bits, name
-        )
+        done = _column(opt, pending, table_doc, backend, rule, tally, fractional_bits, name)
         perturbed.extend(done)
     return Outcome(tuple(perturbed))
 
 
 def _column(
     opt: ExposeOptIn,
-    expose_id: str,
-    read: Any,
-    columns_doc: Dict[str, Dict[str, Any]],
-    means: Sequence[_Mean],
+    pending: Pending,
+    table_doc: Dict[str, Any],
     backend: Any,
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
     fractional_bits: int,
     name: str,
 ) -> List[Tuple[str, Fraction]]:
-    doc = columns_doc.get(name)
+    read, expose_id = pending.read, pending.expose_id
+    doc = table_doc["columns"].get(name)
     owners = read.owners
     raw = read.values.get(name)
     if doc is None or doc.get("domain") != "number" or owners is None or raw is None:
         return []
-    if len(owners.keys) != len(raw):
-        return []
+    groups = owners.groups
+    if groups is None or len(owners.keys) != len(raw) or len(groups) != len(raw):
+        return _decline(owners, name, _NO_OWNERS)
+    mine = [each for each in pending.means if each.statistic.column == name]
+    named = [each for each in mine if _names_grouping(each, opt.group_by)]
     positions = [at for at, value in enumerate(raw) if value is not None]
     exact = [backend.read_value("number", raw[at], column=name, row_index=at) for at in positions]
-    held = [owners.keys[at] for at in positions]
-    mine = [each for each in means if each[0].column == name]
-    grouped = [each for each in mine if _is_grouped(each[0])]
-    chosen = grouped[0] if grouped else None
     cells = _Cells()
-    if chosen is None:
-        cells.add(held, exact)
-    else:
-        _, measured, entry = chosen
-        if measured.left_out_unread:
-            return _decline(owners, name, _LEFT_OUT_UNREAD)
-        left = measured.left_out
-        every = [*measured.groups, *([left] if left is not None and left.values else [])]
-        if any(len(each.owners) != len(each.values) or not each.owners for each in every):
-            return _decline(owners, name, _NO_OWNERS)
-        for each in every:
-            cells.add(each.owners, each.values)
+    members: Dict[holding.Key, Tuple[List[holding.Key], List[Fraction]]] = {}
+    for at, value in zip(positions, exact, strict=True):
+        held_owners, held_values = members.setdefault(groups[at], ([], []))
+        held_owners.append(owners.keys[at])
+        held_values.append(value)
+    for group, (held_owners, held_values) in members.items():
+        cells.add(group, held_owners, held_values)
     measured_total = sum(exact, Fraction(0))
     formed = sum((sum(t.values(), Fraction(0)) for t in cells.totals), Fraction(0))
     if formed != measured_total:
         return _decline(owners, name, _NOT_FORMED)
+    matched = _match(named, cells)
+    if matched is None:
+        return _decline(owners, name, _NOT_FORMED)
     release = cells.release(opt, rule, opt.scales[name])
     if release.withheld or release.total is None or release.total_audit is None:
         return _decline(owners, name, release.reason)
-    if chosen is not None and _written_small([chosen[2]]):
+    refusal = _gates(doc, table_doc, name, mine, named)
+    if refusal is not None:
+        return _decline(owners, name, refusal)
+    if any(
+        group.get("status") not in {*_LIFTED, disclosure.SECONDARY}
+        for each in named
+        for group in each.entry["groups"]
+    ):
         return _decline(owners, name, _CANNOT_STATE)
-    failed = _cells.audit(
-        release.cells, release.total_audit, rule, _other_totals(grouped[1:]), opt.table.hole
-    )
+    failed = _cells.audit(release.cells, release.total_audit, rule, (), opt.table.hole)
     if failed is not None:
         return _decline(owners, name, failed)
+    by_name = dict(zip(cells.names, release.values, strict=True))
     return _write(
-        expose_id, name, doc, chosen, release, measured_total, len(exact), backend, rule, tally,
-        fractional_bits,
+        expose_id, name, table_doc["columns"][name], matched, by_name, release, measured_total,
+        len(exact), backend, rule, tally, fractional_bits,
     )  # fmt: skip
+
+
+def _gates(
+    doc: Mapping[str, Any],
+    table_doc: Mapping[str, Any],
+    name: str,
+    mine: Sequence[DeclaredMean],
+    named: Sequence[DeclaredMean],
+) -> Optional[str]:
+    """The reason the column must stay as the checks wrote it, from what is written, or ``None``."""
+    chosen = {id(each) for each in named}
+    for each in mine:
+        if id(each) in chosen or not _is_grouped(each.statistic):
+            continue
+        if _publishes_a_cell(each.entry):
+            return _OTHER_GROUPING
+    if _period_sums(table_doc, name):
+        return _PERIODS
+    written = doc.get("metrics", {}).get("sum")
+    if written is not None and written.get("status") not in _LIFTED:
+        return _NOT_LIFTED
+    for entry in _ungrouped(doc):
+        if any(each.get("status") not in _LIFTED for each in entry["groups"][:1]):
+            return _NOT_LIFTED
+    for each in named:
+        if each.measured.left_out_unread:
+            return _LEFT_OUT_UNREAD
+        statuses = [group.get("status") for group in each.entry["groups"]]
+        if each.queried and any(status != disclosure.FREE for status in statuses):
+            return _HELD_LEVEL
+        if each.shown is not None and any(
+            group.key not in each.shown.published for group in each.measured.groups
+        ):
+            return _HELD_LEVEL
+    return None
+
+
+def _cell_names(cells: _Cells) -> Dict[str, holding.Key]:
+    """The cell of each group by the text its key is spelled in (one column, a value)."""
+    found: Dict[str, holding.Key] = {}
+    for name in cells.names:
+        if name is not None and len(name) == 1:
+            found.setdefault(_text(name[0]), name)
+            found.setdefault(str(name[0]), name)
+    return found
+
+
+def _match(
+    named: Sequence[DeclaredMean], cells: _Cells
+) -> Optional[List[Tuple[DeclaredMean, List[holding.Key]]]]:
+    """Each declared mean by the named column with the cell of each of its groups, or ``None``.
+
+    ``None`` when a group has no cell, or its records are not the cell's.
+    """
+    names = _cell_names(cells)
+    sums = {
+        name: sum(total.values(), Fraction(0))
+        for name, total in zip(cells.names, cells.totals, strict=True)
+    }
+    found: List[Tuple[DeclaredMean, List[holding.Key]]] = []
+    for each in named:
+        keys: List[holding.Key] = []
+        for group in each.measured.groups:
+            cell = names.get(group.key)
+            if cell is None:
+                return None
+            if sums[cell] != sum((Fraction(value) for value in group.values), Fraction(0)):
+                return None
+            keys.append(cell)
+        found.append((each, keys))
+    return found
 
 
 def _decline(owners: Any, name: str, reason: str) -> List[Tuple[str, Fraction]]:
@@ -424,7 +663,8 @@ def _write(
     expose_id: str,
     name: str,
     doc: Dict[str, Any],
-    chosen: Optional[_Mean],
+    matched: Sequence[Tuple[DeclaredMean, List[holding.Key]]],
+    by_name: Mapping[holding.Key, Any],
     release: _cells.GroupingRelease,
     measured_total: Fraction,
     present: int,
@@ -459,11 +699,7 @@ def _write(
         )
     statistics = doc.get("statistics", [])
     for position, entry in enumerate(statistics):
-        if entry.get("definition") != "mean/1" or any(
-            key in entry for key in ("groupBy", "groupByBins", "groupByLink")
-        ):
-            continue
-        if chosen is not None and entry is chosen[2]:
+        if entry.get("definition") != "mean/1" or any(key in entry for key in _GROUPED_KEYS):
             continue
         for each in entry["groups"]:
             _retally(tally, each["status"])
@@ -482,19 +718,18 @@ def _write(
                 review_file.relative_distance(released_total, measured_total),
             )
         )
-    if chosen is not None:
-        _, measured, entry = chosen
+    for declared, keys in matched:
+        entry = declared.entry
         farthest = Fraction(0)
-        # the cell of the rows no group holds, if any, is last and has no group to write
-        for at, (group, value) in enumerate(zip(measured.groups, release.values, strict=False)):
-            was = entry["groups"][at]
-            _retally(tally, was["status"])
+        for at, (group, cell) in enumerate(zip(declared.measured.groups, keys, strict=True)):
+            value = Fraction(by_name[cell])
+            _retally(tally, entry["groups"][at]["status"])
             published = dict(group.document)
             published["k"] = disclosure.round_count(group.k, rule)
-            published["Sx"] = on_grid(Fraction(value))
+            published["Sx"] = on_grid(value)
             entry["groups"][at] = {**published, "status": disclosure.FREE}
             measured_here = sum((Fraction(each) for each in group.values), Fraction(0))
-            farthest = max(farthest, review_file.relative_distance(Fraction(value), measured_here))
+            farthest = max(farthest, review_file.relative_distance(value, measured_here))
         position = next(at for at, each in enumerate(statistics) if each is entry)
         found.append((format_pointer((*base, "statistics", position)), farthest))
     return found
