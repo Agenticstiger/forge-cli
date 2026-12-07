@@ -70,10 +70,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   invert a `permute`. A `policy.privacy.contributorKey` and a wider band make `scale` and `shift`
   stronger; a `permute` has neither. The
   schema descriptions say so, and `fluid validate` notes it once for each expose that carries one.
+  A `permute` on a column with fewer than three declared levels is refused by the plan and by
+  the landing, and the message names the column and never a level; `fluid validate` shows a note
+  for it ahead of the run, naming the column. Both are notes: `--strict` does not count them.
   The `masking` schema description and the MCP output-port gateway's docstring now say what the
   code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
   and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
   data (nor, under `--strict`, show that a `permute` was applied); the gateway drops every column a masking rule names, whatever its strategy.
+
+### Known limits
+
+- `fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute`
+  rule, because the data alone cannot show the rule was applied. A follow-up will bind the run
+  record to the digest of the output file.
 
 ### Security
 
@@ -87,8 +96,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
   band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
   and `shift` columns as not checkable from the data instead of a pass, counts such an expose
-  apart from a match, and its summary says the other checks passed and masking is not checkable. Under `--strict` (or `--fail-on-warning`) such a rule fails the run, since a file
-  that was never masked passes it (a `permute` column that passes its level check counts the same way, and its masking line says so); `--warn-only` downgrades that to a warning.
+  apart from a match, and its summary says the other checks passed and masking is not
+  checkable. Under `--strict` (or `--fail-on-warning`) a rule that is not checkable fails the
+  run, since a file that was never masked passes it: that holds for `scale`, `shift` and
+  `permute` alike (a `permute` column that passes its level check counts the same way, and its
+  masking line says so). `--warn-only` downgrades that to a warning, and it downgrades the
+  other gates too (drift, freshness, reconcile), not the masking gate alone.
   A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
   without engine text. A rule over an expose a distortion touches that the contract SQL cannot
   parse (for example a derived column using a function the dialect lacks) is refused, naming the
