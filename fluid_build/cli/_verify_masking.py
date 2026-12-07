@@ -48,6 +48,8 @@ from fluid_build.providers._sql_safety import quote_ansi_string_literal
 #: Statuses, in each verifier's own vocabulary.
 LOCAL_OK, LOCAL_BAD = "match", "mismatch"
 ATHENA_OK, ATHENA_BAD = "pass", "fail"
+#: A dimension none of whose columns can be checked from the data (scale and shift only).
+NOT_CHECKABLE = "skip"
 
 
 def _quote(name: str) -> str:
@@ -142,7 +144,12 @@ def dimension(
             f"{e['column']} ({e['strategy']})" for e in entries if e["status"] != "info"
         )
         if not checked:
-            checked = "none of the columns can be checked from the data"
+            kept = ", ".join(f"{e['column']} ({e['strategy']})" for e in entries)
+            return {
+                "status": NOT_CHECKABLE,
+                "columns": list(entries),
+                "message": "not checkable from the data" + (f": {kept}" if kept else ""),
+            }
         return {
             "status": ok,
             "columns": list(entries),
@@ -403,7 +410,7 @@ def bigquery_plan(
 
 def severity_problem(masking: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, str]]:
     """``(reason, action)`` when the dimension failed, for the CRITICAL grading."""
-    if not masking or masking.get("status") in (LOCAL_OK, ATHENA_OK):
+    if not masking or masking.get("status") in (LOCAL_OK, ATHENA_OK, NOT_CHECKABLE):
         return None
     return (
         f"masked column(s) did not land treated: {masking.get('message')}",

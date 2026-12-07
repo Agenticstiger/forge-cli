@@ -284,6 +284,47 @@ def test_scale_and_shift_are_reported_as_not_checkable_from_the_data(contract: P
     assert "verified" not in entry["message"]
 
 
+def test_a_dimension_of_scale_and_shift_only_is_not_a_pass(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _levels(contract, [{"column": "id", "strategy": "scale"}])
+    _land(contract, _treated())
+
+    assert _verify(contract, "--strict") == 0
+    masking = _report(contract)["dimensions"]["masking"]
+    assert masking["status"] == "skip"
+    assert "not checkable from the data" in masking["message"]
+    shown = capsys.readouterr().out
+    assert "PASS - every non-null value" not in shown
+    assert "not checkable from the data" in shown
+
+
+def test_a_permuted_column_is_still_checked_next_to_a_scaled_one(contract: Path) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "cleartext-value"), (2, "c", "south")])
+
+    assert _verify(contract, "--strict") == 1
+    masking = _report(contract)["dimensions"]["masking"]
+    assert masking["status"] == "mismatch"
+    by = {e["column"]: e for e in masking["columns"]}
+    assert by["id"]["status"] == "info" and by["zip"]["status"] == "fail"
+
+
+def test_a_permuted_column_that_holds_passes_next_to_a_scaled_one(contract: Path) -> None:
+    _levels(
+        contract,
+        [{"column": "id", "strategy": "scale"}, {"column": "zip", "strategy": "permute"}],
+    )
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+
+    assert _verify(contract, "--strict") == 0
+    masking = _report(contract)["dimensions"]["masking"]
+    assert masking["status"] == "match"
+
+
 def test_permuted_values_that_are_declared_levels_or_placeholders_pass(contract: Path) -> None:
     _levels(contract, [{"column": "zip", "strategy": "permute"}])
     _land(contract, [(0, "a", "north"), (1, "b", "unknown"), (2, "c", None)])

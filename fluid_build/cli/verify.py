@@ -1175,7 +1175,9 @@ def _verify_local_file(
         dimensions["masking"] = masking
 
     overall_status = (
-        "match" if all(d.get("status") == "match" for d in dimensions.values()) else "mismatch"
+        "match"
+        if all(d.get("status") in ("match", "skip") for d in dimensions.values())
+        else "mismatch"
     )
 
     return {
@@ -1321,6 +1323,9 @@ def _render_constraints_hint(constraints: Dict[str, Any]) -> None:
 def _render_masking_dimension(masking: Dict[str, Any], ok: str, heading: str) -> None:
     """Console view of the masking dimension (``_verify_masking``): counts, never values."""
     cprint(heading)
+    if masking.get("status") == "skip":
+        cprint(f"      ⚪ {masking.get('message', 'not checkable from the data')}", markup=False)
+        return
     if masking.get("status") == ok:
         cprint(f"      ✅ PASS - {masking.get('message', '')}", markup=False)
         return
