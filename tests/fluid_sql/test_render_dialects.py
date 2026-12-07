@@ -670,3 +670,127 @@ def test_bigquery_half_even_stays_exact_and_postgres_rounds_a_float_in_numeric()
     parses(sql, "bigquery")
     float_round = render("ROUND(f, 2)", {"f": "double"}, "postgres")
     assert float_round.startswith("ROUND(CAST(") and "AS NUMERIC), 2)" in float_round
+
+
+# -- the cast keeps the digits a value holds ------------------------------------------------
+
+
+def _renderer(text: str, columns: Dict[str, str], site: str = fs.VALUE) -> Tuple[Any, _Renderer]:
+    tree, checked = compile_text(text, columns, site)
+    return tree, _Renderer("duckdb", checked, fs.column_reader("duckdb", "t"))
+
+
+_SCALES = {
+    "net": "decimal(12,2)",
+    "rate": "decimal(5,4)",
+    "qty": "integer",
+    "f": "double",
+    "wide": "decimal(38,30)",
+    "d1": "date",
+    "d2": "date",
+    "flag": "boolean",
+}
+
+
+@pytest.mark.parametrize(
+    "text, effective",
+    [
+        ("net", 2),
+        ("1.250", 3),
+        ("qty", 0),
+        ("-net", 2),
+        ("net + rate", 4),
+        ("net * rate", 6),
+        ("net * rate * qty", 6),
+        ("DAYS_BETWEEN(d1, d2)", 0),
+        # A ROUND sets the static scale to its places, but holds only what its argument holds.
+        ("ROUND(net, 38)", 2),
+        ("ROUND(net, 2)", 2),
+        ("ROUND(net, 1)", 1),
+        ("ROUND(net, 0)", 0),
+        ("ROUND(net * rate, 38)", 6),
+        ("ROUND(ROUND(net, 38), 38)", 2),
+        ("ROUND(ROUND(net, 38), 1)", 1),
+        ("ROUND(wide, 38)", 30),
+        ("COALESCE(ROUND(net, 38), rate)", 4),
+        ("CASE WHEN flag THEN ROUND(net, 38) ELSE qty END", 2),
+        ("CASE WHEN flag THEN ROUND(net, 38) END", 2),
+        ("COALESCE(NULL, ROUND(rate, 38))", 4),
+        ("ROUND(net, 38) + 1.5", 2),
+        ("ROUND(net, 38) * ROUND(rate, 38)", 6),
+        # No bound at all: a quotient, a float, and anything over one.
+        ("net / 3", None),
+        ("f", None),
+        ("net + f", None),
+        ("COALESCE(net, f)", None),
+        # ROUND bounds what is not bounded.
+        ("ROUND(f, 38)", 38),
+        ("ROUND(net / 3, 4)", 4),
+    ],
+)
+def test_the_effective_scale_is_what_a_value_can_hold(text: str, effective: Optional[int]) -> None:
+    tree, renderer = _renderer(text, _SCALES)
+    assert renderer.effective_scale(tree) == effective
+
+
+def test_the_effective_scale_never_passes_the_static_one_and_is_unbounded_together() -> None:
+    for vector in ACCEPTED:
+        model = MODELS[vector["model"]]
+        derive = model.columns[vector["derive"]] if vector.get("derive") else None
+        tree = fs.parse(vector["text"])
+        checked = fs.check(tree, model, vector["site"], derive)
+        renderer = _Renderer("duckdb", checked, fs.column_reader("duckdb", "t"))
+        for node in n.walk(tree):
+            static = checked.types.get(id(node))
+            if static is None or static.kind != "number":
+                continue
+            effective = renderer.effective_scale(node)
+            assert (effective is None) == (static.scale is None), (vector["id"], node)
+            if effective is not None:
+                assert 0 <= effective <= static.scale, (vector["id"], node)
+
+
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+def test_a_round_to_many_places_casts_at_the_scale_its_argument_holds(dialect: str) -> None:
+    cols = {"net": "decimal(12,2)", "qty": "integer"}
+    held, whole = fs.exact_number_type(dialect, 2), fs.exact_number_type(dialect, 38)
+    for text, site in [
+        ("ROUND(net, 38) = net", fs.PREDICATE),
+        ("ROUND(net, 38) <> net", fs.PREDICATE),
+        ("net < ROUND(net, 38)", fs.PREDICATE),
+        ("ROUND(net, 38) BETWEEN 1 AND 2", fs.PREDICATE),
+        ("ROUND(net, 38) IN (1.25, 2)", fs.PREDICATE),
+        ("ROUND(net, 38) IS NOT DISTINCT FROM net", fs.PREDICATE),
+        ("COALESCE(ROUND(net, 38), net)", fs.VALUE),
+        ("CASE WHEN qty > 1 THEN ROUND(net, 38) ELSE net END", fs.VALUE),
+    ]:
+        sql = render(text, cols, dialect, site)
+        assert f"AS {held})" in sql, (text, sql)
+        assert whole not in sql, (text, sql)
+        parses(sql, dialect)
+
+
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+def test_a_scale_that_is_really_wide_still_casts_at_it(dialect: str) -> None:
+    cols = {"wide": "decimal(38,30)", "net": "decimal(12,2)"}
+    full = fs.exact_number_type(dialect, 30)
+    for text, site in [("wide = net", fs.PREDICATE), ("COALESCE(net, wide)", fs.VALUE)]:
+        sql = render(text, cols, dialect, site)
+        assert f"AS {full})" in sql, (text, sql)
+        assert fs.exact_number_type(dialect, 2) not in sql, (text, sql)
+
+
+def test_the_dividend_of_a_quotient_casts_at_up_to_18_places_of_its_static_scale() -> None:
+    cols = {"net": "decimal(12,2)"}
+    # A static scale of 38 casts at 18, so an integer digit still fits.
+    for dialect in ("duckdb", "athena"):
+        assert "AS DECIMAL(38, 18)) / NULLIF(" in render("ROUND(net, 38) / 3", cols, dialect)
+
+
+def test_the_dividend_keeps_the_places_its_round_names() -> None:
+    cols = {"net": "decimal(12,2)"}
+    for dialect in ("snowflake", "databricks", "postgres", "athena"):
+        sql = render("ROUND(ROUND(net, 10) / 3, 10) = net", cols, dialect)
+        places = 18 if dialect == "athena" else 10  # Athena keeps 18 at least
+        assert f"AS {fs.exact_number_type(dialect, places)}) / NULLIF(" in sql, (dialect, sql)
+        assert f"AS {fs.exact_number_type(dialect, 2)}) / NULLIF(" not in sql, (dialect, sql)
