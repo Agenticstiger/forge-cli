@@ -10,6 +10,13 @@ where the output check would have withheld it for dominance: the cells of that g
 their total together, so the figures add up and none of them is the measured one.
 
 This module holds the opt-in, its refusals (all before any record is read) and the release.
+The refusals the contract makes alone (no ``contributorKey``, a ``groupBy`` that is not one to
+eight declared columns of single values, a sensitive column that a scale, shift or permute rule
+also moves, a type that states no scale or one above 38, an invalid base share or secret source)
+come from one function, :func:`contract_refusals`, which :func:`prepare` and ``fluid validate``
+both call: validate reports every one, and looks up no secret. The output rule leaves room for the
+noise of a dominated cell, for either sign, or it is refused before any read (a p-ratio above
+about 0.11 does not).
 The runner calls :func:`prepare` before it reads anything, keeps what :func:`apply` needs while
 it measures each table, and calls :func:`apply` for each table once the table's other
 statistics, its periods included, are formed.
@@ -618,26 +625,17 @@ def _binding_identities(expose: Mapping[str, Any], cwd: Optional[Path]) -> List[
     return [("binding", _canonical_text(named))]
 
 
-def _stringified(node: Any, depth: int = 0) -> Any:
-    """*node* with every mapping key as text, so that keys of mixed kinds can be ordered."""
-    if depth > 32:
-        return str(type(node).__name__)
-    if isinstance(node, Mapping):
-        return {str(key): _stringified(value, depth + 1) for key, value in node.items()}
-    if isinstance(node, (list, tuple)):
-        return [_stringified(each, depth + 1) for each in node]
-    return node
-
-
 def _canonical_text(node: Any) -> str:
-    """One text for a binding as the contract spells it, whatever its keys and nesting."""
-    try:
-        return json.dumps(node, sort_keys=True, default=str)
-    except (TypeError, ValueError, RecursionError):
-        try:  # keys of mixed kinds cannot be ordered: order them as text
-            return json.dumps(_stringified(node), sort_keys=True, default=str)
+    """One text for a binding as the contract spells it, whatever its keys and nesting.
+
+    Keys that cannot be ordered (mixed kinds, a schema error) are written in the order given.
+    """
+    for ordered in (True, False):
+        try:
+            return json.dumps(node, sort_keys=ordered, default=str)
         except (TypeError, ValueError, RecursionError):
-            return type(node).__name__
+            continue
+    return type(node).__name__
 
 
 def _read_opt_in(
