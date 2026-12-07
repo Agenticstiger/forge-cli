@@ -425,3 +425,38 @@ def test_a_profile_that_is_not_coarse_still_forms_the_calendar_and_the_date_pair
     table = result.document["tables"]["dues"]
     assert {each["column"] for each in table["calendar"]} == {"paid_on", "joined_on"}
     assert table["datePairs"]
+
+
+# -- a table with no date span ------------------------------------------------------------------
+
+
+def test_a_coarse_profile_of_a_table_with_no_date_column_lists_the_levels_it_relabelled(tmp_path):
+    built = _gym.contract()
+    schema = built["exposes"][0]["contract"]["schema"]
+    schema[:] = [each for each in schema if each["name"] != "paid_on"]
+    data = [{key: value for key, value in each.items() if key != "paid_on"} for each in _gym.rows()]
+    result = _gym.profile(built, _gym.write(tmp_path, data), release=COARSE)
+    (club,) = [
+        each
+        for each in _columns(result, "club")["statistics"]
+        if each["definition"] == "levelHistogram/1" and "groupBy" not in each
+    ]
+    assert len(club["levels"]) == 11 and conf.OTHER in club["levels"]
+
+
+def test_a_coarse_profile_of_a_table_whose_date_column_declares_a_range_is_written(tmp_path):
+    built = _gym.contract(paid_on="confidential")
+    for column in built["exposes"][0]["contract"]["schema"]:
+        if column["name"] == "paid_on":
+            column["validationRules"] = [
+                {"type": "range", "constraint": ">= '2026-01-01' and <= '2026-12-31'"}
+            ]
+    result = _gym.profile(built, _gym.write(tmp_path), release=COARSE)
+    (club,) = [
+        each
+        for each in _columns(result, "club")["statistics"]
+        if each["definition"] == "levelHistogram/1" and "groupBy" not in each
+    ]
+    assert len(club["levels"]) == 11 and conf.OTHER in club["levels"]
+    held = {"dues": frozenset({"amount", "club", "paid_on"})}
+    conf.check_coarse(result.document, held, conf.DEFAULT_COARSENING)

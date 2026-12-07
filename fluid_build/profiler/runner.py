@@ -1373,7 +1373,9 @@ def _profile_once(
                     for name, edges in spans[plan.expose_id].items()
                 }
     for position, plan in enumerate(plans):
-        if plan.expose_id not in spans:
+        # A coarse profile's block is formed again for every table: the levels a sensitive column
+        # lists are the ones its records were relabelled to, with or without a date span.
+        if plan.expose_id not in spans and plan.expose_id not in coarse:
             continue
         declared[position], uncovered[position] = _default_block(
             contract,
@@ -1381,7 +1383,7 @@ def _profile_once(
             backend,
             fractional_bits,
             held.get(plan.expose_id, frozenset()),
-            spans[plan.expose_id],
+            spans.get(plan.expose_id),
             None,
             coarse.get(plan.expose_id),
         )
