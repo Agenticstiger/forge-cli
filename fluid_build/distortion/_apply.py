@@ -376,6 +376,31 @@ class DistortionPlan:
             for column, (kind, label) in sorted(self.columns(expose_id).items())
         ]
 
+    def reads(self, expose_id: str) -> Set[str]:
+        """The columns of ``expose_id`` the plan reads to distort it, to recompute the derived
+        columns and summaries it forces, and to key a factor by contributor.
+
+        A column a summary reads through a relationship (its keys on both sides) is included,
+        so a caller that holds the records of every expose this plan reads can load them.
+        """
+        out: Set[str] = {t.column for t in self.targets.values() if t.expose == expose_id}
+        out |= set(self.contributors.get(expose_id, ()))
+        for group in self.entries.values():
+            for entry in group:
+                if entry.expose == expose_id:
+                    out.add(entry.target)
+                for inv in entry.invs:
+                    out |= {m.column for _r, m in inv.reads if m.expose == expose_id}
+                    if inv.aggregate is None:
+                        continue
+                    child = str(inv.aggregate.get("from"))
+                    rel = self._exposes[child].relationships[fs_nfc(str(inv.aggregate.get("via")))]
+                    if child == expose_id:
+                        out |= set(rel.from_columns)
+                    if entry.expose == expose_id:
+                        out |= set(rel.to_columns)
+        return out
+
     def summary_children(self, expose_id: str) -> List[str]:
         """The exposes whose distorted records the summaries of ``expose_id`` read."""
         return sorted(

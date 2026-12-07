@@ -1,0 +1,599 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The distorted tier of a profile (PROFILE-SPEC §5c): read, distort, then measure.
+
+``fluid profile --tier distorted`` releases a profile of records a contract's masking rules
+(``scale``, ``shift``, ``permute``; :mod:`fluid_build.distortion`) have already moved. The
+records are read exactly, as for any profile, moved in memory by the contract's distortion
+plan, and measured. Nothing a rule moves is measured before it is moved, and nothing that moves
+it (a factor, an offset, a permutation, the secret) is written, logged, timed or named in an
+error.
+
+The undistorted reads are kept in memory for one purpose: the statistics measured on them, with
+the same plan, give each figure of a scaled column the band of how far the released one lies
+from it (:func:`bands`), and an owner's review file holds the distances (:func:`review`). The
+band is the document's; the distance never is.
+
+This module holds what does not need the profile runner: the checks made before a record is
+read (:func:`prepare`), the move itself (:class:`Distorter`), the bands and the review file.
+The runner calls them in order.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from fractions import Fraction
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+
+from fluid_build.profiler import confidentiality, sources
+from fluid_build.util.inside_only import INSIDE_ONLY_KEY
+
+__all__ = [
+    "BANDS",
+    "DistortedRefused",
+    "Distorter",
+    "Prepared",
+    "bands",
+    "format_distance",
+    "prepare",
+    "review",
+]
+
+#: The bands of ``distortion``, from the nearest to the farthest.
+BANDS = ("under2", "2to5", "5andOver")
+_UNDER_2 = Fraction(2, 100)
+_UNDER_5 = Fraction(5, 100)
+
+#: The row-number column the records are loaded with, so the moved records come back in the
+#: order they were read.
+_ROW = "__fluid_row"
+_ROWS_PER_INSERT_PARAMS = 8000
+_NO_READ = {"read": "nothing: no record was read"}
+
+
+class DistortedRefused(ValueError):
+    """A distorted profile that cannot be written. The message names where, never a parameter."""
+
+    def __init__(self, event: str, message: str, *, before_reading: bool = True):
+        super().__init__(message)
+        self.event = event
+        self.before_reading = before_reading
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """What the checks before any read settled."""
+
+    plan: Any
+    #: The exposes whose records are loaded and moved, a summary's rows before the summary.
+    order: Tuple[str, ...]
+    #: Each of those exposes' declared columns the plan reads, by expose.
+    reads: Mapping[str, FrozenSet[str]]
+    #: ``{table, column, kind, family}`` of each column a rule moves in a profiled table.
+    transforms: Tuple[Dict[str, str], ...]
+    #: The scaled columns whose factor is drawn for each contributor: ``(table, column)``.
+    per_contributor: FrozenSet[Tuple[str, str]]
+    #: The scaled columns: ``(table, column)``.
+    scaled: FrozenSet[Tuple[str, str]]
+
+
+# -- before any record is read -----------------------------------------------------------------
+
+
+def _refused(event: str, message: str) -> DistortedRefused:
+    return DistortedRefused(event, message)
+
+
+def prepare(
+    contract: Mapping[str, Any],
+    expose_ids: Sequence[str],
+    *,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Prepared:
+    """Check a distorted profile of *expose_ids* of *contract* before any record is read.
+
+    Refused: a contract whose profiled exposes declare no ``scale``, ``shift`` or ``permute``
+    masking rule; a secret that is unset or short; a rule the distortion plan cannot apply; a
+    family a column of which is not sensitive (the column is named, never a parameter); a family
+    whose label is not an id; a column the plan reads whose type cannot be loaded; and an expose
+    the distortion reads that the profile has no source for.
+    """
+    from fluid_build._optional import require
+
+    require("duckdb", "profile", "fluid profile")
+    plan = _build_plan(contract, environ)
+    profiled = set(expose_ids)
+    targets = [each for each in plan.targets.values() if each.expose in profiled]
+    if not targets:
+        raise _refused(
+            "profile_distorted_no_rule",
+            "the contract declares no scale, shift or permute masking rule "
+            "(exposes[].policy.privacy.masking) for the exposes profiled, so there is nothing "
+            "to distort",
+        )
+    _check_families(contract, targets)
+    order = _read_order(plan, profiled)
+    reads = {each: frozenset(plan.reads(each)) for each in order}
+    _check_types(contract, reads)
+    scaled = frozenset((t.expose, t.column) for t in targets if t.kind == "scale")
+    return Prepared(
+        plan=plan,
+        order=order,
+        reads=reads,
+        transforms=tuple(
+            {"table": t.expose, "column": t.column, "kind": t.kind, "family": t.family.label}
+            for t in sorted(targets, key=lambda each: (each.expose, each.column))
+        ),
+        per_contributor=frozenset(
+            key for key in scaled if plan.contributors.get(key[0]) is not None
+        ),
+        scaled=scaled,
+    )
+
+
+def _build_plan(contract: Mapping[str, Any], environ: Optional[Mapping[str, str]]) -> Any:
+    from fluid_build.build_runners._masking import MaskingPolicyError
+    from fluid_build.distortion import DistortionError, DistortionSecretMissing
+    from fluid_build.distortion._apply import DistortionPlan
+
+    try:
+        plan = DistortionPlan.build(contract, environ=environ)
+    except DistortionSecretMissing as exc:
+        raise _refused("profile_distorted_secret_missing", str(exc)) from None
+    except (DistortionError, MaskingPolicyError) as exc:
+        raise _refused("profile_distorted_rule_refused", str(exc)) from None
+    if plan is None:
+        raise _refused(
+            "profile_distorted_no_rule",
+            "the contract declares no scale, shift or permute masking rule "
+            "(exposes[].policy.privacy.masking), so there is nothing to distort",
+        )
+    return plan
+
+
+def _check_families(contract: Mapping[str, Any], targets: Sequence[Any]) -> None:
+    """Every family label is an id and every column of a family is sensitive."""
+    seen: Set[str] = set()
+    for target in sorted(targets, key=lambda each: (each.expose, each.column)):
+        family = target.family
+        if family.key in seen:
+            continue
+        seen.add(family.key)
+        if not confidentiality.FAMILY_ID.fullmatch(family.label):
+            raise _refused(
+                "profile_distorted_family_label",
+                f"the family {family.label!r} is not an id a profile can name: 1 to 64 ASCII "
+                "characters, a letter first, then letters, digits, '.', '_' or '-' "
+                "(name it with params.family)",
+            )
+        exposes = sorted({member.expose for member in family.members})
+        sensitive = confidentiality.sensitive_columns(contract, exposes)
+        for member in sorted(family.members):
+            if member.column not in sensitive.get(member.expose, frozenset()):
+                raise _refused(
+                    "profile_distorted_member_not_sensitive",
+                    f"{member.label} belongs to a family of distorted columns and is not "
+                    "sensitive: mark it confidential or restricted, or its table so, so the "
+                    "profile can state it",
+                )
+
+
+def _read_order(plan: Any, profiled: Set[str]) -> Tuple[str, ...]:
+    """The exposes to load, the rows a summary reads before the summary, in the plan's order."""
+    needed: List[str] = []
+    pending = [each for each in plan.order if each in profiled and plan.applies_to(each)]
+    pending += sorted(each for each in profiled if plan.applies_to(each) and each not in plan.order)
+    while pending:
+        expose_id = pending.pop(0)
+        if expose_id in needed:
+            continue
+        needed.append(expose_id)
+        pending += plan.summary_children(expose_id)
+    missing = [each for each in needed if each not in profiled]
+    if missing:
+        raise _refused(
+            "profile_distorted_needs_source",
+            f"the distortion reads the records of exposes[{missing[0]}], which this profile "
+            "has no source for: profile it too, with its --source",
+        )
+    ranked = [each for each in plan.order if each in needed]
+    return tuple(ranked + [each for each in needed if each not in ranked])
+
+
+def _declared_types(contract: Mapping[str, Any], expose_id: str) -> Dict[str, Any]:
+    for item in contract.get("exposes") or ():
+        if isinstance(item, Mapping) and item.get("exposeId") == expose_id:
+            declared = item.get("contract")
+            schema = declared.get("schema") if isinstance(declared, Mapping) else None
+            return {
+                entry["name"]: entry.get("type")
+                for entry in (schema if isinstance(schema, list) else ())
+                if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+            }
+    return {}
+
+
+def _check_types(contract: Mapping[str, Any], reads: Mapping[str, FrozenSet[str]]) -> None:
+    for expose_id, names in reads.items():
+        types = _declared_types(contract, expose_id)
+        for name in sorted(names):
+            if name not in types:
+                raise _refused(
+                    "profile_distorted_column_undeclared",
+                    f"the distortion reads {expose_id}.{name}, which the contract does not "
+                    "declare",
+                )
+            duckdb_type(types[name], f"{expose_id}.{name}")
+
+
+# -- loading records into DuckDB, typed by the contract -----------------------------------------
+
+
+def duckdb_type(declared: Any, where: str) -> str:
+    """The DuckDB type of a column the contract declares as *declared*.
+
+    A decimal keeps its precision and scale (never a binary float); a type FLUID SQL/1 has no
+    name for, or a decimal DuckDB cannot hold, is refused naming the column.
+    """
+    from fluid_build.fluid_sql._types import (
+        BOOL,
+        DATE,
+        NUMBER,
+        STRING,
+        TIMESTAMP,
+        TIMESTAMPTZ,
+        column_type,
+    )
+
+    found = column_type(declared)
+    if found is None:
+        raise _refused(
+            "profile_distorted_type",
+            f"{where} is declared as a type the distortion cannot load",
+        )
+    kind = found.type.kind
+    if kind == BOOL:
+        return "BOOLEAN"
+    if kind == STRING:
+        return "VARCHAR"
+    if kind == DATE:
+        return "DATE"
+    if kind == TIMESTAMP:
+        return "TIMESTAMP"
+    if kind == TIMESTAMPTZ:
+        return "TIMESTAMPTZ"
+    assert kind == NUMBER
+    if found.is_float:
+        return "DOUBLE"
+    if found.precision is None:
+        if found.type.scale == 0:
+            return "BIGINT"
+        raise _refused(
+            "profile_distorted_type",
+            f"{where} is a decimal with no precision and scale, which the distortion cannot "
+            "load exactly: declare decimal(p, s)",
+        )
+    if found.precision > 38:
+        raise _refused(
+            "profile_distorted_type",
+            f"{where} is a decimal wider than 38 digits, which the distortion cannot load",
+        )
+    return f"DECIMAL({found.precision}, {found.type.scale})"
+
+
+def _moment(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    text = str(value).strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text)
+
+
+def _utc(moment: datetime) -> datetime:
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _loaded(db_type: str, value: Any) -> Any:
+    """*value* as the DuckDB type takes it; ``None`` stays ``None``."""
+    if value is None:
+        return None
+    if db_type == "BOOLEAN":
+        if isinstance(value, str):
+            return {"true": True, "false": False}[value.strip().lower()]
+        return bool(value)
+    if db_type == "VARCHAR":
+        return str(value)
+    if db_type == "BIGINT":
+        return int(value)
+    if db_type == "DOUBLE":
+        return float(value)
+    if db_type == "DATE":
+        if isinstance(value, datetime):
+            return value.date()
+        return value if isinstance(value, date) else _moment(value).date()
+    if db_type == "TIMESTAMP":
+        return _utc(_moment(value)).replace(tzinfo=None)
+    if db_type == "TIMESTAMPTZ":
+        return _utc(_moment(value))
+    return Decimal(str(value))
+
+
+class Distorter:
+    """Moves the records of a profile by a prepared plan, in an in-memory DuckDB.
+
+    One connection with no file or network access; every read passes through it once. A message
+    from here names an expose or a column, never a value: a DuckDB error is reported by its
+    class alone.
+    """
+
+    def __init__(self, contract: Mapping[str, Any], prepared: Prepared) -> None:
+        self.contract = contract
+        self.prepared = prepared
+
+    def distort(
+        self,
+        records: Mapping[str, sources.SourceColumns],
+        asked: Mapping[str, Sequence[str]],
+    ) -> Dict[str, sources.SourceColumns]:
+        """The distorted records of each expose of *records* the plan moves.
+
+        *records* hold every column the plan reads and the profile asks, by expose; *asked*
+        names the columns the profile reads of each. An expose the plan does not touch is not
+        here: its records are the profile's as read.
+        """
+        from fluid_build.distortion import DistortionError
+        from fluid_build.distortion._apply import safe_message
+        from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+        plan = self.prepared.plan
+        con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
+        found: Dict[str, sources.SourceColumns] = {}
+        try:
+            views: Dict[str, str] = {}
+            for position, expose_id in enumerate(self.prepared.order):
+                table = f"__fluid_in_{position}"
+                self._load(con, table, expose_id, records[expose_id])
+                base = f'SELECT * FROM "{table}"'
+                sql = (
+                    plan.layer(con, expose_id, base, views) if plan.applies_to(expose_id) else base
+                )
+                view = f"__fluid_d_{position}"
+                con.execute(f'CREATE TEMP VIEW "{view}" AS {sql}')
+                views[expose_id] = f'SELECT * FROM "{view}"'
+                if expose_id in asked:
+                    found[expose_id] = self._fetch(con, view, expose_id, asked[expose_id])
+        except DistortionError as exc:
+            raise DistortedRefused(
+                "profile_distorted_refused", str(exc), before_reading=False
+            ) from None
+        except (sources.SourceError, DistortedRefused):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
+            raise DistortedRefused(
+                "profile_distorted_failed",
+                f"distorting the records failed ({safe_message(exc)}); nothing was written",
+                before_reading=False,
+            ) from None
+        finally:
+            plan.close(con)
+            con.close()
+        return found
+
+    def _load(self, con: Any, table: str, expose_id: str, read: sources.SourceColumns) -> None:
+        types = _declared_types(self.contract, expose_id)
+        names = list(read.values)
+        db_types = [duckdb_type(types[name], f"{expose_id}.{name}") for name in names]
+        columns = ", ".join(
+            [f'"{_ROW}" BIGINT']
+            + [f'"{name}" {kind}' for name, kind in zip(names, db_types, strict=True)]
+        )
+        con.execute(f'CREATE TEMP TABLE "{table}" ({columns})')
+        width = len(names) + 1
+        step = max(1, _ROWS_PER_INSERT_PARAMS // width)
+        for start in range(0, read.row_count, step):
+            rows: List[Any] = []
+            for index in range(start, min(start + step, read.row_count)):
+                rows.append(index)
+                for name, kind in zip(names, db_types, strict=True):
+                    try:
+                        rows.append(_loaded(kind, read.values[name][index]))
+                    except (ValueError, KeyError, ArithmeticError):
+                        raise DistortedRefused(
+                            "profile_distorted_read",
+                            f"a value of {expose_id}.{name} cannot be read as its declared type",
+                            before_reading=False,
+                        ) from None
+            count = len(rows) // width
+            marks = ", ".join("(" + ", ".join("?" * width) + ")" for _ in range(count))
+            con.execute(f'INSERT INTO "{table}" VALUES {marks}', rows)
+
+    @staticmethod
+    def _fetch(con: Any, view: str, expose_id: str, names: Sequence[str]) -> sources.SourceColumns:
+        relation = f'(SELECT * FROM "{view}" ORDER BY "{_ROW}") AS t'
+        rows, values = sources._fetch(
+            con, relation, list(names), subject=f"the distorted records of {expose_id}"
+        )
+        return sources.SourceColumns(
+            description=f"the distorted records of {expose_id}", row_count=rows, values=values
+        )
+
+
+# -- the bands -----------------------------------------------------------------------------------
+
+#: The quantities in a column's own units that a statistic or metric releases, by definition:
+#: the key of each, and whether it holds a list.
+_QUANTITIES: Mapping[str, str] = {
+    "sum/1": "value",
+    "mean/1": "value",
+    "min/1": "value",
+    "max/1": "value",
+    "quantiles/1": "values",
+    "marginalHistogram/1": "bins",
+    "quantile/2": "bins",
+}
+
+
+def _quantities(node: Mapping[str, Any]) -> Optional[List[Fraction]]:
+    """The quantities *node* releases, in its own units, as exact numbers.
+
+    ``[]`` for a statistic with none (a count). ``None`` when one is not a number.
+    """
+    key = _QUANTITIES.get(str(node.get("definition")))
+    if key is None or key not in node:
+        return []
+    raw = node[key]
+    items = raw if isinstance(raw, list) else [raw]
+    found: List[Fraction] = []
+    for item in items:
+        if not isinstance(item, str):
+            return None
+        try:
+            found.append(Fraction(item))
+        except (ValueError, ZeroDivisionError):
+            return None
+    return found
+
+
+def _distance(released: Fraction, measured: Fraction) -> Fraction:
+    if measured == 0:
+        return Fraction(0) if released == 0 else Fraction(1)
+    return abs(released - measured) / abs(measured)
+
+
+def _resolve(document: Mapping[str, Any], at: str) -> Optional[Mapping[str, Any]]:
+    node: Any = document
+    for step in at.split("/")[1:]:
+        step = step.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, list):
+            if not step.isdigit() or int(step) >= len(node):
+                return None
+            node = node[int(step)]
+        elif isinstance(node, Mapping) and step in node:
+            node = node[step]
+        else:
+            return None
+    return node if isinstance(node, Mapping) else None
+
+
+def _into(at: str, scaled: Set[Tuple[str, str]]) -> Optional[Tuple[str, str]]:
+    """The scaled column whose statistics or metrics *at* points into, or ``None``."""
+    names = [token.replace("~1", "/").replace("~0", "~") for token in at[1:].split("/")]
+    if (
+        len(names) >= 6
+        and names[0] == "tables"
+        and names[2] == "columns"
+        and names[4] in ("statistics", "metrics")
+        and (names[1], names[3]) in scaled
+    ):
+        return names[1], names[3]
+    return None
+
+
+def _largest(released: Mapping[str, Any], measured: Optional[Mapping[str, Any]]) -> Fraction:
+    """The largest relative distance over the quantities of a released statistic.
+
+    A measured statistic of another shape than the released one, or a quantity that is no
+    number, is a distance of 1 (the farthest band): the two cannot be compared.
+    """
+    if measured is None:
+        return Fraction(1)
+    here, there = _quantities(released), _quantities(measured)
+    if here is None or there is None or len(here) != len(there):
+        return Fraction(1)
+    return max((_distance(a, b) for a, b in zip(here, there, strict=True)), default=Fraction(0))
+
+
+def _band(distance: Fraction) -> str:
+    if distance < _UNDER_2:
+        return BANDS[0]
+    if distance < _UNDER_5:
+        return BANDS[1]
+    return BANDS[2]
+
+
+@dataclass(frozen=True)
+class Distances:
+    """The distance of each entry of ``sensitiveStatistics`` that points into a scaled column,
+    by its ``at``, and the band of each. Held in memory: the distances never leave."""
+
+    by_at: Mapping[str, Fraction]
+    bands: Mapping[str, str]
+
+
+def bands(
+    released: Mapping[str, Any],
+    measured: Mapping[str, Any],
+    prepared: Prepared,
+) -> Distances:
+    """The band of each ``sensitiveStatistics`` entry of *released* that points into a scaled
+    column, from the statistics *measured* on the undistorted records.
+
+    The band is that of the largest relative distance over the quantities in the column's units
+    the statistic releases; a count is ``under2``. A column whose factor is drawn per
+    contributor gets one band on every entry: its largest.
+    """
+    block = released.get("confidentiality", {})
+    scaled = set(prepared.scaled)
+    distances: Dict[str, Fraction] = {}
+    owner: Dict[str, Tuple[str, str]] = {}
+    for entry in block.get("sensitiveStatistics", ()):
+        at = entry["at"]
+        column = _into(at, scaled)
+        if column is None:
+            continue
+        node = _resolve(released, at)
+        assert node is not None
+        distances[at] = _largest(node, _resolve(measured, at))
+        owner[at] = column
+    result = {at: _band(distance) for at, distance in distances.items()}
+    for column in prepared.per_contributor:
+        mine = [at for at, each in owner.items() if each == column]
+        if mine:
+            widest = max((result[at] for at in mine), key=BANDS.index)
+            for at in mine:
+                result[at] = widest
+    return Distances(by_at=distances, bands=result)
+
+
+def place(document: Dict[str, Any], found: Distances) -> None:
+    """Write each band into its entry of the document's ``sensitiveStatistics``, in place."""
+    for entry in document["confidentiality"].get("sensitiveStatistics", ()):
+        band = found.bands.get(entry["at"])
+        if band is not None:
+            entry["distortion"] = band
+
+
+# -- the owner's review file --------------------------------------------------------------------
+
+
+def format_distance(distance: Fraction) -> str:
+    """A non-negative distance as an exact decimal string rounded to six places."""
+    scaled = (distance.numerator * 10**6 * 2 + distance.denominator) // (2 * distance.denominator)
+    return f"{scaled // 10**6}.{scaled % 10**6:06d}"
+
+
+def review(digest: str, found: Distances) -> bytes:
+    """The bytes of the inside-only review file for the profile with *digest*.
+
+    ``{insideOnly: true, profileDigest, distances: [{at, relativeDistance}]}``: no measured
+    value, no released value and no factor. The distances are the owner's, for deciding whether
+    the profile may be shared; the file is never part of one.
+    """
+    body = {
+        INSIDE_ONLY_KEY: True,
+        "profileDigest": digest,
+        "distances": [
+            {"at": at, "relativeDistance": format_distance(distance)}
+            for at, distance in sorted(found.by_at.items())
+        ],
+    }
+    return (json.dumps(body, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")

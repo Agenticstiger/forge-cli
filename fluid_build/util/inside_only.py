@@ -1,0 +1,101 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Files that stay inside the data owner's environment, and the refusal to pack one.
+
+``fluid profile --tier distorted`` writes, beside the profile, a review file that holds how far
+each released figure lies from the measured one. It is for the owner only. It is named
+``<profile>.inside-review.json`` and holds ``"insideOnly": true``, and anything that packs files
+to leave the environment (a bundle, a sealed release, a release's external files) refuses a file
+that carries either mark.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+from typing import BinaryIO, Callable
+
+__all__ = [
+    "INSIDE_ONLY_KEY",
+    "INSIDE_ONLY_SUFFIX",
+    "InsideOnlyRefused",
+    "check_entry",
+    "check_file",
+    "holds_mark",
+    "is_inside_only_name",
+]
+
+#: The key a file sets to ``true`` to say it never leaves.
+INSIDE_ONLY_KEY = "insideOnly"
+#: The name a review file ends with.
+INSIDE_ONLY_SUFFIX = ".inside-review.json"
+#: The largest JSON file read to look for the key. A bigger one is not a review file.
+_MOST_BYTES = 8 * 1024 * 1024
+
+
+class InsideOnlyRefused(ValueError):
+    """A file that stays inside the environment was offered to be packed."""
+
+
+def is_inside_only_name(name: str) -> bool:
+    """Whether a file name is one an inside-only review file has."""
+    return name.lower().endswith(INSIDE_ONLY_SUFFIX)
+
+
+def holds_mark(data: bytes) -> bool:
+    """Whether *data* is a JSON object that sets :data:`INSIDE_ONLY_KEY` to ``true``."""
+    try:
+        found = json.loads(data.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(found, dict) and found.get(INSIDE_ONLY_KEY) is True
+
+
+def _refuse(name: str) -> InsideOnlyRefused:
+    return InsideOnlyRefused(
+        f"{name} is an inside-only review file, which is never packed or shipped: "
+        "leave it out of what is packed"
+    )
+
+
+def check_entry(name: str, size: int, opener: Callable[[], BinaryIO]) -> None:
+    """Refuse an entry to pack that is named, or marked, as an inside-only file.
+
+    *opener* opens the entry's bytes anew; only a ``.json`` entry small enough to be one is read.
+    """
+    if is_inside_only_name(name):
+        raise _refuse(name)
+    if not name.lower().endswith(".json") or size > _MOST_BYTES:
+        return
+    with opener() as body:
+        data = body.read(_MOST_BYTES + 1)
+    if len(data) <= _MOST_BYTES and holds_mark(data):
+        raise _refuse(name)
+
+
+def check_file(path: Path) -> None:
+    """Refuse a file to pack that is named, or marked, as an inside-only file.
+
+    A link is not followed, and a file that cannot be read is left to the packer's own checks.
+    """
+    name = path.name
+    if is_inside_only_name(name):
+        raise _refuse(name)
+    if not name.lower().endswith(".json"):
+        return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    with os.fdopen(fd, "rb") as body:
+        if not stat.S_ISREG(os.fstat(body.fileno()).st_mode):
+            return
+        data = body.read(_MOST_BYTES + 1)
+    if len(data) <= _MOST_BYTES and holds_mark(data):
+        raise _refuse(name)

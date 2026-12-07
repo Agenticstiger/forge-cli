@@ -263,7 +263,14 @@ def write_tgz_stream(
     never held in memory. The rules of :func:`write_tgz`: sorted paths, each parent directory
     first, fixed mtime, owner 0 and no owner names, 0o644 and 0o755, USTAR headers, and a gzip
     header with mtime 0 and no file name (the rules the Reproducible Builds project gives for
-    archives). Raises ``ValueError`` for a path a USTAR header cannot hold."""
+    archives). Raises ``ValueError`` for a path a USTAR header cannot hold, and
+    :class:`~fluid_build.util.inside_only.InsideOnlyRefused` (a ``ValueError``) for an entry that
+    is an inside-only review file, before anything is written."""
+    from fluid_build.util import inside_only
+
+    ordered = sorted(entries, key=lambda entry: entry[0])
+    for path, size, opener in ordered:
+        inside_only.check_entry(path, size, opener)
     with gzip.GzipFile(filename="", fileobj=out, mode="wb", compresslevel=6, mtime=0) as gz:
         # The tar goes through the gzip stream it is written to: tarfile.open(mode="w:gz")
         # would stamp the current time into the gzip header.
@@ -271,7 +278,7 @@ def write_tgz_stream(
             # Track parent dirs we've emitted so we don't duplicate. Sorted file
             # order guarantees parent directory emission precedes children.
             emitted_dirs: set = set()
-            for path, size, opener in sorted(entries, key=lambda entry: entry[0]):
+            for path, size, opener in ordered:
                 parts = path.split("/")
                 for i in range(1, len(parts)):
                     dir_path = "/".join(parts[:i])

@@ -339,15 +339,6 @@ def test_the_command_writes_a_coarse_profile(workspace):
     assert written["confidentiality"]["coarsening"]["maxBins"] == 5
 
 
-@pytest.mark.parametrize("tier", ["distorted", "coarse,distorted"])
-def test_a_distorted_tier_is_refused_by_name_before_any_record_is_read(workspace, capsys, tier):
-    (workspace / "dues.ndjson").unlink()
-    assert _run("--tier", tier, "--out", "x.json") == 1
-    out = " ".join(capsys.readouterr().out.split())
-    assert "profile_tier_not_in_build" in out and "no record was read" in out
-    assert not (workspace / "x.json").exists()
-
-
 def test_a_tier_beside_a_private_release_flag_is_refused_before_any_record_is_read(
     workspace, capsys
 ):

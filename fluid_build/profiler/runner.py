@@ -67,6 +67,7 @@ from fluid_build.profiler import (
     dates,
     defaults,
     disclosure,
+    distorted,
     document,
     facts,
     grouped,
@@ -412,6 +413,9 @@ class ProfileResult:
     facts: Tuple[FactResult, ...] = ()
     #: Answering a request: each consumer query measured, and what became of it.
     queries: Tuple[QueryResult, ...] = ()
+    #: A distorted profile: how far each figure of a scaled column lies from the measured one, in
+    #: memory. It is the owner's, for the review file, and never part of the document.
+    distances: Optional[distorted.Distances] = None
 
 
 def _base_type(type_name: Any) -> str:
@@ -1158,6 +1162,63 @@ def profile_exposes(
 ) -> ProfileResult:
     """Profile each of *exposes* of *contract*, each from its own source, into one document.
 
+    With a *release* the document holds a ``confidentiality`` block (format 1-7-0), a coarse
+    release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`)
+    and a distorted release measures records the contract's masking rules have moved
+    (:mod:`fluid_build.profiler.distorted`). :func:`_profile_once` says the rest.
+    """
+    if release is not None and (release.coarse or release.distorted):
+        _refuse_tier_asks(request, bundles, release)
+    if release is None or not release.distorted:
+        return _profile_once(
+            contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
+            fractional_bits=fractional_bits, bundles=bundles, request=request,
+            row_floor=row_floor, timings=timings, strict=strict, release=release,
+        )  # fmt: skip
+    # Records first, then measure: the profile of the distorted records is the one released. The
+    # same profile of the records as they were, kept in memory, gives each figure of a scaled
+    # column its band; the second run reads nothing again.
+    exact = _ExactReads()
+    undistorted = _profile_once(
+        contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
+        fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
+        timings=timings, strict=strict,
+        release=(
+            confidentiality.Release(("coarse",), release.coarsening)
+            if release.coarse
+            else confidentiality.Release(("full",))
+        ),
+        reads_from=exact,
+    )  # fmt: skip
+    exact.document = undistorted.document
+    moved = _MovedReads(exact)
+    result = _profile_once(
+        contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
+        fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
+        timings=timings, strict=strict, release=release, reads_from=moved,
+    )  # fmt: skip
+    return replace(result, distances=moved.distances)
+
+
+def _profile_once(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    *,
+    backend: StatisticsBackend,
+    cwd: Optional[Path] = None,
+    rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
+    producer: Optional[str] = None,
+    fractional_bits: Optional[int] = None,
+    bundles: Optional[Mapping[str, BundleBlock]] = None,
+    request: Optional[Request] = None,
+    row_floor: Optional[int] = None,
+    timings: Optional[StageTimings] = None,
+    strict: bool = False,
+    release: Optional[confidentiality.Release] = None,
+    reads_from: Optional["_ReadsFrom"] = None,
+) -> ProfileResult:
+    """One profile of *exposes*, its records read from the sources, or from *reads_from*.
+
     With a *release* the document holds a ``confidentiality`` block (format 1-7-0), and a coarse
     release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`).
 
@@ -1190,8 +1251,6 @@ def profile_exposes(
     from fluid_build.profiler import policy as privacy
     from fluid_build.profiler import request as asked_for
 
-    if release is not None and release.coarse:
-        _refuse_coarse_asks(request, bundles)
     rules = privacy.policy_of(contract)
     privacy.refuse_output_checked(rules)
     rule = privacy.output_rule(rules, rule)
@@ -1243,10 +1302,44 @@ def profile_exposes(
             raise _refused_confidentiality(exc) from None
     limits = release.coarsening if release is not None and release.coarse else None
     reads: List[sources.SourceColumns] = []
-    for exposed, plan in zip(exposes, plans, strict=True):
-        with _timed(timings, "read", plan.expose_id):
+    if reads_from is None:
+        for exposed, plan in zip(exposes, plans, strict=True):
+            with _timed(timings, "read", plan.expose_id):
+                history_plan = planned.history_plans.get(plan.expose_id)
+                names = _read_names(plan, fact_plans, query_plans, history_plan)
+                reads.append(
+                    _dates_read(
+                        (
+                            plan
+                            if history_plan is None
+                            else replace(plan, columns=_joined(plan, history_plan))
+                        ),
+                        sources.read_columns(
+                            exposed.source,
+                            names,
+                            table=exposed.table,
+                            cwd=cwd,
+                            scales=column_scales(contract, exposed.expose_id),
+                        ),
+                    )
+                )
+    else:
+        try:
+            reads_from.check(declared_contract, [each.expose_id for each in exposes])
+            names_of = [
+                _read_names(
+                    plan, fact_plans, query_plans, planned.history_plans.get(plan.expose_id)
+                )
+                for plan in plans
+            ]
+            with _shared(timings, "read", lambda: [plan.expose_id for plan in plans]):
+                got = reads_from.read(exposes, names_of, cwd)
+        except distorted.DistortedRefused as exc:
+            raise ProfileError(
+                exc.event, str(exc), _NO_READ if exc.before_reading else {"written": "nothing"}
+            ) from None
+        for plan, read in zip(plans, got, strict=True):
             history_plan = planned.history_plans.get(plan.expose_id)
-            names = _read_names(plan, fact_plans, query_plans, history_plan)
             reads.append(
                 _dates_read(
                     (
@@ -1254,13 +1347,7 @@ def profile_exposes(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    sources.read_columns(
-                        exposed.source,
-                        names,
-                        table=exposed.table,
-                        cwd=cwd,
-                        scales=column_scales(contract, exposed.expose_id),
-                    ),
+                    read,
                 )
             )
     spans, no_span = _date_spans(
@@ -1522,6 +1609,7 @@ def profile_exposes(
                     expose_ids=[each.expose_id for each in exposes],
                     sensitive=sensitive,
                     release=release,
+                    transforms=() if reads_from is None else reads_from.transforms(),
                 )
             except confidentiality.ConfidentialityError as exc:
                 raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None
@@ -1536,6 +1624,8 @@ def profile_exposes(
                 references=released.tables,
                 confidentiality=block,
             )
+            if reads_from is not None:
+                reads_from.finish(built)
         canonical = document.canonical_bytes(built)
         backend.check_document(canonical.decode("utf-8"))
     tally, cell_tally = tallies
@@ -1557,21 +1647,138 @@ def profile_exposes(
     )
 
 
-def _refuse_coarse_asks(request: Optional[Request], bundles: Optional[Mapping[str, Any]]) -> None:
-    """Refuse, before any record is read, a coarse profile beside a request or a bundle."""
+def _refuse_tier_asks(
+    request: Optional[Request],
+    bundles: Optional[Mapping[str, Any]],
+    release: confidentiality.Release,
+) -> None:
+    """Refuse, before any record is read, a coarse or distorted profile beside a request or a
+    bundle: the statistics those ask are not all held to the tier yet."""
+    tier = "coarse" if release.coarse and not release.distorted else "distorted"
+    shown = "a coarse" if tier == "coarse" else "a distorted"
     if request is not None:
         raise ProfileError(
-            "profile_coarse_with_request_not_in_build",
-            "a coarse profile does not answer a --request in this build: the statistics a request "
-            "asks are not all held to the limits yet",
-            {"read": "nothing: no record was read", "next": "leave out --request or --tier coarse"},
+            f"profile_{tier}_with_request_not_in_build",
+            f"{shown} profile does not answer a --request in this build: the statistics a "
+            "request asks are not all held to the tier yet",
+            {
+                "read": "nothing: no record was read",
+                "next": f"leave out --request or --tier {tier}",
+            },
         )
     if bundles:
         raise ProfileError(
-            "profile_coarse_with_bundle_not_in_build",
-            "a coarse profile does not answer a --bundle in this build",
-            {"read": "nothing: no record was read", "next": "leave out --bundle or --tier coarse"},
+            f"profile_{tier}_with_bundle_not_in_build",
+            f"{shown} profile does not answer a --bundle in this build",
+            {"read": "nothing: no record was read", "next": f"leave out --bundle or --tier {tier}"},
         )
+
+
+_NO_READ = {"read": "nothing: no record was read"}
+
+
+class _ReadsFrom:
+    """Where a profile's records come from when they are not simply read from the sources."""
+
+    def check(self, contract: Mapping[str, Any], expose_ids: Sequence[str]) -> None:
+        """Refuse, before any record is read, what cannot be profiled."""
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        raise NotImplementedError
+
+    def transforms(self) -> Sequence[Mapping[str, str]]:
+        """The columns the records had moved, for the block."""
+        return ()
+
+    def finish(self, built: Dict[str, Any]) -> None:
+        """Last say on the built document, before its bytes are formed."""
+
+
+def _only(read: sources.SourceColumns, names: Sequence[str]) -> sources.SourceColumns:
+    return replace(read, values={name: read.values[name] for name in names}, decoded={})
+
+
+class _ExactReads(_ReadsFrom):
+    """Reads each source whole, exactly as a profile does, and keeps what it read in memory.
+
+    A column the distortion plan reads is read too. The profile of these reads is the one the
+    bands compare the released figures to; its document is :attr:`document`.
+    """
+
+    def __init__(self) -> None:
+        self.contract: Mapping[str, Any] = {}
+        self.prepared: Optional[distorted.Prepared] = None
+        self.records: Dict[str, sources.SourceColumns] = {}
+        self.names: Dict[str, Sequence[str]] = {}
+        self.document: Dict[str, Any] = {}
+
+    def check(self, contract: Mapping[str, Any], expose_ids: Sequence[str]) -> None:
+        self.contract = contract
+        self.prepared = distorted.prepare(contract, expose_ids)
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        assert self.prepared is not None
+        found: List[sources.SourceColumns] = []
+        for exposed, asked in zip(exposes, names, strict=True):
+            extra = sorted(self.prepared.reads.get(exposed.expose_id, frozenset()) - set(asked))
+            self.records[exposed.expose_id] = sources.read_columns(
+                exposed.source,
+                [*asked, *extra],
+                table=exposed.table,
+                cwd=cwd,
+                scales=column_scales(self.contract, exposed.expose_id),
+            )
+            self.names[exposed.expose_id] = list(asked)
+            found.append(_only(self.records[exposed.expose_id], asked))
+        return found
+
+
+class _MovedReads(_ReadsFrom):
+    """The records :class:`_ExactReads` read, moved by the contract's distortion plan."""
+
+    def __init__(self, exact: _ExactReads) -> None:
+        self.exact = exact
+        self.distances: Optional[distorted.Distances] = None
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        prepared = self.exact.prepared
+        assert prepared is not None
+        moved = distorted.Distorter(self.exact.contract, prepared).distort(
+            {each: self.exact.records[each] for each in prepared.order},
+            {each: self.exact.names[each] for each in prepared.order},
+        )
+        return [
+            (
+                moved[exposed.expose_id]
+                if exposed.expose_id in moved
+                else _only(self.exact.records[exposed.expose_id], asked)
+            )
+            for exposed, asked in zip(exposes, names, strict=True)
+        ]
+
+    def transforms(self) -> Sequence[Mapping[str, str]]:
+        assert self.exact.prepared is not None
+        return self.exact.prepared.transforms
+
+    def finish(self, built: Dict[str, Any]) -> None:
+        assert self.exact.prepared is not None
+        self.distances = distorted.bands(built, self.exact.document, self.exact.prepared)
+        distorted.place(built, self.distances)
 
 
 def _query_group_columns(query_plans: "query_rates.QueryPlans", expose_id: str) -> FrozenSet[str]:

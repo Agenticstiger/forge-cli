@@ -403,9 +403,26 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
             "sensitivities), or coarse (the sensitive columns, those whose sensitivity or "
             "table classification is confidential or restricted, are held to at most 5 bins, "
             "10 levels and other, counts in steps of 5 percent of their group, and no "
-            "unbinned statistic and no statistic over two sensitive columns). distorted and "
-            "coarse,distorted are not in this build. Without --tier the profile holds no "
-            "block and its bytes are what they were. Not with the private release's flags"
+            "unbinned statistic and no statistic over two sensitive columns), or distorted "
+            "(the records are read and moved by the contract's scale, shift and permute masking "
+            "rules, whose secret is read from the environment, and the profile measures the "
+            "moved records; each statistic of a scaled column states how far it lies from the "
+            "measured one, in a band), or coarse,distorted (both: the limits hold the "
+            "distorted values). A distorted profile also writes an inside-only review file "
+            "beside it, which is never to be shared (--review-out). Without --tier the profile "
+            "holds no block and its bytes are what they were. Not with the private release's "
+            "flags"
+        ),
+    )
+    p.add_argument(
+        "--review-out",
+        metavar="PATH",
+        help=(
+            "where a distorted profile writes its inside-only review file (default: "
+            "<the profile's name without .json>.inside-review.json beside it): how far each "
+            "figure of a scaled column lies from the measured one, for the owner alone. Owner-only "
+            "file mode; it is refused by anything that packs or ships files. Needs a --tier that "
+            "names distorted"
         ),
     )
     p.add_argument("--env", help="environment overlay to apply to the contract first")
@@ -501,21 +518,22 @@ def _refuse_before_reading(args: argparse.Namespace) -> None:
 
 
 def _refuse_tier(args: argparse.Namespace) -> None:
-    """Refuse a tier this build does not write, and a tier beside a private release."""
+    """Refuse a review file without a distorted tier, and a tier beside a private release."""
     from fluid_build.cli import _profile_release
 
     tier = getattr(args, "tier", None)
-    if tier is None:
-        return
-    if "distorted" in tier:
+    if getattr(args, "review_out", None) is not None and (tier is None or "distorted" not in tier):
         raise _refusal(
-            "profile_tier_not_in_build",
-            f"the tier {','.join(tier)} is not written by this build: only full and coarse are",
+            "profile_review_needs_distorted",
+            "--review-out is where a distorted profile writes its inside-only review file, "
+            "and --tier does not name distorted",
             {
                 "read": "nothing: no record was read",
-                "next": "give --tier full or --tier coarse, or leave --tier out",
+                "next": "give --tier distorted or --tier coarse,distorted, or leave --review-out out",
             },
         )
+    if tier is None:
+        return
     if _profile_release.wanted(args):
         raise _refusal(
             "profile_tier_with_release",
@@ -668,6 +686,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         out = _out_path(
             args.out, _document_name(contract, exposes), [each.source for each in exposes]
         )
+        review_out = _review_path(args, out, [each.source for each in exposes])
         blocks = (
             {
                 each.expose_id: bundle.read_bundle_block(bundle_dir, each.expose_id, backend)
@@ -693,6 +712,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         )
         write_started = time.perf_counter()
         _write(out, result.canonical)
+        if review_out is not None:
+            _write_review(review_out, result)
         _stamp_timings(timings, started, write_started)
     except (
         runner.ProfileError,
@@ -713,8 +734,56 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
+    if review_out is not None:
+        cprint_literal(
+            f"Inside-only review: {review_out}. It holds how far the released figures lie from "
+            "the measured ones, for you alone: never share or ship it.",
+            soft_wrap=True,
+        )
     _report_timings(cprint_literal, result, timings)
     return 0
+
+
+def _review_path(
+    args: argparse.Namespace, out: Path, given_sources: Sequence[str]
+) -> Optional[Path]:
+    """Where the inside-only review file of a distorted profile goes, or ``None``.
+
+    ``--review-out``, else beside the profile as ``<its name without .json>.inside-review.json``.
+    Checked as ``--out`` is, before any record is read, and never the profile's own file.
+    """
+    from fluid_build.profiler.runner import ProfileError
+    from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX
+
+    tier = getattr(args, "tier", None)
+    if tier is None or "distorted" not in tier:
+        return None
+    given = getattr(args, "review_out", None)
+    name = out.name[: -len(".json")] if out.name.endswith(".json") else out.name
+    target = Path(given) if given else out.with_name(f"{name}{INSIDE_ONLY_SUFFIX}")
+    unresolved = target if target.is_absolute() else Path.cwd() / target
+    if unresolved.is_symlink():
+        raise ProfileError(
+            "profile_review_is_a_link",
+            f"{unresolved} is a symbolic link",
+            {"next": "remove the link, or name another file with --review-out"},
+        )
+    if unresolved == out or (unresolved.exists() and out.exists() and unresolved.samefile(out)):
+        raise ProfileError(
+            "profile_review_is_the_profile",
+            "the review file and the profile are one file",
+            {"next": "name another file with --review-out"},
+        )
+    _refuse_a_source(unresolved, given_sources)
+    return unresolved
+
+
+def _write_review(path: Path, result: Any) -> None:
+    """Write the owner-only review file: owner-only mode, atomically, never through a link."""
+    from fluid_build.profiler import distorted
+
+    assert result.distances is not None
+    _write(path, distorted.review(result.digest, result.distances))
 
 
 def _release(tier: Optional[Tuple[str, ...]]) -> Any:

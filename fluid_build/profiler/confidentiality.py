@@ -25,6 +25,7 @@ sensitive in this sense: its floor is the grade's.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
@@ -38,6 +39,7 @@ __all__ = [
     "ConfidentialityError",
     "Release",
     "build_block",
+    "FAMILY_ID",
     "check_coarse",
     "coarse_levels",
     "coarsen_block",
@@ -70,6 +72,10 @@ OTHER = "other"
 #: The column metrics a coarse profile does not hold for a sensitive column: a finer curve, or
 #: the true number of levels, than the limits allow.
 COARSE_UNBINNED_METRICS = frozenset({"quantiles", "distinctCount"})
+
+#: A family's id: 1 to 64 ASCII characters, a letter first, then letters, digits, ``.``, ``_``
+#: or ``-`` (PROFILE-SPEC §5c).
+FAMILY_ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,63}")
 
 #: The tiers, in the order a document lists them.
 _TIERS = ("full", "coarse", "distorted")
@@ -148,6 +154,10 @@ class Release:
     @property
     def coarse(self) -> bool:
         return "coarse" in self.tiers
+
+    @property
+    def distorted(self) -> bool:
+        return "distorted" in self.tiers
 
 
 def parse_tier(text: str) -> Tuple[str, ...]:
@@ -344,11 +354,15 @@ def build_block(
     expose_ids: Sequence[str],
     sensitive: Mapping[str, FrozenSet[str]],
     release: Release,
+    transforms: Sequence[Mapping[str, str]] = (),
 ) -> Dict[str, Any]:
     """The ``confidentiality`` block for *document*, keys in the spec's order.
 
     ``tables`` lists a table whose classification differs from the block's, and the columns
     that declare a sensitivity, each only where the document holds the table and the column.
+    ``transforms`` are the columns a distorted release moved, each ``{table, column, kind,
+    family}``: those the document holds, sorted by table and then column; a distorted release
+    that moved none the document holds is refused.
     """
     top, own = table_classifications(contract, expose_ids)
     block: Dict[str, Any] = {"classification": top, "tier": list(release.tiers)}
@@ -371,6 +385,8 @@ def build_block(
             tables[expose_id] = entry
     if tables:
         block["tables"] = tables
+    if release.distorted:
+        block["transforms"] = _held_transforms(document, transforms)
     if release.coarse:
         assert release.coarsening is not None
         block["coarsening"] = release.coarsening.to_document()
@@ -378,6 +394,26 @@ def build_block(
     if statistics:
         block["sensitiveStatistics"] = statistics
     return block
+
+
+def _held_transforms(
+    document: Mapping[str, Any], transforms: Sequence[Mapping[str, str]]
+) -> List[Dict[str, str]]:
+    """The *transforms* of columns the document holds, sorted by table and column."""
+    held = document.get("tables", {})
+    found = [
+        {key: each[key] for key in ("table", "column", "kind", "family")}
+        for each in transforms
+        if each["column"] in held.get(each["table"], {}).get("columns", {})
+    ]
+    found.sort(key=lambda each: (each["table"], each["column"]))
+    if not found:
+        raise ConfidentialityError(
+            "profile_distorted_no_transform",
+            "no column a rule distorts is in the profile, so the profile has nothing to state "
+            "as distorted",
+        )
+    return found
 
 
 # -- the coarse tier ---------------------------------------------------------------------------
