@@ -38,7 +38,17 @@ steps = {"import": set(sys.modules) - before}
 fs.compile_rules({"fluidVersion": "0.7.7", "exposes": [{"exposeId": "e",
     "binding": {"platform": "local"}, "contract": {"schema": [{"name": "a", "type": "integer"}],
     "invariants": [{"id": "r", "check": "a > 0"}]}}]})
-fs.judge_rules
+
+class _Cursor:
+    def execute(self, sql):
+        pass
+    def fetchall(self):
+        return [(1, 0, 1)]
+verdict = fs.judge_rules(_Cursor(), {"fluidVersion": "0.7.7", "exposes": [{"exposeId": "e",
+    "binding": {"platform": "local"}, "contract": {"schema": [{"name": "a", "type": "integer"}],
+    "invariants": [{"id": "r", "check": "a > 0"}]}}]})
+assert verdict == {"r": {"covered": 1, "violating": 0, "holds": True}}, verdict
+assert "fluid_build.data_rules._judge" in sys.modules
 steps["rules"] = set(sys.modules) - before
 out = {}
 for step, added in steps.items():
