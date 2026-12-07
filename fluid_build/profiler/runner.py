@@ -1358,7 +1358,7 @@ def profile_exposes(
             if release.coarse
             else confidentiality.Release(("full",))
         ),
-        reads_from=exact, perturb=False,
+        reads_from=exact, perturb=False, prepared=prepared,
     )  # fmt: skip
     exact.document = undistorted.document
     moved = _MovedReads(exact)
@@ -1522,7 +1522,7 @@ def _profile_once(
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
     perturbation = (
         prepared
-        if prepared is not None and perturb
+        if prepared is not None
         else _prepare_perturbation(declared_contract, exposes, contributor_keys, rule, cwd, perturb)
     )
     sensitive: Dict[str, FrozenSet[str]] = {}
@@ -1781,7 +1781,7 @@ def _profile_once(
                 followed_as_text.get(plan.expose_id, frozenset()),
                 _query_group_columns(query_plans, plan.expose_id),
                 coarse=coarse.get(plan.expose_id),
-                perturbation=perturbation.get(plan.expose_id),
+                perturbation=perturbation.get(plan.expose_id) if perturb else None,
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.

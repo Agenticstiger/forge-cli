@@ -3097,3 +3097,45 @@ def test_a_rule_that_leaves_room_is_released_under_any_secret(tmp_path, monkeypa
         result = profile(tmp_path, dues(), rule=tight)
         assert perturbed_entries(result), number
         assert column(result)["metrics"]["sum"]["status"] == disclosure.FREE
+
+
+# -- a grouping column the profile does not otherwise read, in a distorted release ------------------
+
+
+def _shifted_dates(group_type: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    built = contract(masking=[{"column": "paid_on", "strategy": "shift"}], group_by=["zone"])
+    schema = built["exposes"][0]["contract"]["schema"]
+    schema.append({"name": "paid_on", "type": "date", "sensitivity": "confidential"})
+    for each in schema:
+        if each["name"] == "zone":
+            each["type"] = group_type
+    rows = [{**row, "paid_on": f"2026-0{1 + n % 5}-1{n % 9}"} for n, row in enumerate(dues())]
+    return built, rows
+
+
+_DISTORTED_TIERS = [("distorted",), ("coarse", "distorted")]
+
+
+def _tier(names: Tuple[str, ...]) -> confidentiality.Release:
+    return confidentiality.Release(
+        names, confidentiality.DEFAULT_COARSENING if "coarse" in names else None
+    )
+
+
+@pytest.mark.parametrize("tier", _DISTORTED_TIERS)
+@pytest.mark.parametrize("group_type", ["bytes", "binary", "time", "interval"])
+def test_a_grouping_column_the_distortion_cannot_load_is_refused_before_reading(
+    tmp_path, no_reading, tier, group_type
+):
+    built, rows = _shifted_dates(group_type)
+    with pytest.raises(ProfileError) as caught:
+        profile(tmp_path, rows, built, bundle=False, release=_tier(tier), review=True)
+    assert caught.value.event == "profile_distorted_type"
+    assert "dues.zone" in str(caught.value)
+
+
+@pytest.mark.parametrize("tier", _DISTORTED_TIERS)
+def test_a_grouping_column_is_read_for_the_distorted_pass_too(tmp_path, tier):
+    built, rows = _shifted_dates("string")
+    result = profile(tmp_path, rows, built, bundle=False, release=_tier(tier), review=True)
+    assert perturbed_entries(result)
