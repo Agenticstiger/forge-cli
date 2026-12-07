@@ -54,7 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
   lists every rule it applied and, per scaled column, how many non-null values came back
   unchanged (a count only), and lists the rules it could not measure with their reason.
-  `fluid verify` reports `scale` and `shift` columns as not checkable from the data. The
+  `fluid verify` reports `scale` and `shift` columns as not checkable from the data, and under
+  `--strict` a `permute` column that passes its level check too (a file that was never masked
+  holds only declared levels). A `permute` is never the identity: a draw that leaves every level
+  where it was is replaced by the next draw, and a column with fewer than three levels (or an
+  enum that reads as different lists at commas and at pipes) is refused, since two levels have
+  one permutation that moves both and it is known without the secret. A run record carries the
+  `masking` section only when masked output was written (masked files or masked dead-letter
+  rows), also for a run that then failed, and not for a landing refused before any write. The
   redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
   YAML and mappings.
   These strategies protect against casual reading, not against analysis of structured data:
@@ -62,11 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calendar patterns (month ends, business days) reveal a `shift` offset, and level frequencies
   invert a `permute`. A `policy.privacy.contributorKey` and a wider band make `scale` and `shift`
   stronger; a `permute` has neither. The
-  schema descriptions say so, and `fluid validate` warns once for each expose that carries one.
+  schema descriptions say so, and `fluid validate` notes it once for each expose that carries one.
   The `masking` schema description and the MCP output-port gateway's docstring now say what the
   code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
   and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
-  data; the gateway drops every column a masking rule names, whatever its strategy.
+  data (nor, under `--strict`, show that a `permute` was applied); the gateway drops every column a masking rule names, whatever its strategy.
 
 ### Security
 
@@ -81,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
   and `shift` columns as not checkable from the data instead of a pass, counts such an expose
   apart from a match, and its summary says the other checks passed and masking is not checkable. Under `--strict` (or `--fail-on-warning`) such a rule fails the run, since a file
-  that was never masked passes it; `--warn-only` downgrades that to a warning.
+  that was never masked passes it (a `permute` column that passes its level check counts the same way, and its masking line says so); `--warn-only` downgrades that to a warning.
   A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
   without engine text. A rule over an expose a distortion touches that the contract SQL cannot
   parse (for example a derived column using a function the dialect lacks) is refused, naming the
