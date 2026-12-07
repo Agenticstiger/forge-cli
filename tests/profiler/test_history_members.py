@@ -206,7 +206,6 @@ def test_coded_edges_and_cells_follow_the_runs():
 # -- versions per entity and version lengths ----------------------------------------------------
 
 
-@needs_audits
 def test_versions_per_entity_is_published_on_the_bins_that_hold_members(tmp_path):
     # Three members with a dozen versions: too few for a top bin, so they join the one below it.
     result = _profile(tmp_path, _contract(), _cards({1: 120, 2: 90, 3: 60, 5: 40, 12: 3}))
@@ -231,7 +230,6 @@ def test_a_single_zero_cell_withholds_that_cell_not_the_member(tmp_path):
     assert group["cellStatus"].count("F") >= 2
 
 
-@needs_audits
 def test_version_lengths_with_small_end_bins_are_coded_and_published(tmp_path):
     # A few one-day versions and a few of three years sit in end bins of their own: they are
     # folded inward, and the histogram is published rather than withheld whole.
@@ -256,7 +254,6 @@ def test_one_extreme_entity_does_not_move_an_outer_edge(tmp_path, extra):
     assert edges[-1] in (plain["versionsPerEntity"]["bins"][-1], str(disclosure.MAX_COUNT))
 
 
-@needs_audits
 def test_one_extreme_version_length_does_not_set_an_outer_edge(tmp_path):
     rows = _cards({3: 200}, gaps=(40, 100, 200))
     lone = _cards({3: 200}, gaps=(40, 100, 200) * 133 + (1100,))
@@ -269,7 +266,6 @@ def test_one_extreme_version_length_does_not_set_an_outer_edge(tmp_path):
 # -- zeros the contract states ------------------------------------------------------------------
 
 
-@needs_audits
 def test_an_end_marker_publishes_no_closed_last_version_as_zero(tmp_path):
     rows = _cards({1: 60, 2: 60, 3: 40}, mark_last=True)
     marked = _contract(lifecycle={"endMarker": {"column": "tier", "value": "closed"}})
@@ -305,7 +301,6 @@ def test_a_column_an_end_marker_names_publishes_no_move_out_of_the_marked_value(
     assert f"history of {TABLE}.is_current" not in said
 
 
-@needs_audits
 def test_a_marked_column_whose_zero_cells_disclose_withholds_them_with_no_note(tmp_path):
     # Under the default rule its zero cells are disclosive: the release withholds them and the
     # cells that would give them back, and publishes the rest. The moves out of the marked value
@@ -336,7 +331,6 @@ def test_a_marked_column_whose_zero_cells_disclose_withholds_them_with_no_note(t
     assert f"history of {TABLE}.tier" not in dict(result.not_measured)
 
 
-@needs_audits
 def test_a_marked_column_where_every_membership_ends_marked_is_withheld_whole(tmp_path):
     # Every last version holds the marked value, so the entities beside the marked records bound
     # the last versions at every other level below minimumCell: no count is released.
@@ -347,7 +341,6 @@ def test_a_marked_column_where_every_membership_ends_marked_is_withheld_whole(tm
     assert {group["status"] for group in entry["transitions"]["groups"]} == {"C"}
 
 
-@needs_audits
 def test_a_column_a_current_flag_names_is_withheld_whole_even_where_zeros_are_allowed(tmp_path):
     rows = _cards({1: 60, 2: 60, 3: 40})
     flagged = _contract(lifecycle={"currentFlag": {"column": "is_current", "value": "Y"}})
@@ -409,7 +402,6 @@ def test_an_end_marker_that_holds_no_level_withholds_the_column_whole(tmp_path):
     assert "endMarker" in said and "two" not in said
 
 
-@needs_audits
 def test_a_few_rows_with_no_member_and_no_end_withhold_the_open_last_versions(tmp_path):
     # The end column's NULLs less the open last versions would count those few rows.
     rows = _cards({1: 60, 2: 60, 3: 40}, closed_every=4)
@@ -452,7 +444,6 @@ def test_a_marked_value_the_records_move_from_is_withheld_whole_as_any_other(tmp
 # -- first starts beside the start and end columns ----------------------------------------------
 
 
-@needs_audits
 def test_first_starts_are_published_on_the_years_that_hold_them(tmp_path):
     result = _profile(tmp_path, _contract(), _cards({1: 100, 2: 100, 3: 100, 4: 60}))
     entry = _table(result)["history"]["firstStart"]
@@ -651,7 +642,6 @@ def test_no_small_cell_can_be_formed_with_the_first_starts_beside_the_columns(tm
 
 
 @pytest.mark.parametrize("closed", [0, 3, 12, 25, -4, -9])
-@needs_audits
 def test_no_small_cell_is_formed_against_the_strongest_reader_of_the_columns(
     tmp_path, monkeypatch, closed
 ):
@@ -788,7 +778,6 @@ def _yearly_cohorts(later: Dict[int, int]) -> List[Dict[str, Any]]:
 
 
 @pytest.mark.parametrize("renewed_in_2021", [3, 0])
-@needs_audits
 def test_a_small_cell_of_later_versions_starts_is_not_formed_from_the_first_starts(
     tmp_path, renewed_in_2021
 ):
@@ -833,7 +822,6 @@ def test_the_later_versions_starts_are_a_series_the_first_starts_link():
     assert ("L", 0, 1) not in fewer and ("L", 0, 3) in fewer
 
 
-@needs_audits
 def test_first_starts_stay_published_where_every_entity_has_one_version(tmp_path, monkeypatch):
     # With one version each, no later version starts: L is 0 at every edge, which the versions per
     # entity already show, so a reader forms no cell of it that the first starts reveal.
@@ -850,7 +838,6 @@ def test_first_starts_stay_published_where_every_entity_has_one_version(tmp_path
     assert guarded["status"] != "F" or "C" in guarded.get("cellStatus", ())
 
 
-@needs_audits
 def test_rows_with_no_entity_make_a_negative_link_and_withhold_the_first_starts(tmp_path):
     # Rows that start and have no entity are starts no first start or later version counts, so
     # N - S + F goes negative. A negative count is never a cell a reader may form: it is treated
@@ -908,7 +895,6 @@ def test_the_audit_reads_a_trimmed_top_edge():
     )
 
 
-@needs_audits
 def test_versions_per_entity_goes_through_the_audit(tmp_path, monkeypatch):
     seen: List[Sequence[int]] = []
 
@@ -986,7 +972,6 @@ def _row(member: int, start: str, end: Optional[str]) -> Dict[str, Any]:
     }
 
 
-@needs_audits
 def test_coded_ends_reach_the_bounds_the_start_column_publishes(tmp_path):
     # Three hundred members join from 2019 and renew a year or so later; three renew only in
     # 2025, beside nine who join that year, so the start column publishes its extremes. The long
@@ -1009,7 +994,6 @@ def test_coded_ends_reach_the_bounds_the_start_column_publishes(tmp_path):
     assert firsts[-1] == _ms("2026-01-01")
 
 
-@needs_audits
 def test_one_entity_in_a_small_table_does_not_place_the_top_edge(tmp_path):
     edges = [
         _table(_profile(tmp_path, _contract(), _cards({1: 9, n: 1})))["history"][

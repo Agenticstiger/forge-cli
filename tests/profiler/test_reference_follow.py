@@ -85,7 +85,6 @@ def _spread(keys: Sequence[Any] = BRANCHES, per: int = 20) -> List[List[Any]]:
 
 
 @pytest.mark.parametrize("kind", ["string", "uuid"])
-@needs_audits
 def test_the_levels_are_the_published_keys_in_their_order(tmp_path, kind):
     keys = library.keys(12, kind="uuid" if kind == "uuid" else "string")
     result = library.profile(
@@ -112,7 +111,6 @@ MOVING = [
 ]
 
 
-@needs_audits
 def test_a_key_that_moves_is_counted_by_its_transitions(tmp_path):
     result = library.profile(
         tmp_path, library.contract(), library.branches(BRANCHES), library.cards(MOVING)
@@ -223,7 +221,6 @@ NUMBER_METRICS = {"sum", "min", "max", "quantiles"}
 
 
 @pytest.mark.parametrize("kind", ["integer", "bigint", "decimal(10,0)", "decimal(10)"])
-@needs_audits
 def test_a_whole_number_key_is_followed_by_the_keys_its_table_publishes(tmp_path, kind):
     keys = library.keys(12, kind="integer")
     result = library.profile(
@@ -279,7 +276,6 @@ def _scaled_child(tmp_path: Path, fractional: bool) -> Any:
     return library.profile(tmp_path, contract, library.branches(keys), library.cards(members))
 
 
-@needs_audits
 def test_a_scaled_column_whose_values_are_all_whole_follows_a_whole_number_key(tmp_path):
     result = _scaled_child(tmp_path, fractional=False)
     published = [row[0] for row in result.document["references"]["branch"]["rows"]]
@@ -297,7 +293,6 @@ def test_a_scaled_column_with_one_fractional_value_is_an_orphan_and_is_written_a
     assert _column_of(result)["domain"] == "category"
 
 
-@needs_audits
 def test_the_column_of_a_followed_whole_number_key_is_written_as_a_text_key_is(tmp_path):
     keys = library.keys(12, kind="integer")
     whole = library.profile(
@@ -373,7 +368,6 @@ def test_a_whole_number_key_with_a_value_that_is_no_key_is_named_written_as_a_ca
     load_profile_text(result.canonical.decode("utf-8"))
 
 
-@needs_audits
 def test_the_disclosure_of_a_key_is_not_widened_by_following_it(tmp_path):
     # the metrics a followed key still publishes are the text key's, each as the text key's is
     keys = library.keys(12, kind="integer")
@@ -388,7 +382,6 @@ def test_the_disclosure_of_a_key_is_not_widened_by_following_it(tmp_path):
     assert "value" not in metrics["distinctCount"]
 
 
-@needs_audits
 def test_a_followed_whole_number_key_that_a_declared_statistic_reads_is_not_followed(
     tmp_path, monkeypatch
 ):
@@ -461,7 +454,6 @@ class _Unreadable:
         raise AssertionError("a value was read")
 
 
-@needs_audits
 def test_the_foreign_keys_a_history_follows_are_decided_by_the_plan_alone(tmp_path):
     stage, result = _stage_of(tmp_path, _spread(library.keys(12, kind="integer")))
     assert history.followed_columns(stage) == frozenset({("card", "branch_id")})
@@ -530,7 +522,6 @@ def test_a_request_and_a_private_release_follow_nothing(tmp_path, path):
             assert table["columns"][name]["domain"] == "category"
 
 
-@needs_audits
 def test_a_small_cell_of_a_whole_number_key_withholds_both_members_as_a_text_keys_does(tmp_path):
     size = [45, 30, 3, 30]
 
@@ -663,7 +654,6 @@ HISTORY_DIGESTS = {
 
 
 @pytest.mark.parametrize("skew", ["uniform", "zipf"])
-@needs_audits
 def test_ten_branches_of_ten_thousand_members_write_the_key_by_the_rule_and_withhold_the_relationship(
     tmp_path, skew
 ):
@@ -703,7 +693,6 @@ def test_the_note_of_a_withheld_relationship_holds_no_count_and_no_key(tmp_path)
     assert "b01" not in notes[0]
 
 
-@needs_audits
 def test_a_relationship_that_no_history_follows_is_not_withheld_for_it(tmp_path):
     keys = library.keys(12)
     for classification, withheld in (("Internal", False), ("Public", True)):
@@ -892,7 +881,7 @@ def test_a_followed_key_withholds_its_relationship_and_pins_no_small_count(tmp_p
     rng = random.Random(seed)
     followed = 0
     for trial in range(25):
-        keys = library.keys(rng.randint(3, 5))
+        keys = library.keys(rng.randint(3, 12))
         members = _random_members(rng, keys) if trial % 2 else _single_version_members(rng, keys)
         if not members:
             continue
