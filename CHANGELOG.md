@@ -402,6 +402,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the block was swallowed, and validate stayed green with the block unchecked. It is now an error
   naming the block and the error's class, like the other checks that fail closed. A failure only
   in listing the tied columns is a note and leaves the block's own findings in place.
+- **A relationship check's message cuts a long column name.** For an expose with no
+  `contract.schema` columns, the message named every column of `fromColumns` or `toColumns` in
+  full; it now cuts each name and lists the first ten, as the other messages of the check do.
 ### Security
 
 - **Log redaction reads text with terminal control sequences as a terminal shows it.** A colour

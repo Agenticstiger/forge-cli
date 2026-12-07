@@ -440,6 +440,18 @@ class TestEveryEchoIsCut:
         _relationship(contract)["fromColumns"] = [self.LONG]
         self._short(contract, "is not a column of")
 
+    def _from_columns_of_an_expose_with_no_schema_columns(self, columns):
+        contract = _contract()
+        _relationship(contract)["fromColumns"] = columns
+        contract["exposes"][2]["contract"]["schema"] = []
+        self._short(contract, "declares no contract.schema columns")
+
+    def test_a_long_from_column_of_an_expose_with_no_schema_columns(self):
+        self._from_columns_of_an_expose_with_no_schema_columns(["q" * 1_000_000])
+
+    def test_many_columns_of_an_expose_with_no_schema_columns_are_counted(self):
+        self._from_columns_of_an_expose_with_no_schema_columns([f"c{n}" for n in range(500)])
+
     def test_a_long_column_in_a_transition(self):
         contract = _contract()
         _transitions(contract)[0]["column"] = self.LONG
