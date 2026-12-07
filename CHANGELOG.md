@@ -184,7 +184,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sanitiser knew `key=value` only, so `cprint`, `info`, `warning`, `hint`, `detail` and the JSON of
   `fluid validate --format json` printed the password of a connection string in a rejected contract
   field as written while masking a token beside it; it now runs the shared redactor first and
-  keeps `<redacted>` as the marker of a keyword secret. Some passwords no reading can tell from a
+  keeps `<redacted>` as the marker of a keyword secret. The JSON of `fluid validate` (`--format
+  json`, with or without `--diagnostics`) and its SARIF are masked string by string: a `token=` or
+  `api_key=` pair that ended a string took its closing quote with it, so `--diagnostics` and
+  `--format sarif` printed a document `json.loads` refuses, and a bearer token did the same once
+  the shared rules masked it. The documents are otherwise byte for byte what they were. Some
+  passwords no reading can tell from a
   host, a path or a query are masked only as far as the URL is read: one that holds an `@` and then
   a `/`; one of digits only, or one that starts with a `/`, that holds a `/` (read as a port and a
   path); one that holds a `[` and then a `/`; one that holds a raw `?`, `#` or quote together with a

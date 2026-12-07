@@ -208,7 +208,10 @@ def _redact_json_text(document: str) -> str:
        placeholder for its scalar value, whatever the value is.
     2. Each string is decoded, run through both redactors (``key=value``, URL user info, bearer
        and provider tokens, JWTs) and written back as a JSON string, so what a match can reach
-       ends at that string.
+       ends at that string. A string with nothing to mask is written back as it was, and a
+       masked one keeps the escapes its literal had: ``json.dumps`` escapes every character past
+       ASCII, and a document that was ASCII stays one, so a stream that cannot encode such a
+       character still takes it.
 
     A document that is not JSON (YAML, XML) is redacted as one text.
     """
@@ -228,7 +231,12 @@ def _redact_json_text(document: str) -> str:
         return match.group(0)
 
     def string(match: "re.Match[str]") -> str:
-        return json.dumps(_redact_error_str(json.loads(match.group(0))), ensure_ascii=False)
+        literal = match.group(0)
+        text = json.loads(literal)
+        masked = _redact_error_str(text)
+        if masked == text:
+            return literal
+        return json.dumps(masked, ensure_ascii=literal.isascii())
 
     return _JSON_STRING.sub(string, _JSON_PAIR.sub(pair, document))
 
