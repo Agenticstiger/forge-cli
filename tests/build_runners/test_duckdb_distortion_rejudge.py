@@ -197,7 +197,7 @@ class TestBareComparisonsUnderScale:
     @pytest.mark.parametrize("landed", ["account", "dues"])
     def test_columns_of_another_declared_type_refuse(self, tmp_path, landed):
         invariants = [{"id": "bare_rule", "check": "amount <= account.credit"}]
-        contract = _account_world(tmp_path, invariants, landed, amount_type="DECIMAL(12,2)")
+        contract = _account_world(tmp_path, invariants, landed, amount_type="DECIMAL(12,4)")
         rc, record = T._run(tmp_path, contract)
         assert rc != 0
         assert "bare_rule" in T._run_text(record)
