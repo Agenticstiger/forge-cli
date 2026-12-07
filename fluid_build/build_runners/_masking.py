@@ -930,45 +930,19 @@ class LandingMasker:
             return None
         if rules:
             check_declared_types(expose, rules)
-        if cursor_field:
-            for rule in rules:
-                if rule.column.lower() == cursor_field.lower():
-                    raise MaskingPolicyError(
-                        f"column {rule.column!r} is the incremental cursor_field; masking it "
-                        "would make the next run filter the source on a treated value. Mask "
-                        "another column or use another cursor.",
-                        column=rule.column,
-                        strategy=rule.strategy,
-                    )
+        _refuse_masked_cursor(rules, cursor_field)
         env = os.environ if environ is None else environ
-        plan = _distortion_plan(contract, _expose_label(expose), env) if contract else None
-        if plan is not None and not plan.applies_to(_expose_label(expose)):
-            plan = None
+        label = _expose_label(expose)
+        plan = _distortion_plan_for(contract, label, env)
         if contract:
-            require_distortion_planned(rules, plan, _expose_label(expose))
+            require_distortion_planned(rules, plan, label)
         if not rules and plan is None:
             return None
-        if cursor_field and plan is not None:
-            for column in plan.columns(_expose_label(expose)):
-                if column.lower() == cursor_field.lower():
-                    raise MaskingPolicyError(
-                        f"exposes[{_expose_label(expose)}]: the incremental cursor "
-                        f"{cursor_field!r} is changed by a distortion (a rule on it, or a "
-                        "column recomputed from one): the next run filters the source on the "
-                        "landed maximum, so it cannot be distorted",
-                        column=column,
-                        strategy="distortion",
-                    )
-        functions: Dict[str, Callable[[str], str]] = {}
-        for rule in rules:
-            if rule.distorting:
-                continue
-            secret = _read_secret(rule, env) if rule.secret_env else None
-            functions[rule.column] = _value_function(rule, secret)
+        _refuse_distorted_cursor(plan, label, cursor_field)
         return cls(
-            expose_id=_expose_label(expose),
+            expose_id=label,
             rules=tuple(rules),
-            _functions=functions,
+            _functions=_string_functions(rules, env),
             _plan=plan,
         )
 
@@ -1124,6 +1098,62 @@ class LandingMasker:
             for column, (kind, label) in self._plan.columns(self.expose_id).items():
                 columns.setdefault(column, {"strategy": kind, "family": label})
         return {"applied": "at_landing", "expose": self.expose_id, "columns": columns}
+
+
+def _refuse_masked_cursor(rules: Sequence[MaskingRule], cursor_field: Optional[str]) -> None:
+    """Refuse a masking rule on the incremental cursor: the next run filters the source on the
+    landed maximum, so a treated value would break it."""
+    if not cursor_field:
+        return
+    for rule in rules:
+        if rule.column.lower() == cursor_field.lower():
+            raise MaskingPolicyError(
+                f"column {rule.column!r} is the incremental cursor_field; masking it "
+                "would make the next run filter the source on a treated value. Mask "
+                "another column or use another cursor.",
+                column=rule.column,
+                strategy=rule.strategy,
+            )
+
+
+def _distortion_plan_for(
+    contract: Optional[Mapping[str, Any]], label: str, env: Mapping[str, str]
+) -> Any:
+    """The contract's distortion plan when it applies to expose ``label``, else ``None``."""
+    plan = _distortion_plan(contract, label, env) if contract else None
+    if plan is not None and not plan.applies_to(label):
+        return None
+    return plan
+
+
+def _refuse_distorted_cursor(plan: Any, label: str, cursor_field: Optional[str]) -> None:
+    """Refuse an incremental cursor a distortion changes (a rule on it, or a column recomputed
+    from one)."""
+    if not cursor_field or plan is None:
+        return
+    for column in plan.columns(label):
+        if column.lower() == cursor_field.lower():
+            raise MaskingPolicyError(
+                f"exposes[{label}]: the incremental cursor "
+                f"{cursor_field!r} is changed by a distortion (a rule on it, or a "
+                "column recomputed from one): the next run filters the source on the "
+                "landed maximum, so it cannot be distorted",
+                column=column,
+                strategy="distortion",
+            )
+
+
+def _string_functions(
+    rules: Sequence[MaskingRule], env: Mapping[str, str]
+) -> Dict[str, Callable[[str], str]]:
+    """The value function of each string (non distorting) rule, keyed by column."""
+    functions: Dict[str, Callable[[str], str]] = {}
+    for rule in rules:
+        if rule.distorting:
+            continue
+        secret = _read_secret(rule, env) if rule.secret_env else None
+        functions[rule.column] = _value_function(rule, secret)
+    return functions
 
 
 def require_distortion_planned(rules: Sequence[MaskingRule], plan: Any, label: str) -> None:
