@@ -169,10 +169,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<rule>-by-contributor` in its `disclosure` field, and `disclosureRules` carries it with the
   same fields. A contributor whose total is negative withholds the statistic (`C`), named under
   Not measured; a key that names a column the table does not declare is refused before any record
-  is read. The key columns are read and never published. A key only adds strictness: records
-  that hold at most two values (or share one residue) still withhold a sum or a mean as without a
-  key, and a negative total is named only for a statistic the profile would otherwise release. A
-  table without a key writes the bytes it wrote before.
+  is read. The key columns are read and never published. A key only adds strictness: every
+  check on the records runs first, as without a key (records that hold at most two values or share
+  one residue, the minimum cell, dominance and the p-ratio), so records that offset one another
+  inside a contributor never relax it; the checks on the contributors' totals run after. A
+  negative total is named only for a statistic the profile would otherwise release. A table
+  without a key writes the bytes it wrote before.
 - **The review file is written on every release tier.** A coarse or a distorted profile (and a
   request that makes the release either) writes `<profile name>.inside-review.json` beside it, and
   a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all
@@ -181,8 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile releases, the relative distance between the released figure and the exact one measured
   on the same records (no rounding, nothing merged or folded), the same on every tier: counts
   rounded to the base or to a share of their group, bins merged, levels folded into `other`, and
-  values distorted. A full profile's count rounded to the base shows its distance too. A statistic the profile withholds is not listed. The layout is
-  the one a distorted profile already wrote, so one reader serves every tier. The same guarantees
+  values distorted. A full profile's count rounded to the base shows its distance too, and so
+  does the count of a distorted profile, which is measured against the exact count as on every
+  other tier. A statistic the profile withholds is not listed. The layout is the one a distorted
+  profile already wrote, so one reader serves every tier. The same guarantees
   hold: the file is never inside the profile, and a bundle, a sealed release archive and a
   release's copied files refuse it by name and by mark.
 - **`activeDays` of a keyed parent table is checked by contributor.** When the parent table of a

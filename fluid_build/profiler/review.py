@@ -8,8 +8,9 @@ the owner alone, goes a review file (``<profile>.inside-review.json``) holding, 
 statistic of a sensitive column that the profile releases, the relative distance between the
 released figure and the exact one measured on the same records (no rounding, nothing merged or
 folded): counts rounded to the base or to a share of their group, bins merged, levels folded,
-values distorted. A statistic the profile withholds is not
-listed, and no measured value, released value or factor is written, only the distances.
+values distorted. The same measure serves every tier, a distorted one included. A statistic
+the profile withholds is not listed, and no measured value, released value or factor is
+written, only the distances.
 
 The file is never part of the profile, and anything that packs files refuses it
 (:mod:`fluid_build.util.inside_only`). One layout serves every tier::
