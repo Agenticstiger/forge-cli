@@ -306,6 +306,11 @@ def test_a_finished_document_with_a_link_grouping_by_a_sensitive_parent_column_i
     with pytest.raises(conf.ConfidentialityError):
         conf.check_coarse(_linked("tier"), held, conf.DEFAULT_COARSENING, {})
     conf.check_coarse(_linked("size"), held, conf.DEFAULT_COARSENING, {})
+    # a child table that holds no sensitive column of its own is checked as well
+    with pytest.raises(conf.ConfidentialityError):
+        conf.check_coarse(
+            _linked("tier"), {"clubs": frozenset({"tier"})}, conf.DEFAULT_COARSENING, {}
+        )
 
 
 def test_a_link_by_a_parent_column_that_only_shares_a_name_with_a_sensitive_column_passes():

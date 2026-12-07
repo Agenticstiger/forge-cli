@@ -793,9 +793,10 @@ def check_coarse(
     sensitive column beyond those limits. Fail closed: a form this build does not coarsen is
     refused, never written.
     """
+    anywhere = any(sensitive.values())
     for table_id, table in document.get("tables", {}).items():
         held = sensitive.get(table_id, frozenset())
-        if not held:
+        if not anywhere:
             continue
         for name, column in table.get("columns", {}).items():
             own = name in held
