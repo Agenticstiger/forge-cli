@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule relabels the
   declared levels of a column. The secret is read from the variable `params.secretEnv` names
   (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
-  never from the contract. Columns the contract's rules relate share one parameter, so a
+  never from the contract. The secret must be at least 32 bytes and is stretched with scrypt
+  before any parameter is derived. Columns the contract's rules relate share one parameter, so a
   derived total still follows its inputs, a summary still sums its rows and every date order
   holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
   gives every contributor its own factor. The DuckDB runner applies the rules at landing and

@@ -248,9 +248,21 @@ class TestShiftedDateStaysInTheRepresentableRange:
         rules = [{"column": "borrowed_on", "strategy": "shift"}]
         return T._contract(source, [T._expose("loans", schema, rules)])
 
-    def test_a_date_shifted_past_year_9999_refuses_and_names_the_column(self, tmp_path):
-        rc, record = T._run(tmp_path, self._contract(tmp_path, dt.date(9999, 12, 31)))
-        assert rc != 0
+    def test_a_date_shifted_past_year_9999_refuses_and_names_the_column(
+        self, tmp_path, monkeypatch
+    ):
+        # Only a forward shift leaves the range; about half of all secrets draw one.
+        for n in range(64):
+            secret = f"shift-candidate-{n:02d}-" + "0123456789abcdef" * 2
+            monkeypatch.setenv(T._keys.DEFAULT_SECRET_ENV, secret)
+            workspace = tmp_path / f"try{n:02d}"
+            workspace.mkdir()
+            rc, record = T._run(workspace, self._contract(workspace, dt.date(9999, 12, 31)))
+            if rc != 0:
+                break
+        else:
+            pytest.fail("no secret shifted the last date forward")
+        tmp_path = workspace
         text = T._run_text(record)
         assert "loans.borrowed_on" in text and "out of range" in text
         assert "9999" not in text and "10000" not in text

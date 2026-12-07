@@ -231,7 +231,8 @@ class TestNoLostRowAndNoEngineText:
         schema = [{"name": "loan_id", "type": "INTEGER"}, {"name": "weight", "type": "FLOAT"}]
         rules = [{"column": "weight", "strategy": "scale"}]
         contract = _contract(source, [_expose("loans", schema, rules)])
-        for secret in ("a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40, "f" * 40):
+        # A factor above 1 overflows a FLOAT at its maximum; about half of all secrets draw one.
+        for secret in (f"overflow-candidate-{n:02d}-" + "0123456789abcdef" * 2 for n in range(64)):
             import os
 
             os.environ[_keys.DEFAULT_SECRET_ENV] = secret

@@ -322,8 +322,18 @@ class TestShiftedDateRange:
             ],
         }
         (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
-        assert main(["mask", "contract.fluid.yaml", "--in", "in", "--out", "out"]) == 1
-        shown = capsys.readouterr().out
+        # Only a forward shift leaves the range; about half of all secrets draw one.
+        for n in range(64):
+            monkeypatch.setenv(
+                _keys.DEFAULT_SECRET_ENV, f"shift-candidate-{n:02d}-" + "0123456789abcdef" * 2
+            )
+            out = f"out{n:02d}"
+            rc = main(["mask", "contract.fluid.yaml", "--in", "in", "--out", out])
+            shown = capsys.readouterr().out
+            if rc == 1:
+                break
+        else:
+            pytest.fail("no secret shifted the last date forward")
         assert "loans.borrowed_on" in shown and "out of range" in shown
         assert "9999" not in shown and "10000" not in shown
-        assert not (tmp_path / "out" / "loans.parquet").exists()
+        assert not (tmp_path / out / "loans.parquet").exists()

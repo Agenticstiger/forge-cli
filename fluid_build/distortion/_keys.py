@@ -9,12 +9,17 @@ read from the contract or a workspace file, and nothing here writes it: errors n
 variable or the entry, never the value, and the value is registered with the exact-value log
 redactor the moment it is read.
 
-Every parameter is HKDF with SHA-256 (RFC 5869): Extract once, with the domain tag
-``fluid-distortion/v1`` as the salt, then one block of Expand per parameter, whose ``info`` is
-the tag followed by the parameter's parts (its kind, its family, a contributor ...), each
-length-prefixed so that no two part lists share an encoding. One secret therefore yields
-independent parameters per purpose, and a parameter tells nothing about another or about the
-secret. Python's standard library has no HKDF, and both steps are one HMAC call each.
+The secret is stretched once, then every parameter is expanded from the result. Stretching
+is scrypt (RFC 7914) with the domain tag ``fluid-distortion/v1`` as the salt and the cost
+parameters N=2**14, r=8, p=1 (about 16 MiB of memory and tens of milliseconds, paid once per
+key per run). It is memory-hard on purpose: an operator's secret is human-chosen more often
+than not, and if one factor is ever inferred the stretch makes each guess of the secret cost
+real memory and time instead of one HMAC call. Each parameter is then one block of HKDF-Expand
+(RFC 5869) over the stretched key, whose ``info`` is the tag followed by the parameter's parts
+(its kind, its family, a contributor ...), each length-prefixed so that no two part lists
+share an encoding. One secret therefore yields independent parameters per purpose, and a
+parameter tells nothing about another or about the secret. The raw secret never reaches HMAC.
+Python's standard library has no HKDF, and Expand is one HMAC call.
 
 Borrowed: the per-purpose HMAC-SHA256 with a domain-separation tag follows TIDE 2.0's date
 jitter (``susom/tide2-core``, MIT), which keys each patient's offset by
@@ -36,6 +41,11 @@ DEFAULT_SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret (a va
 KEYRING_SERVICE = "fluid-cli"
 #: RFC 2104 section 3: a key shorter than the hash output (32 bytes) is "strongly discouraged".
 MIN_SECRET_BYTES = 32
+#: scrypt (RFC 7914) cost: 128 * N * r bytes = 16 MiB, once per key per run.
+_SCRYPT_N = 2**14
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_GENERATE_HINT = 'python -c "import secrets; print(secrets.token_urlsafe(32))"'
 
 # Upper case only, and a value that is not one is never echoed: a secret pasted where its
 # variable's NAME belongs is refused without being repeated into a log or a record.
@@ -104,7 +114,12 @@ def _encode(kind: str, parts: Tuple[str, ...]) -> bytes:
 
 
 class DistortionKey:
-    """The pseudorandom key (HKDF-Extract of the secret) every parameter is expanded from.
+    """The pseudorandom key every parameter is expanded from.
+
+    The secret (at least :data:`MIN_SECRET_BYTES` bytes) is stretched once with scrypt
+    (RFC 7914; N=2**14, r=8, p=1, the domain tag as salt, 32 bytes out), and each parameter is
+    then one block of HKDF-Expand (RFC 5869) over that key. Build one key per secret source
+    per run: the stretch costs about 16 MiB and tens of milliseconds.
 
     It keeps no copy of the secret, shows only where the secret came from, and refuses to be
     pickled, so it is not written by accident (a cache, a worker pipe).
@@ -115,7 +130,21 @@ class DistortionKey:
     def __init__(self, secret: bytes, source: Optional[SecretSource] = None) -> None:
         if not isinstance(secret, (bytes, bytearray)) or not secret:
             raise DistortionSecretMissing("a distortion secret must be non-empty bytes")
-        self._prk = hmac.new(_TAG, bytes(secret), hashlib.sha256).digest()
+        if len(secret) < MIN_SECRET_BYTES:
+            raise DistortionSecretMissing(
+                f"a distortion secret must be at least {MIN_SECRET_BYTES} bytes; "
+                f"{_GENERATE_HINT} makes one."
+            )
+        try:
+            self._prk = hashlib.scrypt(
+                bytes(secret), salt=_TAG, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32
+            )
+        except (AttributeError, ValueError):
+            # A Python built without scrypt, or an OpenSSL that refuses it: say so by name.
+            raise DistortionError(
+                "this Python cannot run scrypt (hashlib.scrypt), which a distortion secret is "
+                "stretched with; use a Python whose OpenSSL provides it"
+            ) from None
         self.source = source
 
     def __repr__(self) -> str:
@@ -128,7 +157,7 @@ class DistortionKey:
         raise TypeError("a distortion key is never serialised")
 
     def derive(self, kind: str, *parts: str) -> bytes:
-        """HKDF-Expand, one 32-byte block: ``HMAC(PRK, info || 0x01)``."""
+        """HKDF-Expand, one 32-byte block: ``HMAC(stretched key, info || 0x01)``."""
         return hmac.new(self._prk, _encode(kind, parts) + b"\x01", hashlib.sha256).digest()
 
     def uniform(self, kind: str, *parts: str) -> float:
@@ -168,13 +197,20 @@ def read_key(
     if not text:
         raise DistortionSecretMissing(
             f"the distortion secret in {source.describe()} is unset or empty. Set it where the "
-            "run reads it (openssl rand -hex 32 makes one); it never goes in the contract."
+            f"run reads it ({_GENERATE_HINT} makes one); it never goes in the contract."
         )
-    secret = text.encode("utf-8")
+    try:
+        secret = text.encode("utf-8")
+    except UnicodeError:
+        # The error would carry the whole value in its arguments: drop it.
+        raise DistortionSecretMissing(
+            f"the distortion secret in {source.describe()} is not valid UTF-8 text "
+            f"({_GENERATE_HINT} makes one)."
+        ) from None
     if len(secret) < MIN_SECRET_BYTES:
         raise DistortionSecretMissing(
             f"the distortion secret in {source.describe()} is shorter than the "
-            f"{MIN_SECRET_BYTES} bytes required (openssl rand -hex 32 makes one)."
+            f"{MIN_SECRET_BYTES} bytes required ({_GENERATE_HINT} makes one)."
         )
     from fluid_build.observability.secret_redactor import register_secret
 

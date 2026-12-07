@@ -17,7 +17,7 @@ SECRET = "0123456789abcdef0123456789abcdef-gym"  # pragma: allowlist secret (36 
 
 
 def _expected(secret: bytes, info: bytes) -> bytes:
-    """RFC 5869 HKDF with SHA-256: Extract with the domain tag as salt, then one block of Expand."""
+    """The unstretched chain the key used before: HMAC of the raw secret, then one Expand block."""
     prk = hmac.new(k.DOMAIN_TAG.encode("ascii"), secret, hashlib.sha256).digest()
     return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
 
@@ -30,12 +30,43 @@ def _info(*parts: str) -> bytes:
     return out
 
 
-class TestDerive:
-    def test_matches_hkdf_extract_then_expand(self):
+def _stretched(secret: bytes) -> bytes:
+    """RFC 7914 scrypt, with the domain tag as salt: the one key every parameter expands from."""
+    return hashlib.scrypt(secret, salt=k.DOMAIN_TAG.encode("ascii"), n=2**14, r=8, p=1, dklen=32)
+
+
+class TestStretch:
+    def test_a_31_byte_secret_is_refused_with_the_hint_and_a_32_byte_one_is_accepted(self):
+        short = b"s" * 31
+        with pytest.raises(k.DistortionSecretMissing) as err:
+            k.DistortionKey(short)
+        assert "secrets.token_urlsafe(32)" in str(err.value)
+        assert short.decode() not in str(err.value)
+        k.DistortionKey(b"s" * 32)
+
+    def test_derive_is_hmac_over_the_scrypt_stretched_secret(self):
+        secret = b"gym-known-answer-0123456789abcdef"  # pragma: allowlist secret
+        assert len(secret) == 33
+        key = k.DistortionKey(secret)
+        info = _info("scale/magnitude", "dues.amount")
+        want = hmac.new(_stretched(secret), info + b"\x01", hashlib.sha256).digest()
+        assert key.derive("scale/magnitude", "dues.amount") == want
+
+    def test_the_derived_key_is_not_the_unstretched_hmac_chain(self):
         key = k.DistortionKey(SECRET.encode())
-        assert key.derive("scale/magnitude", "dues.amount") == _expected(
-            SECRET.encode(), _info("scale/magnitude", "dues.amount")
-        )
+        old = _expected(SECRET.encode(), _info("shift", "d"))
+        assert key.derive("shift", "d") != old
+
+
+class TestDerive:
+    def test_matches_scrypt_then_hkdf_expand(self):
+        key = k.DistortionKey(SECRET.encode())
+        want = hmac.new(
+            _stretched(SECRET.encode()),
+            _info("scale/magnitude", "dues.amount") + b"\x01",
+            hashlib.sha256,
+        ).digest()
+        assert key.derive("scale/magnitude", "dues.amount") == want
 
     def test_parts_are_length_prefixed_so_joins_cannot_collide(self):
         key = k.DistortionKey(SECRET.encode())
@@ -103,6 +134,7 @@ class TestReadSecret:
             k.read_key(k.SecretSource(), environ={k.DEFAULT_SECRET_ENV: short})
         assert short not in str(err.value)
         assert str(k.MIN_SECRET_BYTES) in str(err.value)
+        assert "secrets.token_urlsafe(32)" in str(err.value)
 
     def test_keyring_entry_is_read_through_the_store(self):
         calls = []
@@ -141,3 +173,30 @@ class TestReadSecret:
         with pytest.raises(k.DistortionError) as err:
             k.SecretSource(env=pasted)
         assert pasted not in str(err.value)
+
+
+class TestStretchEdges:
+    def test_a_fixed_vector_pins_the_salt_the_cost_and_the_expand_step(self):
+        secret = b"gym-known-answer-0123456789abcdef"  # pragma: allowlist secret
+        want = (  # a derived test vector, not a secret
+            "851c212ad8db6fb05926fb76ed6f1350"  # pragma: allowlist secret
+            "500ffd2b293cad6281a38800bf93da34"  # pragma: allowlist secret
+        )
+        assert k.DistortionKey(secret).derive("scale/magnitude", "dues.amount").hex() == want
+
+    def test_a_secret_that_is_not_utf8_text_is_refused_without_its_value(self):
+        text = "gym-secret-" + "\udcff" * 30  # what os.environ holds for undecodable bytes
+        with pytest.raises(k.DistortionSecretMissing) as err:
+            k.read_key(k.SecretSource(), environ={k.DEFAULT_SECRET_ENV: text})
+        assert err.value.__cause__ is None and err.value.__suppress_context__
+        assert all("gym-secret" not in str(arg) for arg in err.value.args)
+
+    def test_a_python_without_scrypt_gets_a_named_refusal(self, monkeypatch):
+        def missing(*_args, **_kwargs):
+            raise ValueError("unsupported")
+
+        monkeypatch.setattr(k.hashlib, "scrypt", missing)
+        with pytest.raises(k.DistortionError) as err:
+            k.DistortionKey(b"s" * 32)
+        assert "scrypt" in str(err.value)
+        assert err.value.__suppress_context__
