@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import random
+import re
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -162,15 +163,30 @@ def test_the_published_cells_of_a_key_are_its_entities_by_their_first_branch(tmp
 # -- what is not followed -----------------------------------------------------------------------
 
 
-def test_a_value_that_is_no_key_is_named_and_the_column_is_not_followed(tmp_path):
-    members = _spread()
-    members.append(["zz-missing"])
-    result = library.profile(
-        tmp_path, library.contract(), library.branches(BRANCHES), library.cards(members)
-    )
-    assert "branch_id" not in _tracked(result)
-    assert "not a key of the table it references" in _said(result)
-    assert "zz-missing" not in " ".join(why for _, why in result.not_measured)
+def test_a_value_that_is_no_key_is_read_as_a_null_and_no_reason_is_named(tmp_path):
+    # One card whose branch is none of the published keys reads as one whose branch is NULL: the
+    # column is tracked, its members and notes are the same, and the value is written nowhere
+    outside, null = (tmp_path / "outside", tmp_path / "null")
+    outside.mkdir()
+    null.mkdir()
+    results = [
+        library.profile(
+            folder, library.contract(), library.branches(BRANCHES),
+            library.cards([*_spread(), [value]]),
+        )  # fmt: skip
+        for folder, value in ((outside, "zz-missing"), (null, None))
+    ]
+    shown, blank = results
+    assert "branch_id" in _tracked(shown)
+    assert _tracked(shown) == _tracked(blank)
+    assert shown.canonical == blank.canonical  # the document, byte for byte
+    assert shown.not_measured == blank.not_measured
+    for group in _tracked(shown)["branch_id"]["transitions"]["groups"]:
+        assert group["status"] == "C"  # withheld whole, as a column that holds a NULL is
+    assert [g["status"] for g in _tracked(shown)["branch_id"]["initial"]["groups"]] == ["C"]
+    assert _said(shown) == ""
+    assert "zz-missing" not in shown.canonical.decode("utf-8")
+    assert "zz-missing" not in " ".join(why for _, why in shown.not_measured)
 
 
 def test_a_null_foreign_key_the_contract_calls_required_withholds_the_key_whole(tmp_path):
@@ -286,10 +302,10 @@ def test_a_scaled_column_whose_values_are_all_whole_follows_a_whole_number_key(t
 def test_a_scaled_column_with_one_fractional_value_is_an_orphan_and_is_written_as_a_category(
     tmp_path,
 ):
-    # the plan decides the domain, so a value that is no key leaves the history unwritten only
+    # the plan decides the domain, so a value that is no key is read as a NULL and no more
     result = _scaled_child(tmp_path, fractional=True)
-    assert "branch_id" not in _tracked(result)
-    assert _said(result) != ""
+    assert "branch_id" in _tracked(result)
+    assert _said(result) == ""
     assert _column_of(result)["domain"] == "category"
 
 
@@ -357,10 +373,22 @@ def test_a_whole_number_key_into_a_table_that_is_not_public_is_not_followed(tmp_
     assert _said(result) == "the table it references is not declared public"
 
 
-def test_a_whole_number_key_with_a_value_that_is_no_key_is_named_written_as_a_category(tmp_path):
+def test_a_whole_number_key_with_a_value_that_is_no_key_is_followed_and_written_as_a_category(
+    tmp_path,
+):
     result = _not_followed(tmp_path, "orphan")
-    assert "branch_id" not in _tracked(result)
-    assert "not a key of the table it references" in _said(result)
+    assert "branch_id" in _tracked(result)
+    assert _said(result) == ""
+    keys = library.keys(12, kind="integer")
+    (tmp_path / "null").mkdir()
+    blank = library.profile(
+        tmp_path / "null", library.contract(key_type="integer"), library.branches(keys),
+        library.cards([*_spread(keys), [None]]),
+    )  # fmt: skip
+    assert result.canonical == blank.canonical
+    assert result.not_measured == blank.not_measured
+    # the value outside the keys is written nowhere
+    assert not re.search(r"(?<![0-9])9999(?![0-9])", result.canonical.decode("utf-8"))
     assert "9999" not in " ".join(why for _, why in result.not_measured)
     entry = _column_of(result)
     assert entry["domain"] == "category"  # no decision about a followed key reads a value
@@ -463,11 +491,11 @@ def test_the_foreign_keys_a_history_follows_are_decided_by_the_plan_alone(tmp_pa
     assert "branch_id" in _tracked(result)
 
 
-def test_a_key_that_a_value_leaves_untracked_is_still_a_followed_key(tmp_path):
+def test_a_key_that_holds_a_value_outside_the_keys_is_still_a_followed_key(tmp_path):
     keys = library.keys(12, kind="integer")
     stage, result = _stage_of(tmp_path, [*_spread(keys), [9999]])
     assert history.followed_columns(stage) == frozenset({("card", "branch_id")})
-    assert "branch_id" not in _tracked(result)
+    assert "branch_id" in _tracked(result)
     statistics = result.document["relationships"][0]["statistics"]
     assert all(group["status"] == "C" for each in statistics for group in each["groups"])
 
@@ -852,7 +880,6 @@ def _moves(keys: Sequence[str], small: int) -> List[List[str]]:
 
 
 @pytest.mark.parametrize("small", [12, 3])
-@needs_audits
 def test_a_followed_key_pins_no_small_count_where_its_history_is_published(tmp_path, small):
     # With every move held by the minimum cell or more, the key's two members are published whole
     # and read as the draws below read them; with one small move, whatever is published is read

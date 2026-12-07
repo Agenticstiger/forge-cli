@@ -417,6 +417,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--privacy-unit`, `--unit-key`, `--release-table` and `--follow` are refused because the unit
   comes from the release record, yet the refusal told the reader to pass them. It now names a new
   release with a new release record, or a change of the unit in the contract.
+- **A followed key's history no longer shows whether a record lies outside the published keys.**
+  A foreign key that a history follows was left out, with a note, when one record held a value
+  that is none of the referenced table's keys, so the document said that at least one such record
+  exists, a count the disclosure rules withhold. Such a value is now read as a NULL: the key stays
+  tracked, no note names a reason, and both members are withheld whole as for any key that holds
+  a NULL.
 
 ### Security
 
