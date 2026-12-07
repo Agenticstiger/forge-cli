@@ -300,10 +300,11 @@ def column_sensitivities(contract: Mapping[str, Any], expose_id: str) -> Dict[st
         level = entry.get("sensitivity")
         if level is None:
             continue
-        if level not in SENSITIVITIES:
+        if not isinstance(level, str) or level not in SENSITIVITIES:
+            # named, never the value: a contract can hold a list or a mapping here
             raise ConfidentialityError(
                 "profile_sensitivity_invalid",
-                f"a column of exposes[{expose_id}] declares a sensitivity FLUID does not know",
+                f"{expose_id}.{entry['name']} declares a sensitivity FLUID does not know",
             )
         found[entry["name"]] = str(level)
     return found

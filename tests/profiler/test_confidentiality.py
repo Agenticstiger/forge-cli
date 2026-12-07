@@ -14,6 +14,7 @@ import pytest
 
 from fluid_build.profiler import confidentiality as conf
 from fluid_build.profiler import document
+from fluid_build.profiler.runner import ProfileError
 from tests.profiler import _gym
 
 pytestmark = pytest.mark.unit
@@ -529,3 +530,17 @@ def test_a_calendar_of_a_sensitive_column_and_a_date_pair_that_names_one_are_lef
     assert tables["dues"]["datePairs"] == [{"start": "a_on", "end": "b_on"}]
     conf.drop_uncoarsenable(tables, {"dues": frozenset({"other_on", "a_on"})})
     assert "calendar" not in tables["dues"]
+
+
+@pytest.mark.parametrize("declared", [["confidential"], {"level": "confidential"}, 3, True])
+def test_a_sensitivity_that_is_not_a_word_is_a_named_refusal_before_any_record_is_read(
+    tmp_path, declared
+):
+    built = _gym.contract()
+    built["exposes"][0]["contract"]["schema"][0]["sensitivity"] = declared
+    for release in (conf.Release(("full",)), conf.Release(("coarse",), conf.DEFAULT_COARSENING)):
+        with pytest.raises(ProfileError) as refused:
+            _gym.profile(built, str(tmp_path / "missing.ndjson"), release=release)
+        assert refused.value.event == "profile_sensitivity_invalid"
+        assert "dues.amount" in str(refused.value)
+        assert "confidential" not in str(refused.value)
