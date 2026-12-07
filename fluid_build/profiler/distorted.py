@@ -114,19 +114,23 @@ def prepare(
             "to distort",
         )
     _check_families(contract, targets)
+    derived = _derived_transforms(contract, plan, profiled)
     order = _read_order(plan, profiled)
     reads = {each: frozenset(plan.reads(each)) for each in order}
     _check_types(contract, reads)
-    scaled = frozenset((t.expose, t.column) for t in targets if t.kind == "scale")
+    moved = [
+        {"table": t.expose, "column": t.column, "kind": t.kind, "family": t.family.label}
+        for t in targets
+    ] + derived
+    moved.sort(key=lambda each: (each["table"], each["column"]))
     return Prepared(
         plan=plan,
         order=order,
         reads=reads,
-        transforms=tuple(
-            {"table": t.expose, "column": t.column, "kind": t.kind, "family": t.family.label}
-            for t in sorted(targets, key=lambda each: (each.expose, each.column))
+        transforms=tuple(moved),
+        scaled=frozenset(
+            (each["table"], each["column"]) for each in moved if each["kind"] == "scale"
         ),
-        scaled=scaled,
     )
 
 
@@ -175,6 +179,171 @@ def _check_families(contract: Mapping[str, Any], targets: Sequence[Any]) -> None
                     "sensitive: mark it confidential or restricted, or its table so, so the "
                     "profile can state it",
                 )
+
+
+_Motion = Optional[Tuple[str, str]]
+
+
+class _NotPlain(Exception):
+    """An expression that is not a plain multiple (or shift) of one moved column."""
+
+
+def _motion_of(node: Any, expose: str, moved: Mapping[Tuple[str, str], Tuple[str, str]]) -> _Motion:
+    """How an expression moves: ``(kind, family key)``, or ``None`` when no column it reads moved.
+
+    A plain multiple of one scaled column (``amount * months``, rounded, negated, a sum or a
+    difference of columns of one factor, divided by an unmoved number) moves by that factor;
+    a day added to a shifted date moves by its offset. Anything else raises :class:`_NotPlain`.
+    """
+    from fluid_build.distortion._families import SCALE, SHIFT, fs_nfc
+    from fluid_build.fluid_sql import _nodes as n
+
+    def motion(inner: Any) -> _Motion:
+        return _motion_of(inner, expose, moved)
+
+    def scale(found: _Motion) -> _Motion:
+        if found is not None and found[0] != SCALE:
+            raise _NotPlain
+        return found
+
+    if isinstance(node, n.Column):
+        if node.relationship is not None:
+            raise _NotPlain
+        return moved.get((expose, fs_nfc(node.name)))
+    if isinstance(node, (n.Number, n.String, n.Bool, n.Null, n.Date)):
+        return None
+    if isinstance(node, n.Neg):
+        return scale(motion(node.operand))
+    if isinstance(node, n.Round):
+        return scale(motion(node.arg))
+    if isinstance(node, n.Arith):
+        left, right = scale(motion(node.left)), scale(motion(node.right))
+        if left is None and right is None:
+            return None
+        if node.op == "*":
+            if left is not None and right is not None:
+                raise _NotPlain
+            return left or right
+        if node.op == "/" and right is None:
+            return left
+        if node.op in ("+", "-") and left == right:
+            return left
+        raise _NotPlain
+    if isinstance(node, n.DateAdd):
+        date, count = motion(node.date), motion(node.count)
+        if count is not None or (date is not None and (date[0] != SHIFT or node.unit != "day")):
+            raise _NotPlain
+        return date
+    if isinstance(node, n.DateDiff):
+        first, second = motion(node.from_), motion(node.to)
+        if first != second:
+            raise _NotPlain
+        return None
+    if isinstance(node, n.Coalesce):
+        found = [motion(each) for each in node.args]
+        if any(each != found[0] for each in found):
+            raise _NotPlain
+        return found[0]
+    if any(motion(child) is not None for child in node.children()):
+        raise _NotPlain
+    return None
+
+
+def _summary_motion(inv: Any, moved: Mapping[Tuple[str, str], Tuple[str, str]]) -> _Motion:
+    """How a summary (``sum``, ``min``, ``max`` or ``count`` of a child's rows) moves."""
+    from fluid_build.distortion._families import SCALE, SHIFT, fs_nfc
+
+    agg = inv.aggregate
+    child = str(agg.get("from"))
+    column = (child, fs_nfc(str(agg["column"]))) if isinstance(agg.get("column"), str) else None
+    for _relationship, member in inv.reads:
+        if (member.expose, member.column) in moved and (member.expose, member.column) != column:
+            raise _NotPlain  # a filter on a moved column picks other rows once it moves
+    found = moved.get(column) if column is not None else None
+    function = agg.get("function")
+    if function == "count" or found is None:
+        return None
+    if found[0] == SCALE and function in ("sum", "min", "max"):
+        return found
+    if found[0] == SHIFT and function in ("min", "max"):
+        return found
+    raise _NotPlain
+
+
+def _derived_transforms(
+    contract: Mapping[str, Any], plan: Any, profiled: Set[str]
+) -> List[Dict[str, str]]:
+    """The transforms of the derived columns the plan recomputes from a moved column.
+
+    A derived column moves with its inputs, so a reader must be told: each is a ``scale`` (or
+    ``shift``) of the family of the column it is a plain multiple (or shift) of, and is sensitive.
+    A column that depends on two families, or is not a plain multiple, is refused, since the
+    profile could not state how it moved.
+    """
+    from fluid_build.fluid_sql import _nodes as n
+
+    moved: Dict[Tuple[str, str], Tuple[str, str]] = {
+        key: (t.kind, t.family.key) for key, t in plan.targets.items()
+    }
+    labels = {t.family.key: t.family.label for t in plan.targets.values()}
+    found: List[Dict[str, str]] = []
+    exposes = [*plan.order, *sorted(each for each in plan.entries if each not in plan.order)]
+    for expose_id in exposes:
+        for entry in sorted(plan.entries.get(expose_id, ()), key=lambda each: each.level):
+            key = (expose_id, entry.target)
+            if key in plan.targets:
+                continue
+            try:
+                motions = set()
+                for inv in entry.invs:
+                    if inv.when_node is not None and any(
+                        isinstance(node, n.Column) and (expose_id, _nfc(node.name)) in moved
+                        for node in n.walk(inv.when_node)
+                    ):
+                        raise _NotPlain
+                    motions.add(
+                        _summary_motion(inv, moved)
+                        if inv.aggregate is not None
+                        else _motion_of(inv.expr_node, expose_id, moved)
+                    )
+                if len(motions) > 1:
+                    raise _NotPlain
+            except _NotPlain:
+                raise _refused(
+                    "profile_distorted_derived_not_plain",
+                    f"{expose_id}.{entry.target} is derived from a column the rules move, and is "
+                    "not a plain multiple (or shift) of one family of them, so the profile cannot "
+                    "state how it moved: derive it from one moved column alone",
+                ) from None
+            (motion,) = motions
+            if motion is None:
+                continue
+            moved[key] = motion
+            if expose_id in profiled:
+                found.append(
+                    {
+                        "table": expose_id,
+                        "column": entry.target,
+                        "kind": motion[0],
+                        "family": labels[motion[1]],
+                    }
+                )
+    for each in found:
+        sensitive = confidentiality.sensitive_columns(contract, [each["table"]])
+        if each["column"] not in sensitive.get(each["table"], frozenset()):
+            raise _refused(
+                "profile_distorted_member_not_sensitive",
+                f"{each['table']}.{each['column']} is derived from a column the rules move and is "
+                "not sensitive: mark it confidential or restricted, or its table so, so the "
+                "profile can state it",
+            )
+    return found
+
+
+def _nfc(name: str) -> str:
+    from fluid_build.distortion._families import fs_nfc
+
+    return fs_nfc(name)
 
 
 def _read_order(plan: Any, profiled: Set[str]) -> Tuple[str, ...]:

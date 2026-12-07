@@ -47,6 +47,7 @@ def contract(
     paid_on="confidential",
     total=False,
     total_sensitivity="confidential",
+    total_expr="ROUND(amount * months, 2)",
     contributor=False,
     family=None,
 ) -> Dict[str, Any]:
@@ -74,7 +75,7 @@ def contract(
             column["sensitivity"] = total_sensitivity
         expose["contract"]["schema"].append(column)
         expose["contract"]["invariants"] = [
-            {"id": "total_from_amount", "derive": "total", "expr": "ROUND(amount * months, 2)"}
+            {"id": "total_from_amount", "derive": "total", "expr": total_expr}
         ]
     return built
 
@@ -331,8 +332,44 @@ def test_a_derived_total_is_recomputed_from_the_moved_amount(tmp_path):
     result = _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
     assert "total" in result.document["tables"]["dues"]["columns"]
     assert {each["column"] for each in result.document["confidentiality"]["transforms"]} == {
-        "amount"
+        "amount",
+        "total",
     }
+
+
+def test_a_recomputed_total_is_a_scale_of_the_family_of_its_amount_and_carries_a_band(tmp_path):
+    data = rows(total=True)
+    built = contract(rules=("amount",), total=True)
+    result = _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
+    transforms = {each["column"]: each for each in result.document["confidentiality"]["transforms"]}
+    assert transforms["total"]["kind"] == "scale"
+    assert transforms["total"]["family"] == transforms["amount"]["family"]
+    entries = result.document["confidentiality"]["sensitiveStatistics"]
+    banded = [each for each in entries if each["at"].startswith("/tables/dues/columns/total/")]
+    assert banded and all(each["distortion"] in distorted.BANDS for each in banded)
+    assert list(transforms) == sorted(transforms)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    ["ROUND(amount + months, 2)", "ROUND(amount * amount, 2)", "ROUND(months / amount, 2)"],
+)
+def test_a_derived_column_that_is_not_a_plain_multiple_is_refused_before_reading(
+    tmp_path, no_reading, expr
+):
+    built = contract(rules=("amount",), total=True, total_expr=expr)
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(built, _gym.write(tmp_path, rows(total=True)), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_derived_not_plain"
+    assert "dues.total" in str(refused.value)
+
+
+def test_a_derived_column_that_is_not_sensitive_is_refused_before_reading(tmp_path, no_reading):
+    built = contract(rules=("amount",), total=True, total_sensitivity=None)
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(built, _gym.write(tmp_path, rows(total=True)), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_member_not_sensitive"
+    assert "dues.total" in str(refused.value)
 
 
 def test_shift_and_permute_columns_move_and_keep_their_type(tmp_path):
