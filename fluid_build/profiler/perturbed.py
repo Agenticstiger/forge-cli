@@ -153,6 +153,7 @@ __all__ = [
     "PerturbationRefused",
     "apply",
     "check_contract",
+    "contract_refusals",
     "note_mean",
     "opted_in",
     "pending",
@@ -433,11 +434,14 @@ def _parse(
     expose_id: str,
     contributor_keys: Mapping[str, Tuple[str, ...]],
     sensitive: Optional[FrozenSet[str]],
-    rule: disclosure.DisclosureRule,
+    rule: Optional[disclosure.DisclosureRule],
 ) -> Optional[Tuple[Tuple[Any, ...], FrozenSet[str], Tuple[Any, Any]]]:
     """An expose's treatment: its settings, its other sensitive columns and the secret's place.
 
     ``None`` for an expose that does not opt in. A refusal names where it is in the contract.
+    This is every refusal the contract makes alone, in one place for the run and for
+    ``fluid validate`` (:func:`contract_refusals`). The output *rule* adds the room check, and
+    is left out where there is no rule yet (a contract read on its own).
     """
     privacy = _privacy(expose)
     where = f"exposes[{expose_id}].policy.privacy"
@@ -450,7 +454,7 @@ def _parse(
                 "sensitiveSums to perturb, or remove perturbation",
             )
         return None
-    if not _cells.has_room(rule):
+    if rule is not None and not _cells.has_room(rule):
         raise PerturbationRefused(
             "profile_perturbation_invalid",
             f"{where}.sensitiveSums is perturb and the output rule leaves no room for its "
@@ -583,6 +587,55 @@ def _binding_identities(expose: Mapping[str, Any], cwd: Optional[Path]) -> List[
     return [("binding", json.dumps(named, sort_keys=True, default=str))]
 
 
+def _read_opt_in(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    rule: Optional[disclosure.DisclosureRule],
+) -> Optional[Tuple[Tuple[Any, ...], FrozenSet[str], Tuple[Any, Any]]]:
+    """An expose's treatment as the contract alone gives it, or the refusal it makes.
+
+    Looks up no secret and reads no record. ``None`` for an expose that does not opt in.
+    """
+    expose_id = str(expose.get("exposeId"))
+    try:
+        sensitive = confidentiality.sensitive_columns(contract, [expose_id]).get(expose_id)
+    except confidentiality.ConfidentialityError:
+        sensitive = None
+    keys = holding.declared_keys([expose], [expose_id])
+    return _parse(expose, expose_id, keys, sensitive, rule)
+
+
+#: What a declaration of the wrong shape raises where it is read: it is unreadable, not a crash.
+_UNREADABLE = (TypeError, AttributeError, ValueError, OverflowError, KeyError)
+
+
+def contract_refusals(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
+    """Each refusal the contract makes alone, as ``(exposeId, message)``, in the contract's order.
+
+    The refusals :func:`prepare` makes of an expose before it reads a record, bar the secret
+    (looked up in the environment) and the room the output rule leaves (the rule is the
+    profile's): no ``contributorKey``, a ``groupBy`` that is not one to eight declared scalar
+    columns, a sensitive column that a scale, shift or permute rule also moves, a sensitive
+    number whose type states no scale or one above the most or above its precision, and a
+    ``sensitiveSums``, ``basePercent`` or secret source of an invalid shape. Both call the same
+    function, so the two cannot differ. A message names exposes and columns, never a value.
+    """
+    found: List[Tuple[str, str]] = []
+    for expose in iter_exposes(dict(contract)):
+        expose_id = expose.get("exposeId")
+        if not isinstance(expose_id, str):
+            continue
+        try:
+            _read_opt_in(contract, expose, None)
+        except (PerturbationRefused, holding.HoldingRefused) as exc:
+            found.append((expose_id, str(exc)))
+        except _UNREADABLE:
+            found.append(
+                (expose_id, f"exposes[{expose_id}].policy.privacy cannot be read as an opt in")
+            )
+    return found
+
+
 def _treatment_of(
     contract: Mapping[str, Any],
     expose: Mapping[str, Any],
@@ -592,17 +645,9 @@ def _treatment_of(
 
     An expose that opts in in a way the contract cannot hold is never the treatment of another.
     """
-    expose_id = str(expose.get("exposeId"))
     try:
-        sensitive = confidentiality.sensitive_columns(contract, [expose_id]).get(expose_id)
-    except confidentiality.ConfidentialityError:
-        sensitive = None
-    except (TypeError, AttributeError):
-        return (object(),)
-    try:
-        keys = holding.declared_keys([expose], [expose_id])
-        found = _parse(expose, expose_id, keys, sensitive, rule)
-    except (PerturbationRefused, holding.HoldingRefused, TypeError, AttributeError):
+        found = _read_opt_in(contract, expose, rule)
+    except (PerturbationRefused, holding.HoldingRefused, *_UNREADABLE):
         # a declaration that cannot be read as one is not the treatment of any other
         return (object(),)
     return None if found is None else found[0]

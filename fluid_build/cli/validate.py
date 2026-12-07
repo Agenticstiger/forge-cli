@@ -1608,16 +1608,20 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
 
 
 def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
-    """An error for exposes over one binding that a perturbed sum would not hold alike.
+    """Errors for an opt in to ``sensitiveSums: perturb`` that a run would refuse, and for twins.
 
-    If an expose opts in to ``sensitiveSums: perturb``, the rule is held column by column: for
-    each sensitive number column it perturbs, every other expose over the same binding that
-    declares that column must opt in with the same treatment of it (grouping, contributor key,
-    secret, base share, the column's scale and the sensitive columns that are not numbers), or
-    it would write the exact sum beside the perturbed one, from whichever run or extract. An
-    expose that does not declare the column is not held to it. The message names the exposes
-    and the column, no value and no place. Nothing is read, and the profiler is imported only
-    when an expose opts in.
+    If an expose opts in, each refusal the profile makes from the contract alone is reported:
+    no ``contributorKey``, a ``groupBy`` that names no declared scalar column, a sensitive column
+    that a scale, shift or permute rule also moves, a sensitive number whose type states no scale
+    (or one above the most or the precision), an invalid ``basePercent`` or secret source. An
+    expose that cannot be read as an opt in is named, not skipped. The rule is then held column
+    by column: for each sensitive number column it perturbs, every other expose over the same
+    binding that declares that column must opt in with the same treatment of it (grouping,
+    contributor key, secret, base share, the column's scale and the sensitive columns that are
+    not numbers), or it would write the exact sum beside the perturbed one, from whichever run
+    or extract. An expose that does not declare the column is not held to it. A message names
+    the exposes and the column, no value and no place. Nothing is read, no secret is looked up,
+    and the profiler is imported only when an expose opts in.
     """
     from fluid_build._privacy_opt_in import any_opt_in
 
@@ -1625,11 +1629,20 @@ def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict
         return
     from fluid_build.profiler import perturbed
 
+    messages = [message for _, message in perturbed.contract_refusals(contract)]
     try:
         perturbed.check_contract(contract)
     except perturbed.PerturbationRefused as exc:
+        messages.append(str(exc))
+    if messages:
         _add_findings(
-            validation_result, contract, "contract_privacy", [str(exc)], [], [], anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            list(dict.fromkeys(messages)),
+            [],
+            [],
+            anchor="exposes",
         )
 
 

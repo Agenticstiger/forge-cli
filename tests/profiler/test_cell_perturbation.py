@@ -2938,3 +2938,110 @@ def test_an_expose_whose_sensitive_columns_cannot_be_read_is_held_unreadable(mon
     with pytest.raises(perturbed.PerturbationRefused) as caught:
         perturbed.check_contract(built)
     assert "not treated alike" in str(caught.value)
+
+
+# -- validate reports every refusal the contract makes alone ------------------------------------
+
+
+def _drop_key(expose: Dict[str, Any]) -> None:
+    expose["policy"]["privacy"].pop("contributorKey")
+
+
+def _group_by_nothing(expose: Dict[str, Any]) -> None:
+    expose["policy"]["privacy"]["perturbation"]["groupBy"] = ["nowhere"]
+
+
+def _type_of_amount(type_name: str) -> Any:
+    def change(expose: Dict[str, Any]) -> None:
+        expose["contract"]["schema"][0]["type"] = type_name
+
+    return change
+
+
+def _moved_by(strategy: str) -> Any:
+    def change(expose: Dict[str, Any]) -> None:
+        expose["policy"]["privacy"]["masking"] = [{"column": "amount", "strategy": strategy}]
+
+    return change
+
+
+def _perturbation_member(name: str, value: Any) -> Any:
+    def change(expose: Dict[str, Any]) -> None:
+        expose["policy"]["privacy"]["perturbation"][name] = value
+
+    return change
+
+
+_CONTRACT_REFUSALS = [
+    pytest.param(_drop_key, "contributorKey", id="no-contributor-key"),
+    pytest.param(_group_by_nothing, "nowhere", id="group-by-an-undeclared-column"),
+    pytest.param(_type_of_amount("double"), "amount", id="double"),
+    pytest.param(_type_of_amount("decimal"), "amount", id="plain-decimal"),
+    pytest.param(_type_of_amount("decimal(40,39)"), "amount", id="scale-above-the-most"),
+    pytest.param(_type_of_amount("decimal(5,6)"), "amount", id="scale-above-the-precision"),
+    pytest.param(_moved_by("scale"), "amount", id="scale-rule"),
+    pytest.param(_moved_by("shift"), "amount", id="shift-rule"),
+    pytest.param(_moved_by("permute"), "amount", id="permute-rule"),
+    pytest.param(_perturbation_member("basePercent", 5), "basePercent", id="base-below-default"),
+    pytest.param(_perturbation_member("basePercent", "ten"), "basePercent", id="base-not-a-number"),
+    pytest.param(_perturbation_member("secretEnv", 7), "perturbation", id="secret-source-shape"),
+    pytest.param(_perturbation_member("groupBy", []), "groupBy", id="group-by-empty"),
+]
+
+
+def _own_messages(found: List[str], expose: str = EXPOSE) -> List[str]:
+    return [each for each in found if each.startswith(f"exposes[{expose}].policy.privacy")]
+
+
+@pytest.mark.parametrize(("change", "named"), _CONTRACT_REFUSALS)
+def test_validate_reports_what_every_run_refuses_from_the_contract_alone(change, named):
+    built = contract()
+    change(built["exposes"][0])
+    found = _own_messages(_validated(built))
+    assert found, "validate passed a contract every run refuses"
+    assert any(named in each for each in found)
+    assert not any(_BANNED.search(each) for each in found)
+    assert chr(0x2013) not in "".join(found) and chr(0x2014) not in "".join(found)
+
+
+@pytest.mark.parametrize(("change", "named"), _CONTRACT_REFUSALS)
+def test_validate_and_a_run_refuse_the_same_contracts_with_the_same_words(
+    tmp_path, no_reading, change, named
+):
+    built = contract()
+    change(built["exposes"][0])
+    reported = perturbed.contract_refusals(built)
+    assert [each for each, _ in reported] == [EXPOSE]
+    refused = _refused(tmp_path, built)
+    assert reported[0][1] == str(refused)
+
+
+def test_a_contract_that_is_held_alike_has_no_refusal():
+    assert perturbed.contract_refusals(contract()) == []
+    assert _own_messages(_validated(contract())) == []
+
+
+def test_validate_names_each_unreadable_twin_and_not_only_a_twin_that_differs():
+    built = _bound(lambda expose: None, {"path": "d.csv"})
+    for each in built["exposes"]:
+        _drop_key(each)
+    found = _validated(built)
+    assert len(_own_messages(found, EXPOSE)) == 1
+    assert len(_own_messages(found, "dues_two")) == 1
+
+
+def test_validate_gives_no_message_when_nothing_opts_in(monkeypatch):
+    def looked(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the contract was read as an opt in")
+
+    monkeypatch.setattr(perturbed, "contract_refusals", looked)
+    plain = contract(perturb=False, key=None)
+    assert _own_messages(_validated(plain)) == []
+
+
+def test_a_message_of_the_contract_names_no_secret_and_no_place(monkeypatch):
+    monkeypatch.setenv("GYM_SUMS_SECRET", "kept-out-of-messages-0123456789abcdef-01")
+    built = contract(perturbation={"secretEnv": "GYM_SUMS_SECRET"})
+    _drop_key(built["exposes"][0])
+    found = "".join(_validated(built))
+    assert "kept-out-of-messages" not in found
