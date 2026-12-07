@@ -15,7 +15,9 @@ such a release. Each rule only tightens what forge does without it, except
 * an output-checked profile publishes nothing about a sensitive column: the profile is planned
   from the contract with the column taken out of its expose, so no statistic, relationship,
   fact, query, history or table released whole reads it, and the report names it as not
-  profiled;
+  profiled. The one read of such a column is as a contributor key
+  (``policy.privacy.contributorKey``): its values only group the contributors of a table and
+  are never published;
 * a column the contract itself ties to a sensitive one is withheld with it, since its values are
   the sensitive column's: a relationship's ``fromColumns`` and ``toColumns`` hold the same
   values pair by pair, so does each of its ``sharedColumns`` with the target's column of that

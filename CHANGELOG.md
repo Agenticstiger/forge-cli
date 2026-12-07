@@ -1285,7 +1285,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rule under the name `contract-privacy`.
   - A sensitive column is taken out of the contract the output-checked profile is planned from,
     so no statistic, relationship, fact, consumer query, history or table released whole reads
-    it; the report names the columns the block leaves out, an ask that reads one is not measured,
+    it (a contributor key column is read only to group contributors and is never published); the
+    report names the columns the block leaves out, an ask that reads one is not measured,
     and a fidelity block (`--bundle`) that names one is refused naming the block. An expose whose
     every column is sensitive is refused (`profile_policy_withholds_every_column`). A column the
     contract ties to a sensitive one is withheld with it, and named: the other side of a

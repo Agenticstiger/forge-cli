@@ -75,3 +75,14 @@ def test_a_nan_key_part_is_a_null_one_contributor_for_all_of_them(tmp_path):
     result = _run(tmp_path, str(path), withheld=True)
     column = result.document["tables"]["fees"]["columns"]["fee"]
     assert column["metrics"]["sum"]["status"] == "A"
+
+
+def test_a_key_on_a_withheld_column_groups_contributors_and_publishes_none_of_its_values(
+    tmp_path,
+):
+    rows = [{"fee": str(1 + n % 9), "club": f"CLUBMARK{n % 12:02d}"} for n in range(48)]
+    result = _run(tmp_path, base._write(tmp_path, rows), withheld=True)
+    assert b"CLUBMARK" not in result.canonical
+    assert "club" not in result.document["tables"]["fees"]["columns"]
+    column = result.document["tables"]["fees"]["columns"]["fee"]
+    assert column["metrics"]["sum"]["disclosure"] == base.HELD

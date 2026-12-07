@@ -1434,7 +1434,8 @@ def _profile_once(
     The contract's ``privacy`` block is enforced (:mod:`fluid_build.profiler.policy`) before
     anything else: the profile is refused unless the block opts in to an output-checked
     profile, its ``minimumCell`` raises *rule*, and a sensitive column is taken out of the
-    contract the profile is planned from, so nothing reads it.
+    contract the profile is planned from, so no statistic reads it. A contributor key column
+    is read all the same, to group the contributors, and none of its values is published.
     """
     from fluid_build.profiler import policy as privacy
     from fluid_build.profiler import request as asked_for
