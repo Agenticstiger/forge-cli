@@ -56,7 +56,19 @@ LOG = logging.getLogger(__name__)
 #: same holds for a ``secretRef``, which names a secret and may hold one by mistake,
 #: and for a 0.7.7 ``stream.registry``: a credential pasted as a bare ``auth``
 #: string, or as ``user:password@`` in ``url``, fails its rule.
-_UNQUOTED_VALUE_PATHS = frozenset({"catalogAuth", "secretRef", "registry"})
+#: The masking rules' ``params.secretEnv``, ``secretKeyring``, ``saltEnv`` and ``keyEnv`` name a
+#: variable or a keyring entry in the same way, and fail the same pattern.
+_UNQUOTED_VALUE_PATHS = frozenset(
+    {
+        "catalogAuth",
+        "secretRef",
+        "registry",
+        "secretEnv",
+        "secretKeyring",
+        "saltEnv",
+        "keyEnv",
+    }
+)
 
 #: Validators whose jsonschema message names only keys, never a value.
 _KEY_ONLY_VALIDATORS = frozenset({"required", "additionalProperties"})

@@ -77,3 +77,22 @@ def test_eight_contributor_columns_are_accepted(manager):
     doc = _gym.contract()
     _gym.expose(doc, "dues")["policy"]["privacy"]["contributorKey"] = [f"c{i}" for i in range(8)]
     assert _valid(manager, doc)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "key"),
+    [
+        ("scale", "secretEnv"),
+        ("shift", "secretKeyring"),
+        ("hash", "saltEnv"),
+        ("encrypt", "keyEnv"),
+    ],
+)
+def test_a_secret_pasted_into_a_variable_name_is_not_echoed(manager, strategy, key):
+    pasted = "pasted real secret 7f3a9c1e"  # pragma: allowlist secret
+    rule = {"column": "amount", "strategy": strategy, "params": {key: pasted}}
+    result = manager.validate_contract(_rule(_gym.contract(), rule), offline_only=True)
+    assert not result.is_valid
+    text = " ".join(str(e) for e in result.errors) + " " + repr(result.errors)
+    assert key in text  # the error is reported at the field
+    assert pasted not in text
