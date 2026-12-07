@@ -166,14 +166,6 @@ _privacy = opt_in.privacy
 _any_opt_in = opt_in.any_opt_in
 _MEMBERS = frozenset({"groupBy", "basePercent", "secretEnv", "secretKeyring"})
 _DISTORTING = frozenset({"scale", "shift", "permute"})
-_INTEGER_TYPES = frozenset(
-    "int integer int2 int4 int8 int16 int32 int64 tinyint smallint mediumint bigint long "
-    "longint serial bigserial".split()
-)
-_SCALED_TYPES = frozenset("decimal dec numeric number".split())
-_FLOAT_TYPES = frozenset(
-    "float float4 float8 float16 float32 float64 double real doubleprecision".split()
-)
 #: The most decimal places a perturbed column may state, and the most columns of the grouping.
 MOST_SCALE = 38
 MOST_GROUP_COLUMNS = 8
@@ -214,26 +206,16 @@ class ExposeOptIn:
     unscaled: FrozenSet[str] = frozenset()
 
 
-def _stated(type_name: Any) -> Optional[Tuple[Optional[int], int]]:
-    """The precision (``None`` for a whole number type) and scale a column type states."""
-    text = re.sub(r"\s+", "", str(type_name or "").lower())
-    base = re.sub(r"\(.*\)$", "", text)
-    if base in _INTEGER_TYPES:
-        return None, 0
-    if base not in _SCALED_TYPES:
-        return None
-    stated = re.fullmatch(r"[a-z]+\((\d{1,12})(?:,(\d{1,12}))?\)", text)
-    if stated is None:
-        # a number written with more digits than any scale is a scale above the most
-        long = re.fullmatch(r"[a-z]+\((\d+)(?:,(\d+))?\)", text)
-        return (10**12, 10**12) if long is not None else None
-    return int(stated.group(1)), int(stated.group(2) or 0)
-
-
 def scale_of(type_name: Any) -> Optional[int]:
-    """The decimal scale a column type states: 0 for a whole number type, ``None`` if unstated."""
-    found = _stated(type_name)
-    return None if found is None else found[1]
+    """The decimal scale a column type states: 0 for a whole number type, ``None`` if unstated.
+
+    Read by the one parser the contract's expressions use (:mod:`fluid_build.fluid_sql._types`),
+    so a type has the same scale here as there.
+    """
+    from fluid_build.fluid_sql._types import column_type
+
+    read = column_type(type_name)
+    return read.type.scale if read is not None and read.declared_scale else None
 
 
 def _asks(privacy: Mapping[str, Any], where: str) -> bool:
@@ -336,13 +318,6 @@ def _holds_structures(type_name: Any) -> bool:
     return text[:cut].strip() in _STRUCTURED_TYPES
 
 
-def _is_number_type(type_name: Any) -> bool:
-    """Whether a declared type names a number (a whole number, a decimal or a float)."""
-    text = re.sub(r"\s+", "", str(type_name or "").lower())
-    base = re.sub(r"\(.*\)$", "", text)
-    return base in _INTEGER_TYPES or base in _SCALED_TYPES or base in _FLOAT_TYPES
-
-
 def _scales(
     expose: Mapping[str, Any], sensitive: FrozenSet[str], where: str
 ) -> Tuple[Dict[str, int], FrozenSet[str]]:
@@ -354,31 +329,65 @@ def _scales(
     released one would give back what the noise hides. The second value is the sensitive columns
     whose declared type is not a number.
     """
+    from fluid_build.fluid_sql._types import NUMBER, column_type
+
     found: Dict[str, int] = {}
     other = set()
     for name, type_name in _declared_columns(expose):
         if name not in sensitive:
             continue
-        stated = _stated(type_name)
-        if stated is None:
-            if _is_number_type(type_name):
+        read = column_type(type_name)
+        if read is None:
+            problem = _unreadable_decimal(type_name)
+            if problem is not None:
                 raise PerturbationRefused(
-                    "profile_perturbation_invalid",
-                    f"{where}: column {name} is a sensitive number whose type states no scale, "
-                    "which a perturbed sum rounds to: give it a decimal scale, or use "
-                    "sensitiveSums: suppress",
+                    "profile_perturbation_invalid", f"{where}: column {name} {problem}"
                 )
             other.add(name)
             continue
-        precision, scale = stated
-        if scale > MOST_SCALE or (precision is not None and scale > precision):
+        if read.type.kind != NUMBER:
+            other.add(name)
+            continue
+        scale = read.type.scale
+        if scale is None:
             raise PerturbationRefused(
                 "profile_perturbation_invalid",
-                f"{where}: column {name} states a scale above {MOST_SCALE} or above its "
-                "precision, which a perturbed sum does not round to",
+                f"{where}: column {name} is a sensitive number whose type states no scale, "
+                "which a perturbed sum rounds to: give it a decimal scale, or use "
+                "sensitiveSums: suppress",
+            )
+        if scale > MOST_SCALE:
+            raise PerturbationRefused(
+                "profile_perturbation_invalid", f"{where}: column {name} {_TOO_FINE}"
             )
         found[name] = scale
     return found, frozenset(other)
+
+
+_TOO_FINE = (
+    f"states a scale above {MOST_SCALE} or above its precision, which a perturbed sum does not "
+    "round to"
+)
+_DECIMAL_BASES = frozenset({"decimal", "dec", "numeric", "number", "bignumeric"})
+
+
+def _unreadable_decimal(type_name: Any) -> Optional[str]:
+    """Why a decimal whose parameters the shared parser rejects is refused, else ``None``.
+
+    The parser gives no type to a decimal with a scale above its precision or digits past any
+    precision, and such a column is a number all the same: it is refused, not taken for another
+    type. A decimal whose parameters are not digits states no scale to round to.
+    """
+    from fluid_build.util.column_type import split_type_params
+
+    if not isinstance(type_name, str):
+        return None
+    base, params = split_type_params(" ".join(type_name.strip().lower().split()))
+    if base not in _DECIMAL_BASES or params is None:
+        return None
+    if re.fullmatch(r"\d+\s*(?:,\s*\d+)?", params.strip()):
+        return _TOO_FINE
+    return "is a sensitive number whose type states no scale to round to"
 
 
 def _refuse_distorted(privacy: Mapping[str, Any], scales: Mapping[str, int], where: str) -> None:

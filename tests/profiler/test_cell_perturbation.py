@@ -891,7 +891,11 @@ def test_missing_secret_message_is_neutral(tmp_path, no_reading, monkeypatch):
 @pytest.mark.parametrize(
     ("type_name", "scale"),
     [("decimal(10,2)", 2), ("int", 0), ("bigint", 0), ("decimal(10)", 0), ("numeric(8, 3)", 3)]
-    + [("decimal", None), ("money", None), ("string", None), ("decimal(1,3000000)", 3000000)],
+    + [("decimal", None), ("money", None), ("string", None)]
+    # the parser the contract's expressions use: a decimal it gives no type has no scale here
+    # (the contract refuses it by name, below), and it reads digits and spaces as they are
+    + [("decimal(1,3000000)", None), ("decimal(0012, 02)", 2), ("DECIMAL (10 , 2)", 2)]
+    + [("bignumeric", None), ("double precision", None), ("float64", None)],
 )
 def test_the_scale_of_a_column_type(type_name, scale):
     assert perturbed.scale_of(type_name) == scale
@@ -3404,3 +3408,49 @@ def test_a_group_that_cannot_be_encoded_does_not_stop_the_profile(tmp_path):
     rows = dues()
     rows[3] = {**rows[3], "region": "ha\udc00rbor"}
     assert profile(tmp_path, rows, bundle=False).document
+
+
+# -- the type of a sensitive column is read by the parser the contract's expressions use ------------
+
+
+@pytest.mark.parametrize(
+    ("type_name", "named"),
+    [
+        ("decimal(1,3000000)", "scale above"),
+        ("decimal(5,6)", "scale above"),
+        ("decimal(39,39)", "scale above"),
+        ("decimal(99999999999999999999999,2)", "scale above"),
+        ("decimal(abc)", "no scale"),
+        ("decimal", "no scale"),
+        ("bignumeric", "no scale"),
+        ("double", "no scale"),
+        ("double precision", "no scale"),
+        ("float64", "no scale"),
+        ("real", "no scale"),
+    ],
+)
+def test_a_sensitive_number_the_shared_parser_gives_no_scale_is_refused_by_name(type_name, named):
+    built = contract(amount_type=type_name)
+    ((expose, message),) = perturbed.contract_refusals(built)
+    assert expose == EXPOSE and "amount" in message and named in message
+
+
+@pytest.mark.parametrize(
+    ("type_name", "scale"),
+    [("decimal(38,38)", 38), ("numeric(1000,38)", 38), ("bigint", 0), ("decimal(0012, 02)", 2)],
+)
+def test_a_sensitive_number_with_a_stated_scale_up_to_the_most_is_accepted(type_name, scale):
+    assert perturbed.contract_refusals(contract(amount_type=type_name)) == []
+    assert perturbed.scale_of(type_name) == scale
+
+
+@pytest.mark.parametrize("type_name", ["string", "boolean", "date", "money", "float16", "json"])
+def test_a_sensitive_column_that_is_not_a_number_to_the_parser_is_withheld_not_refused(type_name):
+    assert perturbed.contract_refusals(contract(amount_type=type_name)) == []
+
+
+def test_a_type_written_with_a_very_long_parameter_list_is_read_in_linear_time():
+    started = time.perf_counter()
+    for each in ("(" * 80_000, "decimal(" + "(" * 80_000, "decimal(" + "1" * 80_000 + ")"):
+        perturbed.contract_refusals(contract(amount_type=each))
+    assert time.perf_counter() - started < 1.5
