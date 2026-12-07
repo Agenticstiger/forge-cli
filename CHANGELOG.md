@@ -23,8 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ROUND(net, 38) = net` cast `1.25` to `DECIMAL(38, 38)`, which holds no integer digit, and the
   engine raised "value is out of range". The cast now takes the largest scale a value can hold,
   which for `ROUND(x, s)` is `x`'s when that is below `s`, and a division's dividend keeps up to
-  18 places of its static scale, so no quotient digit is lost. Nothing else changes: the same decimal type for every operand and every engine, and
-  operands that no decimal of 38 digits holds together still raise instead of comparing a
+  18 places of its static scale, so no quotient digit is lost. No verdict changes, but a `ROUND` to more places than its argument holds now casts at the
+  argument's scale, so the rendered SQL of `ROUND(i, 2) = i` over an integer `i` reads
+  `DECIMAL(38, 0)` where it read `DECIMAL(38, 2)`; code that pins or digests rendered SQL sees
+  that. Operands that no decimal of 38 digits holds together still raise instead of comparing a
   rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
   differential test runs random decimal predicates in DuckDB against the exact evaluator.
 
