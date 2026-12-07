@@ -15,8 +15,8 @@ from typing import Any, Dict, List, Tuple
 
 from tests.distortion import _gym
 
-SECRET = "gym-distortion-secret-0123456789abcdef-0123456789"
-OTHER_SECRET = "gym-other-secret-fedcba9876543210-fedcba9876543210"
+SECRET = "gym-distortion-secret-0123456789abcdef-0123456789"  # pragma: allowlist secret
+OTHER_SECRET = "gym-other-secret-fedcba9876543210-fedcba9876543210"  # pragma: allowlist secret
 
 CLUBS = [(1, "north", dt.date(2018, 3, 1)), (2, "south", dt.date(2019, 6, 15))]
 ACCOUNTS = [
