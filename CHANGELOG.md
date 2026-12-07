@@ -220,6 +220,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`contract_dq_rule_not_executed`, also for a column list on a freshness rule). Upgrade note: a
   composite rule that was "not executed" now runs and can fail a gate; single-column rules are
   unchanged.
+- **A repeated `exposes[].exposeId` is an error at default validate.** Two exposes sharing an id
+  (or one `exposeId` and one `id` alias) passed `fluid validate`, even under `--strict`; `fluid
+  plan` then stopped on `planner_failed: 'provision_loans'` and `fluid apply` on a build that
+  "declares no outputs", because the id names an expose's plan action and its output. The same
+  whole-contract check as for build ids now reports each later use as an error at
+  `exposes[N].exposeId` (or `id`), naming the first entry, so validate, plan and apply stop with
+  one message. `fluid diff` stops on it in the contract being compared, as on any invalid
+  contract, but a baseline may still repeat one, so the change that removes the repeat can be
+  diffed against the contract that has it (`compare_contracts` reports a repeat only with
+  `validate=False`). Upgrade note, for this check and the build-id one: a contract that repeats an id
+  now fails validate, among them one that `fluid product-add exposure` wrote a second time into a
+  contract whose expose lives in a fragment, and a contract older than 0.7.6 whose positional
+  overlay patch renames an entry into an id the base already has. Give each entry its own id.
+  `fluid import dbt` now names each version of a versioned model `<name>_v<version>`: the
+  versions share one name, so it wrote the same expose id once per version.
 
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`

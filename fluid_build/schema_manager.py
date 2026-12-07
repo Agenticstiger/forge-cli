@@ -1115,6 +1115,7 @@ class FluidSchemaManager:
                 # Read apart from the schema's verdict: it looks at the ids only and skips every
                 # other shape, so a contract with this and another problem reports both in one run.
                 is_valid = self._validate_unique_build_ids(contract, result) and is_valid
+                is_valid = self._validate_unique_expose_ids(contract, result) and is_valid
                 self._warn_unexecuted_dq_rules(contract, result)
             else:
                 # Fallback to a minimal required-field check only when the
@@ -1221,6 +1222,42 @@ class FluidSchemaManager:
                 "output. Give each build its own id.",
                 event="contract_duplicate_build_id",
                 pointer=json_pointer(["builds", position, "id"]),
+            )
+        return len(result.errors) == before
+
+    def _validate_unique_expose_ids(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """An ``exposes[]`` id used twice: an error at each later use, naming the first.
+
+        Plan and apply key an expose's action and its output by the id, so the second expose
+        collapsed into the first (or stopped a later stage on a message that never names the
+        id). Both spellings the schema admits (``exposeId`` and its ``id`` alias) count as the
+        one id. The pointer is the later entry's, and the message names the earlier one, as for
+        :meth:`_validate_unique_build_ids`.
+        """
+        exposes = contract.get("exposes")
+        if not isinstance(exposes, list):
+            return True
+        before = len(result.errors)
+        first: Dict[str, int] = {}
+        for position, expose in enumerate(exposes):
+            if not isinstance(expose, dict):
+                continue
+            key = "exposeId" if expose.get("exposeId") else "id"
+            expose_id = expose.get(key)
+            if not isinstance(expose_id, str) or not expose_id:
+                continue
+            if expose_id not in first:
+                first[expose_id] = position
+                continue
+            result.add_error(
+                f"exposes[{position}].{key}: the expose id {expose_id!r} is already used by "
+                f"exposes[{first[expose_id]}]. The id names an expose's plan action and its "
+                "output, so the second expose would replace the first one's. Give each expose "
+                "its own id.",
+                event="contract_duplicate_expose_id",
+                pointer=json_pointer(["exposes", position, key]),
             )
         return len(result.errors) == before
 
