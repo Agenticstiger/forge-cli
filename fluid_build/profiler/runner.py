@@ -1648,25 +1648,18 @@ def _profile_once(
             references=released.tables,
         )
         if release is not None:
+            # what each answered query reads, filters on or groups by
+            query_reads = {
+                plan.name: (
+                    *plan.reads,
+                    *(((plan.table or "", plan.group_by),) if plan.group_by is not None else ()),
+                )
+                for plan in query_plans.plans
+                if plan.reason is None
+            }
             try:
                 if limits is not None:
-                    confidentiality.check_coarse(
-                        built,
-                        sensitive,
-                        limits,
-                        {
-                            plan.name: (
-                                *plan.reads,
-                                *(
-                                    ((plan.table or "", plan.group_by),)
-                                    if plan.group_by is not None
-                                    else ()
-                                ),
-                            )
-                            for plan in query_plans.plans
-                            if plan.reason is None
-                        },
-                    )
+                    confidentiality.check_coarse(built, sensitive, limits, query_reads)
                 block = confidentiality.build_block(
                     document=built,
                     contract=declared_contract,
@@ -1674,6 +1667,7 @@ def _profile_once(
                     sensitive=sensitive,
                     release=release,
                     transforms=() if reads_from is None else reads_from.transforms(),
+                    reads=query_reads,
                 )
             except confidentiality.ConfidentialityError as exc:
                 raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None

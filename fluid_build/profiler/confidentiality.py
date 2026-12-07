@@ -448,8 +448,44 @@ def _in_relationship(
     }
 
 
+def _in_query(
+    document: Mapping[str, Any],
+    index: int,
+    sensitive: Mapping[str, FrozenSet[str]],
+    reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]],
+) -> Set[Tuple[str, str]]:
+    """The sensitive columns the document holds that query *index* reads, filters on or groups by.
+
+    A query whose reads are not given is taken to read every sensitive column the document
+    holds: the block never states fewer than a query touches.
+    """
+    held = document.get("tables", {})
+
+    def present(table: str, column: str) -> bool:
+        columns = held.get(table, {}).get("columns", {}) if isinstance(held, Mapping) else {}
+        return column in columns
+
+    given = None
+    if reads is not None:
+        given = reads.get(document["queries"][index].get("name"))
+    if given is None:
+        return {
+            (table, column)
+            for table, names in sensitive.items()
+            for column in names
+            if present(table, column)
+        }
+    return {
+        (table, column)
+        for table, column in given
+        if column in sensitive.get(table, frozenset()) and present(table, column)
+    }
+
+
 def sensitive_statistics(
-    document: Mapping[str, Any], sensitive: Mapping[str, FrozenSet[str]]
+    document: Mapping[str, Any],
+    sensitive: Mapping[str, FrozenSet[str]],
+    reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
 ) -> List[Dict[str, Any]]:
     """The ``sensitiveStatistics`` entries of *document*: each statistic and metric that
     involves a sensitive column, sorted by ``at`` by code point, ``columns`` sorted and distinct.
@@ -461,6 +497,10 @@ def sensitive_statistics(
     clique, the column its ``groupBy``, ``groupByBins``, ``per`` or ``groupByLink`` names, the
     columns a date pair, a calendar entry or a period names, and the dates and the lifetime of
     a relationship's dates and exposure.
+
+    A consumer query involves the sensitive columns it reads, filters on or groups by: *reads*
+    gives them for each query (by name) as ``(exposeId, column)`` pairs. A query that *reads*
+    does not give involves every sensitive column the document holds.
     """
     reached: Dict[str, Set[Tuple[str, str]]] = {}
     for top, part in document.items():
@@ -474,6 +514,8 @@ def sensitive_statistics(
                 involved = _in_relationship(document, steps, statistic)
             elif top == "references" and len(steps) > 1 and isinstance(steps[1], str):
                 involved = _named(steps[1], part[steps[1]], sensitive)
+            elif top == "queries" and len(steps) > 1 and isinstance(steps[1], int):
+                involved = _in_query(document, steps[1], sensitive, reads)
             else:
                 entry = document[top]
                 if isinstance(entry, list) and len(steps) > 1:
@@ -502,6 +544,7 @@ def build_block(
     sensitive: Mapping[str, FrozenSet[str]],
     release: Release,
     transforms: Sequence[Mapping[str, str]] = (),
+    reads: Optional[Mapping[str, Iterable[Tuple[str, str]]]] = None,
 ) -> Dict[str, Any]:
     """The ``confidentiality`` block for *document*, keys in the spec's order.
 
@@ -509,7 +552,8 @@ def build_block(
     that declare a sensitivity, each only where the document holds the table and the column.
     ``transforms`` are the columns a distorted release moved, each ``{table, column, kind,
     family}``: those the document holds, sorted by table and then column; a distorted release
-    that moved none the document holds is refused.
+    that moved none the document holds is refused. ``reads`` gives, for each consumer query the
+    document holds (by name), the ``(exposeId, column)`` pairs it reads, filters on or groups by.
     """
     top, own = table_classifications(contract, expose_ids)
     block: Dict[str, Any] = {"classification": top, "tier": list(release.tiers)}
@@ -537,7 +581,7 @@ def build_block(
     if release.coarse:
         assert release.coarsening is not None
         block["coarsening"] = release.coarsening.to_document()
-    statistics = sensitive_statistics(document, sensitive)
+    statistics = sensitive_statistics(document, sensitive, reads)
     if statistics:
         block["sensitiveStatistics"] = statistics
     return block
@@ -779,7 +823,7 @@ def check_coarse(
                 )
     _check_relationships(document, sensitive, limits)
     _check_queries(document, sensitive, queried)
-    for entry in sensitive_statistics(document, sensitive):
+    for entry in sensitive_statistics(document, sensitive, queried):
         if len(entry["columns"]) > 1:
             raise _refuse(entry["at"], "a statistic involves two sensitive columns")
 
