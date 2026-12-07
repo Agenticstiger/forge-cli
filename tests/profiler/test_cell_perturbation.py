@@ -2116,21 +2116,139 @@ def test_the_twin_check_of_a_malformed_policy_does_not_crash():
     _perturbation_twin_check(result, built)
 
 
-def test_a_twin_whose_schema_is_not_a_list_is_refused_and_crashes_nothing(tmp_path, no_reading):
+def test_a_twin_whose_schema_is_not_a_list_crashes_nothing(tmp_path):
     def broken(expose: Dict[str, Any]) -> None:
         _suppress(expose)
         expose["contract"]["schema"] = 7
 
     built = _bound(broken, {"path": "d.ndjson"})
-    with pytest.raises(perturbed.PerturbationRefused) as caught:
-        perturbed.check_contract(built)
-    assert "not treated alike" in str(caught.value)
-    assert len(_twin_errors(_validated(built))) == 1
+    # it declares no column, so it writes no sum of one: nothing to hold it to, and no crash
+    perturbed.check_contract(built)
+    assert _twin_errors(_validated(built)) == []
+    assert any("schema" in each for each in _validated(built))
     path = write(tmp_path, dues())
-    with pytest.raises(ProfileError) as ran:
-        _profile_alone(built, EXPOSE, path, tmp_path)
-    assert ran.value.event == "profile_perturbation_invalid"
-    assert ran.value.context["read"].startswith("nothing")
+    assert _profile_alone(built, EXPOSE, path, tmp_path).document
+    # the treatment of such an expose is one no other expose shares
+    one = perturbed._treatment_of(built, built["exposes"][1], RULE)
+    again = perturbed._treatment_of(built, built["exposes"][1], RULE)
+    assert one is not None and one != again
+
+
+def _fee(expose: Dict[str, Any]) -> None:
+    """The expose declares a second sensitive number column, ``fee``."""
+    expose["contract"]["schema"].append(
+        {"name": "fee", "type": "decimal(10,2)", "sensitivity": "confidential"}
+    )
+
+
+def _only_fee(expose: Dict[str, Any]) -> None:
+    """The expose declares ``fee`` and no ``amount``, and groups by another column."""
+    _fee(expose)
+    expose["contract"]["schema"] = [
+        each for each in expose["contract"]["schema"] if each["name"] != "amount"
+    ]
+    expose["policy"]["privacy"]["perturbation"]["groupBy"] = ["term"]
+
+
+def _prepared(built: Dict[str, Any], path: str, cwd: Path) -> Dict[str, Any]:
+    """Prepare both exposes of *built* over one source, as a run that profiles both does."""
+    ids = [each["exposeId"] for each in built["exposes"]]
+    return perturbed.prepare(
+        built,
+        ids,
+        {each: ("club",) for each in ids},
+        {
+            each["exposeId"]: frozenset(
+                column["name"] for column in each["contract"]["schema"] if column.get("sensitivity")
+            )
+            for each in built["exposes"]
+        },
+        sources={each: (path, None) for each in ids},
+        cwd=cwd,
+    )
+
+
+def test_an_opted_in_twin_that_adds_a_column_is_held_on_the_columns_they_share(tmp_path):
+    path = write(tmp_path, dues())
+    built = _bound(_fee, {"path": path})
+    perturbed.check_contract(built, cwd=tmp_path)
+    found = _prepared(built, path, tmp_path)
+    assert set(found[EXPOSE].scales) == {"amount"}
+    assert set(found["dues_two"].scales) == {"amount", "fee"}
+    assert _validated(built) is not None and _twin_errors(_validated(built)) == []
+    profile_exposes(
+        built, [ExposeSource(EXPOSE, path)], backend=_stats.load_backend(), cwd=tmp_path
+    )
+
+
+def test_opted_in_exposes_over_one_binding_with_no_sensitive_column_in_common_are_not_twins(
+    tmp_path,
+):
+    path = write(tmp_path, dues())
+    built = _bound(_only_fee, {"path": path})
+    perturbed.check_contract(built, cwd=tmp_path)
+    found = _prepared(built, path, tmp_path)
+    assert set(found[EXPOSE].scales) == {"amount"} and set(found["dues_two"].scales) == {"fee"}
+    assert found[EXPOSE].group_by == ("region",) and found["dues_two"].group_by == ("term",)
+    assert _twin_errors(_validated(built)) == []
+
+
+def _fee_grouped_by_term(expose: Dict[str, Any]) -> None:
+    _fee(expose)
+    expose["policy"]["privacy"]["perturbation"]["groupBy"] = ["term"]
+
+
+def _fee_plain(expose: Dict[str, Any]) -> None:
+    _fee(expose)
+    _suppress(expose)
+
+
+def _fee_in_both(change: Any) -> Dict[str, Any]:
+    """Both exposes declare ``fee``, the second altered by *change* (``amount`` is alike)."""
+    built = _with_twin(lambda each: None)
+    for each in built["exposes"]:
+        _fee(each)
+    change(built["exposes"][1])
+    return built
+
+
+@pytest.mark.parametrize(
+    "change, column",
+    [
+        pytest.param(_fee_grouped_by_term, "amount", id="the-shared-column-grouped-otherwise"),
+        pytest.param(_fee_plain, "amount", id="the-shared-column-written-plainly"),
+        pytest.param(_other_base, "amount", id="the-shared-column-with-another-base"),
+        pytest.param(_other_scale, "amount", id="the-shared-column-with-another-scale"),
+    ],
+)
+def test_an_opted_in_twin_that_adds_a_column_is_still_refused_where_it_differs_on_a_shared_one(
+    tmp_path, change, column
+):
+    path = write(tmp_path, dues())
+
+    def altered(expose: Dict[str, Any]) -> None:
+        _fee(expose)
+        change(expose)
+
+    built = _bound(altered, {"path": path})
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.check_contract(built, cwd=tmp_path)
+    assert "not treated alike" in str(caught.value) and column in str(caught.value)
+    with pytest.raises(perturbed.PerturbationRefused):
+        _prepared(built, path, tmp_path)
+
+
+@pytest.mark.parametrize("change", [_fee_grouped_by_term, _fee_plain, _other_base])
+def test_two_exposes_that_both_declare_a_column_are_held_to_it_whatever_else_they_add(
+    tmp_path, change
+):
+    path = write(tmp_path, dues())
+    built = _fee_in_both(change)
+    for each in built["exposes"]:
+        each["binding"]["location"] = {"path": path}
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.check_contract(built, cwd=tmp_path)
+    assert "not treated alike" in str(caught.value)
 
 
 def _projecting(expose: Dict[str, Any]) -> None:

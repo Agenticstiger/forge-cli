@@ -629,37 +629,56 @@ def _source_groups(
     return list(groups.values())
 
 
+def _seen_by(found: Optional[Tuple[Any, ...]], column: str) -> Hashable:
+    """What an expose's treatment says of one column: what two exposes of it must share.
+
+    The grouping, the contributor key, the place of the secret, the base share, the column's own
+    scale and the sensitive columns that are not numbers. An expose that does not opt in says
+    only that, and one whose declaration cannot be read says nothing another could share.
+    """
+    if found is None:
+        return ("plain",)
+    if len(found) <= 5:
+        return found
+    scales = dict(found[4])
+    return (*found[:4], scales.get(column), found[5])
+
+
 def _hold_alike(
     contract: Mapping[str, Any],
     group: Sequence[Mapping[str, Any]],
     treat: Any,
 ) -> None:
-    """Refuse a group of exposes over one source if an opted-in one is treated otherwise.
+    """Refuse a group of exposes over one source if a perturbed column is treated otherwise.
 
-    Only the exposes that declare a sensitive number column of an opted-in one are compared
-    with it (one that does not declare it writes no sum of it), and an expose that opts in
-    always is. The refusal names the exposes and the columns, no value and no place.
+    Each column is held on its own. For each sensitive number column an opted-in expose
+    perturbs, every expose of the group that declares the column must be treated as that expose
+    treats it: one that declares the column and opts out, or opts in otherwise, writes a sum of
+    it beside a perturbed one. An expose that does not declare the column writes no sum of it,
+    and two opted-in exposes with no column in common are not held to each other. The refusal
+    names the exposes and the column, no value and no place.
     """
-    treated = [(each, treat(each)) for each in group]
-    opted = [found for _, found in treated if found is not None]
-    if not opted:
-        return
-    columns = {name for found in opted if len(found) > 4 for name, _ in found[4]}
-    members = [
-        (each, found)
-        for each, found in treated
-        if found is not None or columns & {name for name, _ in _declared_columns(each)}
-    ]
-    (first, want), *rest = members
-    for other, found in rest:
-        if found != want:
-            raise PerturbationRefused(
-                "profile_perturbation_invalid",
-                f"exposes[{first['exposeId']}] and exposes[{other['exposeId']}] read one "
-                f"source and are not treated alike for {', '.join(sorted(columns)) or 'its sums'}"
-                ": each must opt in with the same perturbation.groupBy, contributorKey, place of "
-                "the secret, basePercent, and the same sensitive columns with the same scales",
-            )
+    treated = [(each, treat(each), {name for name, _ in _declared_columns(each)}) for each in group]
+    columns = sorted(
+        {
+            name
+            for _, found, _ in treated
+            if found is not None and len(found) > 5
+            for name, _ in found[4]
+        }
+    )
+    for column in columns:
+        members = [(each, found) for each, found, declared in treated if column in declared]
+        (first, want), *rest = members
+        for other, found in rest:
+            if _seen_by(found, column) != _seen_by(want, column):
+                raise PerturbationRefused(
+                    "profile_perturbation_invalid",
+                    f"exposes[{first['exposeId']}] and exposes[{other['exposeId']}] read one "
+                    f"source and are not treated alike for {column}: each must opt in with the "
+                    "same perturbation.groupBy, contributorKey, place of the secret, "
+                    "basePercent, and the same sensitive columns with the same scales",
+                )
 
 
 def check_contract(
