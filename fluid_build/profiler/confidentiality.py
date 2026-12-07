@@ -360,6 +360,10 @@ def _in_table(
     if section == "cliques":
         return {(table_id, each) for each in statistic.get("columns", ())}
     held = table.get(section)
+    if section == "periods" and isinstance(held, list) and len(steps) > 3:
+        # a monthly statistic of a number column (``of``) over the months of the period's column
+        period = held[steps[3]]
+        return {(table_id, period.get("column")), (table_id, statistic.get("of"))}
     entry = held[steps[3]] if isinstance(held, list) and len(steps) > 3 else held
     return _named(table_id, entry, sensitive) | _involved(table_id, statistic)
 
@@ -702,9 +706,14 @@ def check_coarse(
         history = table.get("history")
         if isinstance(history, Mapping) and _names_any(history, held):
             raise _refuse(f"tables.{table_id}.history", "a history of a sensitive column")
-        for section in ("calendar", "periods", "datePairs"):
+        for section in ("calendar", "datePairs"):
             if _names_any(table.get(section), held):
                 raise _refuse(f"tables.{table_id}.{section}", "a sensitive column is not released")
+        for position, period in enumerate(table.get("periods", ())):
+            if period.get("column") in held:
+                raise _refuse(
+                    f"tables.{table_id}.periods[{position}]", "months of a sensitive column"
+                )
     _check_relationships(document, sensitive, limits)
     for entry in sensitive_statistics(document, sensitive):
         if len(entry["columns"]) > 1:

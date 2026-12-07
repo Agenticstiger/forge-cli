@@ -87,6 +87,7 @@ _GROUPED_KEYS = ("groupBy", "groupByLink", "groupByBins", "per")
 _NO_VALUE = "no non-null record to form it over"
 _KEY_COLUMN = "a key of a counted relationship, which its children per parent describe"
 _COARSE_COLUMN = "a sensitive column of a coarse profile, whose calendar it does not release"
+_COARSE_PERIODS = "its months are those of a sensitive column of a coarse profile, whose months it does not release"
 _NOT_PUBLISHED = "its months are not published"
 _RANGE_BOUND = "its months are past the most a period holds"
 _BINNED = (
@@ -770,6 +771,8 @@ def table_periods(table: _Table) -> Tuple[List[Dict[str, Any]], List[Tuple[str, 
     what = f"periods of {table.expose_id}"
     if column is None:
         return [], ([(what, reason)] if reason else [])
+    if column in table.coarse_kept:
+        return [], [(what, _COARSE_PERIODS)]
     window, reason = _month_window(table, column)
     if window is None:
         return [], [(what, reason or _NOT_PUBLISHED)]

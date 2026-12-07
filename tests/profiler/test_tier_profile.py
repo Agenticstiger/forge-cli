@@ -481,3 +481,52 @@ def test_each_cell_of_a_group_of_1205_is_a_multiple_of_the_share_base_of_its_pub
     assert base == 61
     assert all(count % base == 0 for count in group["binCounts"] if count is not None)
     assert group["binCounts"] == [244, 244, 244, 244, 244]
+
+
+# -- the monthly means of a sensitive date -------------------------------------------------------
+
+
+def _monthly_dues(tmp_path):
+    built = _gym.contract(paid_on="confidential")
+    expose = built["exposes"][0]
+    expose["contract"]["schema"].append({"name": "visits", "type": "int"})
+    expose["semantics"]["defaultAggTimeDimension"] = "paid_on"
+    for column in expose["contract"]["schema"]:
+        if column["name"] == "paid_on":
+            column["validationRules"] = [
+                {"type": "range", "constraint": ">= '2026-01-01' and <= '2026-12-31'"}
+            ]
+        if column["name"] == "amount":
+            column.pop("validationRules", None)
+    data = _gym.rows()
+    for number, each in enumerate(data):
+        each["visits"] = 1 + number % 13
+    return built, _gym.write(tmp_path, data)
+
+
+def test_a_coarse_profile_leaves_out_the_monthly_means_over_a_sensitive_date_and_names_them(
+    tmp_path,
+):
+    built, source = _monthly_dues(tmp_path)
+    result = _gym.profile(built, source, release=COARSE)
+    assert "periods" not in result.document["tables"]["dues"]
+    text = " | ".join(f"{what} {why}" for what, why in result.not_measured)
+    assert "periods of dues" in text and "coarse profile" in text
+
+
+def test_a_full_profile_lists_the_monthly_means_over_a_sensitive_date(tmp_path):
+    built, source = _monthly_dues(tmp_path)
+    result = _gym.profile(built, source, release=FULL)
+    (period,) = result.document["tables"]["dues"]["periods"]
+    assert period["column"] == "paid_on"
+    entries = {
+        each["at"]: each["columns"]
+        for each in result.document["confidentiality"]["sensitiveStatistics"]
+    }
+    listed = [at for at in entries if at.startswith("/tables/dues/periods/0/statistics/")]
+    assert len(listed) == len(period["statistics"])
+    # the months of paid_on, and the number column the mean is of when that is sensitive
+    for at in listed:
+        names = {each["column"] for each in entries[at]}
+        assert "paid_on" in names
+        assert names <= {"paid_on", "amount"}

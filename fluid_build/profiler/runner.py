@@ -1695,7 +1695,7 @@ class _ReadsFrom:
         self,
         contract: Mapping[str, Any],
         expose_ids: Sequence[str],
-        withheld: Mapping[str, FrozenSet[str]],
+        withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
     ) -> None:
         """Refuse, before any record is read, what cannot be profiled. *withheld* are the columns
         the contract's privacy block takes out of the profile, by table."""
@@ -1742,12 +1742,12 @@ class _ExactReads(_ReadsFrom):
         self,
         contract: Mapping[str, Any],
         expose_ids: Sequence[str],
-        withheld: Mapping[str, FrozenSet[str]],
+        withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
     ) -> None:
         self.contract = contract
         self.prepared = distorted.prepare(contract, expose_ids)
         if all(
-            each["column"] in withheld.get(each["table"], frozenset())
+            each["column"] in (withheld or {}).get(each["table"], frozenset())
             for each in self.prepared.transforms
         ):
             raise distorted.DistortedRefused(
