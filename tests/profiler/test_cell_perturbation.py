@@ -2251,6 +2251,80 @@ def test_two_exposes_that_both_declare_a_column_are_held_to_it_whatever_else_the
     assert "not treated alike" in str(caught.value)
 
 
+def _reversed(built: Dict[str, Any]) -> Dict[str, Any]:
+    """The same contract with its exposes in the other order (the opted-in one last)."""
+    built["exposes"].reverse()
+    return built
+
+
+def test_twins_are_refused_by_validate_and_the_contract_check_whichever_expose_comes_first():
+    for place in ({"path": "s3://lake/gym/dues.parquet"}, {"path": "d.csv"}):
+        for built in (_bound(_suppress, place), _reversed(_bound(_suppress, place))):
+            with pytest.raises(perturbed.PerturbationRefused):
+                perturbed.check_contract(built)
+            found = _twin_errors(_validated(built))
+            assert len(found) == 1 and "dues_two" in found[0] and "amount" in found[0]
+
+
+def test_a_contract_whose_only_opt_in_is_not_its_first_expose_is_held_to_it(tmp_path, no_reading):
+    path = write(tmp_path, dues())
+    built = _reversed(_bound(_suppress, {"path": path}))
+    assert built["exposes"][0]["exposeId"] == "dues_two"
+    for alone in (EXPOSE, "dues_two"):
+        with pytest.raises(ProfileError) as caught:
+            _profile_alone(built, alone, path, tmp_path)
+        _refused_as_twins(caught.value)
+    with pytest.raises(perturbed.PerturbationRefused):
+        perturbed.prepare(
+            built,
+            [EXPOSE],
+            {EXPOSE: ("club",)},
+            {EXPOSE: frozenset({"amount"})},
+            sources={EXPOSE: (path, None)},
+            cwd=tmp_path,
+        )
+    assert perturbed._any_opt_in(built)
+
+
+def test_by_choice_of_the_spec_an_expose_with_only_a_sensitive_text_column_is_not_a_twin(tmp_path):
+    def text_only(expose: Dict[str, Any]) -> None:
+        _absent(expose)
+        expose["contract"]["schema"] = [
+            {"name": "note", "type": "string", "sensitivity": "confidential"},
+            {"name": "club", "type": "string"},
+        ]
+
+    path = write(tmp_path, dues())
+    built = _bound(text_only, {"path": path})
+    perturbed.check_contract(built, cwd=tmp_path)
+    assert _twin_errors(_validated(built)) == []
+    _prepare_two(built, (path, None), (path, None), tmp_path)
+
+
+def test_a_file_name_with_a_nul_byte_is_identified_without_a_crash_at_every_step(monkeypatch):
+    name = "d\x00.csv"
+    found = perturbed._file_identity(Path(name))
+    assert found[0] == "path"
+    assert perturbed._identity(name, None, None)[0] == "file"
+    # the step after the real path is looked up, and the lookup of the source, each stand alone
+    monkeypatch.setattr(perturbed.os.path, "realpath", lambda _path: "/some/where")
+    monkeypatch.setattr(perturbed.os, "stat", _raising(ValueError("embedded null byte")))
+    assert perturbed._file_identity(Path(name)) == ("path", "/some/where")
+    monkeypatch.setattr(perturbed.os, "stat", _raising(OSError("no such file")))
+    assert perturbed._file_identity(Path(name)) == ("path", "/some/where")
+    monkeypatch.setattr(perturbed, "_file_identity", _raising(ValueError("embedded null byte")))
+    assert perturbed._identity(name, None, None) == ("text", name, "")
+    monkeypatch.setattr(perturbed, "_file_identity", _raising(OSError("no such file")))
+    assert perturbed._identity(name, "Fees", None) == ("text", name, "fees")
+
+
+def _raising(error: BaseException) -> Any:
+    def raiser(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    return raiser
+
+
 def _projecting(expose: Dict[str, Any]) -> None:
     _absent(expose)
     expose["contract"]["schema"] = [

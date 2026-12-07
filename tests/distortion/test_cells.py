@@ -189,6 +189,41 @@ def test_a_dominated_cells_draw_is_keyed_on_the_rule(table_a: NoiseTable) -> Non
     assert 0 < agree < 64
 
 
+def _with(p: str, k: str, n: int) -> DisclosureRule:
+    return DisclosureRule(**{**RULE.__dict__, "p_ratio": p, "dominance_k": k, "dominance_n": n})
+
+
+def test_each_part_of_the_rule_text_moves_the_text_and_the_draw(table_a: NoiseTable) -> None:
+    base = _with("0.1", "0.8", 2)
+    others = {
+        "the dominance share only": _with("0.1", "0.7", 2),
+        "the dominance count only": _with("0.1", "0.8", 3),
+        "the p-ratio only": _with("0.2", "0.8", 2),
+        # run together without separators, these two would be one text
+        "a split that reads alike": _with("0.01", "1", 2),
+    }
+    swapped = (_with("0.1", "0", 12), _with("0.01", "1", 2))
+    assert _cells.rule_text(swapped[0]) != _cells.rule_text(swapped[1])
+    assert table_a.top_draw("g", 9, _cells.rule_text(swapped[0])) != table_a.top_draw(
+        "g", 9, _cells.rule_text(swapped[1])
+    )
+    for name, other in others.items():
+        assert _cells.rule_text(base) != _cells.rule_text(other), name
+        assert table_a.top_draw("g", 9, _cells.rule_text(base)) != table_a.top_draw(
+            "g", 9, _cells.rule_text(other)
+        ), name
+
+
+def test_distinct_rules_give_distinct_texts_and_draws(table_a: NoiseTable) -> None:
+    ratios = ["0", "0.01", "0.1", "0.12", "0.5", "1"]
+    counts = [1, 2, 3, 12, 21]
+    rules = {(p, k, n): _with(p, k, n) for p in ratios for k in ratios for n in counts}
+    texts = {each: _cells.rule_text(rule) for each, rule in rules.items()}
+    assert len(set(texts.values())) == len(rules)
+    draws = {table_a.top_draw("g", 9, text) for text in texts.values()}
+    assert len(draws) == len(rules)
+
+
 def test_a_plain_cell_is_perturbed_by_the_contracts_base_share(table_a: NoiseTable) -> None:
     totals = [Fraction(10 + n) for n in range(12)]
     x1, total = max(totals), sum(totals, Fraction(0))
