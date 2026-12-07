@@ -23,7 +23,6 @@ The runner calls them in order.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -31,7 +30,8 @@ from fractions import Fraction
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.profiler import confidentiality, sources
-from fluid_build.util.inside_only import INSIDE_ONLY_KEY
+from fluid_build.profiler import review as review_file
+from fluid_build.profiler.review import format_distance
 
 __all__ = [
     "BANDS",
@@ -766,25 +766,8 @@ def _quantities(node: Mapping[str, Any]) -> Optional[Dict[_Key, Fraction]]:
     return found if ok else None
 
 
-def _distance(released: Fraction, measured: Fraction) -> Fraction:
-    if measured == 0:
-        return Fraction(0) if released == 0 else Fraction(1)
-    return abs(released - measured) / abs(measured)
-
-
-def _resolve(document: Mapping[str, Any], at: str) -> Optional[Mapping[str, Any]]:
-    node: Any = document
-    for step in at.split("/")[1:]:
-        step = step.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, list):
-            if not step.isdigit() or int(step) >= len(node):
-                return None
-            node = node[int(step)]
-        elif isinstance(node, Mapping) and step in node:
-            node = node[step]
-        else:
-            return None
-    return node if isinstance(node, Mapping) else None
+_distance = review_file.relative_distance
+_resolve = review_file.resolve
 
 
 def _into(at: str, scaled: Set[Tuple[str, str]]) -> Optional[Tuple[str, str]]:
@@ -853,6 +836,7 @@ def bands(
     block = released.get("confidentiality", {})
     scaled = set(prepared.scaled)
     distances: Dict[str, Fraction] = {}
+    released_only: Set[str] = set()
     owner: Dict[str, Tuple[str, str]] = {}
     for entry in block.get("sensitiveStatistics", ()):
         at = entry["at"]
@@ -863,11 +847,16 @@ def bands(
         assert node is not None
         distances[at] = _largest(node, _resolve(measured, at))
         owner[at] = column
+        if review_file.is_released(node):
+            released_only.add(at)
     widest: Dict[Tuple[str, str], Fraction] = {}
     for at, distance in distances.items():
         column = owner[at]
         widest[column] = max(widest.get(column, Fraction(0)), distance)
-    return Distances(by_at=distances, bands={at: _band(widest[owner[at]]) for at in distances})
+    return Distances(
+        by_at={at: each for at, each in distances.items() if at in released_only},
+        bands={at: _band(widest[owner[at]]) for at in distances},
+    )
 
 
 def place(document: Dict[str, Any], found: Distances) -> None:
@@ -881,29 +870,13 @@ def place(document: Dict[str, Any], found: Distances) -> None:
 # -- the owner's review file --------------------------------------------------------------------
 
 
-def format_distance(distance: Fraction) -> str:
-    """A non-negative distance as an exact decimal string rounded to six places."""
-    scaled = (distance.numerator * 10**6 * 2 + distance.denominator) // (2 * distance.denominator)
-    return f"{scaled // 10**6}.{scaled % 10**6:06d}"
-
-
 def review(digest: str, found: Distances) -> bytes:
-    """The bytes of the inside-only review file for the profile with *digest*.
+    """The bytes of the inside-only review file for the profile with *digest* (one layout for
+    every tier: :func:`fluid_build.profiler.review.build`).
 
-    ``{insideOnly: true, profileDigest, distances: [{at, relativeDistance}]}``: no measured
-    value, no released value and no factor. The distances are the owner's, for deciding whether
-    the profile may be shared; the file is never part of one.
-
-    A distance is taken over the quantities a statistic releases in the column's units (sums,
-    means, extremes, quantiles, witnesses, bin edges). Counts and histogram cells are not among
-    them, so a distance of ``0.000000`` beside moved cells does not say that nothing moved.
+    The distances are the owner's, for deciding whether the profile may be shared; the file is
+    never part of one. A distance of a value statistic is taken over the quantities it releases
+    in the column's units (sums, means, extremes, quantiles, witnesses, bin edges), so a distance
+    of ``0.000000`` there does not say that nothing else moved.
     """
-    body = {
-        INSIDE_ONLY_KEY: True,
-        "profileDigest": digest,
-        "distances": [
-            {"at": at, "relativeDistance": format_distance(distance)}
-            for at, distance in sorted(found.by_at.items())
-        ],
-    }
-    return (json.dumps(body, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
+    return review_file.build(digest, found.by_at)

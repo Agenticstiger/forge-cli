@@ -1095,6 +1095,7 @@ module = [
     "fluid_build.profiler.ranks",
     "fluid_build.profiler.references",
     "fluid_build.profiler.request",
+    "fluid_build.profiler.review",
     "fluid_build.profiler.runner",
     "fluid_build.profiler.sources",
     "fluid_build.profiler.dp.bounding",

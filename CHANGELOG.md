@@ -73,8 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before reading. A scale that takes a figure past its column's declared precision, or a shift
   past the date range, is refused after reading by naming the table and the column, with nothing
   written and no value quoted.
-- A distorted profile also writes an inside-only review file beside it
-  (`<profile name>.inside-review.json`, or `--review-out`): owner-only, created atomically, never
+- A distorted profile writes an inside-only review file beside it
+  (`<profile name>.inside-review.json`, or `--review-out`; every release tier does, as the entries
+  below say): owner-only, created atomically, never
   through a link, holding `"insideOnly": true`, the profile's digest and, for each statistic of a
   scaled column, how far it lies from the measured one, rounded to six places. It is refused as
   the profile's own file whatever the case of its name on a file system that ignores case. It is
@@ -170,6 +171,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Not measured; a key that names a column the table does not declare is refused before any record
   is read. The key columns are read and never published. A table without a key writes the bytes
   it wrote before.
+- **The review file is written on every release tier.** A coarse or a distorted profile (and a
+  request that makes the release either) writes `<profile name>.inside-review.json` beside it, and
+  a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all
+  is refused before any record is read (`profile_review_needs_tier`, which replaces
+  `profile_review_needs_distorted`). It lists, for each statistic of a sensitive column that the
+  profile releases, the relative distance between the released figure and the one measured on the
+  same records: counts rounded to the base or to a share of their group, bins merged, levels folded
+  into `other`, and values distorted. A statistic the profile withholds is not listed. The layout is
+  the one a distorted profile already wrote, so one reader serves every tier. The same guarantees
+  hold: the file is never inside the profile, and a bundle, a sealed release archive and a
+  release's copied files refuse it by name and by mark.
 
 ### Changed
 

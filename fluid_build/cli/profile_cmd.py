@@ -437,8 +437,9 @@ def _add_tier_options(p: argparse.ArgumentParser) -> None:
             "rules, whose secret is read from the environment, and the profile measures the "
             "moved records; each statistic of a scaled column states how far it lies from the "
             "measured one, in a band), or coarse,distorted (both: the limits hold the "
-            "distorted values). A distorted profile also writes an inside-only review file "
-            "beside it, which is never to be shared (--review-out). A --request of format 1-5-0 "
+            "distorted values). A coarse or distorted profile also writes an inside-only review "
+            "file beside it, and a full one when --review-out is given: how far each released "
+            "figure lies from the measured one, never to be shared (--review-out). A --request of format 1-5-0 "
             "may name a tier, limits and transforms: the profile is then released at the "
             "stricter of the request and --tier (a --tier weaker than the request is refused "
             "before any record is read). Without --tier, and with a request that names none, "
@@ -450,12 +451,13 @@ def _add_tier_options(p: argparse.ArgumentParser) -> None:
         "--review-out",
         metavar="PATH",
         help=(
-            "where a distorted profile writes its inside-only review file (default: "
-            "<the profile's name without .json>.inside-review.json beside it): how far each "
-            "figure of a scaled column lies from the measured one, for the owner alone. The name "
-            "must end with .inside-review.json, which anything that packs or ships files refuses. "
-            "Owner-only file mode. Needs a --tier that names distorted (or a request that asks "
-            "for a transform), and not the private release's flags"
+            "where the inside-only review file is written (default for a coarse or a distorted "
+            "profile: <the profile's name without .json>.inside-review.json beside it; a full "
+            "profile writes one only when this is given): how far each statistic of a sensitive "
+            "column that the profile releases lies from the measured one, for the owner alone. "
+            "The name must end with .inside-review.json, which anything that packs or ships "
+            "files refuses. Owner-only file mode. Needs a --tier (or a request that names a "
+            "tier), and not the private release's flags"
         ),
     )
 
@@ -529,15 +531,15 @@ def _refuse_before_reading(args: argparse.Namespace) -> None:
 
 
 def _refuse_tier(args: argparse.Namespace) -> None:
-    """Refuse a review file without a distorted tier, and a tier beside a private release."""
+    """Refuse a review file without a tier, and a tier beside a private release."""
     from fluid_build.cli import _profile_release
 
     tier = getattr(args, "tier", None)
     if getattr(args, "review_out", None) is not None and _profile_release.wanted(args):
         raise _refusal(
             "profile_review_with_release",
-            "--review-out is where a distorted profile writes its inside-only review file, and "
-            "the private release's flags write no such file",
+            "--review-out is where a profile released at a tier writes its inside-only review "
+            "file, and the private release's flags write no such file",
             {
                 "read": "nothing: no record was read",
                 "next": "leave out --review-out, or the private release's flags",
@@ -545,10 +547,10 @@ def _refuse_tier(args: argparse.Namespace) -> None:
         )
     if (
         getattr(args, "review_out", None) is not None
-        and getattr(args, "request", None) is None  # a request may ask for transforms
-        and (tier is None or "distorted" not in tier)
+        and getattr(args, "request", None) is None  # a request may name a tier
+        and tier is None
     ):
-        raise _refuse_review_without_distorted()
+        raise _refuse_review_without_tier()
     if tier is None:
         return
     if _profile_release.wanted(args):
@@ -564,16 +566,15 @@ def _refuse_tier(args: argparse.Namespace) -> None:
         )
 
 
-def _refuse_review_without_distorted() -> Any:
+def _refuse_review_without_tier() -> Any:
     return _refusal(
-        "profile_review_needs_distorted",
-        "--review-out is where a distorted profile writes its inside-only review file, "
-        "and the profile is not distorted: --tier does not name distorted"
-        " and a request asks for no transform",
+        "profile_review_needs_tier",
+        "--review-out is where a profile released at a tier writes its inside-only review "
+        "file, and the profile has no tier: no --tier is given and a request names none",
         {
             "read": "nothing: no record was read",
-            "next": "give --tier distorted or --tier coarse,distorted, name transforms in the "
-            "request, or leave --review-out out",
+            "next": "give --tier (full, coarse, distorted or coarse,distorted), name a tier in "
+            "the request, or leave --review-out out",
         },
     )
 
@@ -741,6 +742,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             timings=timings,
             strict=getattr(args, "strict", False),
             release=release,
+            review=review_out is not None,
         )
         write_started = time.perf_counter()
         _write_profile(out, review_out, result)
@@ -897,18 +899,22 @@ def _review_path(
     given_sources: Sequence[str],
     release: Any = None,
 ) -> Optional[Path]:
-    """Where the inside-only review file of a distorted profile goes, or ``None``.
+    """Where the inside-only review file of a profile released at a tier goes, or ``None``.
 
     ``--review-out``, else beside the profile as ``<its name without .json>.inside-review.json``.
-    Checked as ``--out`` is, before any record is read, and never the profile's own file.
+    A coarse or a distorted profile has one by default; a full profile only with ``--review-out``,
+    and a profile with no tier never (``--review-out`` is then refused). Checked as ``--out`` is,
+    before any record is read, and never the profile's own file.
     """
     from fluid_build.profiler.runner import ProfileError
     from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX
 
     given = getattr(args, "review_out", None)
-    if release is None or not release.distorted:
+    if release is None:
         if given is not None:
-            raise _refuse_review_without_distorted()
+            raise _refuse_review_without_tier()
+        return None
+    if given is None and not (release.coarse or release.distorted):
         return None
     name = out.name[: -len(".json")] if out.name.endswith(".json") else out.name
     target = Path(given) if given else out.with_name(f"{name}{INSIDE_ONLY_SUFFIX}")
@@ -983,10 +989,10 @@ def _folded(path: str) -> str:
 
 def _write_review(path: Path, result: Any) -> None:
     """Write the owner-only review file: owner-only mode, atomically, never through a link."""
-    from fluid_build.profiler import distorted
+    from fluid_build.profiler import review
 
     assert result.distances is not None
-    _write(path, distorted.review(result.digest, result.distances))
+    _write(path, review.build(result.digest, result.distances.by_at))
 
 
 def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:

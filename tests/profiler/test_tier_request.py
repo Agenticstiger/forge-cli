@@ -547,7 +547,16 @@ def test_the_command_writes_the_review_file_of_a_distorted_request(workspace):
     assert review.is_file() and stat.S_IMODE(review.stat().st_mode) == 0o600
 
 
-def test_a_review_out_beside_a_request_that_asks_no_transform_is_refused(workspace, capsys):
+def test_the_command_writes_the_review_file_of_a_coarse_request(workspace):
     request = _write_request(workspace, tier="coarse")
-    assert _run(request, "--out", "p.json", "--review-out", "r.json") == 1
-    assert "profile_review_needs_distorted" in " ".join(capsys.readouterr().out.split())
+    assert _run(request, "--out", "p.json") == 0
+    review = workspace / "p.inside-review.json"
+    assert review.is_file() and stat.S_IMODE(review.stat().st_mode) == 0o600
+    assert json.loads(review.read_text())["insideOnly"] is True
+
+
+def test_a_review_out_beside_a_request_that_names_no_tier_is_refused(workspace, capsys):
+    (workspace / "dues.ndjson").unlink()
+    request = _write_request(workspace)
+    assert _run(request, "--out", "p.json", "--review-out", "r.inside-review.json") == 1
+    assert "profile_review_needs_tier" in " ".join(capsys.readouterr().out.split())

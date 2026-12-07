@@ -620,7 +620,7 @@ def test_a_quantity_withheld_on_either_side_adds_no_distance():
     measured = _document(sum_value="150", bins=["10", "20"])
     found = distorted.bands(here, measured, _prepared())
     assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(0)
-    # a statistic withheld on the released side only is no distance either
+    # a statistic withheld on the released side is not listed, and still carries its band
     withheld = _document(sum_value="150")
     withheld["tables"]["dues"]["columns"]["amount"]["metrics"]["quantiles"] = {
         "definition": "quantiles/1",
@@ -629,7 +629,9 @@ def test_a_quantity_withheld_on_either_side_adds_no_distance():
     found = distorted.bands(
         _released(None, withheld), _document(sum_value="150", bins=["1", "2"]), _prepared()
     )
-    assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(0)
+    at = "/tables/dues/columns/amount/metrics/quantiles"
+    assert at not in found.by_at
+    assert found.bands[at] in distorted.BANDS
 
 
 def test_the_quantiles_of_a_metric_are_compared_by_level():
@@ -927,15 +929,15 @@ def test_the_review_file_goes_where_review_out_says(workspace):
     assert not (workspace / "p.inside-review.json").exists()
 
 
-def test_no_review_file_is_written_for_another_tier(workspace):
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+def test_no_review_file_is_written_for_a_full_tier_without_review_out(workspace):
+    assert _run("--tier", "full", "--out", "p.json") == 0
     assert not list(workspace.glob("*.inside-review.json"))
 
 
-def test_a_review_out_without_a_distorted_tier_is_refused_before_reading(workspace, capsys):
+def test_a_review_out_without_a_tier_is_refused_before_reading(workspace, capsys):
     (workspace / "dues.ndjson").unlink()
-    assert _run("--tier", "coarse", "--out", "p.json", "--review-out", "r.json") == 1
-    assert "profile_review_needs_distorted" in " ".join(capsys.readouterr().out.split())
+    assert _run("--out", "p.json", "--review-out", "r.inside-review.json") == 1
+    assert "profile_review_needs_tier" in " ".join(capsys.readouterr().out.split())
 
 
 def test_a_review_file_that_is_a_link_is_refused_before_reading(workspace, capsys):

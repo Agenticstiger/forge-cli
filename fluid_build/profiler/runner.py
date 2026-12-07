@@ -78,6 +78,7 @@ from fluid_build.profiler import (
     references,
     sources,
 )
+from fluid_build.profiler import review as review_file
 from fluid_build.profiler._stats import (
     WITHHELD_ROUNDING,
     BlockRefused,
@@ -1266,8 +1267,14 @@ def profile_exposes(
     timings: Optional[StageTimings] = None,
     strict: bool = False,
     release: Optional[confidentiality.Release] = None,
+    review: bool = False,
 ) -> ProfileResult:
     """Profile each of *exposes* of *contract*, each from its own source, into one document.
+
+    With *review* the result's ``distances`` holds, for each statistic of a sensitive column the
+    profile releases, how far it lies from the same records measured before the tier changed them
+    (:mod:`fluid_build.profiler.review`): a coarse release reads its records once and measures them
+    twice, and a full release lies no distance away.
 
     With a *release* the document holds a ``confidentiality`` block (format 1-7-0), a coarse
     release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`)
@@ -1281,11 +1288,30 @@ def profile_exposes(
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
-        return _profile_once(
+        recorded = _RecordedReads() if review and release is not None and release.coarse else None
+        result = _profile_once(
             contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
             fractional_bits=fractional_bits, bundles=bundles, request=request,
             row_floor=row_floor, timings=timings, strict=strict, release=release,
+            reads_from=recorded,
         )  # fmt: skip
+        if not review or release is None:
+            return result
+        if recorded is None:
+            return replace(result, distances=_unmoved(result.document))
+        return replace(
+            result,
+            distances=distorted.Distances(
+                by_at=review_file.count_distances(
+                    result.document,
+                    _measured_counts(
+                        recorded, contract, exposes, backend, cwd, rule, producer,
+                        fractional_bits, bundles, request, row_floor, strict,
+                    ),  # fmt: skip
+                ),
+                bands={},
+            ),
+        )
     # Records first, then measure: the profile of the distorted records is the one released. The
     # same profile of the records as they were, kept in memory, gives each figure of a scaled
     # column its band; the second run reads nothing again.
@@ -1310,7 +1336,65 @@ def profile_exposes(
         fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
         timings=timings, strict=strict, release=release, reads_from=moved,
     )  # fmt: skip
-    return replace(result, distances=moved.distances)
+    found = moved.distances
+    if review and release.coarse and found is not None:
+        # a coarse and distorted release also moved the counts: each is compared with the
+        # count of the records as they were, before the limits and before the distortion
+        replay = _RecordedReads()
+        replay.records = dict(exact.records)
+        counts = review_file.count_distances(
+            result.document,
+            _measured_counts(
+                replay, contract, exposes, backend, cwd, rule, producer,
+                fractional_bits, bundles, request, row_floor, strict,
+            ),  # fmt: skip
+        )
+        merged = {
+            at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0)))
+            for at in sorted({*found.by_at, *counts})
+        }
+        found = distorted.Distances(by_at=merged, bands=found.bands)
+    return replace(result, distances=found)
+
+
+def _unmoved(document: Mapping[str, Any]) -> "distorted.Distances":
+    """The distances of a full release: each statistic it releases is the one measured."""
+    block = document.get("confidentiality")
+    entries = block.get("sensitiveStatistics", ()) if isinstance(block, Mapping) else ()
+    found: Dict[str, Fraction] = {}
+    for entry in entries:
+        node = review_file.resolve(document, entry["at"])
+        if node is not None and review_file.is_released(node):
+            found[entry["at"]] = Fraction(0)
+    return distorted.Distances(by_at=found, bands={})
+
+
+def _measured_counts(
+    recorded: "_RecordedReads",
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    backend: StatisticsBackend,
+    cwd: Optional[Path],
+    rule: disclosure.DisclosureRule,
+    producer: Optional[str],
+    fractional_bits: Optional[int],
+    bundles: Optional[Mapping[str, BundleBlock]],
+    request: Optional[Request],
+    row_floor: Optional[int],
+    strict: bool,
+) -> Dict[str, Any]:
+    """The document of the records *recorded*, as measured with no limit on a count.
+
+    A full release, its counts rounded to a base of 1 (a count is exact), read from the records
+    a release read: what a review file's distances are measured against. Never written.
+    """
+    measured = _profile_once(
+        contract, exposes, backend=backend, cwd=cwd, rule=replace(rule, rounding_base=1),
+        producer=producer, fractional_bits=fractional_bits, bundles=bundles, request=request,
+        row_floor=row_floor, strict=strict, release=confidentiality.Release(("full",)),
+        reads_from=recorded,
+    )  # fmt: skip
+    return measured.document
 
 
 def _profile_once(
@@ -1917,6 +2001,32 @@ class _ReadsFrom:
 
 def _only(read: sources.SourceColumns, names: Sequence[str]) -> sources.SourceColumns:
     return replace(read, values={name: read.values[name] for name in names}, decoded={})
+
+
+class _RecordedReads(_ReadsFrom):
+    """Reads each source once and serves the same records to every profile that asks.
+
+    A profile that needs a column an earlier one did not read gets it read, and kept.
+    """
+
+    def __init__(self) -> None:
+        self.records: Dict[str, sources.SourceColumns] = {}
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        found: List[sources.SourceColumns] = []
+        for exposed, asked in zip(exposes, names, strict=True):
+            have = self.records.get(exposed.expose_id)
+            if have is None or not set(asked) <= set(have.values):
+                wanted = list(dict.fromkeys([*(have.values if have is not None else ()), *asked]))
+                have = sources.read_columns(exposed.source, wanted, table=exposed.table, cwd=cwd)
+                self.records[exposed.expose_id] = have
+            found.append(_only(have, asked))
+        return found
 
 
 class _ExactReads(_ReadsFrom):
