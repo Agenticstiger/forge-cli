@@ -286,3 +286,52 @@ def test_strict_refuses_a_relationship_grouped_by_a_sensitive_parent_column(tmp_
         _shop_profile(tmp_path, asked, strict=True)
     assert refused.value.event == "profile_request_not_formed"
     assert grouped.COARSE_GROUPED in refused.value.context
+
+
+# -- a statistic grouped through a link, and what names a column ---------------------------------
+
+
+def _linked(column: str) -> Dict[str, Any]:
+    link = {
+        "parent": {"table": "clubs", "columns": ["id"]},
+        "columns": ["club"],
+        "column": column,
+    }
+    statistic = {"definition": "levelHistogram/1", "groupByLink": link, "groups": []}
+    return {"tables": {"dues": {"columns": {"region": {"statistics": [statistic]}}}}}
+
+
+def test_a_finished_document_with_a_link_grouping_by_a_sensitive_parent_column_is_refused():
+    held = {"clubs": frozenset({"tier"}), "dues": frozenset({"amount"})}
+    with pytest.raises(conf.ConfidentialityError):
+        conf.check_coarse(_linked("tier"), held, conf.DEFAULT_COARSENING, {})
+    conf.check_coarse(_linked("size"), held, conf.DEFAULT_COARSENING, {})
+
+
+def test_a_link_by_a_parent_column_that_only_shares_a_name_with_a_sensitive_column_passes():
+    held = {"dues": frozenset({"tier"})}
+    conf.check_coarse(_linked("tier"), held, conf.DEFAULT_COARSENING, {})
+
+
+def test_a_calendar_and_a_date_pair_are_matched_on_their_columns_not_on_a_key_or_a_string():
+    group = {"group": "status", "status": "F", "k": 12}
+    statistic = {"definition": "levelHistogram/1", "groups": [group]}
+    document: Dict[str, Any] = {
+        "tables": {
+            "dues": {
+                "columns": {},
+                "calendar": [{"column": "paid_on", "status": "status", "statistics": [statistic]}],
+                "datePairs": [
+                    {"start": "paid_on", "end": "due_on", "status": "status", "group": [statistic]}
+                ],
+            }
+        }
+    }
+    held = {"dues": frozenset({"status"})}
+    conf.check_coarse(document, held, conf.DEFAULT_COARSENING, {})
+    for section, field in (("calendar", "column"), ("datePairs", "start"), ("datePairs", "end")):
+        sensitive_document = json.loads(json.dumps(document))
+        sensitive_document["tables"]["dues"][section][0][field] = "status"
+        with pytest.raises(conf.ConfidentialityError):
+            conf.check_coarse(sensitive_document, held, conf.DEFAULT_COARSENING, {})
+

@@ -731,9 +731,13 @@ def _listed(group: Mapping[str, Any]) -> int:
 
 def _check_statistic(
     where: str, own: bool, statistic: Mapping[str, Any], held: FrozenSet[str],
-    table_id: str, limits: Coarsening,
+    table_id: str, limits: Coarsening, sensitive: Mapping[str, FrozenSet[str]],
 ) -> None:  # fmt: skip
-    """Check one statistic of a column; *own* says the column holding it is sensitive."""
+    """Check one statistic of a column; *own* says the column holding it is sensitive.
+
+    *held* is the sensitive set of the table the statistic is in, and *sensitive* that of every
+    table: a ``groupByLink`` column is a column of the link's parent table.
+    """
     definition = statistic.get("definition")
     by = statistic.get("groupBy")
     grouped_by_sensitive = isinstance(by, str) and by in held
@@ -744,7 +748,11 @@ def _check_statistic(
     if own and (grouped_by_sensitive or binned_by_sensitive or per_sensitive):
         raise _refuse(where, "a statistic involves two sensitive columns")
     link = statistic.get("groupByLink")
-    linked_by_sensitive = isinstance(link, Mapping) and link.get("column") in held
+    linked_by_sensitive = False
+    if isinstance(link, Mapping):
+        parent = link.get("parent")
+        target = parent.get("table") if isinstance(parent, Mapping) else None
+        linked_by_sensitive = link.get("column") in sensitive.get(str(target), frozenset())
     if grouped_by_sensitive or binned_by_sensitive or linked_by_sensitive:
         raise _refuse(where, "a statistic grouped by a sensitive column")
     if own and definition == "quantile/1":
@@ -798,7 +806,13 @@ def check_coarse(
                         raise _refuse(f"{where}.metrics.{metric}", "a metric that is not binned")
             for index, statistic in enumerate(column.get("statistics", ())):
                 _check_statistic(
-                    f"{where}.statistics[{index}]", own, statistic, held, table_id, limits
+                    f"{where}.statistics[{index}]",
+                    own,
+                    statistic,
+                    held,
+                    table_id,
+                    limits,
+                    sensitive,
                 )
         for index, pair in enumerate(table.get("columnPairs", ())):
             if sum(1 for each in pair.get("columns", ()) if each in held) >= 2:
@@ -813,9 +827,12 @@ def check_coarse(
         history = table.get("history")
         if isinstance(history, Mapping) and _names_any(history, held):
             raise _refuse(f"tables.{table_id}.history", "a history of a sensitive column")
-        for section in ("calendar", "datePairs"):
-            if _names_any(table.get(section), held):
-                raise _refuse(f"tables.{table_id}.{section}", "a sensitive column is not released")
+        for section, fields in (("calendar", ("column",)), ("datePairs", ("start", "end"))):
+            for each in table.get(section) or ():
+                if isinstance(each, Mapping) and any(each.get(field) in held for field in fields):
+                    raise _refuse(
+                        f"tables.{table_id}.{section}", "a sensitive column is not released"
+                    )
         for position, period in enumerate(table.get("periods", ())):
             if period.get("column") in held:
                 raise _refuse(
@@ -865,7 +882,7 @@ def _check_relationships(
         for position, statistic in enumerate(relationship.get("statistics", ())):
             _check_statistic(
                 f"{where}.statistics[{position}]", False, statistic,
-                held_parent | held_child, parent, limits,
+                held_parent | held_child, parent, limits, sensitive,
             )  # fmt: skip
 
 
