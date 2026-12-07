@@ -315,6 +315,19 @@ _PendingPerturbation = perturbed.Pending
 
 
 @dataclass(frozen=True)
+class _Perturbing:
+    """How a profile treats cell perturbation: released or not, and the opt-in prepared for it.
+
+    The default releases it, preparing the opt-in itself. A profile read only to be compared
+    releases none (``enabled`` off), and a release that reads its records twice is handed what
+    was prepared before the first read, so that both passes read the same columns.
+    """
+
+    enabled: bool = True
+    prepared: Optional[Dict[str, perturbed.ExposeOptIn]] = None
+
+
+@dataclass(frozen=True)
 class TableResult:
     """What the profile says about one expose, for the owner's summary."""
 
@@ -1358,14 +1371,15 @@ def profile_exposes(
             if release.coarse
             else confidentiality.Release(("full",))
         ),
-        reads_from=exact, perturb=False, prepared=prepared,
+        reads_from=exact, perturbing=_Perturbing(False, prepared),
     )  # fmt: skip
     exact.document = undistorted.document
     moved = _MovedReads(exact)
     result = _profile_once(
         contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
         fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
-        timings=timings, strict=strict, release=release, reads_from=moved, prepared=prepared,
+        timings=timings, strict=strict, release=release, reads_from=moved,
+        perturbing=_Perturbing(prepared=prepared),
     )  # fmt: skip
     found = moved.distances
     if review and found is not None:
@@ -1440,7 +1454,7 @@ def _measured_counts(
         contract, exposes, backend=backend, cwd=cwd, rule=replace(rule, rounding_base=1),
         producer=producer, fractional_bits=fractional_bits, bundles=bundles, request=request,
         row_floor=row_floor, strict=strict, release=confidentiality.Release(("full",)),
-        reads_from=recorded, perturb=False,
+        reads_from=recorded, perturbing=_Perturbing(False),
     )  # fmt: skip
     return measured.document
 
@@ -1461,8 +1475,7 @@ def _profile_once(
     strict: bool = False,
     release: Optional[confidentiality.Release] = None,
     reads_from: Optional["_ReadsFrom"] = None,
-    perturb: bool = True,
-    prepared: Optional[Dict[str, perturbed.ExposeOptIn]] = None,
+    perturbing: _Perturbing = _Perturbing(),
 ) -> ProfileResult:
     """One profile of *exposes*, its records read from the sources, or from *reads_from*.
 
@@ -1521,9 +1534,11 @@ def _profile_once(
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
     perturbation = (
-        prepared
-        if prepared is not None
-        else _prepare_perturbation(declared_contract, exposes, contributor_keys, rule, cwd, perturb)
+        perturbing.prepared
+        if perturbing.prepared is not None
+        else _prepare_perturbation(
+            declared_contract, exposes, contributor_keys, rule, cwd, perturbing.enabled
+        )
     )
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
@@ -1781,7 +1796,7 @@ def _profile_once(
                 followed_as_text.get(plan.expose_id, frozenset()),
                 _query_group_columns(query_plans, plan.expose_id),
                 coarse=coarse.get(plan.expose_id),
-                perturbation=perturbation.get(plan.expose_id) if perturb else None,
+                perturbation=perturbation.get(plan.expose_id) if perturbing.enabled else None,
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.
