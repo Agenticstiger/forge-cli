@@ -79,11 +79,12 @@ def literal_text(text: Any, style: str = "") -> RichText:
 
 
 def _redact_error_str(value: Any) -> str:
-    """``value`` with the credential shapes of both redactors masked.
+    """``value`` as text with every credential shape masked, in the shared redactor's marker.
 
-    ``_redact_str`` only knows ``key=value``; ``redact_secret_text`` adds the bare
-    ``sk-``/``ghp_``/JWT/bearer shapes, which a bracketed ``[ghp_...]`` in an error
-    message would otherwise print as written once markup stops swallowing it.
+    :func:`_redact_str` ends on this module's ``<redacted>`` for a ``key=value`` secret. The
+    shared redactor goes last here and restates it as ``***REDACTED***``, so a caller that
+    spells control characters out next (:func:`error`, :func:`cprint_literal`) prints the same
+    marker whether or not a control character hid the key from that last :func:`_redact_str`.
     """
     from fluid_build.observability.secret_redactor import redact_secret_text
 
@@ -103,14 +104,23 @@ def literal_error_text(text: Any, style: str = "") -> RichText:
 def _redact_str(value: str) -> str:
     """Pure ``str -> str`` sanitiser for credential-shaped substrings.
 
+    Two passes. The shared redactor (``observability/secret_redactor.py``) goes first: the
+    password in the userinfo of a URL, the bare ``sk-``, ``ghp_``, JWT and
+    bearer shapes, and every ``key=value`` shape it knows, each as ``***REDACTED***``. This
+    module's keyword pattern goes second and writes its own ``<redacted>`` over the value of
+    a ``password=`` or ``token=`` assignment, so that stays the marker a keyword secret prints
+    as; run first, it would have the shared redactor rewrite its marker.
+
     Kept as a single-typed function so static analysers (CodeQL's
     taint tracker, ruff-flake8-bandit, pyright) recognise it as a
     closed sanitiser node.  Every code path that emits potentially
     sensitive text to a user-facing sink must terminate on a call
     to this function.
     """
+    # Deferred, as in :func:`_redact_error_str`: the module is on the ``fluid --help`` path.
+    from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return _SECRET_OUTPUT_PATTERN.sub(r"\1\2<redacted>", value)
+    return _SECRET_OUTPUT_PATTERN.sub(r"\1\2<redacted>", redact_secret_text(value))
 
 
 def _redact_sensitive_output(value: Any) -> Any:

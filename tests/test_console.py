@@ -3,11 +3,15 @@
 
 """Tests for fluid_build.cli.console — centralised output helpers."""
 
+import json
 from unittest.mock import patch
+
+import pytest
 
 from fluid_build.cli.console import (
     _redact_str,
     cprint,
+    cprint_json,
     cprint_literal,
     detail,
     error,
@@ -140,3 +144,77 @@ class TestCprintLiteral:
         with patch("fluid_build._console.console", None):
             cprint_literal("exposes[orders] [bold]x[/bold]")
         assert capsys.readouterr().out == "exposes[orders] [bold]x[/bold]\n"
+
+
+def _url(user: str, phrase: str, rest: str = "db.example:5432/loans") -> str:
+    """A URL with ``user`` and ``phrase`` as its userinfo, assembled here from its parts."""
+    return f"postgresql://{user}:{phrase}@{rest}"  # pragma: allowlist secret
+
+
+#: What a password may hold: nothing special, a raw at sign, a raw slash.
+_PHRASES = ["Qw8-Zx9plain", "Qw8@Zx9", "Zx9/Qw+k7="]
+
+
+class TestUrlUserinfo:
+    """A password in URL userinfo is masked on every console path, not only on ``error``.
+
+    ``_redact_str`` knew ``key=value`` and nothing else, so ``cprint``, ``info``, ``warning``,
+    ``hint`` and ``detail`` printed a URL with a password in its userinfo as written.
+    """
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_redact_str_masks_the_password_of_a_url(self, phrase):
+        assert _redact_str(_url("librarian", phrase)) == _url("librarian", "***REDACTED***")
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_redact_str_masks_a_url_password_and_a_keyword_secret_in_one_string(self, phrase):
+        dsn = _url("librarian", phrase)
+        out = _redact_str(f"{dsn} token=live-token")
+        # The URL password gets the shared marker; a ``key=value`` secret keeps this module's own.
+        assert out == f"{_url('librarian', '***REDACTED***')} token=<redacted>"
+
+    @pytest.mark.parametrize(
+        "text", ["https://example.com/@alice", "https://host:8080/q?to=a@b", "user@host"]
+    )
+    def test_redact_str_leaves_a_url_with_no_password_alone(self, text):
+        assert _redact_str(text) == text
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_cprint_masks_the_password_of_a_url(self, phrase, capsys):
+        cprint("dsn: " + _url("librarian", phrase))
+        out = capsys.readouterr().out
+        assert phrase not in out
+        assert "librarian:***REDACTED***@db.example" in out
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_cprint_without_rich_masks_the_password_of_a_url(self, phrase, capsys):
+        with patch("fluid_build._console.console", None):
+            cprint("[bold]dsn:[/bold] " + _url("librarian", phrase))
+        out = capsys.readouterr().out
+        assert phrase not in out
+        assert out == "dsn: " + _url("librarian", "***REDACTED***") + "\n"
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_the_message_helpers_mask_the_password_of_a_url(self, phrase, capsys):
+        for emit in (info, success, warning, hint, lambda msg: detail("uri", msg)):
+            emit(_url("librarian", phrase))
+            out = capsys.readouterr().out
+            assert phrase not in out
+            assert "***REDACTED***" in out
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_literal_output_and_errors_mask_the_password_of_a_url(self, phrase, capsys):
+        cprint_literal("dsn: " + _url("librarian", phrase))
+        error("dsn: " + _url("librarian", phrase))
+        captured = capsys.readouterr()
+        assert phrase not in captured.out and phrase not in captured.err
+
+    @pytest.mark.parametrize("phrase", _PHRASES)
+    def test_json_output_masks_the_password_of_a_url_and_stays_json(self, phrase, capsys):
+        cprint_json(json.dumps({"dsn": _url("librarian", phrase), "owner": "desk@library"}))
+        out = capsys.readouterr().out
+        assert phrase not in out
+        assert json.loads(out) == {
+            "dsn": _url("librarian", "***REDACTED***"),
+            "owner": "desk@library",
+        }

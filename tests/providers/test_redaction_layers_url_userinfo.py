@@ -27,6 +27,7 @@ from typing import Callable, Dict
 
 import pytest
 
+from fluid_build import _console
 from fluid_build.observability import secret_redactor
 from fluid_build.observability.secret_redactor import SecretRedactingFilter, redact_secret_text
 from fluid_build.providers.aws.util import logging as aws_layer
@@ -58,6 +59,7 @@ def _read(text: str) -> str:
 
 #: Every layer as a function from a text to its masked text.
 TEXT_LAYERS: Dict[str, Callable[[str], str]] = {
+    "console": _console._redact_str,
     "global": redact_secret_text,
     "log filter": _through_the_log_filter,
     "snowflake": snowflake_layer.redact_string,
@@ -114,6 +116,7 @@ MASKED = {
 #: Texts with no password in them: every layer leaves them alone.
 UNTOUCHED = [
     "user@host",
+    '{"url":"http://example.com","owner":"/team","email":"a@b"}',
     "scheme://user@host",
     "https://example.com/@alice",
     "https://host:8080/q?to=a@b",
@@ -173,7 +176,7 @@ def test_every_twin_calls_the_one_scanner_the_global_layer_uses(twin):
     assert getattr(TWINS[twin], "_redact_url_userinfo", None) is scanner
 
 
-@pytest.mark.parametrize("layer", ["global", "log filter", "snowflake"])
+@pytest.mark.parametrize("layer", ["console", "global", "log filter", "snowflake"])
 def test_a_token_and_a_password_in_one_string_are_both_masked(layer):
     token = "ghp_" + "A" * 36
     text = url("librarian", "Zx9/Qw+k7=", "catalog.library.example:5432/loans?token=" + token)
@@ -181,6 +184,13 @@ def test_a_token_and_a_password_in_one_string_are_both_masked(layer):
     assert "Zx9" not in out and "Qw+k7=" not in out, layer
     assert token not in out and "AAAAAAAAAA" not in out, layer
     assert "librarian:" in out and "catalog.library.example" in out, layer
+
+
+def test_the_console_still_prints_its_own_marker_for_a_keyword_secret():
+    out = _console._redact_str("token=live-token password:super-secret")
+    assert out == "token=<redacted> password:<redacted>"
+    both = _console._redact_str(url("u", "p@q") + " token=live-token")
+    assert both == url("u", MASK) + " token=<redacted>"
 
 
 #: A credential in a query, behind a templated port: the "@" in it is no end of a password, so

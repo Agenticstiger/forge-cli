@@ -76,6 +76,16 @@ from ._logging import info, warn
 from .generate_iac import _resolve_provider, native_actions
 
 
+def _credentials_line(present: List[str]) -> str:
+    """The banner line that names the credential variables found in the environment.
+
+    Not labelled ``credentials:``: the console redactor reads ``credentials: <word>`` as an
+    assignment and masks the word, so the line said ``credentials: ***REDACTED***`` and, with
+    none found, ``credentials: ***REDACTED*** detected in environment``.
+    """
+    return f"  auth vars:   {', '.join(present) if present else 'none detected in environment'}"
+
+
 def apply_via_opentofu(
     args,
     logger: logging.Logger,
@@ -445,7 +455,7 @@ def _open_engine(
     cprint(f"  state:       {state_line}")
     if target.encryption is not None:
         cprint(f"  encryption:  {target.encryption.describe()}")
-    cprint(f"  credentials: {', '.join(present) if present else 'none detected in environment'}")
+    cprint(_credentials_line(present))
 
     # The Command Center hears about the run now that the product, the
     # provider and the environment are known (best effort; see
