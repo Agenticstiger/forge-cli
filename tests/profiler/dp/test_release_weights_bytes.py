@@ -184,44 +184,44 @@ CASES: Dict[str, Callable[[], Tuple[str, str]]] = {
 #: The digests the release made before any weight was read: ``(profile, record)``.
 PINNED: Dict[str, Tuple[str, str]] = {
     "gym history and queries followed": (
-        "273e93c4ef7ebaa7967dd4097c9fc7015885366465c864703c8ce399d9567190",
-        "a6ebf3d9b92a02e45699f3007a7df8d7bdad6f8fef5c7423c60e0b729cb6a8bb",
+        "273e93c4ef7ebaa7967dd4097c9fc7015885366465c864703c8ce399d9567190",  # pragma: allowlist secret
+        "a6ebf3d9b92a02e45699f3007a7df8d7bdad6f8fef5c7423c60e0b729cb6a8bb",  # pragma: allowlist secret
     ),
     "gym history and queries followed, the cap leaving queries out": (
-        "a9c8953258270b1524a4c3b0eb9c8c9b9c6c57fb996391bd3301270959847dcc",
-        "78ef309597ab241ea3485bb3333b4f5ec750a27c25a542add6aaf1d4ca030ed7",
+        "a9c8953258270b1524a4c3b0eb9c8c9b9c6c57fb996391bd3301270959847dcc",  # pragma: allowlist secret
+        "78ef309597ab241ea3485bb3333b4f5ec750a27c25a542add6aaf1d4ca030ed7",  # pragma: allowlist secret
     ),
     "gym queries of one table": (
-        "92191cdb9c7b73316f4832447416f8936a91513db40c10e717f2ca7df85cf0c5",
-        "6d0b58404e8918c3606446773aabe1a876c2868466642ae37f534f0b3bcce2d0",
+        "92191cdb9c7b73316f4832447416f8936a91513db40c10e717f2ca7df85cf0c5",  # pragma: allowlist secret
+        "6d0b58404e8918c3606446773aabe1a876c2868466642ae37f534f0b3bcce2d0",  # pragma: allowlist secret
     ),
     "loans with the cell cap leaving a column out": (
-        "0f7f40ca48e1d688091046573d8c0a0ead47f7a91637f772176b5b8a3491fe46",
-        "dff1f1bf53c0371678daeb305788d16eeb05d5aa1b02afce00dadb112bd085ac",
+        "0f7f40ca48e1d688091046573d8c0a0ead47f7a91637f772176b5b8a3491fe46",  # pragma: allowlist secret
+        "dff1f1bf53c0371678daeb305788d16eeb05d5aa1b02afce00dadb112bd085ac",  # pragma: allowlist secret
     ),
     "accounts followed, with relationships, links, ranks and clique columns": (
-        "fbf4ed9010222a3b3f29f0ac3324e50b56c812d64e942c2a1501bc18bd94660b",
-        "4383b312f24cffa6eb14692262903de8d1d9f860c32601c77c7694c4b2aef783",
+        "fbf4ed9010222a3b3f29f0ac3324e50b56c812d64e942c2a1501bc18bd94660b",  # pragma: allowlist secret
+        "4383b312f24cffa6eb14692262903de8d1d9f860c32601c77c7694c4b2aef783",  # pragma: allowlist secret
     ),
     "garden history that writes a public table whole": (
-        "516de799c25afb9cb0a12ec8439cec399d2b5931ec5e922bb1a031fce5e6fb7a",
-        "3631355eadab24ae22c648791466c6b073db2494870bdcdf4127ae06b55f0c1a",
+        "516de799c25afb9cb0a12ec8439cec399d2b5931ec5e922bb1a031fce5e6fb7a",  # pragma: allowlist secret
+        "3631355eadab24ae22c648791466c6b073db2494870bdcdf4127ae06b55f0c1a",  # pragma: allowlist secret
     ),
     "gym history with a null count": (
-        "c35f5ab7e9e97926d1378d939d57e28083fcff54096940c6a7e6be74101493f4",
-        "3b8f466ad2da26c7c1a2444461ee4fd1db01814780a4f1c79ed75fda3ce9bc7c",
+        "c35f5ab7e9e97926d1378d939d57e28083fcff54096940c6a7e6be74101493f4",  # pragma: allowlist secret
+        "3b8f466ad2da26c7c1a2444461ee4fd1db01814780a4f1c79ed75fda3ce9bc7c",  # pragma: allowlist secret
     ),
     "loans with date pairs and nullable columns": (
-        "bb1456489a0a3c85c2fbed22feccbd39c9a77f020700d9473874abfa90b9ba1f",
-        "055ece64bf093511b32d8e406524bf867ed7e9a8fa499338a840aaad0e38a85f",
+        "bb1456489a0a3c85c2fbed22feccbd39c9a77f020700d9473874abfa90b9ba1f",  # pragma: allowlist secret
+        "055ece64bf093511b32d8e406524bf867ed7e9a8fa499338a840aaad0e38a85f",  # pragma: allowlist secret
     ),
     "orders by row": (
-        "05e1982129d98146c659691d69ef56d377d147006f4b23b6080430e56243eff0",
-        "abb3cae0a8e98f0964671b0ec716bd8b4d51123b6b8dd6091bf46135af66cf3b",
+        "05e1982129d98146c659691d69ef56d377d147006f4b23b6080430e56243eff0",  # pragma: allowlist secret
+        "abb3cae0a8e98f0964671b0ec716bd8b4d51123b6b8dd6091bf46135af66cf3b",  # pragma: allowlist secret
     ),
     "orders keyed, cliques chosen": (
-        "ad108823f478d7923d969aef921142b6ae46600bf5060b475a7b3e7af59959ac",
-        "8c854765b52ecc27367b760cc23ebc41fabe00203eb3bd447d976b72c8d33399",
+        "ad108823f478d7923d969aef921142b6ae46600bf5060b475a7b3e7af59959ac",  # pragma: allowlist secret
+        "8c854765b52ecc27367b760cc23ebc41fabe00203eb3bd447d976b72c8d33399",  # pragma: allowlist secret
     ),
 }
 
