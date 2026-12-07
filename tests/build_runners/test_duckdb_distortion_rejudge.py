@@ -70,7 +70,7 @@ class TestDeadLetterRowRefusesBeforeAnyWrite:
         assert "unlisted" not in T._run_text(record)
 
 
-def _account_world(tmp_path: Path, invariants, landed: str):
+def _account_world(tmp_path: Path, invariants, landed: str, amount_type: str = "DECIMAL(10,2)"):
     from decimal import Decimal
 
     accounts = T._table(
@@ -81,7 +81,7 @@ def _account_world(tmp_path: Path, invariants, landed: str):
     )
     dues = T._table(
         tmp_path,
-        "dues_id INTEGER, account_id INTEGER, paid_on DATE, amount DECIMAL(10,2)",
+        f"dues_id INTEGER, account_id INTEGER, paid_on DATE, amount {amount_type}",
         [(1, 1, dt.date(2024, 1, 10), Decimal("110.00"))],
         "dues",
     )
@@ -103,7 +103,7 @@ def _account_world(tmp_path: Path, invariants, landed: str):
             {"name": "dues_id", "type": "INTEGER"},
             {"name": "account_id", "type": "INTEGER"},
             {"name": "paid_on", "type": "DATE"},
-            {"name": "amount", "type": "DECIMAL(10,2)"},
+            {"name": "amount", "type": amount_type},
         ],
         [{"column": "amount", "strategy": "scale"}, {"column": "paid_on", "strategy": "shift"}],
         invariants,
@@ -162,6 +162,62 @@ class TestRuleThatReadsAnotherExpose:
         rc, record = T._run(tmp_path, contract)
         assert rc == 0, T._run_text(record)
         assert len(T._landed(tmp_path, "dues")) == 1
+
+
+class TestBareComparisonsUnderScale:
+    @pytest.mark.parametrize("landed", ["account", "dues"])
+    @pytest.mark.parametrize(
+        "check",
+        [
+            "amount < account.credit",
+            "amount > account.credit",
+            "amount <> account.credit",
+            "NOT (amount = account.credit)",
+            "NOT (amount <= account.credit)",
+            "amount <= account.credit AND NOT (amount > account.credit)",
+        ],
+    )
+    def test_a_comparison_that_rounding_can_break_refuses(self, tmp_path, landed, check):
+        contract = _account_world(tmp_path, [{"id": "bare_rule", "check": check}], landed)
+        rc, record = T._run(tmp_path, contract)
+        assert rc != 0
+        assert "bare_rule" in T._run_text(record)
+        assert T._landed(tmp_path, landed) == []
+
+    @pytest.mark.parametrize("landed", ["account", "dues"])
+    def test_columns_of_another_declared_type_refuse(self, tmp_path, landed):
+        invariants = [{"id": "bare_rule", "check": "amount <= account.credit"}]
+        contract = _account_world(tmp_path, invariants, landed, amount_type="DECIMAL(12,2)")
+        rc, record = T._run(tmp_path, contract)
+        assert rc != 0
+        assert "bare_rule" in T._run_text(record)
+        assert T._landed(tmp_path, landed) == []
+
+    @pytest.mark.parametrize("check", ["amount <= account.credit", "amount >= account.credit"])
+    def test_a_loose_bound_and_an_equality_of_one_type_still_land(self, tmp_path, check):
+        contract = _account_world(tmp_path, [{"id": "ok_rule", "check": check}], "dues")
+        rc, record = T._run(tmp_path, contract)
+        assert rc == 0, T._run_text(record)
+
+    def test_an_equality_of_one_type_still_lands(self, tmp_path):
+        contract = _account_world(
+            tmp_path, [{"id": "ok_rule", "check": "amount = account.credit"}], "dues"
+        )
+        rc, record = T._run(tmp_path, contract)
+        assert rc == 0, T._run_text(record)
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            "paid_on < account.joined_on",
+            "paid_on <> account.joined_on",
+            "NOT (paid_on < account.joined_on)",
+        ],
+    )
+    def test_a_shifted_date_keeps_every_comparison_and_a_not(self, tmp_path, check):
+        contract = _account_world(tmp_path, [{"id": "date_rule", "check": check}], "dues")
+        rc, record = T._run(tmp_path, contract)
+        assert rc == 0, T._run_text(record)
 
 
 class TestShiftedDateStaysInTheRepresentableRange:

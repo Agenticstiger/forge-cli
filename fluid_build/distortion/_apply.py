@@ -446,6 +446,7 @@ class DistortionPlan:
 
         fc = _Contract(self.contract)
         family = {Member(t.expose, t.column): t.family.key for t in self.targets.values()}
+        kinds = {Member(t.expose, t.column): t.kind for t in self.targets.values()}
         recomputed = {Member(e.expose, e.target) for g in self.entries.values() for e in g}
         converted = {(i.expose, i.index) for g in self.entries.values() for e in g for i in e.invs}
         for expose_id, expose in fc.exposes.items():
@@ -464,7 +465,7 @@ class DistortionPlan:
                     if len({m.expose for m in members}) < 2:
                         continue
                     hit = sorted(m for m in members if m in family and m.expose == landed)
-                    if hit and not _provably_kept(tree, base, fc, family, recomputed):
+                    if hit and not _provably_kept(tree, base, fc, family, recomputed, kinds):
                         raise DistortionRefused(
                             f"invariant {invariant} of {expose_id} reads another expose and "
                             f"touches {hit[0].label} (distorted), and a landing of one expose "
@@ -1299,22 +1300,47 @@ def _requests(
     return requests, rules
 
 
+def _declared_type(fc: Any, member: Member) -> Optional[Tuple[Any, str]]:
+    """The declared type of a column as ``(FLUID SQL type, parameters without spaces)``, so
+    that DECIMAL(10, 2) and decimal(10,2) are one type and DECIMAL(12,2) is another."""
+    from fluid_build.util.column_type import split_type_params
+
+    expose = fc.exposes.get(member.expose)
+    entry = expose.columns.get(member.column) if expose is not None else None
+    declared = entry[1].get("type") if entry is not None else None
+    parsed = fs.column_type(declared)
+    if parsed is None or not isinstance(declared, str):
+        return None
+    params = split_type_params(" ".join(declared.strip().lower().split()))[1]
+    return parsed, "".join((params or "").split())
+
+
+_SCALE_SAFE_OPS = ("<=", ">=", "=")
+
+
 def _provably_kept(
     tree: n.Node,
     base: str,
     fc: Any,
     family: Mapping[Member, str],
     recomputed: Set[Member],
+    kinds: Mapping[Member, str],
+    negated: bool = False,
 ) -> bool:
     """Whether a rule that reads several exposes holds on distorted values whenever it held
     on the originals: a combination (and, or, not) of comparisons that each set a bare column
-    against a bare column, the two distorted in one family or neither touched at all."""
+    against a bare column, the two distorted in one family or neither touched at all.
+
+    A scaled pair is rounded to the column's scale, so only ``<=``, ``>=`` and ``=`` hold, not
+    under a NOT, and only between columns declared with one type. Shifted dates move by whole
+    days, so every comparison and a NOT hold."""
     if isinstance(tree, (n.And, n.Or)):
         return all(
-            _provably_kept(side, base, fc, family, recomputed) for side in (tree.left, tree.right)
+            _provably_kept(side, base, fc, family, recomputed, kinds, negated)
+            for side in (tree.left, tree.right)
         )
     if isinstance(tree, n.Not):
-        return _provably_kept(tree.operand, base, fc, family, recomputed)
+        return _provably_kept(tree.operand, base, fc, family, recomputed, kinds, True)
     if not isinstance(tree, n.Compare):
         return False
     sides = (tree.left, tree.right)
@@ -1326,7 +1352,14 @@ def _provably_kept(
     keys = [family.get(m) for m in members]
     if keys[0] is None and keys[1] is None:
         return not any(m in recomputed for m in members)
-    return keys[0] is not None and keys[0] == keys[1]
+    if keys[0] is None or keys[0] != keys[1]:
+        return False
+    if kinds.get(members[0]) != SCALE:
+        return True
+    if negated or tree.op not in _SCALE_SAFE_OPS:
+        return False
+    types = [_declared_type(fc, m) for m in members]
+    return types[0] is not None and types[0] == types[1]
 
 
 _ORDER_OPS = ("<", "<=", ">", ">=")
