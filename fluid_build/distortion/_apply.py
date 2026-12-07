@@ -65,6 +65,7 @@ from ._families import (
     Request,
     copy_ties,
     fs_nfc,
+    product_id,
     related_requests,
     resolve,
     temporal_columns,
@@ -323,6 +324,10 @@ class DistortionPlan:
         if landed is not None:
             plan._check_landing(landed)
         return plan
+
+    def contributor_parts(self, contributor: Sequence[Any]) -> Tuple[str, ...]:
+        """What a contributor's parameters are drawn from: the product, then its key values."""
+        return (product_id(self.contract), *(str(part) for part in contributor))
 
     # -- static facts --------------------------------------------------------------------
 
@@ -655,7 +660,10 @@ class DistortionPlan:
                     list(r),
                     str(
                         _draws.scale_factor(
-                            key, t.family.key, contributor=tuple(r), band=t.scale_band()
+                            key,
+                            t.family.key,
+                            contributor=self.contributor_parts(r),
+                            band=t.scale_band(),
                         )
                     ),
                 ]
@@ -737,7 +745,9 @@ class DistortionPlan:
                 keyed = [
                     [
                         list(r),
-                        _draws.shift_days(key, t.family.key, band=band, contributor=tuple(r)),
+                        _draws.shift_days(
+                            key, t.family.key, band=band, contributor=self.contributor_parts(r)
+                        ),
                     ]
                     for r in rows
                     if all(part is not None for part in r)

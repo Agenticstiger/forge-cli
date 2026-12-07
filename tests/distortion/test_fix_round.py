@@ -183,7 +183,10 @@ class TestNoRatioShowsAFactor:
         key = _keys.read_key(_keys.SecretSource(), environ=ENV)
         factors = {
             _draws.scale_factor(
-                key, target.family.key, contributor=(str(club),), band=target.scale_band()
+                key,
+                target.family.key,
+                contributor=plan.contributor_parts((club,)),
+                band=target.scale_band(),
             )
             for club, _r, _d in _world.CLUBS
         } | {_draws.scale_factor(key, target.family.key, band=target.scale_band())}

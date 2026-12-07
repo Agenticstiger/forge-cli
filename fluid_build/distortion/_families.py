@@ -341,6 +341,15 @@ def related_requests(
     ]
 
 
+def product_id(contract: Mapping[str, Any]) -> str:
+    """The contract's product ``id`` in NFC: what keeps two products on one secret apart.
+
+    Never the root ``version`` (a new release would re-key every parameter) and never a run id.
+    """
+    raw = contract.get("id")
+    return fs_nfc(raw) if isinstance(raw, str) else ""
+
+
 def resolve(
     contract: Mapping[str, Any], requests: Sequence[Request]
 ) -> Dict[Tuple[str, str], Family]:
@@ -392,6 +401,9 @@ def resolve(
         if not req.implied:
             distorted[slot].append(member)
 
+    product = product_id(contract)
+    # Length-prefixed, so no product id can read as part of what follows it.
+    scope = f"{len(product)}:{product}"
     out: Dict[Tuple[str, str], Family] = {}
     for req in requests:
         member = Member(req.expose, fs_nfc(req.column))
@@ -407,7 +419,7 @@ def resolve(
                 m.label
                 for m in distorted[(req.kind, root)] or [Member(req.expose, fs_nfc(req.column))]
             )
-            key = f"{req.kind}:derived:{label}"
+            key = f"{req.kind}:{scope}:derived:{label}"
         out[(req.expose, req.column)] = Family(
             kind=req.kind, label=label, key=key, members=members, named=named
         )
@@ -428,6 +440,7 @@ __all__ = [
     "Member",
     "Request",
     "copy_ties",
+    "product_id",
     "related_requests",
     "resolve",
     "temporal_columns",
