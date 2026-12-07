@@ -291,8 +291,8 @@ def test_gcs_and_local_state_take_no_endpoint_switches(init):
 
 
 def test_the_backend_block_a_spec_gives_is_unchanged_by_all_of_it():
-    # Command Center asserts this block (tests/test_apply_broker_state.py): the switches are init
-    # flags, never part of it.
+    # The apply broker's tests assert this block (tests/test_apply_broker_state.py): the switches
+    # are init flags, never part of it.
     assert parse_backend("s3://state-bucket/fluid/x/terraform.tfstate?region=eu-west-1") == {
         "s3": {
             "bucket": "state-bucket",
