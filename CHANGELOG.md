@@ -81,6 +81,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   administrator enables GitHub Connect first); the generated workflow says so in its header. A
   pipeline generated earlier keeps its pins until it is generated again.
 
+- **The generated Jenkinsfile compiles on current Jenkins.** The approval stage ended with
+  `milestone(label: 'apply approved')`, which the current pipeline-milestone-step plugin refuses (a
+  named milestone needs its `ordinal`), so the first build of an adopted pipeline failed at parse
+  time, before any stage ran. The stage now runs `milestone(ordinal: 1)` before the approval and
+  `milestone(ordinal: 2)` after it, the plugin's own idiom. (The generated file sets
+  `disableConcurrentBuilds()`, so builds of a job queue one after another and the milestones order
+  nothing; if you allow concurrent builds, the approved build aborts older builds still waiting at
+  the approval.) The header says which of the listed plugins `workflow-aggregator` and `git` do not
+  bring (`lockable-resources`, `junit`, and `copyartifact` with `--diff-last-applied`), which a bare
+  Jenkins image lacks. A CI job now posts every generated Jenkinsfile, in both install modes, to a
+  real Jenkins' declarative linter. Generate the Jenkinsfile again to pick the fix up.
+
 ## [0.45.0] — 2026-12-07
 
 ### Added
