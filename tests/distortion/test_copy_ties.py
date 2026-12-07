@@ -1,0 +1,129 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""A copy of one fact kept in two exposes moves with its original or the plan refuses."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+pytest.importorskip("duckdb")
+
+from fluid_build.distortion import _apply, _keys  # noqa: E402
+from tests.distortion import _world  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ENV = {_keys.DEFAULT_SECRET_ENV: _world.SECRET}
+
+
+def _expose(expose_id: str, schema: List[Dict[str, Any]], rules=(), **extra: Any) -> Dict[str, Any]:
+    body: Dict[str, Any] = {
+        "exposeId": expose_id,
+        "kind": "table",
+        "binding": {
+            "platform": "local",
+            "format": "parquet",
+            "location": {"path": f"./out/{expose_id}.parquet"},
+        },
+        "policy": {"privacy": {"masking": list(rules)}},
+        "contract": {"schema": schema, "invariants": extra.pop("invariants", [])},
+    }
+    body.update(extra)
+    return body
+
+
+def _world_of(variant: str, member_rules=()) -> Dict[str, Any]:
+    loans_schema = [
+        {"name": "loan_id", "type": "INTEGER"},
+        {"name": "member_id", "type": "INTEGER"},
+        {"name": "borrowed_on", "type": "DATE"},
+        {"name": "member_joined", "type": "DATE"},
+    ]
+    members_schema: List[Dict[str, Any]] = [
+        {"name": "member_id", "type": "INTEGER"},
+        {"name": "member_joined", "type": "DATE"},
+    ]
+    rel: Dict[str, Any] = {
+        "name": "member",
+        "to": "members",
+        "fromColumns": ["member_id"],
+        "toColumns": ["member_id"],
+        "cardinality": "many_to_one",
+    }
+    if variant == "shared":
+        rel["sharedColumns"] = ["member_joined"]
+    elif variant == "attribute":
+        loans_schema[3]["sharedAttribute"] = "joined"
+        members_schema[1]["sharedAttribute"] = "joined"
+    elif variant == "as_of":
+        members_schema = [
+            {"name": "member_id", "type": "INTEGER"},
+            {"name": "valid_from", "type": "DATE"},
+            {"name": "valid_to", "type": "DATE"},
+        ]
+        rel["asOf"] = "borrowed_on"
+    loans = _expose("loans", loans_schema, [{"column": "borrowed_on", "strategy": "shift"}])
+    loans["semantics"] = {"relationships": [rel]}
+    members = _expose("members", members_schema, member_rules)
+    if variant == "as_of":
+        members["semantics"] = {
+            "entities": [{"name": "member", "type": "natural", "expr": "member_id"}],
+            "dimensions": [
+                {
+                    "name": "begins",
+                    "type": "time",
+                    "expr": "valid_from",
+                    "typeParams": {"validityParams": {"isStart": True}},
+                },
+                {
+                    "name": "ends",
+                    "type": "time",
+                    "expr": "valid_to",
+                    "typeParams": {"validityParams": {"isEnd": True}},
+                },
+            ],
+        }
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "library.loans",
+        "name": "Loans",
+        "exposes": [loans, members],
+    }
+
+
+def _plan(doc: Dict[str, Any], landed: Optional[str] = None):
+    return _apply.DistortionPlan.build(doc, environ=ENV, landed=landed)
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+def test_a_copied_date_whose_original_does_not_move_refuses(variant):
+    with pytest.raises(_apply.DistortionRefused) as raised:
+        _plan(_world_of(variant))
+    text = str(raised.value)
+    assert "members.member_joined" in text and "shift rule" in text and "params.family" in text
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+def test_the_same_refusal_holds_when_a_landing_plans_one_expose(variant):
+    with pytest.raises(_apply.DistortionRefused, match="members.member_joined"):
+        _plan(_world_of(variant), landed="loans")
+
+
+@pytest.mark.parametrize("variant", ["shared", "attribute"])
+def test_both_sides_distorted_in_one_family_is_fine(variant):
+    rules = [{"column": "member_joined", "strategy": "shift"}]
+    assert _plan(_world_of(variant, rules)) is not None
+
+
+def test_an_as_of_tie_to_a_window_that_does_not_move_refuses():
+    with pytest.raises(_apply.DistortionRefused, match="members.valid_from"):
+        _plan(_world_of("as_of"))
+
+
+def test_an_as_of_tie_with_the_window_distorted_in_the_family_is_fine():
+    rules = [{"column": "valid_from", "strategy": "shift"}]
+    assert _plan(_world_of("as_of", rules)) is not None

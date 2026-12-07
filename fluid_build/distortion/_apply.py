@@ -47,6 +47,7 @@ from ._families import (
     Family,
     Member,
     Request,
+    copy_ties,
     fs_nfc,
     related_requests,
     resolve,
@@ -290,6 +291,7 @@ class DistortionPlan:
         entries, order, converted = _recomputation(doc, targets)
         _check_permute_use(contract, doc, targets)
         _check_related(contract, doc, targets, entries, converted)
+        _check_copies(contract, targets, entries)
         keys: Dict[SecretSource, DistortionKey] = {}
         for t in targets.values():
             if t.secret not in keys:
@@ -1374,6 +1376,31 @@ def _check_related(
                             "(or the same params.family), or write the rule as "
                             "column = expression so it is recomputed"
                         )
+
+
+def _check_copies(
+    contract: Mapping[str, Any],
+    targets: Mapping[Tuple[str, str], _Target],
+    entries: Mapping[str, List[_Entry]],
+) -> None:
+    """Refuse, before any write, a copy of one fact whose two sides do not move together: a
+    relationship's key pair, shared column, ``asOf`` column or window end, or a shared attribute,
+    where one side is distorted and the other is neither distorted nor recomputed. The copy
+    would then differ from its original by the parameter."""
+    distorted = {Member(t.expose, t.column): t for t in targets.values()}
+    recomputed = {Member(e.expose, e.target) for group in entries.values() for e in group}
+    for members, why in copy_ties(contract):
+        bad = sorted(m for m in members if m in distorted)
+        loose = sorted(m for m in members if m not in distorted and m not in recomputed)
+        if bad and loose:
+            kind = distorted[bad[0]].kind
+            names = ", ".join(m.label for m in loose)
+            raise DistortionRefused(
+                f"{why} ties {', '.join(m.label for m in bad)} (distorted) to {names}, which is "
+                "neither distorted nor recomputed: the copy would no longer match its original, "
+                f"and their difference would show the parameter. Give {names} a {kind} rule "
+                "(or the same params.family)"
+            )
 
 
 _ENGINE_PHRASES = (

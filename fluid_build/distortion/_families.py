@@ -218,16 +218,21 @@ def _tie_invariants(graph: _Graph, doc: _Contract) -> None:
             graph.tie([m for m in members if m is not None], why)
 
 
-def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
+def _relationship_ties(doc: _Contract) -> List[Tuple[List[Member], str]]:
+    """``(members, reason)`` of every tie a relationship carries: the key columns it pairs,
+    the columns it shares, its ``asOf`` column with the target's window, and a window's ends."""
+    ties: List[Tuple[List[Member], str]] = []
     for expose_id, expose in doc.exposes.items():
         window = expose.window
         if window is not None:
-            graph.tie(
-                [
-                    Member(expose_id, fs_nfc(window.start_column)),
-                    Member(expose_id, fs_nfc(window.end_column)),
-                ],
-                f"the validity window of {expose.label}",
+            ties.append(
+                (
+                    [
+                        Member(expose_id, fs_nfc(window.start_column)),
+                        Member(expose_id, fs_nfc(window.end_column)),
+                    ],
+                    f"the validity window of {expose.label}",
+                )
             )
         for name, rel in expose.relationships.items():
             target = doc.exposes.get(rel.to)
@@ -235,19 +240,50 @@ def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
                 continue
             why = f"relationship {name} of {expose.label}"
             for left, right in zip(rel.from_columns, rel.to_columns, strict=False):
-                graph.tie([Member(expose_id, left), Member(rel.to, right)], why)
+                ties.append(([Member(expose_id, left), Member(rel.to, right)], why))
             for shared in rel.shared_columns:
                 if isinstance(shared, str):
-                    graph.tie([Member(expose_id, shared), Member(rel.to, shared)], why)
+                    ties.append(([Member(expose_id, shared), Member(rel.to, shared)], why))
             if rel.as_of and target.window is not None:
-                graph.tie(
-                    [
-                        Member(expose_id, rel.as_of),
-                        Member(rel.to, fs_nfc(target.window.start_column)),
-                        Member(rel.to, fs_nfc(target.window.end_column)),
-                    ],
-                    why,
+                ties.append(
+                    (
+                        [
+                            Member(expose_id, rel.as_of),
+                            Member(rel.to, fs_nfc(target.window.start_column)),
+                            Member(rel.to, fs_nfc(target.window.end_column)),
+                        ],
+                        why,
+                    )
                 )
+    return ties
+
+
+def _tie_relationships(graph: _Graph, doc: _Contract) -> None:
+    for members, why in _relationship_ties(doc):
+        graph.tie(members, why)
+
+
+def copy_ties(contract: Mapping[str, Any]) -> List[Tuple[List[Member], str]]:
+    """The groups of columns that hold one fact in more than one place, each of one type
+    class: every relationship tie, and the columns that name one ``sharedAttribute``."""
+    doc = _Contract(contract)
+    raw = list(_relationship_ties(doc))
+    attributes: Dict[str, List[Member]] = {}
+    for expose_id, expose in doc.exposes.items():
+        for name, (_pos, column) in expose.columns.items():
+            attribute = column.get("sharedAttribute")
+            if isinstance(attribute, str):
+                attributes.setdefault(attribute, []).append(Member(expose_id, name))
+    raw += [(members, f"shared attribute {name}") for name, members in sorted(attributes.items())]
+    out: List[Tuple[List[Member], str]] = []
+    for members, why in raw:
+        by_class: Dict[str, List[Member]] = {}
+        for m in members:
+            cls = doc.classes.get(m)
+            if cls is not None and m not in by_class.setdefault(cls, []):
+                by_class[cls].append(m)
+        out += [(group, why) for group in by_class.values() if len(group) > 1]
+    return out
 
 
 def _tie_shifted_dates(graph: _Graph, requests: Sequence[Request]) -> None:
@@ -377,6 +413,7 @@ __all__ = [
     "FamilyConflict",
     "Member",
     "Request",
+    "copy_ties",
     "related_requests",
     "resolve",
     "temporal_columns",
