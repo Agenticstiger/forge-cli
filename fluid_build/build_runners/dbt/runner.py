@@ -16,6 +16,7 @@ Entry points:
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
@@ -52,6 +54,7 @@ from ..base import (
 )
 from .profiles import (
     DbtProfileError,
+    DbtRun,
     _list_profile_targets,
     _load_dbt_project_config,
     _resolve_dbt_profile_name,
@@ -901,6 +904,46 @@ def _build_containerized_dbt_command(
     return cmd
 
 
+@dataclass(frozen=True)
+class _DbtLaunch:
+    """How a build's dbt starts, decided once for :func:`build_dbt_command` and for the code
+    that needs to know before the command exists (:func:`_dbt_runs_in_container`).
+
+    ``how`` is ``prefix`` (``DBT_EXECUTABLE`` names a wrapper command), ``host`` (a dbt on this
+    machine that has the adapter), ``container`` (no such dbt, and Docker is there) or ``none``.
+    """
+
+    how: str
+    prefix: Tuple[str, ...] = ()
+    executable: Optional[str] = None
+    adapter: Optional[str] = None
+
+
+def _dbt_launch(build: Dict[str, Any]) -> _DbtLaunch:
+    configured_prefix = _configured_dbt_command_prefix()
+    if configured_prefix:
+        return _DbtLaunch("prefix", prefix=tuple(configured_prefix))
+    dbt_executable = _resolve_dbt_executable()
+    adapter = _infer_dbt_adapter(build)
+    if dbt_executable and (not adapter or _dbt_command_supports_adapter(dbt_executable, adapter)):
+        return _DbtLaunch("host", executable=dbt_executable, adapter=adapter)
+    how = "container" if adapter and shutil.which("docker") else "none"
+    return _DbtLaunch(how, executable=dbt_executable, adapter=adapter)
+
+
+def _dbt_runs_in_container(build: Dict[str, Any]) -> bool:
+    """Whether this build's dbt runs in a container (see :class:`_DbtLaunch`): its working
+    directory is then the mounted project, not the contract's directory.
+
+    An error while looking for dbt (a ``~user`` in ``DBT_EXECUTABLE`` that names nobody) is not
+    this probe's to report: it answers no, and :func:`build_dbt_command` meets the same error
+    and reports it, as it always did.
+    """
+    with contextlib.suppress(RuntimeError, OSError):
+        return _dbt_launch(build).how == "container"
+    return False
+
+
 def build_dbt_command(
     build: Dict[str, Any],
     project_dir: Path,
@@ -978,16 +1021,14 @@ def build_dbt_command(
     if apply_mode and apply_mode.lower() in ("replace", "replace-and-build"):
         dbt_args.append("--full-refresh")
 
-    configured_prefix = _configured_dbt_command_prefix()
-    if configured_prefix:
-        return configured_prefix + dbt_args
+    launch = _dbt_launch(build)
+    if launch.how == "prefix":
+        return [*launch.prefix, *dbt_args]
+    if launch.how == "host":
+        return [str(launch.executable), *dbt_args]
 
-    dbt_executable = _resolve_dbt_executable()
-    adapter = _infer_dbt_adapter(build)
-    if dbt_executable and (not adapter or _dbt_command_supports_adapter(dbt_executable, adapter)):
-        return [dbt_executable, *dbt_args]
-
-    if adapter and shutil.which("docker"):
+    dbt_executable, adapter = launch.executable, launch.adapter
+    if launch.how == "container" and adapter:
         _refuse_unreadable_aws_credentials(
             adapter,
             _profile_output(profiles_dir or project_dir, profile_name, requested_target),
@@ -1347,7 +1388,13 @@ def execute_dbt_build(
     project_config = _load_dbt_project_config(project_dir)
     try:
         profiles_dir, temp_profiles_dir = resolve_dbt_profiles_dir(
-            build, project_dir, project_config, contract_dir=contract_dir
+            build,
+            project_dir,
+            project_config,
+            contract_dir=contract_dir,
+            # A DuckDB profile's database lives in another place in a container; asked only
+            # when the profile is a DuckDB one. A dry run makes no directory.
+            run=DbtRun(lambda: _dbt_runs_in_container(build), prepare=not dry_run),
         )
     except (DbtProfileError, EnvTemplateError) as exc:
         # Refused before the profile is written, and before dbt starts.

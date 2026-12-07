@@ -93,6 +93,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Jenkins image lacks. A CI job now posts every generated Jenkinsfile, in both install modes, to a
   real Jenkins' declarative linter. Generate the Jenkinsfile again to pick the fix up.
 
+- **A dbt-duckdb build on the local platform finds its database.** The generated profile named
+  `target/dev.duckdb`, a path relative to the contract's directory, where dbt runs, so a dbt project
+  in a folder of its own (`repository: ./dbt`) failed at its first query with `Cannot open file ...
+  No such file or directory`: DuckDB creates the file but not the directories above it. The default
+  is now `<dbt project>/target/dev.duckdb`, and forge makes that directory before dbt starts (a dry
+  run makes nothing). A container run keeps the relative default, since its working directory is the
+  mounted project. Upgrade: a database path a contract names (`execution.runtime.resources.path` or
+  `build.properties.path`) must now resolve inside the contract's workspace (the repository, for a
+  hybrid-reference build) or inside a directory you list in `FLUID_DUCKDB_ALLOWED_DIRS`, with `~` and
+  symlinks followed, because DuckDB creates that file; a path outside both is refused, naming the
+  field. Keep the file inside the project, list its directory, or point `DBT_PROFILES_DIR` at a
+  profile of your own. A relative path is still read from the contract's directory, and its directory
+  is now made for you. `:memory:` (named or not) and `md:<name>` (MotherDuck) pass as before. A
+  MotherDuck value with options (its connection string can carry the token), a URL, and any `name:`
+  prefix DuckDB reads as an extension (`s3://...`, `sqlite:x.db`) are refused. dbt prints the path
+  in its errors and logs and forge records it, so a `{{ env.NAME }}` for a credential-shaped
+  variable (`..._TOKEN`, `..._PASSWORD`, `..._KEY` and the other names forge treats as secrets) is
+  not filled into it, nor is a credential's value that a plan already filled in: export
+  `motherduck_token` for MotherDuck instead. A path longer than 1024 characters is refused. dbt renders every
+  profile value as Jinja after forge has checked the path, so a path with `{{`, `{%` or `{#` is
+  refused too (`{{ '..' }}` would leave the workspace, and `{{ env_var('NAME') }}` would put a
+  variable's value into the file name); `{{ env.NAME }}` is filled in by forge first and still works.
+
 ## [0.45.0] — 2026-12-07
 
 ### Added
