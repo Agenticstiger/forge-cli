@@ -159,6 +159,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that refuses a consumer query reading a sensitive column now also covers each fact (invariant):
   a fact that reads one, or whose reads are not known, is refused by name before anything is
   written. A coarse profile already leaves such a fact out, so this is a backstop.
+- **A table that declares `policy.privacy.contributorKey` is profiled by contributor.** When an
+  expose lists the columns that say whose records they are (a club that pays dues many times),
+  every magnitude check of that table reads one total per contributor instead of one value per
+  record: the `sum`, the ungrouped `mean/1` and each grouped mean (dominance, the p-ratio and the
+  minimum cell, which then counts contributors). This is the holding step of the SDC handbook
+  (tau-ARGUS), with ACRO's output-checking defaults. A statistic checked this way names the rule
+  `<rule>-by-contributor` in its `disclosure` field, and `disclosureRules` carries it with the
+  same fields. A contributor whose total is negative withholds the statistic (`C`), named under
+  Not measured; a key that names a column the table does not declare is refused before any record
+  is read. The key columns are read and never published. A table without a key writes the bytes
+  it wrote before.
 
 ### Changed
 

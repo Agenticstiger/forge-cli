@@ -178,6 +178,8 @@ from typing import (
     Union,
 )
 
+from fluid_build.profiler import holding
+
 __all__ = [
     "ACRO_DEFAULT",
     "CONCENTRATION",
@@ -200,6 +202,7 @@ __all__ = [
     "check_order_statistic",
     "check_rounding",
     "check_sum",
+    "check_sum_held",
     "check_support",
     "pinned_children_cells",
     "round_extreme",
@@ -488,11 +491,27 @@ def check_sum(contributions: Sequence[Exact], rule: DisclosureRule) -> Verdict:
     return check_magnitude(values, rule)
 
 
+def check_sum_held(
+    owners: Sequence[holding.Key], values: Sequence[Exact], rule: DisclosureRule
+) -> Verdict:
+    """Check a sum by contributor: one contribution per contributor, the total of its records.
+
+    The holding step of the SDC handbook (tau-ARGUS): dominance, the p-ratio and the minimum
+    cell read what each contributor holds, as :func:`check_sum` reads each record. A contributor
+    whose total is below zero withholds the sum (``C``): the check reads sizes, and a negative
+    total can offset a positive one, so the sum would hide what the largest holds.
+    """
+    if holding.has_negative_total(owners, values):
+        return Verdict(WITHHELD, holding.NEGATIVE)
+    return check_sum(holding.contributor_totals(owners, values), rule)
+
+
 def check_mean(
     values: Sequence[Exact],
     encoded: Sequence[int],
     fractional_bits: int,
     rule: DisclosureRule,
+    owners: Optional[Sequence[holding.Key]] = None,
 ) -> Verdict:
     """Check an ungrouped ``mean/1``: ``k`` records, and ``Sx``, their values' sum on the grid.
 
@@ -516,6 +535,10 @@ def check_mean(
        record shares (prices that all end in .99), would otherwise give a value
        or the exact count back. Values on the grid (whole numbers, halves) leave
        no residue, and then the mean says no more than ``count`` and ``sum``.
+
+    With *owners*, each value's contributor (:mod:`fluid_build.profiler.holding`), the checks of
+    ``Sx`` (2 to 4) read one total per contributor, and a contributor whose total is below zero
+    withholds it (``C``); ``k`` stays the count of records.
     """
     count = len(values)
     verdict = check_count(count, rule)
@@ -523,6 +546,13 @@ def check_mean(
         verdict = check_rounding(count, rule)
     if not verdict.published:
         return verdict
+    if owners:
+        # The holding step: ``k`` stays a count of records, and every check of ``Sx`` below
+        # reads one total per contributor (the same sum, in the same order, of each list).
+        if holding.has_negative_total(owners, values):
+            return Verdict(WITHHELD, holding.NEGATIVE)
+        values = holding.contributor_totals(owners, values)
+        encoded = [int(total) for total in holding.contributor_totals(owners, encoded)]
     # The values times their common denominator, so each check runs on integers.
     common, scaled = _on_common_scale(values)
     verdict = check_sum(scaled, rule)

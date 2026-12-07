@@ -72,6 +72,7 @@ from fluid_build.profiler import (
     facts,
     grouped,
     history,
+    holding,
     query_rates,
     ranks,
     references,
@@ -595,6 +596,15 @@ def _empty(value: Any) -> bool:
     return value is None or (isinstance(value, Mapping) and not value)
 
 
+def _present_owners(
+    read: Sequence[Any], owners: Optional[holding.Owners]
+) -> Optional[List[holding.Key]]:
+    """The contributors of the records of *read* that hold a value, or ``None`` with no key."""
+    if owners is None or len(owners.keys) != len(read):
+        return None
+    return [key for key, value in zip(owners.keys, read, strict=True) if value is not None]
+
+
 def _column(
     column: ColumnPlan,
     raw: Sequence[Any],
@@ -608,8 +618,12 @@ def _column(
     asked: Optional[RequestColumn] = None,
     rounded: Optional[List[Tuple[str, str, str]]] = None,
     drop: FrozenSet[str] = frozenset(),
+    owners: Optional[holding.Owners] = None,
 ) -> Dict[str, Any]:
     """One column of the table: its domain, then its checked metrics and statistics.
+
+    With *owners*, the table's records' contributors, a sum and the ungrouped ``mean/1`` are
+    checked by contributor (:mod:`fluid_build.profiler.holding`).
 
     The metrics *drop* names are not formed at all (a coarse profile's sensitive columns).
 
@@ -639,12 +653,13 @@ def _column(
             None if asked is None else frozenset(asked.metrics),
             rounded,
             drop,
+            owners,
         ),
     }
     statistics = (
         []
         if declares_mean or (asked is not None and "mean/1" not in asked.statistics)
-        else _column_statistics(column, read, backend, rule, tally, fractional_bits)
+        else _column_statistics(column, read, backend, rule, tally, fractional_bits, owners)
     )
     if statistics:
         entry["statistics"] = statistics
@@ -662,8 +677,11 @@ def _column_metrics(
     listed: Optional[FrozenSet[str]] = None,
     rounded: Optional[List[Tuple[str, str, str]]] = None,
     drop: FrozenSet[str] = frozenset(),
+    owners: Optional[holding.Owners] = None,
 ) -> Dict[str, Any]:
     """The checked ``metrics`` object of one column, from its values as read.
+
+    With *owners*, a ``sum`` is checked by contributor and names the rule so.
 
     A request's *listed* metrics are the only ones formed.
 
@@ -671,6 +689,7 @@ def _column_metrics(
     check, so its status says nothing about the records either.
     """
     present = [value for value in read if value is not None]
+    held_by = _present_owners(read, owners)
     holders = Counter(present)
     counted = disclosure.check_count(len(present), rule)
     available: Dict[str, MetricDefinition] = {
@@ -695,7 +714,10 @@ def _column_metrics(
             band = disclosure.sample_size(len(present), rule)
             verdict, shown = counted, value
             if counted.published:
-                verdict, shown = _check_described(name, value, present, holders, rule)
+                verdict, shown = _check_described(name, value, present, holders, rule, held_by)
+                if name == "sum" and held_by is not None and owners is not None:
+                    if verdict.reason == holding.NEGATIVE:
+                        owners.note(f"{column.name} sum")
                 if name in ("min", "max") and not verdict.published and name not in withhold:
                     verdict, shown = _round_end(
                         column, name, verdict, shown, holders, rule, rounded
@@ -706,7 +728,9 @@ def _column_metrics(
             "definition": metric.identifier,
             "status": verdict.status,
             "sampleSize": band,
-            "disclosure": rule.name,
+            "disclosure": (
+                holding.rule_name(rule.name) if name == "sum" and held_by is not None else rule.name
+            ),
         }
         if verdict.published:
             entry.update(metric.spell(shown))
@@ -723,11 +747,17 @@ def _check_described(
     present: Sequence[Any],
     holders: "Counter[Any]",
     rule: disclosure.DisclosureRule,
+    owners: Optional[Sequence[holding.Key]] = None,
 ) -> Tuple[disclosure.Verdict, Any]:
-    """Check a metric of the non-null records, once their count has passed."""
+    """Check a metric of the non-null records, once their count has passed.
+
+    *owners* are those records' contributors, when the table declares a key: a sum is then
+    checked as one contribution per contributor."""
     if name == "distinctCount":
         return disclosure.check_rounding(value, rule), disclosure.round_count(value, rule)
     if name == "sum":
+        if owners is not None:
+            return disclosure.check_sum_held(owners, present, rule), value
         return disclosure.check_sum(present, rule), value
     if name in ("min", "max"):
         return disclosure.check_order_statistic(holders[value], rule), value
@@ -779,8 +809,11 @@ def _column_statistics(
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
     fractional_bits: int,
+    owners: Optional[holding.Owners] = None,
 ) -> List[Dict[str, Any]]:
     """The checked fidelity ``statistics`` of one column, each with its one group.
+
+    With *owners*, the ``mean/1`` is checked by contributor and names the rule so.
 
     A group the rule withholds keeps its status and nothing else, which the
     fidelity check reads as censored, never as a zero (PROFILE-SPEC §7).
@@ -789,6 +822,7 @@ def _column_statistics(
         definition.identifier: definition for definition in backend.statistics()
     }
     present = [value for value in read if value is not None]
+    held_by = _present_owners(read, owners)
     statistics: List[Dict[str, Any]] = []
     for identifier, domains in _STATISTICS:
         definition = available.get(identifier)
@@ -796,7 +830,9 @@ def _column_statistics(
             continue
         encode = backend.encoder(fractional_bits)
         encoded = [encode(value) for value in present]
-        verdict = _check_statistic(identifier, present, encoded, fractional_bits, rule)
+        verdict = _check_statistic(identifier, present, encoded, fractional_bits, rule, held_by)
+        if verdict.reason == holding.NEGATIVE and owners is not None:
+            owners.note(f"{column.name} {identifier}")
         if verdict.published and not present:
             continue  # no record to form it over, and the rule publishes a zero
         if verdict.published:
@@ -811,7 +847,7 @@ def _column_statistics(
             {
                 "definition": identifier,
                 "sampleSize": disclosure.sample_size(len(present), rule),
-                "disclosure": rule.name,
+                "disclosure": rule.name if held_by is None else holding.rule_name(rule.name),
                 "groups": [group],
             }
         )
@@ -824,10 +860,11 @@ def _check_statistic(
     encoded: Sequence[int],
     fractional_bits: int,
     rule: disclosure.DisclosureRule,
+    owners: Optional[Sequence[holding.Key]] = None,
 ) -> disclosure.Verdict:
     """Check one ungrouped statistic of a column's non-null values and their grid points."""
     if identifier == "mean/1":
-        return disclosure.check_mean(present, encoded, fractional_bits, rule)
+        return disclosure.check_mean(present, encoded, fractional_bits, rule, owners)
     raise AssertionError(f"no disclosure rule for statistic {identifier!r}")
 
 
@@ -1342,6 +1379,12 @@ def _profile_once(
             withheld = {**withheld, table: withheld.get(table, frozenset()) | {name}}
             why = {**why, (table, name): distorted.PARTIAL_REASON}
         contract = privacy.without_columns(declared_contract, withheld)
+    try:
+        contributor_keys = holding.declared_keys(
+            iter_exposes(dict(declared_contract)), [each.expose_id for each in exposes]
+        )
+    except holding.HoldingRefused as exc:
+        raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
     coarse_notes: List[Tuple[str, str]] = []
@@ -1418,6 +1461,8 @@ def _profile_once(
             with _timed(timings, "read", plan.expose_id):
                 history_plan = planned.history_plans.get(plan.expose_id)
                 names = _read_names(plan, fact_plans, query_plans, history_plan)
+                key = contributor_keys.get(plan.expose_id, ())
+                extra = [name for name in key if name not in names]
                 reads.append(
                     _dates_read(
                         (
@@ -1425,12 +1470,17 @@ def _profile_once(
                             if history_plan is None
                             else replace(plan, columns=_joined(plan, history_plan))
                         ),
-                        sources.read_columns(
-                            exposed.source,
-                            names,
-                            table=exposed.table,
-                            cwd=cwd,
-                            scales=column_scales(contract, exposed.expose_id),
+                        _held(
+                            sources.read_columns(
+                                exposed.source,
+                                [*names, *extra],
+                                table=exposed.table,
+                                cwd=cwd,
+                                scales=column_scales(contract, exposed.expose_id),
+                            ),
+                            plan.expose_id,
+                            key,
+                            extra,
                         ),
                     )
                 )
@@ -1444,13 +1494,18 @@ def _profile_once(
                 )
                 for plan in plans
             ]
+            extras = [
+                [name for name in contributor_keys.get(plan.expose_id, ()) if name not in names]
+                for plan, names in zip(plans, names_of, strict=True)
+            ]
+            names_of = [[*names, *extra] for names, extra in zip(names_of, extras, strict=True)]
             with _shared(timings, "read", lambda: [plan.expose_id for plan in plans]):
                 got = reads_from.read(exposes, names_of, cwd)
         except distorted.DistortedRefused as exc:
             raise ProfileError(
                 exc.event, str(exc), _NO_READ if exc.before_reading else {"written": "nothing"}
             ) from None
-        for plan, read in zip(plans, got, strict=True):
+        for plan, read, extra in zip(plans, got, extras, strict=True):
             history_plan = planned.history_plans.get(plan.expose_id)
             reads.append(
                 _dates_read(
@@ -1459,7 +1514,7 @@ def _profile_once(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    read,
+                    _held(read, plan.expose_id, contributor_keys.get(plan.expose_id, ()), extra),
                 )
             )
     spans, no_span = _date_spans(
@@ -1700,6 +1755,10 @@ def _profile_once(
         )
         unanswered = (*unanswered, *more)
     unanswered = (*unanswered, *date_notes, *coarse_notes)
+    unanswered = (
+        *unanswered,
+        *(note for each in reads if each.owners is not None for note in each.owners.notes()),
+    )
     if request is not None:
         unanswered = (*unanswered, *_unread_date_asks(request, relationships, matched))
     if producer is None:
@@ -1782,6 +1841,23 @@ def _profile_once(
         facts=fact_results,
         queries=query_results,
     )
+
+
+def _held(
+    read: sources.SourceColumns, expose_id: str, key: Sequence[str], extra: Sequence[str]
+) -> sources.SourceColumns:
+    """*read* with each record's contributor, and without the key columns read only for it.
+
+    A table that declares no contributor key is returned as it is. The key columns are read and
+    never published: the ones no profile of the table reads are dropped here.
+    """
+    if not key:
+        return read
+    owners = holding.Owners(
+        expose_id, tuple(holding.owners_of([read.values[name] for name in key]))
+    )
+    values = {name: column for name, column in read.values.items() if name not in extra}
+    return replace(read, values=values, owners=owners)
 
 
 def _refuse_tier_asks(
@@ -4272,6 +4348,7 @@ def _profile_table(
             None if asked is None else asked.column(column.name),
             rounded,
             confidentiality.COARSE_UNBINNED_METRICS if column.name in sensitive else frozenset(),
+            read.owners,
         )
         for column in plan.columns
     }
@@ -4548,6 +4625,8 @@ def _declare_statistics(
             share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
+        if read.owners is not None and statistic.kind == "mean" and _held_negative(measured):
+            read.owners.note(statistic.description)
     return left_out
 
 
@@ -4636,6 +4715,9 @@ def _statistic_rows(
     ]
     for position in statistic.outside or ():
         found[position][statistic.column] = None
+    if read.owners is not None and len(read.owners.keys) == len(found):
+        for row, owner in zip(found, read.owners.keys, strict=True):
+            row[holding.ROW_KEY] = owner
     return found
 
 
@@ -4866,7 +4948,11 @@ def _declared_entry(
     entry: Dict[str, Any] = {
         "definition": statistic.identifier,
         "sampleSize": disclosure.sample_size(held, rule),
-        "disclosure": rule.name,
+        "disclosure": (
+            holding.rule_name(rule.name)
+            if statistic.kind == "mean" and any(group.owners for group in groups)
+            else rule.name
+        ),
         **statistic.shape,
         "groups": written,
     }
@@ -5141,6 +5227,7 @@ def _merged_group(
         member_holders=tuple(holders[member] for member in sorted(holders)),
         values=tuple(value for group in groups for value in group.values),
         encoded=tuple(point for group in groups for point in group.encoded),
+        owners=tuple(owner for group in groups for owner in group.owners),
     )
 
 
@@ -5159,13 +5246,25 @@ def _check_group(
     published = dict(group.document)
     published["k"] = disclosure.round_count(group.k, rule)
     if kind == "mean":
-        return disclosure.check_mean(group.values, group.encoded, fractional_bits, rule), published
+        by = group.owners or None
+        return (
+            disclosure.check_mean(group.values, group.encoded, fractional_bits, rule, by),
+            published,
+        )
     verdict = disclosure.check_group_count(group.k, rule)
     if not verdict.published:
         return verdict, published
     if kind == "support":
         return disclosure.check_support(group.member_holders, rule), published
     raise AssertionError(f"no disclosure rule for declared statistic {statistic.identifier!r}")
+
+
+def _held_negative(measured: MeasuredStatistic) -> bool:
+    """Whether a contributor's total in any group of a mean (or the rows left out) is below zero."""
+    groups = [*measured.groups, *([measured.left_out] if measured.left_out is not None else [])]
+    return any(
+        group.owners and holding.has_negative_total(group.owners, group.values) for group in groups
+    )
 
 
 def _row_count(rows: int, rule: disclosure.DisclosureRule, tally: "Counter[str]") -> Optional[int]:
