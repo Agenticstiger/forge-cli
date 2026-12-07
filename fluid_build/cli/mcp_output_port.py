@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Tuple
 
 from ._common import CLIError, load_contract_with_overlay
+from ._one_consumer import OneConsumer
 
 if TYPE_CHECKING:
     # Lazy (Light CLI): importing ``fluid_build.output_ports.mcp`` runs its
@@ -145,6 +146,26 @@ def attach_to_mcp_subparsers(sp: argparse._SubParsersAction) -> None:
             "server to. Optional when the contract contains exactly "
             "one expose — the server picks it automatically and logs "
             "the choice."
+        ),
+    )
+    serve.add_argument(
+        "--consumer",
+        default=None,
+        metavar="NAME",
+        action=OneConsumer,
+        help=(
+            "Name of a consumer in the contract's consumers. When the "
+            "contract states that consumer's audience or clearance, the "
+            "server refuses to start if the expose is above it (its "
+            "classification, or the level of its most sensitive column): "
+            "rows an MCP client reads are full fidelity. A consumer that "
+            "states neither is served as without the flag; a name the "
+            "contract does not list, a consumers block that is malformed, "
+            "and an entry that is not stated as the schema states it are "
+            "refused. The flag is the operator's assertion of who is "
+            "served: it is not bound to the principal of the HTTP "
+            "transport's token, so a client that authenticates as another "
+            "principal is read at this consumer's clearance."
         ),
     )
     serve.add_argument(
@@ -402,6 +423,11 @@ def _run_serve(args, logger: logging.Logger) -> int:
             f"(only expose in contract).\n"
         )
         sys.stderr.flush()
+    clearance_refusal = _consumer_refusal(args, contract, expose_id)
+    if clearance_refusal is not None:
+        sys.stderr.write(clearance_refusal)
+        sys.stderr.flush()
+        return 1
     # Before anything else reads the expose's policy: a policy every call would
     # refuse (or one that is not a mapping) stops here with the reason.
     rows_unsatisfiable = _row_filter_gate_unsatisfiable(
@@ -532,6 +558,32 @@ def _run_serve(args, logger: logging.Logger) -> int:
         transport=transport,
         host=host,
         port=port,
+    )
+
+
+def _consumer_refusal(args, contract, expose_id: str) -> Optional[str]:
+    """Why ``--consumer`` may not be served this expose at full fidelity, or ``None``.
+
+    ``None`` without the flag and for a consumer the contract states no audience or clearance
+    for, so those start as they always did. Nothing is read but the contract.
+    """
+    name = getattr(args, "consumer", None)
+    if name is None:
+        return None
+    from fluid_build.policy import clearance
+
+    try:
+        who = clearance.consumer(contract, name)
+        if not clearance.declares_clearance(who):
+            return None
+        decision = clearance.decide(contract, who, [expose_id], None)
+    except clearance.ClearanceError as exc:
+        return f"fluid mcp output-port serve: {exc.event}: {exc}.\n"
+    if decision.allowed:
+        return None
+    return (
+        f"fluid mcp output-port serve: {decision.event}: {decision.reason}, and an MCP client "
+        "reads rows at full fidelity. Nothing is served.\n"
     )
 
 
