@@ -73,6 +73,7 @@ from fluid_build.profiler import (
     grouped,
     history,
     holding,
+    perturbed,
     query_rates,
     ranks,
     references,
@@ -1307,6 +1308,9 @@ def profile_exposes(
     # what the second measurement of a review repeats (the exact counts of the same records)
     again: Tuple[Any, ...] = (contract, exposes, backend, cwd, rule, producer)
     again += (fractional_bits, bundles, request, row_floor, strict)
+    if release is None and perturbed.opted_in(contract, [each.expose_id for each in exposes]):
+        # a perturbed sum is stated in the confidentiality block, which a release holds
+        release = confidentiality.Release(("full",))
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
@@ -1476,6 +1480,7 @@ def _profile_once(
         )
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
+    _prepare_perturbation(declared_contract, exposes, contributor_keys)
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
     coarse_notes: List[Tuple[str, str]] = []
@@ -1932,6 +1937,23 @@ def _profile_once(
         facts=fact_results,
         queries=query_results,
     )
+
+
+def _prepare_perturbation(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+) -> Dict[str, perturbed.ExposeOptIn]:
+    """The exposes that opt in to cell perturbation, each with its key; a refusal names no value."""
+    ids = [each.expose_id for each in exposes]
+    try:
+        try:
+            sensitive = confidentiality.sensitive_columns(contract, ids)
+        except confidentiality.ConfidentialityError:
+            sensitive = {}  # the profile refuses it, by name, where it reads the sensitivities
+        return perturbed.prepare(contract, ids, contributor_keys, sensitive)
+    except perturbed.PerturbationRefused as exc:
+        raise ProfileError(exc.event, str(exc), _NO_READ) from None
 
 
 def _held(

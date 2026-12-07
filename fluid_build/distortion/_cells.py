@@ -273,8 +273,15 @@ def release_grouping(
     rule: DisclosureRule,
     base: Number | str,
     scale: int,
+    total_units: Optional[Sequence[Number]] = None,
 ) -> GroupingRelease:
-    """Perturb every cell of one grouping; the total is the exact sum of the released cells."""
+    """Perturb every cell of one grouping; the total is the exact sum of the released cells.
+
+    ``total_units`` are the units' totals over the whole grouping, one per unit: a unit that
+    spans several cells counts once there, as the sum of its totals in them. The total's cell
+    is audited on these. Left out, they are every cell's units taken together, which is right
+    only when no unit is in two cells.
+    """
     values: List[Released] = []
     audits: List[AuditCell] = []
     every: List[Fraction] = []
@@ -290,7 +297,8 @@ def release_grouping(
     total_value: Released = round_half_away(Fraction(0), scale)
     for value in values:
         total_value += value
-    x1, x2, dominated = _measure(every, rule)
+    whole = every if total_units is None else [_fraction(t) for t in total_units]
+    x1, x2, dominated = _measure(whole, rule)
     total_audit = AuditCell(_fraction(total_value), x1, x2, dominated)
     return GroupingRelease(False, "", tuple(audits), tuple(values), total_value, total_audit)
 

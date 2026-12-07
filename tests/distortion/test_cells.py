@@ -415,3 +415,22 @@ def test_audit_checks_a_dominated_total_directly() -> None:
     cells = [_cell("600", 40, 30, dominated=False), _cell("470", 45, 35, dominated=False)]
     far = AuditCell(Fraction(1070), Fraction(900), Fraction(70), True)
     assert audit(cells, far, RULE) is None
+
+
+# a unit that spans two cells counts once in the total
+
+
+def test_a_unit_spanning_two_cells_counts_once_in_the_total(table_a: NoiseTable) -> None:
+    others = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+    first = (1 << 52, [60, *others])
+    second = (9 << 52, [60, *others])
+    merged = [120, *[2 * each for each in others]]
+    joined = release_grouping([first, second], table_a, RULE, DEFAULT_BASE, 0, total_units=merged)
+    assert not joined.withheld and joined.total_audit is not None
+    assert joined.total_audit.x1 == 120
+    assert joined.total_audit.x2 == 42
+    apart = release_grouping([first, second], table_a, RULE, DEFAULT_BASE, 0)
+    assert apart.total_audit is not None
+    assert apart.total_audit.x1 == 60
+    assert joined.values == apart.values
+    assert joined.total == apart.total

@@ -113,3 +113,47 @@ def test_a_secret_pasted_into_a_variable_name_is_not_echoed(manager, strategy, k
     text = " ".join(str(e) for e in result.errors) + " " + repr(result.errors)
     assert key in text  # the error is reported at the field
     assert pasted not in text
+
+
+def _privacy(doc):
+    return _gym.expose(doc, "dues")["policy"]["privacy"]
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"sensitiveSums": "suppress"},
+        {"sensitiveSums": "perturb"},
+        {"sensitiveSums": "perturb", "perturbation": {}},
+        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 10}},
+        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 12.5, "secretEnv": "GYM_KEY"}},
+        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 100}},
+        {"sensitiveSums": "perturb", "perturbation": {"secretKeyring": "gym-entry"}},
+    ],
+)
+def test_cell_perturbation_shapes_are_accepted(manager, members):
+    doc = _gym.contract()
+    _privacy(doc).update(members)
+    result = manager.validate_contract(doc, offline_only=True)
+    assert result.is_valid, result.errors
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"sensitiveSums": "noise"},
+        {"sensitiveSums": True},
+        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 5}},
+        {"sensitiveSums": "perturb", "perturbation": {"basePercent": 101}},
+        {"sensitiveSums": "perturb", "perturbation": {"secretEnv": "K", "secretKeyring": "e"}},
+        {"sensitiveSums": "perturb", "perturbation": {"secretEnv": "lower"}},
+        {"sensitiveSums": "perturb", "perturbation": {"unknown": 1}},
+        {"sensitiveSums": "perturb", "perturbation": "x"},
+        {"perturbation": {"basePercent": 10}},
+        {"sensitiveSums": "suppress", "perturbation": {"basePercent": 10}},
+    ],
+)
+def test_bad_cell_perturbation_shapes_are_refused(manager, members):
+    doc = _gym.contract()
+    _privacy(doc).update(members)
+    assert not _valid(manager, doc)

@@ -2499,6 +2499,46 @@
                 "type": "string"
               }
             },
+            "sensitiveSums": {
+              "type": "string",
+              "enum": [
+                "suppress",
+                "perturb"
+              ],
+              "default": "suppress",
+              "description": "How a sum of a sensitive number column (one declared confidential or restricted, or in a table classified so) is released when dominance would withhold it. suppress withholds it. perturb releases it with keyed noise instead (cell perturbation), the cells of its grouping and their total together; it needs contributorKey, and a grouping that cannot be perturbed is withheld as under suppress. Off by default."
+            },
+            "perturbation": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Only with sensitiveSums: perturb. The noise of a cell perturbation and the secret that keys it.",
+              "properties": {
+                "basePercent": {
+                  "type": "number",
+                  "minimum": 10,
+                  "maximum": 100,
+                  "default": 10,
+                  "description": "The share of the largest contributor every cell moves by at most, in percent. It may widen and never narrow: at least 10."
+                },
+                "secretEnv": {
+                  "type": "string",
+                  "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
+                  "default": "FLUID_DISTORTION_SECRET",
+                  "description": "The environment variable holding the secret, at least 32 bytes. Unset, empty or too short, the run is refused. Not with secretKeyring."
+                },
+                "secretKeyring": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+                  "description": "The name of an entry of the fluid-cli OS keyring service that holds the secret. Not with secretEnv."
+                }
+              },
+              "not": {
+                "required": [
+                  "secretEnv",
+                  "secretKeyring"
+                ]
+              }
+            },
             "rowLevelPolicy": {
               "type": "object",
               "additionalProperties": false,
@@ -2527,6 +2567,21 @@
             "labels": {
               "$ref": "#/$defs/labels",
               "description": "Privacy policy labels."
+            }
+          },
+          "if": {
+            "required": [
+              "perturbation"
+            ]
+          },
+          "then": {
+            "required": [
+              "sensitiveSums"
+            ],
+            "properties": {
+              "sensitiveSums": {
+                "const": "perturb"
+              }
             }
           }
         },
