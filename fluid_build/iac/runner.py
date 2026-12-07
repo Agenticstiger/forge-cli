@@ -444,9 +444,9 @@ def tofu_init(
                 json.dumps(
                     {
                         "event": "s3_endpoint_recorded",
-                        "message": "This workdir now records the S3 endpoint its state is "
-                        "initialised at (s3-endpoint.json: the endpoint, the bucket and the "
-                        "key, no credential). A later run with another endpoint under the same "
+                        "message": "This workdir now records where its S3 state is initialised "
+                        "(s3-endpoint.json: the endpoint, when one is set, the bucket and the "
+                        "key; no credential). A later run with another endpoint under the same "
                         "bucket and key is refused.",
                     }
                 )
