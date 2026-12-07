@@ -199,3 +199,10 @@ def test_a_dotted_text_names_a_table_only_where_the_platform_says_it_is_one():
     assert names.text_table_identities("gym/dues.parquet", "snowflake") == []
     assert names.text_table_identities("s3://depot/dues", "snowflake") == []
     assert names.text_table_identities("gym.public.dues", "aws") == []
+
+
+@pytest.mark.parametrize("port", [float("inf"), float("-inf"), float("nan"), [5432], {"a": 1}])
+def test_a_port_that_is_not_a_number_names_no_port(port):
+    location = {"table": "dues", "host": "db.example", "port": port, "database": "gym"}
+    found = names.table_identities(location, "postgres")
+    assert found and found[0][3] == names.DEFAULT_PORTS["postgres"]

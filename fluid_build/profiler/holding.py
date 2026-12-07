@@ -219,7 +219,11 @@ def declared_keys(
             raise HoldingRefused(f"{where} must list column names, each once")
         body = expose.get("contract")
         schema = body.get("schema") if isinstance(body, Mapping) else None
-        declared = {entry.get("name") for entry in schema or () if isinstance(entry, Mapping)}
+        declared = {
+            entry["name"]
+            for entry in (schema if isinstance(schema, list) else ())
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+        }
         missing = [name for name in raw if name not in declared]
         if missing:
             raise HoldingRefused(

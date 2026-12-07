@@ -200,7 +200,8 @@ def database_identity(
 def _port(raw: Any) -> Optional[int]:
     try:
         return int(raw) if raw not in (None, "", True, False) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # a port that is not a number (NaN, infinity, a list) names no port
         return None
 
 

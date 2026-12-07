@@ -388,8 +388,10 @@ def _refuse_distorted(privacy: Mapping[str, Any], scales: Mapping[str, int], whe
     for rule in rules if isinstance(rules, list) else ():
         if (
             isinstance(rule, Mapping)
-            and rule.get("strategy") in _DISTORTING
-            and rule.get("column") in scales
+            and isinstance(rule.get("strategy"), str)
+            and rule["strategy"] in _DISTORTING
+            and isinstance(rule.get("column"), str)
+            and rule["column"] in scales
         ):
             raise PerturbationRefused(
                 "profile_perturbation_scaled_column",
@@ -606,7 +608,29 @@ def _binding_identities(expose: Mapping[str, Any], cwd: Optional[Path]) -> List[
     if found:
         return found
     named = location if location is not None else binding
-    return [("binding", json.dumps(named, sort_keys=True, default=str))]
+    return [("binding", _canonical_text(named))]
+
+
+def _stringified(node: Any, depth: int = 0) -> Any:
+    """*node* with every mapping key as text, so that keys of mixed kinds can be ordered."""
+    if depth > 32:
+        return str(type(node).__name__)
+    if isinstance(node, Mapping):
+        return {str(key): _stringified(value, depth + 1) for key, value in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_stringified(each, depth + 1) for each in node]
+    return node
+
+
+def _canonical_text(node: Any) -> str:
+    """One text for a binding as the contract spells it, whatever its keys and nesting."""
+    try:
+        return json.dumps(node, sort_keys=True, default=str)
+    except (TypeError, ValueError, RecursionError):
+        try:  # keys of mixed kinds cannot be ordered: order them as text
+            return json.dumps(_stringified(node), sort_keys=True, default=str)
+        except (TypeError, ValueError, RecursionError):
+            return type(node).__name__
 
 
 def _read_opt_in(

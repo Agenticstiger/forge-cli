@@ -3230,3 +3230,156 @@ def test_an_odd_exposeid_is_not_looked_up_anywhere_in_the_opt_in(odd):
     keys = {EXPOSE: ("club",)}
     sensitive = {EXPOSE: frozenset({"amount"})}
     assert set(perturbed.prepare(built, [EXPOSE], keys, sensitive)) == {EXPOSE}
+
+
+# -- a contract the schema refuses is unreadable to the opt-in, never a crash ---------------------
+
+_INFINITY = float("inf")
+
+
+def _postgres_port(port: Any) -> Any:
+    def change(built: Dict[str, Any]) -> None:
+        built["exposes"][0]["binding"] = {
+            "platform": "postgres",
+            "format": "postgres_table",
+            "location": {"table": "dues", "host": "db.example", "port": port, "database": "gym"},
+        }
+
+    return change
+
+
+def _mixed_binding_keys(built: Dict[str, Any]) -> None:
+    built["exposes"][0]["binding"] = {
+        "platform": "local",
+        "format": "csv",
+        "location": {1: "a", "b": 2},
+    }
+
+
+def _strategy_list(built: Dict[str, Any]) -> None:
+    built["exposes"][0]["policy"]["privacy"]["masking"] = [
+        {"column": "amount", "strategy": ["scale"]}
+    ]
+
+
+def _column_list(built: Dict[str, Any]) -> None:
+    built["exposes"][0]["policy"]["privacy"]["masking"] = [
+        {"column": ["amount"], "strategy": "scale"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _postgres_port(_INFINITY),
+        _postgres_port(-_INFINITY),
+        _postgres_port(float("nan")),
+        _mixed_binding_keys,
+        _strategy_list,
+        _column_list,
+    ],
+    ids=["port-inf", "port-minus-inf", "port-nan", "mixed-keys", "strategy-list", "column-list"],
+)
+def test_a_contract_the_schema_refuses_does_not_crash_validate_or_the_opt_in(change):
+    built = contract()
+    change(built)
+    twin = copy.deepcopy(built["exposes"][0])
+    twin["exposeId"] = "dues_two"
+    built["exposes"].append(twin)
+    found = _validated(built)
+    assert any("exposes[0]" in each or "is not" in each for each in found), found
+    assert not any("cli_unhandled_exception" in each for each in found)
+    try:
+        perturbed.check_contract(built)
+    except perturbed.PerturbationRefused:
+        pass
+    perturbed.contract_refusals(built)
+    keys = {EXPOSE: ("club",), "dues_two": ("club",)}
+    sensitive = {EXPOSE: frozenset({"amount"}), "dues_two": frozenset({"amount"})}
+    try:
+        perturbed.prepare(built, [EXPOSE, "dues_two"], keys, sensitive)
+    except perturbed.PerturbationRefused:
+        pass
+
+
+_ODD_VALUES: List[Any] = [
+    None, True, False, 0, -1, 7, 2**70, 1.5, _INFINITY, -_INFINITY, float("nan"), "", "x",
+    "decimal(", "(" * 50, [], ["a"], [[1]], {}, {"a": 1}, {1: "a", "b": 2}, "x\udc00y", 10**30,
+]  # fmt: skip
+
+
+def _every_node(node: Any, path: Tuple[Any, ...] = ()) -> List[Tuple[Any, ...]]:
+    found: List[Tuple[Any, ...]] = []
+    if isinstance(node, dict):
+        children = list(node.items())
+    elif isinstance(node, list):
+        children = list(enumerate(node))
+    else:
+        return found
+    for key, child in children:
+        found.append((*path, key))
+        found.extend(_every_node(child, (*path, key)))
+    return found
+
+
+def _mutated(seed: int) -> Dict[str, Any]:
+    """The twins' contract with a few of its members swapped for values of the wrong kind."""
+    import random
+
+    rng = random.Random(seed)
+    built = _bound(lambda expose: None, {"path": "d.csv"})
+    postgres = copy.deepcopy(built["exposes"][1])
+    postgres["exposeId"] = "pg"
+    postgres["binding"] = {
+        "platform": "postgres",
+        "format": "postgres_table",
+        "location": {"table": "dues", "host": "h", "port": 5432, "database": "d"},
+    }
+    built["exposes"].append(postgres)
+    stored = copy.deepcopy(built["exposes"][1])
+    stored["exposeId"] = "stored"
+    stored["binding"] = {
+        "platform": "aws",
+        "format": "parquet",
+        "location": {"bucket": "depot", "path": "gym/dues.parquet"},
+    }
+    built["exposes"].append(stored)
+    for _ in range(rng.randint(1, 4)):
+        path = rng.choice(_every_node(built))
+        holder: Any = built
+        for step in path[:-1]:
+            holder = holder[step]
+        if rng.random() < 0.15 and isinstance(holder, dict):
+            holder[rng.choice([1, 2.5])] = copy.deepcopy(rng.choice(_ODD_VALUES))
+        else:
+            holder[path[-1]] = copy.deepcopy(rng.choice(_ODD_VALUES))
+    return built
+
+
+def test_no_exception_escapes_the_opt_in_for_a_contract_of_the_wrong_shape():
+    from fluid_build.policy._common import iter_exposes
+    from fluid_build.profiler import holding
+
+    refused = (perturbed.PerturbationRefused, holding.HoldingRefused)
+    for seed in range(300):
+        built = _mutated(seed)
+        try:
+            perturbed.opted_in(built, [EXPOSE])
+            perturbed.contract_refusals(built)
+            try:
+                perturbed.check_contract(built)
+            except perturbed.PerturbationRefused:
+                pass
+            for each in iter_exposes(built):
+                perturbed._binding_identities(each, None)
+            try:
+                sensitive = confidentiality.sensitive_columns(built, [EXPOSE])
+            except confidentiality.ConfidentialityError:
+                sensitive = {}
+            try:
+                keys = holding.declared_keys(iter_exposes(built), [EXPOSE])
+                perturbed.prepare(built, [EXPOSE], keys, sensitive)
+            except refused:
+                pass
+        except Exception as exc:  # noqa: BLE001 - the test is that none escapes
+            raise AssertionError(f"seed {seed}: {type(exc).__name__}: {exc}") from exc
