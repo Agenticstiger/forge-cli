@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``fluid test --results-alert``: one Databricks SQL alert per product over the results table.
+"""``fluid test --results-alert``: one Databricks SQL alert per product and results table.
 
 The alert (Alerts V2, ``/api/2.0/alerts``) counts the failed checks of the product's latest
 run and emails ``metadata.owner.email`` when there is any. It is found by its display name,
@@ -431,8 +431,8 @@ class _Alerts(_Rest):
 
 def _sides(
     listed: List[Dict[str, Any]], name: str, earlier: str
-) -> Tuple[List[Dict[str, Any]], bool, bool]:
-    """``(the alerts to work on, whether they are adopted, whether an earlier one is left)``.
+) -> Tuple[List[Dict[str, Any]], bool, int]:
+    """``(the alerts to work on, whether they are adopted, how many earlier ones are left)``.
 
     An alert an earlier release made under the product's name alone, in the same folder, is
     adopted when none has the current name: it is renamed and pointed at this results table, so
@@ -441,8 +441,8 @@ def _sides(
     found = [a for a in listed if a.get("display_name") == name]
     made_before = [a for a in listed if a.get("display_name") == earlier]
     if not found and made_before:
-        return made_before, True, False
-    return found, False, bool(found and made_before)
+        return made_before, True, 0
+    return found, False, len(made_before) if found else 0
 
 
 def _replace_existing(
@@ -513,12 +513,14 @@ def ensure_alert(
         want = alert_body(table, product, recipient, warehouse, folder)
         api = _Alerts(client)
         found, adopted, stray = _sides(api.matches(folder, name, earlier), name, earlier)
+        # An alert that is there answers to the name it holds: the earlier one, when it is adopted.
+        held = f"{folder}/{found[0].get('display_name') or name}" if found else where
         if len(found) > 1:
             raise CLIError(
                 1,
                 "test_results_alert_duplicate",
                 {
-                    "results_alert": where,
+                    "results_alert": held,
                     "alerts": len(found),
                     "fix": "move all but one of them to the trash in the workspace, then rerun",
                 },
@@ -531,7 +533,7 @@ def ensure_alert(
             if readable and nearest != _folder_key(folder):
                 check_folder(api, folder, recipient, inherited_from=nearest)
             api.do("POST", MKDIRS_PATH, body={"path": _folder_key(folder)})
-        check_folder(api, folder, recipient, existing=where if found else None)
+        check_folder(api, folder, recipient, existing=held if found else None)
         if not found:
             created = api.do("POST", ALERTS_PATH, body=want)
             alert_id = str(created.get("id") or "")
@@ -554,11 +556,17 @@ def ensure_alert(
             context["fix"] = f"Install the Databricks extra: {DATABRICKS_EXTRA_INSTALL}"
         raise CLIError(1, "test_results_alert_failed", context) from None
     _status(f"Alert {action}: {where}{note}")
-    if stray:
+    if stray == 1:
         _status(
             f"Note: an alert named {earlier!r} is also in {folder}. An earlier forge-cli made it, "
             "and it keeps emailing the owner: if it is not another deployment's, move it to the "
             "trash in the workspace"
+        )
+    elif stray > 1:
+        _status(
+            f"Note: {stray} alerts named {earlier!r} are also in {folder}. An earlier forge-cli "
+            "made them, and they keep emailing the owner: if they are not another deployment's, "
+            "move them to the trash in the workspace"
         )
     return {"action": action, "alert_id": alert_id, "recipient": recipient}
 

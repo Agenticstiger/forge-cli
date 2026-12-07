@@ -45,7 +45,11 @@ MAX_NAME = 255
 
 @dataclass(frozen=True)
 class Target:
-    """What a name stands for: a table, or, with no ``table``, the schema a dbt job builds in."""
+    """What a name stands for: a table, or, with no ``table``, the schema a dbt job builds in.
+
+    Unity Catalog keeps identifiers in lower case and treats ``Main.Dq.Results`` and
+    ``main.dq.results`` as one table, so a name built from a target folds them the same way: two
+    spellings of one table never give two names."""
 
     catalog: str
     schema: str
@@ -54,7 +58,7 @@ class Target:
     @property
     def full_name(self) -> str:
         parts = (self.catalog, self.schema, self.table)
-        return ".".join(part for part in parts if part)
+        return ".".join(part.strip().lower() for part in parts if part)
 
 
 def _bounded(text: str) -> str:
@@ -88,8 +92,9 @@ def earlier_results_alert_name(product: str) -> str:
 
     Only ``fluid test --results-alert`` uses it, to adopt such an alert (rename it in place and
     point it at the results table it is given) instead of leaving it emailing next to a new one;
-    the alert is kept in no state, so nothing else would find it."""
-    return _bounded(f"{PREFIX} {product}: failed checks")
+    the alert is kept in no state, so nothing else would find it. It is the released name
+    character for character, so it is not cut at :data:`MAX_NAME`."""
+    return f"{PREFIX} {product}: failed checks"
 
 
 def upload_root(product: str, build_id: str, target: Target, leaf: str) -> str:

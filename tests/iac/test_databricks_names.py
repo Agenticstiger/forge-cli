@@ -69,8 +69,23 @@ def test_the_results_alert_is_named_after_the_product_and_its_results_table():
 
 
 def test_the_name_an_earlier_release_gave_the_results_alert_is_the_product_alone():
-    # Kept only so that `fluid test --results-alert` can adopt such an alert in place.
+    # Kept only so that `fluid test --results-alert` can adopt such an alert in place. It is the
+    # released name character for character, so it is not cut even for a long product id.
     assert names.earlier_results_alert_name("library.loans") == "fluid library.loans: failed checks"
+    long_id = "library." + "loans" * 60
+    assert names.earlier_results_alert_name(long_id) == f"fluid {long_id}: failed checks"
+
+
+def test_two_spellings_of_one_table_give_one_name():
+    # Unity Catalog keeps identifiers in lower case: Main.Sales.Orders is main.sales.orders.
+    mixed = Target(" Main", "Sales", "ORDERS ")
+    plain = Target("main", "sales", "orders")
+    assert names.alert_name(mixed) == names.alert_name(plain)
+    assert names.results_alert_name("p", mixed) == names.results_alert_name("p", plain)
+    assert names.build_name("p", "b", mixed) == names.build_name("p", "b", plain)
+    assert names.upload_root("p", "b", mixed, "files") == names.upload_root(
+        "p", "b", plain, "files"
+    )
 
 
 @pytest.mark.parametrize(

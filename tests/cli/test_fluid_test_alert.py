@@ -958,6 +958,18 @@ def test_a_refusal_over_an_alert_already_there_says_to_trash_it(acl):
     assert f"move the alert already there ({FOLDER}/{NAME}) to the trash" in context["fix"]
 
 
+def test_a_refusal_over_an_earlier_alert_names_the_alert_that_is_there_not_the_new_name():
+    # An alert an earlier release made is not renamed while its folder is open to everyone, and the
+    # refusal points at the alert that runs, by the name it holds.
+    api = FakeApi(pages=[[earlier()]], acl=acl_of(group("users", "CAN_EDIT")))
+    with pytest.raises(CLIError) as ei:
+        ensure(api)
+    context = ei.value.context
+    assert context["alert"] == f"{FOLDER}/{EARLIER}"
+    assert f"move the alert already there ({FOLDER}/{EARLIER}) to the trash" in context["fix"]
+    assert {v[0] for v in api.verbs()} == {"GET"}  # nothing was renamed
+
+
 def test_a_refusal_with_no_alert_there_names_none():
     api = FakeApi(acl=acl_of(group("users", "CAN_EDIT")))
     with pytest.raises(CLIError) as ei:
@@ -1197,6 +1209,15 @@ def test_the_name_carries_the_results_table_and_two_tables_get_two_names():
     assert alert.display_name("library.holds", TABLE) != NAME
 
 
+def test_two_spellings_of_one_results_table_are_one_alert():
+    # Unity Catalog treats Main.DQ.Results and main.dq.results as one table.
+    assert alert.display_name(PRODUCT, ("Main", "DQ", "Results")) == NAME
+    api = Workspace()
+    ensure(api, table=TABLE)
+    ensure(api, table=("Main", "DQ", "Results"))
+    assert api.names() == [NAME]
+
+
 def test_an_alert_an_earlier_release_made_is_renamed_in_place_not_left_beside_a_new_one(capsys):
     api = Workspace(earlier())
     result = ensure(api)
@@ -1252,7 +1273,16 @@ def test_two_old_alerts_are_not_guessed_between():
     with pytest.raises(CLIError) as refused:
         ensure(api)
     assert refused.value.event == "test_results_alert_duplicate"
+    assert refused.value.context["results_alert"] == f"{FOLDER}/{EARLIER}"  # the alerts it is about
+    assert refused.value.context["alerts"] == 2
     assert not [c for c in api.calls if c[0] in ("POST", "PATCH")]
+
+
+def test_two_old_alerts_beside_the_new_one_are_counted_in_the_note(capsys):
+    api = Workspace(stored(), earlier(alert_id="a-2"), earlier(alert_id="a-3"))
+    assert ensure(api)["action"] == "unchanged"
+    assert not [c for c in api.calls if c[0] in ("POST", "PATCH")]
+    assert f"Note: 2 alerts named {EARLIER!r} are also in {FOLDER}" in capsys.readouterr().err
 
 
 def test_an_old_alert_in_another_folder_is_not_touched():

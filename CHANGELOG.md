@@ -74,16 +74,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builds them (`iac/providers/databricks_names.py`), the build runners and `fluid verify` say the
   same names, a name another alert already holds in the folder now gets its own hint, and the alert
   `fluid test --results-alert` keeps is `fluid <product>: failed checks (<results table>)`, one per
-  product and table: one an earlier forge-cli made under the product's name in the same folder is
-  renamed in place, and pointed at the results table, by the next run, never left emailing beside a
-  new one. The state of an apply is per product id, so two deployments that live side by side keep
-  one workdir each (`--workspace-dir`). **Upgrade:** from state an older forge-cli wrote, the next
-  `fluid apply` renames each alert, job and pipeline in place and replaces each upload folder (the
-  provider's path is ForceNew): the files are deleted and uploaded again, no table data is touched
-  and `--allow-data-loss` is not asked for. The empty `/.fluid/<product>/<build>` folder an older
-  apply made stays and can be deleted. Until that apply, `fluid verify` reports the alert and the
-  job as missing; it keeps no fallback for the old names, and neither does anything else that finds
-  them by name.
+  product and table: when the new name is missing, one an earlier forge-cli made under the product's
+  name in the same folder is renamed in place, and pointed at the results table, by the next run, so
+  it is not left emailing beside a new one; when both exist, the run changes neither and names the
+  earlier one so it can be moved to the trash. The state of an apply is per product id, so two
+  deployments that live side by side keep one workdir each (`--workspace-dir`). **Upgrade:** from
+  state an older forge-cli wrote, the next `fluid apply` renames each alert, job and pipeline in
+  place and replaces each upload folder (the provider's path is ForceNew): the files are deleted and
+  uploaded again, no table data is touched and `--allow-data-loss` is not asked for. The empty
+  `/.fluid/<product>/<build>` folder an older apply made stays and can be deleted. Until that apply,
+  `fluid verify` reports the alert and the job as missing; it keeps no fallback for the old names,
+  and neither does anything else that finds them by name.
 - **`fluid apply --state-backend s3://...` works on an S3-compatible store.** OpenTofu's S3 backend
   checks the caller against AWS STS, the region and the account, and addresses a bucket as
   `<bucket>.<host>`, so `tofu init` failed against MinIO, Ceph or SeaweedFS whatever the environment
