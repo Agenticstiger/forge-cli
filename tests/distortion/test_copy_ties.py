@@ -127,3 +127,21 @@ def test_an_as_of_tie_to_a_window_that_does_not_move_refuses():
 def test_an_as_of_tie_with_the_window_distorted_in_the_family_is_fine():
     rules = [{"column": "valid_from", "strategy": "shift"}]
     assert _plan(_world_of("as_of", rules)) is not None
+
+
+class TestFamilyLabelFromNamedRules:
+    def _family(self, extra_first_date: bool):
+        doc = _world_of("plain")
+        loans = doc["exposes"][0]
+        loans["contract"]["schema"] = [
+            c for c in loans["contract"]["schema"] if c["name"] != "member_joined"
+        ]
+        if extra_first_date:
+            loans["contract"]["schema"].append({"name": "a_returned_on", "type": "DATE"})
+        plan = _plan(doc)
+        return plan.targets[("loans", "borrowed_on")].family
+
+    def test_adding_a_date_that_sorts_first_keeps_the_drawn_offset(self):
+        before = self._family(False)
+        after = self._family(True)
+        assert after.key == before.key and after.label == before.label == "loans.borrowed_on"

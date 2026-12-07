@@ -69,6 +69,8 @@ class Request:
     column: str
     kind: str
     named: Optional[str] = None
+    #: True for a column a rule did not name, which moves because the expose's dates do.
+    implied: bool = False
 
 
 @dataclass(frozen=True)
@@ -379,7 +381,10 @@ def resolve(
     distorted: Dict[Tuple[str, Member], List[Member]] = {}
     for req in requests:
         member = Member(req.expose, fs_nfc(req.column))
-        distorted.setdefault((req.kind, graph.find(member)), []).append(member)
+        slot = (req.kind, graph.find(member))
+        distorted.setdefault(slot, [])
+        if not req.implied:
+            distorted[slot].append(member)
 
     out: Dict[Tuple[str, str], Family] = {}
     for req in requests:
@@ -390,9 +395,12 @@ def resolve(
         if named is not None:
             label, key = named, f"{req.kind}:named:{named}"
         else:
-            # The smallest column that carries a rule, so a column added to the family
+            # The smallest column a rule names, so a column added to the family
             # without one, or a rule elsewhere, never re-keys the release.
-            label = min(m.label for m in distorted[(req.kind, root)])
+            label = min(
+                m.label
+                for m in distorted[(req.kind, root)] or [Member(req.expose, fs_nfc(req.column))]
+            )
             key = f"{req.kind}:derived:{label}"
         out[(req.expose, req.column)] = Family(
             kind=req.kind, label=label, key=key, members=members, named=named

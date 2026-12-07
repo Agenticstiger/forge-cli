@@ -1251,7 +1251,7 @@ def _requests(
         first = rules[(own[0].expose, own[0].column)]
         for column in temporal_columns(contract, expose_id):
             if column not in have:
-                requests.append(Request(expose_id, column, SHIFT, None))
+                requests.append(Request(expose_id, column, SHIFT, None, implied=True))
                 rules[(expose_id, column)] = first
     return requests, rules
 

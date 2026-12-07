@@ -88,5 +88,5 @@ def distort(con: Any, plan: Any) -> Dict[str, List[Tuple[Any, ...]]]:
         sql = plan.layer(con, expose_id, f'SELECT * FROM "{expose_id}"', views)
         con.execute(f'CREATE OR REPLACE TEMP VIEW "d_{expose_id}" AS {sql}')
         views[expose_id] = f'SELECT * FROM "d_{expose_id}"'
-        out[expose_id] = con.execute(f'SELECT * FROM "d_{expose_id}"').fetchall()
+        out[expose_id] = con.execute(f'SELECT * FROM "d_{expose_id}" ORDER BY 1').fetchall()
     return out
