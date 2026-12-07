@@ -554,17 +554,26 @@ def _options_from_record(options: Any) -> Dict[str, Any]:
     """The clique method and the row floor a record states, read strictly.
 
     The tables a release wrote whole, their digest and the grade it states are the record's too;
-    they change nothing here, and the re-derivation compares them with what it computes.
+    they change nothing here, and the re-derivation compares them with what it computes. So is
+    the cover a follow release states when its scan could not classify the document, and only
+    that one value of it: any other is not an option this release writes, and a release that
+    does not follow compares the options with its own, which never hold it.
     """
     from fluid_build.profiler.dp import release, selection
 
-    if not isinstance(options, dict) or not set(options) <= {
-        "cliqueMethod",
-        "rowFloor",
-        "referenceTables",
-        "referenceRows",
-        "grade",
-    }:
+    if (
+        not isinstance(options, dict)
+        or not set(options)
+        <= {
+            "cliqueMethod",
+            "rowFloor",
+            "referenceTables",
+            "referenceRows",
+            "grade",
+            "cover",
+        }
+        or ("cover" in options and options["cover"] != "unstated")
+    ):
         raise release.ReleaseRefused(
             "profile_release_record_mismatch",
             "the record's options are not ones this release writes",
@@ -1030,6 +1039,16 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     "profile_release_rederive_mismatch",
                     "the profile drawn again from the release record is not the recorded one: "
                     "the records, the request or the contract changed since the release",
+                    {"next": "draw it again from the records the release was made from"},
+                )
+            if follows and dict(recorded.options) != follow_release._options_block(
+                drawn.plan or plan, drawn.document
+            ):
+                # the options a record states are read, not recomputed, by the check before the
+                # draw; the ones this release writes for the document it drew are the only ones
+                raise release.ReleaseRefused(
+                    "profile_release_record_mismatch",
+                    "the record's options are not the ones this release writes for it",
                     {"next": "draw it again from the records the release was made from"},
                 )
         else:
