@@ -242,6 +242,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dataset that are not linked (for example `s3://b/dues/` and `s3://b/dues/*.csv`), and spellings
   that differ only in case when the file is absent at validate time, are read as two sources.
   Keep one spelling for a source.
+- **A consumer can state its audience and clearance (0.7.7 preview).** `consumers[]` takes
+  `audience` (`internal` or `external`) and `clearance` (`public`, `internal`, `confidential` or
+  `restricted`), and `fluid_build/policy/clearance.py` decides from them, before any record is
+  read, whether a consumer may be served a table at a tier. What is served may not be above the
+  clearance (no read up, as in the Bell-LaPadula simple security property and the Casbin BLP
+  model). At full, or at a distorted tier that leaves a sensitive column unmoved, that is the
+  higher of the table's classification and the highest level (`confidential` or `restricted`) of a
+  column it serves, so a consumer cleared `public` is refused a restricted column of a public
+  table, and one cleared `internal` the confidential `fee` of an internal table. A tier that
+  lowers a table serves it one level below that higher level, and only when it is `confidential`
+  or `restricted`: a restricted column of a public or internal table is served as confidential,
+  and a confidential one as internal, never as the table's own class. A coarse tier lowers every
+  table, and a distorted tier alone does so only when it moves every sensitive column of the table
+  (each named by a `scale`, `shift` or `permute` masking rule, or derived as
+  a stated transform of moved columns, recomputed in every row), since the distortion measures
+  every other column from the real records. An external consumer above its clearance and
+  offered a sensitive column at full is told `consumer_above_clearance`. Whether a column moves in every row is a property of
+  the contract, read through every chain of derived columns and summaries across tables, so the
+  answer for a table does not change with what else is asked at the same time. An external
+  consumer is served no sensitive column at full fidelity (a column whose sensitivity is
+  confidential or restricted, or any column of a confidential or restricted table) and no tier
+  of a table that is restricted or holds a restricted column; a consumer that lists `exposeIds` is served those
+  tables only. A column that states no sensitivity but is derived from a sensitive column of
+  another table (a `derive` expression or a summary, through any chain) counts at that column's
+  level, so the table is refused a consumer cleared below it at every tier, and the refusal names
+  the column; label the column and the label is read as stated. A consumer that states neither
+  field is served as before. A 0.7.6 or older
+  contract that sets either field is refused and told to declare 0.7.7.
+- **`fluid profile --consumer NAME` serves a consumer only what its clearance allows.** The
+  check is made at the stricter of `--tier` and the profile request's tier (full when neither names
+  one; a private release counts as full), before any record is read and before anything is
+  written. A refusal names the consumer, the expose, the classification and the tiers that
+  would be served; no tier is picked for the caller. The report names the consumer and its
+  audience. Without the flag, and for a consumer that states neither field, the bytes are what
+  they were.
+- **`fluid mcp output-port serve --consumer NAME` refuses to start above the consumer's
+  clearance.** Rows an MCP client reads are full fidelity, so the expose is checked at the full
+  tier before the transport starts, and a refusal exits 1 and serves nothing. A start without
+  the flag, and a consumer the contract states no audience or clearance for, start as before; a
+  name the contract does not list is refused.
+- **`fluid validate` names consumers no tier can serve.** For a 0.7.7 contract, an `exposeIds`
+  entry that names no expose is an error, and so is an external consumer that names a restricted
+  expose, which no tier of the table can serve it.
+  An expose of any class with a `scale`, `shift` or `permute` rule, or with a column derived from
+  a column such a rule moves, and a sensitive column the rules do not all move in every row, draws
+  a warning naming the expose and the unmoved columns (and why, when a derivation is only partly
+  moved or cannot be stated; for a confidential or restricted expose, a distorted tier of it does
+  not lower its class; for any other, the unmoved columns keep the distorted tier from serving an
+  external consumer), and
+  a warning naming the consumer for each external consumer the expose is in scope of (`exposeIds`
+  absent or listing it), saying a distorted tier is refused for that consumer and, when the
+  consumer's clearance allows the expose at the coarse tier, that the coarse tier serves it (when
+  it does not, that no tier its clearance allows does). For a restricted expose that warning is
+  not drawn for an external consumer, since no tier of it leaves the organisation and another
+  finding says so. The check runs for any 0.7.7 contract that offers a distorted tier, whether or
+  not it lists consumers, so `--strict` can now fail only for contracts that opt into a distorted
+  tier (or that name an external consumer with no `exposeIds` beside a restricted expose, which
+  draws a warning that it is never served it). A consumer name that two entries carry is an
+  error.
+- **A consumer and the exposes asked for must be stated well.** A consumer name that more than one
+  entry carries is refused, not matched to the first. An asked expose id that the contract does
+  not hold, holds twice, or that is absent (an empty ask) is refused by name, and an `exposeIds`
+  that is not a list of names is refused as a declaration that is not stated well, and only the
+  entry that carries the asked name is read: a field problem in another entry does not refuse the
+  one named, while a malformed entry (not a mapping, or with no string name) refuses every name.
+  `--consumer` is taken once, by `fluid profile` and by `fluid mcp output-port serve`. A distorted
+  tier alone does not lower a table whose sensitive columns the rules leave unmoved: the refusal
+  names the expose and the unmoved columns (names only) and points to `--tier coarse` or
+  `--tier coarse,distorted`. A derived column under a `when` counts as moved only when an arm with
+  no `when` recomputes every row; otherwise rows outside the condition keep their measured value,
+  and the refusal names the column and says so. A distortion plan that cannot be built is said
+  as such, with no column listed as unmoved.
+- **A consumer entry is read as the schema states it.** At run time, `fluid profile --consumer` and
+  `fluid mcp output-port serve --consumer` refuse, as `consumer_declaration_invalid` naming the
+  consumer and the field and before anything is read or served, an entry that holds a key the
+  schema does not know (a misspelt `clearence` used to leave the consumer unchecked), an
+  `audience` or `clearance` that is present and null, and a value that is not spelled as the
+  schema spells it (`Public` and `External` are refused, not folded to lower case). A `consumers`
+  block that is not a list, and an entry that is not a mapping with a string `name`, are refused
+  as a malformed block, not as an unknown consumer. A consumer that states neither field is
+  served as before.
+- **`--consumer` is the operator's assertion of who is served.** It is not bound to the principal
+  of the MCP HTTP transport's token or to any identity: a client that authenticates as another
+  principal is read at the clearance of the consumer the operator named. The help of
+  `fluid profile` and `fluid mcp output-port serve` says so.
 
 ### Changed
 
@@ -635,6 +720,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **`fluid validate --strict` can newly fail for a 0.7.7 contract that offers a distorted tier.**
+  A contract with a `scale`, `shift` or `permute` masking rule on an expose that holds a sensitive
+  column no rule moves in every row now draws a warning naming the expose and the unmoved columns,
+  with or without a `consumers` block, and `--strict` turns a warning into a failure. Add a rule
+  for each unmoved column, or serve that expose at a coarse tier only. A consumer entry that holds
+  a key the schema does not know, or an `audience` or `clearance` that is null or not spelled in
+  lower case, is now refused when it is named by `--consumer`.
 - **Install `flux-stats` 0.16 or later with forge.** The `[profile]` extra now asks for
   `flux-stats[yaml]>=0.16,<1` (it was `>=0.15,<1`): `fluid profile --tier` writes profile format
   1-7-0, which flux-stats 0.16 holds. Upgrade both together with
