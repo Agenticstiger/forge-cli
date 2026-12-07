@@ -226,6 +226,16 @@ class TestNoLostRowAndNoEngineText:
         assert rc == 0, _run_text(record)
         assert list(tmp_path.rglob("*.ndjson")) or list(tmp_path.rglob("*dlq*"))
 
+    def test_a_failed_run_that_wrote_masked_rows_to_the_dlq_records_the_masking(self, tmp_path):
+        rows = [(1, "fiction", 7), (2, "garden", 3), (3, "travel", None)]
+        contract = self._gated(tmp_path, rows)
+        contract["builds"][0]["properties"]["quality"]["onError"] = "fail"
+        rc, record = _run(tmp_path, contract)
+        assert rc != 0
+        assert record.get("state") == "failed"
+        assert len(_landed(tmp_path)) == 2
+        assert "masking" in (record.get("facets") or {})
+
     def test_a_float_overflow_names_the_column_and_shows_no_value(self, tmp_path):
         source = _table(tmp_path, "loan_id INTEGER, weight FLOAT", [(1, 3.4e38)])
         schema = [{"name": "loan_id", "type": "INTEGER"}, {"name": "weight", "type": "FLOAT"}]

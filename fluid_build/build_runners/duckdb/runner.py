@@ -2666,6 +2666,13 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         if dlq_writer is not None:
             dlq_writer.close()
 
+    # Masked output is on disk when a stream's COPY succeeded or a DLQ row was written, whatever
+    # a later load or the onError mode makes of the run. Read here, before a load failure turns
+    # a succeeded stream into a failed one.
+    masked_output_written = dlq_total_records > 0 or any(
+        sr.state is RunState.SUCCEEDED for sr in stream_results
+    )
+
     # Post-land PII scan — when the contract declares
     # ``preLand: [dlp_scan]`` AND we successfully landed rows, sample
     # the destination and run the HookChain to detect PII columns.
@@ -2810,9 +2817,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         # The split moved rows out of the file the COPY wrote.
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
-    if masker is not None and run_state != RunState.FAILED:
-        # Which columns were treated and how; variable names only, no secret. Only for a run
-        # that landed something: a failed run applied nothing, whatever the contract declares.
+    if masker is not None and masked_output_written:
+        # Which columns were treated and how; variable names only, no secret. Written whenever
+        # masked output was written (masked files or masked DLQ rows), also for a run that then
+        # failed: a load failure or onError fail leaves that output on disk. A landing refused
+        # before anything was written returns earlier and records no masking section.
         facets["masking"] = masker.facet()
 
     return RunResult(
