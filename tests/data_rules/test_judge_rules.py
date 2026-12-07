@@ -10,11 +10,16 @@ DuckDB runs in this test only; nothing under ``fluid_build`` imports a database 
 
 from __future__ import annotations
 
+import numbers
+import subprocess
+import sys
+from decimal import Decimal
 from typing import Any, Dict, List, Tuple
 
 import pytest
 
 from fluid_build import fluid_sql
+from fluid_build.data_rules import _judge as judge
 from fluid_build.data_rules import lint_contract
 
 LOCAL = {"platform": "local", "format": "parquet"}
@@ -268,19 +273,20 @@ def _judged(contract: Dict[str, Any]) -> int:
     )
 
 
-def test_no_verdict_is_lost_when_ids_collide() -> None:
+def test_every_rule_has_an_entry_when_ids_collide() -> None:
     seen: List[str] = []
     contract = _rule_world()
     verdicts = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract)
-    assert len(seen) == _judged(contract) == 4
-    # Every rule judged keeps its own verdict: t's invariant, t's column rule and u's
-    # invariant (whose id is t's qualified key) all want one key, so each gets an ordinal.
-    assert list(verdicts) == [
-        "t:k.identifierFormat#1",
-        "t:k.identifierFormat#2",
-        "t:k.identifierFormat#3",
-        "u:k.identifierFormat",
-    ]
+    assert _judged(contract) == 4
+    # t's invariant and t's column rule share the id "k.identifierFormat" in one expose: their
+    # key has one skipped entry and neither runs. u's invariant, whose id spells that key, is
+    # keyed by its expose instead, and u's column rule keeps its own key: both are judged.
+    assert verdicts == {
+        "t:k.identifierFormat": _skipped(judge.DUPLICATE_ID),
+        "u:k.identifierFormat": {"covered": 1, "violating": 0, "holds": True},
+        "u:t:k.identifierFormat": {"covered": 1, "violating": 0, "holds": True},
+    }
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize(
@@ -376,3 +382,338 @@ def test_a_counts_query_that_returns_no_single_row_is_refused() -> None:
 
     with pytest.raises(ValueError, match="returned 0 rows"):
         fluid_sql.judge_rules(Empty([], ()), library_contract())
+
+
+# -- every rule gets an answer -------------------------------------------------------------
+
+
+def _garden(expose: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "garden",
+        "name": "garden",
+        "exposes": [expose],
+    }
+
+
+def _skipped(code: str) -> Dict[str, Any]:
+    return {"covered": None, "violating": None, "holds": None, "skipped": code}
+
+
+def test_a_contract_with_no_dialect_skips_every_rule() -> None:
+    expose = _expose(
+        "plants",
+        [{"name": "height", "type": "integer"}],
+        [
+            {"id": "height_positive", "check": "height > 0"},
+            {"id": "height_small", "check": "height < 9"},
+        ],
+    )
+    expose["binding"] = {"platform": "aws", "format": "s3_file"}
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _garden(expose))
+    assert result == {
+        "height_positive": _skipped(judge.NO_DIALECT),
+        "height_small": _skipped(judge.NO_DIALECT),
+    }
+    assert not all(v["holds"] for v in result.values())
+    assert seen == []
+
+
+def _mixed() -> Dict[str, Any]:
+    return _garden(
+        _expose(
+            "plants",
+            [
+                {"name": "height", "type": "integer"},
+                {"name": "tag", "type": "string", "placeholders": {"values": ["?"]}},
+            ],
+            [
+                {"id": "height_positive", "check": "height > 0"},
+                {"id": "no_such_column", "check": "missing_column > 0"},
+            ],
+        )
+    )
+
+
+def test_judged_and_skipped_rules_share_one_result() -> None:
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (4, 1, 0)), _mixed())
+    assert result == {
+        "height_positive": {"covered": 4, "violating": 1, "holds": False},
+        "no_such_column": _skipped(judge.REFUSED_BY_VALIDATOR),
+        "tag.placeholders": _skipped(judge.INFORMATIONAL),
+    }
+    assert len(seen) == 1
+    assert list(result) == [r.id for r in fluid_sql.compile_rules(_mixed())]
+
+
+def test_a_rule_that_is_judged_has_no_skipped_key() -> None:
+    result = fluid_sql.judge_rules(_Cursor([], (4, 1, 0)), _mixed())
+    assert "skipped" not in result["height_positive"]
+
+
+def test_a_link_across_platforms_is_skipped_as_unsupported() -> None:
+    contract = library_contract()
+    contract["exposes"][1]["binding"] = {"platform": "snowflake"}
+    contract["exposes"][1]["contract"]["invariants"].append(
+        {"id": "loan_books", "dependency": {"from": "loans.book_id", "to": "books.book_id"}}
+    )
+    result = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), contract)
+    codes = {v.get("skipped") for v in result.values()}
+    assert codes <= {None, judge.UNSUPPORTED, judge.NO_DIALECT, judge.REFUSED_BY_VALIDATOR}
+    assert judge.UNSUPPORTED in codes
+
+
+def test_the_reason_codes_are_a_small_documented_set() -> None:
+    assert judge.SKIP_CODES == (
+        "duplicate-id",
+        "refused-by-validator",
+        "no-dialect",
+        "informational",
+        "unsupported",
+    )
+
+
+def test_the_same_id_twice_in_one_expose_is_one_skipped_entry() -> None:
+    expose = _expose(
+        "plants",
+        [{"name": "height", "type": "integer"}],
+        [
+            {"id": "same", "check": "height > 0"},
+            {"id": "same", "check": "height < 9"},
+            {"id": "other", "check": "height <> 5"},
+        ],
+    )
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (2, 0, 1)), _garden(expose))
+    assert result == {
+        "plants:same": _skipped(judge.DUPLICATE_ID),
+        "other": {"covered": 2, "violating": 0, "holds": True},
+    }
+    assert len(seen) == 1
+
+
+def _beds_and_plants(extra: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """A column rule that sits on two exposes, so its id repeats across them."""
+    code = {"name": "k", "type": "string", "identifierFormat": [{"prefixes": ["p"], "mask": "9"}]}
+    contract = _garden(_expose("plants", [code], extra))
+    contract["exposes"].append(_expose("beds", [code], []))
+    return contract
+
+
+def test_the_same_id_across_exposes_is_keyed_by_expose() -> None:
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _beds_and_plants([]))
+    assert list(result) == ["plants:k.identifierFormat", "beds:k.identifierFormat"]
+    assert all(v["holds"] for v in result.values()) and len(seen) == 2
+
+
+def test_a_skipped_rule_does_not_change_a_judged_rules_key() -> None:
+    plain = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), _beds_and_plants([]))
+    extra = [{"id": "bad", "check": "nope > 0"}]
+    result = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), _beds_and_plants(extra))
+    assert [k for k in result if k in plain] == list(plain)
+    assert result["bad"]["skipped"] == judge.REFUSED_BY_VALIDATOR
+
+
+def test_an_old_contract_is_the_only_empty_result() -> None:
+    assert fluid_sql.judge_rules(_Cursor([], (0, 0, 1)), {"fluidVersion": "0.7.1"}) == {}
+    empty = _garden(_expose("plants", [{"name": "h", "type": "integer"}], []))
+    assert fluid_sql.judge_rules(_Cursor([], (0, 0, 1)), empty) == {}
+
+
+@pytest.mark.parametrize(
+    "row, message",
+    [
+        ((None, 0, 1), "covered"),
+        ((1, None, 1), "violating"),
+        ((1, 0, None), "holds"),
+        ({"covered": 1, "violating": 0, "holds": 1}, "price_positive"),
+        ((1, 0), "2 values"),
+        ((1, 0, 1, 1), "4 values"),
+        ((1, 0, "maybe"), "holds"),
+        ((1, 0, 2), "holds"),
+    ],
+)
+def test_a_malformed_row_is_refused_naming_the_rule(row: Any, message: str) -> None:
+    contract = _garden(
+        _expose(
+            "plants",
+            [{"name": "price", "type": "integer"}],
+            [{"id": "price_positive", "check": "price > 0"}],
+        )
+    )
+    with pytest.raises(ValueError, match="price_positive") as caught:
+        fluid_sql.judge_rules(_Cursor([], row), contract)
+    assert message in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("0", False),
+        ("1", True),
+        ("false", False),
+        ("true", True),
+        (" TRUE ", True),
+        (0, False),
+        (1, True),
+    ],
+)
+def test_a_holds_value_is_read_by_its_meaning(value: Any, expected: bool) -> None:
+    contract = _garden(
+        _expose(
+            "plants", [{"name": "price", "type": "integer"}], [{"id": "r", "check": "price > 0"}]
+        )
+    )
+    result = fluid_sql.judge_rules(_Cursor([], (1, 0, value)), contract)
+    assert result["r"]["holds"] is expected
+
+
+def test_the_wrappers_have_annotations_that_resolve_without_the_compiler() -> None:
+    code = (
+        "import sys, typing\n"
+        "import fluid_build.fluid_sql as fs\n"
+        "typing.get_type_hints(fs.compile_rules)\n"
+        "typing.get_type_hints(fs.judge_rules)\n"
+        "print('fluid_build.data_rules' in sys.modules)\n"
+    )
+    run = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.split() == ["False"]
+
+
+def test_an_id_that_spells_another_rules_key_keeps_both_rules() -> None:
+    # The invariant's own id equals the key the plants column rule takes.
+    contract = _beds_and_plants([])
+    contract["exposes"].append(
+        _expose(
+            "paths",
+            [{"name": "width", "type": "integer"}],
+            [{"id": "plants:k.identifierFormat", "check": "width > 0"}],
+        )
+    )
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract)
+    assert list(result) == [
+        "plants:k.identifierFormat",
+        "beds:k.identifierFormat",
+        "paths:plants:k.identifierFormat",
+    ]
+    assert all(v["holds"] for v in result.values()) and len(seen) == 3
+
+
+class _Int:
+    """An integer type of a driver's own (as numpy's int64 is), not a Python int."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+    def __int__(self) -> int:
+        return self.value
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+
+numbers.Integral.register(_Int)
+
+
+def test_a_drivers_own_integer_is_read_as_a_verdict() -> None:
+    result = fluid_sql.judge_rules(_Cursor([], (_Int(3), _Int(0), _Int(1))), _library_like())
+    assert {v["holds"] for v in result.values()} == {True}
+
+
+class _Rows:
+    """A result that is a sequence of rows without being a list or a tuple."""
+
+    def __init__(self, row: Any) -> None:
+        self.row = row
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> Any:
+        if index != 0:
+            raise IndexError(index)
+        return self.row
+
+
+class _SequenceCursor:
+    def __init__(self, row: Any) -> None:
+        self.row = row
+
+    def execute(self, sql: str) -> None:
+        pass
+
+    def fetchall(self) -> Any:
+        return _Rows(self.row)
+
+
+def test_a_result_that_is_any_sequence_of_rows_is_read() -> None:
+    result = fluid_sql.judge_rules(_SequenceCursor((2, 0, 1)), _library_like())
+    assert {v["holds"] for v in result.values()} == {True}
+
+
+def test_a_signalling_nan_verdict_is_refused_naming_the_rule() -> None:
+    with pytest.raises(ValueError, match="rule "):
+        fluid_sql.judge_rules(_Cursor([], (1, 0, Decimal("sNaN"))), _library_like())
+
+
+def _library_like() -> Dict[str, Any]:
+    return _garden(
+        _expose(
+            "plants",
+            [{"name": "height", "type": "integer"}],
+            [{"id": "height_positive", "check": "height > 0"}],
+        )
+    )
+
+
+def test_an_escalated_key_that_meets_another_id_keeps_every_rule() -> None:
+    # paths' id spells the plants column rule's key, and walks' id spells the key paths
+    # then takes: each distinct rule still gets its own entry.
+    contract = _beds_and_plants([])
+    contract["exposes"].append(
+        _expose(
+            "paths",
+            [{"name": "width", "type": "integer"}],
+            [{"id": "plants:k.identifierFormat", "check": "width > 0"}],
+        )
+    )
+    contract["exposes"].append(
+        _expose(
+            "walks",
+            [{"name": "width", "type": "integer"}],
+            [{"id": "paths:plants:k.identifierFormat", "check": "width > 0"}],
+        )
+    )
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract)
+    assert len(result) == 4 and len(seen) == 4
+    assert all(v["holds"] for v in result.values())
+
+
+class _CountedRows:
+    """A result with a length and no index, as a set of rows has."""
+
+    def __len__(self) -> int:
+        return 1
+
+    def __iter__(self) -> Any:
+        return iter([(1, 0, 1)])
+
+
+class _CountedCursor(_SequenceCursor):
+    def fetchall(self) -> Any:
+        return _CountedRows()
+
+
+def test_a_result_with_no_index_is_refused_naming_the_rule() -> None:
+    with pytest.raises(ValueError, match="rule 'height_positive'"):
+        fluid_sql.judge_rules(_CountedCursor(None), _library_like())
