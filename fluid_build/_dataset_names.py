@@ -13,7 +13,8 @@ object store schemes ``s3``, ``s3a`` and ``s3n`` (and ``gs`` and ``gcs``, and Az
 ``abfss``, ``wasb`` and ``wasbs``), a bucket and a path beside a URL, the ``https`` form of an
 object, a trailing or doubled slash, the case of a scheme and a host, identifiers that are quoted
 or not and that fold to the case their engine folds them to, and the schema a table is in when it
-names none. A spelling not folded here names another dataset.
+names none. A spelling not folded here names another dataset, and so does an ``https`` host past
+what DNS allows (253 characters, 63 to a label), which no store has.
 
 Standard library only: this is imported on paths that must stay light.
 """
@@ -46,10 +47,65 @@ _AZURE_HOST = re.compile(r"([a-z0-9]+)\.(?:blob|dfs)\.core\.windows\.net")
 _GCS_PLATFORMS = frozenset({"gcp", "gcs", "google", "bigquery"})
 _POSTGRES_PLATFORMS = frozenset({"postgres", "postgresql", "pgvector"})
 _QUOTES = '"`'
-_S3_PATH_HOST = re.compile(r"s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com")
-_S3_BUCKET_HOST = re.compile(r"(.+)\.s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com")
+_LABEL_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+#: The longest host and the longest label of one that DNS allows: a longer one is no store's.
+MAX_HOST = 253
+MAX_LABEL = 63
 _GCS_PATH_HOSTS = frozenset({"storage.googleapis.com", "storage.cloud.google.com"})
 _GCS_BUCKET_HOST = re.compile(r"(.+)\.storage\.googleapis\.com")
+
+
+def _is_label(text: str) -> bool:
+    return bool(text) and all(each in _LABEL_CHARS for each in text)
+
+
+def _is_s3_token(label: str) -> bool:
+    """``s3``, or ``s3-`` and a region or qualifier: the label an Amazon S3 host starts at."""
+    return label == "s3" or (label.startswith("s3-") and len(label) > 3 and _is_label(label))
+
+
+def _amazon_labels(host: str) -> Optional[List[str]]:
+    """The labels of an ``amazonaws.com`` host before that domain, or ``None`` for any other."""
+    labels = host.split(".")
+    return labels[:-2] if labels[-2:] == ["amazonaws", "com"] else None
+
+
+def _before_dashed_domain(host: str) -> Optional[List[str]]:
+    """The labels before ``s3-amazonaws.com`` (``s3-`` abutting the domain, no region)."""
+    labels = host.split(".")
+    return labels[:-2] if labels[-2:] == ["s3-amazonaws", "com"] else None
+
+
+def _s3_path_host(host: str) -> bool:
+    """Whether the host is Amazon S3's own (``s3.amazonaws.com``, ``s3-fips.<region>...``).
+
+    One pass over the labels, so no host makes it do more work than its length.
+    """
+    labels = _amazon_labels(host)
+    if labels is None:
+        return host == "s3-amazonaws.com"
+    return bool(labels and _is_s3_token(labels[0]) and all(_is_label(each) for each in labels[1:]))
+
+
+def _s3_bucket_host(host: str) -> Optional[str]:
+    """The bucket of a virtual host style Amazon S3 host (``<bucket>.s3.<region>.amazonaws.com``).
+
+    The bucket is everything before the last label that starts an S3 host, as the longest
+    match is, and every label after it must be a plain label. Linear in the host.
+    """
+    labels = _amazon_labels(host)
+    if labels is None:
+        return ".".join(_before_dashed_domain(host) or ()) or None
+    for at in range(len(labels) - 1, 0, -1):
+        if _is_s3_token(labels[at]):
+            return ".".join(labels[:at]) or None
+        if not _is_label(labels[at]):
+            return None
+    return None
+
+
+def _within_dns_limits(host: str) -> bool:
+    return len(host) <= MAX_HOST and all(len(each) <= MAX_LABEL for each in host.split("."))
 
 
 def location_parts(location: Mapping[str, Any]) -> List[Any]:
@@ -149,19 +205,23 @@ def object_identity(where: str) -> Optional[Tuple[Any, ...]]:
         return ("object", _OBJECT_SCHEMES[scheme], host, _key(parts.path))
     if scheme not in ("http", "https"):
         return None
+    if not _within_dns_limits(host):
+        return None  # no store has a host longer than DNS allows: it is its own name
     path = unquote(parts.path)
     azure = _AZURE_HOST.fullmatch(host)
     if azure is not None:
         container, _, key = path.lstrip("/").partition("/")
         return ("object", "azure", azure.group(1), container.lower(), _key(key))
-    if host in _GCS_PATH_HOSTS or _S3_PATH_HOST.fullmatch(host):
+    if host in _GCS_PATH_HOSTS or _s3_path_host(host):
         store = "gs" if host in _GCS_PATH_HOSTS else "s3"
         bucket, _, key = path.lstrip("/").partition("/")
         return ("object", store, bucket.lower(), _key(key))
-    for pattern, store in ((_GCS_BUCKET_HOST, "gs"), (_S3_BUCKET_HOST, "s3")):
-        found = pattern.fullmatch(host)
-        if found is not None:
-            return ("object", store, found.group(1), _key(path))
+    found = _GCS_BUCKET_HOST.fullmatch(host)
+    if found is not None:
+        return ("object", "gs", found.group(1), _key(path))
+    named = _s3_bucket_host(host)
+    if named is not None:
+        return ("object", "s3", named, _key(path))
     return None
 
 

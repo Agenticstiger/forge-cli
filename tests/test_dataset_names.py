@@ -206,3 +206,110 @@ def test_a_port_that_is_not_a_number_names_no_port(port):
     location = {"table": "dues", "host": "db.example", "port": port, "database": "gym"}
     found = names.table_identities(location, "postgres")
     assert found and found[0][3] == names.DEFAULT_PORTS["postgres"]
+
+
+@pytest.mark.parametrize(
+    "url, bucket",
+    [
+        ("https://s3.amazonaws.com/depot/a", "depot"),
+        ("https://s3.us-west-2.amazonaws.com/depot/a", "depot"),
+        ("https://s3-us-west-2.amazonaws.com/depot/a", "depot"),
+        ("https://s3.dualstack.eu-west-1.amazonaws.com/depot/a", "depot"),
+        ("https://s3-fips.us-east-1.amazonaws.com/depot/a", "depot"),
+        ("https://s3-external-1.amazonaws.com/depot/a", "depot"),
+        ("https://depot.s3.amazonaws.com/a", "depot"),
+        ("https://depot.s3.us-west-2.amazonaws.com/a", "depot"),
+        ("https://depot.s3-us-west-2.amazonaws.com/a", "depot"),
+        ("https://depot.s3.dualstack.eu-west-1.amazonaws.com/a", "depot"),
+        ("https://depot.s3-fips.dualstack.us-east-1.amazonaws.com/a", "depot"),
+        ("https://my.dotted.depot.s3.eu-west-1.amazonaws.com/a", "my.dotted.depot"),
+        ("https://DEPOT.S3.US-EAST-1.AMAZONAWS.COM/a", "depot"),
+    ],
+)
+def test_the_amazon_host_forms_fold_to_their_bucket(url, bucket):
+    assert names.object_identity(url) == ("object", "s3", bucket, "a")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://s3.amazonaws.example.com/depot/a",
+        "https://depot.s3.amazonaws.example/a",
+        "https://depot.s4.amazonaws.com/a",
+        "https://depot.s3.us_east.amazonaws.com/a",
+        "https://amazonaws.com/depot/a",
+        "https://.s3.amazonaws.com/a",
+    ],
+)
+def test_a_host_that_is_not_amazons_is_not_folded(url):
+    assert names.object_identity(url) is None
+
+
+def _slow(url: str) -> float:
+    import time
+
+    started = time.perf_counter()
+    assert names.object_identity(url) is None
+    return time.perf_counter() - started
+
+
+@pytest.mark.parametrize("size", [32_000, 250_000])
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda n: "a" * n + ".s3.amazonaws.coX",
+        lambda n: ".s3" * (n // 3),
+        lambda n: "a.s3-" * (n // 5) + "x.amazonaws.coX",
+        lambda n: "s3-" * (n // 3) + "x",
+        lambda n: "a.s3.s3.s3." * (n // 11) + "zz",
+        lambda n: "b." + "s3.a-" * (n // 5) + "zz.amazonaws.coX",
+        lambda n: "a." * (n // 2) + "s3.amazonaws.com",
+        lambda n: "(" * n,
+    ],
+    ids=["long-label", "dots", "dashes", "path", "nested", "regions", "many-labels", "other"],
+)
+def test_a_host_of_any_length_costs_little_and_a_long_one_is_not_folded(build, size):
+    # DNS allows 253 characters and 63 to a label: past either, a host is nobody's store
+    assert _slow("https://" + build(size) + "/k") < 0.5
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "a" * 64 + ".s3.amazonaws.com",
+        "depot.s3." + "r" * 64 + ".amazonaws.com",
+        "s3." + "a" * 300 + ".amazonaws.com",
+        ".".join(["abcdefghij"] * 25) + ".s3.amazonaws.com",
+        "a" * 64 + ".storage.googleapis.com",
+    ],
+)
+def test_a_host_past_the_dns_limits_is_not_folded(host):
+    assert names.object_identity(f"https://{host}/k") is None
+
+
+def test_a_host_at_the_dns_limits_is_folded():
+    bucket = "a" * 63
+    assert names.object_identity(f"https://{bucket}.s3.amazonaws.com/k") == (
+        "object",
+        "s3",
+        bucket,
+        "k",
+    )
+
+
+def test_the_amazon_host_parser_agrees_with_the_patterns_it_replaced():
+    import random
+    import re
+
+    path = re.compile(r"s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com")
+    bucket = re.compile(r"(.+)\.s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com")
+    atoms = ["s3", "s3-", "s3-us", "a", "b", "us-east-1", "fips", "amazonaws", "com", "", "x_y"]
+    atoms += ["S3", "s3.", "amazonaws.com", "s3-amazonaws", "-", "."]
+    rng = random.Random(11)
+    for _ in range(20_000):
+        host = ".".join(rng.choice(atoms) for _ in range(rng.randint(1, 7)))
+        if rng.random() < 0.6:
+            host += ".amazonaws.com"
+        found = bucket.fullmatch(host)
+        assert names._s3_path_host(host) == bool(path.fullmatch(host)), host
+        assert names._s3_bucket_host(host) == (found.group(1) if found else None), host
