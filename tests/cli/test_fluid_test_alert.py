@@ -949,25 +949,21 @@ def test_an_alert_already_in_an_open_folder_is_refused_and_left_as_it_is(query):
     [acl_of(group("users", "CAN_EDIT")), {"access_control_list": []}],
     ids=["open", "unclear"],
 )
-def test_a_refusal_over_an_alert_already_there_says_to_trash_it(acl):
-    api = FakeApi(pages=[[stored()]], acl=acl)
+@pytest.mark.parametrize(
+    "make, held",
+    [(stored, NAME), (earlier, EARLIER)],
+    ids=["current name", "earlier name"],
+)
+def test_a_refusal_over_an_alert_already_there_says_to_trash_it(acl, make, held):
+    # An alert an earlier release made is not renamed while its folder is open to everyone, and
+    # the refusal points at the alert that runs, by the name it holds.
+    api = FakeApi(pages=[[make()]], acl=acl)
     with pytest.raises(CLIError) as ei:
         ensure(api)
     context = ei.value.context
-    assert context["alert"] == f"{FOLDER}/{NAME}"
-    assert f"move the alert already there ({FOLDER}/{NAME}) to the trash" in context["fix"]
-
-
-def test_a_refusal_over_an_earlier_alert_names_the_alert_that_is_there_not_the_new_name():
-    # An alert an earlier release made is not renamed while its folder is open to everyone, and the
-    # refusal points at the alert that runs, by the name it holds.
-    api = FakeApi(pages=[[earlier()]], acl=acl_of(group("users", "CAN_EDIT")))
-    with pytest.raises(CLIError) as ei:
-        ensure(api)
-    context = ei.value.context
-    assert context["alert"] == f"{FOLDER}/{EARLIER}"
-    assert f"move the alert already there ({FOLDER}/{EARLIER}) to the trash" in context["fix"]
-    assert {v[0] for v in api.verbs()} == {"GET"}  # nothing was renamed
+    assert context["alert"] == f"{FOLDER}/{held}"
+    assert f"move the alert already there ({FOLDER}/{held}) to the trash" in context["fix"]
+    assert {v[0] for v in api.verbs()} == {"GET"}  # nothing was changed or renamed
 
 
 def test_a_refusal_with_no_alert_there_names_none():
