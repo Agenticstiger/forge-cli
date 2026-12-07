@@ -13,8 +13,6 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
-import yaml
-
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
@@ -98,6 +96,10 @@ def _load_manifest() -> Dict[str, Any]:
     global _MANIFEST
     if _MANIFEST is None:
         if _MANIFEST_PATH.exists():
+            # Imported here, not at module scope: ``import fluid_build.fluid_sql`` (and with it
+            # the rules API) loads the standard library only, and PyYAML is a third party.
+            import yaml
+
             with open(_MANIFEST_PATH, encoding="utf-8") as f:
                 _MANIFEST = yaml.safe_load(f)
         else:
