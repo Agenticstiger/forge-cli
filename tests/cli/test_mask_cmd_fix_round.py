@@ -278,3 +278,52 @@ class TestUnreadableInput:
         assert "garden-marker-0123" not in shown
         assert "nothing was written" in shown
         assert not (workspace / "masked" / "masking.json").exists()
+
+
+class TestShiftedDateRange:
+    def test_a_date_shifted_past_year_9999_refuses_without_a_value(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import datetime as dt
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "in").mkdir()
+        con = duckdb.connect()
+        con.execute("CREATE TABLE t (id INTEGER, borrowed_on DATE)")
+        con.execute("INSERT INTO t VALUES (1, ?)", [dt.date(9999, 12, 31)])
+        con.execute(
+            f"COPY t TO '{(tmp_path / 'in' / 'loans.parquet').as_posix()}' (FORMAT parquet)"
+        )
+        con.close()
+        doc = {
+            "fluidVersion": "0.7.7",
+            "kind": "DataProduct",
+            "id": "library.loans",
+            "name": "Loans",
+            "exposes": [
+                {
+                    "exposeId": "loans",
+                    "kind": "table",
+                    "binding": {
+                        "platform": "local",
+                        "format": "parquet",
+                        "location": {"path": "./out/loans.parquet"},
+                    },
+                    "policy": {
+                        "privacy": {"masking": [{"column": "borrowed_on", "strategy": "shift"}]}
+                    },
+                    "contract": {
+                        "schema": [
+                            {"name": "id", "type": "INT"},
+                            {"name": "borrowed_on", "type": "DATE"},
+                        ]
+                    },
+                }
+            ],
+        }
+        (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+        assert main(["mask", "contract.fluid.yaml", "--in", "in", "--out", "out"]) == 1
+        shown = capsys.readouterr().out
+        assert "loans.borrowed_on" in shown and "out of range" in shown
+        assert "9999" not in shown and "10000" not in shown
+        assert not (tmp_path / "out" / "loans.parquet").exists()

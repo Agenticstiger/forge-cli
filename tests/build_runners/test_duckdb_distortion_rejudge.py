@@ -143,3 +143,27 @@ class TestRuleThatReadsAnotherExpose:
         rc, record = T._run(tmp_path, contract)
         assert rc == 0, T._run_text(record)
         assert len(T._landed(tmp_path, "dues")) == 1
+
+
+class TestShiftedDateStaysInTheRepresentableRange:
+    def _contract(self, tmp_path: Path, day: dt.date):
+        source = T._table(
+            tmp_path,
+            "loan_id INTEGER, borrowed_on DATE",
+            [(1, dt.date(2024, 1, 5)), (2, day)],
+        )
+        schema = [{"name": "loan_id", "type": "INTEGER"}, {"name": "borrowed_on", "type": "DATE"}]
+        rules = [{"column": "borrowed_on", "strategy": "shift"}]
+        return T._contract(source, [T._expose("loans", schema, rules)])
+
+    def test_a_date_shifted_past_year_9999_refuses_and_names_the_column(self, tmp_path):
+        rc, record = T._run(tmp_path, self._contract(tmp_path, dt.date(9999, 12, 31)))
+        assert rc != 0
+        text = T._run_text(record)
+        assert "loans.borrowed_on" in text and "out of range" in text
+        assert "9999" not in text and "10000" not in text
+        assert T._landed(tmp_path) == []
+
+    def test_an_ordinary_date_lands(self, tmp_path):
+        rc, record = T._run(tmp_path, self._contract(tmp_path, dt.date(2023, 6, 1)))
+        assert rc == 0, T._run_text(record)

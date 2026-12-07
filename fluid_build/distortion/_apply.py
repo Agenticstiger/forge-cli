@@ -722,7 +722,13 @@ class DistortionPlan:
         offset = contributor_joins[(t.family.key, SHIFT)]
         moved = f"{col} + {offset}" if db_type == "DATE" else f"{col} + to_days({offset})"
         message = _lit(f"{where}: the shifted date is out of range")
-        return f"CAST(coalesce(TRY({moved}), error({message})) AS {db_type})"
+        shifted = f"coalesce(TRY({moved}), error({message}))"
+        # The engine reads past year 9999; a record of a date outside years 1 to 9999 is no
+        # date to the systems that read it, so the shift refuses instead of landing one.
+        return (
+            f"CAST(CASE WHEN isfinite({shifted}) AND NOT (year({shifted}) BETWEEN 1 AND 9999) "
+            f"THEN error({message}) ELSE {shifted} END AS {db_type})"
+        )
 
     def _permute_value(
         self, con: Any, t: _Target, col: str, db_type: str, key: DistortionKey
