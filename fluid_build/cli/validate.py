@@ -1413,6 +1413,7 @@ def _run_contract_rules(
         # --- The owner's privacy rules for a release (0.7.7) ------------------
         _privacy_check(validation_result, contract, args, logger)
         _distortion_family_check(validation_result, contract)
+        _distortion_rule_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
@@ -1511,6 +1512,36 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
             warnings,
             [],
             anchor="exposes",
+        )
+
+
+def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """An error for each ``scale``, ``shift`` or ``permute`` rule a landing would refuse as
+    written: a band that narrows the default one, a bound out of range, a secret named
+    wrongly. Each rule is read by the parser the landing uses, one at a time."""
+    from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
+
+    errors: List[str] = []
+    for expose in contract.get("exposes") or []:
+        if not isinstance(expose, dict):
+            continue
+        privacy = (expose.get("policy") or {}).get("privacy") or {}
+        rules = privacy.get("masking") if isinstance(privacy, dict) else None
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict) or rule.get("strategy") not in (
+                "scale",
+                "shift",
+                "permute",
+            ):
+                continue
+            single = {**expose, "policy": {"privacy": {"masking": [rule]}}}
+            try:
+                masking_rules(single)
+            except MaskingPolicyError as exc:
+                errors.append(str(exc))
+    if errors:
+        _add_findings(
+            validation_result, contract, "contract_privacy", errors, [], [], anchor="exposes"
         )
 
 

@@ -45,3 +45,49 @@ def test_a_string_strategy_is_not_warned_about():
     ]
     found = _warnings(doc)
     assert len(found) == 2 and not any("plan_tier" in text for text in found)
+
+
+def _errors(doc):
+    from fluid_build.cli.validate import _distortion_rule_check
+
+    result = ValidationResult(True, [], [])
+    _distortion_rule_check(result, doc)
+    return [e.message if hasattr(e, "message") else str(e) for e in result.errors]
+
+
+def _with_params(strategy, params):
+    doc = copy.deepcopy(_gym.CONTRACT)
+    dues = next(e for e in doc["exposes"] if e["exposeId"] == "dues")
+    for rule in dues["policy"]["privacy"]["masking"]:
+        if rule["strategy"] == strategy:
+            rule["params"] = params
+    return doc
+
+
+def test_a_scale_band_that_narrows_the_default_is_an_error():
+    found = _errors(_with_params("scale", {"minPercent": 14, "maxPercent": 15}))
+    assert len(found) == 1 and "amount" in found[0] and "never narrow" in found[0]
+
+
+def test_a_shift_band_that_narrows_the_default_is_an_error():
+    found = _errors(_with_params("shift", {"minDays": 10, "maxDays": 11}))
+    assert len(found) == 1 and "paid_on" in found[0]
+
+
+def test_a_band_that_widens_the_default_is_not_an_error():
+    assert _errors(_with_params("scale", {"minPercent": 10, "maxPercent": 40})) == []
+
+
+def test_the_default_bands_are_not_an_error():
+    assert _errors(copy.deepcopy(_gym.CONTRACT)) == []
+
+
+def test_validate_exits_non_zero_for_a_narrowed_band(tmp_path, monkeypatch):
+    import yaml
+
+    from fluid_build.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    doc = _with_params("scale", {"minPercent": 14, "maxPercent": 15})
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+    assert main(["validate", "contract.fluid.yaml"]) != 0
