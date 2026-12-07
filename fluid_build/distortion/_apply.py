@@ -1459,17 +1459,37 @@ def _requests(
     return requests, rules
 
 
-def _declared_type(fc: Any, member: Member) -> Optional[Tuple[str, Optional[int], bool]]:
-    """The declared type of a column as ``(type class, scale, is a float)``: what decides how
-    a scaled value rounds, so DECIMAL(10, 2) and DECIMAL(12,2) are one type and
-    DECIMAL(12,4) is another."""
+#: A float type by the width it stores: FLOAT is 32 bits and DOUBLE 64, so a copy declared with
+#: one and a copy declared with the other round the same factor to different values.
+_FLOAT_WIDTH = {
+    "float": "float32",
+    "float4": "float32",
+    "float32": "float32",
+    "real": "float32",
+    "double": "float64",
+    "double precision": "float64",
+    "float8": "float64",
+    "float64": "float64",
+}
+
+
+def _declared_type(fc: Any, member: Member) -> Optional[Tuple[str, Optional[int], Optional[str]]]:
+    """The declared type of a column as ``(type class, scale, float width)``: what decides how
+    a scaled value rounds, so DECIMAL(10, 2) and DECIMAL(12,2) are one type, DECIMAL(12,4) is
+    another, and FLOAT and DOUBLE are two (the width is ``None`` for a type that is no float)."""
+    from fluid_build.util.column_type import split_type_params
+
     expose = fc.exposes.get(member.expose)
     entry = expose.columns.get(member.column) if expose is not None else None
     declared = entry[1].get("type") if entry is not None else None
     parsed = fs.column_type(declared)
     if parsed is None or not isinstance(declared, str):
         return None
-    return parsed.type.kind, parsed.type.scale, parsed.is_float
+    width = None
+    if parsed.is_float:
+        base, _ = split_type_params(" ".join(declared.strip().lower().split()))
+        width = _FLOAT_WIDTH.get(base, base)
+    return parsed.type.kind, parsed.type.scale, width
 
 
 _KIND_OF_CLASS = {NUMBERS: SCALE, TEMPORAL: SHIFT, CATEGORIES: PERMUTE}
