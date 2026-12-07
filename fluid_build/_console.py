@@ -191,10 +191,43 @@ def cprint(*args: Any, **kwargs: Any) -> None:
 
 _JSON_STRING_SRC = r'"(?:[^"\\\x00-\x1f]|\\.)*"'
 _JSON_STRING = re.compile(_JSON_STRING_SRC)
-#: A key and the scalar after it: a string, a number, ``true``, ``false`` or ``null``.
-_JSON_PAIR = re.compile(
-    rf"({_JSON_STRING_SRC})(\s*:\s*)({_JSON_STRING_SRC}|-?[0-9][0-9.eE+\-]*|true|false|null)"
+#: What follows a key: the colon, then its scalar, a string, a number, ``true``, ``false`` or ``null``.
+_JSON_COLON_SCALAR = re.compile(
+    rf"(\s*:\s*)({_JSON_STRING_SRC}|-?[0-9][0-9.eE+\-]*|true|false|null)"
 )
+
+
+def _mask_credential_values(document: str) -> str:
+    """``document`` with the scalar after each credential-named key replaced by the placeholder.
+
+    One walk over the strings of the document, each read once from its opening quote. A search
+    that starts again at every quote it meets, an escaped one inside a string it did not match
+    too, reads the rest of that string each time, so its time is quadratic in the length of a
+    string full of quotes.
+    """
+    import json
+
+    from fluid_build.observability.secret_redactor import _REDACTED, is_sensitive_key_name
+
+    placeholder = json.dumps(_REDACTED)
+    parts: list[str] = []
+    copied = 0  # ``document[:copied]`` is in ``parts`` already
+    position = 0  # the next string starts at or after this index
+    while True:
+        key = _JSON_STRING.search(document, position)
+        if key is None:
+            break
+        tail = _JSON_COLON_SCALAR.match(document, key.end())
+        if tail is None:  # a value, an element of an array, or a key over an object or an array
+            position = key.end()
+            continue
+        position = tail.end()  # the key and its scalar are read as one unit
+        if tail.group(2) != "null" and is_sensitive_key_name(json.loads(key.group(0))):
+            parts.append(document[copied : tail.start(2)])
+            parts.append(placeholder)
+            copied = tail.end(2)
+    parts.append(document[copied:])
+    return "".join(parts)
 
 
 def _redact_json_text(document: str) -> str:
@@ -202,7 +235,8 @@ def _redact_json_text(document: str) -> str:
 
     Two passes over the text, never over the whole of it as one string: the ``key=value``
     pattern runs to the next space or comma, so it can take the closing quote of a string
-    and break the document.
+    and break the document. Each pass is one walk over the strings, so the time is linear in
+    the length of the document.
 
     1. A key whose name looks like a credential (``password``, ``api_key``, ...) gets the
        placeholder for its scalar value, whatever the value is.
@@ -222,14 +256,6 @@ def _redact_json_text(document: str) -> str:
     except ValueError:
         return _redact_error_str(document)
 
-    from fluid_build.observability.secret_redactor import _REDACTED, is_sensitive_key_name
-
-    def pair(match: "re.Match[str]") -> str:
-        key, separator, value = match.groups()
-        if value != "null" and is_sensitive_key_name(json.loads(key)):
-            return f"{key}{separator}{json.dumps(_REDACTED)}"
-        return match.group(0)
-
     def string(match: "re.Match[str]") -> str:
         literal = match.group(0)
         text = json.loads(literal)
@@ -238,7 +264,7 @@ def _redact_json_text(document: str) -> str:
             return literal
         return json.dumps(masked, ensure_ascii=literal.isascii())
 
-    return _JSON_STRING.sub(string, _JSON_PAIR.sub(pair, document))
+    return _JSON_STRING.sub(string, _mask_credential_values(document))
 
 
 def cprint_json(document: str, **kwargs: Any) -> None:

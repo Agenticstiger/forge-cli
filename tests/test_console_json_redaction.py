@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 
 import pytest
 
@@ -68,6 +69,83 @@ def test_a_masked_string_keeps_the_escapes_of_its_document():
     assert "hunter2" not in out
     text = json.loads(out)["text"]
     assert text.startswith("café ") and text.endswith(" →")
+
+
+def test_a_string_full_of_escaped_quotes_is_masked_in_linear_time():
+    # A scan that starts again at each quote it meets, an escaped one inside a string it did not
+    # match too, reads the rest of that string every time: quadratic in its length, and a
+    # contract value may be as long as its author likes (30,000 quotes took 13 seconds).
+    document = json.dumps({"valid": False, "errors": ['"' * 30_000]}, indent=2)
+
+    started = time.perf_counter()
+    out = _emit(document)
+    elapsed = time.perf_counter() - started
+
+    assert json.loads(out)["errors"] == ['"' * 30_000]
+    assert elapsed < 5, elapsed
+
+
+def test_the_walk_over_the_keys_reads_what_the_expression_it_replaced_read():
+    # The first pass was one regular expression over the whole text. It is kept here as the
+    # reference that the single walk must agree with, on any document and any spacing.
+    import re
+
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    from fluid_build._console import _JSON_STRING_SRC, _mask_credential_values
+    from fluid_build.observability.secret_redactor import _REDACTED, is_sensitive_key_name
+
+    pair = re.compile(
+        rf"({_JSON_STRING_SRC})(\s*:\s*)({_JSON_STRING_SRC}|-?[0-9][0-9.eE+\-]*|true|false|null)"
+    )
+
+    def reference(document: str) -> str:
+        def mask(match):
+            key, separator, value = match.groups()
+            if value != "null" and is_sensitive_key_name(json.loads(key)):
+                return f"{key}{separator}{json.dumps(_REDACTED)}"
+            return match.group(0)
+
+        return pair.sub(mask, document)
+
+    scalars = st.one_of(
+        st.none(), st.booleans(), st.integers(), st.text(max_size=30), st.floats(allow_nan=False)
+    )
+    keys = st.sampled_from(["password", "name", "token", "api_key", 'a"b', "a\\b", 'x": "y', " "])
+    values = st.recursive(
+        scalars,
+        lambda inner: st.one_of(
+            st.lists(inner, max_size=4), st.dictionaries(keys, inner, max_size=4)
+        ),
+        max_leaves=12,
+    )
+
+    @settings(max_examples=300, deadline=None)
+    @given(
+        values,
+        st.sampled_from([None, 1, 2]),
+        st.sampled_from([None, (",", ":"), (" , ", " : ")]),
+        st.booleans(),
+    )
+    def check(value, indent, separators, ascii_only):
+        document = json.dumps(value, indent=indent, separators=separators, ensure_ascii=ascii_only)
+        assert _mask_credential_values(document) == reference(document)
+
+    check()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="a key=value value ends at white space, as in every layer, and a string is decoded "
+    "before it is masked: its tab, line feed or no-break space is white space, where the "
+    "escape (a backslash and a letter) was not",
+)
+@pytest.mark.parametrize("white_space", ["\t", "\n", " "], ids=["tab", "line feed", "nbsp"])
+def test_a_value_that_holds_escaped_white_space_is_masked_whole(white_space):
+    document = json.dumps({"product": "loans?pass" + "word=ab" + white_space + "SE" + "CRET"})
+
+    assert "SE" + "CRET" not in _emit(document)
 
 
 def test_a_document_written_with_its_characters_keeps_them():
