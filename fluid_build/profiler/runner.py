@@ -5178,6 +5178,10 @@ def _own_checked_groups(
     verdicts = [verdict for verdict, _ in checked]
     if statistic.group_by is not None:
         verdicts = _suppressed(statistic, verdicts, measured, rule, fractional_bits, cells)
+        if statistic.kind == "mean" and any(group.owners for group in groups):
+            verdicts = _with_keyless_withheld(
+                statistic, verdicts, measured, rule, fractional_bits, cells
+            )
     written: List[Dict[str, Any]] = []
     for group, verdict, (_, published) in zip(groups, verdicts, checked, strict=True):
         tally[verdict.status] += 1
@@ -5249,6 +5253,32 @@ def _published_edge_group(
     return published
 
 
+def _with_keyless_withheld(
+    statistic: DeclaredStatistic,
+    verdicts: List[disclosure.Verdict],
+    measured: MeasuredStatistic,
+    rule: disclosure.DisclosureRule,
+    fractional_bits: int,
+    cells: Optional[_LevelCells],
+) -> List[disclosure.Verdict]:
+    """*verdicts* of a keyed mean, with every group the same records withhold without a key.
+
+    A key only adds strictness, cell by cell: the complements are chosen again on the verdicts
+    of the records alone, and a group they withhold stays withheld, with the status it has
+    there, even where the keyed groups' own failures moved the choice to another group. A
+    keyed and an unkeyed profile of the same records then never differ by a published figure.
+    """
+    plain = [
+        _check_group(statistic, group, rule, fractional_bits, keyless=True)[0]
+        for group in measured.groups
+    ]
+    plain = _suppressed(statistic, plain, measured, rule, fractional_bits, cells, keyless=True)
+    return [
+        verdict if not verdict.published or each.published else each
+        for verdict, each in zip(verdicts, plain, strict=True)
+    ]
+
+
 def _suppressed(
     statistic: DeclaredStatistic,
     verdicts: List[disclosure.Verdict],
@@ -5256,6 +5286,7 @@ def _suppressed(
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
     cells: Optional[_LevelCells] = None,
+    keyless: bool = False,
 ) -> List[disclosure.Verdict]:
     """A grouped mean's or support's verdicts after secondary suppression.
 
@@ -5280,7 +5311,7 @@ def _suppressed(
     if measured.left_out_unread:
         hidden = disclosure.Verdict(disclosure.SMALL_COUNT, "rows no group holds")
     elif left_out is not None:
-        hidden = _check_group(statistic, left_out, rule, fractional_bits)[0]
+        hidden = _check_group(statistic, left_out, rule, fractional_bits, keyless)[0]
     groups = measured.groups
     counted = (
         cells is not None
@@ -5302,7 +5333,7 @@ def _suppressed(
         found = merged(positions, True)
         if found is None:
             return disclosure.Verdict(disclosure.SMALL_COUNT, "groups that cannot be merged")
-        return _check_group(statistic, found, rule, fractional_bits)[0]
+        return _check_group(statistic, found, rule, fractional_bits, keyless)[0]
 
     def counted_alone(positions: Sequence[int]) -> disclosure.Verdict:
         return disclosure.check_group_count(sum(groups[at].k for at in positions), rule)
@@ -5343,8 +5374,11 @@ def _check_group(
     group: MeasuredGroup,
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
+    keyless: bool = False,
 ) -> Tuple[disclosure.Verdict, Dict[str, Any]]:
     """A mean's or a support's group: its verdict, and its document as published when it allows.
+
+    With *keyless* the group is checked on its records alone, as without a contributor key.
 
     Every group first passes as a count of records (``k``), which is published
     rounded; then what its statistic adds is checked as that statistic's rule says.
@@ -5353,7 +5387,7 @@ def _check_group(
     published = dict(group.document)
     published["k"] = disclosure.round_count(group.k, rule)
     if kind == "mean":
-        by = group.owners or None
+        by = None if keyless else group.owners or None
         return (
             disclosure.check_mean(group.values, group.encoded, fractional_bits, rule, by),
             published,
