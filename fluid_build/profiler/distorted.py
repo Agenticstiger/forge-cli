@@ -75,8 +75,6 @@ class Prepared:
     reads: Mapping[str, FrozenSet[str]]
     #: ``{table, column, kind, family}`` of each column a rule moves in a profiled table.
     transforms: Tuple[Dict[str, str], ...]
-    #: The scaled columns whose factor is drawn for each contributor: ``(table, column)``.
-    per_contributor: FrozenSet[Tuple[str, str]]
     #: The scaled columns: ``(table, column)``.
     scaled: FrozenSet[Tuple[str, str]]
 
@@ -127,9 +125,6 @@ def prepare(
         transforms=tuple(
             {"table": t.expose, "column": t.column, "kind": t.kind, "family": t.family.label}
             for t in sorted(targets, key=lambda each: (each.expose, each.column))
-        ),
-        per_contributor=frozenset(
-            key for key in scaled if plan.contributors.get(key[0]) is not None
         ),
         scaled=scaled,
     )
@@ -429,38 +424,55 @@ class Distorter:
 
 # -- the bands -----------------------------------------------------------------------------------
 
-#: The quantities in a column's own units that a statistic or metric releases, by definition:
-#: the key of each, and whether it holds a list.
-_QUANTITIES: Mapping[str, str] = {
-    "sum/1": "value",
-    "mean/1": "value",
-    "min/1": "value",
-    "max/1": "value",
-    "quantiles/1": "values",
-    "marginalHistogram/1": "bins",
-    "quantile/2": "bins",
-}
+#: The statistics and metrics whose own value is a quantity in the column's units.
+_VALUED = frozenset({"sum/1", "min/1", "max/1"})
+
+#: A quantity of a released statistic, by where it sits in the statistic.
+_Key = Tuple[Any, ...]
 
 
-def _quantities(node: Mapping[str, Any]) -> Optional[List[Fraction]]:
-    """The quantities *node* releases, in its own units, as exact numbers.
+def _quantities(node: Mapping[str, Any]) -> Optional[Dict[_Key, Fraction]]:
+    """The quantities *node* releases in its column's units, by where each sits, as exact numbers.
 
-    ``[]`` for a statistic with none (a count). ``None`` when one is not a number.
+    ``{}`` for a statistic with none (a count). A quantity the statistic withholds is not here:
+    only what is released is compared, so the band never shows what was measured and left
+    out. ``None`` when a released quantity is not a number.
+
+    The quantities: the ``value`` of a sum, a minimum and a maximum; the ``values`` of a
+    ``quantiles`` metric, by level; the ``Sx`` of each published group of a mean; the witness of
+    each published group of a quantile; the edges of a histogram and of a binned quantile.
     """
-    key = _QUANTITIES.get(str(node.get("definition")))
-    if key is None or key not in node:
-        return []
-    raw = node[key]
-    items = raw if isinstance(raw, list) else [raw]
-    found: List[Fraction] = []
-    for item in items:
-        if not isinstance(item, str):
-            return None
+    found: Dict[_Key, Fraction] = {}
+    definition = str(node.get("definition"))
+
+    def put(key: _Key, raw: Any) -> bool:
+        if raw is None:
+            return True
+        if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+            return False
         try:
-            found.append(Fraction(item))
+            found[key] = Fraction(raw)
         except (ValueError, ZeroDivisionError):
-            return None
-    return found
+            return False
+        return True
+
+    ok = True
+    if definition in _VALUED:
+        ok = put(("value",), node.get("value"))
+    elif definition == "quantiles/1":
+        values = node.get("values")
+        for level, raw in (values.items() if isinstance(values, Mapping) else ()):
+            ok = put(("values", str(level)), raw) and ok
+    elif definition in ("mean/1", "quantile/1"):
+        field = "Sx" if definition == "mean/1" else "quantileWitness"
+        for group in node.get("groups", ()):
+            if isinstance(group, Mapping) and group.get("status") == "F":
+                ok = put(("group", str(group.get("group")), field), group.get(field)) and ok
+    elif definition in ("marginalHistogram/1", "quantile/2"):
+        edges = node.get("bins")
+        for index, raw in enumerate(edges if isinstance(edges, list) else ()):
+            ok = put(("bin", index), raw) and ok
+    return found if ok else None
 
 
 def _distance(released: Fraction, measured: Fraction) -> Fraction:
@@ -501,15 +513,20 @@ def _into(at: str, scaled: Set[Tuple[str, str]]) -> Optional[Tuple[str, str]]:
 def _largest(released: Mapping[str, Any], measured: Optional[Mapping[str, Any]]) -> Fraction:
     """The largest relative distance over the quantities of a released statistic.
 
-    A measured statistic of another shape than the released one, or a quantity that is no
+    Only a quantity both sides publish is compared: one withheld on either side adds nothing, so
+    the distance cannot show what the measured side would have published. A statistic with
+    none is a distance of 0. A measured statistic that is not there, or a quantity that is no
     number, is a distance of 1 (the farthest band): the two cannot be compared.
     """
     if measured is None:
         return Fraction(1)
     here, there = _quantities(released), _quantities(measured)
-    if here is None or there is None or len(here) != len(there):
+    if here is None or there is None:
         return Fraction(1)
-    return max((_distance(a, b) for a, b in zip(here, there, strict=True)), default=Fraction(0))
+    return max(
+        (_distance(here[key], there[key]) for key in here.keys() & there.keys()),
+        default=Fraction(0),
+    )
 
 
 def _band(distance: Fraction) -> str:
@@ -537,9 +554,10 @@ def bands(
     """The band of each ``sensitiveStatistics`` entry of *released* that points into a scaled
     column, from the statistics *measured* on the undistorted records.
 
-    The band is that of the largest relative distance over the quantities in the column's units
-    the statistic releases; a count is ``under2``. A column whose factor is drawn per
-    contributor gets one band on every entry: its largest.
+    The distance of an entry is the largest relative distance over the quantities in the
+    column's units the statistic releases; a count has none. Every entry of a scaled column
+    carries one band, the column's largest: a band of one figure that rounded back to its
+    measured value would otherwise show that value.
     """
     block = released.get("confidentiality", {})
     scaled = set(prepared.scaled)
@@ -554,14 +572,11 @@ def bands(
         assert node is not None
         distances[at] = _largest(node, _resolve(measured, at))
         owner[at] = column
-    result = {at: _band(distance) for at, distance in distances.items()}
-    for column in prepared.per_contributor:
-        mine = [at for at, each in owner.items() if each == column]
-        if mine:
-            widest = max((result[at] for at in mine), key=BANDS.index)
-            for at in mine:
-                result[at] = widest
-    return Distances(by_at=distances, bands=result)
+    widest: Dict[Tuple[str, str], Fraction] = {}
+    for at, distance in distances.items():
+        column = owner[at]
+        widest[column] = max(widest.get(column, Fraction(0)), distance)
+    return Distances(by_at=distances, bands={at: _band(widest[owner[at]]) for at in distances})
 
 
 def place(document: Dict[str, Any], found: Distances) -> None:

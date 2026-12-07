@@ -351,19 +351,20 @@ def _document(sum_value=None, bins=None, count=1200):
     if sum_value is not None:
         column["metrics"]["sum"] = {"definition": "sum/1", "value": sum_value}
     if bins is not None:
-        column["metrics"]["quantiles"] = {"definition": "quantiles/1", "values": bins}
+        column["metrics"]["quantiles"] = {
+            "definition": "quantiles/1",
+            "values": dict(zip(("0.25", "0.5", "0.75"), bins, strict=False)),
+        }
     return {"tables": {"dues": {"columns": {"amount": column}}}}
 
 
-def _prepared(per_contributor=False):
-    scaled = frozenset({("dues", "amount")})
+def _prepared():
     return distorted.Prepared(
         plan=None,
         order=(),
         reads={},
         transforms=(),
-        per_contributor=scaled if per_contributor else frozenset(),
-        scaled=scaled,
+        scaled=frozenset({("dues", "amount")}),
     )
 
 
@@ -400,7 +401,8 @@ def test_a_band_is_the_distance_of_a_released_quantity_to_the_measured_one(
     at = "/tables/dues/columns/amount/metrics/sum"
     assert found.bands[at] == band
     assert found.by_at[at] == distance
-    assert found.bands["/tables/dues/columns/amount/metrics/count"] == "under2"
+    # one band for the column: a count carries the same
+    assert found.bands["/tables/dues/columns/amount/metrics/count"] == band
 
 
 def test_a_band_takes_the_largest_distance_over_a_statistics_quantities():
@@ -411,23 +413,145 @@ def test_a_band_takes_the_largest_distance_over_a_statistics_quantities():
     assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(1, 29)
 
 
-def test_a_statistic_of_another_shape_than_the_measured_one_is_the_farthest_band():
-    here = _released(None, _document(bins=["10", "20", "30"]))
-    found = distorted.bands(here, _document(bins=["10", "20"]), _prepared())
-    assert found.bands["/tables/dues/columns/amount/metrics/quantiles"] == "5andOver"
+def test_a_statistic_the_measured_profile_lacks_is_the_farthest_band():
     here = _released(None, _document(sum_value="5"))
-    found = distorted.bands(here, _document(), _prepared())
+    found = distorted.bands(here, {"tables": {"dues": {"columns": {"amount": {}}}}}, _prepared())
     assert found.bands["/tables/dues/columns/amount/metrics/sum"] == "5andOver"
 
 
-def test_a_per_contributor_column_has_one_band_on_every_entry():
+def test_a_quantity_withheld_on_either_side_adds_no_distance():
+    here = _released(None, _document(sum_value="150", bins=["10", "20", "30"]))
+    measured = _document(sum_value="150", bins=["10", "20"])
+    found = distorted.bands(here, measured, _prepared())
+    assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(0)
+    # a statistic withheld on the released side only is no distance either
+    withheld = _document(sum_value="150")
+    withheld["tables"]["dues"]["columns"]["amount"]["metrics"]["quantiles"] = {
+        "definition": "quantiles/1",
+        "status": "A",
+    }
+    found = distorted.bands(
+        _released(None, withheld), _document(sum_value="150", bins=["1", "2"]), _prepared()
+    )
+    assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(0)
+
+
+def test_the_quantiles_of_a_metric_are_compared_by_level():
+    here = _released(None, _document(bins=["450", "900"]))
+    measured = _document(bins=["500", "900"])
+    found = distorted.bands(here, measured, _prepared())
+    # 450 against 500 at level 0.25: 1/10, the farthest
+    assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(1, 10)
+
+
+def test_a_mean_is_compared_through_the_sum_of_each_published_group():
+    def mean(*sums):
+        return {
+            "tables": {
+                "dues": {
+                    "columns": {
+                        "amount": {
+                            "statistics": [
+                                {
+                                    "definition": "mean/1",
+                                    "groups": [
+                                        {"group": name, "k": 10, "status": "F", "Sx": value}
+                                        for name, value in zip("ab", sums, strict=False)
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+
+    here = mean("1100", "2000")
+    here["confidentiality"] = {
+        "sensitiveStatistics": [{"at": "/tables/dues/columns/amount/statistics/0", "columns": []}]
+    }
+    found = distorted.bands(here, mean("1000", "2000"), _prepared())
+    assert found.by_at["/tables/dues/columns/amount/statistics/0"] == Fraction(1, 10)
+    assert found.bands["/tables/dues/columns/amount/statistics/0"] == "5andOver"
+
+
+def test_a_scaled_column_has_one_band_on_every_entry():
     here = _released(None, _document(sum_value="150", bins=["10", "20"]))
     measured = _document(sum_value="100", bins=["10", "20"])
-    single = distorted.bands(here, measured, _prepared(per_contributor=True))
-    each = distorted.bands(here, measured, _prepared())
-    assert set(single.bands.values()) == {"5andOver"}
-    assert each.bands["/tables/dues/columns/amount/metrics/count"] == "under2"
-    assert each.by_at == single.by_at
+    found = distorted.bands(here, measured, _prepared())
+    assert set(found.bands.values()) == {"5andOver"}
+    assert found.bands["/tables/dues/columns/amount/metrics/count"] == "5andOver"
+    # the owner's distances stay each entry's own
+    assert found.by_at["/tables/dues/columns/amount/metrics/count"] == Fraction(0)
+    assert found.by_at["/tables/dues/columns/amount/metrics/sum"] == Fraction(1, 2)
+
+
+def _open_amount_contract():
+    """Dues whose amount is scaled and declares no range, so a mean of it is formed."""
+    built = contract(rules=("amount",))
+    built["exposes"][0]["contract"]["schema"][0].pop("validationRules")
+    return built
+
+
+def test_the_mean_of_a_scaled_column_has_the_distance_of_its_released_sum(tmp_path):
+    data = rows()
+    source = _gym.write(tmp_path, data)
+    moved = _gym.profile(_open_amount_contract(), source, release=DISTORTED)
+    plain = _gym.profile(_open_amount_contract(), source, release=conf.Release(("full",)))
+    at = "/tables/dues/columns/amount/statistics/0"
+    released = resolve(moved.document, at)
+    measured = resolve(plain.document, at)
+    assert released["definition"] == "mean/1"
+    # the hand-computed distance: the sums of the published group
+    here, there = released["groups"][0]["Sx"], measured["groups"][0]["Sx"]
+    expected = abs(Fraction(here) - Fraction(there)) / Fraction(there)
+    assert expected > 0
+    assert moved.distances.by_at[at] == expected
+    entries = {
+        each["at"]: each for each in moved.document["confidentiality"]["sensitiveStatistics"]
+    }
+    assert entries[at]["distortion"] == distorted._band(expected)
+
+
+def test_every_entry_of_a_scaled_column_holds_the_band_of_its_farthest_figure(tmp_path):
+    source = _gym.write(tmp_path, rows())
+    moved = _gym.profile(_open_amount_contract(), source, release=DISTORTED)
+    entries = [
+        each
+        for each in moved.document["confidentiality"]["sensitiveStatistics"]
+        if each["at"].startswith("/tables/dues/columns/amount/")
+    ]
+    farthest = max(moved.distances.by_at.values())
+    assert farthest >= Fraction(5, 100)
+    assert {each["distortion"] for each in entries} == {"5andOver"}
+
+
+def test_a_figure_of_a_small_integer_column_that_rounds_back_does_not_show_it_in_its_band(
+    tmp_path,
+):
+    built = contract(rules=("amount",))
+    column = built["exposes"][0]["contract"]["schema"][0]
+    column["type"] = "int"
+    column.pop("validationRules")
+    data = rows()
+    for n, each in enumerate(data):
+        each["amount"] = 1 + (n * 7) % 40
+    source = _gym.write(tmp_path, data)
+    moved = _gym.profile(built, source, release=DISTORTED)
+    plain = _gym.profile(built, source, release=conf.Release(("full",)))
+    entries = [
+        each
+        for each in moved.document["confidentiality"]["sensitiveStatistics"]
+        if each["at"].startswith("/tables/dues/columns/amount/")
+    ]
+    # some figure is published as it was measured, and none says so by a nearer band
+    same = [
+        each["at"]
+        for each in entries
+        if resolve(moved.document, each["at"]) == resolve(plain.document, each["at"])
+    ]
+    assert same
+    assert len({each["distortion"] for each in entries}) == 1
 
 
 def test_a_distance_is_written_as_an_exact_decimal_rounded_to_six_places():
