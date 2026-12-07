@@ -34,6 +34,8 @@ from typing import (
     Union,
 )
 
+from fluid_build.policy._common import list_at, mapping_at
+
 #: An exact number: a contribution is a whole number or a fraction.
 Exact = Union[int, Fraction]
 
@@ -204,9 +206,7 @@ def declared_keys(
         expose_id = expose.get("exposeId")
         if not isinstance(expose_id, str) or (wanted is not None and expose_id not in wanted):
             continue
-        policy = expose.get("policy")
-        privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
-        raw = privacy.get("contributorKey") if isinstance(privacy, Mapping) else None
+        raw = mapping_at(expose, "policy", "privacy").get("contributorKey")
         if raw is None:
             continue
         where = f"exposes[{expose_id}].policy.privacy.contributorKey"
@@ -217,11 +217,9 @@ def declared_keys(
             or len(set(raw)) != len(raw)
         ):
             raise HoldingRefused(f"{where} must list column names, each once")
-        body = expose.get("contract")
-        schema = body.get("schema") if isinstance(body, Mapping) else None
         declared = {
             entry["name"]
-            for entry in (schema if isinstance(schema, list) else ())
+            for entry in list_at(expose, "contract", "schema")
             if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
         }
         missing = [name for name in raw if name not in declared]

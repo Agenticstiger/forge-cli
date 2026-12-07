@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 
 def iter_exposes(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -27,3 +27,22 @@ def iter_exposes(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(value, list):
         return []
     return [entry for entry in value if isinstance(entry, dict)]
+
+
+def mapping_at(node: Any, *keys: str) -> Mapping[str, Any]:
+    """The mapping found by following *keys* from *node*, or an empty one.
+
+    A step that meets anything but a mapping, a key that is missing, and a result that is not a
+    mapping all give ``{}``, so a contract the schema pass has not yet vetted is read without a
+    guard at each level.
+    """
+    for key in keys:
+        node = node.get(key) if isinstance(node, Mapping) else None
+    return node if isinstance(node, Mapping) else {}
+
+
+def list_at(node: Any, *keys: str) -> List[Any]:
+    """The list found by following *keys* from *node*, or an empty one (see :func:`mapping_at`)."""
+    for key in keys:
+        node = node.get(key) if isinstance(node, Mapping) else None
+    return node if isinstance(node, list) else []

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from fluid_build.policy._common import iter_exposes
+from fluid_build.policy._common import iter_exposes, mapping_at
 
 __all__ = ["OPT_IN", "any_opt_in", "privacy"]
 
@@ -25,9 +25,7 @@ OPT_IN = "perturb"
 
 def privacy(expose: Mapping[str, Any]) -> Mapping[str, Any]:
     """The ``policy.privacy`` block of an expose, or an empty one if it is not a mapping."""
-    policy = expose.get("policy")
-    found = policy.get("privacy") if isinstance(policy, Mapping) else None
-    return found if isinstance(found, Mapping) else {}
+    return mapping_at(expose, "policy", "privacy")
 
 
 def any_opt_in(contract: Mapping[str, Any]) -> bool:

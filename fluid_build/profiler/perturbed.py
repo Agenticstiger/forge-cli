@@ -139,7 +139,7 @@ from fluid_build.distortion._keys import (
     SecretSource,
     read_key,
 )
-from fluid_build.policy._common import iter_exposes
+from fluid_build.policy._common import iter_exposes, list_at
 from fluid_build.profiler import confidentiality, disclosure, holding, references
 from fluid_build.profiler import review as review_file
 from fluid_build.profiler import sources as source_reader
@@ -282,11 +282,9 @@ def _source(perturbation: Mapping[str, Any], where: str) -> SecretSource:
 
 def _declared_columns(expose: Mapping[str, Any]) -> List[Tuple[str, Any]]:
     """The expose's declared columns as ``(name, type)``, in the contract's order."""
-    body = expose.get("contract")
-    schema = body.get("schema") if isinstance(body, Mapping) else None
     return [
         (str(entry["name"]), entry.get("type"))
-        for entry in (schema if isinstance(schema, list) else ())
+        for entry in list_at(expose, "contract", "schema")
         if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
     ]
 
