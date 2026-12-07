@@ -18,6 +18,7 @@ sharded; per-cell totals merge into one total per contributor with :func:`merge_
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from typing import (
     Any,
@@ -59,9 +60,28 @@ def rule_name(name: str) -> str:
     return name + SUFFIX
 
 
+def is_missing(part: Any) -> bool:
+    """Whether a key part is null, or a NaN (which equals nothing, itself included)."""
+    if part is None:
+        return True
+    if isinstance(part, float):
+        return part != part
+    if isinstance(part, Decimal):
+        return part.is_nan()
+    return False
+
+
+def is_scalar(part: Any) -> bool:
+    """Whether a key part is one value a contributor can be told apart by: not a list or a map."""
+    return not isinstance(part, (list, tuple, dict, set, frozenset))
+
+
 def owner_of(parts: Sequence[Any]) -> Key:
-    """The contributor of a record whose key columns hold *parts*."""
-    if any(part is None for part in parts):
+    """The contributor of a record whose key columns hold *parts*.
+
+    A null or NaN part makes the record one of the contributor ``None``: they cannot be told apart.
+    """
+    if any(is_missing(part) for part in parts):
         return None
     return tuple(parts)
 

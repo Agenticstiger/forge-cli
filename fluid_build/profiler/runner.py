@@ -1928,6 +1928,14 @@ def _held(
     """
     if not key:
         return read
+    for name in key:
+        for row_index, part in enumerate(read.values[name]):
+            if not holding.is_scalar(part):
+                # worded as the same value in a column without a key is refused, never the value
+                raise ReadRefused(
+                    f"column {name!r} row {row_index}: value class "
+                    f"'{type(part).__name__}' (FLX-5005)"
+                )
     owners = holding.Owners(
         expose_id, tuple(holding.owners_of([read.values[name] for name in key]))
     )
