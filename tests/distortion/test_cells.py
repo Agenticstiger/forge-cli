@@ -80,7 +80,7 @@ def _ck_with_sign(table: NoiseTable, positive: bool) -> int:
 
 
 def _sign_of(table: NoiseTable, keys: Sequence[int]) -> int:
-    uniform, _ = table.top_draw("", keys[0])
+    uniform, _ = table.top_draw("", keys[0], _cells.rule_text(RULE))
     return -1 if Fraction(uniform, 2**64) < negative_share(RULE, table) else 1
 
 
@@ -168,6 +168,25 @@ def test_table_lookups_use_the_top_twelve_bits(table_a: NoiseTable) -> None:
     assert table_a.top_draw("hill", 9) != (uniform, magnitude)
     assert table_a.top_draw("harbor", 3) != (uniform, magnitude)
     assert table_a.mean_magnitude == sum(abs(each) for each in table_a.rows) / TABLE_ROWS
+
+
+def test_a_dominated_cells_draw_is_keyed_on_the_rule(table_a: NoiseTable) -> None:
+    other = DisclosureRule(**{**RULE.__dict__, "p_ratio": "0.12"})
+    assert _cells.rule_text(RULE) != _cells.rule_text(other)
+    assert table_a.top_draw("g", 9, _cells.rule_text(RULE)) != table_a.top_draw(
+        "g", 9, _cells.rule_text(other)
+    )
+    totals = [Fraction(950), Fraction(14)] + [Fraction(9)] * 9
+    agree = 0
+    for seed in range(64):
+        keys = _keys(11, seed)
+        one = perturb_cell(totals, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+        again = perturb_cell(totals, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+        two = perturb_cell(totals, table_a, 0, other, DEFAULT_BASE, 2, keys, "g")
+        assert one.sign != 0 and one == again
+        agree += one.sign == two.sign
+    # the signs of two releases under two rules are two draws, not one
+    assert 0 < agree < 64
 
 
 # 4. consistency

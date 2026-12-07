@@ -188,15 +188,20 @@ class NoiseTable:
     def row(self, ck: int) -> Fraction:
         return self.rows[(ck & _MASK) >> _ROW_SHIFT]
 
-    def top_draw(self, identity: str, largest_key: int) -> Tuple[int, Fraction]:
-        """The draws of a dominated cell, from its identity and the key of its largest unit.
+    def top_draw(
+        self, identity: str, largest_key: int, rule_text: str = ""
+    ) -> Tuple[int, Fraction]:
+        """The draws of a dominated cell, from its identity, its largest unit and the rule.
 
         A 64-bit uniform for the sign and the magnitude of one row, from one keyed derivation.
-        The identity is the text of the cell's group under its grouping (empty for the one cell
-        of the whole records), so that two cells that share their largest unit do not share a
-        draw, and no other unit of the cell moves it.
+        The identity is the group's own text under the grouping the release names (empty for the
+        one cell of the whole records), so that two cells that share their largest unit do not
+        share a draw, and no other unit of the cell moves it. ``rule_text`` is the output rule's
+        dominance and p-ratio (:func:`rule_text`): two releases under different rules draw
+        afresh, so the noise of one does not repeat in the other's, and the difference of the
+        two does not give the cell's total.
         """
-        block = self._key.derive("cell-top", identity, str(largest_key))
+        block = self._key.derive("cell-top", identity, str(largest_key), rule_text)
         uniform = int.from_bytes(block[:8], "big")
         pick = int.from_bytes(block[8:16], "big")
         return uniform, abs(self.rows[pick >> _ROW_SHIFT])
@@ -284,6 +289,11 @@ def negative_share(rule: DisclosureRule, table: NoiseTable) -> Fraction:
     return positive / (positive + negative)
 
 
+def rule_text(rule: DisclosureRule) -> str:
+    """The parameters of the rule that set a dominated cell's noise, as one canonical text."""
+    return f"{rule.p}|{rule.k}|{rule.dominance_n}"
+
+
 def perturb_cell(
     unit_totals: Sequence[Number],
     table: NoiseTable,
@@ -318,7 +328,7 @@ def perturb_cell(
     if not has_room(rule):
         return _withheld(AUDIT_FAILED)
     ranked = sorted(zip(totals, unit_keys, strict=True), reverse=True)
-    uniform, magnitude = table.top_draw(identity, ranked[0][1])
+    uniform, magnitude = table.top_draw(identity, ranked[0][1], rule_text(rule))
     sign = -1 if Fraction(uniform, 2**64) < negative_share(rule, table) else 1
     constant = negative_constant(rule) if sign < 0 else C_POS
     noise = sign * rule.p * x1 * (constant + DOMINATED_SPREAD * magnitude)
