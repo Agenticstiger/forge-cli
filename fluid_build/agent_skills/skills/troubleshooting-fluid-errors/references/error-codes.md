@@ -201,6 +201,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_AGENT_POLICY` | Change exposes[].policy.agentPolicy as the message says: the models and use cases it allows or denies must not contradict each other. | cli/validate.html |
 | `ERR_CONTRACT_PRODUCT_TYPE_INCONSISTENT` | Make metadata.productType and metadata.layer agree: SDP with Bronze, ADP with Silver, CDP with Gold (or set only one of them). | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_ID` | Give each output port its own contract id: change or delete the exposes[].contract.id the message names. | cli/validate.html |
+| `ERR_CONTRACT_DUPLICATE_BUILD_ID` | Give each build its own id: rename the later build the message names (the id names the build's run state, its result table and its schedule task). | cli/validate.html |
 | `ERR_CONTRACT_COMPOSITION_VIOLATION` | Consume only products of a type this product accepts: SDP takes none, ADP takes SDP and ADP, CDP takes SDP, ADP and CDP. Or correct this product's metadata.productType if it was set wrong. | cli/validate.html |
 | `ERR_CONTRACT_ICEBERG_SINK` | Fix the streaming Iceberg sink field the message names; the message gives the value or the variable it needs. | cli/validate.html |
 | `ERR_CONTRACT_SECRET_REF` | Write the secretRef in its scheme's form (the message gives it), or have the operator allow it: the message names the setting (FLUID_SECRET_SCHEMES, FLUID_SECRET_PREFIXES or FLUID_ACQUISITION_SECRET_REF_ALLOWLIST). | cli/validate.html |

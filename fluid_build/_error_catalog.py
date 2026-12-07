@@ -1543,6 +1543,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_duplicate_build_id": (
+        [
+            "Give each build its own id: rename the later build the message names (the id "
+            + "names the build's run state, its result table and its schedule task)",
+        ],
+        "validate",
+    ),
     "contract_composition_violation": (
         [
             "Consume only products of a type this product accepts: SDP takes none, ADP "
@@ -1861,6 +1868,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_duplicate_id": (
         "exposes:\n- exposeId: orders_raw\n  contract:\n    id: sales.orders_raw.orders_raw\n"
     ),
+    "contract_duplicate_build_id": _BUILD,
     "contract_composition_violation": (
         "metadata:\n  productType: ADP\n  layer: Silver\n"
         "consumes:\n- productId: sales.orders_raw\n  exposeId: orders_raw\n"

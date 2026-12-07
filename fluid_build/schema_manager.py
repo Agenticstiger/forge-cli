@@ -1111,6 +1111,9 @@ class FluidSchemaManager:
                 is_valid = self._validate_with_jsonschema(contract, schema, result, locate)
                 if is_valid:
                     is_valid = self._validate_managed_streaming(contract, result)
+                # Read apart from the schema's verdict: it looks at the ids only and skips every
+                # other shape, so a contract with this and another problem reports both in one run.
+                is_valid = self._validate_unique_build_ids(contract, result) and is_valid
             else:
                 # Fallback to a minimal required-field check only when the
                 # jsonschema library is unavailable (jsonschema is a hard
@@ -1180,6 +1183,42 @@ class FluidSchemaManager:
                 message,
                 event="contract_managed_flink",
                 pointer=message_pointer(message.removeprefix("Managed Flink: "), contract),
+            )
+        return len(result.errors) == before
+
+    def _validate_unique_build_ids(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """A ``builds[].id`` used twice: an error at each later use, naming the first.
+
+        The id names a build's run state, its result table and its schedule task, so the second
+        build would replace the first's output, or stop a later stage on a message that never
+        names the id. JSON Schema cannot say "unique on one key" (``uniqueItems`` compares whole
+        items), so the rule is here, in the whole-contract checks that validate, plan and apply
+        all run. The pointer is the later entry's, as Kubernetes' validation reports a
+        duplicate list item (``spec.ports[1].name: Duplicate value``), and the message names
+        the earlier one, as actionlint does ("previously defined at"). Only a non-empty string
+        id is compared: the schema reports every other shape.
+        """
+        builds = contract.get("builds")
+        if not isinstance(builds, list):
+            return True
+        before = len(result.errors)
+        first: Dict[str, int] = {}
+        for position, build in enumerate(builds):
+            build_id = build.get("id") if isinstance(build, dict) else None
+            if not isinstance(build_id, str) or not build_id:
+                continue
+            if build_id not in first:
+                first[build_id] = position
+                continue
+            result.add_error(
+                f"builds[{position}].id: the build id {build_id!r} is already used by "
+                f"builds[{first[build_id]}]. The id names a build's run state, its result table "
+                "and its schedule task, so the second build would replace the first one's "
+                "output. Give each build its own id.",
+                event="contract_duplicate_build_id",
+                pointer=json_pointer(["builds", position, "id"]),
             )
         return len(result.errors) == before
 

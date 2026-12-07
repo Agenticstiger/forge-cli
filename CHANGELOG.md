@@ -184,6 +184,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output, and `fluid apply --mode reconcile` and `--mode maintain`, which write no file, are
   not stopped. Upgrade note: a contract that relied on the silent file must set `format: parquet`
   (the file it got before) or move the table to a Spark build.
+- **A repeated `builds[].id` is an error at default validate.** Two builds sharing an id passed
+  `fluid validate`, even under `--strict`, and a later stage then stopped on a message that never
+  named the id (`planner_failed`, a dependency cycle), or one build's result replaced the other's:
+  the id names a build's run state, its result table and its schedule task. The shared
+  whole-contract check now reports each later use as an error at `builds[N].id`, naming the first
+  entry, so validate, plan and apply all stop with the same message. Upgrade note: an overlay
+  merged by position (a contract older than 0.7.6) whose patch names another entry's id renames
+  that entry, which can leave two builds with one id; that contract now fails validate beside the
+  existing `overlay_patch_retargeted` warning. Merge builds by id (`fluidVersion: 0.7.6` or later)
+  or put the overlay's entries in the base's order.
 
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`
