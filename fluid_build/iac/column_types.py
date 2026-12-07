@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from ..policy._common import list_at
 from .base import UnsupportedBindingError
 
 EXACT = "exact"
@@ -97,15 +98,12 @@ def split_type(raw: Any) -> Tuple[str, str]:
 def exposes_of(contract: Any) -> List[Any]:
     """The contract's ``exposes`` when it is a list, else none: a schema-invalid contract
     is the schema check's to report, and the type gate skips what it cannot read."""
-    exposes = contract.get("exposes") if isinstance(contract, Mapping) else None
-    return exposes if isinstance(exposes, list) else []
+    return list_at(contract, "exposes")
 
 
 def schema_of(exposure: Mapping[str, Any]) -> List[Any]:
     """The expose's ``contract.schema`` columns when they are a list, else none."""
-    section = exposure.get("contract")
-    schema = section.get("schema") if isinstance(section, Mapping) else None
-    return schema if isinstance(schema, list) else []
+    return list_at(exposure, "contract", "schema")
 
 
 def outcome_of(
