@@ -122,6 +122,26 @@ class TestPermutation:
     def test_two_keys_give_different_permutations(self):
         assert d.permutation(KEY, "tier", self.LEVELS) != d.permutation(OTHER, "tier", self.LEVELS)
 
+    def test_a_draw_is_never_the_identity(self):
+        # Two levels would draw the identity half the time: take the next draw instead.
+        levels = ("fiction", "garden")
+        for n in range(200):
+            mapping = d.permutation(KEY, f"family_{n}", levels)
+            assert mapping != {level: level for level in levels}, n
+        for n in range(200):
+            mapping = d.permutation(KEY, f"family_{n}", ("fiction", "garden", "travel"))
+            assert any(k != v for k, v in mapping.items()), n
+
+    def test_an_identity_draw_is_replaced_by_the_next_deterministic_draw(self):
+        levels = ("fiction", "garden")
+        first = [d.permutation(KEY, f"family_{n}", levels) for n in range(50)]
+        assert first == [d.permutation(KEY, f"family_{n}", levels) for n in range(50)]
+        assert all(sorted(m.values()) == sorted(levels) for m in first)
+
+    def test_a_single_level_cannot_be_permuted(self):
+        with pytest.raises(ValueError):
+            d.permutation(KEY, "tier", ("only",))
+
     def test_duplicate_levels_are_refused(self):
         with pytest.raises(ValueError):
             d.permutation(KEY, "tier", ("a", "a", "b"))

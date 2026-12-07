@@ -277,3 +277,21 @@ def test_two_well_typed_streams_land(tmp_path):
     contract = _two_streams(tmp_path, "DECIMAL(10,2)")
     rc, record, _ = _run(tmp_path, contract)
     assert rc == 0, record
+
+
+def test_a_permuted_column_never_lands_as_it_was(tmp_path):
+    # The fixture product drew the identity for ``shelf`` before a draw was refused as one.
+    rc, record, _ = _run(tmp_path, _contract(tmp_path, RULES))
+    assert rc == 0, record
+    rows, _ = _landed(tmp_path)
+    assert [r[4] for r in rows] != [r[4] for r in LOANS]
+
+
+def test_a_permute_column_with_a_single_level_refuses_and_records_nothing_applied(tmp_path):
+    contract = _contract(tmp_path, [{"column": "shelf", "strategy": "permute"}])
+    schema = contract["exposes"][0]["contract"]["schema"]
+    schema[4]["validationRules"] = [{"type": "enum", "constraint": "fiction"}]
+    rc, record, _ = _run(tmp_path, contract)
+    assert rc != 0
+    assert not (tmp_path / "out" / "loans.parquet").exists()
+    assert "applied" not in json.dumps(record.get("facets", {}).get("masking", {}))

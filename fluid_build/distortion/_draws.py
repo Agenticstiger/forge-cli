@@ -141,13 +141,34 @@ def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+#: Draws tried before a permutation is given up on; a uniform draw is the identity with
+#: probability 1/k! (one half for two levels), so a few suffice and the bound is never reached.
+_PERMUTATION_DRAWS = 256
+
+
 def permutation(key: DistortionKey, family: str, levels: Sequence[str]) -> Dict[str, str]:
-    """``{level: the level it becomes}`` over the declared levels of ``family``."""
+    """``{level: the level it becomes}`` over the declared levels of ``family``.
+
+    Never the identity: a draw that leaves every level where it was is replaced by the next
+    deterministic draw, so a permuted column never lands as it was. One level has no other
+    permutation and is refused.
+    """
     canonical = sorted({_nfc(str(level)) for level in levels})
     if len(canonical) != len(levels):
         raise ValueError("a permutation's levels must be distinct (after NFC)")
-    keyed = sorted(canonical, key=lambda level: (key.derive("permute/level", family, level), level))
-    return dict(zip(canonical, keyed, strict=True))
+    if len(canonical) < 2:
+        raise ValueError("a permutation needs at least two levels")
+    for attempt in range(_PERMUTATION_DRAWS):
+        # The first draw keeps the parts it always had; a retry adds its number.
+        extra = () if attempt == 0 else (str(attempt),)
+        keyed = sorted(
+            canonical,
+            key=lambda level: (key.derive("permute/level", family, level, *extra), level),
+        )
+        mapping = dict(zip(canonical, keyed, strict=True))
+        if any(src != dst for src, dst in mapping.items()):
+            return mapping
+    raise ValueError("no permutation other than the identity was drawn")
 
 
 __all__ = [
