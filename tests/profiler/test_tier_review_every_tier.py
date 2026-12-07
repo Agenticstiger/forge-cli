@@ -163,7 +163,7 @@ def test_a_distorted_review_keeps_its_content(workspace):
     assert _run("--tier", "distorted", "--out", "p.json") == 0
     body, found = _distances(workspace / "p.inside-review.json")
     assert found
-    assert all(at.startswith("/tables/dues/columns/amount/") for at in found)
+    assert any(at.startswith("/tables/dues/columns/amount/") for at in found)
     assert set(body) == {"insideOnly", "profileDigest", "distances"}
 
 
@@ -306,3 +306,18 @@ def test_a_distorted_profile_measures_its_counts_exactly_as_every_other_tier_doe
     assert Fraction(found["coarse"][count]) > 0
     assert Fraction(found["distorted"][count]) > 0
     assert found["distorted"][count] == found["coarse"][count]
+
+
+@pytest.mark.parametrize("tier", ["coarse", "distorted", "coarse,distorted"])
+def test_every_tier_lists_each_released_sensitive_statistic(workspace, tier):
+    _gym.write(workspace, rows(1203))
+    assert _run("--tier", tier, "--out", "p.json") == 0
+    _, found = _distances(workspace / "p.inside-review.json")
+    released = json.loads((workspace / "p.json").read_text())
+    listed = []
+    for entry in released["confidentiality"]["sensitiveStatistics"]:
+        node = review.resolve(released, entry["at"])
+        if node is not None and review.is_released(node):
+            listed.append(entry["at"])
+    assert listed
+    assert [at for at in listed if at not in found] == []

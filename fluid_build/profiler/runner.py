@@ -1350,9 +1350,9 @@ def profile_exposes(
                 fractional_bits, bundles, request, row_floor, strict,
             ),  # fmt: skip
         )
-        # a distorted release alone lists what it distorts, as before; with a coarse tier the
-        # counts of every statistic it releases are listed too
-        listed = sorted({*found.by_at, *counts} if release.coarse else found.by_at)
+        # what the release distorts, and the counts of every statistic it releases, as on every
+        # other tier
+        listed = sorted({*found.by_at, *counts})
         merged = {
             at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
         }
