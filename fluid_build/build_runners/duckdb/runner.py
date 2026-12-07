@@ -2247,6 +2247,26 @@ def _persist_cursor_after_run(
     return True
 
 
+def _check_dlq_rows_distort(
+    con: Any,
+    masker: "LandingMasker",
+    sel: str,
+    stream: str,
+    quality_gates: Any,
+) -> None:
+    """Treat the rows the gates would route to the dead-letter file before the first COPY, so
+    a row that cannot be distorted fails the run while nothing is written. The rows are read
+    in chunks and dropped; the engine's own refusal reaches the caller."""
+    good_where, bad_where, _reasons = _build_quality_predicates(quality_gates)
+    if not good_where:
+        return
+    bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
+    columns = masker.landed_columns(con, sel, stream)
+    cursor = con.execute(masker.projection(bad_sel, columns, con))
+    while cursor.fetchmany(1000):
+        pass
+
+
 def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
     """The build's ``policy.privacy.masking`` as a :class:`LandingMasker`, or None.
 
@@ -2408,6 +2428,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     except Exception:  # noqa: BLE001 - the stream's own run reports it
                         continue
                     masker.check_before_landing(con, described_sel, stream)
+                    if masker.has_distortion:
+                        _check_dlq_rows_distort(con, masker, described_sel, stream, quality_gates)
             except MaskingPolicyError as exc:
                 return _refused_run(ctx, streams_to_run, started_at, t_start, f"masking: {exc}")
             except Exception as exc:  # noqa: BLE001 - the engine's text can hold a value

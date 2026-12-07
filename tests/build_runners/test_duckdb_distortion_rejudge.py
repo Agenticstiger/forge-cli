@@ -57,3 +57,14 @@ class TestCopiesThatDoNotMove:
         assert rc != 0
         assert "members.member_joined" in T._run_text(record)
         assert T._landed(tmp_path) == []
+
+
+class TestDeadLetterRowRefusesBeforeAnyWrite:
+    def test_a_row_that_cannot_be_distorted_leaves_no_file_of_the_good_rows(self, tmp_path):
+        rows = [(1, "fiction", 7), (2, "garden", 3), (3, "unlisted", None)]
+        contract = T.TestNoLostRowAndNoEngineText()._gated(tmp_path, rows)
+        rc, record = T._run(tmp_path, contract)
+        assert rc != 0
+        assert T._landed(tmp_path) == []
+        assert not list((tmp_path / "out").rglob("*.parquet"))
+        assert "unlisted" not in T._run_text(record)
