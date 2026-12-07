@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calendar patterns (month ends, business days) reveal a `shift` offset, and level frequencies
   invert a `permute`. A `policy.privacy.contributorKey` and a wider band make them stronger. The
   schema descriptions say so, and `fluid validate` warns once for each expose that carries one.
+  The `masking` schema description and the MCP output-port gateway's docstring now say what the
+  code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
+  and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
+  data; the gateway drops every column a masking rule names, whatever its strategy.
 
 ### Security
 
