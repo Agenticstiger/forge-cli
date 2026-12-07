@@ -2407,7 +2407,7 @@ def test_the_audit_receives_the_noise_tables_own_span(tmp_path, monkeypatch):
     assert own != (Fraction(_cells.DEFAULT_HOLE), Fraction(1))
 
 
-# -- the mutants of the verifier: what each of these tests pins --------------------------------------
+# -- what each of these tests pins -----------------------------------------------------------------
 
 
 def test_a_plain_cell_moves_by_the_contracts_base_share(tmp_path, monkeypatch):

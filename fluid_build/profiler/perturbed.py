@@ -56,13 +56,17 @@ never states one. It does so whenever:
 No draw is made again after one fails.
 
 **Limits.** Profiles of the column from before the opt-in combine with later ones: publish one or
-the other, and do not change ``perturbation.groupBy`` between profiles of one source (every
-expose over the binding an opted-in expose names, or over the source a run reads for it, those a
-run does not profile too, and those another run profiles alone, must opt in with the same
-grouping, contributor key, secret, base share and sensitive columns with their scales, or the
-contract is refused by ``fluid validate`` and the profile before any record is read). One contract
-is held to it, not the world: another contract, or a copy of the records in another file, that
-reads the same data without the opt-in is not seen, and publishes the exact sum. Bindings are
+the other, and do not change ``perturbation.groupBy`` between profiles of one source. Every expose
+over one binding is held to one treatment, column by column: for each sensitive number column an
+opted-in expose perturbs, every expose that declares the column (those a run does not profile too,
+and those another run profiles alone) must opt in with the same grouping, contributor key, secret,
+base share, scale for that column and sensitive columns that are not numbers, or ``fluid validate``
+and the profile refuse the contract before any record is read. That link is made by the binding
+the contract names. The source a run reads links exposes only within that run: an expose bound to
+a dataset of its own is not linked to another run's file, even when an opted-in expose was read
+from it. One contract is held to it, not the world: another contract, or a copy of the records in
+another file, that reads the same data without the opt-in is not seen, and publishes the exact
+sum. Bindings are
 compared by the dataset they name, not by how they spell it (:mod:`fluid_build._dataset_names`):
 ``s3``, ``s3a`` and ``s3n`` are one store, a bucket and a path are the URL they make, the bucket is
 part of the dataset, identifiers fold as their engine folds them, and the format and platform
@@ -373,13 +377,16 @@ def prepare(
 
     *rule* is the output rule the profile applies: one with a dominance share or a p-ratio of 0,
     or that leaves no room for the noise of a dominated cell, is refused for an opt-in. *sources*
-    gives each expose's source and table as the profile reads them (the contract's binding
-    location when an expose is not named there; a relative path is read against *cwd*). One
-    source is one treatment: every expose of the contract over a source that an opted-in expose
-    reads, those the run does not profile too, must opt in and agree on the grouping, the
-    contributor key, the place of the secret, the base share, and the sensitive number columns
-    with their scales. An expose that writes the column's sum plainly beside a released one would
-    give back what the noise hides.
+    gives each expose's source and table as the profile reads them (a relative path is read
+    against *cwd*). Exposes are linked as one source by the binding the contract names, and, within
+    this run, by the source the run reads for each. Every expose of the contract over a source
+    that an opted-in expose reads, those the run does not profile too, is held to it column by
+    column: for each sensitive number column the opted-in expose perturbs, every expose that
+    declares the column must opt in and agree on the grouping, the contributor key, the place of
+    the secret, the base share, the column's scale and the sensitive columns that are not numbers.
+    An expose that does not declare the column writes no sum of it and is not compared, and nor
+    is an expose that declares only sensitive columns that are not numbers. An expose that writes
+    the column's sum plainly beside a released one would give back what the noise hides.
 
     Every refusal is of the contract and the environment alone: nothing has been read. The
     secret is read once for each distinct place it is named (the environment variable or the
@@ -694,9 +701,10 @@ def check_contract(
     """Refuse a contract whose exposes over one binding are not treated alike.
 
     A property of the contract, read from the bindings it names and nothing else: whichever run
-    or extract a figure comes from. If an expose opts in, every other expose over the same
-    binding that declares one of its sensitive number columns must opt in with the same
-    treatment, or it would write the sum exactly beside a perturbed one. Nothing is read.
+    or extract a figure comes from. For each sensitive number column an opted-in expose
+    perturbs, every other expose over the same binding that declares it must opt in with the
+    same treatment of it, or it would write the sum exactly beside a perturbed one. Nothing is
+    read.
     """
     if not _any_opt_in(contract):
         return
