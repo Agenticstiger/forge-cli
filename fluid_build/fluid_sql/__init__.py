@@ -17,11 +17,18 @@ to this module, is the conformance suite that forge-cli and flux-expr/2 both run
   runs (§2.8; one of :data:`DIALECTS`, :func:`render_duckdb` for DuckDB), and
   :func:`render_cel` the CEL a Confluent data-contract rule runs (refusing what has
   no exact form).
+- :func:`compile_rules` compiles a contract's rules about valid data into the SQL that
+  counts each rule's covered and violating rows, and :func:`judge_rules` runs them on a
+  DB-API connection the caller holds and says whether each rule's band holds.
 
-Standard library only, and never imported by ``fluid --help``.
+Standard library only, and never imported by ``fluid --help``. The two rules functions
+live in :mod:`fluid_build.data_rules` and load on first use (PEP 562), so importing the
+language alone does not load the rules compiler.
 """
 
 from __future__ import annotations
+
+from typing import Any, List
 
 from ._canonical import canonical, quote_name, quote_string
 from ._checker import (
@@ -59,7 +66,31 @@ from ._render import (
 from ._render_cel import CelUntranslatable, render_cel
 from ._types import AS_OF, BY_ENTITY, Column, ColumnType, Link, Model, SqlType, column_type
 
+#: Names this package serves from :mod:`fluid_build.data_rules` on first access.
+_RULES = {
+    "compile_rules": "fluid_build.data_rules._compile",
+    "judge_rules": "fluid_build.data_rules._judge",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _RULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> List[str]:
+    return sorted(set(globals()) | set(_RULES))
+
+
 __all__ = [
+    "compile_rules",
+    "judge_rules",
     "as_of_columns",
     "as_of_condition",
     "as_of_nonempty",

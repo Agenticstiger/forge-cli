@@ -56,3 +56,47 @@ ignore_imports =
     # openlineage: imported inside the emit helpers, so it loads only when a
     # build runner actually emits a lineage event.
     fluid_build.build_runners._lineage -> openlineage
+
+[importlinter:contract:rules-api-standard-library]
+name = the FLUID SQL/1 language and the rules API import the standard library only
+type = forbidden
+# The language (fluid_sql) and the rules compiler and judge it serves (PEP 562, on first
+# access) are reached by programs that render or judge data rules without the command line.
+# Every third party forge installs is forbidden here, directly or through any chain, and so
+# are the forge packages that would pull one in. The dbt writer (data_rules._dbt, Jinja) is
+# not on this path. tests/fluid_sql/test_light_import.py audits the same rule at run time,
+# where this file cannot see modules a package __init__ loads.
+source_modules =
+    fluid_build.fluid_sql
+    fluid_build.data_rules._compile
+    fluid_build.data_rules._judge
+forbidden_modules =
+    yaml
+    click
+    jsonschema
+    rfc8785
+    rich
+    pydantic
+    jinja2
+    httpx
+    h11
+    packaging
+    dotenv
+    cryptography
+    keyring
+    pydantic_settings
+    sqlglot
+    open_data_contract_standard
+    readchar
+    anyio
+    duckdb
+    fluid_build.cli
+    fluid_build.copilot
+    fluid_build.schema_manager
+    fluid_build._error_catalog
+    fluid_build.build_runners
+    fluid_build.engines
+    fluid_build.exporters
+    fluid_build.iac
+    fluid_build.data_rules._dbt
+    fluid_build.util.dbt_jinja

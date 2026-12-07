@@ -33,7 +33,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 from fluid_build import fluid_sql as fs
 
 from ..util.dbt_jinja import GeneratedMapping, jinja_literal, jinja_text
-from ._compile import EXECUTABLE, Band, Rule, _literal, _Refused, compile_rules
+from ._compile import EXECUTABLE, Band, Rule, _Refused, compile_rules
+from ._judge import holds_sql
 
 #: dbt adapter type (``target.type``) -> the FLUID SQL/1 dialect its SQL is written in.
 ADAPTERS: Dict[str, str] = {
@@ -79,13 +80,6 @@ where not ({{ band }})
 {% endtest %}
 """
 
-_OPERATORS = {
-    "mustBe": "=",
-    "mustBeLessThan": "<",
-    "mustBeLessOrEqualTo": "<=",
-    "mustBeGreaterThan": ">",
-    "mustBeGreaterOrEqualTo": ">=",
-}
 _SEVERITY = {"error": "error", "warning": "warn", "info": "warn"}
 _UNSAFE = re.compile(r"[^A-Za-z0-9_]+")
 _NUL = chr(0)
@@ -107,35 +101,6 @@ class Skipped:
     expose: str
     reason: str
     adapters: Tuple[str, ...] = ()
-
-
-def holds_sql(dialect: str, band: Band) -> str:
-    """The predicate over ``covered`` and ``violating`` that holds when they meet ``band``,
-    compared exactly (RFC 1.4)."""
-    q = lambda name: fs.sql_name(dialect, name)  # noqa: E731
-    covered, violating = q("covered"), q("violating")
-
-    def number(value: Any) -> str:
-        return fs.number_literal(dialect, _literal(value))
-
-    def compare(left: str, value: Any, scaled: bool) -> List[str]:
-        def side(v: Any) -> str:
-            return f"{number(v)} * {covered}" if scaled else number(v)
-
-        if band.operator == "mustBeBetween":
-            if not isinstance(value, list) or len(value) != 2:
-                raise _Refused("mustBeBetween takes [lo, hi]")
-            return [f"{left} >= {side(value[0])}", f"{left} <= {side(value[1])}"]
-        op = _OPERATORS.get(band.operator)
-        if op is None:
-            raise _Refused(f"{band.operator} is not a band operator")
-        return [f"{left} {op} {side(value)}"]
-
-    if band.unit != "percent":
-        return " AND ".join(compare(violating, band.value, False))
-    empty = " AND ".join(compare("0", band.value, False))
-    shared = " AND ".join(compare(f"100 * {violating}", band.value, True))
-    return f"(({covered} = 0 AND {empty}) OR ({covered} > 0 AND {shared}))"
 
 
 def _jinja_sql(sql: str, refs: List[str]) -> str:

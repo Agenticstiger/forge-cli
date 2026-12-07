@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version`; otherwise it stays in the round-trip bucket, which an edited root `version` wins
   over. `get_contract_version` now returns this version (or `None`), and the schema version
   moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
+- **A program can judge a contract's rules about valid data on its own connection.**
+  `fluid_build.fluid_sql.compile_rules(contract, dialect=None)` compiles every rule into the SQL
+  that counts its covered and violating rows, and `judge_rules(connection, contract,
+  dialect=None)` runs the executable ones on a DB-API connection the caller holds and returns
+  `{rule id: {"covered", "violating", "holds"}}`, with the band compared exactly, as the
+  generated dbt tests do. Forge imports no database driver for it. `import fluid_build.fluid_sql`
+  and both functions load the standard library only (PyYAML now loads when the build manifest
+  is first read), and an import contract keeps it that way.
 
 ### Changed
 
