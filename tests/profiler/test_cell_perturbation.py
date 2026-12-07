@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pytest
 
 from fluid_build.distortion import _cells
+from fluid_build.distortion._keys import SecretSource, read_key
 from fluid_build.profiler import (
     _stats,
     calendars,
@@ -943,14 +944,28 @@ def test_a_scale_past_the_cap_is_refused_before_reading_and_at_once(
     assert time.perf_counter() - started < 2
 
 
-@pytest.mark.parametrize("type_name", ["decimal"])
-def test_a_sensitive_number_with_no_stated_scale_is_named_and_left_as_it_is(tmp_path, type_name):
-    rows = dues()
-    plain = profile(tmp_path, rows, contract(perturb=False, amount_type=type_name), bundle=False)
-    result = profile(tmp_path, rows, contract(amount_type=type_name), bundle=False)
-    assert result.document["tables"] == plain.document["tables"]
-    assert not perturbed_entries(result)
-    assert result.not_measured == (("dues.amount cell perturbation", perturbed._NO_SCALE),)
+@pytest.mark.parametrize("type_name", ["decimal", "numeric", "double", "float", "real"])
+def test_a_sensitive_number_with_no_stated_scale_is_refused_before_reading(
+    tmp_path, no_reading, type_name
+):
+    refused = _refused(tmp_path, contract(amount_type=type_name))
+    assert refused.event == "profile_perturbation_invalid"
+    assert "amount" in str(refused) and "scale" in str(refused)
+    assert refused.context["read"].startswith("nothing")
+    assert not re.search(r"\d", str(refused)) and not _BANNED.search(str(refused))
+
+
+def test_a_sensitive_column_that_is_not_a_number_needs_no_scale():
+    built = contract()
+    built["exposes"][0]["contract"]["schema"][2]["sensitivity"] = "confidential"
+    found = perturbed.prepare(
+        built,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount", "club"})},
+        sources={EXPOSE: ("d.ndjson", None)},
+    )
+    assert found[EXPOSE].scales == {"amount": 2}
 
 
 def test_a_binned_sum_the_checks_withheld_is_not_replaced_by_a_noisy_one(tmp_path):
@@ -1508,3 +1523,195 @@ def test_two_exposes_over_one_source_that_differ_in_the_key_or_the_secret_are_re
     # another source is another release: nothing to compare
     apart = {EXPOSE: ("d.ndjson", None), "dues_two": ("e.ndjson", None)}
     perturbed.prepare(_two_exposes(("term",)), [EXPOSE, "dues_two"], keys, sensitive, sources=apart)
+
+
+# -- one source, one treatment ---------------------------------------------------------------------
+
+
+def _suppress(expose: Dict[str, Any]) -> None:
+    expose["policy"]["privacy"].pop("perturbation")
+    expose["policy"]["privacy"]["sensitiveSums"] = "suppress"
+
+
+def _absent(expose: Dict[str, Any]) -> None:
+    expose["policy"]["privacy"].pop("perturbation")
+    expose["policy"]["privacy"].pop("sensitiveSums")
+
+
+def _not_sensitive(expose: Dict[str, Any]) -> None:
+    expose["contract"]["schema"][0].pop("sensitivity")
+
+
+def _other_scale(expose: Dict[str, Any]) -> None:
+    expose["contract"]["schema"][0]["type"] = "decimal(12,4)"
+
+
+def _other_base(expose: Dict[str, Any]) -> None:
+    expose["policy"]["privacy"]["perturbation"]["basePercent"] = 20
+
+
+def _unscaled(expose: Dict[str, Any]) -> None:
+    expose["contract"]["schema"][0]["type"] = "decimal"
+
+
+_TWINS = [
+    pytest.param(_suppress, id="suppress"),
+    pytest.param(_absent, id="no-opt-in"),
+    pytest.param(_not_sensitive, id="not-sensitive"),
+    pytest.param(_other_scale, id="other-scale"),
+    pytest.param(_unscaled, id="unscaled"),
+    pytest.param(_other_base, id="other-base"),
+]
+
+
+def _with_twin(change: Any) -> Dict[str, Any]:
+    built = contract()
+    second = json.loads(json.dumps(built["exposes"][0]))
+    second["exposeId"] = "dues_two"
+    change(second)
+    built["exposes"].append(second)
+    return built
+
+
+def _refuses_one_source_two_ways(refused: ProfileError) -> None:
+    assert refused.event == "profile_perturbation_invalid"
+    assert refused.context["read"].startswith("nothing")
+    assert "dues_two" in str(refused)
+    assert not re.search(r"\d", str(refused)) and not _BANNED.search(str(refused))
+
+
+@pytest.mark.parametrize("change", _TWINS)
+def test_a_second_expose_of_one_source_that_is_treated_otherwise_is_refused(
+    tmp_path, no_reading, change
+):
+    path = write(tmp_path, dues())
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            _with_twin(change),
+            [ExposeSource(EXPOSE, path), ExposeSource("dues_two", path)],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+        )
+    _refuses_one_source_two_ways(caught.value)
+
+
+@pytest.mark.parametrize("change", _TWINS[:3] + _TWINS[5:])
+def test_a_second_expose_the_run_does_not_profile_is_held_to_the_same_treatment(
+    tmp_path, no_reading, change
+):
+    path = write(tmp_path, dues())
+    built = _with_twin(change)
+    built["exposes"][1]["binding"]["location"] = {"path": path}
+    with pytest.raises(ProfileError) as caught:
+        profile_exposes(
+            built,
+            [ExposeSource(EXPOSE, path)],
+            backend=_stats.load_backend(),
+            cwd=tmp_path,
+        )
+    _refuses_one_source_two_ways(caught.value)
+
+
+def _prepare_two(built: Dict[str, Any], one: Any, two: Any, cwd: Optional[Path] = None) -> None:
+    ids = [EXPOSE, "dues_two"]
+    perturbed.prepare(
+        built,
+        ids,
+        {each: ("club",) for each in ids},
+        {each: frozenset({"amount"}) for each in ids},
+        sources={EXPOSE: one, "dues_two": two},
+        cwd=cwd,
+    )
+
+
+def test_exposes_over_different_sources_may_be_treated_otherwise():
+    for change in (_suppress, _absent, _not_sensitive, _other_scale, _other_base):
+        _prepare_two(_with_twin(change), ("a.ndjson", None), ("b.ndjson", None))
+    built = _with_twin(_suppress)
+    built["exposes"][1]["binding"]["location"] = {"path": "elsewhere.csv"}
+    perturbed.prepare(
+        built,
+        [EXPOSE],
+        {EXPOSE: ("club",)},
+        {EXPOSE: frozenset({"amount"})},
+        sources={EXPOSE: ("a.ndjson", None)},
+    )
+
+
+def _alike(built: Dict[str, Any], one: Any, two: Any, cwd: Optional[Path] = None) -> bool:
+    """Whether two spellings of a source are held to one treatment (the twin names a grouping)."""
+    try:
+        _prepare_two(built, one, two, cwd)
+    except perturbed.PerturbationRefused:
+        return True
+    return False
+
+
+def _differing() -> Dict[str, Any]:
+    return _two_exposes(("term",))
+
+
+def test_one_file_in_every_spelling_is_one_source(tmp_path, monkeypatch):
+    path = tmp_path / "d.ndjson"
+    path.write_text("{}\n", encoding="utf-8")
+    (tmp_path / "link.ndjson").symlink_to(path)
+    (tmp_path / "hard.ndjson").hardlink_to(path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    spellings = [
+        f"file://{path}",
+        str(tmp_path / "link.ndjson"),
+        str(tmp_path / "hard.ndjson"),
+        "~/d.ndjson",
+        f"{tmp_path}/./sub/../d.ndjson",
+        f"{tmp_path}//d.ndjson",
+    ]
+    for each in spellings:
+        assert _alike(_differing(), (str(path), None), (each, None), tmp_path), each
+    assert _alike(_differing(), ("d.ndjson", None), (str(path), None), tmp_path)
+    assert _alike(_differing(), (str(path), None), ("d.ndjson", None), tmp_path)
+    (tmp_path / "e.ndjson").write_text("{}\n", encoding="utf-8")
+    assert not _alike(_differing(), (str(path), None), (str(tmp_path / "e.ndjson"), None), tmp_path)
+
+
+def test_a_file_that_is_not_there_is_one_source_by_its_normal_path(tmp_path):
+    ghost = str(tmp_path / "ghost.ndjson")
+    assert _alike(_differing(), (ghost, None), (f"file://{tmp_path}/x/../ghost.ndjson", None))
+    assert not _alike(_differing(), (ghost, None), (str(tmp_path / "other.ndjson"), None))
+
+
+def test_a_file_that_the_file_system_spells_in_another_case_is_one_source(tmp_path):
+    path = tmp_path / "d.ndjson"
+    path.write_text("{}\n", encoding="utf-8")
+    upper = tmp_path / "D.NDJSON"
+    if not upper.exists():
+        pytest.skip("a file system that tells the two cases apart")
+    assert _alike(_differing(), (str(path), None), (str(upper), None), tmp_path)
+
+
+def test_one_database_table_in_every_spelling_is_one_source():
+    one = ("postgres://user:pw@Db.Example:5432/gym", "Public.Dues")  # pragma: allowlist secret
+    assert _alike(_differing(), one, ("postgres://other@db.example/gym", "public.dues"))
+    assert _alike(_differing(), one, ("POSTGRES://db.example:5432/gym", "PUBLIC.DUES"))
+    assert not _alike(_differing(), one, ("postgres://db.example/gym", "public.fees"))
+    assert not _alike(_differing(), one, ("postgres://db.example/other", "public.dues"))
+    assert not _alike(_differing(), one, ("postgres://db.example:5433/gym", "public.dues"))
+    assert not _alike(_differing(), one, ("mysql://db.example/gym", "public.dues"))
+
+
+# -- the audit is held to the table's own span ----------------------------------------------------
+
+
+def test_the_audit_receives_the_noise_tables_own_span(tmp_path, monkeypatch):
+    seen: List[Any] = []
+    real = _cells.audit
+
+    def spy(*args: Any, **kwargs: Any):
+        seen.append(args[4] if len(args) > 4 else kwargs["span"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_cells, "audit", spy)
+    result = profile(tmp_path, dues())
+    assert perturbed_entries(result)
+    own = _cells.NoiseTable(read_key(SecretSource(SECRET_ENV, None))).span
+    assert seen and all(each == own for each in seen)
+    assert own != (Fraction(_cells.DEFAULT_HOLE), Fraction(1))

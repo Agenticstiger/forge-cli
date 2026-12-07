@@ -1508,7 +1508,9 @@ def _profile_once(
     except holding.HoldingRefused as exc:
         raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
     perturbation = (
-        _prepare_perturbation(declared_contract, exposes, contributor_keys, rule) if perturb else {}
+        _prepare_perturbation(declared_contract, exposes, contributor_keys, rule, cwd)
+        if perturb
+        else {}
     )
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
@@ -2007,6 +2009,7 @@ def _prepare_perturbation(
     exposes: Sequence[ExposeSource],
     contributor_keys: Mapping[str, Tuple[str, ...]],
     rule: disclosure.DisclosureRule,
+    cwd: Optional[Path] = None,
 ) -> Dict[str, perturbed.ExposeOptIn]:
     """The exposes that opt in to cell perturbation, each with its key; a refusal names no value."""
     ids = [each.expose_id for each in exposes]
@@ -2022,6 +2025,7 @@ def _prepare_perturbation(
             sensitive,
             rule,
             {each.expose_id: (each.source, each.table) for each in exposes},
+            cwd,
         )
     except perturbed.PerturbationRefused as exc:
         raise ProfileError(exc.event, str(exc), _NO_READ) from None

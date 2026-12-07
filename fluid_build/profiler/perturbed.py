@@ -46,15 +46,20 @@ never states one. It does so whenever:
 - a ``sum`` or an ungrouped mean of the column is withheld for a reason other than dominance (a
   binned number's sum, say): only ``O``, ``T``, ``M`` and the complements of a dominated group
   are lifted;
-- the column's type states no scale (a double, a plain decimal), so there is no place to round.
-  This one is written as the checks write it, byte for byte: no run of such a column is ever
-  perturbed, so nothing released stands beside it.
+- the column's declared type is not a number, yet it holds numbers, so it states no scale to
+  round to.
+  A sensitive column whose declared type is a number but states none (a double, a plain
+  decimal) is refused before any record is read, since a sum written plainly beside a released
+  one would give back what the noise hides; a sensitive column declared as another type that
+  holds numbers falls back here.
 
 No draw is made again after one fails.
 
 **Limits.** Profiles of the column from before the opt-in combine with later ones: publish one or
-the other, and do not change ``perturbation.groupBy`` between profiles of one source (two exposes
-of one source that differ in it, in the contributor key or in the secret are refused). A reader
+the other, and do not change ``perturbation.groupBy`` between profiles of one source (every expose
+over a source that an opted-in expose reads, those a run does not profile too, must opt in with
+the same grouping, contributor key, secret, base share and sensitive number columns with their
+scales, or the profile is refused). A reader
 with a loose prior on a dominant contributor's total can usually tell the sign of its noise from
 the figure itself; with the sign known, the largest contributor is bounded to an interval at
 least ``p`` times its size wide, the known limit of noise infusion. The total has no noise of its
@@ -71,7 +76,20 @@ from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Hashable,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
+from urllib.parse import urlsplit
 
 from fluid_build.distortion import _cells
 from fluid_build.distortion._keys import (
@@ -84,6 +102,7 @@ from fluid_build.distortion._keys import (
 from fluid_build.policy._common import iter_exposes
 from fluid_build.profiler import confidentiality, disclosure, holding, references
 from fluid_build.profiler import review as review_file
+from fluid_build.profiler import sources as source_reader
 from fluid_build.util.ref_confinement import format_pointer
 
 __all__ = [
@@ -106,6 +125,9 @@ _INTEGER_TYPES = frozenset(
     "longint serial bigserial".split()
 )
 _SCALED_TYPES = frozenset("decimal dec numeric number".split())
+_FLOAT_TYPES = frozenset(
+    "float float4 float8 float16 float32 float64 double real doubleprecision".split()
+)
 #: The most decimal places a perturbed column may state, and the most columns of the grouping.
 MOST_SCALE = 38
 MOST_GROUP_COLUMNS = 8
@@ -141,7 +163,8 @@ class ExposeOptIn:
     scales: Mapping[str, int]
     #: The columns of the grouping the contract names.
     group_by: Tuple[str, ...] = ()
-    #: The sensitive columns whose type states no scale: if they hold numbers, nothing is perturbed.
+    #: The sensitive columns whose declared type is not a number: if they hold numbers, every
+    #: sum of them is withheld.
     unscaled: FrozenSet[str] = frozenset()
 
 
@@ -253,22 +276,39 @@ def _group_by(
     return tuple(raw)
 
 
+def _is_number_type(type_name: Any) -> bool:
+    """Whether a declared type names a number (a whole number, a decimal or a float)."""
+    text = re.sub(r"\s+", "", str(type_name or "").lower())
+    base = re.sub(r"\(.*\)$", "", text)
+    return base in _INTEGER_TYPES or base in _SCALED_TYPES or base in _FLOAT_TYPES
+
+
 def _scales(
     expose: Mapping[str, Any], sensitive: FrozenSet[str], where: str
 ) -> Tuple[Dict[str, int], FrozenSet[str]]:
     """The sensitive columns of the expose that hold numbers of a stated scale, by column.
 
     A scale above the most, or above the stated precision, is refused (a hostile type would
-    stall the rounding). The second value is the sensitive columns whose type states none.
+    stall the rounding), and so is a sensitive number type that states no scale (a double, a
+    plain decimal): there is no place to round its sum, and a sum written plainly beside a
+    released one would give back what the noise hides. The second value is the sensitive columns
+    whose declared type is not a number.
     """
     found: Dict[str, int] = {}
-    unstated = set()
+    other = set()
     for name, type_name in _declared_columns(expose):
         if name not in sensitive:
             continue
         stated = _stated(type_name)
         if stated is None:
-            unstated.add(name)
+            if _is_number_type(type_name):
+                raise PerturbationRefused(
+                    "profile_perturbation_invalid",
+                    f"{where}: column {name} is a sensitive number whose type states no scale, "
+                    "which a perturbed sum rounds to: give it a decimal scale, or use "
+                    "sensitiveSums: suppress",
+                )
+            other.add(name)
             continue
         precision, scale = stated
         if scale > MOST_SCALE or (precision is not None and scale > precision):
@@ -278,7 +318,7 @@ def _scales(
                 "precision, which a perturbed sum does not round to",
             )
         found[name] = scale
-    return found, frozenset(unstated)
+    return found, frozenset(other)
 
 
 def _refuse_distorted(privacy: Mapping[str, Any], scales: Mapping[str, int], where: str) -> None:
@@ -303,120 +343,230 @@ def prepare(
     sensitive: Mapping[str, FrozenSet[str]],
     rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
     sources: Optional[Mapping[str, Tuple[str, Optional[str]]]] = None,
+    cwd: Optional[Path] = None,
 ) -> Dict[str, ExposeOptIn]:
     """The exposes of *expose_ids* that opt in, each with its key, or the refusal.
 
     *rule* is the output rule the profile applies: one with a dominance share or a p-ratio of 0,
     or that leaves no room for the noise of a dominated cell, is refused for an opt-in. *sources*
     gives each expose's source and table as the profile reads them (the contract's binding
-    location when an expose is not named there): two opted-in exposes over one source must agree
-    on the grouping, the contributor key and the place of the secret.
+    location when an expose is not named there; a relative path is read against *cwd*). One
+    source is one treatment: every expose of the contract over a source that an opted-in expose
+    reads, those the run does not profile too, must opt in and agree on the grouping, the
+    contributor key, the place of the secret, the base share, and the sensitive number columns
+    with their scales. An expose that writes the column's sum plainly beside a released one would
+    give back what the noise hides.
 
     Every refusal is of the contract and the environment alone: nothing has been read. The
     secret is read once for each distinct place it is named (the environment variable or the
     keyring entry), however many exposes name it, and named only by where it was looked for.
     """
     wanted = set(expose_ids)
-    found: Dict[str, ExposeOptIn] = {}
-    keyed: Dict[Tuple[Any, Any], Tuple[DistortionKey, _cells.NoiseTable]] = {}
-    releases: Dict[str, Tuple[str, Tuple[Any, ...]]] = {}
+    parsed: Dict[str, Tuple[Tuple[Any, ...], FrozenSet[str], Tuple[Any, Any]]] = {}
     for expose in iter_exposes(dict(contract)):
         expose_id = expose.get("exposeId")
         if not isinstance(expose_id, str) or expose_id not in wanted:
             continue
-        privacy = _privacy(expose)
-        where = f"exposes[{expose_id}].policy.privacy"
-        asked = _asks(privacy, where)
-        perturbation = privacy.get("perturbation")
-        if not asked:
-            if perturbation is not None:
-                raise PerturbationRefused(
-                    "profile_perturbation_not_opted_in",
-                    f"{where}.perturbation is set and sensitiveSums is not perturb: set "
-                    "sensitiveSums to perturb, or remove perturbation",
-                )
-            continue
-        if not _cells.has_room(rule):
-            raise PerturbationRefused(
-                "profile_perturbation_invalid",
-                f"{where}.sensitiveSums is perturb and the output rule leaves no room for its "
-                "noise: its dominance share and p-ratio must be above zero and narrow enough "
-                "to leave it room, or use sensitiveSums: suppress",
-            )
-        if perturbation is None:
-            perturbation = {}
-        if not isinstance(perturbation, Mapping) or set(perturbation) - _MEMBERS:
-            raise PerturbationRefused(
-                "profile_perturbation_invalid",
-                f"{where}.perturbation holds groupBy, basePercent, secretEnv and secretKeyring "
-                "only",
-            )
-        if expose_id not in contributor_keys:
-            raise PerturbationRefused(
-                "profile_perturbation_needs_contributor_key",
-                f"{where}.sensitiveSums is perturb and the expose declares no contributorKey: "
-                "declare the primary key columns as contributorKey, so that each record is its "
-                "own unit",
-            )
-        group_by = _group_by(perturbation, expose, f"{where}.perturbation")
-        base = _base(perturbation, f"{where}.perturbation")
-        source = _source(perturbation, f"{where}.perturbation")
-        scales, unscaled = _scales(expose, sensitive.get(expose_id, frozenset()), where)
-        _refuse_distorted(privacy, scales, where)
-        place = (perturbation.get("secretEnv"), perturbation.get("secretKeyring"))
+        opt = _parse(expose, expose_id, contributor_keys, sensitive.get(expose_id), rule)
+        if opt is not None:
+            parsed[expose_id] = opt
+    _agree(contract, wanted, parsed, sources, cwd, rule)
+    found: Dict[str, ExposeOptIn] = {}
+    keyed: Dict[Tuple[Any, Any], Tuple[DistortionKey, _cells.NoiseTable]] = {}
+    for expose_id, (settings, other, place) in parsed.items():
         if place not in keyed:
             try:
-                key = read_key(source)
+                key = read_key(SecretSource(place[0], place[1]))
             except DistortionSecretMissing as exc:
                 raise PerturbationRefused("profile_perturbation_secret_missing", str(exc)) from None
             keyed[place] = (key, _cells.NoiseTable(key))
         key, table = keyed[place]
-        found[expose_id] = ExposeOptIn(key, table, base, scales, group_by, unscaled)
-        _agree(
-            releases,
-            _source_of(expose, sources),
-            expose_id,
-            (group_by, contributor_keys[expose_id], place),
-        )
+        group_by, base, scales = settings[0], settings[3], dict(settings[4])
+        found[expose_id] = ExposeOptIn(key, table, base, scales, group_by, other)
     return found
 
 
-def _source_of(
-    expose: Mapping[str, Any], sources: Optional[Mapping[str, Tuple[str, Optional[str]]]]
-) -> str:
-    """The text that names where an expose's records are read from."""
-    expose_id = str(expose.get("exposeId"))
-    named = None if sources is None else sources.get(expose_id)
-    if named is not None:
-        where, table = named
-        if "://" not in where:
-            where = os.path.realpath(where)
-        return json.dumps([where, table])
+def _parse(
+    expose: Mapping[str, Any],
+    expose_id: str,
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+    sensitive: Optional[FrozenSet[str]],
+    rule: disclosure.DisclosureRule,
+) -> Optional[Tuple[Tuple[Any, ...], FrozenSet[str], Tuple[Any, Any]]]:
+    """An expose's treatment: its settings, its other sensitive columns and the secret's place.
+
+    ``None`` for an expose that does not opt in. A refusal names where it is in the contract.
+    """
+    privacy = _privacy(expose)
+    where = f"exposes[{expose_id}].policy.privacy"
+    perturbation = privacy.get("perturbation")
+    if not _asks(privacy, where):
+        if perturbation is not None:
+            raise PerturbationRefused(
+                "profile_perturbation_not_opted_in",
+                f"{where}.perturbation is set and sensitiveSums is not perturb: set "
+                "sensitiveSums to perturb, or remove perturbation",
+            )
+        return None
+    if not _cells.has_room(rule):
+        raise PerturbationRefused(
+            "profile_perturbation_invalid",
+            f"{where}.sensitiveSums is perturb and the output rule leaves no room for its "
+            "noise: its dominance share and p-ratio must be above zero and narrow enough "
+            "to leave it room, or use sensitiveSums: suppress",
+        )
+    if perturbation is None:
+        perturbation = {}
+    if not isinstance(perturbation, Mapping) or set(perturbation) - _MEMBERS:
+        raise PerturbationRefused(
+            "profile_perturbation_invalid",
+            f"{where}.perturbation holds groupBy, basePercent, secretEnv and secretKeyring only",
+        )
+    if expose_id not in contributor_keys:
+        raise PerturbationRefused(
+            "profile_perturbation_needs_contributor_key",
+            f"{where}.sensitiveSums is perturb and the expose declares no contributorKey: "
+            "declare the primary key columns as contributorKey, so that each record is its "
+            "own unit",
+        )
+    group_by = _group_by(perturbation, expose, f"{where}.perturbation")
+    base = _base(perturbation, f"{where}.perturbation")
+    _source(perturbation, f"{where}.perturbation")
+    scales, other = _scales(expose, sensitive or frozenset(), where)
+    _refuse_distorted(privacy, scales, where)
+    place = (perturbation.get("secretEnv"), perturbation.get("secretKeyring"))
+    settings = (group_by, contributor_keys[expose_id], place, base, tuple(sorted(scales.items())))
+    return settings, other, place
+
+
+_DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
+_LOCATION_KEYS = ("path", "uri", "url", "file", "location")
+
+
+def _file_identity(path: Path) -> Hashable:
+    """A file by the device and inode the file system gives it, else by its normal real path."""
+    resolved = os.path.realpath(path)
+    try:
+        found = os.stat(resolved)
+    except OSError:
+        return ("path", resolved)
+    return ("inode", found.st_dev, found.st_ino)
+
+
+def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable:
+    """What a source is, however it is spelled: the same file or table gives the same value.
+
+    A file is read as the profiler reads it (``~``, a ``file://`` URL, a path against *cwd*) and
+    taken by its device and inode, so a link or a spelling in another case is the same file. A
+    database is its engine, host (in lower case), port (the engine's default if none), database
+    and table (in lower case); the user and the password name no other source.
+    """
+    scheme = source_reader._scheme(where)
+    named = (table or "").lower()
+    engine = source_reader.DATABASE_SCHEMES.get(scheme)
+    if engine is not None and engine != "sqlite":
+        try:
+            parts = urlsplit(where)
+            port = parts.port or _DEFAULT_PORTS.get(engine)
+        except ValueError:
+            return ("text", where, named)
+        return ("database", engine, (parts.hostname or "").lower(), port, parts.path, named)
+    path = source_reader.local_file(where, cwd=cwd or Path.cwd())
+    if path is None:
+        return ("text", where, named)
+    return ("file", _file_identity(path), named)
+
+
+def _binding_source(expose: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """The source and table the contract's binding names, when it names a place as text."""
     binding = expose.get("binding")
     location = binding.get("location") if isinstance(binding, Mapping) else None
-    return json.dumps(["binding", location], sort_keys=True, default=str)
+    if isinstance(location, str):
+        return location, None
+    if isinstance(location, Mapping):
+        table = location.get("table")
+        for key in _LOCATION_KEYS:
+            if isinstance(location.get(key), str):
+                return location[key], table if isinstance(table, str) else None
+    return None, None
+
+
+def _identity_of(
+    expose: Mapping[str, Any],
+    sources: Optional[Mapping[str, Tuple[str, Optional[str]]]],
+    cwd: Optional[Path],
+) -> Hashable:
+    """Where an expose's records are read from: the run's source, else the contract's binding."""
+    named = None if sources is None else sources.get(str(expose.get("exposeId")))
+    where, table = named if named is not None else _binding_source(expose)
+    if where is None:
+        binding = json.dumps(expose.get("binding"), sort_keys=True, default=str)
+        return ("binding", binding)
+    return _identity(where, table, cwd)
+
+
+def _treatment_of(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    rule: disclosure.DisclosureRule,
+) -> Optional[Tuple[Any, ...]]:
+    """How an expose the run does not profile treats its sums: ``None`` when it does not opt in.
+
+    An expose that opts in in a way the contract cannot hold is never the treatment of another.
+    """
+    expose_id = str(expose.get("exposeId"))
+    try:
+        sensitive = confidentiality.sensitive_columns(contract, [expose_id]).get(expose_id)
+    except confidentiality.ConfidentialityError:
+        sensitive = None
+    try:
+        keys = holding.declared_keys([expose], [expose_id])
+        found = _parse(expose, expose_id, keys, sensitive, rule)
+    except (PerturbationRefused, holding.HoldingRefused):
+        return (object(),)
+    return None if found is None else found[0]
 
 
 def _agree(
-    releases: Dict[str, Tuple[str, Tuple[Any, ...]]],
-    source: str,
-    expose_id: str,
-    settings: Tuple[Any, ...],
+    contract: Mapping[str, Any],
+    wanted: "set[str]",
+    parsed: Mapping[str, Tuple[Tuple[Any, ...], FrozenSet[str], Tuple[Any, Any]]],
+    sources: Optional[Mapping[str, Tuple[str, Optional[str]]]],
+    cwd: Optional[Path],
+    rule: disclosure.DisclosureRule,
 ) -> None:
-    """Refuse two opted-in exposes of one source that release it under different settings.
+    """Refuse an expose of a source that an opted-in expose reads, if it is treated otherwise.
 
-    Two releases of the same records that name different groupings (or contributors, or secrets)
-    draw their noise independently, and the figures of the one set against the figures of the
-    other give back what the noise hides.
+    Two releases of the same records under different groupings, contributors, secrets or base
+    shares draw their noise independently, and an expose that opts out or leaves a column
+    unperturbed writes its exact sum: the figures of the one set against the figures of the
+    other give back what the noise hides. Every expose of the contract is held to it, those the
+    run does not profile too. The refusal names the exposes and no value.
     """
-    earlier = releases.setdefault(source, (expose_id, settings))
-    if earlier[1] != settings:
-        raise PerturbationRefused(
-            "profile_perturbation_invalid",
-            f"exposes[{earlier[0]}] and exposes[{expose_id}] release one source and differ in "
-            "perturbation.groupBy, contributorKey or the place of the secret: two releases of "
-            "the same records must agree on all three",
-        )
+    if not parsed:
+        return
+    exposes = [
+        each for each in iter_exposes(dict(contract)) if isinstance(each.get("exposeId"), str)
+    ]
+    where = {str(each["exposeId"]): _identity_of(each, sources, cwd) for each in exposes}
+    treated: Dict[str, Optional[Tuple[Any, ...]]] = {
+        expose_id: settings for expose_id, (settings, _, _) in parsed.items()
+    }
+    for expose_id in parsed:
+        for each in exposes:
+            other = str(each["exposeId"])
+            if other == expose_id or where[other] != where[expose_id]:
+                continue
+            if other not in treated:
+                treated[other] = None if other in wanted else _treatment_of(contract, each, rule)
+            if treated[other] != treated[expose_id]:
+                raise PerturbationRefused(
+                    "profile_perturbation_invalid",
+                    f"exposes[{expose_id}] and exposes[{other}] read one source and are not "
+                    "treated alike: each must opt in with the same perturbation.groupBy, "
+                    "contributorKey, place of the secret, basePercent, and the same sensitive "
+                    "number columns with the same scales",
+                )
 
 
 #: The contributor whose key has a null part; every record of it is one unit.
@@ -432,7 +582,7 @@ _OTHER_GROUPING = f"another grouped mean of the column publishes a cell, {_ALL_S
 _PERIODS = f"the monthly periods publish a sum of the column, {_ALL_SUMS}"
 _HELD_LEVEL = f"a group of the grouping is held back by the level histogram or a query, {_ALL_SUMS}"
 _NOT_LIFTED = f"the sum is withheld for a reason other than dominance, {_ALL_SUMS}"
-_NO_SCALE = "the column's type states no scale, so the sum is not perturbed"
+_NO_SCALE = f"the column's type states no scale, {_ALL_SUMS}"
 
 
 class DeclaredMean(NamedTuple):
@@ -584,7 +734,7 @@ def apply(
     for name in sorted(opt.unscaled):
         doc = columns_doc.get(name)
         if doc is not None and doc.get("domain") == "number" and owners is not None:
-            _decline(owners, name, _NO_SCALE)
+            _fall_back(owners, doc, table_doc, name, _NO_SCALE, tally)
     for name in sorted(opt.scales):
         done = _column(opt, pending, table_doc, backend, rule, tally, fractional_bits, name)
         perturbed.extend(done)
