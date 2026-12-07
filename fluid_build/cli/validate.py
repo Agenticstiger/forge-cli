@@ -1413,6 +1413,7 @@ def _run_contract_rules(
         # --- The owner's privacy rules for a release (0.7.7) ------------------
         _privacy_check(validation_result, contract, args, logger)
         _distortion_family_check(validation_result, contract)
+        _distortion_threat_check(validation_result, contract)
         _distortion_rule_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
@@ -1513,6 +1514,44 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
             [],
             anchor="exposes",
         )
+
+
+def _distortion_threat_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """One warning for each expose that carries a ``scale``, ``shift`` or ``permute`` rule.
+
+    These strategies keep one keyed constant per family, so they protect against casual reading
+    and not against analysis of structured data. Read from the raw contract: no masking import.
+    """
+    exposes = contract.get("exposes")
+    warnings: List[str] = []
+    for expose in exposes if isinstance(exposes, list) else []:
+        if not isinstance(expose, dict):
+            continue
+        policy = expose.get("policy")
+        privacy = policy.get("privacy") if isinstance(policy, dict) else None
+        rules = privacy.get("masking") if isinstance(privacy, dict) else None
+        strategies = sorted(
+            {
+                str(rule.get("strategy"))
+                for rule in (rules if isinstance(rules, list) else [])
+                if isinstance(rule, dict) and rule.get("strategy") in _DISTORTIONS
+            }
+        )
+        if strategies:
+            warnings.append(
+                f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
+                f"{', '.join(strategies)} protects against casual reading, not against analysis "
+                "of structured data: values in whole thousands reveal a scale factor, calendar "
+                "patterns reveal a shift, and level frequencies invert a permute; a "
+                "contributorKey and a wider band make it stronger"
+            )
+    if warnings:
+        _add_findings(
+            validation_result, contract, "contract_privacy", [], warnings, [], anchor="exposes"
+        )
+
+
+_DISTORTIONS = ("scale", "shift", "permute")
 
 
 def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:

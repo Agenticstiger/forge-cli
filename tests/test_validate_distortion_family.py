@@ -91,3 +91,27 @@ def test_validate_exits_non_zero_for_a_narrowed_band(tmp_path, monkeypatch):
     doc = _with_params("scale", {"minPercent": 14, "maxPercent": 15})
     (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
     assert main(["validate", "contract.fluid.yaml"]) != 0
+
+
+def _threat_warnings(doc):
+    from fluid_build.cli.validate import _distortion_threat_check
+
+    result = ValidationResult(True, [], [])
+    _distortion_threat_check(result, doc)
+    return [w.message if hasattr(w, "message") else str(w) for w in result.warnings]
+
+
+def test_one_threat_model_warning_per_expose_with_a_distortion_rule():
+    doc = copy.deepcopy(_gym.CONTRACT)
+    found = _threat_warnings(doc)
+    # dues has scale and shift rules, account has a permute rule: two exposes, two warnings
+    assert len(found) == 2
+    assert all("casual reading" in text for text in found)
+    assert any("dues" in text for text in found) and any("account" in text for text in found)
+
+
+def test_no_threat_model_warning_without_a_distortion_rule():
+    doc = copy.deepcopy(_gym.CONTRACT)
+    for expose in doc["exposes"]:
+        expose.get("policy", {}).get("privacy", {}).pop("masking", None)
+    assert _threat_warnings(doc) == []

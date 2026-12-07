@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid verify` reports `scale` and `shift` columns as not checkable from the data. The
   redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
   YAML and mappings.
+  These strategies protect against casual reading, not against analysis of structured data:
+  each family holds one keyed constant, so values in whole thousands reveal a `scale` factor,
+  calendar patterns (month ends, business days) reveal a `shift` offset, and level frequencies
+  invert a `permute`. A `policy.privacy.contributorKey` and a wider band make them stronger. The
+  schema descriptions say so, and `fluid validate` warns once for each expose that carries one.
 
 ### Security
 
