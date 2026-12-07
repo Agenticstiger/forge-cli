@@ -12,10 +12,12 @@ The contract lint builds one per expose; the vectors file describes its own.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Dict, FrozenSet, Optional, Tuple
 
-from fluid_build.util.column_type import split_type_params
+from fluid_build.util.column_type import read_type_enum_levels, split_type_params
 
 BOOL, NUMBER, STRING, DATE, TIMESTAMP, TIMESTAMPTZ = (
     "bool",
@@ -73,6 +75,12 @@ class SqlType:
         return (
             "number of unbounded scale" if self.scale is None else f"number of scale {self.scale}"
         )
+
+
+def _type_levels(declared: str) -> Tuple[str, ...]:
+    """The levels an ``enum(...)`` declared type lists, NFC as the contract's own texts are
+    (RFC 2.3), so a text's literal, which is NFC too, compares with them as written."""
+    return tuple(unicodedata.normalize("NFC", level) for level in read_type_enum_levels(declared))
 
 
 @dataclass(frozen=True)
@@ -155,12 +163,28 @@ class Column:
     name: str
     declared: str = ""
     type: Optional[ColumnType] = None
+    #: The values the contract's rules list for the column, besides the levels of its type.
     enum: Tuple[str, ...] = ()
     placeholder_values: Tuple[str, ...] = ()
     placeholder_prefixes: Tuple[str, ...] = ()
     #: The contract declares the column ``required``: a registry that carries the
     #: value as an Avro record never holds NULL in it (``render_cel`` skips its null test).
     required: bool = False
+
+    @cached_property
+    def levels(self) -> Tuple[str, ...]:
+        """The values a string literal compared with the column must be one of (RFC 2.3), or
+        ``()`` when nothing closes the column: ``enum``, then the levels its ``enum(...)`` type
+        lists that ``enum`` does not, each once. A literal is refused only when neither lists it.
+        Read once per column, however many literals are checked against it."""
+        if self.type is None or self.type.type.kind != STRING:
+            return self.enum
+        return tuple(dict.fromkeys(self.enum + _type_levels(self.declared)))
+
+    @cached_property
+    def level_set(self) -> FrozenSet[str]:
+        """:attr:`levels` as a set, for a membership test that costs the same at any size."""
+        return frozenset(self.levels)
 
     def is_placeholder(self, value: str) -> bool:
         """Whether ``value`` is one of this column's placeholders (§4)."""

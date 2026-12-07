@@ -11,7 +11,8 @@ way). A reader that ends the list at the first ``)`` or cuts it at every
 comma breaks such a level apart, so the functions here step over quoted
 text and split only at the commas and the closing parenthesis outside it.
 :func:`read_enum_list` reads a ``validationRules`` enum list the same way
-(``RFC-data-rules.md`` section 2.3).
+(``RFC-data-rules.md`` section 2.3), and :func:`read_type_enum_levels` the levels an
+``enum(...)`` type lists, by the type pattern's own grammar.
 
 The module is a leaf: it imports nothing from ``fluid_build``, so any mapper
 can use it without pulling a provider in.
@@ -176,6 +177,49 @@ def read_enum_list(text: str, separators: str = ",") -> List[str]:
             values.append(value)
         i = stop + 1
     return values
+
+
+#: One quoted enum level of the 0.7.7 type pattern: either quote, no control character, its
+#: own quote doubled. The two alternatives of the body start with different characters, so
+#: the match is linear in the level's length.
+_TYPE_LEVEL_QUOTED = {
+    "'": re.compile(r"'((?:[^'\x00-\x1f\x7f-\x9f]|'')*)'"),
+    '"': re.compile(r'"((?:[^"\x00-\x1f\x7f-\x9f]|"")*)"'),
+}
+#: An unquoted enum level of the 0.7.7 type pattern: words of ASCII letters, digits, ``_`` and
+#: ``-``, separated by white space.
+_TYPE_LEVEL_WORDS = re.compile(r"[0-9A-Za-z_-]+(?:\s+[0-9A-Za-z_-]+)*")
+
+
+def read_type_enum_levels(fluid_type: object) -> Tuple[str, ...]:
+    """The levels an ``enum(...)`` column type spells out, in the order written.
+
+    The list is read by the 0.7.7 type pattern's own grammar: a level is a quoted string
+    (either quote, its own quote doubled, any character but a control character) or a list
+    of words, so ``enum('a (b)', 'c, d', 'O''Brien')`` lists ``a (b)``, ``c, d`` and
+    ``O'Brien``, and ``enum(gold, in review)`` lists ``gold`` and ``in review``. The type is
+    read as written, never lowercased: a level is a value, so ``'IE'`` is not ``'ie'`` and the
+    spaces inside a quoted level stay. A repeated level is returned as often as written.
+
+    Returns ``()`` for a type that is not an ``enum`` with a list, for ``enum()``, which lists
+    no level, and for a list the grammar refuses (an empty level, two quoted strings with no
+    comma between them, a control character, a quote that never closes). The schema reports
+    a type that breaks the pattern; a reader that guessed its levels would refuse a literal
+    the author may mean. The scan is linear in the length of the type.
+    """
+    if not isinstance(fluid_type, str):
+        return ()
+    base, params = split_type_params(fluid_type)
+    if params is None or base.lower() != "enum" or not params:
+        return ()
+    levels: List[str] = []
+    for part in split_param_list(params):
+        quoted = _TYPE_LEVEL_QUOTED.get(part[:1])
+        match = (quoted or _TYPE_LEVEL_WORDS).fullmatch(part)
+        if match is None:
+            return ()
+        levels.append(match.group(1).replace(part[0] * 2, part[0]) if quoted else part)
+    return tuple(levels)
 
 
 def write_enum_list(values: Sequence[str]) -> str:

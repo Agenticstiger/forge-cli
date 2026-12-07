@@ -33,7 +33,8 @@ REASONS: Dict[str, str] = {
     "given something other than a bool",
     "null-literal": "the NULL literal where nothing gives it a type: an IN item, an operand "
     "of a comparison or BETWEEN, an argument of a date move, or every operand of a construct",
-    "enum-literal": "a string literal compared with a column whose enum does not list it",
+    "enum-literal": "a string literal compared with a column whose levels, the ones its "
+    "enum(...) type lists and the ones of its enum, do not include it",
     "derive-target": "a derive target with no FLUID SQL/1 type, a float, or a number "
     "without a declared scale",
     "derive-type": "a derived value whose type differs from its target's",
