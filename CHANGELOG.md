@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A contract can state its own version.** A root `version` (a semantic version) names the
+  contract as a whole; each expose keeps its own. It is part of the 0.7.7 preview schema, so a
+  0.7.6 contract that sets it is told to declare 0.7.7. The validation report and the ODPS,
+  ODCS, Data Mesh Manager and OPDS exports state it, and a per-port ODCS contract still shows
+  the port's own version first. A contract that states none has none, and each export keeps its
+  default. The ODCS and ODPS importers write it back when the declared schema has a root
+  `version`; otherwise it stays in the round-trip bucket, which an edited root `version` wins
+  over. `get_contract_version` now returns this version (or `None`), and the schema version
+  moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
+
 ### Changed
 
 - **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
@@ -317,15 +329,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A contract's digest now writes each decimal as the number the specification's validator
     reads, as `fluxsim init` does, so a contract that holds a decimal (`completenessTarget: 0.95`)
     matches the request made for it. A contract without a decimal keeps its digest.
-- **A contract can state its own version.** A root `version` (a semantic version) names the
-  contract as a whole; each expose keeps its own. It is part of the 0.7.7 preview schema, so a
-  0.7.6 contract that sets it is told to declare 0.7.7. The validation report and the ODPS,
-  ODCS, Data Mesh Manager and OPDS exports state it, and a per-port ODCS contract still shows
-  the port's own version first. A contract that states none has none, and each export keeps its
-  default. The ODCS and ODPS importers write it back when the declared schema has a root
-  `version`; otherwise it stays in the round-trip bucket, which an edited root `version` wins
-  over. `get_contract_version` now returns this version (or `None`), and the schema version
-  moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
 
 ### Changed
 
