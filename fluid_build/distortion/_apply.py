@@ -41,9 +41,12 @@ from fluid_build.providers._sql_safety import quote_identifier_for, quote_string
 
 from . import _draws
 from ._families import (
+    CATEGORIES,
+    NUMBERS,
     PERMUTE,
     SCALE,
     SHIFT,
+    TEMPORAL,
     Family,
     Member,
     Request,
@@ -464,7 +467,11 @@ class DistortionPlan:
                     members = {m for m in found if m is not None}
                     if len({m.expose for m in members}) < 2:
                         continue
-                    hit = sorted(m for m in members if m in family and m.expose == landed)
+                    hit = sorted(
+                        m
+                        for m in members
+                        if (m in family or m in recomputed) and m.expose == landed
+                    )
                     if hit and not _provably_kept(tree, base, fc, family, recomputed, kinds):
                         raise DistortionRefused(
                             f"invariant {invariant} of {expose_id} reads another expose and "
@@ -1315,6 +1322,7 @@ def _declared_type(fc: Any, member: Member) -> Optional[Tuple[Any, str]]:
     return parsed, "".join((params or "").split())
 
 
+_KIND_OF_CLASS = {NUMBERS: SCALE, TEMPORAL: SHIFT, CATEGORIES: PERMUTE}
 _SCALE_SAFE_OPS = ("<=", ">=", "=")
 
 
@@ -1446,7 +1454,8 @@ def _check_related(
 ) -> None:
     """Refuse, before any write, a ``check`` (or a ``when`` or a summary ``filter``) that
     relates a distorted column to a column of its class that is neither distorted nor
-    recomputed: the rule would break, or hold exactly and show the parameter as a ratio.
+    recomputed: the rule would break, or hold exactly and show the parameter as a ratio. A
+    column recomputed from a distorted input has moved, so it counts as distorted here.
 
     A ``derive`` and an equality ``check`` are recomputed from the distorted inputs, so they
     are not covered."""
@@ -1469,10 +1478,13 @@ def _check_related(
                         if member is not None and member in fc.classes:
                             groups.setdefault(fc.classes[member], set()).add(member)
                 for members in groups.values():
-                    bad = sorted(m for m in members if m in distorted)
+                    bad = sorted(m for m in members if m in distorted or m in recomputed)
                     loose = sorted(m for m in members if m not in distorted and m not in recomputed)
                     if bad and loose:
-                        kind = distorted[bad[0]].kind
+                        kind = next(
+                            (distorted[m].kind for m in bad if m in distorted),
+                            _KIND_OF_CLASS.get(fc.classes[bad[0]], SCALE),
+                        )
                         raise DistortionRefused(
                             f"invariant {invariant} of {expose_id} relates "
                             f"{', '.join(m.label for m in bad)} (distorted) to "
