@@ -253,7 +253,8 @@ def opted_in(contract: Mapping[str, Any], expose_ids: Sequence[str]) -> bool:
     return any(
         _privacy(expose).get("sensitiveSums") == _OPT_IN
         for expose in iter_exposes(dict(contract))
-        if expose.get("exposeId") in wanted
+        # an exposeId the schema has not vetted may be a list or a document: it names no expose
+        if isinstance(expose.get("exposeId"), str) and expose["exposeId"] in wanted
     )
 
 

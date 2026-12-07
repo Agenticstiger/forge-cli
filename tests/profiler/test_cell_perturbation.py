@@ -11,6 +11,7 @@ distortion tests' world and are read from the environment, as a run reads them.
 
 from __future__ import annotations
 
+import copy
 import decimal
 import json
 import logging
@@ -3197,3 +3198,35 @@ def test_a_group_that_cannot_name_a_cell_falls_back_with_a_reason_and_no_value(t
     assert what == "dues.amount cell perturbation" and why == perturbed._NOT_SCALAR
     assert "secret-place" not in json.dumps(result.document)
     assert column(result)["metrics"]["sum"]["status"] != disclosure.FREE
+
+
+# -- an exposeId that is not text names no expose -------------------------------------------------
+
+
+def _with_odd_sibling(built: Dict[str, Any], odd: Any) -> Dict[str, Any]:
+    sibling = copy.deepcopy(built["exposes"][0])
+    sibling["exposeId"] = odd
+    sibling["binding"]["location"] = {"path": "elsewhere.csv"}
+    built["exposes"].append(sibling)
+    return built
+
+
+@pytest.mark.parametrize("odd", [["x"], {"a": 1}, 7, None, 1.5, True])
+def test_a_contract_that_does_not_opt_in_profiles_as_it_does_without_an_odd_sibling(tmp_path, odd):
+    plain = contract(perturb=False, key=None)
+    alone = profile(tmp_path, dues(), copy.deepcopy(plain), bundle=False)
+    beside = profile(tmp_path, dues(), _with_odd_sibling(copy.deepcopy(plain), odd), bundle=False)
+    assert beside.document == alone.document
+    assert beside.not_measured == alone.not_measured
+
+
+@pytest.mark.parametrize("odd", [["x"], {"a": 1}, 7, None])
+def test_an_odd_exposeid_is_not_looked_up_anywhere_in_the_opt_in(odd):
+    built = _with_odd_sibling(contract(), odd)
+    assert perturbed.opted_in(built, [EXPOSE])
+    assert not perturbed.opted_in(built, [])
+    assert perturbed.contract_refusals(built) == []
+    perturbed.check_contract(built)
+    keys = {EXPOSE: ("club",)}
+    sensitive = {EXPOSE: frozenset({"amount"})}
+    assert set(perturbed.prepare(built, [EXPOSE], keys, sensitive)) == {EXPOSE}
