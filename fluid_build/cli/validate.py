@@ -1615,14 +1615,10 @@ def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict
     write the exact sum beside the perturbed one, from whichever run or extract. The message
     names the exposes and the columns, no value and no place. Nothing is read.
     """
-    if not any(
-        isinstance(each, dict)
-        and ((each.get("policy") or {}).get("privacy") or {}).get("sensitiveSums") == "perturb"
-        for each in contract.get("exposes") or []
-    ):
-        return
     from fluid_build.profiler import perturbed
 
+    if not perturbed._any_opt_in(contract):
+        return
     try:
         perturbed.check_contract(contract)
     except perturbed.PerturbationRefused as exc:

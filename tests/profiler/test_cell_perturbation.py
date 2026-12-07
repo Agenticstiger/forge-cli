@@ -2050,6 +2050,89 @@ def test_two_datasets_are_not_twins_and_each_profiles_alone(tmp_path, different)
         _profile_alone(built, each, path, tmp_path)
 
 
+def _validated(built: Any) -> List[str]:
+    """The errors ``fluid validate`` reports for a contract: its schema, then its rules."""
+    from types import SimpleNamespace as Args
+
+    from fluid_build.cli.validate import _validate_contract_for_version
+    from fluid_build.schema_manager import FluidSchemaManager, SchemaVersion
+
+    result = _validate_contract_for_version(
+        built,
+        SchemaVersion.parse("0.7.7"),
+        Args(offline=True, quiet=True, verbose=False, strict=False, schema_version=None),
+        FluidSchemaManager(),
+        logging.getLogger("validate-twins"),
+    )
+    return [getattr(each, "message", str(each)) for each in result.errors]
+
+
+def _twin_errors(found: List[str]) -> List[str]:
+    return [each for each in found if "read one source" in each]
+
+
+def test_validate_reports_twins_of_one_binding_and_names_the_exposes():
+    found = _twin_errors(_validated(_bound(_suppress, {"path": "s3://lake/gym/dues.parquet"})))
+    assert len(found) == 1
+    assert "exposes[dues]" in found[0] and "exposes[dues_two]" in found[0]
+    assert "amount" in found[0] and "lake" not in found[0] and "s3" not in found[0]
+
+
+def test_validate_does_not_look_for_twins_when_no_expose_opts_in(monkeypatch):
+    def looked(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the twin check ran")
+
+    monkeypatch.setattr(perturbed, "check_contract", looked)
+    plain = _bound(_suppress, {"path": "d.csv"})
+    for each in plain["exposes"]:
+        each["policy"]["privacy"] = {"sensitiveSums": "suppress"}
+    assert _twin_errors(_validated(plain)) == []
+
+
+@pytest.mark.parametrize("privacy", ["x", ["x"], 7, None], ids=["text", "list", "number", "null"])
+def test_validate_of_a_malformed_privacy_block_reports_the_schema_error_and_does_not_crash(
+    privacy,
+):
+    built = contract()
+    built["exposes"][0]["policy"]["privacy"] = privacy
+    found = _validated(built)
+    assert any("privacy" in each for each in found) or privacy is None
+    assert _twin_errors(found) == []
+
+
+def test_the_twin_check_of_a_malformed_policy_does_not_crash():
+    from fluid_build.cli.validate import _perturbation_twin_check
+    from fluid_build.schema_manager import ValidationResult
+
+    for policy in ("strict", ["x"], 7, {"privacy": "on"}):
+        built = _with_twin(_suppress)
+        built["exposes"][0]["policy"] = policy
+        result = ValidationResult(True, [], [])
+        _perturbation_twin_check(result, built)
+        assert result.errors == []
+    built = _with_twin(_suppress)
+    built["exposes"].append("junk")
+    result = ValidationResult(True, [], [])
+    _perturbation_twin_check(result, built)
+
+
+def test_a_twin_whose_schema_is_not_a_list_is_refused_and_crashes_nothing(tmp_path, no_reading):
+    def broken(expose: Dict[str, Any]) -> None:
+        _suppress(expose)
+        expose["contract"]["schema"] = 7
+
+    built = _bound(broken, {"path": "d.ndjson"})
+    with pytest.raises(perturbed.PerturbationRefused) as caught:
+        perturbed.check_contract(built)
+    assert "not treated alike" in str(caught.value)
+    assert len(_twin_errors(_validated(built))) == 1
+    path = write(tmp_path, dues())
+    with pytest.raises(ProfileError) as ran:
+        _profile_alone(built, EXPOSE, path, tmp_path)
+    assert ran.value.event == "profile_perturbation_invalid"
+    assert ran.value.context["read"].startswith("nothing")
+
+
 def _projecting(expose: Dict[str, Any]) -> None:
     _absent(expose)
     expose["contract"]["schema"] = [

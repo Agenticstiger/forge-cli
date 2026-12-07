@@ -568,10 +568,13 @@ def _treatment_of(
         sensitive = confidentiality.sensitive_columns(contract, [expose_id]).get(expose_id)
     except confidentiality.ConfidentialityError:
         sensitive = None
+    except (TypeError, AttributeError):
+        return (object(),)
     try:
         keys = holding.declared_keys([expose], [expose_id])
         found = _parse(expose, expose_id, keys, sensitive, rule)
-    except (PerturbationRefused, holding.HoldingRefused):
+    except (PerturbationRefused, holding.HoldingRefused, TypeError, AttributeError):
+        # a declaration that cannot be read as one is not the treatment of any other
         return (object(),)
     return None if found is None else found[0]
 
