@@ -18,7 +18,11 @@ from tests.build_runners import test_duckdb_distortion_fix_round as T  # noqa: E
 pytestmark = pytest.mark.unit
 
 SECRET = T.SECRET
-_secret = T._secret
+
+
+@pytest.fixture(autouse=True)
+def _secret(monkeypatch):
+    monkeypatch.setenv(T._keys.DEFAULT_SECRET_ENV, SECRET)
 
 
 class TestCopiesThatDoNotMove:

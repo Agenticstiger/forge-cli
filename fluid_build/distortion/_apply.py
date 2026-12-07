@@ -33,7 +33,19 @@ import itertools
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    NoReturn,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
@@ -1431,7 +1443,13 @@ _ORDER_OPS = ("<", "<=", ">", ">=")
 
 def _fields(doc: Any, expose_id: str, decl: Mapping[str, Any]) -> List[Tuple[str, n.Node, str]]:
     """``(field, tree, exposeId its columns belong to)`` of what an invariant reads: its
-    ``check``, ``expr``, ``when`` and a summary's ``filter``. What does not parse is left out."""
+    ``check``, ``expr``, ``when`` and a summary's ``filter``.
+
+    An ``expr``, ``when`` or ``filter`` that does not parse is refused: its reads cannot be
+    known, so it might read a moved column (also through a relationship) and skipping it would
+    fail open. A ``check`` that does not parse is left out: it sets no value, the data check
+    reports it as not measured, and one that may set a moved column equal to an expression is
+    refused earlier by :func:`_refuse_unparsed_rules`."""
     out: List[Tuple[str, n.Node, str]] = []
     for name in ("check", "expr", "when"):
         text = decl.get(name)
@@ -1439,15 +1457,25 @@ def _fields(doc: Any, expose_id: str, decl: Mapping[str, Any]) -> List[Tuple[str
             try:
                 out.append((name, fs.parse(text), expose_id))
             except fs.FluidSqlError:
-                continue
+                if name == "check":
+                    continue
+                _refuse_unparsed(decl, expose_id)
     aggregate = _as_dict(decl.get("aggregate"))
     child = aggregate.get("from")
     if isinstance(aggregate.get("filter"), str) and isinstance(child, str) and child in doc.exposes:
         try:
             out.append(("filter", fs.parse(aggregate["filter"]), child))
         except fs.FluidSqlError:
-            pass
+            _refuse_unparsed(decl, expose_id)
     return out
+
+
+def _refuse_unparsed(decl: Mapping[str, Any], expose_id: str) -> NoReturn:
+    """Refuse a rule whose reads cannot be known; name its id and expose, never its text."""
+    raise DistortionRefused(
+        f"invariant {decl.get('id') or 'without an id'} of {expose_id} is not FLUID SQL/1, so "
+        "the distortion cannot tell which columns it reads; correct the rule or remove it"
+    ) from None
 
 
 def _check_permute_use(

@@ -129,3 +129,35 @@ def test_fluid_mask_refuses_before_any_file_exists(tmp_path, monkeypatch, capsys
     assert RULE in out.out + out.err
     out_dir = Path(tmp_path / "masked")
     assert not out_dir.exists() or not any(out_dir.iterdir())
+
+
+class TestReadsOfARuleThatDoesNotParse:
+    """An unparsable ``expr``, ``when`` or summary ``filter`` cannot be told apart from one
+    that reads a moved column, so the plan refuses it; an unparsable ``check`` sets nothing and
+    stays a rule the data check reports as not measured."""
+
+    def test_an_unparsable_when_is_refused_by_id_without_its_text(self):
+        from types import SimpleNamespace
+
+        from fluid_build.distortion import _apply
+
+        decl = {"id": "late_dues", "when": "amount >>> 1", "check": "amount > 0"}
+        with pytest.raises(_apply.DistortionRefused) as err:
+            _apply._fields(SimpleNamespace(exposes={}), "dues", decl)
+        assert "late_dues" in str(err.value) and ">>>" not in str(err.value)
+
+    def test_an_unparsable_summary_filter_is_refused(self):
+        from types import SimpleNamespace
+
+        from fluid_build.distortion import _apply
+
+        decl = {"id": "club_total", "aggregate": {"from": "dues", "filter": "amount >>> 1"}}
+        with pytest.raises(_apply.DistortionRefused):
+            _apply._fields(SimpleNamespace(exposes={"dues": object()}), "clubs", decl)
+
+    def test_an_unparsable_check_is_left_out(self):
+        from types import SimpleNamespace
+
+        from fluid_build.distortion import _apply
+
+        assert _apply._fields(SimpleNamespace(exposes={}), "dues", {"check": "amount >>> 1"}) == []

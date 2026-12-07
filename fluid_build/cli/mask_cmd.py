@@ -372,6 +372,8 @@ def _mask(
             try:
                 temp.unlink()
             except OSError:
+                # A leftover temp file holds distorted records only, beside the output the
+                # user named; failing to remove it must not hide the error that got us here.
                 pass
         if plan is not None:
             plan.close(con)
