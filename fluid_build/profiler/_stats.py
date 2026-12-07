@@ -1630,7 +1630,7 @@ def load_backend() -> StatisticsBackend:
 #: the follows reach of a release and profile format 1-4-0; 0.13.0 the first that holds request
 #: format 1-3-0 and profile format 1-5-0 (noisy history members, ``nullCount/2``, noisy query
 #: rates with a unit).
-FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.13,<1"
+FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.15,<1"
 #: The extra carries the range, and pip replaces a copy outside it (the 0.0.1
 #: placeholder, or a release newer than this module knows).
 FLUX_STATS_INSTALL_COMMAND = "pip install 'data-product-forge[profile]'"
