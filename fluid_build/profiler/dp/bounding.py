@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from fluid_build.policy._common import list_at
 from fluid_build.profiler.dp.randomness import priority
 
 __all__ = [
@@ -132,9 +133,7 @@ def _is_int(value: object) -> bool:
 
 
 def _semantics_list(expose: Mapping[str, Any], name: str) -> List[Any]:
-    semantics = expose.get("semantics")
-    value = semantics.get(name) if isinstance(semantics, Mapping) else None
-    return value if isinstance(value, list) else []
+    return list_at(expose, "semantics", name)
 
 
 def _column_list(value: object) -> Optional[Tuple[str, ...]]:
