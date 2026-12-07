@@ -105,3 +105,97 @@ def test_identifiers_fold_as_their_engine_folds_them():
     assert names.split_identifier('"a.b"."c""d"', "postgres") == ("a.b", 'c"d')
     assert names.split_identifier('"Dues"', "mysql") == ("dues",)
     assert names.split_identifier("", "postgres") == ()
+    assert names.split_identifier("P.Gym.Dues", "bigquery") == ("P", "Gym", "Dues")
+
+
+_PATH = "dues.parquet"
+
+
+@pytest.mark.parametrize(
+    "one, other",
+    [
+        ("gcs://depot/dues", "gs://depot/dues"),
+        ("https://storage.googleapis.com/Depot/dues", "gs://depot/dues"),
+        ("abfss://data@acct.dfs.core.windows.net/k", "abfs://data@acct.dfs.core.windows.net/k"),
+        ("wasbs://data@acct.blob.core.windows.net/k", "wasb://data@acct.blob.core.windows.net/k"),
+        ("https://acct.blob.core.windows.net/data/k", "wasbs://data@acct.blob.core.windows.net/k"),
+        ("https://ACCT.dfs.core.windows.net/Data/k/", "abfss://data@acct.dfs.core.windows.net/k"),
+    ],
+)
+def test_an_object_has_one_identity_in_every_scheme_and_host_it_is_named_by(one, other):
+    assert names.object_identity(one) == names.object_identity(other) is not None
+
+
+@pytest.mark.parametrize(
+    "one, other",
+    [
+        ("abfss://data@acct.dfs.core.windows.net/k", "abfss://archive@acct.dfs.core.windows.net/k"),
+        ("abfss://data@acct.dfs.core.windows.net/k", "abfss://data@other.dfs.core.windows.net/k"),
+        ("abfss://data@acct.dfs.core.windows.net/K", "abfss://data@acct.dfs.core.windows.net/k"),
+        ("https://acct.blob.core.windows.net/data/k", "https://acct.blob.core.windows.net/data/j"),
+    ],
+)
+def test_two_azure_objects_have_two_identities(one, other):
+    assert names.object_identity(one) != names.object_identity(other)
+
+
+def test_a_bucket_and_a_path_that_is_a_url_name_no_object():
+    assert names.bucket_url({"bucket": "b", "path": "s3://other/x"}, "aws") is None
+    assert names.bucket_url({"bucket": "b", "path": _PATH}, "bigquery") == f"gs://b/{_PATH}"
+    assert names.bucket_url({"bucket": "b", "path": _PATH}, "aws") == f"s3://b/{_PATH}"
+
+
+def _first(location, platform):
+    return names.table_identities(location, platform)[0]
+
+
+def test_a_mapping_host_is_in_lower_case_whatever_the_form_it_is_written_in():
+    mapping = {"host": "DB.Example", "database": "gym", "table": "dues"}
+    url = names.database_identity("postgres", "db.example", None, "/gym", "public.dues")
+    assert _first(mapping, "postgres") == url
+    assert _first(mapping, "postgresql") == url
+    assert _first(mapping, "pgvector") == url
+
+
+def test_a_generic_table_is_its_host_and_its_parts_in_lower_case():
+    mapping = {"host": "DB.Example", "database": "X", "schema": "Y", "table": "Z"}
+    assert _first(mapping, "aws") == ("table", "db.example", "x", "y", "z")
+
+
+def test_a_snowflake_account_is_in_lower_case():
+    base = {"database": "GYM", "schema": "PUBLIC", "table": "DUES"}
+    assert _first({"account": "ACME", **base}, "snowflake") == _first(
+        {"account": "acme", **base}, "snowflake"
+    )
+    assert _first({"account": "acme", **base}, "snowflake") != _first(base, "snowflake")
+
+
+def test_a_database_named_as_well_as_a_project_is_not_a_bigquery_table():
+    mixed = {"project": "P", "dataset": "DS", "table": "T", "database": "D"}
+    assert _first(mixed, "aws") == ("table", "", "d", "ds", "t")
+    assert _first({"project": "P", "dataset": "DS", "table": "T"}, "aws") == (
+        "table",
+        "bigquery",
+        "P",
+        "DS",
+        "T",
+    )
+
+
+def test_a_quoted_name_has_no_identity_without_its_platform():
+    quoted = {"database": "GYM", "schema": "PUBLIC", "table": '"dues"'}
+    assert len(names.table_identities(quoted, "snowflake")) == 1
+    plain = {"database": "GYM", "schema": "PUBLIC", "table": "dues"}
+    assert len(names.table_identities(plain, "snowflake")) == 2
+    assert len(names.table_identities({"project": "p", "dataset": "d", "table": "t"}, "gcp")) == 1
+
+
+def test_a_dotted_text_names_a_table_only_where_the_platform_says_it_is_one():
+    assert names.text_table_identities("GYM.PUBLIC.DUES", "snowflake")
+    assert names.text_table_identities("gym.public.dues", "postgres")
+    assert names.text_table_identities("p.gym.dues", "gcp")
+    assert names.text_table_identities("p.gym.dues", "bigquery")
+    assert names.text_table_identities("dues.parquet", "gcp") == []
+    assert names.text_table_identities("gym/dues.parquet", "snowflake") == []
+    assert names.text_table_identities("s3://depot/dues", "snowflake") == []
+    assert names.text_table_identities("gym.public.dues", "aws") == []

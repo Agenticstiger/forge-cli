@@ -1892,6 +1892,10 @@ def _postgres(location: Any) -> Dict[str, Any]:
     return _place(location, "postgres", "postgres_table")
 
 
+def _azure(url: str) -> Dict[str, Any]:
+    return _place({"path": url}, "azure", "parquet")
+
+
 _SPELLINGS = {
     "s3 and s3a": (
         _place({"path": "s3://depot/gym/dues.parquet"}),
@@ -1969,6 +1973,90 @@ _SPELLINGS = {
         _postgres({"host": "db", "database": "gym", "table": "dues"}),
         _postgres({"path": "postgres://user@DB:5432/gym", "table": "public.dues"}),
     ),
+    "postgresql label, mapping and url": (
+        _place({"host": "db", "database": "gym", "table": "dues"}, "postgresql"),
+        _postgres({"path": "postgres://db/gym", "table": "public.dues"}),
+    ),
+    "mapping host case": (
+        _postgres({"host": "DB", "database": "gym", "table": "dues"}),
+        _postgres({"host": "db", "database": "gym", "table": "dues"}),
+    ),
+    "pgvector and postgres": (
+        _place({"host": "db", "database": "gym", "table": "dues"}, "pgvector", "postgres_table"),
+        _postgres({"host": "db", "database": "gym", "table": "dues"}),
+    ),
+    "postgres text and mapping": (
+        _postgres("gym.public.dues"),
+        _postgres({"database": "gym", "schema": "public", "table": "dues"}),
+    ),
+    "snowflake under another platform": (
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _place({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}, "aws", "table"),
+    ),
+    "snowflake text and mapping": (
+        _warehouse("GYM.PUBLIC.DUES"),
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+    ),
+    "snowflake account case": (
+        _warehouse({"account": "ACME", "database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _warehouse({"account": "acme", "database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+    ),
+    "snowflake account on one side": (
+        _warehouse({"account": "xy123", "database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": "DUES"}),
+    ),
+    "snowflake account with a region": (
+        _warehouse({"account": "xy123.eu-west-1", "database": "GYM", "schema": "S", "table": "T"}),
+        _warehouse({"account": "xy123", "database": "GYM", "schema": "S", "table": "T"}),
+    ),
+    "bigquery keys under gcp": (
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+        _gcs({"database": "p", "schema": "gym", "table": "dues"}),
+    ),
+    "bigquery dotted table": (
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+        _gcs({"table": "p.gym.dues"}),
+    ),
+    "bigquery text and mapping": (
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+        _gcs("p.gym.dues"),
+    ),
+    "gcs and gs": (
+        _gcs({"path": "gcs://depot/dues.parquet"}),
+        _gcs({"path": "gs://depot/dues.parquet"}),
+    ),
+    "a table beside an object path": (
+        _place({"path": "s3://depot/gym/dues.parquet", "table": "dues"}),
+        _place({"path": "s3://depot/gym/dues.parquet"}),
+    ),
+    "https path style bucket case": (
+        _gcs({"path": "https://storage.googleapis.com/Depot/dues.parquet"}),
+        _gcs({"path": "gs://depot/dues.parquet"}),
+    ),
+    "bucket and path under bigquery": (
+        _place({"bucket": "depot", "path": "dues.parquet"}, "bigquery"),
+        _gcs({"path": "gs://depot/dues.parquet"}),
+    ),
+    "azure abfss and abfs": (
+        _azure("abfss://data@acct.dfs.core.windows.net/gym/dues.parquet"),
+        _azure("abfs://data@acct.dfs.core.windows.net/gym/dues.parquet"),
+    ),
+    "azure wasbs and abfss": (
+        _azure("wasbs://data@acct.blob.core.windows.net/gym/dues.parquet"),
+        _azure("abfss://data@acct.dfs.core.windows.net/gym/dues.parquet"),
+    ),
+    "azure https blob and dfs": (
+        _azure("https://acct.blob.core.windows.net/data/gym/dues.parquet"),
+        _azure("https://acct.dfs.core.windows.net/data/gym/dues.parquet"),
+    ),
+    "azure https and wasb": (
+        _azure("https://ACCT.blob.core.windows.net/data/gym/dues.parquet"),
+        _azure("wasb://data@acct.blob.core.windows.net/gym/dues.parquet"),
+    ),
+    "azure trailing slash": (
+        _azure("abfss://data@acct.dfs.core.windows.net/gym/dues/"),
+        _azure("abfss://data@acct.dfs.core.windows.net/gym/dues"),
+    ),
 }
 
 _DIFFERENT = {
@@ -2004,6 +2092,38 @@ _DIFFERENT = {
     "postgres quoted case": (
         _postgres({"path": "postgres://db/gym", "table": "public.dues"}),
         _postgres({"path": "postgres://db/gym", "table": '"public"."Dues"'}),
+    ),
+    "bigquery case": (
+        _gcs({"project": "p", "dataset": "GYM", "table": "dues"}),
+        _gcs({"project": "p", "dataset": "gym", "table": "dues"}),
+    ),
+    "bigquery case in a dotted table": (
+        _gcs({"table": "p.GYM.dues"}),
+        _gcs({"table": "p.gym.dues"}),
+    ),
+    "quoted case on another platform label": (
+        _warehouse({"database": "GYM", "schema": "PUBLIC", "table": '"dues"'}),
+        _place({"database": "GYM", "schema": "PUBLIC", "table": '"DUES"'}, "aws", "table"),
+    ),
+    "gs buckets": (
+        _gcs({"path": "gcs://depot/dues.parquet"}),
+        _gcs({"path": "gs://other/dues.parquet"}),
+    ),
+    "azure containers": (
+        _azure("abfss://data@acct.dfs.core.windows.net/dues.parquet"),
+        _azure("abfss://archive@acct.dfs.core.windows.net/dues.parquet"),
+    ),
+    "azure accounts": (
+        _azure("abfss://data@acct.dfs.core.windows.net/dues.parquet"),
+        _azure("abfss://data@other.dfs.core.windows.net/dues.parquet"),
+    ),
+    "azure keys": (
+        _azure("abfss://data@acct.dfs.core.windows.net/Dues.parquet"),
+        _azure("abfss://data@acct.dfs.core.windows.net/dues.parquet"),
+    ),
+    "snowflake databases": (
+        _warehouse("GYM.PUBLIC.DUES"),
+        _warehouse({"database": "CLUB", "schema": "PUBLIC", "table": "DUES"}),
     ),
 }
 

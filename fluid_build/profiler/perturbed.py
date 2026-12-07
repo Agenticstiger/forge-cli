@@ -499,7 +499,8 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
     A file is read as the profiler reads it (``~``, a ``file://`` URL, a path against *cwd*) and
     taken by its device and inode, so a link or a spelling in another case is the same file. An
     object store is its store, bucket and key (``s3``, ``s3a`` and ``s3n`` are one store, as are
-    ``gs`` and the ``https`` form of a bucket). A database is its engine, host (in lower case),
+    ``gs`` and the ``https`` form of a bucket; a table name beside one is not part of it). A
+    database is its engine, host (in lower case),
     port (the engine's default if none), database and table (as the engine folds it, in the
     engine's default schema if it names none); the user and the password name no other source.
     A host spelled another way (``localhost`` and ``127.0.0.1``) is not known to be the same.
@@ -508,7 +509,7 @@ def _identity(where: str, table: Optional[str], cwd: Optional[Path]) -> Hashable
     named = (table or "").lower()
     stored = names.object_identity(where)
     if stored is not None:
-        return (*stored, named)
+        return stored
     engine = source_reader.DATABASE_SCHEMES.get(scheme)
     if engine is not None and engine != "sqlite":
         try:
@@ -548,22 +549,27 @@ def _binding_source(expose: Mapping[str, Any]) -> Tuple[Optional[str], Optional[
     return None, None
 
 
-def _binding_identity(expose: Mapping[str, Any], cwd: Optional[Path]) -> Hashable:
-    """The logical binding of an expose: the dataset and table the contract names for it.
+def _binding_identities(expose: Mapping[str, Any], cwd: Optional[Path]) -> List[Hashable]:
+    """The logical binding of an expose, as every identity the dataset it names has.
 
-    Only the location counts: the format and the platform label do not make another dataset.
+    Only the location counts: the format does not make another dataset, and the platform label
+    only picks how a table's identifiers fold (a table also has an identity without it, see
+    :func:`fluid_build._dataset_names.table_identities`).
     """
-    where, table = _binding_source(expose)
-    if where is not None:
-        return _identity(where, table, cwd)
     binding = expose.get("binding")
     location = binding.get("location") if isinstance(binding, Mapping) else None
     platform = binding.get("platform") if isinstance(binding, Mapping) else None
-    found = names.table_identity(location, platform)
-    if found is not None:
+    where, table = _binding_source(expose)
+    if where is not None:
+        found = [_identity(where, table, cwd)]
+        if isinstance(location, str):
+            found.extend(names.text_table_identities(where, platform))
+        return found
+    found = names.table_identities(location, platform)
+    if found:
         return found
     named = location if location is not None else binding
-    return ("binding", json.dumps(named, sort_keys=True, default=str))
+    return [("binding", json.dumps(named, sort_keys=True, default=str))]
 
 
 def _treatment_of(
@@ -708,7 +714,7 @@ def check_contract(
     """
     if not _any_opt_in(contract):
         return
-    for group in _source_groups(contract, lambda each: [_binding_identity(each, cwd)]):
+    for group in _source_groups(contract, lambda each: _binding_identities(each, cwd)):
         _hold_alike(contract, group, lambda each: _treatment_of(contract, each, rule))
 
 
@@ -734,7 +740,7 @@ def _agree(
         return
 
     def identities(each: Mapping[str, Any]) -> List[Hashable]:
-        found: List[Hashable] = [_binding_identity(each, cwd)]
+        found = _binding_identities(each, cwd)
         named = None if sources is None else sources.get(str(each["exposeId"]))
         if named is not None:
             found.append(_identity(named[0], named[1], cwd))

@@ -31,16 +31,19 @@ __all__ = [
     "location_parts",
     "object_identity",
     "split_identifier",
-    "table_identity",
+    "table_identities",
+    "text_table_identities",
 ]
 
 #: The port of a database engine's default listener.
 DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
 #: The schema a table named without one is in, by engine (``dues`` and ``public.dues`` are one).
 DEFAULT_SCHEMAS = {"postgres": "public"}
-_OBJECT_SCHEMES = {"s3": "s3", "s3a": "s3", "s3n": "s3", "gs": "gs"}
+_OBJECT_SCHEMES = {"s3": "s3", "s3a": "s3", "s3n": "s3", "gs": "gs", "gcs": "gs"}
+_AZURE_SCHEMES = frozenset({"abfs", "abfss", "wasb", "wasbs"})
+_AZURE_HOST = re.compile(r"([a-z0-9]+)\.(?:blob|dfs)\.core\.windows\.net")
 _GCS_PLATFORMS = frozenset({"gcp", "gcs", "google", "bigquery"})
-_POSTGRES_PLATFORMS = frozenset({"postgres", "postgresql"})
+_POSTGRES_PLATFORMS = frozenset({"postgres", "postgresql", "pgvector"})
 _QUOTES = '"`'
 _S3_PATH_HOST = re.compile(r"s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com")
 _S3_BUCKET_HOST = re.compile(r"(.+)\.s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com")
@@ -99,14 +102,15 @@ def split_identifier(text: str, engine: str) -> Tuple[str, ...]:
     """The identifiers of a dotted name, as the *engine* folds them.
 
     A quoted identifier keeps its case on an engine that does (Postgres and Snowflake) and loses
-    its quotes; an unquoted one folds to lower case, and on Snowflake to upper case.
+    its quotes; an unquoted one folds to lower case, and on Snowflake to upper case. BigQuery
+    keeps the case of every identifier.
     """
     if not text:
         return ()
     keeps = engine in ("postgres", "snowflake")
     out = []
     for name, quoted in _pieces(text):
-        if quoted and keeps:
+        if engine == "bigquery" or (quoted and keeps):
             out.append(name)
         else:
             out.append(name.upper() if engine == "snowflake" else name.lower())
@@ -121,9 +125,12 @@ def _key(path: str) -> str:
 def object_identity(where: str) -> Optional[Tuple[Any, ...]]:
     """The object store dataset a URL names, or ``None`` for any other text.
 
-    ``s3``, ``s3a`` and ``s3n`` are one scheme, ``gs`` and the ``https`` form of a bucket (path
-    or host style) are one, the bucket is part of the identity, and the scheme and the bucket
-    are in lower case. The key keeps its case, without a trailing or a doubled slash.
+    ``s3``, ``s3a`` and ``s3n`` are one scheme, ``gs``, ``gcs`` and the ``https`` form of a
+    bucket (path or host style) are one, the bucket is part of the identity, and the scheme and
+    the bucket are in lower case. The key keeps its case, without a trailing or a doubled slash.
+    An Azure object is its account (in lower case), container and key, whether it is named by
+    ``abfs``, ``abfss``, ``wasb`` or ``wasbs`` (``container@account.<host>``) or by the
+    ``https`` form of the blob or data lake host.
     """
     try:
         parts = urlsplit(where.strip())
@@ -131,11 +138,18 @@ def object_identity(where: str) -> Optional[Tuple[Any, ...]]:
         return None
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
+    if scheme in _AZURE_SCHEMES:
+        container = (parts.username or "").lower()
+        return ("object", "azure", host.partition(".")[0], container, _key(parts.path))
     if scheme in _OBJECT_SCHEMES:
         return ("object", _OBJECT_SCHEMES[scheme], host, _key(parts.path))
     if scheme not in ("http", "https"):
         return None
     path = unquote(parts.path)
+    azure = _AZURE_HOST.fullmatch(host)
+    if azure is not None:
+        container, _, key = path.lstrip("/").partition("/")
+        return ("object", "azure", azure.group(1), container.lower(), _key(key))
     if host in _GCS_PATH_HOSTS or _S3_PATH_HOST.fullmatch(host):
         store = "gs" if host in _GCS_PATH_HOSTS else "s3"
         bucket, _, key = path.lstrip("/").partition("/")
@@ -186,34 +200,90 @@ def _port(raw: Any) -> Optional[int]:
         return None
 
 
-def table_identity(location: Any, platform: Any) -> Optional[Hashable]:
-    """The table a mapping location names by its database, schema and table, or ``None``.
+def _postgres_table(
+    location: Mapping[str, Any], first: Optional[str], second: Optional[str], third: Optional[str]
+) -> Hashable:
+    """A Postgres table named by a mapping: the identity the same table's URL gives."""
+    host = location.get("host")
+    named = ".".join(each for each in (second, third) if each)
+    database = first
+    if database is None:
+        pieces = _pieces(named) if named else []
+        if len(pieces) == 3:
+            database = pieces[0][0].lower()
+            named = ".".join(_requote(*each) for each in pieces[1:])
+    return database_identity(
+        "postgres",
+        host if isinstance(host, str) else "",
+        _port(location.get("port")),
+        f"/{database}" if database else "",
+        named,
+    )
 
-    The platform label only picks the rules: a Postgres table is the one a URL names (default
-    schema ``public``), a Snowflake table folds its unquoted identifiers to upper case, a
-    BigQuery table (project, dataset and table) keeps its case, and any other keeps its parts in
-    lower case. The format and the platform are not part of the identity.
+
+def _requote(name: str, quoted: bool) -> str:
+    return '"' + name.replace('"', '""') + '"' if quoted else name
+
+
+def table_identities(location: Any, platform: Any) -> List[Hashable]:
+    """What a mapping location names by its database, schema and table, as every identity it has.
+
+    The platform label picks the rules: a Postgres table (``postgres``, ``postgresql`` or
+    ``pgvector``) is the one a URL names (default schema ``public``), a Snowflake table folds its
+    unquoted identifiers to upper case (and has its account), a Google Cloud or BigQuery table
+    keeps its case, and any other keeps its parts in lower case. A dotted ``table`` names the
+    parts it holds. The format is not part of the identity.
+
+    A location that is not BigQuery's also has a second identity that no platform label, account
+    or host is part of: its parts in lower case, when none of them is quoted. A table that one
+    binding labels as one platform and another labels as another is the same table through it. A
+    quoted identifier keeps its case on the first identity only, so two tables that differ in the
+    case of a quoted name are not the same.
     """
     if not isinstance(location, Mapping):
-        return None
+        return []
     first, second, third = (
         None if each is None else str(each) for each in location_parts(location)
     )
     if first is None and second is None and third is None:
-        return None
+        return []
     kind = str(platform or "").lower()
-    named = ".".join(each for each in (second, third) if each)
+    wholly = ".".join(each for each in (first, second, third) if each)
     host = location.get("host")
     host = host if isinstance(host, str) else ""
+    bigquery = kind in _GCS_PLATFORMS or bool(
+        location.get("project") and location.get("dataset") and not location.get("database")
+    )
+    if bigquery:
+        return [("table", "bigquery", *split_identifier(wholly, "bigquery"))]
     if kind in _POSTGRES_PLATFORMS:
-        return database_identity(
-            "postgres", host, _port(location.get("port")), f"/{first}" if first else "", named
-        )
-    if kind == "snowflake":
+        found: List[Hashable] = [_postgres_table(location, first, second, third)]
+    elif kind == "snowflake":
         account = location.get("account")
         which = account.lower() if isinstance(account, str) else ""
-        wholly = ".".join(each for each in (first, second, third) if each)
-        return ("table", "snowflake", which, *split_identifier(wholly, "snowflake"))
-    if location.get("project") and location.get("dataset") and not location.get("database"):
-        return ("table", "bigquery", first, second, third)
-    return ("table", host.lower(), *(each.lower() for each in (first, second, third) if each))
+        found = [("table", "snowflake", which, *split_identifier(wholly, "snowflake"))]
+    else:
+        found = [
+            ("table", host.lower(), *(each.lower() for each in (first, second, third) if each))
+        ]
+    pieces = _pieces(wholly)
+    if not any(quoted for _, quoted in pieces):
+        found.append(("table", None, *(name.lower() for name, _ in pieces)))
+    return found
+
+
+def text_table_identities(where: str, platform: Any) -> List[Hashable]:
+    """What a dotted table name written as the whole location names, under its platform.
+
+    ``GYM.PUBLIC.DUES`` for a Snowflake or Postgres binding, ``project.dataset.table`` for a
+    Google Cloud or BigQuery one: the identities the same table gives as a mapping. Any other
+    text, a path or a URL, names no table here.
+    """
+    kind = str(platform or "").lower()
+    if "/" in where or "\\" in where or "://" in where:
+        return []
+    if kind == "bigquery" or (kind in _GCS_PLATFORMS and where.count(".") == 2):
+        return table_identities({"table": where}, kind)
+    if kind == "snowflake" or kind in _POSTGRES_PLATFORMS:
+        return table_identities({"table": where}, kind)
+    return []
