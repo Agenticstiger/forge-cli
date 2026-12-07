@@ -526,3 +526,28 @@ def test_a_full_profile_lists_the_monthly_means_over_a_sensitive_date(tmp_path):
         names = {each["column"] for each in entries[at]}
         assert "paid_on" in names
         assert names <= {"paid_on", "amount"}
+
+
+# -- the share step of a group whose true count and published count differ ----------------------
+
+
+def _amount_histogram(result):
+    (found,) = [
+        each
+        for each in _columns(result, "amount")["statistics"]
+        if each["definition"] == "marginalHistogram/1"
+    ]
+    return found
+
+
+def test_the_share_base_of_a_group_of_1202_is_taken_of_its_published_count_of_1200(tmp_path):
+    result = _gym.profile(_gym.contract(), _gym.write(tmp_path, _gym.rows(1202)), release=COARSE)
+    group = _amount_histogram(result)["groups"][0]
+    # the published count is the true one at the rule's base of 5
+    assert group["k"] == 1200
+    assert conf.share_base(5, conf.DEFAULT_COARSENING.step, 1200) == 60
+    assert conf.share_base(5, conf.DEFAULT_COARSENING.step, 1202) == 61
+    counts = [count for count in group["binCounts"] if count is not None]
+    assert all(count % 60 == 0 for count in counts)
+    # read as the true count's 61, the same cells would not all be multiples of it
+    assert any(count % 61 != 0 for count in counts)

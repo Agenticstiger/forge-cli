@@ -1016,3 +1016,69 @@ def test_a_file_that_is_not_a_review_file_is_still_copied(tmp_path):
     plain.write_text(json.dumps({"insideOnly": False}), encoding="utf-8")
     _ship_release._copy(plain, tmp_path / "staging" / "plain.json")
     assert (tmp_path / "staging" / "plain.json").is_file()
+
+
+# -- the review file is checked again before it is written -------------------------------------
+
+
+def test_the_review_path_is_checked_again_just_before_the_review_file_is_written(
+    workspace, capsys, monkeypatch
+):
+    from fluid_build.cli import profile_cmd
+
+    real = profile_cmd._write
+
+    def racing(path, data):
+        real(path, data)
+        # the review path now names the profile just written, as a link made in between would
+        if Path(path).name == "p.json" and not (workspace / "r.json").exists():
+            (workspace / "r.json").hardlink_to(path)
+
+    monkeypatch.setattr(profile_cmd, "_write", racing)
+    kept = None
+    rc = main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            "--source",
+            "dues.ndjson",
+            "--tier",
+            "distorted",
+            "--out",
+            "p.json",
+            "--review-out",
+            "r.json",
+        ]
+    )
+    kept = (workspace / "p.json").read_bytes()
+    assert rc == 1
+    assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
+    # the profile is still the profile: the review was never written over it
+    assert json.loads(kept)["confidentiality"]["tier"] == ["distorted"]
+
+
+# -- the band quantities of a mean and a quantile are those of the published groups -----------
+
+
+def test_the_band_quantities_of_a_mean_hold_the_published_groups_only():
+    from fractions import Fraction
+
+    from fluid_build.profiler import distorted
+
+    node = {
+        "definition": "mean/1",
+        "groups": [
+            {"group": "a", "status": "F", "Sx": "100"},
+            {"group": "b", "status": "D", "Sx": "5000"},
+        ],
+    }
+    assert distorted._quantities(node) == {("group", "a", "Sx"): Fraction(100)}
+    quantile = {
+        "definition": "quantile/1",
+        "groups": [
+            {"group": "", "status": "F", "quantileWitness": "7"},
+            {"group": "x", "status": "D", "quantileWitness": "9"},
+        ],
+    }
+    assert distorted._quantities(quantile) == {("group", "", "quantileWitness"): Fraction(7)}
