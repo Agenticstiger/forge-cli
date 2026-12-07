@@ -698,16 +698,21 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      # Same action SHA, version and checksum as the jobs above and iac-tests.yml's
-      # first matrix entry: the provider is fetched by the same tofu everywhere. The token
-      # only authenticates the action's release lookup (its default is an anonymous one, which
-      # a shared runner address can be refused with a 403 when several jobs start together).
+      # The release zip straight from GitHub, with the checksum the jobs above and iac-tests.yml
+      # pin for this version: the install action looks releases up at get.opentofu.org first,
+      # which refused this job's runner with a 403 on two runs while its siblings were served.
       - name: Install OpenTofu
-        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
-        with:
-          github_token: ${{ github.token }}
-          tofu_version: 1.12.12
-          checksums: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+        env:
+          TOFU_VERSION: 1.12.12
+          TOFU_SHA256: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+        run: |
+          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/tofu.zip" \
+            "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"
+          echo "${TOFU_SHA256}  $RUNNER_TEMP/tofu.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/tofu-bin"
+          unzip -q "$RUNNER_TEMP/tofu.zip" tofu -d "$RUNNER_TEMP/tofu-bin"
+          echo "$RUNNER_TEMP/tofu-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/tofu-bin/tofu" version
 
       # `databricks` and `local` are what the stand-in apply needs, `test-emulators`
       # brings moto's server and `test-emulators-heavy` boto3 for the assertions.
