@@ -103,7 +103,7 @@ def test_the_endpoint_comes_from_the_s3_or_global_variable_only(env, expected):
 @pytest.mark.parametrize(
     "value",
     [
-        "http://admin:hunter2@127.0.0.1:9000",
+        "http://admin:hunter2@127.0.0.1:9000",  # pragma: allowlist secret
         "http://admin@127.0.0.1:9000",
         "https://:hunter2@minio.example.org",
         "ftp://minio.example.org",
@@ -262,7 +262,11 @@ def test_state_on_real_aws_keeps_its_credential_checks(init, env):
 
 @pytest.mark.parametrize(
     "value",
-    ["http://admin:hunter2@127.0.0.1:9000", "ftp://127.0.0.1:9000", "http://"],
+    [
+        "http://admin:hunter2@127.0.0.1:9000",  # pragma: allowlist secret
+        "ftp://127.0.0.1:9000",
+        "http://",
+    ],
 )
 def test_an_unusable_endpoint_fails_the_init_before_tofu_runs(init, value):
     init.module()
@@ -525,7 +529,10 @@ def test_the_preflight_refuses_an_endpoint_state_cannot_use(monkeypatch):
     from fluid_build.cli import _preflight
 
     monkeypatch.setattr(_preflight, "_aws_client", lambda *a, **k: pytest.fail("no client"))
-    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "http://admin:hunter2@minio.library.example.org")
+    monkeypatch.setenv(
+        "AWS_ENDPOINT_URL_S3",
+        "http://admin:hunter2@minio.library.example.org",  # pragma: allowlist secret
+    )
     with pytest.raises(s3.S3EndpointError, match="holds no credentials"):
         _preflight._backend_reachable("s3://state-bucket/k")
 
@@ -543,12 +550,12 @@ def test_the_doctor_row_says_what_is_wrong_with_the_endpoint_and_how_to_fix_it(m
 def test_the_first_record_says_so_once_and_the_file_holds_no_credential(init, caplog, monkeypatch):
     # An operator can see when protection began; the line echoes no URL, and the file holds the
     # normalised endpoint, the bucket and the key, and nothing else.
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "hunter2-secret-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "hunter2-secret-key")  # pragma: allowlist secret
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDHUNTER2")
     init.module()
     env = {
         "AWS_ENDPOINT_URL_S3": "http://127.0.0.1:9000",
-        "AWS_SECRET_ACCESS_KEY": "hunter2-secret-key",
+        "AWS_SECRET_ACCESS_KEY": "hunter2-secret-key",  # pragma: allowlist secret
     }
     with caplog.at_level(logging.INFO, logger="fluid_build.iac.runner"):
         assert init.run(env)[0].ok
