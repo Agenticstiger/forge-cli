@@ -258,6 +258,14 @@ def test_a_rule_that_cannot_be_applied_as_written_is_refused(rule, needle):
     assert needle in str(info.value)
 
 
+def test_a_secret_like_string_given_as_params_is_not_echoed():
+    pasted = hashlib.sha256(b"not a real salt either").hexdigest()
+    with pytest.raises(m.MaskingPolicyError) as info:
+        m.masking_rules(_expose([{"column": "c", "strategy": "hash", "params": pasted}]))
+    assert pasted not in str(info.value)
+    assert "must be a mapping" in str(info.value) and "str" in str(info.value)
+
+
 def test_a_literal_secret_in_params_is_not_echoed_in_the_refusal():
     literal = "a-literal-salt-in-the-contract"
     with pytest.raises(m.MaskingPolicyError) as info:

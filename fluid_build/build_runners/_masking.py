@@ -459,7 +459,8 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
     params = raw.get("params") or {}
     if not isinstance(params, Mapping):
         raise MaskingPolicyError(
-            f"{where}: params for column {column!r} must be a mapping, got {params!r}",
+            f"{where}: params for column {column!r} must be a mapping, got "
+            f"{type(params).__name__}",
             column=column,
             strategy=strategy,
         )
