@@ -11,12 +11,14 @@ distortion tests' world and are read from the environment, as a run reads them.
 
 from __future__ import annotations
 
+import decimal
 import json
 import logging
 import re
 import time
 from collections import Counter, defaultdict
 from dataclasses import replace
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -3045,3 +3047,30 @@ def test_a_message_of_the_contract_names_no_secret_and_no_place(monkeypatch):
     _drop_key(built["exposes"][0])
     found = "".join(_validated(built))
     assert "kept-out-of-messages" not in found
+
+
+# -- a wide decimal column is released exactly, whatever context the caller's decimals run under ---
+
+
+@pytest.mark.parametrize(
+    ("type_name", "factor"),
+    [
+        ("decimal(38,18)", "1000000000"),
+        ("decimal(38,18)", "10000000000000000"),
+        ("decimal(38,30)", "1000"),
+        ("decimal(38,38)", "0.001"),
+    ],
+)
+def test_a_wide_decimal_column_is_released_whatever_the_callers_decimal_context(
+    tmp_path, type_name, factor
+):
+    rows = [
+        {**each, "amount": format(Decimal(each["amount"]) * Decimal(factor), "f")}
+        for each in dues()
+    ]
+    with decimal.localcontext() as ctx:
+        ctx.prec = 5
+        result = profile(tmp_path, rows, contract(amount_type=type_name), bundle=False)
+    assert perturbed_entries(result)
+    assert column(result)["metrics"]["sum"]["status"] == disclosure.FREE
+    assert result.document["tables"][EXPOSE]["columns"]["amount"]["metrics"]["sum"]["value"]

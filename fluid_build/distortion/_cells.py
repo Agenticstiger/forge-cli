@@ -212,7 +212,11 @@ class NoiseTable:
 
 
 def round_half_away(value: Fraction, scale: int) -> Released:
-    """``value`` to ``scale`` decimal places, half away from zero; an int on scale 0."""
+    """``value`` to ``scale`` decimal places, half away from zero; an int on scale 0.
+
+    Exact at every scale and magnitude, whatever context the caller's decimals run under: the
+    figure is built from its digits, never by arithmetic that a context would round.
+    """
     if scale < 0:
         raise ValueError("a scale is a number of decimal places, 0 or more")
     unit = Fraction(10) ** scale
@@ -223,7 +227,7 @@ def round_half_away(value: Fraction, scale: int) -> Released:
     signed = -whole if value < 0 else whole
     if scale == 0:
         return int(signed)
-    return Decimal(signed).scaleb(-scale)
+    return Decimal((int(signed < 0), tuple(map(int, str(abs(signed)))), -scale))
 
 
 @dataclass(frozen=True)
@@ -462,9 +466,8 @@ def release_grouping(
         values.append(result.value)
         audits.append(AuditCell(_fraction(result.value), x1, x2, dominated, rest, result.sign))
         every.extend(totals)
-    total_value: Released = round_half_away(Fraction(0), scale)
-    for value in values:
-        total_value += value
+    # summed as fractions and spelled once: a decimal sum would round to the caller's context
+    total_value = round_half_away(sum((_fraction(v) for v in values), Fraction(0)), scale)
     whole = every if total_units is None else [_fraction(t) for t in total_units]
     x1, x2, rest, dominated = _measure(whole, rule)
     total_audit = AuditCell(_fraction(total_value), x1, x2, dominated, rest)

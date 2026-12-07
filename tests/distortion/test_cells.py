@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import decimal
 import random
 import re
 from decimal import Decimal
@@ -491,6 +492,62 @@ def test_rounding_is_half_away_from_zero_on_the_scale() -> None:
     assert round_half_away(Fraction(-125, 1000), 2) == Decimal("-0.13")
     assert round_half_away(Fraction(7, 3), 2) == Decimal("2.33")
     assert isinstance(round_half_away(Fraction(7, 3), 0), int)
+
+
+def _expected(value: Fraction, scale: int) -> Fraction:
+    """``value`` rounded half away from zero to ``scale`` places, by integer arithmetic alone."""
+    scaled = abs(value) * 10**scale
+    whole = (2 * scaled.numerator + scaled.denominator) // (2 * scaled.denominator)
+    return Fraction(-whole if value < 0 else whole, 10**scale)
+
+
+@pytest.mark.parametrize("prec", [None, 5, 28, 100])
+@pytest.mark.parametrize(
+    ("scale", "digits"),
+    [(2, 36), (18, 12), (18, 19), (30, 7), (38, 0), (38, 1), (6, 31), (0, 38)],
+)
+@pytest.mark.parametrize("sign", [1, -1])
+def test_rounding_is_exact_at_every_scale_and_magnitude_whatever_the_callers_context(
+    scale: int, digits: int, sign: int, prec: int | None
+) -> None:
+    value = sign * (Fraction(10) ** digits + Fraction(12345, 7) + Fraction(1, 3))
+    with decimal.localcontext() as ctx:
+        if prec is not None:
+            ctx.prec = prec
+        got = round_half_away(value, scale)
+    assert Fraction(got) == _expected(value, scale)
+    if scale:
+        assert isinstance(got, Decimal) and got.as_tuple().exponent == -scale
+
+
+def _scaled_regions(shift: int) -> list:
+    factor = Fraction(10) ** shift
+    return [(ck, [t * factor for t in totals], keys, name) for ck, totals, keys, name in _regions()]
+
+
+@pytest.mark.parametrize("prec", [None, 6])
+@pytest.mark.parametrize(("scale", "shift"), [(18, 9), (18, 16), (30, 4), (38, -2)])
+def test_a_grouping_at_a_large_scale_adds_up_exactly_whatever_the_callers_context(
+    table_a: NoiseTable, scale: int, shift: int, prec: int | None
+) -> None:
+    cells = _regions() if shift == 0 else _scaled_regions(max(shift, 0))
+    if shift < 0:
+        cells = [
+            (ck, [Fraction(t, 10**-shift) for t in totals], keys, name)
+            for ck, totals, keys, name in _regions()
+        ]
+    with decimal.localcontext() as ctx:
+        if prec is not None:
+            ctx.prec = prec
+        out = release_grouping(cells, table_a, RULE, DEFAULT_BASE, scale)
+    assert not out.withheld and out.total is not None
+    on_scale = Fraction(1, 10**scale)
+    for value in out.values:
+        assert Fraction(value) % on_scale == 0
+        assert isinstance(value, Decimal) and value.as_tuple().exponent == -scale
+    assert Fraction(out.total) == sum((Fraction(v) for v in out.values), Fraction(0))
+    assert out.total_audit is not None and out.total_audit.released == Fraction(out.total)
+    assert audit(out.cells, out.total_audit, RULE, (), table_a.span) is None
 
 
 def test_result_is_an_int_on_scale_zero_and_a_decimal_otherwise(table_a: NoiseTable) -> None:
