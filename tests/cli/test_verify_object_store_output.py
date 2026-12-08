@@ -13,6 +13,7 @@ local file where the object would be.
 
 from __future__ import annotations
 
+import importlib
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,8 +24,8 @@ import pytest
 from fluid_build.cli import verify as verify_cmd
 
 # Imported before any patch: it binds the sandbox's connect function by name when first loaded.
-import fluid_build.build_runners.duckdb.runner  # noqa: F401,E402  # isort: skip
-import fluid_build.providers.local.local  # noqa: F401,E402  # isort: skip
+importlib.import_module("fluid_build.build_runners.duckdb.runner")
+importlib.import_module("fluid_build.providers.local.local")
 
 duckdb = pytest.importorskip("duckdb")
 
