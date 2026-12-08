@@ -16,7 +16,7 @@ code, pointer and text. The JSON Schema step is the one part each path words for
 error on both. A source guard fails when a check is added to one path and not the other.
 
 A bundle is also read as the file is: the loader's rewrites (value aliases, the legacy
-``build:``) apply to what validate reads from it, its schema step included.
+``build:``) apply to it in plan, apply and validate, its schema step included.
 """
 
 from __future__ import annotations
@@ -26,17 +26,20 @@ import builtins
 import copy
 import inspect
 import json
+import logging
 import os
 import subprocess
 import sys
+import tarfile
 import textwrap
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Set, Tuple
 
+import duckdb
 import pytest
 import yaml
 
-from fluid_build import _contract_loader
+from fluid_build import _contract_loader, api
 from fluid_build.api import contract as contract_api
 from fluid_build.cli import _ship_table, main
 from fluid_build.cli import validate as validate_mod
@@ -389,6 +392,19 @@ _READ_AS = {
 }
 
 
+@pytest.mark.parametrize("fixture", sorted(_READ_AS))
+def test_plan_apply_and_the_api_read_a_bundle_as_they_read_the_file(
+    fixture: str, bundled, capsys: pytest.CaptureFixture[str]
+):
+    bundled(yaml.safe_load(_READ_AS[fixture]))
+
+    log = logging.getLogger("test")
+    of_file = _contract_loader.load_contract_with_overlay("contract.fluid.yaml", None, log)
+
+    assert _contract_loader.load_contract_with_overlay("b.tgz", None, log) == of_file
+    assert api.load_contract("b.tgz").contract == of_file
+
+
 @pytest.mark.parametrize("fixture", ["aliases", "legacy-build"])
 def test_a_bundle_accepts_what_the_contract_file_accepts(
     fixture: str, bundled, capsys: pytest.CaptureFixture[str]
@@ -414,6 +430,110 @@ def test_the_bundle_is_rewritten_with_the_file_loaders_steps():
         if isinstance(node.func, ast.Name)
     }
     assert rewrites == set(contract_api._ENGINE_REWRITES)
+
+
+_PLOTS = """\
+fluidVersion: 0.7.6
+kind: DataProduct
+id: example.garden_plots_v1
+name: Garden plots
+domain: garden
+metadata:
+  layer: Bronze
+  owner:
+    team: greenhouse-team
+build:
+  id: load
+  pattern: embedded-logic
+  engine: sql
+  properties:
+    sql: SELECT 'P-1' AS plot_id
+exposes:
+- exposeId: plots
+  kind: table
+  binding:
+    platform: local
+    format: parquet
+    location:
+      path: runtime/out/plots.parquet
+  contract:
+    schema:
+    - {name: plot_id, type: string}
+"""
+
+
+def test_fluid_ship_runs_the_legacy_build_of_a_bundle(tmp_path: Path):
+    # Stages 6 and 7 read the bundle: they used to find no build, run nothing and exit 0.
+    (tmp_path / "contract.fluid.yaml").write_text(_PLOTS, encoding="utf-8")
+
+    code, out = _ship(tmp_path, "--apply-mode", "amend-and-build", "--stage", "1-7", "--yes")
+
+    assert code == 0, out
+    assert "No builds defined" not in out, out
+    written = tmp_path / "runtime" / "out" / "plots.parquet"
+    assert written.exists(), out
+    rows = duckdb.connect().execute(f"SELECT plot_id FROM '{written}'").fetchall()
+    assert rows == [("P-1",)]
+
+
+_LEGACY_DBT = """\
+fluidVersion: "0.7.5"
+kind: DataProduct
+id: example.garden_orders_dbt
+name: Garden orders
+domain: garden
+metadata:
+  layer: Silver
+  owner: {team: greenhouse-team}
+build:
+  id: transform
+  pattern: hybrid-reference
+  engine: dbt-duckdb
+  repository: ./dbt
+  properties:
+    model: orders
+  execution:
+    trigger: {type: manual}
+    runtime: {platform: local}
+  outputs: [orders]
+exposes:
+  - exposeId: orders
+    kind: table
+    binding:
+      platform: local
+      format: parquet
+      location: {path: ./out/orders.parquet}
+    contract:
+      schema:
+        - {name: id, type: INTEGER, required: true}
+"""
+
+
+def test_a_legacy_dbt_build_is_packed_and_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    # Plan and apply now read the legacy build from a bundle, so its project must be in it.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dbt" / "models").mkdir(parents=True)
+    (tmp_path / "dbt" / "dbt_project.yml").write_text("name: g\nversion: '1'\nprofile: g\n")
+    (tmp_path / "dbt" / "models" / "orders.sql").write_text("select 1 as id\n")
+    (tmp_path / "contract.fluid.yaml").write_text(_LEGACY_DBT, encoding="utf-8")
+    assert main(["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "b.tgz"]) == 0
+    with tarfile.open("b.tgz", "r:gz") as tar:
+        names = tar.getnames()
+        bundled_contract = tar.extractfile("contract.resolved.yaml").read().decode()
+    capsys.readouterr()
+
+    _code, report = _json(capsys, "b.tgz")
+    planned = main(["plan", "b.tgz", "--mode", "amend-and-build", "--out", "plan.json"])
+    capsys.readouterr()
+
+    assert "sources/dbt/transform/models/orders.sql" in names
+    assert bundled_contract.startswith("build:") or "\nbuild:" in bundled_contract  # as authored
+    assert [r["code"] for r in report["issues"] if r["validator"] == "dbt"] == ["DBT-PROJECT-BOUND"]
+    assert planned == 0
+    bound = json.loads(Path("plan.json").read_text("utf-8"))["dbtProjects"]["transform"]
+    assert "unbound" not in bound and "models/orders.sql" in bound["files"], bound
 
 
 # ── a check added to one path only ───────────────────────────────────────────────────────
