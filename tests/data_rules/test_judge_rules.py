@@ -10,6 +10,7 @@ DuckDB runs in this test only; nothing under ``fluid_build`` imports a database 
 
 from __future__ import annotations
 
+import inspect
 import numbers
 import subprocess
 import sys
@@ -767,9 +768,10 @@ def test_judge_rules_needs_a_dialect() -> None:
         fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract())  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         judge.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract())  # type: ignore[call-arg]
-    args = (_Cursor(seen, (1, 0, 1)), _quoted_literal_contract(), "duckdb")
-    with pytest.raises(TypeError):  # keyword-only: no third positional argument
-        fluid_sql.judge_rules(*args)
+    # keyword-only: no third positional argument
+    for function in (fluid_sql.judge_rules, judge.judge_rules):
+        kind = inspect.signature(function).parameters["dialect"].kind
+        assert kind is inspect.Parameter.KEYWORD_ONLY
     assert seen == []
 
 
