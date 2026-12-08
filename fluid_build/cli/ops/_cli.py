@@ -281,9 +281,28 @@ def _register_receipt(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Also fail unless every object of the release and the receipt is locked",
     )
+    chk.add_argument(
+        "--require-locked-days",
+        type=_lock_days,
+        metavar="N",
+        help=(
+            "Also fail unless every lock ends at least N whole days from now (implies "
+            "--require-locked)"
+        ),
+    )
     _add_signer_flags(chk, "the receipt's")
     chk.add_argument("--json", action="store_true", help="Emit JSON")
     chk.set_defaults(func=_run_receipt_check)
+
+
+def _lock_days(text: str) -> int:
+    """``--require-locked-days N`` as argparse takes it: whole days, or an error naming the fix."""
+    from fluid_build.util.release_record import parse_lock_days
+
+    try:
+        return parse_lock_days(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def _add_signer_flags(p: argparse.ArgumentParser, what: str) -> None:
@@ -342,6 +361,15 @@ def _register_deploy(sub: argparse._SubParsersAction) -> None:
         "--require-locked",
         action="store_true",
         help="With --require-receipt: also every object it relies on is locked",
+    )
+    dep.add_argument(
+        "--require-locked-days",
+        type=_lock_days,
+        metavar="N",
+        help=(
+            "With --require-receipt: also every lock it relies on ends at least N whole days "
+            "from now (implies --require-locked)"
+        ),
     )
     _add_signer_flags(dep, "the --require-receipt receipt's")
     dep.add_argument(
@@ -501,7 +529,11 @@ def _run_receipt_check(args: argparse.Namespace, logger: logging.Logger) -> int:
     if not ok:
         return 2
     found = receipts.check_receipt(
-        args.source, environment=args.env, require_locked=args.require_locked, signer=signer
+        args.source,
+        environment=args.env,
+        require_locked=args.require_locked,
+        require_locked_days=args.require_locked_days,
+        signer=signer,
     )
     if getattr(args, "json", False):
         json.dump(found.as_dict(), sys.stdout, indent=2, sort_keys=True)
@@ -522,6 +554,8 @@ def _run_receipt_check(args: argparse.Namespace, logger: logging.Logger) -> int:
     if found.locks:
         held = [item for item in found.locks if item["lock"]]
         cprint_literal(f"  locked   {len(held)} of {len(found.locks)} object(s)", soft_wrap=True)
+        if found.earliest_lock_end:
+            cprint_literal(f"  locks end {found.earliest_lock_end} at the earliest", soft_wrap=True)
         for item in found.locks:
             if not item["lock"]:
                 cprint_literal(f"    not locked: {item['uri']}", soft_wrap=True)
@@ -568,8 +602,12 @@ def _run_deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
     ok, signer = _signer(args, logger)
     if not ok:
         return 2
-    if (signer is not None or args.require_locked) and args.require_receipt is None:
-        logger.error("--require-locked and --require-signed apply to --require-receipt ENV")
+    locked = args.require_locked or args.require_locked_days is not None
+    if (signer is not None or locked) and args.require_receipt is None:
+        logger.error(
+            "--require-locked, --require-locked-days and --require-signed apply to "
+            "--require-receipt ENV"
+        )
         return 2
     if args.sign_key and not args.sign:
         logger.error("--sign-key signs the deploy receipt: add --sign")
@@ -582,6 +620,7 @@ def _run_deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
         environment=args.env,
         require_receipt=args.require_receipt,
         require_locked=args.require_locked,
+        require_locked_days=args.require_locked_days,
         signer=signer,
         dry_run=args.dry_run,
         sign=args.sign,

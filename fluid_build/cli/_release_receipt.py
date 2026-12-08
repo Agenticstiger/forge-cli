@@ -221,8 +221,9 @@ class _Store:
     #: The S3 VersionId each entry was read at (``read``), so later reads take that version.
     versions: Dict[str, Optional[str]]
 
-    def lock(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
-        """The Object Lock an entry (at ``version``) carries, or None (none, or no locks here)."""
+    def retention(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
+        """The mode and retain-until date of the Object Lock an entry (at ``version``) carries,
+        whether or not that date has passed, or None (none, or no locks here)."""
         return None
 
 
@@ -487,18 +488,25 @@ class _S3Store(_Store):
                 UNDECIDED,
             ) from None
 
-    def lock(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
-        return _lock_of(self._head(name, version or self.versions.get(name)))
+    def retention(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
+        return _retention_of(self._head(name, version or self.versions.get(name)))
 
 
-def _lock_of(head: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, datetime]]:
-    """An object's Object Lock while it holds: its mode and retain-until date, or None."""
+#: How a lock's end is written: UTC, to the second (S3 reports the date in whole seconds).
+_LOCK_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _retention_of(head: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, datetime]]:
+    """An object's Object Lock as S3 reports it: its mode and retain-until date, whether or
+    not the date has passed, or None. A lock holds only while the date is ahead (:func:`_locks`
+    decides that, against one clock); a lapsed one is read so its end can be shown, and is never
+    taken for a lock."""
     if not head:
         return None
     mode, until = head.get("ObjectLockMode"), head.get("ObjectLockRetainUntilDate")
     if mode not in ("GOVERNANCE", "COMPLIANCE") or not isinstance(until, datetime):
         return None
-    if until.tzinfo is None or until <= datetime.now(timezone.utc):
+    if until.tzinfo is None:
         return None
     return str(mode), until
 
@@ -1029,10 +1037,16 @@ class Checked:
     code_digest: Optional[str] = None
     receipt: Optional[str] = None
     receipt_release: Optional[str] = None
-    #: Each object of the release and of the receipt with its lock: ``{"uri", "lock"}``,
-    #: ``lock`` "MODE until DATE" or None. Empty for a release on disk.
+    #: Each object of the release and of the receipt with its lock: ``{"uri", "version_id",
+    #: "lock", "mode", "locked_until"}``. ``lock`` is "MODE until DATE" while the lock holds and
+    #: None otherwise; ``mode`` and ``locked_until`` (UTC ISO 8601) say what S3 reports, a lapsed
+    #: lock's end included, and are None for an object without any. Empty for a release on disk.
     locks: List[Dict[str, Optional[str]]] = field(default_factory=list)
     ignored: List[str] = field(default_factory=list)
+    #: ``--require-locked-days N``: the minimum asked for, or None.
+    require_locked_days: Optional[int] = None
+    #: When the earliest lock in force ends (UTC ISO 8601), or None when none holds.
+    earliest_lock_end: Optional[str] = None
 
     def as_dict(self) -> Dict[str, Any]:
         out = asdict(self)
@@ -1101,17 +1115,23 @@ def check_receipt(
     *,
     environment: str,
     require_locked: bool = False,
+    require_locked_days: Optional[int] = None,
     signer: Optional[SignerPolicy] = None,
     clients: Optional[ClientFactory] = None,
     region: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> Checked:
     """Whether the release at ``source`` may go on: it verifies, and the newest receipt of
     ``environment`` for its code digest passed, with its stored report, on an intact release
     of that environment. Exit 0 passes, 1 does not, 2 cannot decide. ``require_locked``: also
-    every object of the release and of that receipt carries an Object Lock still in force."""
+    every object of the release and of that receipt carries an Object Lock still in force.
+    ``require_locked_days`` N (whole days; implies ``require_locked``): each lock also ends at
+    least N days from ``now`` (timezone-aware, default the present), with no slack: the
+    check asks how long the lock still gates, and one clock answers it for every object."""
     factory = _clients(clients)
     shown = clean(source)
     ignored: List[str] = []
+    require_locked = require_locked or require_locked_days is not None
     try:
         checked = _verified(source, factory, region)
         code = str(checked.code_digest)
@@ -1124,13 +1144,32 @@ def check_receipt(
             require_locked = True  # a signed receipt holds only while nothing can delete it
         if reason is None and signer is not None:
             reason = _signature_problem(store, name, receipt, data, there, signer)
-        locks = (
-            _locks(place, checked, there, environment, store, name, signed=signer is not None)
+        # One clock for every lock and for the minimum, read just before the locks are: the
+        # verification and the signature check before it can take minutes.
+        moment = now or datetime.now(timezone.utc)
+        locks, held = (
+            _locks(
+                place,
+                checked,
+                there,
+                environment,
+                store,
+                name,
+                now=moment,
+                signed=signer is not None,
+            )
             if place.client is not None
-            else []
+            else ([], [])
         )
     except ReceiptError as exc:
-        return Checked(shown, environment, exc.exit_code, str(exc), ignored=ignored)
+        return Checked(
+            shown,
+            environment,
+            exc.exit_code,
+            str(exc),
+            ignored=ignored,
+            require_locked_days=require_locked_days,
+        )
     out = Checked(
         checked.source,
         environment,
@@ -1140,11 +1179,23 @@ def check_receipt(
         receipt=f"{store.shown}{name}",
         receipt_release=str(receipt["identity_digest"]),
         ignored=ignored,
+        require_locked_days=require_locked_days,
     )
     if place.client is not None:
         out.locks = locks
+        if held:
+            out.earliest_lock_end = min(until for _, until in held).strftime(_LOCK_TIME)
         unlocked = [item["uri"] for item in locks if item["lock"] is None]
         unread = [item["uri"] for item in locks if item.get("error")]
+        short = (
+            [
+                (uri, until)
+                for uri, until in held
+                if until < moment + timedelta(days=require_locked_days)
+            ]
+            if require_locked_days is not None
+            else []
+        )
         if require_locked and unread and out.exit_code == PASS:
             out.exit_code = UNDECIDED
             out.reason = f"--require-locked: the lock of {len(unread)} object(s) cannot be read"
@@ -1155,6 +1206,17 @@ def check_receipt(
                 f"(none, or it ran out; {unlocked[0]} first; a reader without "
                 "s3:GetObjectRetention sees no lock, since S3 leaves it out of the read). A "
                 f"receipt whose lock ran out gates nothing: record a fresh {environment} receipt"
+            )
+        elif short and out.exit_code == PASS:
+            uri, end = min(short, key=lambda pair: pair[1])  # ties: the first listed
+            out.exit_code = FAIL
+            out.reason = (
+                f"--require-locked-days {require_locked_days}: {len(short)} object(s) are locked "
+                f"for under {require_locked_days} days (the earliest lock ends "
+                f"{end.strftime(_LOCK_TIME)}, {uri}). A receipt whose lock ran out gates "
+                "nothing: raise the bucket default for new objects (aws s3api "
+                "put-object-lock-configuration), extend each existing version (aws s3api "
+                f"put-object-retention), or record a fresh {environment} receipt"
             )
     elif require_locked and out.exit_code == PASS:
         out.exit_code = FAIL
@@ -1385,12 +1447,16 @@ def _locks(
     store: _Store,
     name: str,
     *,
+    now: datetime,
     signed: bool = False,
-) -> List[Dict[str, Optional[str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Tuple[str, datetime]]]:
     """The lock each object carries: of the release checked, of the environment's release its
-    receipt names, and of the receipt and its report. ``lock`` is None for an object without
-    one in force; ``error`` says why one could not be read."""
+    receipt names, and of the receipt and its report; with it, the ``(uri, end)`` of each lock in
+    force. A lock holds while its end is after ``now``. ``lock`` is None for an object without
+    one in force (a lapsed lock's end stays in ``locked_until``); ``error`` says why one could
+    not be read."""
     out: List[Dict[str, Optional[str]]] = []
+    held: List[Tuple[str, datetime]] = []
     entries: List[Tuple[_Store, str]] = []
     # the uris these releases were read from (a result's ``source`` is cut for display)
     for release, uri in ((checked, place.release_uri), (there, place.release_of(environment))):
@@ -1409,16 +1475,22 @@ def _locks(
             "uri": f"{where.shown}{rel}",
             "version_id": where.versions.get(rel),
             "lock": None,
+            "mode": None,
+            "locked_until": None,
         }
         try:
-            held = where.lock(rel)
+            read = where.retention(rel)
         except ReceiptError as exc:
             item["error"] = str(exc)
-            held = None
-        if held:
-            item["lock"] = f"{held[0]} until {held[1].strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            read = None
+        if read:
+            mode, until = read
+            item["mode"], item["locked_until"] = mode, until.strftime(_LOCK_TIME)
+            if until > now:
+                item["lock"] = f"{mode} until {item['locked_until']}"
+                held.append((str(item["uri"]), until))
         out.append(item)
-    return out
+    return out, held
 
 
 # ---------------------------------------------------------------------------

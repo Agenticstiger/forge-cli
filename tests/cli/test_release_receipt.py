@@ -1263,3 +1263,190 @@ def test_a_cosign_that_does_not_answer_decides_nothing(
     monkeypatch.setattr(_signing, "verify_blob", lambda path, **kw: {"exit_code": 124})
     found = receipts.check_receipt(uris["prod"], environment="nonprod", signer=SIGNER, clients=s3)
     assert found.exit_code == 2 and "cosign did not answer" in found.reason
+
+
+# ---------------------------------------------------------------------------
+# --require-locked-days N: every lock outlasts N days
+# ---------------------------------------------------------------------------
+
+NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _locked_pair(tmp_path: Path, s3: FakeS3, days: int) -> Tuple[Dict[str, str], Any]:
+    """Two environments' releases under a ``days`` default lock, and nonprod's receipt. Every
+    object is stamped at one instant, so every lock ends at one instant."""
+    s3.object_lock, s3.retention = True, ("GOVERNANCE", days)
+    s3.clock = datetime.now(timezone.utc).replace(microsecond=0)
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    return uris, _record(tmp_path, s3, uris["nonprod"], T0)
+
+
+def _check_days(uri: str, s3: FakeS3, days: Any = 7, **kw: Any) -> receipts.Checked:
+    return receipts.check_receipt(
+        uri, environment="nonprod", require_locked_days=days, clients=s3, **kw
+    )
+
+
+def test_a_one_day_lock_is_in_force_yet_fails_a_seven_day_minimum(
+    tmp_path: Path, s3: FakeS3
+) -> None:
+    uris, _done = _locked_pair(tmp_path, s3, 1)
+    plain = receipts.check_receipt(
+        uris["prod"], environment="nonprod", require_locked=True, clients=s3
+    )
+    assert plain.exit_code == 0 and plain.require_locked_days is None
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 1 and found.require_locked_days == 7
+    reason = found.reason
+    assert reason.startswith("--require-locked-days 7: ")
+    assert f"{len(found.locks)} object(s) are locked for under 7 days" in reason
+    assert f"the earliest lock ends {found.earliest_lock_end}" in reason
+    assert found.locks[0]["uri"] in reason  # every lock ends together: the first is named
+    assert "A receipt whose lock ran out gates nothing" in reason
+    assert "aws s3api put-object-lock-configuration" in reason
+    assert "aws s3api put-object-retention" in reason
+
+
+def test_a_thirty_day_lock_passes_a_seven_day_minimum_and_is_reported(
+    tmp_path: Path, s3: FakeS3
+) -> None:
+    uris, _done = _locked_pair(tmp_path, s3, 30)
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 0, found.reason
+    ends = {item["locked_until"] for item in found.locks}
+    assert len(ends) == 1 and found.earliest_lock_end == ends.pop()
+    assert all(item["mode"] == "GOVERNANCE" for item in found.locks)
+    shown = found.as_dict()
+    assert shown["require_locked_days"] == 7 and str(shown["earliest_lock_end"]).endswith("Z")
+
+
+@pytest.mark.parametrize("delta, exit_code", [(0, 0), (1, 0), (-1, 1), (-60, 1)])
+def test_the_minimum_is_met_at_exactly_n_days_and_missed_a_second_under(
+    tmp_path: Path, s3: FakeS3, delta: int, exit_code: int
+) -> None:
+    uris, _done = _locked_pair(tmp_path, s3, 30)
+    s3.head_lock = {"ObjectLockRetainUntilDate": NOW + timedelta(days=7, seconds=delta)}
+    assert _check_days(uris["prod"], s3, now=NOW).exit_code == exit_code
+
+
+def test_a_lapsed_lock_shows_its_end_but_never_counts_as_a_lock(tmp_path: Path, s3: FakeS3) -> None:
+    uris, done = _locked_pair(tmp_path, s3, 30)
+    s3.expired.add(done.uri.split("/", 3)[3])
+    for kwargs in ({"require_locked": True}, {"require_locked_days": 7}):
+        found = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3, **kwargs)
+        assert found.exit_code == 1, kwargs
+        assert "1 object(s) carry no Object Lock in force" in found.reason, kwargs
+    lapsed = next(item for item in found.locks if item["uri"] == done.uri)
+    assert lapsed["lock"] is None and lapsed["mode"] == "GOVERNANCE"
+    assert lapsed["locked_until"] and str(lapsed["locked_until"]) < str(found.earliest_lock_end)
+    plain = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3)
+    assert plain.exit_code == 0 and plain.require_locked_days is None
+    shown = next(item for item in plain.locks if item["uri"] == done.uri)
+    assert shown["lock"] is None and shown["locked_until"] == lapsed["locked_until"]
+
+
+def test_a_lock_that_cannot_be_read_still_decides_nothing_under_a_minimum(
+    tmp_path: Path, s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.cli._fake_s3 import S3Error
+
+    uris, _done = _locked_pair(tmp_path, s3, 30)
+    head = s3.head_object
+    calls = {"n": 0}
+
+    def flaky(**kw: Any) -> Dict[str, Any]:
+        calls["n"] += 1
+        if "/receipts/" in kw["Key"] and calls["n"] > 1:
+            raise S3Error("InternalError", 500)
+        return head(**kw)
+
+    monkeypatch.setattr(s3, "head_object", flaky)
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 2 and "cannot be read" in found.reason
+
+
+def test_a_minimum_on_a_release_on_disk_fails_and_is_reported(tmp_path: Path) -> None:
+    sealed(tmp_path / "nonprod", environment="nonprod")
+    sealed(tmp_path / "prod", environment="prod")
+    report = _report(tmp_path / "verify.json", tmp_path / "nonprod")
+    receipts.record_receipt(str(tmp_path / "nonprod"), report_path=str(report), now=T0)
+    found = receipts.check_receipt(
+        str(tmp_path / "prod"), environment="nonprod", require_locked_days=7
+    )
+    assert found.exit_code == 1 and "on disk carries no Object Lock" in found.reason
+    assert found.require_locked_days == 7 and found.earliest_lock_end is None
+
+
+def test_the_minimum_is_reported_when_no_receipt_decides(tmp_path: Path, s3: FakeS3) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")  # nobody recorded a receipt
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 1 and found.require_locked_days == 7
+    assert found.earliest_lock_end is None and found.locks == []
+
+
+def test_the_command_takes_the_minimum_and_prints_the_earliest_end(
+    tmp_path: Path, s3: FakeS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("fluid_build.util.s3.bounded_clients", s3)
+    uris, _done = _locked_pair(tmp_path, s3, 1)
+    args = ("check", uris["prod"], "--env", "nonprod")
+    code, out = _run(capsys, *args, "--require-locked-days", "7", "--json")
+    shown = json.loads(out)
+    assert code == 1 and shown["status"] == "failed" and shown["require_locked_days"] == 7
+    assert shown["earliest_lock_end"] and all("locked_until" in item for item in shown["locks"])
+    code, out = _run(capsys, *args, "--require-locked-days", "7")
+    assert code == 1 and f"locks end {shown['earliest_lock_end']} at the earliest" in out
+    code, out = _run(capsys, *args, "--json")
+    assert code == 0 and json.loads(out)["require_locked_days"] is None
+
+
+@pytest.mark.parametrize(
+    "value, problem",
+    [
+        ("0", "at least 1 day"),
+        ("-3", "whole days"),
+        ("7.5", "whole days"),
+        ("30d", "a year is 365"),
+        ("2y", "a year is 365"),
+        ("36501", "at most 36500"),
+        ("", "whole days"),
+    ],
+)
+def test_the_command_refuses_a_minimum_that_is_not_whole_days(
+    capsys: pytest.CaptureFixture[str], value: str, problem: str
+) -> None:
+    parser = argparse.ArgumentParser()
+    ops_cli.register_runs(parser.add_subparsers())
+    with pytest.raises(SystemExit) as raised:
+        parser.parse_args(
+            ["runs", "receipt", "check", "SRC", "--env", "e", "--require-locked-days", value]
+        )
+    assert raised.value.code == 2
+    assert problem in capsys.readouterr().err
+
+
+def test_a_reader_without_the_retention_permission_sees_no_lock_under_a_minimum(
+    tmp_path: Path, s3: FakeS3
+) -> None:
+    uris, done = _locked_pair(tmp_path, s3, 30)
+    s3.unlocked.add(done.uri.split("/", 3)[3])  # S3 leaves the lock fields out for such a reader
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 1
+    assert "a reader without s3:GetObjectRetention sees no lock" in found.reason
+
+
+def test_the_minimum_judges_the_signed_files_and_leaves_the_bucket_rule_alone(
+    tmp_path: Path, s3: FakeS3, cosign: Dict[str, Any]
+) -> None:
+    s3.object_lock, s3.retention = True, ("GOVERNANCE", 1)
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "verify.json", uris["nonprod"], clients=s3)
+    receipts.record_receipt(uris["nonprod"], report_path=str(report), sign=True, clients=s3)
+    # a one-day default is still a default with a period: --require-signed alone is content
+    gate = receipts.check_receipt(uris["prod"], environment="nonprod", signer=SIGNER, clients=s3)
+    assert gate.exit_code == 0, gate.reason
+    found = receipts.check_receipt(
+        uris["prod"], environment="nonprod", signer=SIGNER, require_locked_days=7, clients=s3
+    )
+    assert found.exit_code == 1 and found.reason.startswith("--require-locked-days 7: ")
+    assert any(".intoto.jsonl" in str(item["uri"]) for item in found.locks)  # the Statement too

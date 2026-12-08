@@ -33,6 +33,7 @@ boto3 is imported only when a release is published; module scope is standard lib
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
 import stat
@@ -43,8 +44,17 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: The largest object one single-part PutObject takes.
 MAX_OBJECT_BYTES = 5 * 1024**3
-#: ``--release-to-require`` checks of the bucket, before anything is written.
+#: ``--release-to-require`` checks of the bucket, before anything is written. ``object-lock`` may
+#: carry a minimum, ``object-lock:N``: each object locked for at least N whole days.
 REQUIREMENTS = ("versioning", "object-lock")
+#: Seconds a freshly written object's retain-until may fall under ``LastModified + N days``. S3
+#: counts a default from the object's creation time (docs.aws.amazon.com/AmazonS3/latest/
+#: userguide/object-lock-managing.html), and a store may floor the result to the second or compute
+#: it before it creates the key (moto does both), so the object can read back a moment short.
+LOCK_SLACK_S = 60
+#: Days one year of a default retention counts for in the bucket pre-check. MinIO counts a calendar
+#: year and moto 365 days, and AWS does not say: 365 never over-counts, so a refusal there is sure.
+_YEAR_DAYS = 365
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _PREFIX_SEGMENT = re.compile(r"[A-Za-z0-9._=+-]{1,255}")
 #: A product id (the contract's ``$defs.identifier``: a leading ``_`` too) or an environment.
@@ -154,6 +164,59 @@ def refusal(target: str, release_dir: Optional[Path], require: Sequence[str]) ->
     return None
 
 
+def parse_requirements(checks: Sequence[str]) -> Tuple[Tuple[str, ...], Optional[int]]:
+    """The ``--release-to-require`` checks, validated: ``versioning``, ``object-lock``, or
+    ``object-lock:N`` (every object locked for at least N whole days, see
+    :func:`~fluid_build.util.release_record.parse_lock_days`). Returns the check names without
+    their numbers, each once and in order, and N (``None`` without one).
+
+    Raises:
+        PublishError: a check that is not one, a number that is not whole days, two numbers that
+            differ, or ``object-lock`` beside ``object-lock:N``. The message names the fix.
+    """
+    from fluid_build.util.release_record import clean, parse_lock_days
+
+    unknown = sorted({c for c in checks if c.partition(":")[0] not in REQUIREMENTS})
+    if unknown:
+        raise PublishError(
+            f"--release-to-require: unknown check(s) {clean(', '.join(unknown), 80)}: use "
+            f"{' or '.join(REQUIREMENTS)} (object-lock:N asks for at least N whole days)"
+        )
+    names: List[str] = []
+    days: Dict[int, str] = {}  # each number given, with the check that gave it
+    bare = False
+    for check in checks:
+        name, colon, number = check.partition(":")
+        if name not in names:
+            names.append(name)
+        if not colon:
+            bare = bare or name == "object-lock"
+        elif name != "object-lock":
+            raise PublishError(f"--release-to-require: {name} takes no number ({clean(check, 80)})")
+        elif not number.strip():
+            raise PublishError(
+                "--release-to-require: object-lock: needs a number of whole days, such as "
+                "object-lock:30"
+            )
+        else:
+            try:
+                days.setdefault(parse_lock_days(number), check)
+            except ValueError as exc:
+                raise PublishError(f"--release-to-require: {clean(check, 80)}: {exc}") from None
+    if len(days) > 1:
+        first, second = list(days.values())[:2]
+        raise PublishError(
+            f"--release-to-require: {clean(first, 80)} and {clean(second, 80)} disagree: give "
+            "one number of days"
+        )
+    if bare and days:
+        raise PublishError(
+            f"--release-to-require: object-lock and {clean(next(iter(days.values())), 80)} "
+            f"together: give {clean(next(iter(days.values())), 80)} alone"
+        )
+    return tuple(names), (next(iter(days)) if days else None)
+
+
 def _default_clients(service: str, region: Optional[str]) -> Any:
     """boto3's client, bounded (``util.s3.bounded_clients``, as verify-release reads with)."""
     from fluid_build.util import s3
@@ -180,6 +243,7 @@ def publish_release(
     from fluid_build.util import s3
 
     where = parse_target(target)
+    checks, lock_days = parse_requirements(require)
     checked = api_release.verify_release(release_dir)
     if not checked.intact:
         raise PublishError(
@@ -215,8 +279,8 @@ def publish_release(
         )
     except Exception as exc:  # noqa: BLE001 - botocore's errors: no client, nothing written
         raise PublishError(f"no S3 client could be made for {uri}: {type(exc).__name__}") from None
-    upload = _Upload(client, where.bucket, prefix, uri)
-    for check in require:
+    upload = _Upload(client, where.bucket, prefix, uri, lock_days=lock_days)
+    for check in checks:
         upload.require(check)
     if upload.check_index(files[-1], identity_hex):
         if upload.lock:  # each object the release there lists must carry its lock
@@ -225,16 +289,16 @@ def publish_release(
                 if head is None:
                     raise upload._fail(f"{uri}{rel} is listed by {uri}release.json and is gone")
                 upload._locked(head, f"{uri}{rel}")
-            upload.refuse_expired()
+            upload.refuse_locks()
         return Published(uri=uri, written=0, already=0, by_another_run=True, retention=upload.lock)
     for item in files[:-1]:
         upload.put(item)
     if upload.index_there:  # this release, published before: its release.json counts too
         upload.put(files[-1])
-    upload.refuse_expired()  # before release.json, so no reader takes the release as published
+    upload.refuse_locks()  # before release.json, so no reader takes the release as published
     if not upload.index_there:
         upload.put(files[-1])
-        upload.refuse_expired()
+        upload.refuse_locks()
     return Published(uri=uri, written=upload.written, already=upload.already, retention=upload.lock)
 
 
@@ -313,16 +377,22 @@ def _read_regular(path: Path) -> bytes:
 class _Upload:
     """The writes of one release, counted."""
 
-    def __init__(self, client: Any, bucket: str, prefix: str, uri: str) -> None:
+    def __init__(
+        self, client: Any, bucket: str, prefix: str, uri: str, *, lock_days: Optional[int] = None
+    ) -> None:
         self.client, self.bucket, self.prefix, self.uri = client, bucket, prefix, uri
+        #: ``object-lock:N``: each object's retain-until must reach N whole days.
+        self.lock_days = lock_days
         self.written = 0
         self.already = 0
         self.index_there = False  # release.json was already published before this run
         #: ``--release-to-require object-lock``: the bucket's default retention ("MODE, n days"),
         #: which every object read back must carry.
         self.lock: Optional[str] = None
-        #: Objects already there whose lock has run out: (shown uri, retain-until date).
+        #: Objects whose lock has run out: (shown uri, retain-until date).
         self.expired: List[Tuple[str, Any]] = []
+        #: With a minimum: objects still locked, for less than it: (shown uri, retain-until date).
+        self.short: List[Tuple[str, Any]] = []
         #: The paths the ``release.json`` another run published lists (``check_index``).
         self.remote_paths: List[str] = []
 
@@ -378,7 +448,7 @@ class _Upload:
         default = default if isinstance(default, Mapping) else {}
         mode = default.get("Mode")
         period = [
-            f"{default[unit]} {unit.lower()}"
+            (unit, default[unit])
             for unit in ("Days", "Years")
             if type(default.get(unit)) is int and default[unit] > 0
         ]
@@ -397,15 +467,30 @@ class _Upload:
                 f"enabled and no default retention with {missing}, so new objects are not "
                 "locked; nothing was written"
             )
-        self.lock = f"{mode}, {period[0]}"
+        unit, count = period[0]
+        self.lock = f"{mode}, {count} {unit.lower()}"
+        covered = count if unit == "Days" else count * _YEAR_DAYS
+        if self.lock_days is not None and covered < self.lock_days:
+            # An object takes its lock from this default (the upload sets none of its own), so
+            # nothing the run writes could reach the minimum: refuse before the first write.
+            counted = (
+                f" ({covered} days: a year counts {_YEAR_DAYS} days here)"
+                if unit == "Years"
+                else ""
+            )
+            raise PublishError(
+                f"--release-to-require object-lock:{self.lock_days}: the bucket {self.bucket} "
+                f"has a default retention of {self.lock}{counted}, under {self.lock_days} days, "
+                "so new objects would be unlocked sooner. Raise the default (aws s3api "
+                "put-object-lock-configuration), or ask for fewer days; nothing was written"
+            )
         return True
 
-    def _locked(self, head: Mapping[str, Any], shown: str) -> None:
+    def _locked(self, head: Mapping[str, Any], shown: str, *, fresh: bool = False) -> None:
         """With ``object-lock`` required: the object itself carries a lock (the bucket's rule is
-        what the object should get; this is what it got). A lock that has run out is noted, and
-        :meth:`refuse_expired` refuses the run with every such object counted."""
-        import datetime as dt
-
+        what the object should get; this is what it got). A lock that has run out, and with a
+        minimum a lock that ends too soon, is noted, and :meth:`refuse_locks` refuses the run with
+        every such object counted. ``fresh``: this run wrote the object just now."""
         if not self.lock:
             return
         until = head.get("ObjectLockRetainUntilDate")
@@ -415,8 +500,28 @@ class _Upload:
             or until.tzinfo is None
         ):
             raise self._fail(f"{shown} reads back with no Object Lock retention")
-        if until <= dt.datetime.now(dt.timezone.utc):
+        now = dt.datetime.now(dt.timezone.utc)
+        if until <= now:
             self.expired.append((shown, until))
+        elif self.lock_days is not None and until < self._reach(head, now, fresh, self.lock_days):
+            self.short.append((shown, until))
+
+    @staticmethod
+    def _reach(head: Mapping[str, Any], now: dt.datetime, fresh: bool, days: int) -> dt.datetime:
+        """The earliest retain-until that meets a minimum of ``days``. An object already there
+        must hold that long from now: how long it still gates is the question. One this run just
+        wrote is counted from S3's own stamp on it (``LastModified``, the clock its default was
+        counted on, and one the local clock cannot skew), less :data:`LOCK_SLACK_S`."""
+        if not fresh:
+            return now + dt.timedelta(days=days)
+        stamped = head.get("LastModified")
+        base = stamped if isinstance(stamped, dt.datetime) and stamped.tzinfo else now
+        return base + dt.timedelta(days=days, seconds=-LOCK_SLACK_S)
+
+    def refuse_locks(self) -> None:
+        """Refuse a run whose objects are no longer locked, or locked for under the minimum."""
+        self.refuse_expired()
+        self.refuse_short()
 
     def refuse_expired(self) -> None:
         """Refuse when an object already there is no longer locked: with ``object-lock``
@@ -431,6 +536,21 @@ class _Upload:
             f"{last.strftime('%Y-%m-%dT%H:%M:%SZ')}). Extend each version's retention "
             "(aws s3api put-object-retention), or publish under a new code digest, from a new "
             "commit"
+        )
+
+    def refuse_short(self) -> None:
+        """Refuse when an object is locked, but for under the minimum ``object-lock:N`` asked
+        for: a lock that ends in a day gates a release for a day."""
+        if not self.short:
+            return
+        earliest = min(until for _, until in self.short)
+        raise self._fail(
+            f"--release-to-require object-lock:{self.lock_days}: {len(self.short)} object(s) "
+            f"under {self.uri} are locked for under {self.lock_days} days (the earliest lock "
+            f"ends {earliest.strftime('%Y-%m-%dT%H:%M:%SZ')}). Extend each version's retention "
+            "(aws s3api put-object-retention), raise the bucket default for new objects (aws "
+            "s3api put-object-lock-configuration), or publish under a new code digest, from a "
+            "new commit"
         )
 
     def _head(self, key: str, *, denied_is_missing: bool = False) -> Optional[Dict[str, Any]]:
@@ -512,7 +632,7 @@ class _Upload:
             raise self._fail(
                 f"s3://{self.bucket}/{key} does not read back with the sha256 the release names"
             )
-        self._locked(head, f"s3://{self.bucket}/{key}")
+        self._locked(head, f"s3://{self.bucket}/{key}", fresh=True)
         self.written += 1
 
     def _write(self, item: _File, key: str) -> None:

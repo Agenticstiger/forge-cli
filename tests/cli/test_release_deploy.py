@@ -891,6 +891,7 @@ def _parse(*argv: str) -> argparse.Namespace:
     [
         (["SRC", "--env", " "], "--env needs an environment name"),
         (["SRC", "--env", "prod", "--require-locked"], "apply to --require-receipt ENV"),
+        (["SRC", "--env", "prod", "--require-locked-days", "7"], "apply to --require-receipt ENV"),
         (["SRC", "--env", "prod", "--sign-key", "k"], "add --sign"),
         (["SRC", "--env", "prod", "--sign", "--dry-run"], "writes no receipt to sign"),
         (
@@ -1202,3 +1203,27 @@ def test_a_receipt_that_cannot_be_written_after_the_copies_fails_and_names_the_t
     assert "no deploy receipt exists" in done.reason
     assert "s3://acme-jobs/jobs/orders_jobs.zip" in done.reason
     assert "s3://acme-airflow/dags/orders_dag.py" in done.reason
+
+
+def _gated_by_a_lock(tmp_path: Path, days: int) -> Tuple[DeployS3, str]:
+    """A locked bucket, nonprod's verify receipt, and prod's release to deploy."""
+    s3 = DeployS3()
+    s3.object_lock, s3.retention = True, ("GOVERNANCE", days)
+    nonprod = _published(tmp_path, s3, "nonprod", block=_deploy_block())
+    prod = _published(tmp_path, s3, "prod")
+    _verify_receipt(tmp_path, s3, nonprod, datetime.now(timezone.utc) - timedelta(seconds=5))
+    return s3, prod
+
+
+def test_deploy_stops_when_the_receipt_is_locked_for_less_than_the_minimum(tmp_path: Path) -> None:
+    s3, prod = _gated_by_a_lock(tmp_path, 1)
+    done = _deploy(prod, s3, require_receipt="nonprod", require_locked_days=7)
+    assert done.exit_code == 1
+    assert "--require-receipt nonprod: --require-locked-days 7: " in done.reason
+    assert _target_writes(s3) == []  # nothing was copied
+
+
+def test_deploy_goes_on_when_every_lock_outlasts_the_minimum(tmp_path: Path) -> None:
+    s3, prod = _gated_by_a_lock(tmp_path, 30)
+    done = _deploy(prod, s3, require_receipt="nonprod", require_locked_days=7)
+    assert done.exit_code == 0, done.reason
