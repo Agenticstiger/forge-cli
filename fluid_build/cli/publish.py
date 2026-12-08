@@ -147,13 +147,13 @@ Configuration:
 
   Or use environment variables:
     FLUID_CC_ENDPOINT=https://catalog.company.com
-    FLUID_API_KEY=fluid_xxxxx
     FLUID_CC_ORG_ID=<org id>   (unset: the key's only org; several or blank: error)
+    and set FLUID_API_KEY to your Command Center API key
 
 Authentication:
-  API Key:    Set FLUID_API_KEY environment variable
-  Bearer:     Set FLUID_BEARER_TOKEN environment variable
-  Basic:      Configure username/password in config file
+  Use an API key by setting the FLUID_API_KEY environment variable
+  Use a token by setting the FLUID_BEARER_TOKEN environment variable
+  Use a user name and password from the config file
 
 The publish command enables the full data product lifecycle: develop → deploy → register → discover.
         """,

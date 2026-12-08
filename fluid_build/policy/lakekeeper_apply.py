@@ -305,8 +305,8 @@ def _https(url: str, source: str) -> SplitResult:
         )
     if parts.scheme != "https":
         raise LakekeeperError(
-            f"{source} must be an https:// URL: policy-apply sends a bearer token there, and "
-            "http would carry it in clear text (a loopback host too).",
+            f"{source} must be an https:// URL: policy-apply sends its access token there, "
+            "and http would carry it in clear text (a loopback host too).",
             "Serve Lakekeeper and the token endpoint over TLS (a private CA works: set "
             "REQUESTS_CA_BUNDLE or SSL_CERT_FILE to its bundle).",
         )

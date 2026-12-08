@@ -124,7 +124,10 @@ class DataHubCatalogAdapter(CatalogAdapter):
                 message=f"DataHub graph client construction failed: {exc}",
                 suggestions=[
                     "Verify DATAHUB_GMS_HOST / DATAHUB_GMS_TOKEN env vars.",
-                    "Test connectivity: curl -H 'Authorization: Bearer <token>' <server>/config",
+                    (
+                        "Test connectivity with curl against <server>/config, sending the "
+                        "token in an Authorization header, scheme Bearer."
+                    ),
                 ],
                 original_error=exc,
             ) from exc
@@ -377,7 +380,10 @@ class DataHubCatalogAdapter(CatalogAdapter):
             not_found_markers=("Not Found", "404", "does not exist"),
             connection_suggestions=[
                 "Verify DATAHUB_GMS_HOST is reachable from this host.",
-                "Test the token: curl -H 'Authorization: Bearer <token>' <server>/config",
+                (
+                    "Test the token with curl against <server>/config, in an "
+                    "Authorization header, scheme Bearer."
+                ),
             ],
         )
 

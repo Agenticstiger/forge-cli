@@ -256,8 +256,8 @@ class DataMeshManagerCatalogAdapter(CatalogAdapter):
             connection_suggestions=[
                 "Verify DMM_API_URL is correct and reachable from this host.",
                 (
-                    "Test the token: curl -H 'Authorization: Bearer <token>' "
-                    "<server>/api/dataproducts"
+                    "Test the token with curl against <server>/api/dataproducts, "
+                    "in an Authorization header, scheme Bearer."
                 ),
             ],
         )

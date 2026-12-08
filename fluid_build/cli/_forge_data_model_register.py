@@ -162,8 +162,8 @@ def register_forge_subcommand(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "JDBC connection URI for ``--source postgres|postgresql|mysql|"
-            "sqlite``. Examples: ``postgresql://user:pass@host:5432/db``, "
-            "``mysql://user:pass@host:3306/db``, "
+            "sqlite``. Examples: ``postgresql://user@host:5432/db``, "
+            "``mysql://user@host:3306/db``, "
             "``sqlite:///path/to/db.sqlite``. Ignored for catalog sources."
         ),
     )

@@ -79,7 +79,8 @@ def add_http_transport_arguments(
             "process; `http` serves MCP Streamable HTTP at http://HOST:PORT/mcp for "
             "remote clients and agent harnesses. HTTP auth comes from "
             "FLUID_MCP_AUTH_MODE: shared-token (the default) with FLUID_MCP_AUTH_TOKEN, "
-            "or jwt. Without auth the server listens on loopback only. "
+            "or jwt; clients send the token in an Authorization header, scheme Bearer. "
+            "Without auth the server listens on loopback only. "
             f"{extra_help}"
         ).strip(),
     )

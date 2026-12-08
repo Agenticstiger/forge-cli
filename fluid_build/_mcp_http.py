@@ -55,6 +55,11 @@ from urllib.parse import urlsplit
 #: The one path both servers answer MCP on.
 MCP_PATH = "/mcp"
 
+#: What a masked value prints as (``observability.secret_redactor``). A shared token that
+#: is this text was copied from a masked example, and it is public: never a token, on
+#: loopback or elsewhere.
+REDACTION_MARKER = "***REDACTED***"
+
 #: Shortest shared token accepted on an address other than loopback. Nothing
 #: slows down guessing, so the token must be long enough not to be guessed:
 #: 32 characters is ``openssl rand -hex 16``; the refusal suggests 32 bytes.
@@ -102,17 +107,28 @@ def bind_refusal(*, command: str, host: str, port: int, validator: Any) -> Optio
     :data:`MIN_SHARED_TOKEN_LENGTH` characters long. The message never
     contains a configured value.
     """
+    where = f"{host}:{port}"
+    held = validator.shared_token if validator.mode == "shared-token" else None
+    if held == REDACTION_MARKER:
+        return (
+            f"{command}: refusing to listen on {where}: FLUID_MCP_AUTH_TOKEN holds the "
+            "text a redacted value prints as, not a token. A masked example was copied "
+            "as it stood, and that text is public.\n"
+            "  Set FLUID_MCP_AUTH_TOKEN to a random value of "
+            f"{MIN_SHARED_TOKEN_LENGTH} or more characters (openssl rand -hex 32 makes one).\n"
+        )
     if is_loopback_host(host):
         return None
-    where = f"{host}:{port}"
     if not validator.is_enabled():
         return (
             f"{command}: refusing to listen on {where} without authentication.\n"
             f"  Auth is off ({validator.disabled_reason()}), so anyone who can reach "
             f"{where} could call every tool.\n"
             "  Keep it on this machine:  --host 127.0.0.1\n"
-            '  Or require a token:       export FLUID_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"\n'
-            "    (clients then send 'Authorization: Bearer <token>'), or set "
+            "  Or require a login token, set FLUID_MCP_AUTH_TOKEN to a random value of "
+            f"{MIN_SHARED_TOKEN_LENGTH} or more characters\n"
+            "    (openssl rand -hex 32 makes one; clients then send it in an Authorization "
+            "header, scheme Bearer), or set "
             "FLUID_MCP_AUTH_MODE=jwt with FLUID_MCP_JWT_ISSUER, FLUID_MCP_JWT_AUDIENCE and "
             "FLUID_MCP_JWT_JWKS_URL.\n"
         )
@@ -123,7 +139,8 @@ def bind_refusal(*, command: str, host: str, port: int, validator: Any) -> Optio
             f"  FLUID_MCP_AUTH_TOKEN is shorter than {MIN_SHARED_TOKEN_LENGTH} characters. "
             "A server reachable from other machines can be sent guesses as fast as the "
             "network allows.\n"
-            '  Generate one:  export FLUID_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"\n'
+            "  Generate one:  set FLUID_MCP_AUTH_TOKEN to a random value of "
+            f"{MIN_SHARED_TOKEN_LENGTH} or more characters (openssl rand -hex 32 makes one)\n"
         )
     return None
 
@@ -153,7 +170,7 @@ def startup_message(*, command: str, host: str, port: int, validator: Any, what:
     if validator.is_enabled():
         message = (
             f"{command}: MCP Streamable HTTP at {url} (auth: {validator.mode}; "
-            "clients send 'Authorization: Bearer <token>').\n"
+            "clients send the token in an Authorization header, scheme Bearer).\n"
         )
         if not is_loopback_host(host):
             message += (
@@ -164,8 +181,9 @@ def startup_message(*, command: str, host: str, port: int, validator: Any, what:
     return (
         f"{command}: MCP Streamable HTTP at {url}\n"
         f"  Auth is off ({validator.disabled_reason()}): any process on this machine "
-        f"can call {what}. Set FLUID_MCP_AUTH_TOKEN to require "
-        "'Authorization: Bearer <token>'.\n"
+        f"can call {what}. Set FLUID_MCP_AUTH_TOKEN to a random value of "
+        f"{MIN_SHARED_TOKEN_LENGTH} or more characters to require a token in an "
+        "Authorization header, scheme Bearer.\n"
     )
 
 

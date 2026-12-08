@@ -77,6 +77,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receipts). The `key=value` patterns still mask what follows a credential-shaped name on every
   path.
 
+- **Help and hint examples no longer put a value after a credential variable, and `fluid mcp serve`
+  refuses the redaction marker as a token.** Printed text masks the value after a credential
+  variable, so the `fluid mcp` guide showed `FLUID_MCP_AUTH_TOKEN="***REDACTED***" fluid mcp serve
+  --transport http`, and a user who copied it on loopback started a server whose shared token was
+  that public text. The same went for `GOOGLE_APPLICATION_CREDENTIALS=...` in `fluid auth`, the
+  `OPENAI_API_KEY` hint of `fluid ai setup`, the `FLUID_API_KEY` lines of `fluid publish --help` and
+  the Command Center credential error, and the `user:pass@host` URL examples of `fluid forge
+  data-model --uri`. They now say in words what to set a variable to (a random value of 32 or more
+  characters, a path to your key file). `fluid mcp serve` and `fluid mcp output-port` refuse a
+  shared token that is `***REDACTED***`, on loopback as on any other address. The server messages
+  and the curl hints of the DataHub and Data Mesh Manager catalogs name the Bearer scheme in words
+  (`Authorization header, scheme Bearer`), because the console masks an `Authorization: Bearer ...`
+  line, as do the `fluid mcp` guide and `fluid mcp serve --help`. The refusal of a non-https
+  Lakekeeper URL in `fluid policy-apply` no longer says "bearer token". A test runs every
+  guide, every `--help` text and each refusal through the console sanitiser and fails on any change.
+  - **Upgrade note.** If you copied the old `fluid mcp` example into a script, a service file or a
+    shell profile, `FLUID_MCP_AUTH_TOKEN` holds `***REDACTED***` there: the server now refuses to
+    start. Replace it with a random value of 32 or more characters (`openssl rand -hex 32` makes
+    one) and restart the server and its clients.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and
