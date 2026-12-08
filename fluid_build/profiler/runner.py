@@ -1310,7 +1310,7 @@ def profile_exposes(
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
-        recorded = _RecordedReads() if review and release is not None else None
+        recorded = _RecordedReads(contract) if review and release is not None else None
         result = _profile_once(
             contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
             fractional_bits=fractional_bits, bundles=bundles, request=request,
@@ -1354,7 +1354,7 @@ def profile_exposes(
     )  # fmt: skip
     found = moved.distances
     if review and found is not None:
-        replay = _RecordedReads()
+        replay = _RecordedReads(contract)
         replay.records = dict(exact.records)
         counts = review_file.count_distances(result.document, _measured_counts(replay, *again))
         found = _with_counts(found, counts)
@@ -2024,8 +2024,10 @@ class _RecordedReads(_ReadsFrom):
     A profile that needs a column an earlier one did not read gets it read, and kept.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, contract: Mapping[str, Any]) -> None:
         self.records: Dict[str, sources.SourceColumns] = {}
+        #: Whose scales the reads hold a number to.
+        self.contract = contract
 
     def read(
         self,
@@ -2038,7 +2040,13 @@ class _RecordedReads(_ReadsFrom):
             have = self.records.get(exposed.expose_id)
             if have is None or not set(asked) <= set(have.values):
                 wanted = list(dict.fromkeys([*(have.values if have is not None else ()), *asked]))
-                have = sources.read_columns(exposed.source, wanted, table=exposed.table, cwd=cwd)
+                have = sources.read_columns(
+                    exposed.source,
+                    wanted,
+                    table=exposed.table,
+                    cwd=cwd,
+                    scales=column_scales(self.contract, exposed.expose_id),
+                )
                 self.records[exposed.expose_id] = have
             found.append(_only(have, asked))
         return found
