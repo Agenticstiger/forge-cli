@@ -903,7 +903,7 @@ def _review_path(
     Checked as ``--out`` is, before any record is read, and never the profile's own file.
     """
     from fluid_build.profiler.runner import ProfileError
-    from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX, is_inside_only_name
+    from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX
 
     given = getattr(args, "review_out", None)
     if release is None or not release.distorted:
@@ -929,7 +929,7 @@ def _review_path(
             "profile_review_unusable",
             f"{unresolved} cannot be used: {exc.strerror or type(exc).__name__}",
         ) from None
-    if not is_inside_only_name(unresolved.name):
+    if not unresolved.name.lower().endswith(INSIDE_ONLY_SUFFIX):
         raise ProfileError(
             "profile_review_name",
             f"the review file's name must end with {INSIDE_ONLY_SUFFIX}, which is what anything "

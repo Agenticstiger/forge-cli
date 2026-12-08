@@ -74,3 +74,31 @@ def test_check_file_refuses_a_marked_file_by_its_mark(tmp_path):
     path.write_bytes(b"\xef\xbb\xbf\n" + MARKED)
     with pytest.raises(inside_only.InsideOnlyRefused):
         inside_only.check_file(path)
+
+
+_TEMP_NAMES = [
+    "..p.inside-review.json.4242.pending.4242.tmp",
+    ".p.inside-review.json.4242.pending",
+    "P.INSIDE-REVIEW.JSON.bak",
+]
+
+
+@pytest.mark.parametrize("name", _TEMP_NAMES)
+def test_a_pending_or_temporary_copy_of_a_review_is_refused_by_its_name(tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(b'{"insideOnly": tru')  # truncated: the content check cannot see the mark
+    with pytest.raises(inside_only.InsideOnlyRefused):
+        inside_only.check_file(path)
+    with pytest.raises(inside_only.InsideOnlyRefused):
+        inside_only.check_entry(f"x/{name}", 18, lambda: io.BytesIO(b'{"insideOnly": tru'))
+
+
+@pytest.mark.parametrize("name", _TEMP_NAMES)
+def test_a_release_refuses_to_copy_a_pending_or_temporary_copy_of_a_review(tmp_path, name):
+    from fluid_build.cli import _ship_release
+
+    src = tmp_path / name
+    src.write_bytes(b'{"insideOnly": tru')
+    with pytest.raises(_ship_release.ReleaseError, match="inside-only"):
+        _ship_release._copy(src, tmp_path / "rel" / "copied")
+    assert not (tmp_path / "rel").exists()

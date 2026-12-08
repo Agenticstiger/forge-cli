@@ -79,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scaled column, how far it lies from the measured one, rounded to six places. It is refused as
   the profile's own file whatever the case of its name on a file system that ignores case. It is
   never part of the profile, and a bundle, a sealed release archive and a release's copied files refuse a file
-  that is named `*.inside-review.json` or holds `"insideOnly": true` (read in any regular file up
+  whose name contains `.inside-review.json` (a pending or temporary copy of a review included,
+  whatever its case) or that holds `"insideOnly": true` (read in any regular file up
   to 8 MiB whose content is a JSON object, whatever its name or extension). The review file is
   written to a temporary file beside its path, as is the profile, and only then are the two
   renamed into place, one right after the other. A failure before the first rename, an interrupt

@@ -7,7 +7,8 @@
 each released figure lies from the measured one. It is for the owner only. It is named
 ``<profile>.inside-review.json`` and holds ``"insideOnly": true``, and anything that packs files
 to leave the environment (a bundle, a sealed release, a release's external files) refuses a file
-that carries either mark.
+that carries either mark. A name that merely contains the suffix counts, so a pending or temporary
+copy of a review is refused too.
 
 Standard library only.
 """
@@ -32,7 +33,7 @@ __all__ = [
 
 #: The key a file sets to ``true`` to say it never leaves.
 INSIDE_ONLY_KEY = "insideOnly"
-#: The name a review file ends with.
+#: The name a review file ends with, and that a copy of one contains.
 INSIDE_ONLY_SUFFIX = ".inside-review.json"
 #: The largest file read to look for the key, whatever its name. A bigger one is not a review file.
 _MOST_BYTES = 8 * 1024 * 1024
@@ -43,8 +44,12 @@ class InsideOnlyRefused(ValueError):
 
 
 def is_inside_only_name(name: str) -> bool:
-    """Whether a file name is one an inside-only review file has."""
-    return name.lower().endswith(INSIDE_ONLY_SUFFIX)
+    """Whether a file name is one an inside-only review file, or a copy of one, has.
+
+    The name only has to contain the suffix: a pending or temporary copy of a review file, which
+    a crash can leave truncated (``..<name>.<pid>.pending.<pid>.tmp``), is refused as well.
+    """
+    return INSIDE_ONLY_SUFFIX in name.lower()
 
 
 def holds_mark(data: bytes) -> bool:
