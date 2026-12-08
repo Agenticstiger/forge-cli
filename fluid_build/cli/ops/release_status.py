@@ -397,6 +397,15 @@ def _stamp(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _by(entry: Mapping[str, Any]) -> str:
+    """`` by agent release-bot for data-team`` for a receipt entry that names an actor, else
+    nothing. The actor was cleaned when it was read (``receipt_record.actor_of``)."""
+    from fluid_build.util.receipt_record import describe_actor  # not at import: see the module doc
+
+    actor = entry.get("actor")
+    return f" by {describe_actor(actor)}" if isinstance(actor, dict) else ""
+
+
 def describe(release: Release) -> List[str]:
     """The lines a release is shown as."""
     versions = ", ".join(f"{k} {v}" for k, v in release.expose_versions.items()) or "no version"
@@ -431,6 +440,7 @@ def describe(release: Release) -> List[str]:
         if "result" in receipt:
             lines.append(
                 f"  receipt  {env} {receipt.get('result')} {receipt.get('time_verified')}{mine}"
+                f"{_by(receipt)}"
             )
         deployed = receipt.get("deploy")
         if isinstance(deployed, dict) and "problem" in deployed:
@@ -441,6 +451,7 @@ def describe(release: Release) -> List[str]:
             )
             lines.append(
                 f"  deployed {env} {deployed.get('result')} {deployed.get('time_verified')}{ours}"
+                f"{_by(deployed)}"
             )
     if not release.intact:
         lines.append(

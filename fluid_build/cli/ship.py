@@ -342,7 +342,7 @@ def _add_output_options(g: argparse._ArgumentGroup) -> None:
         action="append",
         default=None,
         metavar="CHECK",
-        help="Refuse unless: versioning, or object-lock (each object locked).",
+        help="Refuse unless: versioning, or object-lock[:N] (each locked N+ days).",
     )
     g.add_argument(
         "--journal-dir",
@@ -452,15 +452,14 @@ def _release_to(args: argparse.Namespace) -> Tuple[str, Tuple[str, ...]]:
     given = getattr(args, "release_to_require", None) or []
     if any(not str(v).strip(",").strip() for v in given):  # `--release-to-require "$X"`, X unset
         raise st.ShipUsageError(
-            "--release-to-require needs a check: versioning or object-lock (comma-separated)"
+            "--release-to-require needs a check: versioning or object-lock[:DAYS] "
+            "(comma-separated)"
         )
     checks = [c.strip() for v in given for c in str(v).split(",") if c.strip()]
-    unknown = sorted(set(checks) - set(_release_publish.REQUIREMENTS))
-    if unknown:
-        raise st.ShipUsageError(
-            f"--release-to-require: unknown check(s) {', '.join(unknown)}: use "
-            f"{' or '.join(_release_publish.REQUIREMENTS)}"
-        )
+    try:
+        _release_publish.parse_requirements(checks)  # the publish reads the same checks again
+    except _release_publish.PublishError as exc:
+        raise st.ShipUsageError(str(exc)) from None
     return (target or "").strip(), tuple(dict.fromkeys(checks))
 
 

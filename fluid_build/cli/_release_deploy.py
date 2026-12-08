@@ -91,10 +91,12 @@ def deploy_release(
     environment: str,
     require_receipt: Optional[str] = None,
     require_locked: bool = False,
+    require_locked_days: Optional[int] = None,
     signer: Optional[receipts.SignerPolicy] = None,
     dry_run: bool = False,
     sign: bool = False,
     key_ref: Optional[str] = None,
+    actor: Optional[Mapping[str, str]] = None,
     clients: Optional[receipts.ClientFactory] = None,
     region: Optional[str] = None,
     account_of: Optional[AccountOf] = None,
@@ -102,9 +104,19 @@ def deploy_release(
 ) -> Deployed:
     """Deploy the release at ``source`` to its targets for ``environment``. Exit 0 deployed (or
     nothing to change), 1 refused or failed, 2 cannot decide. A failure once a target was
-    reached still writes a FAILED deploy receipt; ``dry_run`` writes nothing at all."""
+    reached still writes a FAILED deploy receipt; ``dry_run`` writes nothing at all. ``actor``:
+    who deployed, a claim the receipt records (checked first: a bad one is exit 2, with nothing
+    read or written)."""
     factory = receipts._clients(clients)
     out = Deployed(clean(source), environment, UNDECIDED, "", dry_run=dry_run)
+    given = actor or {}
+    try:  # before any read or write: a receipt cannot be written for a bad actor after the copies
+        named = rr.build_actor(
+            given.get("kind"), given.get("id"), given.get("sponsor"), given.get("model")
+        )
+    except ValueError as exc:
+        out.reason = f"{exc}; nothing was written"
+        return out
     try:
         checked = receipts._verified(source, factory, region)
         out.source = checked.source
@@ -126,6 +138,7 @@ def deploy_release(
                 source,
                 environment=require_receipt,
                 require_locked=require_locked,
+                require_locked_days=require_locked_days,
                 signer=signer,
                 clients=factory,
                 region=region,
@@ -194,6 +207,7 @@ def deploy_release(
             targets=[_receipt_target(r) for r in out.targets],
             sign=sign,
             key_ref=key_ref,
+            actor=named,
             clients=factory,
             region=region,
             now=now,

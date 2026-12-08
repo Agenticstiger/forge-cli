@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -212,8 +213,11 @@ def _register_receipt(sub: argparse._SubParsersAction) -> None:
             "Verifies SRC, then writes a fluid-receipt/1 to <code hex>/receipts/<env>/ beside "
             "it (receipts/<env>/ beside a directory), with the fluid verify report stored "
             "next to it. PASSED when the report's verdict passes and every checked target "
-            "reads back; a FAILED receipt is written too. Exit 0 PASSED, 1 FAILED or refused "
-            "(nothing written), 2 cannot decide or a usage error (nothing written)."
+            "reads back; a FAILED receipt is written too. --actor-* (or FLUID_ACTOR_*) says who "
+            "acted: a claim, shown by receipt check and runs status, that never changes whether "
+            "a receipt passes (a signature proves who signed, not who acted). Exit 0 PASSED, 1 "
+            "FAILED or refused (nothing written), 2 cannot decide or a usage error (nothing "
+            "written)."
         ),
     )
     rec.add_argument("source", metavar="SRC", help="A release directory, or its s3:// prefix")
@@ -253,6 +257,7 @@ def _register_receipt(sub: argparse._SubParsersAction) -> None:
         metavar="REF",
         help="With --sign: a cosign key (a path or a KMS URI) instead of keyless",
     )
+    _add_actor_flags(rec)
     rec.add_argument("--json", action="store_true", help="Emit JSON")
     rec.set_defaults(func=_run_receipt_record)
 
@@ -281,9 +286,70 @@ def _register_receipt(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Also fail unless every object of the release and the receipt is locked",
     )
+    chk.add_argument(
+        "--require-locked-days",
+        type=_lock_days,
+        metavar="N",
+        help=(
+            "Also fail unless every lock ends at least N whole days from now (implies "
+            "--require-locked)"
+        ),
+    )
     _add_signer_flags(chk, "the receipt's")
     chk.add_argument("--json", action="store_true", help="Emit JSON")
     chk.set_defaults(func=_run_receipt_check)
+
+
+def _add_actor_flags(p: argparse.ArgumentParser) -> None:
+    """``--actor-kind`` and the rest, for ``receipt record`` and ``deploy``: who acted."""
+    p.add_argument(
+        "--actor-kind",
+        metavar="KIND",
+        help="Who acted: person, service or agent; goes with --actor-id (FLUID_ACTOR_KIND)",
+    )
+    p.add_argument(
+        "--actor-id",
+        metavar="ID",
+        help=(
+            "A handle for who acted, 1 to 128 printable characters; not an email or a full name: "
+            "everyone who can read the bucket reads the receipt, and receipts can sit in shared "
+            "or public stores (FLUID_ACTOR_ID)"
+        ),
+    )
+    p.add_argument(
+        "--actor-sponsor",
+        metavar="NAME",
+        help="Who the actor acted for, such as the team that owns it (FLUID_ACTOR_SPONSOR)",
+    )
+    p.add_argument(
+        "--actor-model",
+        metavar="MODEL",
+        help="With --actor-kind agent: the model it ran on (FLUID_ACTOR_MODEL)",
+    )
+
+
+def _actor(args: argparse.Namespace, logger: logging.Logger) -> Any:
+    """``(True, the actor or None)`` from the ``--actor-*`` options, else ``FLUID_ACTOR_*``, or
+    ``(False, None)`` after logging the usage error."""
+    from fluid_build.util import receipt_record as rr
+
+    try:
+        return True, rr.actor_from(
+            {part: getattr(args, f"actor_{part}") for part in rr.ACTOR_FIELDS}, os.environ
+        )
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return False, None
+
+
+def _lock_days(text: str) -> int:
+    """``--require-locked-days N`` as argparse takes it: whole days, or an error naming the fix."""
+    from fluid_build.util.release_record import parse_lock_days
+
+    try:
+        return parse_lock_days(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def _add_signer_flags(p: argparse.ArgumentParser, what: str) -> None:
@@ -323,7 +389,8 @@ def _register_deploy(sub: argparse._SubParsersAction) -> None:
             "is left alone; otherwise the release object at its verified version is copied "
             "with If-Match the target's ETag, or If-None-Match * for a new one, and read back. "
             "Records a deploy receipt in deploys/<env>/ beside the release, which never gates "
-            "(only a verify receipt in receipts/<env>/ does). Exit 0 deployed or nothing to "
+            "(only a verify receipt in receipts/<env>/ does); --actor-* (or FLUID_ACTOR_*) says who "
+            "deployed, a claim that changes nothing. Exit 0 deployed or nothing to "
             "change, 1 refused or failed (a FAILED deploy receipt, or a receipt that could not be "
             "written after targets were copied), 2 cannot decide before any target is written "
             "(a release outside <prefix>/<product>/<code hex>/<env>/ has nowhere for a receipt)."
@@ -343,6 +410,15 @@ def _register_deploy(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="With --require-receipt: also every object it relies on is locked",
     )
+    dep.add_argument(
+        "--require-locked-days",
+        type=_lock_days,
+        metavar="N",
+        help=(
+            "With --require-receipt: also every lock it relies on ends at least N whole days "
+            "from now (implies --require-locked)"
+        ),
+    )
     _add_signer_flags(dep, "the --require-receipt receipt's")
     dep.add_argument(
         "--dry-run",
@@ -353,6 +429,7 @@ def _register_deploy(sub: argparse._SubParsersAction) -> None:
         "--sign", action="store_true", help="Also sign the deploy receipt with cosign (keyless)"
     )
     dep.add_argument("--sign-key", metavar="REF", help="With --sign: a cosign key")
+    _add_actor_flags(dep)
     dep.add_argument("--json", action="store_true", help="Emit JSON")
     dep.set_defaults(func=_run_deploy)
 
@@ -460,6 +537,9 @@ def _run_receipt_record(args: argparse.Namespace, logger: logging.Logger) -> int
     if args.sign_key and not args.sign:
         logger.error("--sign-key signs the receipt: add --sign")
         return 2
+    ok, actor = _actor(args, logger)
+    if not ok:
+        return 2
     try:
         done = receipts.record_receipt(
             args.source,
@@ -469,6 +549,7 @@ def _run_receipt_record(args: argparse.Namespace, logger: logging.Logger) -> int
             check_targets=args.check_targets,
             sign=args.sign,
             key_ref=args.sign_key,
+            actor=actor,
         )
     except receipts.ReceiptError as exc:
         logger.error("%s", exc)
@@ -501,12 +582,25 @@ def _run_receipt_check(args: argparse.Namespace, logger: logging.Logger) -> int:
     if not ok:
         return 2
     found = receipts.check_receipt(
-        args.source, environment=args.env, require_locked=args.require_locked, signer=signer
+        args.source,
+        environment=args.env,
+        require_locked=args.require_locked,
+        require_locked_days=args.require_locked_days,
+        signer=signer,
     )
     if getattr(args, "json", False):
         json.dump(found.as_dict(), sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return found.exit_code
+    _print_check(found)
+    return found.exit_code
+
+
+def _print_check(found: Any) -> None:
+    """``receipt check``'s text: the verdict, what decided it, and what the locks say."""
+    from fluid_build.cli import _release_receipt as receipts
+    from fluid_build.util import receipt_record as rr
+
     head = {receipts.PASS: "passes", receipts.FAIL: "DOES NOT PASS"}.get(
         found.exit_code, "cannot decide"
     )
@@ -516,18 +610,20 @@ def _run_receipt_check(args: argparse.Namespace, logger: logging.Logger) -> int:
         ("code", found.code_digest),
         ("receipt", found.receipt),
         ("of", found.receipt_release),
+        ("actor", rr.describe_actor(found.actor) if found.actor else None),
     ):
         if value:
             cprint_literal(f"  {key:<8} {value}", soft_wrap=True)
     if found.locks:
         held = [item for item in found.locks if item["lock"]]
         cprint_literal(f"  locked   {len(held)} of {len(found.locks)} object(s)", soft_wrap=True)
+        if found.earliest_lock_end:
+            cprint_literal(f"  locks end {found.earliest_lock_end} at the earliest", soft_wrap=True)
         for item in found.locks:
             if not item["lock"]:
                 cprint_literal(f"    not locked: {item['uri']}", soft_wrap=True)
     for note in found.ignored:
         cprint_literal(f"  ignored  {note}", soft_wrap=True)
-    return found.exit_code
 
 
 def _signer(args: argparse.Namespace, logger: logging.Logger) -> Any:
@@ -568,8 +664,12 @@ def _run_deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
     ok, signer = _signer(args, logger)
     if not ok:
         return 2
-    if (signer is not None or args.require_locked) and args.require_receipt is None:
-        logger.error("--require-locked and --require-signed apply to --require-receipt ENV")
+    locked = args.require_locked or args.require_locked_days is not None
+    if (signer is not None or locked) and args.require_receipt is None:
+        logger.error(
+            "--require-locked, --require-locked-days and --require-signed apply to "
+            "--require-receipt ENV"
+        )
         return 2
     if args.sign_key and not args.sign:
         logger.error("--sign-key signs the deploy receipt: add --sign")
@@ -577,15 +677,20 @@ def _run_deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
     if args.sign and args.dry_run:
         logger.error("--dry-run writes no receipt to sign")
         return 2
+    ok, actor = _actor(args, logger)
+    if not ok:
+        return 2
     done = deploys.deploy_release(
         args.source,
         environment=args.env,
         require_receipt=args.require_receipt,
         require_locked=args.require_locked,
+        require_locked_days=args.require_locked_days,
         signer=signer,
         dry_run=args.dry_run,
         sign=args.sign,
         key_ref=args.sign_key,
+        actor=actor,
     )
     if getattr(args, "json", False):
         json.dump(done.as_dict(), sys.stdout, indent=2, sort_keys=True)

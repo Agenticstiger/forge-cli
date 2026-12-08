@@ -891,6 +891,16 @@ def _parse(*argv: str) -> argparse.Namespace:
     [
         (["SRC", "--env", " "], "--env needs an environment name"),
         (["SRC", "--env", "prod", "--require-locked"], "apply to --require-receipt ENV"),
+        (["SRC", "--env", "prod", "--require-locked-days", "7"], "apply to --require-receipt ENV"),
+        (["SRC", "--env", "prod", "--actor-kind", "agent"], "kind and an id together"),
+        (
+            ["SRC", "--env", "prod", "--actor-kind", "person", "--actor-id", ""],
+            "--actor-id is empty",
+        ),
+        (
+            ["SRC", "--env", "prod", "--dry-run", "--actor-model", "model-x"],
+            "kind and an id together",
+        ),
         (["SRC", "--env", "prod", "--sign-key", "k"], "add --sign"),
         (["SRC", "--env", "prod", "--sign", "--dry-run"], "writes no receipt to sign"),
         (
@@ -1202,3 +1212,110 @@ def test_a_receipt_that_cannot_be_written_after_the_copies_fails_and_names_the_t
     assert "no deploy receipt exists" in done.reason
     assert "s3://acme-jobs/jobs/orders_jobs.zip" in done.reason
     assert "s3://acme-airflow/dags/orders_dag.py" in done.reason
+
+
+def _gated_by_a_lock(tmp_path: Path, days: int) -> Tuple[DeployS3, str]:
+    """A locked bucket, nonprod's verify receipt, and prod's release to deploy."""
+    s3 = DeployS3()
+    s3.object_lock, s3.retention = True, ("GOVERNANCE", days)
+    nonprod = _published(tmp_path, s3, "nonprod", block=_deploy_block())
+    prod = _published(tmp_path, s3, "prod")
+    _verify_receipt(tmp_path, s3, nonprod, datetime.now(timezone.utc) - timedelta(seconds=5))
+    return s3, prod
+
+
+def test_deploy_stops_when_the_receipt_is_locked_for_less_than_the_minimum(tmp_path: Path) -> None:
+    s3, prod = _gated_by_a_lock(tmp_path, 1)
+    done = _deploy(prod, s3, require_receipt="nonprod", require_locked_days=7)
+    assert done.exit_code == 1
+    assert "--require-receipt nonprod: --require-locked-days 7: " in done.reason
+    assert _target_writes(s3) == []  # nothing was copied
+
+
+def test_deploy_goes_on_when_every_lock_outlasts_the_minimum(tmp_path: Path) -> None:
+    s3, prod = _gated_by_a_lock(tmp_path, 30)
+    done = _deploy(prod, s3, require_receipt="nonprod", require_locked_days=7)
+    assert done.exit_code == 0, done.reason
+
+
+ACTOR = {"kind": "service", "id": "ci-runner", "sponsor": "platform"}
+
+
+def test_a_deploy_receipt_carries_the_actor(tmp_path: Path, s3: DeployS3) -> None:
+    uri = _published(tmp_path, s3, "nonprod", block=_deploy_block())
+    done = _deploy(uri, s3, env="nonprod", actor=ACTOR)
+    assert done.exit_code == 0, done.reason
+    stored = json.loads(s3.objects[("acme-releases", _deploys_key(str(done.receipt)))])
+    assert stored["check"] == "deploy" and stored["actor"] == ACTOR
+    plain = _deploy(uri, s3, env="nonprod", now=T0 + timedelta(hours=1))
+    other = json.loads(s3.objects[("acme-releases", _deploys_key(str(plain.receipt)))])
+    assert "actor" not in other
+
+
+def test_the_command_records_the_actor_and_a_dry_run_writes_nothing(
+    tmp_path: Path, s3: DeployS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = _published(tmp_path, s3)
+    monkeypatch.setattr("fluid_build.util.s3.bounded_clients", s3)
+    monkeypatch.setattr(
+        "fluid_build.iac.target_identity.aws_caller_account", lambda e, r: (ACCOUNT, "")
+    )
+    args = _parse(uri, "--env", "prod", "--dry-run", "--actor-kind", "person", "--actor-id", "ali")
+    assert args.func(args, logging.getLogger("t")) == 0
+    assert not any("/deploys/" in k for k in s3.writes)
+    args = _parse(
+        uri, "--env", "prod", "--actor-kind", "service", "--actor-id", "ci-runner", "--json"
+    )
+    assert args.func(args, logging.getLogger("t")) == 0
+    (key,) = [k for k in s3.writes if "/deploys/" in k and not k.endswith(".report.json")]
+    assert json.loads(s3.objects[("acme-releases", key)])["actor"] == {
+        "kind": "service",
+        "id": "ci-runner",
+    }
+
+
+def test_runs_status_shows_who_verified_and_who_deployed(tmp_path: Path, s3: DeployS3) -> None:
+    from fluid_build.cli.ops import release_status as rs
+
+    _sealed_release(tmp_path / "nonprod", "nonprod", _deploy_block())
+    rel = tmp_path / "nonprod"
+    report = tmp_path / "verify.json"
+    block = release_block(str(rel), "acme.orders")
+    report.write_text(json.dumps({"summary": PASSING, "release": block}), encoding="utf-8")
+    verifier = {"kind": "person", "id": "ali"}
+    receipts.record_receipt(str(rel), report_path=str(report), now=T0, actor=verifier)
+    assert (
+        _deploy(str(rel), s3, env="nonprod", now=T0 + timedelta(seconds=1), actor=ACTOR).exit_code
+        == 0
+    )
+    (found,) = rs.find_releases([str(rel)], "acme.orders").releases
+    assert found.receipts["nonprod"]["actor"] == verifier
+    assert found.receipts["nonprod"]["deploy"]["actor"] == ACTOR
+    lines = rs.describe(found)
+    assert any(
+        line.startswith("  receipt  nonprod PASSED") and line.endswith(" by person ali")
+        for line in lines
+    )
+    assert any(
+        line.startswith("  deployed nonprod PASSED")
+        and line.endswith(" by service ci-runner for platform")
+        for line in lines
+    )
+
+
+@pytest.mark.parametrize(
+    "actor, problem",
+    [
+        ({"kind": "agent"}, "kind and an id together"),
+        ({"kind": "person", "id": "ali", "model": "m"}, "model is for an agent"),
+        ({"kind": "person", "id": "a\nb"}, "has a character that does not print"),
+    ],
+)
+def test_a_bad_actor_stops_a_deploy_before_anything_is_read_or_written(
+    tmp_path: Path, s3: DeployS3, actor: Dict[str, str], problem: str
+) -> None:
+    uri = _published(tmp_path, s3, "nonprod", block=_deploy_block())
+    before = list(s3.calls)
+    done = _deploy(uri, s3, env="nonprod", actor=actor)
+    assert done.exit_code == 2 and problem in done.reason and "nothing was written" in done.reason
+    assert s3.calls == before and _target_writes(s3) == []

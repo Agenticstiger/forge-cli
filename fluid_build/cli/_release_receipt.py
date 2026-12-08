@@ -16,6 +16,12 @@ downstream only after an upstream Stage verified it. The receipt's fields follow
 verification summary attestation, and ``--sign`` wraps them in an in-toto Statement of that
 predicate type, signed with cosign (:mod:`fluid_build.cli._signing`).
 
+``--require-locked`` asks every object to carry an Object Lock now, and ``--require-locked-days N``
+that each lock ends at least N whole days from now (one clock for every object, no slack). A
+receipt may say who acted (``actor``): the writer's claim, which decides nothing. The Statement
+repeats it, and ``--require-signed`` fails when the two disagree: a signature proves who signed,
+not who acted.
+
 Receipts sit at ``<code hex>/receipts/<env>/`` beside ``<code hex>/<env>/``, the layout
 ``fluid ship --release-to`` publishes. For a release directory on disk, the receipts sit in
 ``receipts/<env>/`` beside the directory.
@@ -221,8 +227,9 @@ class _Store:
     #: The S3 VersionId each entry was read at (``read``), so later reads take that version.
     versions: Dict[str, Optional[str]]
 
-    def lock(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
-        """The Object Lock an entry (at ``version``) carries, or None (none, or no locks here)."""
+    def retention(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
+        """The mode and retain-until date of the Object Lock an entry (at ``version``) carries,
+        whether or not that date has passed, or None (none, or no locks here)."""
         return None
 
 
@@ -487,18 +494,25 @@ class _S3Store(_Store):
                 UNDECIDED,
             ) from None
 
-    def lock(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
-        return _lock_of(self._head(name, version or self.versions.get(name)))
+    def retention(self, name: str, version: Optional[str] = None) -> Optional[Tuple[str, datetime]]:
+        return _retention_of(self._head(name, version or self.versions.get(name)))
 
 
-def _lock_of(head: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, datetime]]:
-    """An object's Object Lock while it holds: its mode and retain-until date, or None."""
+#: How a lock's end is written: UTC, to the second (S3 reports the date in whole seconds).
+_LOCK_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _retention_of(head: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, datetime]]:
+    """An object's Object Lock as S3 reports it: its mode and retain-until date, whether or
+    not the date has passed, or None. A lock holds only while the date is ahead (:func:`_locks`
+    decides that, against one clock); a lapsed one is read so its end can be shown, and is never
+    taken for a lock."""
     if not head:
         return None
     mode, until = head.get("ObjectLockMode"), head.get("ObjectLockRetainUntilDate")
     if mode not in ("GOVERNANCE", "COMPLIANCE") or not isinstance(until, datetime):
         return None
-    if until.tzinfo is None or until <= datetime.now(timezone.utc):
+    if until.tzinfo is None:
         return None
     return str(mode), until
 
@@ -748,11 +762,13 @@ def record_receipt(
     check_targets: bool = False,
     sign: bool = False,
     key_ref: Optional[str] = None,
+    actor: Optional[Mapping[str, str]] = None,
     clients: Optional[ClientFactory] = None,
     region: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> Recorded:
-    """Verify the release at ``source``, then write its receipt for its environment.
+    """Verify the release at ``source``, then write its receipt for its environment. ``actor``:
+    who acted, as the writer claims it (:func:`~fluid_build.util.receipt_record.build_actor`).
 
     The receipt is ``PASSED`` when the report's verdict passes and every checked target reads
     back; otherwise ``FAILED``, and still written: a failed deploy is a record too.
@@ -810,6 +826,7 @@ def record_receipt(
         targets=target_records,
         sign=sign,
         key_ref=key_ref,
+        actor=actor,
         clients=factory,
         region=region,
         now=now,
@@ -849,6 +866,7 @@ def write_receipt(
     targets: Sequence[Mapping[str, Any]],
     sign: bool = False,
     key_ref: Optional[str] = None,
+    actor: Optional[Mapping[str, str]] = None,
     clients: ClientFactory,
     region: Optional[str] = None,
     now: Optional[datetime] = None,
@@ -856,11 +874,21 @@ def write_receipt(
     """Write the receipt of ``check`` (``verify`` or ``deploy``) on the release ``checked``
     (verified, from :func:`_verified`) beside it, write-once: the report it stands on first,
     then the signed Statement when ``sign``, the receipt last. A deploy's report is its log.
+    ``actor``: who acted, checked again here (:func:`~fluid_build.util.receipt_record.build_actor`).
 
     Raises:
-        ReceiptError: nothing was written (a signing failure), or a write failed.
+        ReceiptError: nothing was written (a signing failure, or an actor that is not one), or a
+            write failed.
     """
     from fluid_build.cli import _attestation
+
+    given = actor or {}
+    try:
+        named = rr.build_actor(
+            given.get("kind"), given.get("id"), given.get("sponsor"), given.get("model")
+        )
+    except ValueError as exc:
+        raise ReceiptError(f"{exc}; nothing was written", UNDECIDED) from None
 
     place = _place(
         source, checked.code_digest.split(":", 1)[1], checked.environment, clients, region
@@ -893,6 +921,8 @@ def write_receipt(
         "targets": [dict(t) for t in targets],
         "ci": _no_userinfo(_attestation._collect_run_metadata()),
     }
+    if named:  # in the dict before it is serialised: a signature covers these bytes
+        receipt["actor"] = named
     store = place.store(checked.environment, rr.folder_of(check))
     data = json.dumps(receipt, indent=2, sort_keys=True).encode("utf-8") + b"\n"
     # Signed before anything is written, so a signing failure leaves nothing behind. Then the
@@ -946,6 +976,15 @@ def statement(receipt: Mapping[str, Any], receipt_bytes: bytes) -> Dict[str, Any
     index: Mapping[str, Any] = next(
         (o for o in receipt.get("release_objects") or [] if o.get("path") == "release.json"), {}
     )
+    extension: Dict[str, Any] = {
+        "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+        "check": receipt.get("check", rr.VERIFY),
+        "environment": receipt["environment"],
+        "code_digest": receipt["code_digest"],
+        "identity_digest": receipt["identity_digest"],
+    }
+    if receipt.get("actor"):  # in-toto consumers ignore a key they do not know
+        extension["actor"] = dict(receipt["actor"])
     return {
         "_type": INTOTO_STATEMENT_TYPE,
         "subject": [
@@ -969,13 +1008,7 @@ def statement(receipt: Mapping[str, Any], receipt_bytes: bytes) -> Dict[str, Any
             ],
             "verificationResult": receipt["result"],
             "verifiedLevels": ["SLSA_BUILD_LEVEL_UNEVALUATED"],
-            RECEIPT_EXTENSION: {
-                "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
-                "check": receipt.get("check", rr.VERIFY),
-                "environment": receipt["environment"],
-                "code_digest": receipt["code_digest"],
-                "identity_digest": receipt["identity_digest"],
-            },
+            RECEIPT_EXTENSION: extension,
         },
     }
 
@@ -1029,10 +1062,19 @@ class Checked:
     code_digest: Optional[str] = None
     receipt: Optional[str] = None
     receipt_release: Optional[str] = None
-    #: Each object of the release and of the receipt with its lock: ``{"uri", "lock"}``,
-    #: ``lock`` "MODE until DATE" or None. Empty for a release on disk.
+    #: Each object of the release and of the receipt with its lock: ``{"uri", "version_id",
+    #: "lock", "mode", "locked_until"}``. ``lock`` is "MODE until DATE" while the lock holds and
+    #: None otherwise; ``mode`` and ``locked_until`` (UTC ISO 8601) say what S3 reports, a lapsed
+    #: lock's end included, and are None for an object without any. Empty for a release on disk.
     locks: List[Dict[str, Optional[str]]] = field(default_factory=list)
     ignored: List[str] = field(default_factory=list)
+    #: ``--require-locked-days N``: the minimum asked for, or None.
+    require_locked_days: Optional[int] = None
+    #: When the earliest lock in force ends (UTC ISO 8601), or None when none holds.
+    earliest_lock_end: Optional[str] = None
+    #: Who acted, as the receipt that decided claims it (cleaned): ``{"kind", "id"}`` and, when
+    #: named, ``"sponsor"`` and ``"model"``. A claim: it never changes the verdict.
+    actor: Optional[Dict[str, str]] = None
 
     def as_dict(self) -> Dict[str, Any]:
         out = asdict(self)
@@ -1101,17 +1143,23 @@ def check_receipt(
     *,
     environment: str,
     require_locked: bool = False,
+    require_locked_days: Optional[int] = None,
     signer: Optional[SignerPolicy] = None,
     clients: Optional[ClientFactory] = None,
     region: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> Checked:
     """Whether the release at ``source`` may go on: it verifies, and the newest receipt of
     ``environment`` for its code digest passed, with its stored report, on an intact release
     of that environment. Exit 0 passes, 1 does not, 2 cannot decide. ``require_locked``: also
-    every object of the release and of that receipt carries an Object Lock still in force."""
+    every object of the release and of that receipt carries an Object Lock still in force.
+    ``require_locked_days`` N (whole days; implies ``require_locked``): each lock also ends at
+    least N days from ``now`` (timezone-aware, default the present), with no slack: the
+    check asks how long the lock still gates, and one clock answers it for every object."""
     factory = _clients(clients)
     shown = clean(source)
     ignored: List[str] = []
+    require_locked = require_locked or require_locked_days is not None
     try:
         checked = _verified(source, factory, region)
         code = str(checked.code_digest)
@@ -1124,13 +1172,32 @@ def check_receipt(
             require_locked = True  # a signed receipt holds only while nothing can delete it
         if reason is None and signer is not None:
             reason = _signature_problem(store, name, receipt, data, there, signer)
-        locks = (
-            _locks(place, checked, there, environment, store, name, signed=signer is not None)
+        # One clock for every lock and for the minimum, read just before the locks are: the
+        # verification and the signature check before it can take minutes.
+        moment = now or datetime.now(timezone.utc)
+        locks, held = (
+            _locks(
+                place,
+                checked,
+                there,
+                environment,
+                store,
+                name,
+                now=moment,
+                signed=signer is not None,
+            )
             if place.client is not None
-            else []
+            else ([], [])
         )
     except ReceiptError as exc:
-        return Checked(shown, environment, exc.exit_code, str(exc), ignored=ignored)
+        return Checked(
+            shown,
+            environment,
+            exc.exit_code,
+            str(exc),
+            ignored=ignored,
+            require_locked_days=require_locked_days,
+        )
     out = Checked(
         checked.source,
         environment,
@@ -1140,26 +1207,62 @@ def check_receipt(
         receipt=f"{store.shown}{name}",
         receipt_release=str(receipt["identity_digest"]),
         ignored=ignored,
+        require_locked_days=require_locked_days,
     )
-    if place.client is not None:
-        out.locks = locks
-        unlocked = [item["uri"] for item in locks if item["lock"] is None]
-        unread = [item["uri"] for item in locks if item.get("error")]
-        if require_locked and unread and out.exit_code == PASS:
-            out.exit_code = UNDECIDED
-            out.reason = f"--require-locked: the lock of {len(unread)} object(s) cannot be read"
-        elif require_locked and unlocked and out.exit_code == PASS:
+    out.actor, note = rr.actor_of(receipt)
+    if note:
+        ignored.append(f"{name}: {note}")
+    out.locks = locks
+    if held:
+        out.earliest_lock_end = min(until for _, until in held).strftime(_LOCK_TIME)
+    if require_locked and out.exit_code == PASS:
+        _lock_verdict(out, held, place.client is None, require_locked_days, moment)
+    return out
+
+
+def _lock_verdict(
+    out: Checked,
+    held: List[Tuple[str, datetime]],
+    on_disk: bool,
+    days: Optional[int],
+    now: datetime,
+) -> None:
+    """``--require-locked`` (and ``--require-locked-days``) on a check that passed so far: an
+    unreadable lock decides nothing (2), an object with no lock in force fails (1), and so does
+    a lock in force that ends before ``now`` plus ``days`` (the one object named is the one that
+    ends first, the first listed on a tie)."""
+    if on_disk:
+        out.exit_code, out.reason = (
+            FAIL,
+            "--require-locked: a release on disk carries no Object Lock",
+        )
+        return
+    unlocked = [item["uri"] for item in out.locks if item["lock"] is None]
+    unread = [item["uri"] for item in out.locks if item.get("error")]
+    if unread:
+        out.exit_code = UNDECIDED
+        out.reason = f"--require-locked: the lock of {len(unread)} object(s) cannot be read"
+    elif unlocked:
+        out.exit_code = FAIL
+        out.reason = (
+            f"--require-locked: {len(unlocked)} object(s) carry no Object Lock in force "
+            f"(none, or it ran out; {unlocked[0]} first; a reader without "
+            "s3:GetObjectRetention sees no lock, since S3 leaves it out of the read). A "
+            f"receipt whose lock ran out gates nothing: record a fresh {out.environment} receipt"
+        )
+    elif days is not None:
+        short = [(uri, until) for uri, until in held if until < now + timedelta(days=days)]
+        if short:
+            uri, end = min(short, key=lambda pair: pair[1])
             out.exit_code = FAIL
             out.reason = (
-                f"--require-locked: {len(unlocked)} object(s) carry no Object Lock in force "
-                f"(none, or it ran out; {unlocked[0]} first; a reader without "
-                "s3:GetObjectRetention sees no lock, since S3 leaves it out of the read). A "
-                f"receipt whose lock ran out gates nothing: record a fresh {environment} receipt"
+                f"--require-locked-days {days}: {len(short)} object(s) are locked for under "
+                f"{days} days (the earliest lock ends {end.strftime(_LOCK_TIME)}, {uri}). A "
+                "receipt whose lock ran out gates nothing: raise the bucket default for new "
+                "objects (aws s3api put-object-lock-configuration), extend each existing "
+                f"version (aws s3api put-object-retention), or record a fresh {out.environment} "
+                "receipt"
             )
-    elif require_locked and out.exit_code == PASS:
-        out.exit_code = FAIL
-        out.reason = "--require-locked: a release on disk carries no Object Lock"
-    return out
 
 
 def _receipt_problem(
@@ -1374,6 +1477,10 @@ def _signature_problem(
     for what, (got, want) in expected.items():
         if got != want or want is None:
             return f"--require-signed: the signed Statement's {what} is not the receipt's"
+    # Absent on both sides is how every receipt before the actor reads; the receipt's hash
+    # already binds its actor, so this catches only a signer that says another thing.
+    if extension.get("actor") != receipt.get("actor"):
+        return "--require-signed: the signed Statement's actor is not the receipt's"
     return None
 
 
@@ -1385,12 +1492,16 @@ def _locks(
     store: _Store,
     name: str,
     *,
+    now: datetime,
     signed: bool = False,
-) -> List[Dict[str, Optional[str]]]:
+) -> Tuple[List[Dict[str, Optional[str]]], List[Tuple[str, datetime]]]:
     """The lock each object carries: of the release checked, of the environment's release its
-    receipt names, and of the receipt and its report. ``lock`` is None for an object without
-    one in force; ``error`` says why one could not be read."""
+    receipt names, and of the receipt and its report; with it, the ``(uri, end)`` of each lock in
+    force. A lock holds while its end is after ``now``. ``lock`` is None for an object without
+    one in force (a lapsed lock's end stays in ``locked_until``); ``error`` says why one could
+    not be read."""
     out: List[Dict[str, Optional[str]]] = []
+    held: List[Tuple[str, datetime]] = []
     entries: List[Tuple[_Store, str]] = []
     # the uris these releases were read from (a result's ``source`` is cut for display)
     for release, uri in ((checked, place.release_uri), (there, place.release_of(environment))):
@@ -1409,21 +1520,41 @@ def _locks(
             "uri": f"{where.shown}{rel}",
             "version_id": where.versions.get(rel),
             "lock": None,
+            "mode": None,
+            "locked_until": None,
         }
         try:
-            held = where.lock(rel)
+            read = where.retention(rel)
         except ReceiptError as exc:
             item["error"] = str(exc)
-            held = None
-        if held:
-            item["lock"] = f"{held[0]} until {held[1].strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            read = None
+        if read:
+            mode, until = read
+            item["mode"], item["locked_until"] = mode, until.strftime(_LOCK_TIME)
+            if until > now:
+                item["lock"] = f"{mode} until {item['locked_until']}"
+                held.append((str(item["uri"]), until))
         out.append(item)
-    return out
+    return out, held
 
 
 # ---------------------------------------------------------------------------
 # runs status
 # ---------------------------------------------------------------------------
+
+
+def _summary(receipt: Mapping[str, Any]) -> Dict[str, Any]:
+    """What ``fluid runs status`` shows of one receipt: its result, when, which release, and who
+    acted when it says (cleaned: the receipt is someone else's file)."""
+    found: Dict[str, Any] = {
+        "result": receipt["result"],
+        "time_verified": receipt["time_verified"],
+        "identity_digest": receipt["identity_digest"],
+    }
+    actor, _note = rr.actor_of(receipt)
+    if actor:
+        found["actor"] = actor
+    return found
 
 
 def newest_by_environment(
@@ -1469,11 +1600,7 @@ def newest_by_environment(
                 else:  # a bad deploys/ entry hides nothing of the verify result
                     entry["deploy"] = problem
                 continue
-            found = {
-                "result": receipt["result"],
-                "time_verified": receipt["time_verified"],
-                "identity_digest": receipt["identity_digest"],
-            }
+            found = _summary(receipt)
             if check == rr.VERIFY:
                 entry.update(found)
             else:

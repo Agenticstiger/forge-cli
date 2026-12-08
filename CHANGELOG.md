@@ -47,6 +47,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The result of a one-column `anomaly_detection` rule now reports
     `rule_type: anomaly_detection` (it read `accuracy`).
 
+### Added
+
+- **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and
+  `object-lock:N`.** `fluid runs receipt check` and `fluid runs deploy` take
+  `--require-locked-days N`, and `fluid ship` takes `--release-to-require object-lock:N`. Each
+  refuses a lock that ends sooner than N whole days (1 to 36500). Until now `--require-locked` and
+  `object-lock` accepted any lock in force, a one-day retention included.
+  - **What is judged.** Each object's own retain-until, because a bucket's default retention
+    guarantees nothing (an explicit upload can override it). `receipt check` counts N days from now,
+    with no slack, so a lock set to exactly N days at write time passes only until the first check.
+    At publish the bucket's default is checked first, before anything is written (a default in
+    years counts 365 days a year there), then each object just written must reach `LastModified`
+    plus N days within 60 seconds (S3 may floor the date to the second), and an object already there
+    must hold N days from now. `object-lock` without a number keeps its meaning.
+  - **Output.** `receipt check --json` gains `require_locked_days`, `earliest_lock_end` and, for each
+    object, `mode` and `locked_until`. A lapsed lock shows its end in `locked_until` and still counts
+    as no lock, so plain `--require-locked` fails it as before.
+  - **Exit codes.** A lock that ends too soon exits 1, as a lock that ran out does; one that cannot
+    be read stays exit 2. `--require-locked-days` implies `--require-locked`, and on `fluid runs
+    deploy` it needs `--require-receipt`. A number that is not whole days (`30d`, `2y`, `0`, `7.5`),
+    two different numbers, or `object-lock` beside `object-lock:N` exits 2 with the fix named.
+  - **Upgrade note.** Nothing changes unless a minimum is asked for: add `--require-locked-days N`
+    to the gate's call, or `object-lock:N` to `--release-to-require`, to enforce one.
+- **A receipt can say who acted: an optional `actor`.** `fluid runs receipt record` and
+  `fluid runs deploy` take `--actor-kind` (person, service or agent), `--actor-id`, and optionally
+  `--actor-sponsor` (who it acted for) and `--actor-model` (for an agent), or the variables
+  `FLUID_ACTOR_KIND`, `FLUID_ACTOR_ID`, `FLUID_ACTOR_SPONSOR` and `FLUID_ACTOR_MODEL`. The receipt
+  stays `fluid-receipt/1` with one more optional key, so older readers read newer receipts.
+  - **A claim, never a gate.** The actor never changes whether a receipt passes, and a signature
+    proves who signed, not who acted. The signed Statement repeats the actor, and
+    `--require-signed` fails when the Statement and the receipt disagree (a receipt and a
+    Statement that both name none still pass).
+  - **What is accepted.** `kind` and `id` go together, each value is 1 to 128 printable characters
+    with no space at either end and no `user:password@host` shape, and `model` is for an agent.
+    Anything else exits 2 with the fix named and writes nothing. Give a handle, not an email or a
+    full name: everyone who can read the bucket reads the receipt, and receipts can sit in shared
+    or public stores. When any `--actor-*` option is
+    given the variables are ignored as a whole, and an empty variable counts as unset. Nothing is
+    taken from CI variables such as `GITHUB_ACTOR`: pass `--actor-id "$GITHUB_ACTOR"` to record
+    it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot set it.
+  - **Where it shows.** `fluid runs receipt check` prints it and `--json` carries `actor`, cleaned
+    and cut like any text read from a receipt (a malformed actor is left out, with a note under
+    `ignored`). `fluid runs status` shows it beside each receipt and deploy.
+  - **Upgrade note.** Nothing changes unless an actor is given.
+
 ## [0.46.0] — 2026-12-08
 
 ### Added

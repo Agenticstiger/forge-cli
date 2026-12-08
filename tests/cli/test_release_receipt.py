@@ -1263,3 +1263,490 @@ def test_a_cosign_that_does_not_answer_decides_nothing(
     monkeypatch.setattr(_signing, "verify_blob", lambda path, **kw: {"exit_code": 124})
     found = receipts.check_receipt(uris["prod"], environment="nonprod", signer=SIGNER, clients=s3)
     assert found.exit_code == 2 and "cosign did not answer" in found.reason
+
+
+# ---------------------------------------------------------------------------
+# --require-locked-days N: every lock outlasts N days
+# ---------------------------------------------------------------------------
+
+NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _locked_pair(tmp_path: Path, s3: FakeS3, days: int) -> Tuple[Dict[str, str], Any]:
+    """Two environments' releases under a ``days`` default lock, and nonprod's receipt. Every
+    object is stamped at one instant, so every lock ends at one instant."""
+    s3.object_lock, s3.retention = True, ("GOVERNANCE", days)
+    s3.clock = datetime.now(timezone.utc).replace(microsecond=0)
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    return uris, _record(tmp_path, s3, uris["nonprod"], T0)
+
+
+def _check_days(uri: str, s3: FakeS3, days: Any = 7, **kw: Any) -> receipts.Checked:
+    return receipts.check_receipt(
+        uri, environment="nonprod", require_locked_days=days, clients=s3, **kw
+    )
+
+
+def test_a_one_day_lock_is_in_force_yet_fails_a_seven_day_minimum(
+    tmp_path: Path, s3: FakeS3
+) -> None:
+    uris, _done = _locked_pair(tmp_path, s3, 1)
+    plain = receipts.check_receipt(
+        uris["prod"], environment="nonprod", require_locked=True, clients=s3
+    )
+    assert plain.exit_code == 0 and plain.require_locked_days is None
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 1 and found.require_locked_days == 7
+    reason = found.reason
+    assert reason.startswith("--require-locked-days 7: ")
+    assert f"{len(found.locks)} object(s) are locked for under 7 days" in reason
+    assert f"the earliest lock ends {found.earliest_lock_end}" in reason
+    assert found.locks[0]["uri"] in reason  # every lock ends together: the first is named
+    assert "A receipt whose lock ran out gates nothing" in reason
+    assert "aws s3api put-object-lock-configuration" in reason
+    assert "aws s3api put-object-retention" in reason
+
+
+def test_a_thirty_day_lock_passes_a_seven_day_minimum_and_is_reported(
+    tmp_path: Path, s3: FakeS3
+) -> None:
+    uris, _done = _locked_pair(tmp_path, s3, 30)
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 0, found.reason
+    ends = {item["locked_until"] for item in found.locks}
+    assert ends == {found.earliest_lock_end}  # every lock ends together, and that is the earliest
+    assert all(item["mode"] == "GOVERNANCE" for item in found.locks)
+    shown = found.as_dict()
+    assert shown["require_locked_days"] == 7 and str(shown["earliest_lock_end"]).endswith("Z")
+
+
+@pytest.mark.parametrize("delta, exit_code", [(0, 0), (1, 0), (-1, 1), (-60, 1)])
+def test_the_minimum_is_met_at_exactly_n_days_and_missed_a_second_under(
+    tmp_path: Path, s3: FakeS3, delta: int, exit_code: int
+) -> None:
+    uris, _done = _locked_pair(tmp_path, s3, 30)
+    s3.head_lock = {"ObjectLockRetainUntilDate": NOW + timedelta(days=7, seconds=delta)}
+    assert _check_days(uris["prod"], s3, now=NOW).exit_code == exit_code
+
+
+def test_a_lapsed_lock_shows_its_end_but_never_counts_as_a_lock(tmp_path: Path, s3: FakeS3) -> None:
+    uris, done = _locked_pair(tmp_path, s3, 30)
+    s3.expired.add(done.uri.split("/", 3)[3])
+    for kwargs in ({"require_locked": True}, {"require_locked_days": 7}):
+        found = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3, **kwargs)
+        assert found.exit_code == 1, kwargs
+        assert "1 object(s) carry no Object Lock in force" in found.reason, kwargs
+    lapsed = next(item for item in found.locks if item["uri"] == done.uri)
+    assert lapsed["lock"] is None and lapsed["mode"] == "GOVERNANCE"
+    assert lapsed["locked_until"] and str(lapsed["locked_until"]) < str(found.earliest_lock_end)
+    plain = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3)
+    assert plain.exit_code == 0 and plain.require_locked_days is None
+    shown = next(item for item in plain.locks if item["uri"] == done.uri)
+    assert shown["lock"] is None and shown["locked_until"] == lapsed["locked_until"]
+
+
+def test_a_lock_that_cannot_be_read_still_decides_nothing_under_a_minimum(
+    tmp_path: Path, s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.cli._fake_s3 import S3Error
+
+    uris, _done = _locked_pair(tmp_path, s3, 30)
+    head = s3.head_object
+    calls = {"n": 0}
+
+    def flaky(**kw: Any) -> Dict[str, Any]:
+        calls["n"] += 1
+        if "/receipts/" in kw["Key"] and calls["n"] > 1:
+            raise S3Error("InternalError", 500)
+        return head(**kw)
+
+    monkeypatch.setattr(s3, "head_object", flaky)
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 2 and "cannot be read" in found.reason
+
+
+def test_a_minimum_on_a_release_on_disk_fails_and_is_reported(tmp_path: Path) -> None:
+    sealed(tmp_path / "nonprod", environment="nonprod")
+    sealed(tmp_path / "prod", environment="prod")
+    report = _report(tmp_path / "verify.json", tmp_path / "nonprod")
+    receipts.record_receipt(str(tmp_path / "nonprod"), report_path=str(report), now=T0)
+    found = receipts.check_receipt(
+        str(tmp_path / "prod"), environment="nonprod", require_locked_days=7
+    )
+    assert found.exit_code == 1 and "on disk carries no Object Lock" in found.reason
+    assert found.require_locked_days == 7 and found.earliest_lock_end is None
+
+
+def test_the_minimum_is_reported_when_no_receipt_decides(tmp_path: Path, s3: FakeS3) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")  # nobody recorded a receipt
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 1 and found.require_locked_days == 7
+    assert found.earliest_lock_end is None and found.locks == []
+
+
+def test_the_command_takes_the_minimum_and_prints_the_earliest_end(
+    tmp_path: Path, s3: FakeS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("fluid_build.util.s3.bounded_clients", s3)
+    uris, _done = _locked_pair(tmp_path, s3, 1)
+    args = ("check", uris["prod"], "--env", "nonprod")
+    code, out = _run(capsys, *args, "--require-locked-days", "7", "--json")
+    shown = json.loads(out)
+    assert code == 1 and shown["status"] == "failed" and shown["require_locked_days"] == 7
+    assert shown["earliest_lock_end"] and all("locked_until" in item for item in shown["locks"])
+    code, out = _run(capsys, *args, "--require-locked-days", "7")
+    assert code == 1 and f"locks end {shown['earliest_lock_end']} at the earliest" in out
+    code, out = _run(capsys, *args, "--json")
+    assert code == 0 and json.loads(out)["require_locked_days"] is None
+
+
+@pytest.mark.parametrize(
+    "value, problem",
+    [
+        ("0", "at least 1 day"),
+        ("-3", "whole days"),
+        ("7.5", "whole days"),
+        ("30d", "a year is 365"),
+        ("2y", "a year is 365"),
+        ("36501", "at most 36500"),
+        ("", "whole days"),
+    ],
+)
+def test_the_command_refuses_a_minimum_that_is_not_whole_days(
+    capsys: pytest.CaptureFixture[str], value: str, problem: str
+) -> None:
+    parser = argparse.ArgumentParser()
+    ops_cli.register_runs(parser.add_subparsers())
+    with pytest.raises(SystemExit) as raised:
+        parser.parse_args(
+            ["runs", "receipt", "check", "SRC", "--env", "e", "--require-locked-days", value]
+        )
+    assert raised.value.code == 2
+    assert problem in capsys.readouterr().err
+
+
+def test_a_reader_without_the_retention_permission_sees_no_lock_under_a_minimum(
+    tmp_path: Path, s3: FakeS3
+) -> None:
+    uris, done = _locked_pair(tmp_path, s3, 30)
+    s3.unlocked.add(done.uri.split("/", 3)[3])  # S3 leaves the lock fields out for such a reader
+    found = _check_days(uris["prod"], s3)
+    assert found.exit_code == 1
+    assert "a reader without s3:GetObjectRetention sees no lock" in found.reason
+
+
+def test_the_minimum_judges_the_signed_files_and_leaves_the_bucket_rule_alone(
+    tmp_path: Path, s3: FakeS3, cosign: Dict[str, Any]
+) -> None:
+    s3.object_lock, s3.retention = True, ("GOVERNANCE", 1)
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "verify.json", uris["nonprod"], clients=s3)
+    receipts.record_receipt(uris["nonprod"], report_path=str(report), sign=True, clients=s3)
+    # a one-day default is still a default with a period: --require-signed alone is content
+    gate = receipts.check_receipt(uris["prod"], environment="nonprod", signer=SIGNER, clients=s3)
+    assert gate.exit_code == 0, gate.reason
+    found = receipts.check_receipt(
+        uris["prod"], environment="nonprod", signer=SIGNER, require_locked_days=7, clients=s3
+    )
+    assert found.exit_code == 1 and found.reason.startswith("--require-locked-days 7: ")
+    assert any(".intoto.jsonl" in str(item["uri"]) for item in found.locks)  # the Statement too
+
+
+# ---------------------------------------------------------------------------
+# The actor: who acted, as a claim
+# ---------------------------------------------------------------------------
+
+AGENT = {"kind": "agent", "id": "release-bot", "sponsor": "data-team", "model": "model-x"}
+AGENT_FLAGS = [
+    "--actor-kind",
+    "agent",
+    "--actor-id",
+    "release-bot",
+    "--actor-sponsor",
+    "data-team",
+    "--actor-model",
+    "model-x",
+]
+
+
+def _on_disk(tmp_path: Path) -> Tuple[Path, Path]:
+    """Two sealed releases of one commit, and a passing report of nonprod's."""
+    sealed(tmp_path / "nonprod", environment="nonprod")
+    sealed(tmp_path / "prod", environment="prod")
+    return tmp_path / "prod", _report(tmp_path / "verify.json", tmp_path / "nonprod")
+
+
+def _stored(tmp_path: Path) -> Tuple[Path, Dict[str, Any]]:
+    """The one receipt on disk for nonprod: its path and its content."""
+    (path,) = [
+        p
+        for p in (tmp_path / "receipts" / "nonprod").glob("*.json")
+        if not p.name.endswith(".report.json")
+    ]
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _record_cli(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, report: Path, *extra: str
+) -> Tuple[Any, str]:
+    return _run(capsys, "record", str(tmp_path / "nonprod"), "--report", str(report), *extra)
+
+
+def test_record_writes_the_actor_and_check_shows_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    code, out = _record_cli(capsys, tmp_path, report, *AGENT_FLAGS, "--json")
+    assert code == 0 and json.loads(out)["receipt"]["actor"] == AGENT
+    assert _stored(tmp_path)[1]["actor"] == AGENT
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod", "--json")
+    assert code == 0 and json.loads(out)["actor"] == AGENT
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod")
+    assert "  actor    agent release-bot for data-team (model-x)" in out
+
+
+def test_a_receipt_without_an_actor_has_no_key_and_check_says_null(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    assert _record_cli(capsys, tmp_path, report)[0] == 0
+    assert "actor" not in _stored(tmp_path)[1]
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod", "--json")
+    assert code == 0 and json.loads(out)["actor"] is None
+    assert "actor" not in _run(capsys, "check", str(prod), "--env", "nonprod")[1]
+
+
+def test_the_environment_names_the_actor_when_no_option_does(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    monkeypatch.setenv("FLUID_ACTOR_KIND", "service")
+    monkeypatch.setenv("FLUID_ACTOR_ID", "ci-runner")
+    monkeypatch.setenv("FLUID_ACTOR_SPONSOR", "")  # an empty variable is unset
+    assert _record_cli(capsys, tmp_path, report)[0] == 0
+    assert _stored(tmp_path)[1]["actor"] == {"kind": "service", "id": "ci-runner"}
+
+
+def test_any_option_means_the_environment_is_ignored_as_a_whole(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    for name, value in (
+        ("FLUID_ACTOR_KIND", "agent"),
+        ("FLUID_ACTOR_ID", "env-bot"),
+        ("FLUID_ACTOR_SPONSOR", "old-sponsor"),
+        ("FLUID_ACTOR_MODEL", "model-env"),
+    ):
+        monkeypatch.setenv(name, value)
+    assert (
+        _record_cli(capsys, tmp_path, report, "--actor-kind", "person", "--actor-id", "ali")[0] == 0
+    )
+    assert _stored(tmp_path)[1]["actor"] == {"kind": "person", "id": "ali"}  # no stale sponsor
+
+
+@pytest.mark.parametrize(
+    "flags, problem",
+    [
+        (["--actor-kind", "agent"], "kind and an id together"),
+        (["--actor-id", "release-bot"], "kind and an id together"),
+        (["--actor-sponsor", "data-team"], "kind and an id together"),
+        (["--actor-kind", "person", "--actor-id", "ali", "--actor-model", "m"], "model is for an"),
+        (["--actor-kind", "robot", "--actor-id", "ali"], "kind is not one of"),
+        (["--actor-kind", "person", "--actor-id", ""], "--actor-id is empty"),
+        (["--actor-kind", "person", "--actor-id", "a" * 129], "id has 129 characters"),
+        (["--actor-kind", "person", "--actor-id", "a\nb"], "id has a character"),
+        (["--actor-kind", "person", "--actor-id", "bob:pw@host"], "looks like user:password"),
+    ],
+)
+def test_a_bad_actor_exits_2_and_writes_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    flags: List[str],
+    problem: str,
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    code, _out = _record_cli(capsys, tmp_path, report, *flags)
+    assert code == 2 and problem in caplog.text
+    assert not (tmp_path / "receipts").exists()
+
+
+def test_an_environment_that_names_half_an_actor_exits_2(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    monkeypatch.setenv("FLUID_ACTOR_KIND", "person")
+    monkeypatch.setenv("FLUID_ACTOR_ID", "")
+    code, _out = _record_cli(capsys, tmp_path, report)
+    assert code == 2 and "kind and an id together" in caplog.text
+    assert not (tmp_path / "receipts").exists()
+
+
+def _tamper_with_actor(tmp_path: Path, actor: Any) -> None:
+    path, receipt = _stored(tmp_path)
+    receipt["actor"] = actor
+    path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def test_a_foreign_receipts_actor_is_cleaned_cut_and_never_changes_the_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    _record_cli(capsys, tmp_path, report)
+    plain = receipts.check_receipt(str(prod), environment="nonprod")
+    _tamper_with_actor(
+        tmp_path,
+        {
+            "kind": "person",
+            "id": "al\x1b[2Jice" + "z" * 400,
+            "sponsor": "::set-output name=x::y\n::error::boom",
+            "model": 7,
+            "extra": "dropped",
+        },
+    )
+    found = receipts.check_receipt(str(prod), environment="nonprod")
+    assert (found.exit_code, found.reason) == (plain.exit_code, plain.reason)
+    assert found.actor is not None and set(found.actor) == {"kind", "id", "sponsor"}
+    assert "\x1b" not in found.actor["id"] and len(found.actor["id"]) == 128
+    assert "\n" not in found.actor["sponsor"] and found.ignored == []
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod")
+    assert code == 0 and "\x1b" not in out
+    assert not any(line.lstrip().startswith("::") for line in out.splitlines())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["root", ["person", "ali"], {"kind": "robot", "id": "x"}, {"kind": "person"}, {"id": "x"}],
+)
+def test_a_malformed_actor_is_dropped_with_a_note_and_the_verdict_stands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: Any
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    _record_cli(capsys, tmp_path, report)
+    plain = receipts.check_receipt(str(prod), environment="nonprod")
+    _tamper_with_actor(tmp_path, raw)
+    found = receipts.check_receipt(str(prod), environment="nonprod")
+    assert (found.exit_code, found.reason) == (plain.exit_code, plain.reason)
+    assert found.actor is None
+    assert [note for note in found.ignored if "actor" in note], found.ignored
+
+
+def test_the_actor_is_none_when_nothing_was_decided(tmp_path: Path) -> None:
+    sealed(tmp_path / "prod", environment="prod")
+    found = receipts.check_receipt(str(tmp_path / "prod"), environment="nonprod")
+    assert found.exit_code == 1 and found.actor is None and found.as_dict()["actor"] is None
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        {"kind": "person", "id": "ali"},
+        {"kind": "service", "id": "ci@example.com", "sponsor": "platform"},
+        AGENT,
+        {"kind": "person", "id": "approved-by-the-cto"},
+    ],
+)
+def test_no_actor_changes_whether_a_receipt_passes(
+    tmp_path: Path, s3: FakeS3, actor: Dict[str, str]
+) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "ok.json", uris["nonprod"], clients=s3)
+    receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), clients=s3, actor=actor, now=T0
+    )
+    found = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3)
+    assert found.exit_code == 0 and found.actor == actor
+    bad = _report(tmp_path / "bad.json", uris["nonprod"], FAILING, clients=s3)
+    receipts.record_receipt(
+        uris["nonprod"], report_path=str(bad), clients=s3, actor=actor, now=T0 + timedelta(hours=1)
+    )
+    failed = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3)
+    assert failed.exit_code == 1 and failed.actor == actor
+
+
+def _signed_statement(s3: FakeS3, receipt_uri: str) -> Dict[str, Any]:
+    stem = receipt_uri.split("/", 3)[3][: -len(".json")]
+    return json.loads(s3.objects[("acme-releases", f"{stem}.intoto.jsonl")])
+
+
+def test_the_signed_statement_carries_the_actor_only_when_the_receipt_has_one(
+    tmp_path: Path, s3: FakeS3, cosign: Dict[str, Any]
+) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "verify.json", uris["nonprod"], clients=s3)
+    with_actor = receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), sign=True, clients=s3, actor=AGENT, now=T0
+    )
+    without = receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), sign=True, clients=s3, now=T0 + timedelta(hours=1)
+    )
+    extension = receipts.RECEIPT_EXTENSION
+    assert _signed_statement(s3, with_actor.uri)["predicate"][extension]["actor"] == AGENT
+    assert "actor" not in _signed_statement(s3, without.uri)["predicate"][extension]
+    assert with_actor.receipt["actor"] == AGENT and "actor" not in without.receipt
+
+
+@pytest.mark.parametrize(
+    "recorded, stated, passes",
+    [
+        (None, None, True),  # an old receipt with an old Statement
+        (AGENT, "same", True),
+        (None, AGENT, False),  # only the Statement names one
+        (AGENT, None, False),  # only the receipt names one
+        (AGENT, {**AGENT, "id": "other-bot"}, False),  # they differ
+    ],
+)
+def test_the_statement_and_the_receipt_must_say_the_same_of_the_actor(
+    tmp_path: Path,
+    s3: FakeS3,
+    cosign: Dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Any,
+    stated: Any,
+    passes: bool,
+) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "verify.json", uris["nonprod"], clients=s3)
+    real = receipts.statement
+
+    def stated_as(receipt: Any, data: bytes) -> Dict[str, Any]:
+        out = real(receipt, data)
+        extension = out["predicate"][receipts.RECEIPT_EXTENSION]
+        if stated is None:
+            extension.pop("actor", None)
+        elif stated != "same":
+            extension["actor"] = dict(stated)
+        return out
+
+    monkeypatch.setattr(receipts, "statement", stated_as)
+    receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), sign=True, clients=s3, actor=recorded
+    )
+    found = receipts.check_receipt(uris["prod"], environment="nonprod", signer=SIGNER, clients=s3)
+    assert (found.exit_code == 0) is passes, found.reason
+    if not passes:
+        assert found.exit_code == 1
+        assert "--require-signed: the signed Statement's actor is not the receipt's" in found.reason
+
+
+def test_runs_status_prints_the_actor_in_text_and_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fluid_build.cli.ops import release_status as rs
+
+    prod, report = _on_disk(tmp_path)
+    receipts.record_receipt(str(tmp_path / "nonprod"), report_path=str(report), now=T0, actor=AGENT)
+    (found,) = rs.find_releases([str(prod)], "acme.orders").releases
+    assert found.receipts["nonprod"]["actor"] == AGENT
+    assert "  receipt  nonprod PASSED " in "\n".join(rs.describe(found))
+    assert any(
+        line.endswith(" by agent release-bot for data-team (model-x)")
+        for line in rs.describe(found)
+    )
+    assert found.as_dict()["receipts"]["nonprod"]["actor"] == AGENT
+    _tamper_with_actor(tmp_path, {"kind": "person", "id": "x\x1b[31mred"})
+    (again,) = rs.find_releases([str(prod)], "acme.orders").releases
+    assert again.receipts["nonprod"]["actor"] == {"kind": "person", "id": "x?[31mred"}

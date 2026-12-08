@@ -11,6 +11,7 @@ import base64
 import hashlib
 import io
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -59,6 +60,10 @@ class FakeS3:
         #: date, or the default rule's period (``{"Days": True}``).
         self.head_lock: Dict[str, Any] = {}
         self.rule_period: Optional[Dict[str, Any]] = None
+        #: What a write is stamped with (``LastModified``) and a default retention counted from:
+        #: the real time, unless a test fixes it.
+        self.clock: Optional[datetime] = None
+        self.modified: Dict[Tuple[str, str], datetime] = {}
 
     def __call__(self, service: str, region: Optional[str]) -> "FakeS3":
         assert service == "s3"
@@ -107,6 +112,7 @@ class FakeS3:
         """An object as another writer left it (``checksum`` None: uploaded without one)."""
         self.objects[(bucket, key)] = data
         self.checksums[(bucket, key)] = b64(data) if checksum == "" else checksum
+        self.modified[(bucket, key)] = self.clock or datetime.now(timezone.utc)
 
     def head_object(
         self, *, Bucket: str, Key: str, ChecksumMode: str, VersionId: str = ""
@@ -117,17 +123,20 @@ class FakeS3:
             raise S3Error("404", 404)
         if VersionId and VersionId != self.version_of(Key):
             raise S3Error("NoSuchVersion", 404)
-        head: Dict[str, Any] = {"ContentLength": len(self.objects[(Bucket, Key)])}
+        modified = self.modified.get((Bucket, Key)) or self.clock or datetime.now(timezone.utc)
+        head: Dict[str, Any] = {
+            "ContentLength": len(self.objects[(Bucket, Key)]),
+            "LastModified": modified,
+        }
         checksum = self.checksums[(Bucket, Key)]
         if Key in self.misreport:
             checksum = b64(b"other")
         if checksum is not None:
             head.update(ChecksumSHA256=checksum, ChecksumType="FULL_OBJECT")
         if self.retention and Key not in self.unlocked:
-            import datetime as dt
-
             days = -1 if Key in self.expired else self.retention[1]
-            until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+            # as S3 counts a bucket default: from the object's creation time
+            until = modified + timedelta(days=days)
             head.update(ObjectLockMode=self.retention[0], ObjectLockRetainUntilDate=until)
             head.update(self.head_lock)
         return head
