@@ -613,14 +613,49 @@ def _landed_by_local_provider(upstream: Mapping[str, Any], expose: Mapping[str, 
     return False
 
 
+def _is_listable_directory(path: str, contract_dir: Path) -> bool:
+    """Whether ``path`` is a directory somewhere a run may read.
+
+    A binding that names a directory is read as its files, which takes a question to the file
+    system. It is asked only inside the places a declared location is confined to (the
+    contract's directory unless it is a broad one, the workspace, the upstream roots and the
+    operator's directories). Outside them a present, an absent and an unreadable path read
+    alike, so the later refusal says nothing about the host. Both questions are about the
+    path the links lead to: ``link/../x`` is not the ``x`` its text suggests.
+    """
+    from fluid_build.providers._duckdb_sandbox import (
+        broad_root_reason,
+        declared_within,
+        workspace_grant,
+    )
+    from fluid_build.util.upstream_discovery import collect_search_roots
+
+    contract_dir = Path(contract_dir).resolve()
+    granted = workspace_grant(contract_dir).granted
+    anchor = None if broad_root_reason(contract_dir) else contract_dir
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return False
+    within = [anchor, granted, *collect_search_roots(granted)]
+    return declared_within(real, within=within) and Path(real).is_dir()
+
+
 def _read_local(
-    path: Optional[str], fmt: str, upstream_path: Path, where: str, *, local_provider: bool
+    path: Optional[str],
+    fmt: str,
+    upstream_path: Path,
+    where: str,
+    *,
+    local_provider: bool,
+    contract_dir: Path,
 ) -> Tuple[str, str, str]:
     """A local binding: its path, anchored at the UPSTREAM contract's directory.
 
     With ``local_provider`` (the local provider writes it), the file name and
     format are that writer's (``local_provider_landing``): a parquet binding
     at ``out/orders`` is ``out/orders.parquet``, and a ``json`` one is CSV.
+    ``contract_dir`` is the reading contract's: see :func:`_is_listable_directory`.
     """
     from .duckdb.runner import _FILE_FORMAT_EXT
 
@@ -636,7 +671,7 @@ def _read_local(
         local, fmt = local_provider_landing(local, fmt)
     else:
         fmt = fmt if fmt in FILE_FORMATS else (_format_from_suffix(local) or "csv")
-    if Path(local).is_dir():
+    if _is_listable_directory(local, contract_dir):
         local = str(Path(local) / f"*.{_FILE_FORMAT_EXT[fmt]}")
     return local, fmt, "local"
 
@@ -718,7 +753,12 @@ def _bigquery_table_id(target: Mapping[str, Any]) -> str:
 
 
 def _read_location(
-    expose: Mapping[str, Any], upstream_path: Path, where: str, *, local_provider: bool = False
+    expose: Mapping[str, Any],
+    upstream_path: Path,
+    where: str,
+    *,
+    contract_dir: Path,
+    local_provider: bool = False,
 ) -> Tuple[str, str, str, Optional[str]]:
     """``(uri, format, platform, region)`` the upstream expose is READ from."""
     raw_binding = expose.get("binding")
@@ -734,7 +774,14 @@ def _read_location(
         return (*_read_uri(path, platform, fmt, where, binding), region)
     if platform in _LOCAL_PLATFORMS:
         return (
-            *_read_local(path, fmt, upstream_path, where, local_provider=local_provider),
+            *_read_local(
+                path,
+                fmt,
+                upstream_path,
+                where,
+                local_provider=local_provider,
+                contract_dir=contract_dir,
+            ),
             None,
         )
     if platform == "aws":
@@ -1022,6 +1069,7 @@ def _bind_consumes(
             expose,
             upstream_path,
             _entry(product_id, expose_id),
+            contract_dir=contract_dir,
             local_provider=_landed_by_local_provider(upstream, expose),
         )
         bound.resolved.append(

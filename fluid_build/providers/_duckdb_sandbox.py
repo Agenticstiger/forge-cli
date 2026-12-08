@@ -488,14 +488,18 @@ def _confinement_roots(within: Iterable[Optional[PathLike]]) -> Tuple[str, ...]:
 
 
 def _confine(candidate: str, roots: Tuple[str, ...], declared: str) -> None:
-    """Refuse ``candidate`` (from the declared ``declared``) outside every root."""
+    """Refuse ``candidate`` (from the declared ``declared``) outside every root.
+
+    The refusal names what the contract declares, never what it resolves to: the resolved
+    path says where a symlink outside the roots points, and whether one is there at all.
+    """
     real = os.path.realpath(candidate)
     if any(_is_within(real, root) for root in roots):
         return
     where = ", ".join(roots) if roots else "none"
     raise _sandbox_error(
         what=(
-            f"The contract declares {declared!r} ({real}), outside the directories it may "
+            f"The contract declares {declared!r}, which resolves outside the directories it may "
             f"read and write ({where}). The operator can allow a directory with "
             f"{OPERATOR_DIRS_ENV}."
         ),
@@ -510,6 +514,19 @@ def _confine(candidate: str, roots: Tuple[str, ...], declared: str) -> None:
             f"(separated by {os.pathsep!r})."
         ),
     )
+
+
+def declared_within(location: PathLike, *, within: Iterable[Optional[PathLike]]) -> bool:
+    """Whether a declared local ``location`` resolves inside ``within`` or an operator directory.
+
+    The question :func:`confine_declared` asks, answered rather than raised, for a caller that
+    must not look at a path it may not read. False when it cannot be answered.
+    """
+    try:
+        confine_declared(location, within=within)
+    except (DuckDBSandboxError, OSError, ValueError):
+        return False
+    return True
 
 
 def confine_declared(
