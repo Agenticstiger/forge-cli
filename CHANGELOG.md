@@ -90,22 +90,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
 - **A program can judge a contract's rules about valid data on its own connection.**
   `fluid_build.fluid_sql.compile_rules(contract, dialect=None)` compiles every rule into the SQL
-  that counts its covered and violating rows, and `judge_rules(connection, contract,
-  dialect=None)` runs the ones it can on a DB-API connection the caller holds, with the band
-  compared exactly, as the generated dbt tests do. It answers for every rule `compile_rules`
-  returns: a judged rule is `{"covered", "violating", "holds"}`, and a rule it cannot judge is
-  `{"covered": None, "violating": None, "holds": None, "skipped": <code>}`, so
-  `all(v["holds"] for v in result.values())` is false whenever anything was skipped. The codes
-  are `duplicate-id`, `refused-by-validator`, `no-dialect` (the binding has no FLUID SQL/1
-  dialect), `informational` (declared with no operator) and `unsupported`. A contract below
-  `fluidVersion` 0.7.7, or with no rules, returns `{}`, the only empty result. A rule's key is
-  its id when no other rule has it, and `"<expose>:<id>"` when another rule has the same id or
-  the id spells another rule's key; the same id twice in one expose gives that key one skipped
-  `duplicate-id` entry and none of those rules is judged. A malformed result row (a NULL or non-whole count, a row of the wrong width,
-  a verdict other than a bool, 0, 1 or the text `0`, `1`, `false`, `true`) is refused naming
-  the rule. Forge imports no database driver for it. `import fluid_build.fluid_sql` and both
-  functions load the standard library only (PyYAML now loads when the build manifest is first
-  read), and an import contract keeps it that way.
+  that counts its covered and violating rows, and `judge_rules(connection, contract, *, dialect)`
+  runs the ones it can on a DB-API connection the caller holds, with the band compared exactly, as
+  the generated dbt tests do. `dialect` is required and names the one engine the connection speaks:
+  every rule is written in it, whatever its expose's binding says, so contract text is never quoted
+  for an engine other than the connection's, and a call without it is a `TypeError`. An unknown
+  dialect is refused with a `ValueError` before any query runs, and a malformed count or verdict is
+  refused naming the rule and never repeating the engine's value. It answers for every rule
+  `compile_rules` returns: a judged rule is `{"covered", "violating", "holds"}`, and a rule it
+  cannot judge is `{"covered": None, "violating": None, "holds": None, "skipped": <code>}`, so
+  `all(v["holds"] for v in result.values())` is false whenever anything was skipped. The codes are
+  `duplicate-id`, `refused-by-validator`, `informational` (declared with no operator) and
+  `unsupported`. An expose bound to another platform is read as a table of the connection and is not
+  skipped. A contract below `fluidVersion` 0.7.7, or with no rules, returns `{}`, the only empty
+  result. A rule's key is its id when no other rule has it, and `"<expose>:<id>"` when another rule
+  has the same id or the id spells another rule's key; the same id twice in one expose gives that
+  key one skipped `duplicate-id` entry and none of those rules is judged. A malformed result row (a
+  NULL or non-whole count, a row of the wrong width, a verdict other than a bool, 0, 1 or the text
+  `0`, `1`, `false`, `true`) is refused naming the rule. Forge imports no database driver for it.
+  `import fluid_build.fluid_sql` and both functions load the standard library only (PyYAML now loads
+  when the build manifest is first read), and an import contract keeps it that way.
 
 ### Known limits
 

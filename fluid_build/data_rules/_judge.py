@@ -43,11 +43,13 @@ from ._compile import (
 DUPLICATE_ID = "duplicate-id"
 #: The validator refuses the declaration.
 REFUSED_BY_VALIDATOR = CODE_REFUSED
-#: The expose's binding has no FLUID SQL/1 dialect (and no ``dialect`` argument was given).
+#: The expose's binding has no FLUID SQL/1 dialect: what :func:`compile_rules` gives a rule
+#: when it is called without a ``dialect``. :func:`judge_rules` always has one, so it skips
+#: no rule with this code.
 NO_DIALECT = CODE_NO_DIALECT
 #: Declared, with no operator to bound it: there is no band to judge.
 INFORMATIONAL = CODE_INFORMATIONAL
-#: Any other rule with no SQL (a link across platforms, an entry with no form).
+#: Any other rule with no SQL (a dependency naming no columns, an entry with no form).
 UNSUPPORTED = CODE_UNSUPPORTED
 SKIP_CODES = (DUPLICATE_ID, REFUSED_BY_VALIDATOR, NO_DIALECT, INFORMATIONAL, UNSUPPORTED)
 
@@ -145,7 +147,7 @@ def _holds(key: str, value: Any) -> bool:
         with contextlib.suppress(ArithmeticError):  # a signalling NaN does not compare
             if value in (0, 1):
                 return bool(value)
-    raise ValueError(f"rule {key!r}: the holds value {value!r} is not 0, 1, true or false")
+    raise ValueError(f"rule {key!r}: the holds value is not 0, 1, true or false")
 
 
 def _count(key: str, name: str, value: Any) -> int:
@@ -158,9 +160,7 @@ def _count(key: str, name: str, value: Any) -> int:
             raise ValueError
         return int(number)
     except (ValueError, ArithmeticError):
-        raise ValueError(
-            f"rule {key!r}: the {name} count {value!r} is not a whole number of rows"
-        ) from None
+        raise ValueError(f"rule {key!r}: the {name} count is not a whole number of rows") from None
 
 
 def _read(key: str, rows: Any) -> Dict[str, Any]:
@@ -236,28 +236,32 @@ def _triage(
 
 
 def judge_rules(
-    connection: Any, contract: Mapping[str, Any], dialect: Optional[str] = None
+    connection: Any, contract: Mapping[str, Any], *, dialect: str
 ) -> Dict[str, Dict[str, Any]]:
     """Run each rule of ``contract`` that can be judged on ``connection``, and answer for all.
 
     ``connection`` is a DB-API connection (``cursor()`` and ``execute``/``fetchall``); forge
     imports no driver for it. One cursor serves every rule and is closed at the end; a
     connection with no ``cursor`` (one that executes itself) is used as is and left open.
-    Each expose is read as a table named by its ``exposeId``. ``dialect`` renders every rule
-    for one engine; without it each rule is written in its expose's platform dialect, so the
-    connection must speak that dialect.
+    Each expose is read as a table named by its ``exposeId``. ``dialect`` is required and
+    renders every rule for the one engine the connection speaks, whatever each expose's own
+    binding says: a rule written in another engine's quoting could carry contract text past
+    that engine's string escapes, so no rule is written in any other dialect than this one.
+    Pass the dialect of the connection, and treat a contract you did not write as untrusted.
 
     Returns one entry per rule :func:`compile_rules` returns, in compile order. A judged rule
     is ``{"covered": int, "violating": int, "holds": bool}`` (``holds`` is the band's
     predicate evaluated by the engine on the two counts) and has no ``"skipped"`` key. A rule
     that cannot be judged is ``{"covered": None, "violating": None, "holds": None,
     "skipped": <code>}``, so ``all(v["holds"] for v in result.values())`` is false whenever
-    a rule was skipped. The codes are :data:`SKIP_CODES`: ``duplicate-id``,
-    ``refused-by-validator`` (the validator refuses the declaration), ``no-dialect`` (the
-    binding has no FLUID SQL/1 dialect), ``informational`` (declared with no operator to
-    bound it) and ``unsupported`` (any other rule with no SQL, such as a link across
-    platforms). A contract below ``fluidVersion`` 0.7.7, or with no rules, compiles to no
-    rules and returns ``{}``; that is the only empty result.
+    a rule was skipped. The codes are ``duplicate-id``,
+    ``refused-by-validator`` (the validator refuses the declaration), ``informational``
+    (declared with no operator to bound it) and ``unsupported`` (any other rule with no SQL,
+    such as a dependency naming no columns); ``no-dialect`` is not one of them. Every rule is
+    judged in the one ``dialect`` given, on the one connection, so an expose bound to another
+    platform is read as a table of that connection and is not skipped. A contract below
+    ``fluidVersion`` 0.7.7, or with no rules, compiles to no rules and returns ``{}``; that is
+    the only empty result.
 
     Keys: a rule's own id when no other rule in the contract has it; ``"<expose>:<id>"`` when
     another rule has the same id, and also for an id that spells another rule's key. When
@@ -268,10 +272,13 @@ def judge_rules(
     Every query is written before the first one runs: a band with no exact SQL (a value that
     is not a finite number, ``mustBeBetween`` without two bounds) raises :class:`ValueError`
     naming the rule, and nothing has run; so does a ``dialect`` that is not one of
-    ``fluid_sql.DIALECTS`` and an ``exposeId`` the engine cannot name. A malformed result row (NULL or non-whole counts,
+    ``fluid_sql.DIALECTS`` (checked first, even for a contract with no rules) and an
+    ``exposeId`` the engine cannot name. Calling without ``dialect`` is a :class:`TypeError`. A malformed result row (NULL or non-whole counts,
     a row of the wrong width, a verdict other than a bool, 0, 1 or the text ``0``, ``1``,
     ``false``, ``true``) raises :class:`ValueError` naming the rule.
     """
+    if not isinstance(dialect, str) or dialect not in fs.DIALECTS:
+        raise ValueError("judge_rules needs a dialect that is one of fluid_sql.DIALECTS")
     verdicts, planned = _triage(compile_rules(contract, dialect=dialect))
     if not planned:
         return {k: v for k, v in verdicts.items() if v is not None}

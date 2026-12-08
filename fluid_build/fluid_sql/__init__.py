@@ -91,20 +91,21 @@ def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) ->
 
 
 def judge_rules(
-    connection: Any, contract: Mapping[str, Any], dialect: Optional[str] = None
+    connection: Any, contract: Mapping[str, Any], *, dialect: str
 ) -> Dict[str, Dict[str, Any]]:
     """Run ``contract``'s rules on ``connection`` and say whether each rule's band holds.
 
     ``connection`` is a DB-API connection (``cursor()`` with ``execute`` and ``fetchall``);
-    forge imports no driver. It must speak the dialect the rules are written in: ``dialect``
-    when given, else each expose's platform dialect. Each expose is read as a table named by
+    forge imports no driver. ``dialect`` is required (a keyword argument) and names the one
+    engine the connection speaks: every rule is written in it, whatever its expose's binding
+    says, so contract text is only ever quoted for that engine. Each expose is read as a table named by
     its ``exposeId``. One cursor serves every rule and is closed at the end; a connection with
     no ``cursor`` (one that executes itself) is used as it is and left open.
 
     Returns one entry per rule :func:`compile_rules` returns, in compile order. A judged rule
     is ``{"covered": int, "violating": int, "holds": bool}``. A rule that cannot be judged is
     ``{"covered": None, "violating": None, "holds": None, "skipped": <code>}`` with a code of
-    ``duplicate-id``, ``refused-by-validator``, ``no-dialect``, ``informational`` or
+    ``duplicate-id``, ``refused-by-validator``, ``informational`` or
     ``unsupported``, so ``all(v["holds"] for v in result.values())`` is false whenever
     anything was skipped. A contract below ``fluidVersion`` 0.7.7, or with no rules, returns
     ``{}``, the only empty result.
@@ -122,7 +123,7 @@ def judge_rules(
     """
     from ..data_rules._judge import judge_rules as _judge_rules
 
-    return _judge_rules(connection, contract, dialect)
+    return _judge_rules(connection, contract, dialect=dialect)
 
 
 __all__ = [
