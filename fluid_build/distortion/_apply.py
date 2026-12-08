@@ -92,6 +92,9 @@ _TEMPORAL_TYPES = ("DATE", "TIMESTAMP")
 _WIDE_DECLARED = ("hugeint", "uhugeint", "int128", "uint128")
 
 DERIVED = "derived"
+#: A derived column recomputed only for the rows its ``when`` selects: the other rows keep the
+#: value they had, so it is not a uniform move of its family.
+DERIVED_WHEN = "derived_when"
 #: One counter for the process, so two plans on one connection never share a table name.
 _TABLE_NUMBERS = itertools.count(1)
 
@@ -183,6 +186,11 @@ class _Entry:
     label: str
     deps: Set[str] = field(default_factory=set)
     level: int = 0
+
+    @property
+    def partial(self) -> bool:
+        """Whether some rows keep their value: every invariant of the column has a ``when``."""
+        return all(inv.when_node is not None for inv in self.invs)
 
     @property
     def is_summary(self) -> bool:
@@ -367,7 +375,7 @@ class DistortionPlan:
             if t.expose == expose_id:
                 out[t.column] = (t.kind, t.family.label)
         for entry in self.entries.get(expose_id, []):
-            out[entry.target] = (DERIVED, entry.label)
+            out[entry.target] = (DERIVED_WHEN if entry.partial else DERIVED, entry.label)
         return out
 
     def records(self, expose_id: str) -> List[Dict[str, str]]:
@@ -1856,6 +1864,7 @@ def measure_rule(con: Any, rule: Any, table: Callable[[str], str]) -> Optional[b
 
 __all__ = [
     "DERIVED",
+    "DERIVED_WHEN",
     "MAX_SCALE_PRECISION",
     "DistortionPlan",
     "declared_levels",

@@ -48,6 +48,7 @@ def contract(
     total=False,
     total_sensitivity="confidential",
     total_expr="ROUND(amount * months, 2)",
+    total_when=None,
     contributor=False,
     family=None,
 ) -> Dict[str, Any]:
@@ -77,12 +78,19 @@ def contract(
         expose["contract"]["invariants"] = [
             {"id": "total_from_amount", "derive": "total", "expr": total_expr}
         ]
+        if total_when is not None:
+            expose["contract"]["schema"].append({"name": "status", "type": "string"})
+            expose["contract"]["invariants"][0]["when"] = total_when
     return built
 
 
-def rows(count: int = 1200, *, total: bool = False, skew: bool = True) -> List[Dict[str, Any]]:
+def rows(
+    count: int = 1200, *, total: bool = False, skew: bool = True, status: bool = False
+) -> List[Dict[str, Any]]:
     found = _gym.rows(count, skew=skew)
     for n, each in enumerate(found):
+        if status:
+            each["status"] = "open" if n % 40 == 0 else "paid"
         each["amount"] = f"{(n * 37) % 4000 + 1}.{n % 100:02d}"
         if total:
             months = 1 + n % 3
@@ -293,6 +301,7 @@ def _moved_records(tmp_path, built, data):
     names = [
         ["amount", "paid_on", "club", "region"]
         + (["months", "total"] if "total" in data[0] else [])
+        + (["status"] if "status" in data[0] else [])
     ]
     exposes = [ExposeSource("dues", source)]
     read = exact.read(exposes, names, tmp_path)
@@ -385,6 +394,68 @@ def test_a_recomputed_total_is_a_scale_of_the_family_of_its_amount_and_carries_a
     banded = [each for each in entries if each["at"].startswith("/tables/dues/columns/total/")]
     assert banded and all(each["distortion"] in distorted.BANDS for each in banded)
     assert list(transforms) == sorted(transforms)
+
+
+PAID_ONLY = "status = 'paid'"
+
+
+def test_a_total_recomputed_only_where_a_condition_holds_is_not_stated_as_moved(tmp_path):
+    data = rows(total=True, status=True)
+    built = contract(rules=("amount",), total=True, total_when=PAID_ONLY)
+    exact, moved = _moved_records(tmp_path, built, data)
+    open_rows = [n for n, each in enumerate(data) if each["status"] == "open"]
+    paid_rows = [n for n, each in enumerate(data) if each["status"] == "paid"]
+    assert open_rows and paid_rows
+    # the rows outside the condition keep their measured total, the others move
+    total = {
+        n: (str(exact.values["total"][n]), str(moved.values["total"][n])) for n in range(len(data))
+    }
+    assert len(open_rows) == 30
+    assert all(total[n][0] == total[n][1] for n in open_rows)
+    assert any(total[n][0] != total[n][1] for n in paid_rows)
+    result = _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
+    block = result.document["confidentiality"]
+    assert {each["column"] for each in block["transforms"]} == {"amount"}
+    banded = [
+        each
+        for each in block["sensitiveStatistics"]
+        if each["at"].startswith("/tables/dues/columns/total/")
+    ]
+    assert banded and all("distortion" not in each for each in banded)
+
+
+def test_a_total_recomputed_where_a_condition_holds_and_otherwise_is_a_scale(tmp_path):
+    built = contract(rules=("amount",), total=True)
+    invariants = built["exposes"][0]["contract"]["invariants"]
+    built["exposes"][0]["contract"]["schema"].append({"name": "status", "type": "string"})
+    invariants[0]["when"] = PAID_ONLY
+    invariants.append(
+        {"id": "total_otherwise", "derive": "total", "expr": "ROUND(amount * months, 2)"}
+    )
+    data = rows(total=True, status=True)
+    result = _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
+    transforms = {each["column"]: each for each in result.document["confidentiality"]["transforms"]}
+    assert transforms["total"]["kind"] == "scale"
+
+
+def test_a_column_derived_from_a_partly_recomputed_one_is_refused_before_reading(
+    tmp_path, no_reading
+):
+    built = contract(rules=("amount",), total=True, total_when=PAID_ONLY)
+    expose = built["exposes"][0]["contract"]
+    expose["schema"].append(
+        {"name": "total_with_fee", "type": "decimal(12,2)", "sensitivity": "confidential"}
+    )
+    expose["invariants"].append(
+        {"id": "with_fee", "derive": "total_with_fee", "expr": "ROUND(total * 2, 2)"}
+    )
+    data = rows(total=True, status=True)
+    for each in data:
+        each["total_with_fee"] = "0.00"
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_derived_not_plain"
+    assert "dues.total_with_fee" in str(refused.value)
 
 
 @pytest.mark.parametrize(

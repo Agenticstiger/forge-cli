@@ -304,7 +304,9 @@ def _derived_transforms(
     A derived column moves with its inputs, so a reader must be told: each is a ``scale`` (or
     ``shift``) of the family of the column it is a plain multiple (or shift) of, and is sensitive.
     A column that depends on two families, or is not a plain multiple, is refused, since the
-    profile could not state how it moved.
+    profile could not state how it moved. A column recomputed only where a ``when`` holds keeps
+    its measured value in the other rows, so it is not stated as moved at all, and a column
+    derived from one is refused.
     """
     from fluid_build.fluid_sql import _nodes as n
 
@@ -312,6 +314,7 @@ def _derived_transforms(
         key: (t.kind, t.family.key) for key, t in plan.targets.items()
     }
     labels = {t.family.key: t.family.label for t in plan.targets.values()}
+    partial: Set[Tuple[str, str]] = set()
     found: List[Dict[str, str]] = []
     exposes = [*plan.order, *sorted(each for each in plan.entries if each not in plan.order)]
     for expose_id in exposes:
@@ -322,6 +325,17 @@ def _derived_transforms(
             try:
                 motions = set()
                 for inv in entry.invs:
+                    if any(
+                        (expose_id, _nfc(member.column)) in partial
+                        for _relationship, member in inv.reads
+                        if member.expose == expose_id
+                    ) or (
+                        inv.aggregate is not None
+                        and inv.aggregate.get("function") != "count"
+                        and (str(inv.aggregate.get("from")), _nfc(str(inv.aggregate.get("column"))))
+                        in partial
+                    ):
+                        raise _NotPlain  # it reads a column only some rows of which moved
                     if inv.when_node is not None and any(
                         isinstance(node, n.Column) and (expose_id, _nfc(node.name)) in moved
                         for node in n.walk(inv.when_node)
@@ -343,6 +357,9 @@ def _derived_transforms(
                 ) from None
             (motion,) = motions
             if motion is None:
+                continue
+            if entry.partial:
+                partial.add(key)
                 continue
             moved[key] = motion
             if expose_id in profiled:
