@@ -161,6 +161,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fluid mask --expose X` refuses an expose that has no masking rule.** An expose named with
+  `--expose` that declares no masking rule, and that no distortion recomputes or relates to a
+  distorted column, was copied to `--out` as it was, and the copy passed for masked records. The
+  run is now refused with `mask_no_rules` and exit status 1 before any record is read or written,
+  and the message names the expose and says to name an expose that has a masking rule. A run
+  without `--expose` still masks every expose that has a rule.
 - **The refusal of a `permute` on two levels reads whole in logs.** The message said the swap was
   "known without the secret: permute needs ...", and the log redactor read that as an assignment
   and replaced the column's name with a placeholder. It now says the swap is known without the key

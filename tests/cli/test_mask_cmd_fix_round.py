@@ -95,6 +95,38 @@ class TestExposeSelection:
         assert not (workspace / "masked" / "towel.parquet").exists()
 
 
+@pytest.mark.parametrize("named", [["towel"], ["dues", "towel"]])
+def test_naming_an_expose_with_no_masking_rule_is_refused_and_writes_nothing(
+    workspace, capsys, named
+):
+    """Copying the records of an expose no rule touches would look like masking and not be."""
+    doc = _world.contract()
+    doc["exposes"].append({"exposeId": "towel", "contract": {"schema": []}})
+    (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+    capsys.readouterr()
+    assert _mask(*[f for name in named for f in ("--expose", name)]) == 1
+    out = capsys.readouterr().out
+    assert "mask_no_rules" in out and "towel" in out
+    assert "name an expose that has a masking rule" in out
+    assert not (workspace / "masked").exists()
+
+
+def test_an_expose_a_distortion_recomputes_is_written_though_it_has_no_rule_of_its_own(workspace):
+    """``club`` declares no masking rule, but its ``dues_total`` is recomputed from the
+    scaled amounts, so naming it is not refused."""
+    doc = _world.contract()
+    _gym.expose(doc, "club")["policy"]["privacy"]["masking"] = []
+    account = _gym.expose(doc, "account")["contract"]
+    account["invariants"] = [
+        i for i in account["invariants"] if i.get("id") != "joined_after_opening"
+    ]
+    (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")
+    assert _mask("--expose", "club") == 0
+    assert (workspace / "masked" / "club.parquet").is_file()
+    columns = {c["column"] for c in _document(workspace)["exposes"]["club"]["columns"]}
+    assert columns == {"club.dues_total"}
+
+
 class TestWholePolicyOnEveryWrittenExpose:
     def _hashed(self, workspace):
         doc = _world.contract()

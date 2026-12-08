@@ -181,6 +181,15 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     return 0
 
 
+def _idle(chosen: Sequence[str], with_rules: Sequence[str], plan: Any) -> List[str]:
+    """The chosen exposes no rule touches: they would be copied as they are, and the copy would
+    pass for masked records. An expose a distortion recomputes or relates to a distorted one is
+    not idle, whether or not it has a rule of its own."""
+    return [
+        i for i in chosen if i not in with_rules and not (plan is not None and plan.applies_to(i))
+    ]
+
+
 def _mask(
     contract: Mapping[str, Any], in_dir: Path, out_dir: Path, wanted: Optional[Sequence[str]]
 ) -> Dict[str, Any]:
@@ -216,6 +225,14 @@ def _mask(
         plan = DistortionPlan.build(contract)
     except (DistortionError, MaskingPolicyError) as exc:
         raise _refusal("mask_rule_refused", str(exc)) from None
+    idle = _idle(chosen, with_rules, plan)
+    if idle:
+        raise _refusal(
+            "mask_no_rules",
+            f"expose {', '.join(idle)} declares no masking rule, so masking it would write its "
+            "records unchanged",
+            next="name an expose that has a masking rule",
+        )
     needed = _needed(plan, chosen)
     unknown = [i for i in needed if i not in exposes]
     if unknown:
