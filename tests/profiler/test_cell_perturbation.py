@@ -1459,6 +1459,37 @@ def _cell_in(result, expose: str, region: str) -> Fraction:
     return Fraction(int(group(grouped(result, expose=expose), region)["Sx"]), GRID)
 
 
+def _grove_after(tmp_path, rows) -> Fraction:
+    return Fraction(int(group(grouped(profile(tmp_path, rows)), "grove")["Sx"]), GRID)
+
+
+def test_the_largest_contributor_cannot_recover_a_cell_from_two_releases(tmp_path):
+    """Birch is grove's largest club (900). It books one more 50.00 and reads both releases."""
+    first_dir, second_dir, again_dir = (tmp_path / each for each in ("one", "two", "again"))
+    for each in (first_dir, second_dir, again_dir):
+        each.mkdir()
+    rows = dues()
+    changed = dues()
+    _adder(changed, ZONES)("grove", "birch", "50.00")
+    before = _grove_after(first_dir, rows)
+    after = _grove_after(second_dir, changed)
+    # the same data, released again, gives the same figure
+    assert _grove_after(again_dir, dues()) == before
+    x1 = Fraction(900)
+    factor = (after - before) / 50
+    inferred = before - x1 * factor
+    others = sum(
+        (
+            Fraction(each["amount"])
+            for each in rows
+            if each["region"] == "grove" and each["club"] != "birch"
+        ),
+        Fraction(0),
+    )
+    # before the redraw this came back as the exact total of the other clubs, to the cent
+    assert abs(inferred - others) > Fraction(1, 2)
+
+
 def test_one_club_in_two_exposes_over_different_sources_gets_one_draw(tmp_path, monkeypatch):
     rows = dues(dominated=("harbor", "hill"))
     other = [{**row, "club": row["club"] + "x"} if row["club"] != "atlas" else row for row in rows]

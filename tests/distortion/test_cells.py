@@ -81,7 +81,8 @@ def _ck_with_sign(table: NoiseTable, positive: bool) -> int:
 
 
 def _sign_of(table: NoiseTable, keys: Sequence[int]) -> int:
-    uniform, _ = table.top_draw("", keys[0], _cells.rule_text(RULE))
+    """The sign of the cell ``""`` whose largest unit (950, in every test that uses this) is first."""
+    uniform, _ = table.top_draw("", keys[0], 950, _cells.rule_text(RULE))
     return -1 if Fraction(uniform, 2**64) < negative_share(RULE, table) else 1
 
 
@@ -162,20 +163,50 @@ def test_table_order_is_keyed(
 def test_table_lookups_use_the_top_twelve_bits(table_a: NoiseTable) -> None:
     ck = (5 << 52) | 12345
     assert table_a.row(ck) == table_a.rows[5]
-    uniform, magnitude = table_a.top_draw("harbor", 9)
+    uniform, magnitude = table_a.top_draw("harbor", 9, 950)
     assert 0 <= uniform < 2**64
     assert magnitude in {abs(each) for each in table_a.rows}
-    assert table_a.top_draw("harbor", 9) == (uniform, magnitude)
-    assert table_a.top_draw("hill", 9) != (uniform, magnitude)
-    assert table_a.top_draw("harbor", 3) != (uniform, magnitude)
+    assert table_a.top_draw("harbor", 9, 950) == (uniform, magnitude)
+    assert table_a.top_draw("hill", 9, 950) != (uniform, magnitude)
+    assert table_a.top_draw("harbor", 3, 950) != (uniform, magnitude)
+    assert table_a.top_draw("harbor", 9, 1000) != (uniform, magnitude)
+    assert table_a.top_draw("harbor", 9, Fraction(950)) == (uniform, magnitude)
     assert table_a.mean_magnitude == sum(abs(each) for each in table_a.rows) / TABLE_ROWS
+
+
+def test_a_dominated_cell_draws_afresh_when_its_largest_units_total_changes(
+    table_a: NoiseTable,
+) -> None:
+    """The largest unit knows its own change: one more booking of 50 must not keep the draw."""
+    before = [Fraction(950), Fraction(14)] + [Fraction(9)] * 9
+    after = [Fraction(1000), *before[1:]]
+    moved = 0
+    for seed in range(64):
+        keys = _keys(11, seed)
+        one = perturb_cell(before, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+        again = perturb_cell(before, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+        two = perturb_cell(after, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+        assert one == again
+        factor_one = (Fraction(one.value) - sum(before)) / (950 * P)
+        factor_two = (Fraction(two.value) - sum(after)) / (1000 * P)
+        moved += factor_one != factor_two
+    assert moved >= 60
+
+
+def test_a_dominated_cell_keeps_its_draw_when_another_unit_changes(table_a: NoiseTable) -> None:
+    keys = _keys(11, 3)
+    before = [Fraction(950), Fraction(14)] + [Fraction(9)] * 9
+    after = [Fraction(950), Fraction(14), Fraction(20)] + [Fraction(9)] * 8
+    one = perturb_cell(before, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+    two = perturb_cell(after, table_a, 0, RULE, DEFAULT_BASE, 2, keys, "g")
+    assert Fraction(one.value) - sum(before) == Fraction(two.value) - sum(after)
 
 
 def test_a_dominated_cells_draw_is_keyed_on_the_rule(table_a: NoiseTable) -> None:
     other = DisclosureRule(**{**RULE.__dict__, "p_ratio": "0.11"})
     assert _cells.rule_text(RULE) != _cells.rule_text(other)
-    assert table_a.top_draw("g", 9, _cells.rule_text(RULE)) != table_a.top_draw(
-        "g", 9, _cells.rule_text(other)
+    assert table_a.top_draw("g", 9, 950, _cells.rule_text(RULE)) != table_a.top_draw(
+        "g", 9, 950, _cells.rule_text(other)
     )
     totals = [Fraction(950), Fraction(14)] + [Fraction(9)] * 9
     agree = 0
@@ -205,13 +236,13 @@ def test_each_part_of_the_rule_text_moves_the_text_and_the_draw(table_a: NoiseTa
     }
     swapped = (_with("0.1", "0", 12), _with("0.01", "1", 2))
     assert _cells.rule_text(swapped[0]) != _cells.rule_text(swapped[1])
-    assert table_a.top_draw("g", 9, _cells.rule_text(swapped[0])) != table_a.top_draw(
-        "g", 9, _cells.rule_text(swapped[1])
+    assert table_a.top_draw("g", 9, 950, _cells.rule_text(swapped[0])) != table_a.top_draw(
+        "g", 9, 950, _cells.rule_text(swapped[1])
     )
     for name, other in others.items():
         assert _cells.rule_text(base) != _cells.rule_text(other), name
-        assert table_a.top_draw("g", 9, _cells.rule_text(base)) != table_a.top_draw(
-            "g", 9, _cells.rule_text(other)
+        assert table_a.top_draw("g", 9, 950, _cells.rule_text(base)) != table_a.top_draw(
+            "g", 9, 950, _cells.rule_text(other)
         ), name
 
 
@@ -221,7 +252,7 @@ def test_distinct_rules_give_distinct_texts_and_draws(table_a: NoiseTable) -> No
     rules = {(p, k, n): _with(p, k, n) for p in ratios for k in ratios for n in counts}
     texts = {each: _cells.rule_text(rule) for each, rule in rules.items()}
     assert len(set(texts.values())) == len(rules)
-    draws = {table_a.top_draw("g", 9, text) for text in texts.values()}
+    draws = {table_a.top_draw("g", 9, 950, text) for text in texts.values()}
     assert len(draws) == len(rules)
 
 

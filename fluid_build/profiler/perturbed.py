@@ -103,12 +103,14 @@ dominance share, dominance count or p-ratio) with one secret draw their noise ap
 who sets them side by side can narrow the interval for the largest contributor below ``p`` times
 its size. Use one rule for a source and a secret, in a profile as in a library call.
 
-Repeated releases are not free. A reader who knows by how much the largest contributor's total
-changed between two releases learns that cell's noise factor, and so its total. Renaming a
-group, regrouping, or a change of the largest contributor draws afresh, and two draws of one cell
-narrow the interval. The review file holds the distances that give the exact figures back with
-the release, and stays with the owner. The engine refuses the new contract fields until its next
-spec pin.
+Repeated releases are not free. The largest contributor of a dominated cell is the natural
+attacker: it knows its own total and any change it makes to it. The cell's draw is keyed on that
+total, so a change of it draws afresh and the change in the figure does not give the cell's noise
+factor or its total. Two draws of one cell still narrow the interval the largest contributor's
+total is bounded to. A change in another contributor keeps the draw. Renaming a group,
+regrouping, or a change of the largest contributor also draws afresh. The review file holds the
+distances that give the exact figures back with the release, and stays with the owner. The
+engine refuses the new contract fields until its next spec pin.
 """
 
 from __future__ import annotations

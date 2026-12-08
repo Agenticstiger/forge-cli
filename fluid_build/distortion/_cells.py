@@ -63,11 +63,13 @@ secret (the draws hold the secret and the cell and unit identity, no product id)
 secret per source. A group's draw does not move when the other units come and go, but that is
 not the same as repeated profiles adding nothing:
 
-- A reader who knows by how much the largest unit's total changed between two releases (a
-  record they booked themselves, a known correction) learns that cell's noise factor from the
-  change in the released figure, and with it the cell's total. A dominated cell is
-  ``x1 * D + x2 + rest`` with ``D`` fixed for the cell and its largest unit; when only ``x1``
-  moves by a known amount, the figure moves by that amount times ``D``.
+- The largest contributor of a dominated cell is the natural attacker: it knows its own total
+  and any change it makes to it. The draw is keyed on that total too, so when the largest
+  contributor's total changes (a record it books itself, a known correction) the cell draws
+  afresh. Two releases then hold two independent draws, and the change in the figure no longer
+  gives the noise factor or the cell's total. What stays is the narrowing of the interval for
+  the largest contributor's total that two draws give, which is the limit above. A change in
+  another contributor's total keeps the draw, so it moves the figure by exactly that change.
 - A renamed group, a regrouping, or a change of the largest unit draws afresh, and two draws
   of one cell narrow the interval ``x1`` is bounded to.
 - The review file holds each statistic's distance from the measured figure, which together with
@@ -191,14 +193,17 @@ class NoiseTable:
         return self.rows[(ck & _MASK) >> _ROW_SHIFT]
 
     def top_draw(
-        self, identity: str, largest_key: int, rule_text: str = ""
+        self, identity: str, largest_key: int, largest_total: Number, rule_text: str = ""
     ) -> Tuple[int, Fraction]:
-        """The draws of a dominated cell, from its identity, its largest unit and the rule.
+        """The draws of a dominated cell: its identity, its largest unit, that unit's total, the rule.
 
         A 64-bit uniform for the sign and the magnitude of one row, from one keyed derivation.
         The identity is the group's own text under the grouping the release names (empty for the
         one cell of the whole records), so that two cells that share their largest unit do not
-        share a draw, and no other unit of the cell moves it. ``rule_text`` is the output rule's
+        share a draw, and no other unit of the cell moves it. ``largest_total`` is the total of the
+        largest unit itself, as one canonical fraction: when that total changes the cell draws
+        afresh, so the largest unit, who knows its own change, cannot read the cell's noise factor
+        off the change in the released figure. ``rule_text`` is the output rule's
         dominance and p-ratio (:func:`rule_text`): two releases under different rules draw
         afresh, so the noise of one does not repeat in the other's, and the difference of the
         two does not give the cell's total.
@@ -207,7 +212,9 @@ class NoiseTable:
         two draws of it, and a reader who sets them side by side can narrow the interval for the
         largest unit below ``p`` times its size. Use one output rule for a source and a secret.
         """
-        block = self._key.derive("cell-top", identity, str(largest_key), rule_text)
+        block = self._key.derive(
+            "cell-top", identity, str(largest_key), str(_fraction(largest_total)), rule_text
+        )
         uniform = int.from_bytes(block[:8], "big")
         pick = int.from_bytes(block[8:16], "big")
         return uniform, abs(self.rows[pick >> _ROW_SHIFT])
@@ -373,7 +380,7 @@ def perturb_cell(
     if not has_room(rule, table.span):
         return _withheld(AUDIT_FAILED)
     ranked = sorted(zip(totals, unit_keys, strict=True), reverse=True)
-    uniform, magnitude = table.top_draw(identity, ranked[0][1], rule_text(rule))
+    uniform, magnitude = table.top_draw(identity, ranked[0][1], ranked[0][0], rule_text(rule))
     sign = -1 if Fraction(uniform, 2**64) < negative_share(rule, table) else 1
     constant = negative_constant(rule) if sign < 0 else C_POS
     noise = sign * rule.p * x1 * (constant + DOMINATED_SPREAD * magnitude)
