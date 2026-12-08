@@ -34,9 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `!=` bound over a column the schema does not declare stays with the warehouse, unless it
     refuses the comparison. (2) `fluid validate` reports each not-executed rule by its severity, these
     cases and the uniqueness and freshness cases of 0.46.0 alike: a warning for `error` and
-    `critical` (`--strict` and `fluid ship` stop), a note for `warn` and `info` (they do not, except on the Databricks path, see (5)). For a
-    `warn` or `info` rule that relaxes 0.46.0, where it was a warning, and a tool that reads
-    only the `warnings` of `fluid validate --format json` must read `notes` too. (3) `fluid test --engine
+    `critical` (`--strict` stops, on a contract file and on a bundle, so `fluid ship` stops at its
+    validate stage unless run with `--no-strict`), a note for `warn` and `info`, an `info` row in a
+    bundle's report (neither stops, except on the Databricks path, see (5)). For a `warn` or `info`
+    rule that relaxes 0.46.0, where validating the contract file warned, and a tool that reads only
+    the `warnings` of `fluid validate --format json` must read `notes` too. (3) `fluid test --engine
     soda`: a multi-column `anomaly_detection` rule, which was lowered to a minimum per column, and
     an `accuracy` rule over a declared non-numeric column are unmapped, and an unmapped rule exits
     1. (4) dbt: a multi-column `accuracy` selector is split per column (it was one test on a column
@@ -91,6 +93,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and cut like any text read from a receipt (a malformed actor is left out, with a note under
     `ignored`). `fluid runs status` shows it beside each receipt and deploy.
   - **Upgrade note.** Nothing changes unless an actor is given.
+
+### Fixed
+
+- **A bundle, and so `fluid ship`, is validated with every check the contract file is validated
+  with.** `fluid validate <bundle>.tgz`, which pipeline stage 2 and `fluid ship` run with
+  `--strict`, checked the bundle's JSON Schema and the contract rules, but not the rest of what
+  `fluid validate contract.fluid.yaml` checks. A bundle now reports, with the same text and code,
+  from the same code:
+  - data-quality rules that cannot run (`contract_dq_rule_not_executed`): a `warning` row for an
+    `error` or `critical` rule, an `info` row for a `warn` or `info` rule;
+  - a repeated `exposes[].exposeId` or `builds[].id`;
+  - nested column types the streaming model refuses, and the managed Flink lane's errors and
+    warnings;
+  - a pre-0.7 `fluidVersion`. `--min-version` and `--max-version`, ignored for a bundle until now,
+    apply to it too.
+  - **Upgrade notes.** `fluid validate <bundle>` and `fluid ship` stage 2 (validate) now refuse
+    what `fluid validate <contract>` refuses. (1) Errors: a repeated `exposeId` or `builds[].id`
+    (errors at validate since 0.46.0) and a pre-0.7 `fluidVersion` passed stage 2, and `fluid ship`
+    stopped them later, at plan. Fix the contract as the message says. (2) Warnings, which fail
+    `--strict`, ship's default: an `error` or `critical` quality rule that cannot run (fix the rule,
+    or give it severity `warn` if it must not block; stage 2 passed such a contract before, the
+    uniqueness and freshness cases that the 0.46.0 note said ship fails included), and the managed
+    Flink lane's warnings, such as a build running its own SQL that
+    `FLUID_FLINK_CONTRACT_SQL_ALLOWLIST` does not list (set that variable for the validate stage
+    too, not only for apply). `fluid ship --no-strict`, or `VALIDATE_STRICT=false`, lists warnings
+    and goes on; errors stop either way. (3) A bundle's report (`--report`, `--format json`) gains
+    these rows, so a check that expects `issues` to be empty sees them.
 
 ## [0.46.0] — 2026-12-08
 

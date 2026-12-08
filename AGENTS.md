@@ -27,7 +27,7 @@ Every contract is delivered through an 11-stage pipeline. Each stage is a hard g
 | # | Command | What it does |
 |---|---|---|
 | 1 | `fluid bundle contract.fluid.yaml --format tgz` | Deterministic tgz + `MANIFEST.json` (SHA-256 merkle root). Root of trust for every downstream stage. |
-| 2 | `fluid validate <bundle.tgz>` | Extension-routed: schema (JSON-Schema) + sqlglot (embedded SQL) + openapi-spec-validator (OpenAPI ports). |
+| 2 | `fluid validate <bundle.tgz>` | Extension-routed: schema (JSON-Schema) + sqlglot (embedded SQL) + openapi-spec-validator (OpenAPI ports), then every contract-level check `fluid validate <contract>` runs, on the resolved contract (`cli/validate.py::_bundle_contract_rule_issues`; a note is an `info` row). A new check goes into `FluidSchemaManager.check_whole_contract`, `_run_contract_rules` or `_run_plugin_checks`: anywhere else it does not reach a bundle. `tests/test_bundle_validate_parity.py` reads the source of both paths and fails on a check call or a finding added to the file path alone. |
 | 3 | `fluid generate artifacts <bundle.tgz>` | Fanout: ODCS + **Bitol ODPS v1.0.0 (default)** + LF/ODPI ODPS v4.1 (opt-in) + schedule DAGs + policy bindings. Writes a unified MANIFEST. (`--emit opds` accepted as a deprecated letter-swap alias of `--emit odps`.) |
 | 4 | `fluid validate-artifacts dist/artifacts/` | Re-verifies SHA-256 + per-format schema validators. OPA `conftest` integration for policy tests. |
 | 5 | `fluid diff --exit-on-drift --env <env>` | Compares live warehouse schema against contract and, for a cloud contract whose apply state is reachable (same workdir/`FLUID_STATE_BACKEND` as apply), refreshes that OpenTofu state: a resource changed outside the apply is drift, what the next apply will change is pending. Hard gate — no plan against an unknown baseline. |
@@ -854,7 +854,8 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   `fluid validate` reports (`contract_dq_rule_not_executed`) a rule the native engine cannot
   run: a warning for `error` and `critical` severity, a note for `warn` and `info`, so
   `--strict` and `fluid ship` stop on the finding only for a rule that must block (the Databricks
-  dbt job and Lakeflow refuse a rule they cannot lower whatever its severity). An `accuracy` or
+  dbt job and Lakeflow refuse a rule they cannot lower whatever its severity). A bundle's report
+  lists the same finding, as every contract check (see stage 2 above). An `accuracy` or
   `anomaly_detection` rule is a numeric bound (`quality_engine.bound_rule_columns`, one reading
   for the engine, validate, SodaCL, the dbt tests and the Databricks checks): an
   `anomaly_detection` column list (a sequence needs an order column the contract cannot declare),
