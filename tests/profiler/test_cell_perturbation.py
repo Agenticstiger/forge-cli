@@ -816,6 +816,22 @@ def test_the_review_file_lists_how_far_each_perturbed_statistic_lies(tmp_path):
     assert set(body) == {"insideOnly", "profileDigest", "distances"}
 
 
+def test_a_perturbed_means_review_distance_is_at_least_its_count_distance(tmp_path):
+    result = profile(tmp_path, dues(), review=True)
+    pointers = [at for each in result.tables for at, _ in each.perturbed]
+    assert pointers
+    own = {at: distance for each in result.tables for at, distance in each.perturbed}
+    count = max(own.values()) + 1
+    with_counts = replace(
+        result, distances=distorted.Distances(by_at={at: count for at in pointers}, bands={})
+    )
+    merged = runner._with_perturbed(with_counts).distances.by_at
+    assert all(merged[at] >= count for at in pointers)
+    # and a pointer only the perturbation holds still gets its own distance
+    alone = replace(result, distances=distorted.Distances(by_at={}, bands={}))
+    assert runner._with_perturbed(alone).distances.by_at == own
+
+
 # -- nothing secret is written ----------------------------------------------------------------
 
 

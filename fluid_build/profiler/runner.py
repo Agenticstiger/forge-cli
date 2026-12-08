@@ -1436,11 +1436,13 @@ def _with_perturbed(result: ProfileResult) -> ProfileResult:
     found = {at: distance for each in result.tables for at, distance in each.perturbed}
     if not found or result.distances is None:
         return result
+    # a pointer both hold keeps the larger distance, as _with_counts does: a perturbed mean
+    # must not lose the distance its count already has
+    merged = dict(result.distances.by_at)
+    for at, distance in found.items():
+        merged[at] = max(distance, merged.get(at, Fraction(0)))
     return replace(
-        result,
-        distances=distorted.Distances(
-            by_at={**result.distances.by_at, **found}, bands=result.distances.bands
-        ),
+        result, distances=distorted.Distances(by_at=merged, bands=result.distances.bands)
     )
 
 
