@@ -1437,6 +1437,15 @@ def _render_masking_dimension(masking: Dict[str, Any], ok: str, heading: str) ->
         return
     if masking.get("status") == ok:
         cprint(f"      ✅ PASS - {masking.get('message', '')}", markup=False)
+        # A rule the data cannot show (scale, shift) is in the report as "info": say so for
+        # each one, as the report does, so a pass never reads as covering it.
+        for entry in masking.get("columns") or []:
+            if entry.get("status") == "info":
+                cprint(
+                    f"         ⚪ {entry.get('column')} ({entry.get('strategy')}): "
+                    f"{entry.get('message', '')}",
+                    markup=False,
+                )
         return
     cprint("      ❌ FAIL - masked column(s) did not land treated")
     columns = masking.get("columns") or []

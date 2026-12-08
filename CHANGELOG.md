@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fluid verify` names every masking rule it cannot check.** With a `permute` rule next to a `scale`
+  or `shift` rule, the console printed a pass for the `permute` column and nothing for the other
+  two, while `--format json` marks them not checkable from the data. The console now prints a line
+  for each of them.
+
 - **`fluid verify` reads an `s3://` output of a local-platform contract.** A local contract whose
   `location.path` is `s3://bucket/key.parquet` (or `.csv.gz`) lands through DuckDB into an
   S3-compatible store, and `fluid verify` then reported "Output file not found: s3:/bucket/key.parquet":
