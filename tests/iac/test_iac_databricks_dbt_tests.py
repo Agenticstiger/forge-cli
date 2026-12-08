@@ -318,6 +318,30 @@ class TestRefusals:
         assert not compiled.refusals, _kinds(compiled)
         assert "volume" not in compiled.jobs[0].tests
 
+    def test_a_multi_column_anomaly_rule_is_left_to_monitoring_too(self, tmp_path):
+        _project(tmp_path)
+        anomaly = {
+            "id": "volume",
+            "type": "anomaly_detection",
+            "selector": "a,b",
+            "severity": "warn",
+        }
+        compiled = _compile(_contract(rules=[*RULES, anomaly]), tmp_path)
+        assert not compiled.refusals, _kinds(compiled)
+        assert "volume" not in compiled.jobs[0].tests
+
+    def test_a_multi_column_anomaly_rule_with_monitoring_turned_off_is_refused(self, tmp_path):
+        _project(tmp_path)
+        anomaly = {
+            "id": "volume",
+            "type": "anomaly_detection",
+            "selector": "a,b",
+            "severity": "warn",
+        }
+        contract = _contract(rules=[anomaly])
+        contract["exposes"][0]["contract"]["dq"]["monitoring"] = {"enabled": False}
+        assert "monitoring back on" in self._refused(tmp_path, contract, "rule")
+
     @pytest.mark.parametrize("field, value", [("severity", "bogus"), ("id", "vol\nume")])
     def test_a_monitored_anomaly_rule_written_wrong_is_still_refused(self, tmp_path, field, value):
         # Monitoring takes over only what needs the table's history.

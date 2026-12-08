@@ -1314,7 +1314,7 @@ def test_a_thirty_day_lock_passes_a_seven_day_minimum_and_is_reported(
     found = _check_days(uris["prod"], s3)
     assert found.exit_code == 0, found.reason
     ends = {item["locked_until"] for item in found.locks}
-    assert len(ends) == 1 and found.earliest_lock_end == ends.pop()
+    assert ends == {found.earliest_lock_end}  # every lock ends together, and that is the earliest
     assert all(item["mode"] == "GOVERNANCE" for item in found.locks)
     shown = found.as_dict()
     assert shown["require_locked_days"] == 7 and str(shown["earliest_lock_end"]).endswith("Z")

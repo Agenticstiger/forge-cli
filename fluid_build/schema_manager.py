@@ -25,6 +25,7 @@ import yaml
 from ._linear_patterns import linear_equivalent
 from ._validation_issues import json_pointer, message_pointer
 from .errors import ValidationError as FluidValidationError
+from .severity import is_error
 
 # Try to import jsonschema for proper validation.
 #
@@ -1262,11 +1263,16 @@ class FluidSchemaManager:
         return len(result.errors) == before
 
     def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
-        """A warning for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
+        """A finding for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
         reports as not executed whatever the data holds (``quality_engine.rule_not_executed``:
         a uniqueness key with a repeated, undeclared or non-identifier column, a column list on a
-        one-column rule). Warnings only: a rule that runs and fails is a result of ``fluid
-        test``, not of validate."""
+        one-column rule, a bound that is a column list on ``anomaly_detection`` or reads a column
+        declared with a non-numeric type). By the rule's severity: a warning for ``error`` and
+        ``critical`` (a rule that must block is never silently unenforced, and ``--strict`` fails
+        on it), a note for ``warn`` and ``info`` (the author marked it non-blocking, so it does
+        not stop ``fluid ship``, which validates with ``--strict``; the Databricks checks still
+        refuse a rule they cannot lower, whatever its severity). A rule that runs and fails is a
+        result of ``fluid test``, not of validate."""
         exposes = contract.get("exposes")
         if not isinstance(exposes, list):
             return
@@ -1287,7 +1293,11 @@ class FluidSchemaManager:
                 if found is None:
                     continue
                 reason, fix = found
-                result.add_warning(
+                severity = rule.get("severity")
+                # A severity that is not text is a schema error, reported by the schema check.
+                blocks = isinstance(severity, str) and is_error(severity)
+                finding = result.add_warning if blocks else result.add_note
+                finding(
                     f"exposes[{i}].contract.dq.rules[{j}]: rule {rule.get('id')!r} {reason}, "
                     f"so fluid test reports it as not executed and nothing is checked. {fix}.",
                     event="contract_dq_rule_not_executed",

@@ -27,14 +27,19 @@ How each rule type reads:
   convention the Unity Catalog keys read too; ``consumes[]`` says which of that product's
   exposes holds the column. Each is a check. With none, the rule is refused.
 * ``accuracy``: every value of each selected column meets ``<operator> <threshold>``, the bound
-  ``fluid test`` checks (``providers/quality_engine.py::_check_accuracy``).
+  ``fluid test`` checks (``providers/quality_engine.py::_check_accuracy``). A column the schema
+  declares with a text, date, time, timestamp, boolean or binary type is refused, as ``fluid test``
+  reads it as not executed (``bound_rule_columns``); a numeric or undeclared type is checked.
 * ``freshness``: the newest value of the one selected date or timestamp column is no older than
   ``window`` (ISO 8601). ``operator`` ``<=`` (the default) allows exactly the window's age;
   ``<`` does not.
 * ``schema``: each contract column, or each selected one, exists with its declared type.
   Columns the contract does not declare are left alone (additive evolution).
-* ``anomaly_detection`` and ``drift_detection`` compare a table with its own history, which a
-  check of the table as it stands cannot do: refused.
+* ``anomaly_detection`` and ``drift_detection``, whatever the selector: refused. Databricks
+  data quality monitoring learns an anomaly's bounds from the table's history
+  (``iac/providers/databricks_quality.py``), which a check of the table as it stands cannot do.
+  ``fluid test`` reads the same rule as a row count (``*``) or a bound on one column, and as not
+  executed over a column list.
 
 ``threshold`` is the share of rows that pass, from 0 to 1: the non-null share for
 completeness and the distinct share of non-null values for uniqueness, as ``fluid test``
@@ -409,6 +414,21 @@ class _Rule:
 
     def _accuracy(self) -> List[Dict[str, Any]]:
         columns = self._selected(required=True)
+        if columns and not self.refusals:
+            from fluid_build.providers.quality_engine import BoundRuleError, bound_rule_columns
+
+            try:
+                # As fluid test reads it: a column declared with a non-numeric type is refused.
+                # Names stay as declared: every emitter here quotes them, as it did before.
+                bound_rule_columns(
+                    "accuracy",
+                    self.rule.get("selector"),
+                    list(self.columns.values()),
+                    plain_names=False,
+                )
+            except BoundRuleError as exc:
+                self.refuse(exc.problem, f"{exc.fix}.")
+                return []
         threshold = _finite(self.rule.get("threshold"))
         operator = self._operator()
         if threshold is None:

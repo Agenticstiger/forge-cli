@@ -368,3 +368,53 @@ def test_a_range_reads_as_fluid_test_reads_it_or_is_refused(text, bounds):
     else:
         assert [check.bounds for check in read.checks] == [bounds]
         assert value_domain(_rule("x", "n"), [column]).bounds == bounds
+
+
+class TestBoundRules:
+    @pytest.mark.parametrize("selector", ["grid_kwh", "antenna_count", "grid_kwh,antenna_count"])
+    def test_an_accuracy_rule_over_numeric_columns_yields_checks(self, selector):
+        read = _read(_rule("accuracy", selector, threshold=1, operator=">="))
+        assert not read.refusals, [r.message for r in read.refusals]
+        assert read.checks
+
+    def test_an_accuracy_rule_over_a_column_with_no_declared_type_yields_checks(self):
+        column = {"name": "mystery"}
+        rule = _rule("accuracy", "mystery", threshold=1, operator=">=")
+        contract = {
+            "id": "p",
+            "exposes": [
+                {"exposeId": "t", "contract": {"schema": [column], "dq": {"rules": [rule]}}}
+            ],
+        }
+        read = read_rules(contract, contract["exposes"])
+        assert not read.refusals, [r.message for r in read.refusals]
+        assert read.checks
+
+    @pytest.mark.parametrize("selector", ["tenancy_id", "grid_kwh,tenancy_id"])
+    def test_an_accuracy_rule_over_a_text_column_is_refused(self, selector):
+        read = _read(_rule("accuracy", selector, threshold=1, operator=">="))
+        assert not read.checks
+        (refusal,) = read.refusals
+        assert refusal.fix == "Select numeric columns only."
+        assert "tenancy_id" in refusal.message
+
+    def test_a_declared_name_that_is_not_a_plain_identifier_still_yields_a_check(self):
+        # Databricks quotes every name it emits; only the native engine needs plain ones.
+        columns = [{"name": "Order Total", "type": "decimal"}, {"name": "größe", "type": "int"}]
+        rule = _rule("accuracy", "Order Total,größe", threshold=0, operator=">=")
+        contract = {
+            "id": "p",
+            "exposes": [
+                {"exposeId": "t", "contract": {"schema": columns, "dq": {"rules": [rule]}}}
+            ],
+        }
+        read = read_rules(contract, contract["exposes"])
+        assert not read.refusals, [r.message for r in read.refusals]
+        assert sorted(check.column for check in read.checks) == ["Order Total", "größe"]
+
+    @pytest.mark.parametrize("selector", ["*", "antenna_count", "grid_kwh,antenna_count"])
+    def test_an_anomaly_rule_with_any_selector_is_refused_for_its_history(self, selector):
+        read = _read(_rule("anomaly_detection", selector))
+        assert not read.checks
+        assert read.refusals
+        assert all(refusal.needs_history for refusal in read.refusals)

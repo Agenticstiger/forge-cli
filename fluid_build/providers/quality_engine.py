@@ -16,16 +16,19 @@ via provider-specific SQL engines.  Supports five rule types:
 
 from __future__ import annotations
 
+import datetime
 import logging
 import math
+import numbers
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
-from fluid_build.util.column_type import read_enum_list
+from fluid_build.util.column_type import read_enum_list, split_type_params
 
 LOG = logging.getLogger("fluid.providers.quality_engine")
 
@@ -146,6 +149,172 @@ def uniqueness_key(selector: Any, columns: Any = None) -> Tuple[str, ...]:
                     "Name columns of exposes[].contract.schema, or declare the column there",
                 )
     return tuple(parts)
+
+
+#: The rule types read as a numeric bound: the column's ``MIN`` or ``MAX`` (a violating-row count
+#: for ``==`` and ``!=``) against ``threshold``. A column ``anomaly_detection`` rule delegates to it.
+BOUND_RULE_TYPES = frozenset({"accuracy", "anomaly_detection"})
+
+
+# A declared base type is a number, one of the families below, or unknown (a missing type,
+# ``variant``, ``interval``, ``year``, ``bit``, a struct): unknown lowers as written and the
+# run-time check reads the column's own MIN or MAX. The fixed lowercase lists follow Soda Core v3
+# (``NUMERIC_TYPES_FOR_PROFILING``, ``TEXT_TYPES_FOR_PROFILING``); the refusal of a non-numeric
+# column follows Deequ's ``isNumeric`` precondition on ``Minimum``.
+def _type_kinds() -> Dict[str, str]:
+    """Each declared base type (lower case) and its family; ``|`` separates a type of several
+    words from the single-word ones before it."""
+    out: Dict[str, str] = {}
+    for kind, names in (
+        (
+            "numeric",
+            "int integer int2 int4 int8 int16 int32 int64 tinyint smallint mediumint bigint long "
+            "longint serial bigserial float float4 float8 float32 float64 double real decimal dec "
+            "numeric number bignumeric money|double precision",
+        ),
+        (
+            "text",
+            "string text varchar varchar2 nvarchar char nchar character clob uuid "
+            "uniqueidentifier guid enum",
+        ),
+        ("boolean", "bool boolean"),
+        ("date", "date"),
+        ("time", "time"),
+        (
+            "timestamp",
+            "datetime datetime2 smalldatetime timestamp timestamptz timestamp_tz timestamp_ntz "
+            "timestamp_ltz timestampntz|timestamp with time zone|timestamp without time zone",
+        ),
+        ("binary", "binary varbinary bytes blob bytea raw"),
+    ):
+        singles, *phrases = names.split("|")
+        for name in [*singles.split(), *phrases]:
+            out[name] = kind
+    return out
+
+
+_TYPE_KIND = _type_kinds()
+
+
+def declared_type_kind(type_text: Any) -> Optional[str]:
+    """What a contract column's declared ``type`` is: ``"numeric"``, one of the non-numeric
+    families (``"text"``, ``"boolean"``, ``"date"``, ``"time"``, ``"timestamp"``, ``"binary"``), or
+    ``None`` for a missing, empty or unknown type. ``DECIMAL``, ``decimal(12,2)`` and ``INTEGER``
+    are numeric; ``None`` is not a refusal, it leaves the decision to the data."""
+    if not isinstance(type_text, str):
+        return None
+    base = " ".join(split_type_params(type_text)[0].lower().split())
+    return _TYPE_KIND.get(base)
+
+
+class BoundRuleError(ValueError):
+    """An ``accuracy`` or ``anomaly_detection`` rule that cannot be read as a numeric bound:
+    ``problem`` says what is wrong and ``fix`` what to change; the message holds both."""
+
+    def __init__(self, problem: str, fix: str) -> None:
+        super().__init__(f"{problem}. {fix}")
+        self.problem = problem
+        self.fix = fix
+
+
+def _declared_type(columns: Any, name: str) -> Any:
+    """The ``type`` of the contract column called ``name`` (case-insensitive), if declared."""
+    for col in columns if isinstance(columns, (list, tuple)) else []:
+        if isinstance(col, dict) and str(col.get("name", "")).lower() == name.lower():
+            return col.get("type")
+    return None
+
+
+def _non_numeric_problem(offenders: List[Tuple[str, str]]) -> str:
+    """What is wrong with ``(column, family)`` pairs a bound was asked to read: names and
+    families, never a value of the data."""
+    verb = "is" if len(offenders) == 1 else "are"
+    return f"bounds {_listed(offenders, str)}, which {verb} not numeric (a bound compares numbers)"
+
+
+_NUMERIC_FIX = "Select numeric columns only"
+
+
+def bound_rule_columns(
+    rule_type: Any, selector: Any, columns: Any = None, *, plain_names: bool = True
+) -> Tuple[str, ...]:
+    """The columns an ``accuracy`` or ``anomaly_detection`` rule's ``selector`` bounds, or raise.
+
+    ``()`` for a selector that names no column (``"*"`` or none: an anomaly rule's row count). One
+    reading for every surface (the engine, validate, SodaCL, the dbt tests, the Databricks checks),
+    as :func:`uniqueness_key` is for a key. Raises :class:`BoundRuleError` (a ``ValueError``)
+    for an ``anomaly_detection`` selector that is a column list (``"a,"`` too: a sequence per key
+    needs an order column the contract cannot declare, so a list is refused even when every
+    column is numeric), for an empty element of an accuracy list (``"a,"``, as
+    :func:`uniqueness_key` refuses it), for a part of an accuracy list that is not a plain
+    identifier (the part reaches SQL and a dbt ``column_name``), and for any selected column whose declared type (in
+    ``columns``, the expose's ``contract.schema``) is a known non-numeric family: the whole rule,
+    naming each column with its family. An undeclared or unknown type passes, and the run-time
+    check decides. Any other rule type gives :func:`rule_columns`. ``plain_names=False`` skips
+    the identifier check, for a surface that quotes every name it emits and reads only columns the
+    schema declares (the Databricks checks), so a declared name such as ``Order Total`` keeps
+    working there.
+    """
+    kind = str(rule_type or "").strip().lower()
+    if kind not in BOUND_RULE_TYPES:
+        return tuple(rule_columns(selector))
+    text = selector.strip() if isinstance(selector, str) else ""
+    if not text or text == "*":
+        return ()
+    if kind == "anomaly_detection" and is_column_list(text):
+        raise BoundRuleError(
+            "is an anomaly_detection rule over a column list, and a column list has no meaning "
+            "for it: a sequence check per key needs an order column the contract cannot declare",
+            "Use selector '*' for a row count or one numeric column for a bound, and check a "
+            "sequence in your own engine",
+        )
+    names = rule_columns(text)
+    if is_column_list(text):
+        if any(not part.strip() for part in text.split(",")):
+            raise BoundRuleError(
+                "has an empty column name in its selector",
+                "Write each column once, comma-separated, with none missing: 'a,b'",
+            )
+    if plain_names and is_column_list(text):
+        for part in names:
+            if not _SAFE_IDENT.match(part):
+                raise BoundRuleError(
+                    f"lists {part!r} in its selector, which is not a plain column name",
+                    "Use column names of letters, digits and underscores that start with a "
+                    "letter or an underscore",
+                )
+    offenders: List[Tuple[str, str]] = []
+    for name in names:
+        family = declared_type_kind(_declared_type(columns, name))
+        if family is not None and family != "numeric":
+            offenders.append((name, family))
+    if offenders:
+        raise BoundRuleError(_non_numeric_problem(offenders), _NUMERIC_FIX)
+    return tuple(names)
+
+
+def _is_number(value: Any) -> bool:
+    """Whether a column's ``MIN`` or ``MAX`` is a number (int, float, Decimal), as the warehouse
+    drivers return one. Text is not, even ``'12'`` (its minimum is the lexicographic one), nor are
+    dates and timestamps, and a ``bool`` is an ``int`` in Python but not a number here."""
+    return isinstance(value, (numbers.Real, Decimal)) and not isinstance(value, bool)
+
+
+def _value_kind(value: Any) -> str:
+    """The family of a non-numeric ``MIN`` or ``MAX``, for a message that never holds the value."""
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, datetime.datetime):
+        return "timestamp"
+    if isinstance(value, datetime.date):
+        return "date"
+    if isinstance(value, datetime.time):
+        return "time"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "binary"
+    return type(value).__name__.lower()
 
 
 def _column_constraint(columns: Any, name: str, kind: str) -> Optional[str]:
@@ -634,10 +803,12 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
 
     Only structural cases, read from the rule and the expose's ``contract.schema``: a uniqueness
     key that cannot be one (an empty or repeated column, a name that is not a plain identifier,
-    a column the schema does not declare) and a column list on a rule that takes one column
-    (freshness). What depends on the environment (a reference's file, an upstream) is not judged
-    here, and neither is a rule that declares too little to check (no selector, a valid_values
-    column with no allowed values): ``fluid test`` fails those.
+    a column the schema does not declare), a column list on a rule that takes one column
+    (freshness), and a bound that cannot be one (:func:`bound_rule_columns`: an anomaly_detection
+    column list, an accuracy or anomaly rule over a column declared with a non-numeric type).
+    What depends on the environment (a reference's file, an upstream, the values a column
+    holds) is not judged here, and neither is a rule that declares too little to check (no
+    selector, a valid_values column with no allowed values): ``fluid test`` fails those.
     """
     if not isinstance(rule, dict):
         return None
@@ -650,6 +821,11 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
         try:
             uniqueness_key(selector, columns)
         except UniquenessKeyError as exc:
+            return exc.problem, exc.fix
+    elif rule_type in BOUND_RULE_TYPES:
+        try:
+            bound_rule_columns(rule_type, selector, columns)
+        except BoundRuleError as exc:
             return exc.problem, exc.fix
     elif (
         len(names) > 1
@@ -874,6 +1050,11 @@ def _execute_single_rule(
             expected="one column",
             actual="not executed",
         )
+    elif rule_type in BOUND_RULE_TYPES:
+        try:
+            bound_rule_columns(rule_type, selector, schema_columns)
+        except BoundRuleError as exc:
+            return _bound_not_executed(rule_id, rule_type, selector, severity, exc.problem, exc.fix)
 
     if rule_type == "completeness":
         return _check_completeness(
@@ -911,6 +1092,7 @@ def _execute_single_rule(
             table_ref,
             execute_fn,
             dialect,
+            rule_type=rule_type,
         )
     elif rule_type in _VALIDITY_TYPES:
         # ``valid_values`` is the schema's name; ``validity`` the older alias.
@@ -1126,6 +1308,46 @@ def _check_uniqueness(
     )
 
 
+def _bound_not_executed(
+    rule_id, rule_type, selector, severity, problem: str, fix: str
+) -> QualityCheckResult:
+    """A bound rule nothing was checked for: ``passed=False`` at the rule's severity and
+    ``actual="not executed"`` (a rule nobody enforces never reads green), naming columns and
+    families, never a value of the data."""
+    return QualityCheckResult(
+        rule_id=rule_id,
+        rule_type=rule_type,
+        selector=selector,
+        passed=False,
+        severity=severity,
+        message=(
+            f"Rule '{rule_id}' ({rule_type} over {selector!r}) {problem}, so nothing was "
+            f"checked. {fix}."
+        ),
+        expected="a bound over numeric columns",
+        actual="not executed",
+    )
+
+
+def _non_numeric_columns(
+    table_ref: str, columns: List[str], execute_fn, dialect: str
+) -> List[Tuple[str, str]]:
+    """After an ``==`` or ``!=`` violation count raised: ``(column, family)`` for each column
+    whose ``MIN`` is not a number (the count has no ``MIN`` to inspect, and a warehouse says
+    which value it could not convert). Empty when the ``MIN`` cannot be read or holds only
+    numbers, so any other cause keeps its own error."""
+    try:
+        rows = execute_fn(_accuracy_bound_columns_sql(table_ref, columns, "min", dialect))
+    except Exception:
+        return []  # the same statement failed again: not a type problem, let the first error out
+    values = _row_values(rows, len(columns))
+    return [
+        (c, _value_kind(v))
+        for c, v in zip(columns, values, strict=True)
+        if v is not None and not _is_number(v)
+    ]
+
+
 def _check_accuracy(
     rule_id,
     selector,
@@ -1136,13 +1358,14 @@ def _check_accuracy(
     table_ref,
     execute_fn,
     dialect: str = "ansi",
+    rule_type: str = "accuracy",
 ) -> QualityCheckResult:
     if threshold is None:
         # A bound with nothing to compare against checks nothing; reading it as
         # passed whenever the column holds a value made a gate read green.
         return QualityCheckResult(
             rule_id=rule_id,
-            rule_type="accuracy",
+            rule_type=rule_type,
             selector=selector,
             passed=False,
             severity=severity,
@@ -1166,6 +1389,7 @@ def _check_accuracy(
             table_ref,
             execute_fn,
             dialect,
+            rule_type=rule_type,
         )
     # A bound rule asserts something about EVERY row, so the aggregate
     # that decides it depends on the direction of the bound. Always
@@ -1173,12 +1397,25 @@ def _check_accuracy(
     # and every equality bound undecidable.
     if threshold is not None and operator in _NEGATED_OPERATORS:
         sql = _accuracy_violations_sql(table_ref, selector, operator, threshold, dialect)
-        rows = execute_fn(sql)
+        try:
+            rows = execute_fn(sql)
+        except Exception:
+            offenders = _non_numeric_columns(table_ref, [selector], execute_fn, dialect)
+            if not offenders:
+                raise
+            return _bound_not_executed(
+                rule_id,
+                rule_type,
+                selector,
+                severity,
+                _non_numeric_problem(offenders),
+                _NUMERIC_FIX,
+            )
         violations = rows[0][0] if rows and rows[0][0] is not None else 0
         passed = int(violations) == 0
         return QualityCheckResult(
             rule_id=rule_id,
-            rule_type="accuracy",
+            rule_type=rule_type,
             selector=selector,
             passed=passed,
             severity=severity,
@@ -1204,16 +1441,25 @@ def _check_accuracy(
     if bound_val is None:
         return QualityCheckResult(
             rule_id=rule_id,
-            rule_type="accuracy",
+            rule_type=rule_type,
             selector=selector,
             passed=False,
             severity=severity,
             message=f"No data to check accuracy for '{selector}'",
         )
+    if not _is_number(bound_val):
+        return _bound_not_executed(
+            rule_id,
+            rule_type,
+            selector,
+            severity,
+            _non_numeric_problem([(selector, _value_kind(bound_val))]),
+            _NUMERIC_FIX,
+        )
     passed = _compare(bound_val, threshold, operator) if threshold is not None else True
     return QualityCheckResult(
         rule_id=rule_id,
-        rule_type="accuracy",
+        rule_type=rule_type,
         selector=selector,
         passed=passed,
         severity=severity,
@@ -1238,6 +1484,7 @@ def _check_accuracy_columns(
     table_ref,
     execute_fn,
     dialect: str,
+    rule_type: str = "accuracy",
 ) -> QualityCheckResult:
     """An accuracy rule over several columns: every column must hold the bound.
 
@@ -1247,14 +1494,27 @@ def _check_accuracy_columns(
     fails as "no data", as it does on its own.
     """
     if threshold is not None and operator in _NEGATED_OPERATORS:
-        rows = execute_fn(
-            _accuracy_violations_columns_sql(table_ref, columns, operator, threshold, dialect)
-        )
+        try:
+            rows = execute_fn(
+                _accuracy_violations_columns_sql(table_ref, columns, operator, threshold, dialect)
+            )
+        except Exception:
+            offenders = _non_numeric_columns(table_ref, columns, execute_fn, dialect)
+            if not offenders:
+                raise
+            return _bound_not_executed(
+                rule_id,
+                rule_type,
+                selector,
+                severity,
+                _non_numeric_problem(offenders),
+                _NUMERIC_FIX,
+            )
         counts = [int(v) if v is not None else 0 for v in _row_values(rows, len(columns))]
         failing = [(c, n) for c, n in zip(columns, counts, strict=True) if n]
         return QualityCheckResult(
             rule_id=rule_id,
-            rule_type="accuracy",
+            rule_type=rule_type,
             selector=selector,
             passed=not failing,
             severity=severity,
@@ -1271,6 +1531,17 @@ def _check_accuracy_columns(
     aggregate = "max" if operator in _UPPER_BOUND_OPERATORS else "min"
     rows = execute_fn(_accuracy_bound_columns_sql(table_ref, columns, aggregate, dialect))
     bounds = _row_values(rows, len(columns))
+    # One non-numeric column makes the whole rule "not executed": the numeric ones passing
+    # while the other is skipped would read green.
+    offenders = [
+        (c, _value_kind(v))
+        for c, v in zip(columns, bounds, strict=True)
+        if v is not None and not _is_number(v)
+    ]
+    if offenders:
+        return _bound_not_executed(
+            rule_id, rule_type, selector, severity, _non_numeric_problem(offenders), _NUMERIC_FIX
+        )
     empty = [c for c, v in zip(columns, bounds, strict=True) if v is None]
     failing = [
         (c, v)
@@ -1291,7 +1562,7 @@ def _check_accuracy_columns(
             worst = None
     return QualityCheckResult(
         rule_id=rule_id,
-        rule_type="accuracy",
+        rule_type=rule_type,
         selector=selector,
         passed=not problems,
         severity=severity,
@@ -1664,4 +1935,5 @@ def _check_anomaly_detection(
             table_ref,
             execute_fn,
             dialect,
+            rule_type="anomaly_detection",
         )

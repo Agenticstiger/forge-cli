@@ -1560,7 +1560,11 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
-            + "columns the expose declares, and write one rule per column for a freshness rule",
+            + "columns the expose declares, write one rule per column for a freshness rule, "
+            + "give an accuracy rule numeric columns only, and use '*' or one numeric column "
+            + "for an anomaly_detection rule (a column list is never read as a sequence)",
+            "A rule on a warn or info severity is reported as a note and does not fail "
+            + "--strict; an error or critical rule is a warning and does",
         ],
         "validate",
     ),
