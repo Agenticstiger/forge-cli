@@ -205,6 +205,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   summed first, and the dominance checks and the minimum cell read those totals. The statistic
   names `<rule>-by-contributor`. A minimum cell checked by contributor now says that fewer than N
   contributors (not records) contribute.
+- `policy.privacy.sensitiveSums: perturb`, with an optional `policy.privacy.perturbation` block
+  (`groupBy`, `basePercent`, `secretEnv` or `secretKeyring`), releases the sum of a sensitive
+  number column with keyed noise where it would otherwise be withheld because one or two
+  contributors make it up. It needs a `contributorKey`, a secret of at least the usual length, and
+  a sensitive column whose type states a scale (`decimal(p,s)`). It releases the sum and the mean
+  of the column by the declared groups; the total of a grouping is the exact sum of its released
+  cells and carries no noise of its own. A cell that is not dominated moves by at most
+  `basePercent` (10 by default, never lower) of its largest contributor. A dominated cell moves by
+  a draw sized from the output rule (the ACRO default, p-ratio 0.10), keyed on the secret, the
+  group, the largest contributor and that contributor's total, and every released cell is
+  audited before it is written. `fluid validate` reports what a run would refuse from the
+  contract alone.
+- What a run refuses or withholds under the opt in: a `perturbation` block without
+  `sensitiveSums: perturb`; two exposes over one source that treat a sensitive column
+  differently, or that disagree on the grouping, key, secret, base share or scale (two releases
+  of one source must agree); a sensitive column that a scale, shift or permute rule also moves; a
+  sensitive number whose type states no scale, or one above the most or the precision; and an
+  output rule that leaves the noise no room. A grouping falls back whole, and every sum of the
+  column is withheld, when a cell is too small or holds at most two values, a contributor holds a
+  negative amount, or a released cell does not clear the audit. Without the opt in the profile
+  bytes do not change.
+- Repeated releases are not free. The same data and secret give the same figures. A change in a
+  contributor other than the largest keeps the cell's draw. The largest contributor of a
+  dominated cell is the natural attacker, since it knows its own change; the draw is keyed on its
+  total, so a change of that total draws afresh and two releases cannot be differenced into the
+  cell's total. Two draws of one cell still narrow the interval the largest contributor's total
+  is bounded to, which is the known limit of noise infusion. Use one output rule and one secret
+  for a source. The review file holds each statistic's distance from the measured figure, stays
+  with the owner and is never published.
+- Known limits of the check that holds the exposes of one source alike: two spellings of one
+  dataset that are not linked (for example `s3://b/dues/` and `s3://b/dues/*.csv`), and spellings
+  that differ only in case when the file is absent at validate time, are read as two sources.
+  Keep one spelling for a source.
 
 ### Changed
 
