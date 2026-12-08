@@ -30,7 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     a column with no values (still "no data") reads as before.
   - **Upgrade notes.** (1) `fluid test`: a `warn` rule does not fail the run and an `error` or
     `critical` rule does, as when it failed on the comparison; an accuracy rule over numeric-looking
-    text or a boolean column no longer passes when it used to (every value met the bound); an `==` or
+    text or a boolean column no longer passes when it used to (every value met the bound), and neither
+    does a multi-column `anomaly_detection` rule over numeric columns, which passed when each
+    column's smallest value met the bound, so an `error` or `critical` one now fails; an `==` or
     `!=` bound over a column the schema does not declare stays with the warehouse, unless it
     refuses the comparison. (2) `fluid validate` reports each not-executed rule by its severity, these
     cases and the uniqueness and freshness cases of 0.46.0 alike: a warning for `error` and
@@ -42,12 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     soda`: a multi-column `anomaly_detection` rule, which was lowered to a minimum per column, and
     an `accuracy` rule over a declared non-numeric column are unmapped, and an unmapped rule exits
     1. (4) dbt: a multi-column `accuracy` selector is split per column (it was one test on a column
-    named `a,b`), and an `anomaly_detection` column list or an accuracy rule over a declared
-    non-numeric column is a failing `fluid_anomaly_detection_columns` or `fluid_accuracy_columns`
-    test. (5) Databricks dbt job and Lakeflow: an accuracy rule over a declared non-numeric column
+    named `a,b`), and an `anomaly_detection` column list, an accuracy rule over a declared
+    non-numeric column, or an accuracy list with a part that is not a plain column name (letters,
+    digits and underscores) is a failing `fluid_anomaly_detection_columns_<rule id>` or
+    `fluid_accuracy_columns_<rule id>` test. (5) Databricks dbt job and Lakeflow: an accuracy rule over a declared non-numeric column
     is refused with the fix, whatever its severity (these checks refuse every rule they cannot lower);
-    `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The result of a one-column `anomaly_detection` rule now reports
-    `rule_type: anomaly_detection` (it read `accuracy`).
+    `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The engine's result of a one-column `anomaly_detection` rule says
+    `rule_type: anomaly_detection` (it said `accuracy`). `fluid test` on Databricks records the
+    engine's result, so it shows the change; the other providers already reported the rule's type.
 
 ### Added
 
@@ -108,18 +112,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     warnings;
   - a pre-0.7 `fluidVersion`. `--min-version` and `--max-version`, ignored for a bundle until now,
     apply to it too.
+  - **This makes the 0.46.0 note true.** It said `fluid ship` and generated pipelines fail on its
+    uniqueness and freshness findings; until now they did not. The fix also covers the bound rules
+    above and the repeated ids that 0.46.0 made errors.
   - **Upgrade notes.** `fluid validate <bundle>` and `fluid ship` stage 2 (validate) now refuse
     what `fluid validate <contract>` refuses. (1) Errors: a repeated `exposeId` or `builds[].id`
     (errors at validate since 0.46.0) and a pre-0.7 `fluidVersion` passed stage 2, and `fluid ship`
     stopped them later, at plan. Fix the contract as the message says. (2) Warnings, which fail
     `--strict`, ship's default: an `error` or `critical` quality rule that cannot run (fix the rule,
-    or give it severity `warn` if it must not block; stage 2 passed such a contract before, the
-    uniqueness and freshness cases that the 0.46.0 note said ship fails included), and the managed
-    Flink lane's warnings, such as a build running its own SQL that
+    or give it severity `warn` if it must not block; stage 2 passed such a contract before), and
+    the managed Flink lane's warnings, such as a build running its own SQL that
     `FLUID_FLINK_CONTRACT_SQL_ALLOWLIST` does not list (set that variable for the validate stage
     too, not only for apply). `fluid ship --no-strict`, or `VALIDATE_STRICT=false`, lists warnings
     and goes on; errors stop either way. (3) A bundle's report (`--report`, `--format json`) gains
     these rows, so a check that expects `issues` to be empty sees them.
+- **A dbt project with two rules it cannot test compiles again.** Two model-level `fluid_*` tests of
+  one kind on a model (two accuracy rules over a text column, say) had the same name, so `dbt parse`
+  failed on the whole project and no test ran. Each is now named after its rule,
+  `fluid_<kind>_<rule id>`, and fails on its own.
+  - **Upgrade note.** A model-level `fluid_*` test name now ends in the rule id, so
+    `fluid_uniqueness_key` of 0.46.0 is `fluid_uniqueness_key_<rule id>`. Names on a column are
+    unchanged.
 
 ## [0.46.0] — 2026-12-08
 

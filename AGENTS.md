@@ -864,7 +864,8 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   "not executed" as a whole (`passed=False`, `actual="not executed"`, at the rule's severity)
   instead of failing a comparison that never made sense; an unknown or undeclared type is left to
   the data. SodaCL leaves such a rule unmapped (`--engine soda` exits 1), the dbt tests split an
-  accuracy list per column and write a model-level `fluid_*_columns` sentinel for a refused rule,
+  accuracy list per column and write a model-level sentinel per refused rule,
+  `fluid_<kind>_<rule id>` (`_named_after`: two sentinels of one name make dbt refuse the project),
   and `dq_checks` refuses it (an `anomaly_detection` rule stays refused as needing history, so a
   monitored expose still skips it). The SodaCL exporter renders the same reading (a
   reference or a strict bound stays unmapped); the dbt test mapping
