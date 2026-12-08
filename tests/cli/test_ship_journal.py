@@ -184,6 +184,37 @@ def test_every_stage_leaves_started_and_finished_with_receipts(
     assert st.BUNDLE_PATH in events[2]["receipts"]["files"]
 
 
+def test_the_journal_lists_an_environment_s_state_beside_the_contract_s(
+    work: Path, fake: FakeStages
+) -> None:
+    """``<id>/<env>/`` is one level deeper than the contract's own state: not silently missed."""
+    for rel, lineage in (
+        (".fluid/iac/aws/x/terraform.tfstate", "L-1"),
+        (".fluid/iac/aws/x/prod/terraform.tfstate", "L-2"),
+        (".fluid/iac/aws/x/.terraform/terraform.tfstate", "backend-record"),  # not a state
+    ):
+        state = work / rel
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"lineage": lineage, "serial": 4}))
+    assert _ship(*_TO_APPLY) == 0
+    apply_done = _events(work)[6]
+    assert apply_done["receipts"]["tofu_states"] == [
+        {"path": ".fluid/iac/aws/x/prod/terraform.tfstate", "lineage": "L-2", "serial": 4},
+        {"path": ".fluid/iac/aws/x/terraform.tfstate", "lineage": "L-1", "serial": 4},
+    ]
+
+
+def test_an_environment_directory_that_is_a_link_is_not_read(work: Path, fake: FakeStages) -> None:
+    elsewhere = work / "elsewhere" / "prod"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "terraform.tfstate").write_text(json.dumps({"lineage": "L-9", "serial": 1}))
+    parent = work / ".fluid/iac/aws/x"
+    parent.mkdir(parents=True)
+    (parent / "prod").symlink_to(elsewhere, target_is_directory=True)
+    assert _ship(*_TO_APPLY) == 0
+    assert not _events(work)[6]["receipts"].get("tofu_states")
+
+
 def test_the_report_names_the_journal(work: Path, fake: FakeStages) -> None:
     assert _ship(*_TO_APPLY) == 0
     block = _report(work)["journal"]
