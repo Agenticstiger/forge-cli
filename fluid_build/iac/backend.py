@@ -15,7 +15,8 @@ a platform team hands out one state bucket — so the fix ships with the
 packaging feature, **gated on it**: a contract carrying a ``packaging`` block
 defaults to ``fluid/<safe_ident(id)>/terraform.tfstate``, while a contract
 without one keeps the legacy key byte-for-byte (which is what
-``tests/iac/test_iac_packaging_default_pin.py`` pins). Flipping the default
+``tests/iac/test_iac_packaging_default_pin.py`` pins), unless the run names an
+environment (below). Flipping the default
 for *everyone* is a deliberate follow-up (it relocates state for existing
 users and wants its own migration note) — see the RFC's open question 3.
 
@@ -48,13 +49,22 @@ resources as its own, updated its job in place and removed what its own module
 did not declare. A run that names an environment now keeps
 ``fluid/<id>/<provider>/<env>/terraform.tfstate`` (the GCS prefix
 ``fluid/<id>/<provider>/<env>``), and its workdir is the environment's own
-(``fluid apply``). A run without one keeps today's key byte for byte, so does
-the shared legacy key, and so does an explicit key or prefix: the environment
-joins only the per-contract default, as the provider does. Which environment
-state kept before this owned is not recorded in it, so
+(``fluid apply``). A run without one keeps today's key byte for byte, and so
+does an explicit key or prefix, which neither segment ever joins. Which
+environment state kept before this owned is not recorded in it, so
 :mod:`fluid_build.iac.state_migration` asks the operator instead of guessing.
 The segment is held to :func:`state_env`, the grammar ``fluid publish --env``
 already enforces (``_env_names``), so every environment a pipeline runs fits.
+
+**An environment never uses the shared legacy key.** A contract without a
+``packaging`` block (or with one that does not parse) shares
+``fluid/terraform.tfstate`` with every other such contract, so ``--env dev`` and
+``--env prod`` planned against each other's resources there. With an
+environment it gets the key a bucket-only :data:`STATE_BACKEND_ENV` gives it,
+``fluid/<id>/<provider>/<env>/terraform.tfstate`` by the id as written, so the
+flag and the variable agree and no key is shared. State already at the shared
+key moves only on the operator's answer, and only when a plan of this contract
+against it destroys nothing (:mod:`fluid_build.iac.state_migration`).
 """
 
 from __future__ import annotations
@@ -149,8 +159,8 @@ def default_state_key(
     """The default state key for ``contract`` — legacy unless packaging is declared.
 
     Returns :data:`LEGACY_STATE_KEY` when ``contract`` is ``None`` or resolves
-    to the ``packaging.LEGACY`` sentinel, and the per-contract
-    ``fluid/<safe_ident(id)>/terraform.tfstate`` otherwise.
+    to the ``packaging.LEGACY`` sentinel, and no ``env`` is given; the
+    per-contract ``fluid/<safe_ident(id)>/terraform.tfstate`` otherwise.
 
     ``provider`` (``fluid apply`` passes the one it resolved) adds a segment to
     every per-contract key, ``fluid/<id>/<provider>/terraform.tfstate``, so the
@@ -160,10 +170,10 @@ def default_state_key(
 
     ``env`` (the environment the apply is for) adds one more segment after the
     provider, ``fluid/<id>/<provider>/<env>/terraform.tfstate``, so one contract
-    applied to two environments keeps two states. Like the provider it joins
-    only the per-contract keys, never the shared legacy key. A name
-    :func:`state_env` refuses, or an ``env`` without a ``provider``, is a
-    ``ValueError``.
+    applied to two environments keeps two states. It never takes the shared key
+    (see the module docstring). A name :func:`state_env` refuses, an ``env``
+    without a ``provider`` or a contract, or an id that cannot be written into the
+    key, is a ``ValueError``.
 
     ``per_contract=True`` (the spec came from :data:`STATE_BACKEND_ENV`; see
     the module docstring) skips the packaging test and keys every contract by
@@ -172,14 +182,14 @@ def default_state_key(
     identifier grammar, the error :func:`parse_backend` gives for a spec it
     cannot use.
 
-    A malformed ``packaging`` block falls back to the legacy key rather than
-    raising: this runs *before* the emit path, which resolves the same block
-    moments later and reports the failure as a typed ``CLIError`` with a
-    useful message. Raising here would surface the same problem as a raw
-    traceback from state-key derivation, which names the wrong culprit.
+    A malformed ``packaging`` block counts as none rather than raising: this
+    runs *before* the emit path, which resolves the same block moments later and
+    reports the failure as a typed ``CLIError``.
     """
     if contract is None:
-        return LEGACY_STATE_KEY
+        if env is None:
+            return LEGACY_STATE_KEY
+        raise ValueError("an environment's state key names the contract: pass it, or a key")
     segment = "" if provider is None else f"{_state_provider(provider)}/"
     if env is not None:
         if provider is None:
@@ -192,10 +202,13 @@ def default_state_key(
     try:
         resolution = resolve_packaging(contract)
     except PackagingError:
-        return LEGACY_STATE_KEY
+        resolution = LEGACY
     if resolution is LEGACY:
-        return LEGACY_STATE_KEY
-    cid = safe_ident(contract.get("id") or contract.get("name") or "contract")
+        if env is None:
+            return LEGACY_STATE_KEY
+        cid = _state_id(contract)  # Every such contract shares that key: no env takes it.
+    else:
+        cid = safe_ident(contract.get("id") or contract.get("name") or "contract")
     return f"fluid/{cid}/{segment}terraform.tfstate"
 
 
@@ -239,9 +252,9 @@ def _state_id(contract: Mapping[str, Any]) -> str:
         return raw
     raise ValueError(
         f"contract id {raw!r} cannot name its own state: a bucket-only "
-        f"{STATE_BACKEND_ENV} keys state by the id as written, which must be a "
-        "FLUID identifier ([A-Za-z0-9_.-], starting and ending with a letter, "
-        "digit or '_'). Fix the id, or put a key in the spec"
+        f"{STATE_BACKEND_ENV}, and a bucket-only --state-backend with --env, key state by "
+        "the id as written, which must be a FLUID identifier ([A-Za-z0-9_.-], starting "
+        "and ending with a letter, digit or '_'). Fix the id, or put a key in the spec"
     )
 
 
@@ -266,7 +279,8 @@ def parse_backend(
     An explicit key / prefix in the spec always wins. When the spec omits
     one, ``contract`` (optional) selects the default via
     :func:`default_state_key` — per-contract for packaging-bearing
-    contracts, the shared legacy key otherwise. ``per_contract_default``
+    contracts, the shared legacy key otherwise (with ``env``, never the
+    shared one). ``per_contract_default``
     gives every contract its own default, keyed by its id as written
     (``fluid apply`` sets it for a spec from :data:`STATE_BACKEND_ENV`).
     ``provider`` puts the provider into every per-contract default (see
@@ -330,6 +344,17 @@ def parse_backend(
     raise ValueError(f"unsupported state backend {named} — use s3:// or gcs://")
 
 
+def is_shared_default(block: Mapping[str, Any]) -> bool:
+    """True for the default location every contract without a ``packaging`` block shares:
+    the s3 key :data:`LEGACY_STATE_KEY`, or a gcs bucket with no prefix. Meant for a
+    default's block: a key or prefix an operator spells in the spec is their own."""
+    if "s3" in block:
+        return block["s3"].get("key") == LEGACY_STATE_KEY
+    if "gcs" in block:
+        return not block["gcs"].get("prefix")
+    return False
+
+
 def legacy_default_backend(
     spec: Optional[str],
     contract: Optional[Mapping[str, Any]],
@@ -362,9 +387,10 @@ def envless_default_backend(
     """Where the default state was before the environment joined the key, or None.
 
     The block :func:`parse_backend` returns for the same spec and contract without ``env``:
-    ``fluid/<id>/<provider>/terraform.tfstate`` (GCS prefix ``fluid/<id>/<provider>``).
-    ``None`` when there is no environment, or nothing to move from, as for
-    :func:`legacy_default_backend`.
+    ``fluid/<id>/<provider>/terraform.tfstate`` (GCS prefix ``fluid/<id>/<provider>``), or
+    the shared legacy location (:func:`is_shared_default`) for a contract that has no key
+    of its own without one. ``None`` when there is no environment, or nothing to move
+    from, as for :func:`legacy_default_backend`.
     """
     if env is None:
         return None
@@ -414,7 +440,7 @@ def backend_location(block: Mapping[str, Any]) -> str:
     when the block has none). Given back as ``--state-backend`` it names the
     same state, so an apply's output shows which state it used however the
     spec reached it: a bucket-only ``s3://b`` is ``s3://b/fluid/terraform.tfstate``
-    from the flag and ``s3://b/fluid/<id>/terraform.tfstate`` from
+    from the flag (without an environment) and ``s3://b/fluid/<id>/terraform.tfstate`` from
     :data:`STATE_BACKEND_ENV`. Bucket names and keys are not secrets, and
     :func:`parse_backend` refuses a bucket that could hide one.
     """

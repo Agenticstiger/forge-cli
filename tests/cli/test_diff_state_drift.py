@@ -211,21 +211,24 @@ def test_no_apply_here_is_not_checked_and_runs_no_tofu(workspace, monkeypatch, c
     assert not (workspace / ".fluid").exists()
 
 
+def _unanswered_question(monkeypatch, old_location) -> None:
+    """The move finds state kept without an environment; ``old_location`` reads it off the call."""
+    from fluid_build.cli import _apply_opentofu_engine as engine
+    from fluid_build.iac.state_migration import StateMigrationError
+
+    def unanswered(**kw):
+        raise StateMigrationError("state_env_owner_unknown", "asked", {"old": old_location(kw)})
+
+    monkeypatch.setattr(engine, "reconcile_env_state", unanswered)
+
+
 def test_an_environment_over_state_kept_without_one_fails_the_gate_until_answered(
     workspace, monkeypatch
 ):
     """The state kept without an environment is the owner question: never "not run"."""
-    from fluid_build.cli import _apply_opentofu_engine as engine
-    from fluid_build.iac.state_migration import StateMigrationError
-
     _applied(workspace)  # what a run without an environment left
     tofu = _Tofu(monkeypatch, plan_rc=0, doc=_plan_doc(tagged=False))
-
-    def unanswered(**kw):
-        old = kw["sources"][0]["local"]["path"]
-        raise StateMigrationError("state_env_owner_unknown", "asked", {"old": old})
-
-    monkeypatch.setattr(engine, "reconcile_env_state", unanswered)
+    _unanswered_question(monkeypatch, lambda kw: kw["sources"][0]["local"]["path"])
     contract = _write(workspace, _contract(S3_ONLY))
     out = workspace / "diff.json"
 
@@ -237,6 +240,27 @@ def test_an_environment_over_state_kept_without_one_fails_the_gate_until_answere
     assert "does not say which environment it belongs to" in section["detail"]
     assert "--state-owner-env <environment or default>" in section["detail"]
     assert not any(call.startswith("plan") for call in tofu.calls)
+
+
+def test_the_question_about_the_shared_key_says_it_is_shared_and_names_the_flag(
+    workspace, monkeypatch
+):
+    from fluid_build.iac.backend import backend_location
+
+    _Tofu(monkeypatch, plan_rc=0, doc=_plan_doc(tagged=False))
+    _unanswered_question(monkeypatch, lambda kw: backend_location(kw["shared"]))
+    contract = _write(workspace, _contract(S3_ONLY))
+    out = workspace / "diff.json"
+
+    code, _ = _invoke(
+        ["diff", str(contract), "--env", "dev", "--state-backend", "s3://ci-state"]
+        + ["--exit-on-drift", "--out", str(out)]
+    )
+
+    assert code != 0
+    detail = _state(out)["detail"]
+    assert "Every contract without a packaging block keeps state there: answer default" in detail
+    assert "--env dev --state-backend <the same> --state-owner-env" in detail
 
 
 def test_old_state_that_is_another_environment_s_leaves_this_one_not_checked(

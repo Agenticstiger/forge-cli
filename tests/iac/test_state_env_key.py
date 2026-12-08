@@ -17,19 +17,27 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from fluid_build.cli._apply_opentofu_engine import (
+    StateTarget,
     _applied_env,
+    _env_state_error,
     _name_planned_env,
     _state_env,
     resolve_state_target,
 )
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import state_migration as mig
-from fluid_build.iac.backend import default_state_key, parse_backend, state_env
+from fluid_build.iac.backend import (
+    default_state_key,
+    envless_default_backend,
+    parse_backend,
+    state_env,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -102,9 +110,112 @@ def test_an_explicit_key_is_never_changed_by_the_environment(tmp_path):
     assert gcs.backend == {"gcs": {"bucket": "ci-state", "prefix": "ours"}}
 
 
-def test_the_shared_legacy_key_never_takes_the_environment(tmp_path):
-    target = resolve_state_target(_args(tmp_path, "prod", "s3://ci-state"), _CONTRACT, "aws")
-    assert target.backend["s3"]["key"] == "fluid/terraform.tfstate"
+def test_a_bucket_only_flag_keys_each_environment_by_the_contract(tmp_path):
+    """Measured on real S3: the key every contract without packaging shares took no
+    environment, so a --env prod apply planned against the state --env dev wrote."""
+    dev = resolve_state_target(_args(tmp_path, "dev", "s3://ci-state"), _CONTRACT, "aws")
+    prod = resolve_state_target(_args(tmp_path, "prod", "s3://ci-state"), _CONTRACT, "aws")
+    assert dev.backend == {
+        "s3": {"bucket": "ci-state", "key": f"fluid/{_CID}/aws/dev/terraform.tfstate"}
+    }
+    assert prod.backend["s3"]["key"] == f"fluid/{_CID}/aws/prod/terraform.tfstate"
+    # The shared key is where the state was: asked about, never planned against.
+    shared = {"s3": {"bucket": "ci-state", "key": "fluid/terraform.tfstate"}}
+    assert dev.old_backends == (shared,)
+    assert dev.shared_backend == shared
+
+
+def test_a_bucket_only_flag_without_an_environment_keeps_the_shared_key(tmp_path):
+    plain = resolve_state_target(_args(tmp_path, flag="s3://ci-state"), _CONTRACT, "aws")
+    assert plain.backend == {"s3": {"bucket": "ci-state", "key": "fluid/terraform.tfstate"}}
+    assert plain.old_backends == ()
+    assert plain.shared_backend is None
+
+
+def test_the_flag_and_the_variable_give_an_environment_the_same_key(tmp_path, monkeypatch):
+    flag = resolve_state_target(_args(tmp_path, "prod", "s3://ci-state"), _CONTRACT, "aws")
+    monkeypatch.setenv("FLUID_STATE_BACKEND", "s3://ci-state")
+    variable = resolve_state_target(_args(tmp_path, "prod"), _CONTRACT, "aws")
+    assert flag.backend == variable.backend
+    # The variable's old key is the contract's own, which nobody shares.
+    assert variable.shared_backend is None
+
+
+def test_the_region_of_a_bucket_only_flag_follows_the_environment_s_key(tmp_path):
+    target = resolve_state_target(
+        _args(tmp_path, "prod", "s3://ci-state?region=eu-west-1"), _CONTRACT, "aws"
+    )
+    assert target.backend["s3"] == {
+        "bucket": "ci-state",
+        "key": f"fluid/{_CID}/aws/prod/terraform.tfstate",
+        "region": "eu-west-1",
+    }
+    assert target.shared_backend["s3"]["region"] == "eu-west-1"
+
+
+def test_a_bucket_only_gcs_flag_gives_each_environment_the_contract_s_prefix(tmp_path):
+    dev = resolve_state_target(_args(tmp_path, "dev", "gcs://ci-state"), _CONTRACT, "gcp")
+    assert dev.backend == {"gcs": {"bucket": "ci-state", "prefix": f"fluid/{_CID}/gcp/dev"}}
+    # The shared state was at the bucket's root, under no prefix.
+    assert dev.old_backends == ({"gcs": {"bucket": "ci-state"}},)
+    assert dev.shared_backend == {"gcs": {"bucket": "ci-state"}}
+    plain = resolve_state_target(_args(tmp_path, flag="gcs://ci-state"), _CONTRACT, "gcp")
+    assert plain.backend == {"gcs": {"bucket": "ci-state"}}
+
+
+def test_a_packaging_contract_s_old_key_is_its_own(tmp_path):
+    target = resolve_state_target(_args(tmp_path, "prod", "s3://ci-state"), _PACKAGED, "aws")
+    assert target.shared_backend is None
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [_CONTRACT, {"id": _CID, "packaging": {"mode": "nonsense"}}],
+    ids=["no-packaging", "malformed-packaging"],
+)
+def test_an_environment_never_takes_the_shared_key(contract):
+    """A block that does not parse falls back to the shared key without an environment
+    (the emitter reports it right after); with one it must not share either."""
+    assert default_state_key(contract, provider="aws", env="qa") == (
+        f"fluid/{_CID}/aws/qa/terraform.tfstate"
+    )
+    assert default_state_key(contract, provider="aws") == "fluid/terraform.tfstate"
+
+
+def test_an_environment_with_no_contract_to_name_is_refused_not_shared():
+    with pytest.raises(ValueError, match="contract"):
+        default_state_key(None, provider="aws", env="qa")
+    with pytest.raises(ValueError, match="contract"):
+        parse_backend("s3://ci-state", provider="aws", env="qa")
+    # An explicit key needs no contract, and no environment still means the shared key.
+    assert parse_backend("s3://ci-state/ours.tfstate", provider="aws", env="qa") == {
+        "s3": {"bucket": "ci-state", "key": "ours.tfstate"}
+    }
+    assert default_state_key(None) == "fluid/terraform.tfstate"
+
+
+@pytest.mark.parametrize("cid", ["library loans", "..", "a/b", None])
+def test_a_flag_run_with_an_environment_refuses_an_id_that_cannot_key_a_state(tmp_path, cid):
+    with pytest.raises(CLIError) as raised:
+        resolve_state_target(_args(tmp_path, "prod", "s3://ci-state"), {"id": cid}, "aws")
+    assert raised.value.event == "apply_state_backend_invalid"
+    assert raised.value.context["source"] == "--state-backend"
+    assert "cannot name its own state" in raised.value.context["error"]
+
+
+def test_a_recorded_prefix_is_not_mistaken_for_the_bucket_root(tmp_path):
+    """The GCS shared state sits at the bucket's root: a workdir that recorded an
+    environment's prefix must not read as one that recorded the root."""
+    record = tmp_path / ".terraform" / "terraform.tfstate"
+    record.parent.mkdir()
+    config = {"bucket": "ci-state", "prefix": f"fluid/{_CID}/gcp/prod"}
+    record.write_text(json.dumps({"backend": {"type": "gcs", "config": config}}))
+    assert not mig.records_backend(tmp_path, {"gcs": {"bucket": "ci-state"}})
+    assert mig.records_backend(tmp_path, {"gcs": config})
+    record.write_text(
+        json.dumps({"backend": {"type": "gcs", "config": {"bucket": "ci-state", "prefix": None}}})
+    )
+    assert mig.records_backend(tmp_path, {"gcs": {"bucket": "ci-state"}})
 
 
 def test_the_environment_joins_the_key_after_the_provider():
@@ -123,14 +234,15 @@ def test_an_environment_without_a_provider_is_refused():
         default_state_key(_PACKAGED, env="prod")
 
 
-def test_parse_backend_keeps_the_call_shape_a_host_asserts():
-    """A host's call: an explicit key, ``per_contract_default`` and ``provider``, no environment."""
-    block = parse_backend(
-        "s3://acme-state/fluid/org-a/bronze.telco.voice_cdr/aws/terraform.tfstate?region=eu-west-1",
-        {"id": "bronze.telco.voice_cdr"},
-        per_contract_default=True,
-        provider="aws",
-    )
+@pytest.mark.parametrize("env", [None, "prod"], ids=["host-call", "child-apply-with-env"])
+def test_parse_backend_keeps_the_call_shape_a_host_asserts(env):
+    """A host's call: an explicit key, ``per_contract_default`` and ``provider``, no
+    environment. The apply it starts names one, and the key it was given stays as it is."""
+    spec = "s3://acme-state/fluid/org-a/bronze.telco.voice_cdr/aws/terraform.tfstate"
+    spec += "?region=eu-west-1"
+    contract = {"id": "bronze.telco.voice_cdr"}
+    named = {} if env is None else {"env": env}
+    block = parse_backend(spec, contract, per_contract_default=True, provider="aws", **named)
     assert block == {
         "s3": {
             "bucket": "acme-state",
@@ -138,6 +250,114 @@ def test_parse_backend_keeps_the_call_shape_a_host_asserts():
             "region": "eu-west-1",
         }
     }
+    # Nothing to move or to ask about: the key never changes with the environment.
+    old = envless_default_backend(
+        spec, contract, per_contract_default=True, provider="aws", env=env or "prod"
+    )
+    assert old is None
+
+
+# --- the refusals of the shared state ----------------------------------------
+
+_SHARED_STATE = {"s3": {"bucket": "ci-state", "key": "fluid/terraform.tfstate"}}
+_DEV_STATE = {"s3": {"bucket": "ci-state", "key": f"fluid/{_CID}/aws/dev/terraform.tfstate"}}
+_ANSWER = "fluid plan <contract> --tofu --env dev --state-backend <the same> --state-owner-env"
+_WAYS_OUT = [
+    f"If none of it is dev's, run: {_ANSWER} default (leaves it untouched and starts dev empty).",
+    "If it is dev's but the contract changed since it was last applied, check out the version "
+    f"applied last, run: {_ANSWER} dev (copies it), then apply the new version.",
+    f"If it belongs to another environment, run: {_ANSWER} <another environment> "
+    "(leaves it untouched and starts dev empty).",
+    f"If only part of it is dev's, move that part to s3://ci-state/fluid/{_CID}/aws/dev/"
+    "terraform.tfstate yourself (`tofu state pull`, `tofu state mv -state-out`, `tofu state "
+    "push`), then run this again.",
+]
+
+
+def _dev_refusal(tmp_path: Path, error: mig.StateMigrationError) -> CLIError:
+    target = StateTarget(
+        workdir=tmp_path,
+        backend=_DEV_STATE,
+        origin="--state-backend",
+        env="dev",
+        old_backends=(_SHARED_STATE,),
+        shared_backend=_SHARED_STATE,
+    )
+    return _env_state_error(error, target, "apply")
+
+
+def _found() -> mig.StateReconciliation:
+    return mig.StateReconciliation(mig.NOTHING, _SHARED_STATE, _DEV_STATE, env="dev")
+
+
+def test_the_undeclared_refusal_gives_counts_and_both_ways_out(tmp_path):
+    refused = _dev_refusal(tmp_path, mig._shared_undeclared(_found(), 2, 1))
+    assert refused.event == "state_env_shared_undeclared"
+    assert refused.context["error"] == (
+        "s3://ci-state/fluid/terraform.tfstate, which every contract without a packaging block "
+        "shares, holds 2 resource(s) this contract does not declare for --env dev (another "
+        "contract's, another environment's, or ones it removed) and 1 resource(s) that a plan of "
+        f"this contract would replace. Copied to s3://ci-state/fluid/{_CID}/aws/dev/"
+        "terraform.tfstate, the next apply of --env dev would destroy them, so nothing was moved "
+        "and nothing was planned."
+    )
+    assert (refused.context["undeclared"], refused.context["replaced"]) == (2, 1)
+    assert refused.suggestions == _WAYS_OUT
+
+
+def test_the_unchecked_refusal_names_why_and_both_ways_out(tmp_path):
+    why = "the read-only `tofu plan` exited 1"
+    refused = _dev_refusal(tmp_path, mig._shared_unchecked(_found(), why))
+    assert refused.event == "state_env_shared_unchecked"
+    assert refused.context["error"] == (
+        "s3://ci-state/fluid/terraform.tfstate, which every contract without a packaging block "
+        "shares, could not be checked for resources this contract does not declare, so nothing "
+        f"was moved to s3://ci-state/fluid/{_CID}/aws/dev/terraform.tfstate and nothing was "
+        f"planned: {why}"
+    )
+    assert refused.suggestions == [
+        f"To see what tofu says, copy {tmp_path / 'main.tf.json'} into an empty directory, point "
+        "its backend at s3://ci-state/fluid/terraform.tfstate, and run `tofu init` and `tofu "
+        "plan -refresh=false -lock=false` there.",
+        *_WAYS_OUT,
+    ]
+
+
+@pytest.mark.parametrize("code", ["state_migration_ambiguous", "state_migration_probe_failed"])
+def test_a_shared_state_that_cannot_be_read_or_told_offers_to_leave_it(tmp_path, code):
+    refused = _dev_refusal(tmp_path, mig.StateMigrationError(code, "cannot tell"))
+    assert refused.suggestions == [
+        "If s3://ci-state/fluid/terraform.tfstate, which every contract without a packaging "
+        f"block shares, is not this contract's, run: {_ANSWER} default (leaves it untouched and "
+        "starts dev empty)."
+    ]
+
+
+def test_an_encrypted_run_over_a_plaintext_shared_state_offers_to_leave_it(tmp_path):
+    # OpenTofu's own words for a plaintext state read under an encryption setting.
+    failure = "`tofu state pull` failed: encountered unencrypted payload without a method"
+    refused = _dev_refusal(
+        tmp_path, mig.StateMigrationError("state_migration_probe_failed", failure)
+    )
+    assert refused.event == "opentofu_state_not_encrypted"
+    assert refused.suggestions[-1].endswith(
+        f"run: {_ANSWER} default (leaves it untouched and starts dev empty)."
+    )
+
+
+def test_the_question_about_the_shared_state_offers_default_first(tmp_path):
+    found = replace(_found(), resources=3)
+    refused = _dev_refusal(tmp_path, mig._owner_unknown(found, "aws", [], [], shared=True))
+    assert refused.context["error"].endswith(
+        "s3://ci-state/fluid/terraform.tfstate holds the state of every contract without a "
+        "packaging block, so it may be another contract's: for a contract that never wrote "
+        "there, the usual answer is default, which leaves it."
+    )
+    assert refused.suggestions[1] == (
+        f"If this contract never wrote there, the usual answer is default: {_ANSWER} default "
+        "(leaves it untouched and starts dev empty). A copy is refused unless a plan of this "
+        "contract against it destroys nothing."
+    )
 
 
 # --- the name -------------------------------------------------------------

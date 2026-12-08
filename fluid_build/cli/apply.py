@@ -895,9 +895,9 @@ def register(subparsers: argparse._SubParsersAction):
         # Three lines, paid for by one off --mode: ``fluid apply --help`` stays
         # at main's 96 lines, which FLUID_LOG_LEVEL=DEBUG takes to the cap of
         # 100 (tests/test_cli_help_style.py).
-        help="OpenTofu remote state (s3://bucket/key or gcs://bucket/prefix). "
-        "Default $FLUID_STATE_BACKEND (bucket only: keys per contract, fluid/<id>/, "
-        'unlike the flag), else local; "" forces local.',
+        help="Remote state (s3://bucket/key or gcs://bucket/prefix). "
+        "Default $FLUID_STATE_BACKEND (bucket only: keys per contract, fluid/<id>/; "
+        'the flag too with --env), else local; "" forces local.',
     )
     # Once per state, after FLUID_STATE_ENCRYPTION is first set: the run reads the
     # plaintext state and writes it back encrypted (iac/encryption.py). Hidden, as

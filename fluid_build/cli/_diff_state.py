@@ -162,14 +162,23 @@ def _read_refusal(exc: CLIError, target: Any) -> str:
     capped and the apply prints the full one."""
     if exc.event != "state_env_owner_unknown":
         return _cli_error_text(exc)
+    from fluid_build.iac.backend import backend_location
+
+    from ._apply_opentofu_engine import _owner_command
+
     context = exc.context or {}
     alike = context.get("alike") or []
     evidence = f" {', '.join(alike)} holds the same objects." if alike else ""
+    shared = target.shared_backend
+    if shared and context.get("old") == backend_location(shared):
+        evidence += (
+            " Every contract without a packaging block keeps state there: answer default if "
+            "this one never did."
+        )
     return (
         f"--env {target.env} holds no state, and state kept without an environment at "
         f"{context.get('old')} does not say which environment it belongs to.{evidence} Answer "
-        f"once with `fluid plan <contract> --tofu --env {target.env} --state-owner-env "
-        "<environment or default>`, then run this again."
+        f"once with `{_owner_command(target)} <environment or default>`, then run this again."
     )
 
 
