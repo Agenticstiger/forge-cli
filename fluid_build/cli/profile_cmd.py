@@ -392,6 +392,33 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
             "with a private release, whose output must not follow the row count"
         ),
     )
+    _add_tier_options(p)
+    p.add_argument("--env", help="environment overlay to apply to the contract first")
+    p.add_argument(
+        "--allow-non-dp-release",
+        action="store_true",
+        help=(
+            "write the output-checked profile, which holds no differential privacy guarantee; "
+            "without it, a profile is a private release (--privacy-unit) and a call without "
+            "one is refused before any record is read. Not with the private release's flags. "
+            "A contract with a privacy block must also permit it with formalDpRequired: false"
+        ),
+    )
+    from fluid_build.cli import _profile_release
+
+    _profile_release.add_flags(p)
+    p.set_defaults(func=run)
+
+
+#: The profile document's grid bounds, repeated from ``profiler/document.py`` so
+#: that registering the command imports nothing but the standard library;
+#: ``tests/profiler/test_cli_profile.py`` keeps the two equal.
+_DEFAULT_FRACTIONAL_BITS = 16
+_MAX_FRACTIONAL_BITS = 128
+
+
+def _add_tier_options(p: argparse.ArgumentParser) -> None:
+    """The options that release the profile at a tier: ``--tier`` and ``--review-out``."""
     p.add_argument(
         "--tier",
         type=_tier,
@@ -429,28 +456,6 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
             "for a transform), and not the private release's flags"
         ),
     )
-    p.add_argument("--env", help="environment overlay to apply to the contract first")
-    p.add_argument(
-        "--allow-non-dp-release",
-        action="store_true",
-        help=(
-            "write the output-checked profile, which holds no differential privacy guarantee; "
-            "without it, a profile is a private release (--privacy-unit) and a call without "
-            "one is refused before any record is read. Not with the private release's flags. "
-            "A contract with a privacy block must also permit it with formalDpRequired: false"
-        ),
-    )
-    from fluid_build.cli import _profile_release
-
-    _profile_release.add_flags(p)
-    p.set_defaults(func=run)
-
-
-#: The profile document's grid bounds, repeated from ``profiler/document.py`` so
-#: that registering the command imports nothing but the standard library;
-#: ``tests/profiler/test_cli_profile.py`` keeps the two equal.
-_DEFAULT_FRACTIONAL_BITS = 16
-_MAX_FRACTIONAL_BITS = 128
 
 
 def _fractional_bits(text: str) -> int:
@@ -661,7 +666,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build._console import cprint_literal
     from fluid_build._contract_loader import load_contract_with_overlay
     from fluid_build.cli.security import validate_cli_path
-    from fluid_build.profiler import _stats, bundle, confidentiality, runner, sources
+    from fluid_build.profiler import _stats, bundle, runner, sources
     from fluid_build.profiler import request as asked_for
     from fluid_build.profiler.document import DocumentError
 
@@ -707,14 +712,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             exposes = _request_sources(contract, asked, args.source, args.table)
         else:
             exposes = _expose_sources(contract, args.expose_id, args.source, args.table)
-        release = _release(getattr(args, "tier", None))
-        if asked is not None:
-            try:
-                release = confidentiality.effective_release(release, asked)
-            except confidentiality.ConfidentialityError as exc:
-                raise runner.ProfileError(
-                    exc.event, str(exc), {"read": "nothing: no record was read"}
-                ) from None
+        release = _release(getattr(args, "tier", None), asked)
         out = _out_path(
             args.out, _document_name(contract, exposes), [each.source for each in exposes]
         )
@@ -743,12 +741,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             release=release,
         )
         write_started = time.perf_counter()
-        if review_out is not None:
-            _refuse_review_is_the_profile(review_out, out)
-        _write(out, result.canonical)
-        if review_out is not None:
-            _refuse_review_is_the_profile(review_out, out)
-            _write_review(review_out, result)
+        _write_profile(out, review_out, result)
         _stamp_timings(timings, started, write_started)
     except (
         runner.ProfileError,
@@ -769,30 +762,52 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
+    _report_review(cprint_literal, review_out)
+    _report_timings(cprint_literal, result, timings)
+    return 0
+
+
+def _write_profile(out: Path, review_out: Optional[Path], result: Any) -> None:
+    """Write the profile, and beside it a distorted profile's review file.
+
+    The review file is refused again, before each write, when it names the profile's own.
+    """
+    if review_out is not None:
+        _refuse_review_is_the_profile(review_out, out)
+    _write(out, result.canonical)
+    if review_out is not None:
+        _refuse_review_is_the_profile(review_out, out)
+        _write_review(review_out, result)
+
+
+def _report_review(cprint_literal: Any, review_out: Optional[Path]) -> None:
+    """Say where the inside-only review file is, and that it is not to be shared."""
     if review_out is not None:
         cprint_literal(
             f"Inside-only review: {review_out}. It holds how far the released figures lie from "
             "the measured ones, for you alone: never share or ship it.",
             soft_wrap=True,
         )
-    _report_timings(cprint_literal, result, timings)
-    return 0
 
 
 def _refuse_review_is_the_profile(review: Path, out: Path) -> None:
     """Refuse again, just before a file is written, a review file that names the profile's own."""
-    from fluid_build.profiler.runner import ProfileError
-
     try:
         same = _one_file(review, out)
     except OSError:
         same = False
     if same:
-        raise ProfileError(
-            "profile_review_is_the_profile",
-            "the review file and the profile are one file",
-            {"next": "name another file with --review-out"},
-        )
+        raise _review_is_the_profile()
+
+
+def _review_is_the_profile() -> Any:
+    from fluid_build.profiler.runner import ProfileError
+
+    return ProfileError(
+        "profile_review_is_the_profile",
+        "the review file and the profile are one file",
+        {"next": "name another file with --review-out"},
+    )
 
 
 def _review_path(
@@ -825,11 +840,7 @@ def _review_path(
                 {"next": "remove the link, or name another file with --review-out"},
             )
         if _one_file(unresolved, out):
-            raise ProfileError(
-                "profile_review_is_the_profile",
-                "the review file and the profile are one file",
-                {"next": "name another file with --review-out"},
-            )
+            raise _review_is_the_profile()
         _refuse_a_source(unresolved, given_sources)
         _check_path_as_written(target, unresolved)
     except OSError as exc:
@@ -897,16 +908,29 @@ def _write_review(path: Path, result: Any) -> None:
     _write(path, distorted.review(result.digest, result.distances))
 
 
-def _release(tier: Optional[Tuple[str, ...]]) -> Any:
-    """The release ``--tier`` asks for, or ``None`` without it (no block, bytes as before)."""
-    if tier is None:
-        return None
-    from fluid_build.profiler import confidentiality
+def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:
+    """The release ``--tier`` asks for, held at least to what the request *asked* names.
 
-    return confidentiality.Release(
-        tiers=tier,
-        coarsening=confidentiality.DEFAULT_COARSENING if "coarse" in tier else None,
+    ``None`` without either (no block, bytes as before). A ``--tier`` weaker than the request is
+    refused before any record is read.
+    """
+    from fluid_build.profiler import confidentiality
+    from fluid_build.profiler.runner import ProfileError
+
+    release = (
+        None
+        if tier is None
+        else confidentiality.Release(
+            tiers=tier,
+            coarsening=confidentiality.DEFAULT_COARSENING if "coarse" in tier else None,
+        )
     )
+    if asked is None:
+        return release
+    try:
+        return confidentiality.effective_release(release, asked)
+    except confidentiality.ConfidentialityError as exc:
+        raise ProfileError(exc.event, str(exc), {"read": "nothing: no record was read"}) from None
 
 
 def _request_sources(

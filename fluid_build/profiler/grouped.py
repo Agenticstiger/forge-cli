@@ -200,9 +200,9 @@ def pair_statistics(
     for position, first in enumerate(used):
         for second in used[position + 1 :]:
             what = f"{first} grouped by {second} of {table.expose_id}"
-            reason = _pair_unavailable(first, second, domains, held, structures, withheld)
-            if reason is None and second in sensitive:
-                reason = COARSE_JOINT if first in sensitive else COARSE_GROUPED
+            reason = _pair_unavailable(
+                first, second, domains, held, structures, withheld
+            ) or _coarse_pair(first, second, sensitive)
             if reason is not None:
                 left_out.append((what, reason))
                 continue
@@ -242,6 +242,16 @@ def not_read(name: str, withheld: Optional[Mapping[str, str]] = None) -> str:
     if withheld and name in withheld:
         return withheld[name]
     return _NOT_READ
+
+
+def _coarse_pair(first: str, second: str, sensitive: FrozenSet[str]) -> Optional[str]:
+    """Why a coarse profile forms no histogram of *first* grouped by *second*, or ``None``.
+
+    A grouping by a sensitive column is no grouping: each group's size counts that column.
+    """
+    if second not in sensitive:
+        return None
+    return COARSE_JOINT if first in sensitive else COARSE_GROUPED
 
 
 def _pair_unavailable(
