@@ -40,6 +40,21 @@ apply`` always does. The shared legacy key ``fluid/terraform.tfstate`` is
 unchanged, and so is an explicit key in the spec. State the previous default
 wrote is moved by :mod:`fluid_build.iac.state_migration`, with OpenTofu's own
 ``init -migrate-state``; :func:`legacy_default_backend` names where it was.
+
+**The environment is part of the default key.** One contract applied with
+``--env dev`` and ``--env prod`` is one id and one provider, so a key made of
+those two put both applies in one state: the second plan read the first one's
+resources as its own, updated its job in place and removed what its own module
+did not declare. A run that names an environment now keeps
+``fluid/<id>/<provider>/<env>/terraform.tfstate`` (the GCS prefix
+``fluid/<id>/<provider>/<env>``), and its workdir is the environment's own
+(``fluid apply``). A run without one keeps today's key byte for byte, so does
+the shared legacy key, and so does an explicit key or prefix: the environment
+joins only the per-contract default, as the provider does. Which environment
+state kept before this owned is not recorded in it, so
+:mod:`fluid_build.iac.state_migration` asks the operator instead of guessing.
+The segment is held to :func:`state_env`, the grammar ``fluid publish --env``
+already enforces (``_env_names``), so every environment a pipeline runs fits.
 """
 
 from __future__ import annotations
@@ -47,6 +62,8 @@ from __future__ import annotations
 import os
 import re
 from typing import Any, Dict, Mapping, Optional, Tuple
+
+from fluid_build._env_names import ENV_NAME_RE, ENV_NAME_RULE
 
 from .naming import safe_ident
 from .packaging import LEGACY, PackagingError, resolve_packaging
@@ -77,6 +94,14 @@ _S3_REGION_TAIL_RE = re.compile(r"\?region=([a-z]{2}(?:-[a-z]+)+-[0-9]{1,2})$")
 #: ``databricks``, ...) and nothing that could add a path segment or a control
 #: character to the key.
 _PROVIDER_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+#: Environment names a state location refuses on top of the ``fluid publish --env``
+#: grammar. ``default`` would read like "no environment" and is not it (a run without
+#: one keeps the key it always had); the others are files an apply keeps in the workdir
+#: (``main.tf.json``, the saved plan ``tfplan``, ``terraform.tfstate`` and its
+#: siblings), which the environment's directory beside them must not collide with.
+_RESERVED_ENVS = frozenset({"default", "tfplan", "main.tf.json"})
+_RESERVED_ENV_PREFIX = "terraform."
 
 #: Environment variable ``fluid apply`` reads for the state backend when
 #: ``--state-backend`` is not on the command line. A CI job sets it once so
@@ -116,6 +141,7 @@ def default_state_key(
     *,
     per_contract: bool = False,
     provider: Optional[str] = None,
+    env: Optional[str] = None,
 ) -> str:
     """The default state key for ``contract`` — legacy unless packaging is declared.
 
@@ -128,6 +154,13 @@ def default_state_key(
     same contract applied to two clouds keeps two states (see the module
     docstring). The legacy shared key never takes it. A provider name outside
     ``[a-z][a-z0-9_-]*`` is a ``ValueError``.
+
+    ``env`` (the environment the apply is for) adds one more segment after the
+    provider, ``fluid/<id>/<provider>/<env>/terraform.tfstate``, so one contract
+    applied to two environments keeps two states. Like the provider it joins
+    only the per-contract keys, never the shared legacy key. A name
+    :func:`state_env` refuses, or an ``env`` without a ``provider``, is a
+    ``ValueError``.
 
     ``per_contract=True`` (the spec came from :data:`STATE_BACKEND_ENV`; see
     the module docstring) skips the packaging test and keys every contract by
@@ -145,6 +178,12 @@ def default_state_key(
     if contract is None:
         return LEGACY_STATE_KEY
     segment = "" if provider is None else f"{_state_provider(provider)}/"
+    if env is not None:
+        if provider is None:
+            raise ValueError(
+                "an environment keeps its state under a provider: pass the provider with the env"
+            )
+        segment += f"{state_env(env)}/"
     if per_contract:
         return f"fluid/{_state_id(contract)}/{segment}terraform.tfstate"
     try:
@@ -167,6 +206,29 @@ def _state_provider(provider: str) -> str:
     )
 
 
+def state_env(env: str) -> str:
+    """``env``, once it is proven to be one safe segment of a state location.
+
+    The grammar ``fluid publish --env`` enforces (:data:`ENV_NAME_RE`: letters,
+    digits, ``.``, ``_`` and ``-``, at most 64 characters, starting with a letter or
+    digit, so no ``.`` or ``..`` segment, no separator, no control character), and not
+    one of the names ``_RESERVED_ENVS`` holds back, compared without case because a
+    case-insensitive disk would put ``TFPLAN`` and ``tfplan`` in one place. A name
+    that fails is refused with the rule, never sanitised: two environments folded to
+    one segment would share a state again. The loader accepts any one path component,
+    so a name such as ``prod+eu`` that loads still fails here.
+    """
+    if isinstance(env, str) and ENV_NAME_RE.fullmatch(env):
+        lowered = env.lower()
+        if lowered not in _RESERVED_ENVS and not lowered.startswith(_RESERVED_ENV_PREFIX):
+            return env
+    raise ValueError(
+        f"environment {env!r} cannot name a state location: state is kept per environment, "
+        f"so {ENV_NAME_RULE}; the name may not be 'default', 'tfplan' or 'main.tf.json', "
+        f"or start with '{_RESERVED_ENV_PREFIX}'"
+    )
+
+
 def _state_id(contract: Mapping[str, Any]) -> str:
     """The contract id, verbatim, once it is proven to fit a state key."""
     raw = contract.get("id")
@@ -186,6 +248,7 @@ def parse_backend(
     *,
     per_contract_default: bool = False,
     provider: Optional[str] = None,
+    env: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Parse a backend spec into a ``terraform.backend`` block.
 
@@ -205,6 +268,8 @@ def parse_backend(
     (``fluid apply`` sets it for a spec from :data:`STATE_BACKEND_ENV`).
     ``provider`` puts the provider into every per-contract default (see
     :func:`default_state_key`); an explicit key or prefix is never changed.
+    ``env`` does the same for the environment the apply is for (``fluid/<id>/<provider>/<env>/``);
+    it is optional, so a caller that names none gets the key it always got.
 
     The backend block carries no credentials — ``tofu`` reads those from
     the environment (``AWS_*`` / ``GOOGLE_*``). A bucket name holding
@@ -227,7 +292,9 @@ def parse_backend(
         _check_bucket(bucket, "s3")
         _check_path(key, "s3", "key")
         if not key:
-            key = default_state_key(contract, per_contract=per_contract_default, provider=provider)
+            key = default_state_key(
+                contract, per_contract=per_contract_default, provider=provider, env=env
+            )
         s3: Dict[str, Any] = {"bucket": bucket, "key": key}
         if region:
             s3["region"] = region
@@ -246,7 +313,7 @@ def parse_backend(
             # both backends isolate identically. Legacy contracts emit no
             # prefix at all, exactly as before.
             default = default_state_key(
-                contract, per_contract=per_contract_default, provider=provider
+                contract, per_contract=per_contract_default, provider=provider, env=env
             )
             prefix = default.rsplit("/", 1)[0] if default != LEGACY_STATE_KEY else ""
         if prefix:

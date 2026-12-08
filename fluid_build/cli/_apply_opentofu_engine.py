@@ -41,6 +41,7 @@ from fluid_build.iac.backend import (
     legacy_default_backend,
     parse_backend,
     resolve_state_backend_spec,
+    state_env,
 )
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.credentials import backend_clouds, build_tofu_env, credential_report
@@ -1617,18 +1618,25 @@ def _enforce_after_failed_apply(plugin: Any, contract: Mapping[str, Any]) -> Non
         cprint(f"  access enforcement after the failed apply could not run: {type(exc).__name__}")
 
 
-def _applied_env(args) -> Optional[str]:
-    """The overlay env this apply is for: ``--env``, else the bundle's own (``--bundle``, a
-    bundle given as the contract, or the one found beside the plan)."""
-    env = getattr(args, "env", None)
-    if env:
-        return str(env)
+def _bundle_of(args) -> Optional[str]:
+    """The bundle a run takes its environment from: ``--bundle`` (the one found beside a
+    plan), else the contract when it is a bundle, else ``None``."""
     bundle = getattr(args, "bundle", None)
     if not bundle:
         from fluid_build.forge.core.plan_digest import is_bundle_path
 
         contract = getattr(args, "contract", None)
         bundle = contract if contract and is_bundle_path(str(contract)) else None
+    return str(bundle) if bundle else None
+
+
+def _applied_env(args) -> Optional[str]:
+    """The overlay env this apply is for: ``--env``, else the bundle's own (``--bundle``, a
+    bundle given as the contract, or the one found beside the plan)."""
+    env = getattr(args, "env", None)
+    if env:
+        return str(env)
+    bundle = _bundle_of(args)
     if not bundle:
         return None
     try:
@@ -1638,6 +1646,58 @@ def _applied_env(args) -> Optional[str]:
     except Exception:  # noqa: BLE001 - the env is a report field, not a gate
         return None
     return str(source["env"]) if source.get("env") else None
+
+
+def _state_env(args) -> Optional[str]:
+    """The environment that keys this run's state: ``--env``, else the one the bundle was
+    built for, else ``None`` (the state a run without an environment has always had).
+
+    :func:`_applied_env` reads the same two places for the run report and the credential
+    scope, where a bundle it cannot read just means "no environment". State is a gate: that
+    read error here would key the run under no environment and plan against another
+    environment's resources, so it refuses (``apply_state_env_unreadable``) before anything
+    is initialised, as does a name that cannot be one segment of a state location
+    (``apply_state_env_invalid``, :func:`fluid_build.iac.backend.state_env`).
+    """
+    env = getattr(args, "env", None)
+    where = "--env"
+    if not env:
+        bundle = _bundle_of(args)
+        if not bundle:
+            return None
+        try:
+            from fluid_build.forge.core.bundle import read_bundle_source
+
+            source = read_bundle_source(Path(bundle)) or {}
+        except Exception as exc:  # noqa: BLE001 - refused below, never read as "no environment"
+            err = CLIError(
+                1,
+                "apply_state_env_unreadable",
+                {
+                    "error": f"the bundle {bundle!r} could not be read for the environment it "
+                    f"was built for ({type(exc).__name__}), and state is kept per environment. "
+                    "Nothing was initialised."
+                },
+            )
+            err.suggestions = [
+                "Rebuild it with `fluid bundle <contract> --env <env> --format tgz`, "
+                "or pass --env."
+            ]
+            raise err from None
+        env = source.get("env")
+        if not env:
+            return None
+        where = "the bundle's environment"
+    try:
+        return state_env(str(env))
+    except ValueError as exc:
+        err = CLIError(
+            1,
+            "apply_state_env_invalid",
+            {"error": f"{where}: {exc}. Nothing was initialised."},
+        )
+        err.suggestions = ["Rename the environment, in its overlay file and in --env."]
+        raise err from None
 
 
 def _module_addresses(module_text: str) -> List[str]:
@@ -1669,6 +1729,9 @@ class StateTarget:
     encryption: Optional[StateEncryption] = None
     #: ``--migrate-state-encryption``: this run reads plaintext state, writes it encrypted.
     migrate_encryption: bool = False
+    #: The environment whose state this is (``_state_env``), or ``None``: the run names none
+    #: and keeps the workdir and the key it always had.
+    env: Optional[str] = None
 
     @property
     def location(self) -> str:
@@ -1703,14 +1766,20 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     # The provider is part of every per-contract default key, so one contract
     # applied to aws and to gcp (``--env`` overlays) keeps two states: with
     # one, each cloud's plan read the other's resources as orphans to destroy.
+    #
+    # The environment (``--env``, else the bundle's) is part of the default key and of the
+    # workdir too: one contract applied with ``--env dev`` and ``--env prod`` keeps two
+    # states, where it kept one that the second apply planned against.
     backend_spec, backend_origin = resolve_state_backend_spec(getattr(args, "state_backend", None))
     per_contract = backend_origin == STATE_BACKEND_ENV
+    env = _state_env(args)
     try:
         backend = parse_backend(
             backend_spec,
             contract,
             per_contract_default=per_contract,
             provider=provider,
+            env=env,
         )
         legacy = legacy_default_backend(
             backend_spec, contract, per_contract_default=per_contract, provider=provider
@@ -1721,9 +1790,16 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
             "apply_state_backend_invalid",
             {"source": backend_origin, "error": str(exc)},
         )
+    if env is not None:
+        # Where an older release kept state without the environment is not this key's
+        # source by default: whose state it is, one environment's or another's, is not
+        # recorded in it, so a move belongs to the operator's answer
+        # (``iac.state_migration``), never to a copy that assumes one.
+        legacy = None
     # Per-contract workdir + state: each contract owns an isolated ``tofu``
     # state, so applying contract B never plans to destroy contract A's
-    # resources (they share the provider but not the state).
+    # resources (they share the provider but not the state). An environment owns its
+    # own directory inside the contract's, for the same reason.
     workdir = (
         Path(getattr(args, "workspace_dir", None) or ".")
         / ".fluid"
@@ -1731,6 +1807,8 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         / provider
         / safe_ident(contract.get("id") or "contract")
     )
+    if env is not None:
+        workdir = workdir / env
     encryption, migrate = _state_encryption(args)
     return StateTarget(
         workdir=workdir,
@@ -1739,6 +1817,7 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         legacy_backend=legacy,
         encryption=encryption,
         migrate_encryption=migrate,
+        env=env,
     )
 
 
