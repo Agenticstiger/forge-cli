@@ -101,6 +101,39 @@ def write(tmp_path: Path, data: Optional[List[Dict[str, Any]]] = None) -> str:
     return str(path)
 
 
+def workspace(
+    directory: Path,
+    monkeypatch: Any,
+    built: Dict[str, Any],
+    data: Optional[List[Dict[str, Any]]] = None,
+) -> Path:
+    """*directory* made the working directory, holding the contract *built* and the dues."""
+    import yaml
+
+    directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(directory)
+    (directory / "contract.fluid.yaml").write_text(yaml.safe_dump(built), encoding="utf-8")
+    write(directory, data)
+    return directory
+
+
+def run_profile(*args: str, request: Optional[str] = None) -> Any:
+    """``fluid profile`` of the contract and the dues of :func:`workspace`: its exit code."""
+    from fluid_build.cli import main
+
+    return main(
+        [
+            "profile",
+            "--allow-non-dp-release",
+            "contract.fluid.yaml",
+            *(() if request is None else ("--request", request)),
+            "--source",
+            "dues.ndjson",
+            *args,
+        ]
+    )
+
+
 def profile(
     built: Dict[str, Any], source: str, *, release: Any = None, **options: Any
 ) -> ProfileResult:

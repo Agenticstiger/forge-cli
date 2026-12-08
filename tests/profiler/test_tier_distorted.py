@@ -106,14 +106,6 @@ def resolve(node, at):
     return node
 
 
-@pytest.fixture
-def no_reading(monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("a record was read")
-
-    monkeypatch.setattr(sources, "read_columns", refuse)
-
-
 # -- refused before any record is read -----------------------------------------------------------
 
 
@@ -883,25 +875,10 @@ def test_no_secret_or_parameter_is_logged_or_named_in_a_message(tmp_path, caplog
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    import yaml
-
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(contract()), encoding="utf-8")
-    _gym.write(tmp_path, rows())
-    return tmp_path
+    return _gym.workspace(tmp_path, monkeypatch, contract(), rows())
 
 
-def _run(*args):
-    return main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--source",
-            "dues.ndjson",
-            *args,
-        ]
-    )
+_run = _gym.run_profile
 
 
 def test_the_command_writes_the_profile_and_a_review_file_beside_it(workspace):

@@ -18,7 +18,6 @@ from tests.profiler import _gym
 from tests.profiler.test_tier_distorted import (
     DISTORTED,
     contract,
-    no_reading,
     rows,
     secret,
 )  # noqa: F401

@@ -307,25 +307,10 @@ def test_a_coarse_profile_beside_a_bundle_is_refused_before_any_record_is_read(t
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    import yaml
-
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(_gym.contract()), encoding="utf-8")
-    _gym.write(tmp_path)
-    return tmp_path
+    return _gym.workspace(tmp_path, monkeypatch, _gym.contract())
 
 
-def _run(*args):
-    return main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--source",
-            "dues.ndjson",
-            *args,
-        ]
-    )
+_run = _gym.run_profile
 
 
 def test_the_command_writes_the_block_with_tier_full_and_none_without(workspace):

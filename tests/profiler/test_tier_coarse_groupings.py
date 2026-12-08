@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 import pytest
 
 from fluid_build.profiler import confidentiality as conf
-from fluid_build.profiler import grouped, sources
+from fluid_build.profiler import grouped
 from fluid_build.profiler import request as asked_for
 from fluid_build.profiler._stats import load_backend
 from fluid_build.profiler.runner import ProfileError
@@ -37,14 +37,6 @@ COLUMNS: Dict[str, Any] = {
     "club": {"domain": "category", "statistics": ["levelHistogram/1"]},
     "region": {"domain": "category", "statistics": ["levelHistogram/1"]},
 }
-
-
-@pytest.fixture
-def no_reading(monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("a record was read")
-
-    monkeypatch.setattr(sources, "read_columns", refuse)
 
 
 def _request(sql: str, by: Optional[str] = None, **more: Any):

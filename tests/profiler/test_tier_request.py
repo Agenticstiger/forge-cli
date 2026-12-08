@@ -19,9 +19,8 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from fluid_build.cli import main
 from fluid_build.profiler import confidentiality as conf
-from fluid_build.profiler import document, sources
+from fluid_build.profiler import document
 from fluid_build.profiler import request as asked_for
 from fluid_build.profiler._stats import Request, RequestFact, load_backend
 from fluid_build.profiler.runner import ProfileError
@@ -59,14 +58,6 @@ COLUMNS: Dict[str, Any] = {
 @pytest.fixture(autouse=True)
 def secret(monkeypatch):
     monkeypatch.setenv("FLUID_DISTORTION_SECRET", SECRET)
-
-
-@pytest.fixture
-def no_reading(monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("a record was read")
-
-    monkeypatch.setattr(sources, "read_columns", refuse)
 
 
 def request_document(url: str = URL_1_5_0, **more: Any) -> Dict[str, Any]:
@@ -520,29 +511,11 @@ def test_a_private_release_refuses_a_request_that_names_a_tier():
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    import yaml
-
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "contract.fluid.yaml").write_text(
-        yaml.safe_dump(distorted_contract()), encoding="utf-8"
-    )
-    _gym.write(tmp_path, distorted_rows())
-    return tmp_path
+    return _gym.workspace(tmp_path, monkeypatch, distorted_contract(), distorted_rows())
 
 
 def _run(request_file, *args):
-    return main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--request",
-            request_file,
-            "--source",
-            "dues.ndjson",
-            *args,
-        ]
-    )
+    return _gym.run_profile(*args, request=request_file)
 
 
 def _write_request(workspace, **more):

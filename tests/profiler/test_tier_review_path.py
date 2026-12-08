@@ -13,7 +13,6 @@ import json
 import unicodedata
 
 import pytest
-import yaml
 
 from fluid_build.cli import main
 from fluid_build.profiler import sources
@@ -25,12 +24,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.chdir(work)
-    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract()), encoding="utf-8")
-    _gym.write(work, rows())
-    return work
+    return _gym.workspace(tmp_path / "work", monkeypatch, contract(), rows())
 
 
 @pytest.fixture
@@ -47,17 +41,7 @@ def reads(monkeypatch):
     return found
 
 
-def _run(*args):
-    return main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--source",
-            "dues.ndjson",
-            *args,
-        ]
-    )
+_run = _gym.run_profile
 
 
 def _said(capsys):
