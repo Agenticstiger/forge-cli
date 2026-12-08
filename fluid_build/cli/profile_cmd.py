@@ -1023,17 +1023,9 @@ def _folded(path: str) -> str:
 def _write_review(path: Path, result: Any) -> None:
     """Write the owner-only review file: owner-only mode, atomically, never through a link."""
     from fluid_build.profiler import review
-    from fluid_build.profiler.runner import ProfileError
 
     assert result.distances is not None
-    try:
-        _write(path, review.build(result.digest, result.distances.by_at))
-    except ProfileError as exc:
-        raise ProfileError(
-            "profile_review_write_failed",
-            f"the profile was written and its review was not: {exc}",
-            {"written": "the profile only", "next": "name another file with --review-out"},
-        ) from None
+    _write(path, review.build(result.digest, result.distances.by_at))
 
 
 def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:

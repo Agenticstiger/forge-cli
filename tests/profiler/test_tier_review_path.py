@@ -284,20 +284,25 @@ def _renames_failing(monkeypatch, target_name, how):
     monkeypatch.setattr(profile_cmd.os, "replace", replace)
 
 
-def test_a_profile_write_that_fails_says_nothing_was_written_and_keeps_the_pair(
-    workspace, monkeypatch, capsys
-):
+def _no_space_for(monkeypatch, prefix):
+    """Make the write of a temporary file whose name starts with *prefix* fail: no space left."""
     import fluid_build.util.atomic_write as atomic
 
-    profile, review = _pair(workspace)
     real = atomic.atomic_write_bytes
 
     def failing(path, data, **kwargs):
-        if Path(path).name.startswith(".p.json."):
+        if Path(path).name.startswith(prefix):
             raise OSError(28, "No space left on device")
         real(path, data, **kwargs)
 
     monkeypatch.setattr(atomic, "atomic_write_bytes", failing)
+
+
+def test_a_profile_write_that_fails_says_nothing_was_written_and_keeps_the_pair(
+    workspace, monkeypatch, capsys
+):
+    profile, review = _pair(workspace)
+    _no_space_for(monkeypatch, ".p.json.")
     assert _run("--tier", "distorted", "--out", "p.json") == 1
     assert "profile_write_failed" in _said(capsys)
     assert profile.read_bytes() == b"old profile"
@@ -349,4 +354,16 @@ def test_an_interrupt_between_the_two_renames_says_which_file_was_written_and_wh
     assert "nothing" not in said
     assert profile.read_bytes() != b"old profile"
     assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob(".*.pending"))
+
+
+def test_a_review_that_cannot_be_written_says_nothing_was_written(workspace, monkeypatch, capsys):
+    _no_space_for(monkeypatch, ".p.inside-review.json.")
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    said = _said(capsys)
+    assert "profile_write_failed" in said
+    assert "written: nothing" in said
+    assert "the profile was written" not in said
+    assert not (workspace / "p.json").exists()
+    assert not (workspace / "p.inside-review.json").exists()
     assert not list(workspace.glob(".*.pending"))
