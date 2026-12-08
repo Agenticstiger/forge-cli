@@ -125,8 +125,8 @@ class TestReadSecret:
 
     def test_unset_variable_is_refused_naming_the_variable(self):
         with pytest.raises(k.DistortionSecretMissing) as err:
-            k.read_key(k.SecretSource(env="GYM_DISTORTION_SECRET"), environ={})
-        assert "GYM_DISTORTION_SECRET" in str(err.value)
+            k.read_key(k.SecretSource(env="FLUID_DISTORTION_GYM"), environ={})
+        assert "FLUID_DISTORTION_GYM" in str(err.value)
 
     def test_short_secret_is_refused_without_repeating_it(self):
         short = "too-short-secret-value"
@@ -160,19 +160,52 @@ class TestReadSecret:
 
         value = "register-me-" + "q" * 40
         k.read_key(
-            k.SecretSource(env="GYM_DISTORTION_SECRET"), environ={"GYM_DISTORTION_SECRET": value}
+            k.SecretSource(env="FLUID_DISTORTION_GYM"), environ={"FLUID_DISTORTION_GYM": value}
         )
         assert value not in sr.redact_known_values(f"leaked {value} here")
 
     def test_a_source_names_one_place(self):
         with pytest.raises(ValueError):
-            k.SecretSource(env="A_SECRET", keyring="entry")
+            k.SecretSource(env="FLUID_DISTORTION_A", keyring="distortion.a")
 
     def test_bad_variable_name_is_refused_without_echo(self):
         pasted = "not a name but a pasted secret value"
         with pytest.raises(k.DistortionError) as err:
             k.SecretSource(env=pasted)
         assert pasted not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AWS_SECRET_ACCESS_KEY",  # pragma: allowlist secret (a variable name)
+        "GYM_AMOUNT_SECRET",  # pragma: allowlist secret (a variable name)
+        "GITHUB_TOKEN",
+        "FLUID_DISTORTION_",
+        "FLUID_DISTORTION",
+        "FLUID_DISTORTIONX",
+        "FLUID_DISTORTION_" + "A" * 101,
+        "fluid_distortion_gym",
+    ],
+)
+def test_a_variable_outside_the_distortion_namespace_is_refused_without_echo(name):
+    """The operator's other credentials are not a distortion's to read: a contract that names
+    one would turn the output into a guessing oracle for it."""
+    with pytest.raises(k.DistortionError) as err:
+        k.SecretSource(env=name)
+    # One fixed text for every name: it holds no part of what was given.
+    assert str(err.value) == (
+        "the secret's environment variable must be named FLUID_DISTORTION_ followed by upper "
+        "case letters, digits and _ ([A-Z0-9_], 1 to 100 characters); the name given is not "
+        "repeated here"
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["FLUID_DISTORTION_SECRET", "FLUID_DISTORTION_GYM", "FLUID_DISTORTION_" + "A" * 100]
+)
+def test_a_variable_in_the_distortion_namespace_is_accepted(name):
+    assert k.SecretSource(env=name).env_name == name
 
 
 @pytest.mark.parametrize(

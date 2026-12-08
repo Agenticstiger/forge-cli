@@ -180,10 +180,12 @@ def test_scrypt_runs_once_for_each_distinct_secret_source(scrypt_calls) -> None:
     doc = copy.deepcopy(_world.contract())
     for rule in _gym.expose(doc, "dues")["policy"]["privacy"]["masking"]:
         if rule["column"] == "amount":
-            rule["params"] = {"secretEnv": "GYM_AMOUNT_SECRET"}  # pragma: allowlist secret
+            rule["params"] = {
+                "secretEnv": "FLUID_DISTORTION_GYM_AMOUNT"
+            }  # pragma: allowlist secret
     environ = {
         _keys.DEFAULT_SECRET_ENV: SECRET,
-        "GYM_AMOUNT_SECRET": "another-known-answer-secret-0123456789-abcdef",  # pragma: allowlist secret
+        "FLUID_DISTORTION_GYM_AMOUNT": "another-known-answer-secret-0123456789-abcdef",  # pragma: allowlist secret
     }
     plan = _apply.DistortionPlan.build(doc, environ=environ)
     assert plan is not None

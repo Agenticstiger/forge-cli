@@ -35,14 +35,43 @@ def test_a_distortion_rule_parses_and_is_not_a_string_strategy(strategy):
 
 
 def test_family_and_secret_params_are_read():
-    params = {"family": "money", "secretEnv": "GYM_SECRET"}  # pragma: allowlist secret
+    params = {"family": "money", "secretEnv": "FLUID_DISTORTION_GYM"}  # pragma: allowlist secret
     (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "scale", "params": params}))
-    assert (rule.family, rule.secret_env) == ("money", "GYM_SECRET")
+    assert (rule.family, rule.secret_env) == ("money", "FLUID_DISTORTION_GYM")
     assert rule.describe() == {
         "strategy": "scale",
         "family": "money",
-        "secretEnv": "GYM_SECRET",  # pragma: allowlist secret
+        "secretEnv": "FLUID_DISTORTION_GYM",  # pragma: allowlist secret
     }  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AWS_SECRET_ACCESS_KEY",  # pragma: allowlist secret (a variable name)
+        "GYM_AMOUNT_SECRET",  # pragma: allowlist secret (a variable name)
+        "GITHUB_TOKEN",
+        "FLUID_DISTORTION_",
+        "FLUID_PII_HASH_SECRET",
+        "FLUID_DISTORTION_" + "A" * 101,
+    ],
+)
+def test_a_secret_variable_outside_the_distortion_namespace_is_refused_by_field_only(name):
+    """A contract may not name the operator's other credentials; the refusal says which field
+    and never repeats the name."""
+    params = {"secretEnv": name}
+    with pytest.raises(m.MaskingPolicyError) as err:
+        m.masking_rules(_expose({"column": "amount", "strategy": "scale", "params": params}))
+    text = str(err.value)
+    assert "params.secretEnv" in text and "FLUID_DISTORTION_" in text
+    assert name not in text.replace("FLUID_DISTORTION_", "")
+
+
+@pytest.mark.parametrize("name", ["FLUID_DISTORTION_SECRET", "FLUID_DISTORTION_GYM"])
+def test_a_secret_variable_in_the_distortion_namespace_is_accepted(name):
+    params = {"secretEnv": name}
+    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
+    assert rule.secret_env == name
 
 
 def test_a_keyring_entry_is_read():
@@ -80,7 +109,10 @@ def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_by_name_only(e
 @pytest.mark.parametrize(
     "params",
     [
-        {"secretEnv": "A_B", "secretKeyring": "entry"},  # pragma: allowlist secret
+        {
+            "secretEnv": "FLUID_DISTORTION_B",
+            "secretKeyring": "distortion.entry",
+        },  # pragma: allowlist secret
         {"family": "1bad"},
         {"family": "x" * 64},
         {"secretEnv": "lower"},  # pragma: allowlist secret

@@ -47,6 +47,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The result of a one-column `anomaly_detection` rule now reports
     `rule_type: anomaly_detection` (it read `accuracy`).
 
+- **`params.secretEnv` of a `scale`, `shift` or `permute` rule names only a `FLUID_DISTORTION_` variable.**
+  The name must match `^FLUID_DISTORTION_[A-Z0-9_]{1,100}$`, as a keyring entry must start with
+  `distortion.`. The default `FLUID_DISTORTION_SECRET` still works. Any other name (an operator's
+  cloud key, a token) is refused in the schema (0.7.7 pattern and description), in `fluid validate`
+  and when a landing reads the rule, by field only: the name is never repeated. A contract
+  someone else wrote can no longer key a distortion on a credential in your environment.
+  - **Upgrade note.** A contract that names any other variable in `params.secretEnv` now fails
+    validation. Rename the variable to `FLUID_DISTORTION_<NAME>` in your environment and in the
+    contract, or use the default `FLUID_DISTORTION_SECRET` or a `distortion.` keyring entry.
+    The variable's name is not part of the key derivation (only the secret's bytes are), so
+    renaming it keeps the distorted values as they were. The renamed contract has another digest,
+    so a plan saved before the rename must be made again: `fluid apply` refuses it as a bundle
+    mismatch when the plan is bound to a bundle. This
+    closes the Known limit of 0.46.0 on `secretEnv`. `saltEnv` and `keyEnv` of the other masking
+    strategies are unchanged.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

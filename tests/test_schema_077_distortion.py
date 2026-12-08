@@ -34,8 +34,14 @@ def test_the_gym_contract_is_valid(manager):
 
 @pytest.mark.parametrize("strategy", ["scale", "shift", "permute"])
 def test_each_strategy_takes_a_family_and_a_secret_variable(manager, strategy):
-    params = {"family": "money_2", "secretEnv": "GYM_SECRET"}  # pragma: allowlist secret
+    params = {"family": "money_2", "secretEnv": "FLUID_DISTORTION_GYM"}  # pragma: allowlist secret
     rule = {"column": "amount", "strategy": strategy, "params": params}
+    assert _valid(manager, _rule(_gym.contract(), rule))
+
+
+def test_a_variable_in_the_distortion_namespace_is_accepted(manager):
+    params = {"secretEnv": "FLUID_DISTORTION_GYM"}  # pragma: allowlist secret
+    rule = {"column": "amount", "strategy": "scale", "params": params}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
@@ -51,6 +57,10 @@ def test_a_keyring_entry_is_accepted(manager):
         {"family": "1money"},
         {"family": "a" * 64},
         {"secretEnv": "lower"},  # pragma: allowlist secret
+        {"secretEnv": "AWS_SECRET_ACCESS_KEY"},  # pragma: allowlist secret
+        {"secretEnv": "GYM_AMOUNT_SECRET"},  # pragma: allowlist secret
+        {"secretEnv": "FLUID_DISTORTION_"},  # pragma: allowlist secret
+        {"secretEnv": "FLUID_DISTORTION_" + "A" * 101},  # pragma: allowlist secret
         {"secretKeyring": "a b"},  # pragma: allowlist secret
         {"secretKeyring": "snowflake.password"},  # pragma: allowlist secret
         {"secretKeyring": "gym-entry"},  # pragma: allowlist secret
@@ -82,6 +92,15 @@ def test_eight_contributor_columns_are_accepted(manager):
     doc = _gym.contract()
     _gym.expose(doc, "dues")["policy"]["privacy"]["contributorKey"] = [f"c{i}" for i in range(8)]
     assert _valid(manager, doc)
+
+
+def test_a_variable_name_outside_the_namespace_is_reported_at_the_field_and_not_echoed(manager):
+    name = "AWS_SECRET_ACCESS_KEY"  # pragma: allowlist secret (a variable name)
+    rule = {"column": "amount", "strategy": "scale", "params": {"secretEnv": name}}
+    result = manager.validate_contract(_rule(_gym.contract(), rule), offline_only=True)
+    assert not result.is_valid
+    text = " ".join(str(e) for e in result.errors) + " " + repr(result.errors)
+    assert "secretEnv" in text and name not in text
 
 
 @pytest.mark.parametrize(
