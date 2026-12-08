@@ -1142,7 +1142,7 @@ def test_the_review_path_is_checked_again_just_before_the_profile_is_written_aft
     def racing(path, data):
         real(path, data)
         # the profile path now names the review just written, as a link made in between would
-        if Path(path).name == "r.inside-review.json" and not (workspace / "p.json").exists():
+        if Path(path).name.endswith(".pending") and not (workspace / "p.json").exists():
             (workspace / "p.json").hardlink_to(path)
 
     monkeypatch.setattr(profile_cmd, "_write", racing)
@@ -1151,8 +1151,9 @@ def test_the_review_path_is_checked_again_just_before_the_profile_is_written_aft
     assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
     # the profile was never written over the file the link made: it is still the review's bytes
     assert "confidentiality" not in json.loads((workspace / "p.json").read_bytes())
-    # and the review that was taken back is gone from its own path
+    # and the review never reached its own path, nor is a temporary file left
     assert not (workspace / "r.inside-review.json").exists()
+    assert not [each for each in workspace.iterdir() if each.name.endswith(".pending")]
 
 
 def test_the_review_path_is_checked_again_just_before_the_profile_is_written(

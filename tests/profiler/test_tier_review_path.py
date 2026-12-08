@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -155,3 +156,174 @@ def test_a_profile_that_cannot_be_written_leaves_no_review_behind(workspace, cap
     assert _run("--tier", "distorted", "--out", "p.json") == 1
     assert not review.exists()
     assert "nothing" in _said(capsys)
+
+
+# -- the review and the profile are one unit: a failure leaves a previous pair as it was -------
+
+
+def _pair(workspace):
+    profile, review = workspace / "p.json", workspace / "p.inside-review.json"
+    profile.write_bytes(b"old profile")
+    review.write_bytes(b"old review")
+    return profile, review
+
+
+def test_a_rerun_whose_profile_write_fails_keeps_the_previous_pair(workspace, monkeypatch):
+    from fluid_build.cli import profile_cmd
+    from fluid_build.profiler.runner import ProfileError
+
+    profile, review = _pair(workspace)
+    real = profile_cmd._write
+
+    def failing(path, data):
+        if Path(path).name.startswith(".p.json."):
+            raise ProfileError("profile_write_failed", "no", {"written": "nothing"})
+        real(path, data)
+
+    monkeypatch.setattr(profile_cmd, "_write", failing)
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    assert profile.read_bytes() == b"old profile"
+    assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob("*.pending"))
+
+
+def test_an_interrupt_between_the_two_writes_leaves_no_review_without_a_profile(
+    workspace, monkeypatch
+):
+    from fluid_build.cli import profile_cmd
+
+    review = workspace / "p.inside-review.json"
+    real = profile_cmd._write
+
+    def interrupted(path, data):
+        if Path(path).name.startswith(".p.json."):
+            raise KeyboardInterrupt
+        real(path, data)
+
+    monkeypatch.setattr(profile_cmd, "_write", interrupted)
+    assert _run("--tier", "distorted", "--out", "p.json") != 0  # the CLI ends on the interrupt
+    assert not review.exists()
+    assert not (workspace / "p.json").exists()
+    assert not list(workspace.glob("*.pending"))
+
+
+def test_an_interrupt_on_a_rerun_keeps_the_previous_pair(workspace, monkeypatch):
+    from fluid_build.cli import profile_cmd
+
+    profile, review = _pair(workspace)
+    real = profile_cmd._write
+
+    def interrupted(path, data):
+        if Path(path).name.startswith(".p.json."):
+            raise KeyboardInterrupt
+        real(path, data)
+
+    monkeypatch.setattr(profile_cmd, "_write", interrupted)
+    assert _run("--tier", "distorted", "--out", "p.json") != 0  # the CLI ends on the interrupt
+    assert profile.read_bytes() == b"old profile"
+    assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob("*.pending"))
+
+
+def test_a_rerun_that_succeeds_replaces_both_files(workspace):
+    profile, review = _pair(workspace)
+    assert _run("--tier", "distorted", "--out", "p.json") == 0
+    assert profile.read_bytes() != b"old profile"
+    assert json.loads(review.read_bytes())["insideOnly"] is True
+    assert review.stat().st_mode & 0o777 == 0o600
+    assert not list(workspace.glob("*.pending"))
+
+
+# -- the two renames: a failure before the first leaves the pair, between them is said exactly --
+
+
+def _renames_failing(monkeypatch, target_name, how):
+    """Make the rename onto *target_name* fail (``how`` is an error, or ``"interrupt"`` for a
+    KeyboardInterrupt raised on the second rename, the review file's); every other rename is the
+    real one. The interrupt is raised, not sent as a signal, so it cannot be lost or reordered."""
+    import os
+
+    real = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        name = Path(dst).name
+        if how == "interrupt":
+            if name == "p.inside-review.json":
+                raise KeyboardInterrupt
+            real(src, dst, *args, **kwargs)
+            return
+        if name == target_name:
+            raise how
+        real(src, dst, *args, **kwargs)
+
+    from fluid_build.cli import profile_cmd
+
+    monkeypatch.setattr(profile_cmd.os, "replace", replace)
+
+
+def test_a_profile_write_that_fails_says_nothing_was_written_and_keeps_the_pair(
+    workspace, monkeypatch, capsys
+):
+    import fluid_build.util.atomic_write as atomic
+
+    profile, review = _pair(workspace)
+    real = atomic.atomic_write_bytes
+
+    def failing(path, data, **kwargs):
+        if Path(path).name.startswith(".p.json."):
+            raise OSError(28, "No space left on device")
+        real(path, data, **kwargs)
+
+    monkeypatch.setattr(atomic, "atomic_write_bytes", failing)
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    assert "profile_write_failed" in _said(capsys)
+    assert profile.read_bytes() == b"old profile"
+    assert review.read_bytes() == b"old review"
+    assert sorted(each.name for each in workspace.iterdir() if each.name.startswith(".")) == []
+
+
+def test_a_first_rename_that_fails_says_nothing_was_written_and_keeps_the_pair(
+    workspace, monkeypatch, capsys
+):
+    profile, review = _pair(workspace)
+    _renames_failing(monkeypatch, "p.json", PermissionError(13, "Permission denied"))
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    said = _said(capsys)
+    assert "profile_write_failed" in said
+    assert "written" in said and "nothing" in said
+    assert profile.read_bytes() == b"old profile"
+    assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob(".*.pending"))
+
+
+def test_a_second_rename_that_fails_says_which_file_was_written_and_which_was_not(
+    workspace, monkeypatch, capsys
+):
+    profile, review = _pair(workspace)
+    _renames_failing(monkeypatch, "p.inside-review.json", PermissionError(13, "Permission denied"))
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    said = _said(capsys)
+    assert "profile_write_incomplete" in said
+    assert "p.json only" in said
+    assert "p.inside-review.json was not" in said
+    assert "nothing" not in said
+    assert profile.read_bytes() != b"old profile"
+    assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob(".*.pending"))
+
+
+def test_an_interrupt_between_the_two_renames_says_which_file_was_written_and_which_was_not(
+    workspace, monkeypatch, capsys
+):
+    profile, review = _pair(workspace)
+    _renames_failing(monkeypatch, "", "interrupt")
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    said = _said(capsys)
+    assert "profile_write_incomplete" in said
+    assert "interrupted" in said
+    assert "p.json only" in said
+    assert "p.inside-review.json was not" in said
+    assert "nothing" not in said
+    assert profile.read_bytes() != b"old profile"
+    assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob(".*.pending"))

@@ -17,12 +17,14 @@ imported at module scope, so neither ``fluid --help`` nor ``fluid profile
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
+import os
 import re
 import time
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 COMMAND = "profile"
 
@@ -768,38 +770,95 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _write_profile(out: Path, review_out: Optional[Path], result: Any) -> None:
-    """Write a distorted profile's review file and then the profile, as one unit.
+    """Write a distorted profile and its review file, as one unit as far as a rename allows.
 
-    The review file goes first, so a profile is never left without its review: when the review
-    cannot be written nothing is, and when the profile cannot be written the review just written
-    is removed again. The review file is refused again, before each write, when it names the
-    profile's own.
+    Both files are written to temporary siblings first, and every check of their paths is made
+    before the first rename. Only then are the two renamed into place, back to back. A failure
+    before the first rename (an interrupt included) removes both temporary files and leaves a
+    previous profile and review exactly as they were. Two renames are not one atomic step, so a
+    failure between them is not hidden: the profile has been replaced and the review has not,
+    and the refusal says so, naming each file. The review file is refused again, before the
+    first rename, when it names the profile's own.
     """
     if review_out is None:
         _write(out, result.canonical)
         return
     _refuse_review_is_the_profile(review_out, out)
-    _write_review(review_out, result)
+    pending_review = _pending_name(review_out)
+    pending_profile = _pending_name(out)
+    staged = False
     try:
+        _write_review(pending_review, result)
+        _write(pending_profile, result.canonical)
+        staged = True
+        _check_review_target(review_out)
+        _refuse_review_is_the_profile(pending_review, out)
         _refuse_review_is_the_profile(review_out, out)
-        _write(out, result.canonical)
-    except Exception:
-        _remove_review(review_out)
+        _check_pending_pair(out, review_out)
+        _rename_pair(pending_profile, out, pending_review, review_out)
+    except BaseException as exc:
+        # a file that was staged and is no longer there has been renamed into place
+        profile_moved = staged and not pending_profile.exists()
+        review_moved = staged and not pending_review.exists()
+        _remove_pending(pending_profile)
+        _remove_pending(pending_review)
+        if profile_moved and not review_moved:
+            raise _half_written(out, review_out, exc) from None
         raise
 
 
-def _remove_review(review_out: Path) -> None:
-    """Take back a review file whose profile was not written."""
+def _pending_name(path: Path) -> Path:
+    """The temporary sibling a file is written to before it is renamed into place."""
+    return path.with_name(f".{path.name}.{os.getpid()}.pending")
+
+
+def _check_pending_pair(out: Path, review_out: Path) -> None:
+    """Refuse, before the first rename, a target that a rename could not take."""
+    with _write_refusals(out):
+        _check_target(out)
+        _check_target(review_out)
+
+
+def _rename_pair(pending_profile: Path, out: Path, pending_review: Path, review_out: Path) -> None:
+    """Rename the profile, then the review, into place: nothing else runs between the two."""
+    with _write_refusals(out):
+        os.replace(pending_profile, out)
+    os.replace(pending_review, review_out)
+
+
+def _half_written(out: Path, review_out: Path, cause: BaseException) -> Any:
+    """The refusal for a failure between the two renames: which file was written, which not."""
     from fluid_build.profiler.runner import ProfileError
 
+    why = (
+        "interrupted"
+        if isinstance(cause, KeyboardInterrupt)
+        else (getattr(cause, "strerror", None) or type(cause).__name__)
+    )
+    return ProfileError(
+        "profile_write_incomplete",
+        f"{out} was written but {review_out} was not ({why}): the profile has no matching review",
+        {
+            "written": f"{out} only; {review_out} was not, so a review there is from an earlier run",
+            "next": "run the profile again",
+        },
+    )
+
+
+def _remove_pending(pending: Path) -> None:
+    """Take back the temporary review file; the final one is never touched."""
     try:
-        review_out.unlink(missing_ok=True)
+        pending.unlink(missing_ok=True)
     except OSError:
-        raise ProfileError(
-            "profile_write_failed",
-            f"the profile was not written and {review_out} could not be removed",
-            {"written": str(review_out), "next": "remove that review file"},
-        ) from None
+        pass  # best effort: the error being raised is the one the caller needs
+
+
+def _check_review_target(review_out: Path) -> None:
+    """Refuse, before the profile is written, a review path the rename could not take."""
+    with _write_refusals(review_out):
+        _check_target(review_out)
+        if review_out.is_dir():
+            raise IsADirectoryError(21, "Is a directory")
 
 
 def _report_review(cprint_literal: Any, review_out: Optional[Path]) -> None:
@@ -1274,27 +1333,31 @@ def _refuse_a_source(target: Path, given_sources: Sequence[str]) -> None:
             )
 
 
-def _write(out: Path, data: bytes) -> None:
-    """Check the target as every ``--out`` is, then write the document owner-only and atomically.
+def _check_target(out: Path) -> None:
+    """Refuse a target the way every ``--out`` is: a ``..`` segment, a system directory, a link.
 
-    ``validate_cli_path`` refuses ``..`` segments and the operating system's own
-    directories, and makes the parent directory; it runs here, once the profile is
-    formed, so a refused profile leaves nothing behind.
+    ``validate_cli_path`` also makes the parent directory.
     """
-    from fluid_build.cli.core import FluidCLIError
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler.runner import ProfileError
-    from fluid_build.util.atomic_write import atomic_write_bytes
+
+    validate_cli_path(out, mode="write", must_exist=False, file_type="profile")
+    if out.is_symlink():
+        raise ProfileError(
+            "profile_out_is_a_link",
+            f"{out} is a symbolic link",
+            {"next": "remove the link, or name another file with --out"},
+        )
+
+
+@contextlib.contextmanager
+def _write_refusals(out: Path) -> Iterator[None]:
+    """Say a write that failed as a named refusal that nothing was written."""
+    from fluid_build.cli.core import FluidCLIError
+    from fluid_build.profiler.runner import ProfileError
 
     try:
-        validate_cli_path(out, mode="write", must_exist=False, file_type="profile")
-        if out.is_symlink():
-            raise ProfileError(
-                "profile_out_is_a_link",
-                f"{out} is a symbolic link",
-                {"next": "remove the link, or name another file with --out"},
-            )
-        atomic_write_bytes(out, data)
+        yield
     except OSError as exc:
         raise ProfileError(
             "profile_write_failed",
@@ -1309,6 +1372,20 @@ def _write(out: Path, data: bytes) -> None:
             f"{out} could not be written: its directory is not writable",
             {"written": "nothing"},
         ) from None
+
+
+def _write(out: Path, data: bytes) -> None:
+    """Check the target as every ``--out`` is, then write the document owner-only and atomically.
+
+    ``validate_cli_path`` refuses ``..`` segments and the operating system's own
+    directories, and makes the parent directory; it runs here, once the profile is
+    formed, so a refused profile leaves nothing behind.
+    """
+    from fluid_build.util.atomic_write import atomic_write_bytes
+
+    with _write_refusals(out):
+        _check_target(out)
+        atomic_write_bytes(out, data)
 
 
 #: What each withheld code means in the summary (PROFILE-SPEC §3's paraphrase).

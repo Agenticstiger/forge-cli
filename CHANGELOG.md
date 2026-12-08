@@ -81,10 +81,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never part of the profile, and a bundle, a sealed release archive and a release's copied files refuse a file
   that is named `*.inside-review.json` or holds `"insideOnly": true` (read in any regular file up
   to 8 MiB whose content is a JSON object, whatever its name or extension). The review file is
-  written to a temporary file beside its path, then the profile is written, then the review is
-  renamed into place; a failure, an interrupt included, removes the temporary file alone, so a
-  previous profile and review stay as they were and a profile is never left without its review. A
-  write that fails says that nothing was written. A `--review-out` must end
+  written to a temporary file beside its path, as is the profile, and only then are the two
+  renamed into place, one right after the other. A failure before the first rename, an interrupt
+  included, removes both temporary files and leaves a previous profile and review as they were,
+  and says that nothing was written. Two renames are not one step: a failure or an interrupt
+  between them leaves the new profile beside the previous review (or none), and the refusal says
+  so, naming the file that was written and the one that was not. A `--review-out` must end
   with `.inside-review.json`, is checked in full (the path checks `--out` gets, the profile's own
   file under any case or Unicode form of its name) before any record is read, and is refused beside
   the private release's flags, which write no review file.
