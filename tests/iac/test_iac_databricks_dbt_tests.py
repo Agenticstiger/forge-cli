@@ -860,8 +860,16 @@ def test_the_keys_task_runs_once_dbt_has_ended_whatever_its_outcome():
     # A failing error-severity rule fails dbt after CREATE OR REPLACE dropped the table's
     # keys; the fluid_keys task (main's #860) must still declare them again.
     from fluid_build.iac.providers import databricks_jobs as jobs
+    from fluid_build.iac.providers.databricks_names import Target
 
-    item = jobs._Build({"id": "transform"}, "transform", "builds[0]", "sales.orders", WAREHOUSE)
+    item = jobs._Build(
+        {"id": "transform"},
+        "transform",
+        "builds[0]",
+        "sales.orders",
+        WAREHOUSE,
+        target=Target("main", "sales"),
+    )
     task = jobs._keys_task(item)
     assert task["depends_on"] == [{"task_key": jobs.DBT_TASK_KEY}]
     assert task["run_if"] == "ALL_DONE"

@@ -22,6 +22,7 @@ from tests.cli.test_verify_databricks import (
     LIVE_COLUMNS,
     TABLE,
     StubWorkspace,
+    job_name,
 )
 
 pytestmark = pytest.mark.unit
@@ -76,7 +77,7 @@ def _verify(workspace: Any, contract: Dict[str, Any]) -> Dict[str, Any]:
 @pytest.fixture
 def workspace() -> RetentionWorkspace:
     ws = RetentionWorkspace()
-    ws.add_jobs("fluid dbx.fake.orders dbt_daily", 1)
+    ws.add_jobs(job_name(), 1)  # the name the emitter gives the contract's one dbt job
     return ws
 
 

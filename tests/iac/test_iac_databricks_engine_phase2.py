@@ -320,7 +320,7 @@ class TestPlannedObjects:
         assert job == {
             "op": "databricks.job.ensure",
             "resource_type": "databricks_job",
-            "resource_id": "fluid sales.orders transform",
+            "resource_id": "fluid sales.orders transform (main.sales)",
             "build": "transform",
             "source": "GIT",
             "trigger": "manual",
@@ -339,7 +339,10 @@ class TestPlannedObjects:
         with contract_source(tmp_path / "contract.fluid.yaml"):
             actions = dbx.planned_objects(contract)
         files = [a for a in actions if a["resource_type"] == "databricks_workspace_file"]
-        root = f"~/.fluid/{digest_ident('sales.orders')}/{digest_ident('transform')}/files"
+        root = (
+            f"~/.fluid/{digest_ident('sales.orders')}/{digest_ident('main.sales')}"
+            f"/{digest_ident('transform')}/files"
+        )
         assert [a["resource_id"] for a in files] == [
             f"{root}/dbt_project.yml",
             f"{root}/models/m.sql",

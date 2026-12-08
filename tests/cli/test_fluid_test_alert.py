@@ -26,7 +26,9 @@ FOLDER = "/Workspace/Users/ci@example.org/fluid alerts"
 #: ``FOLDER`` as the workspace reads a path back: without ``/Workspace``.
 BARE = "/Users/ci@example.org/fluid alerts"
 PRODUCT = "library.loans"
-NAME = "fluid library.loans: failed checks"
+NAME = "fluid library.loans: failed checks (main.dq.results)"
+#: What releases before the results table was part of the name called the same alert.
+EARLIER = "fluid library.loans: failed checks"
 OWNER = "ada@example.org"
 CONTRACT = {"id": PRODUCT, "metadata": {"owner": {"email": OWNER}}}
 FAKE_TOKEN = "fake-test-token-0000"  # pragma: allowlist secret
@@ -204,10 +206,10 @@ class FakeClient:
         self.config = SimpleNamespace(host="https://adb-1.azuredatabricks.net/")
 
 
-def ensure(api, contract=None, folder=FOLDER, **kw):
+def ensure(api, contract=None, folder=FOLDER, table=TABLE, **kw):
     return alert.ensure_alert(
         folder,
-        TABLE,
+        table,
         CONTRACT if contract is None else contract,
         client_factory=lambda: FakeClient(api),
         warehouse_id="wh",
@@ -226,6 +228,37 @@ def stored(**over):
 
 def patch_call(api):
     return [c for c in api.calls if c[0] == "PATCH"][0]
+
+
+class Workspace(FakeApi):
+    """A workspace that keeps what is created and updated, so runs can follow each other."""
+
+    def __init__(self, *alerts, **kw):
+        super().__init__(pages=[list(alerts)], **kw)
+        self.alerts = self.pages[0]
+
+    def do(self, method, path, query=None, body=None, **kw):
+        result = super().do(method, path, query, body, **kw)
+        if (method, path) == ("POST", alert.ALERTS_PATH):
+            made = {**copy.deepcopy(body), "id": f"new-{len(self.alerts) + 1}"}
+            made["lifecycle_state"] = "ACTIVE"
+            self.alerts.append(made)
+            return {"id": made["id"]}
+        if method == "PATCH":
+            target = next(a for a in self.alerts if path.endswith("/" + a["id"]))
+            for field in query["update_mask"].split(","):
+                target[field] = copy.deepcopy(body[field])
+        return result
+
+    def names(self):
+        return sorted(a["display_name"] for a in self.alerts)
+
+
+def earlier(table=TABLE, alert_id="a-1", **over):
+    """The alert an earlier release made over ``table``: named after the product alone."""
+    return stored(
+        display_name=EARLIER, id=alert_id, query_text=alert.alert_query(table, PRODUCT), **over
+    )
 
 
 # -------------------------------------------------------------- create / same
@@ -916,13 +949,21 @@ def test_an_alert_already_in_an_open_folder_is_refused_and_left_as_it_is(query):
     [acl_of(group("users", "CAN_EDIT")), {"access_control_list": []}],
     ids=["open", "unclear"],
 )
-def test_a_refusal_over_an_alert_already_there_says_to_trash_it(acl):
-    api = FakeApi(pages=[[stored()]], acl=acl)
+@pytest.mark.parametrize(
+    "make, held",
+    [(stored, NAME), (earlier, EARLIER)],
+    ids=["current name", "earlier name"],
+)
+def test_a_refusal_over_an_alert_already_there_says_to_trash_it(acl, make, held):
+    # An alert an earlier release made is not renamed while its folder is open to everyone, and
+    # the refusal points at the alert that runs, by the name it holds.
+    api = FakeApi(pages=[[make()]], acl=acl)
     with pytest.raises(CLIError) as ei:
         ensure(api)
     context = ei.value.context
-    assert context["alert"] == f"{FOLDER}/{NAME}"
-    assert f"move the alert already there ({FOLDER}/{NAME}) to the trash" in context["fix"]
+    assert context["alert"] == f"{FOLDER}/{held}"
+    assert f"move the alert already there ({FOLDER}/{held}) to the trash" in context["fix"]
+    assert {v[0] for v in api.verbs()} == {"GET"}  # nothing was changed or renamed
 
 
 def test_a_refusal_with_no_alert_there_names_none():
@@ -1103,6 +1144,25 @@ def test_the_real_sdk_creates_keeps_and_updates_the_alert(stand_in):
     assert run(contract=other, warehouse="wh-2")["action"] == "unchanged"
 
 
+def test_the_real_sdk_renames_an_earlier_alert_in_place(stand_in):
+    # What a workspace does with the rename: the alert keeps its id, and there is one of it.
+    fake = stand_in
+
+    def run():
+        return alert.ensure_alert(FOLDER, TABLE, CONTRACT, product_id=PRODUCT, warehouse_id="wh")
+
+    assert run()["action"] == "created"
+    [alert_id] = fake.alerts
+    fake.alerts[alert_id]["display_name"] = EARLIER
+    fake.alerts[alert_id]["query_text"] = alert.alert_query(("main", "dq", "old_results"), PRODUCT)
+
+    assert run()["action"] == "updated"
+    assert list(fake.alerts) == [alert_id]
+    assert fake.alerts[alert_id]["display_name"] == NAME
+    assert fake.alerts[alert_id]["query_text"] == alert.alert_query(TABLE, PRODUCT)
+    assert run()["action"] == "unchanged" and len(fake.alerts) == 1
+
+
 @pytest.mark.parametrize(
     "folder, granted_on, level",
     [
@@ -1133,3 +1193,95 @@ def test_the_real_sdk_does_not_make_a_folder_under_one_every_user_can_change(sta
         )
     assert ei.value.event == UNSAFE and "/Workspace/fluid" in ei.value.context["why"]
     assert "/fluid/garden/alerts" not in fake.workspace_dirs and fake.alerts == {}
+
+
+# ------------------------------------------------- the name carries the results table
+
+
+def test_the_name_carries_the_results_table_and_two_tables_get_two_names():
+    other = ("main", "dq", "results_b")
+    assert alert.display_name(PRODUCT, TABLE) == NAME
+    assert alert.display_name(PRODUCT, other) != NAME
+    assert alert.display_name("library.holds", TABLE) != NAME
+
+
+def test_two_spellings_of_one_results_table_are_one_alert():
+    # Unity Catalog treats Main.DQ.Results and main.dq.results as one table.
+    assert alert.display_name(PRODUCT, ("Main", "DQ", "Results")) == NAME
+    api = Workspace()
+    ensure(api, table=TABLE)
+    ensure(api, table=("Main", "DQ", "Results"))
+    assert api.names() == [NAME]
+
+
+def test_an_alert_an_earlier_release_made_is_renamed_in_place_not_left_beside_a_new_one(capsys):
+    api = Workspace(earlier())
+    result = ensure(api)
+    assert result["action"] == "updated" and result["alert_id"] == "a-1"
+    assert api.names() == [NAME]  # one alert, the one that was there
+    assert not [c for c in api.calls if c[0] == "POST"]
+    _m, path, query, body = patch_call(api)
+    assert path == f"{alert.ALERTS_PATH}/a-1" and query == {"update_mask": "display_name"}
+    assert body == {"display_name": NAME}
+    err = capsys.readouterr().err
+    assert f"Alert updated: {FOLDER}/{NAME} (replaced: name;" in err
+    assert f"an earlier forge-cli made it as {EARLIER!r}: renamed in place" in err
+    # The next run finds it by its new name and changes nothing.
+    assert ensure(api)["action"] == "unchanged" and api.names() == [NAME]
+
+
+def test_the_adopted_alert_is_pointed_at_the_results_table_it_is_given():
+    old_table = ("main", "dq", "results_a")
+    api = Workspace(earlier(table=old_table))
+    new_table = ("main", "dq", "results_b")
+    result = ensure(api, table=new_table)
+    assert result["action"] == "updated"
+    [only] = api.alerts
+    assert only["display_name"] == alert.display_name(PRODUCT, new_table)
+    assert only["query_text"] == alert.alert_query(new_table, PRODUCT)
+    # The summary names the results table too, so it moves with the query.
+    mask = set(patch_call(api)[2]["update_mask"].split(","))
+    assert mask == {"display_name", "query_text", "custom_summary"}
+
+
+def test_two_deployments_with_two_results_tables_each_get_their_own_alert():
+    api = Workspace()
+    first, second = ("main", "team_a", "results"), ("main", "team_b", "results")
+    assert ensure(api, table=first)["action"] == "created"
+    assert ensure(api, table=second)["action"] == "created"
+    assert api.names() == sorted(alert.display_name(PRODUCT, t) for t in (first, second))
+    assert ensure(api, table=first)["action"] == "unchanged"
+    assert ensure(api, table=second)["action"] == "unchanged" and len(api.alerts) == 2
+
+
+def test_an_old_alert_beside_the_new_one_is_left_and_named_so_it_can_be_trashed(capsys):
+    api = Workspace(stored(), earlier(alert_id="a-2"))
+    result = ensure(api)
+    assert result["action"] == "unchanged" and not [c for c in api.calls if c[0] == "PATCH"]
+    assert api.names() == sorted([NAME, EARLIER])  # nothing was changed or deleted
+    err = capsys.readouterr().err
+    assert f"Note: an alert named {EARLIER!r} is also in {FOLDER}" in err
+    assert "move it to the trash" in err
+
+
+def test_two_old_alerts_are_not_guessed_between():
+    api = Workspace(earlier(alert_id="a-1"), earlier(alert_id="a-2"))
+    with pytest.raises(CLIError) as refused:
+        ensure(api)
+    assert refused.value.event == "test_results_alert_duplicate"
+    assert refused.value.context["results_alert"] == f"{FOLDER}/{EARLIER}"  # the alerts it is about
+    assert refused.value.context["alerts"] == 2
+    assert not [c for c in api.calls if c[0] in ("POST", "PATCH")]
+
+
+def test_two_old_alerts_beside_the_new_one_are_counted_in_the_note(capsys):
+    api = Workspace(stored(), earlier(alert_id="a-2"), earlier(alert_id="a-3"))
+    assert ensure(api)["action"] == "unchanged"
+    assert not [c for c in api.calls if c[0] in ("POST", "PATCH")]
+    assert f"Note: 2 alerts named {EARLIER!r} are also in {FOLDER}" in capsys.readouterr().err
+
+
+def test_an_old_alert_in_another_folder_is_not_touched():
+    api = Workspace(earlier(parent_path="/Workspace/Users/other@example.org/alerts"))
+    assert ensure(api)["action"] == "created"
+    assert len(api.alerts) == 2

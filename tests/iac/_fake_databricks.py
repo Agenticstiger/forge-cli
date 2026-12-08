@@ -14,7 +14,9 @@ column; ``tags``, ``tag_page_size``) and a schema's ``databricks_data_quality_mo
 ``alert_page_size``). A trashed alert behaves as a live workspace showed (``trash_alert``,
 ``trashed_alerts``): get still serves it with ``lifecycle_state`` DELETED, the list leaves it
 out, an update or a second trash is refused, and only a permanent delete (``purge=true``)
-removes it. A
+removes it. Two live alerts of one display name cannot share a folder: a create, or an update
+that renames, answers 409 as a workspace does (the name is the workspace object's, so a
+trashed alert frees it). A
 small SQL interpreter understands exactly the statements ``databricks_sql_table`` sends (CREATE
 [OR REPLACE] TABLE, ALTER TABLE ADD / DROP / RENAME / ALTER COLUMN, SET / UNSET TBLPROPERTIES,
 CLUSTER BY, COMMENT ON TABLE, DROP TABLE), and the statements forge-cli sends for a contract's
@@ -1209,6 +1211,32 @@ class _Server(ThreadingHTTPServer):
     request_queue_size = 128
 
 
+def _alert_name_conflict(
+    alerts: Mapping[str, Mapping[str, Any]], name: str, parent: Any, own_id: str
+) -> Optional[Tuple[int, Any]]:
+    """The refusal of a name a live alert already holds in the same folder, or ``None``.
+
+    The text is a live workspace's (it names the workspace object, ``<name>.dbalert.json``, and
+    the folder's object id, here derived from the folder's path); the status, 409, is the
+    workspace's conflict status. A trashed alert has left the folder, so its name is free. An
+    alert created without a ``parent_path`` is in the applying identity's home.
+    """
+    for other_id, other in alerts.items():
+        if (
+            other_id != own_id
+            and other.get("display_name") == name
+            and other.get("parent_path") == parent
+        ):
+            node = 3100000000000 + int(hashlib.sha256(str(parent).encode()).hexdigest()[:6], 16)
+            return _err(
+                409,
+                "RESOURCE_ALREADY_EXISTS",
+                f"A node of same type ALERT_V2 with name '{name}.dbalert.json' already exists "
+                f"under parent {node}",
+            )
+    return None
+
+
 class FakeDatabricks:
     def __init__(
         self,
@@ -1721,6 +1749,9 @@ class FakeDatabricks:
         with self._lock:
             self._alert_seq += 1
             alert_id = f"0f1e2d3c-0000-4000-8000-{self._alert_seq:012d}"
+        taken = _alert_name_conflict(self.alerts, b["display_name"], b.get("parent_path"), alert_id)
+        if taken is not None:
+            return taken
         alert = copy.deepcopy(dict(b))
         alert.update(
             {
@@ -1773,6 +1804,14 @@ class FakeDatabricks:
         fields = (
             list(b) if mask.strip() == "*" else [p.strip().split(".")[0] for p in mask.split(",")]
         )
+        renamed = _alert_name_conflict(
+            self.alerts,
+            b.get("display_name") if "display_name" in fields else None,
+            alert.get("parent_path"),
+            m.group(1),
+        )
+        if renamed is not None:
+            return renamed
         for field in fields:
             if field in ("parent_path", "id"):
                 continue  # not updatable

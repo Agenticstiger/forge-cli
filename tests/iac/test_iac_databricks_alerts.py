@@ -81,7 +81,7 @@ class TestTheAlert:
     def test_an_owner_and_an_slo_give_one_alert_that_emails_the_owner(self):
         (body,) = _module(_contract())["resource"][ALERT].values()
 
-        assert body["display_name"] == "fluid library.loans: loans data quality"
+        assert body["display_name"] == "fluid main.circulation.loans data quality"
         assert body["warehouse_id"] == WAREHOUSE
         assert body["evaluation"] == {
             "source": {"name": "unhealthy"},
@@ -167,8 +167,8 @@ class TestTheAlert:
         )
         names = sorted(body["display_name"] for body in module["resource"][ALERT].values())
         assert names == [
-            "fluid library.loans: holds data quality",
-            "fluid library.loans: loans data quality",
+            "fluid main.circulation.holds data quality",
+            "fluid main.circulation.loans data quality",
         ]
 
 
@@ -336,7 +336,7 @@ class TestApply:
         assert action == {
             "op": "databricks.owner_alert",
             "resource_type": ALERT,
-            "resource_id": "fluid library.loans: loans data quality",
+            "resource_id": "fluid main.circulation.loans data quality",
             "table": "main.circulation.loans",
             "watches": "freshness.status",
         }
@@ -348,10 +348,22 @@ class TestApply:
         hints = IAC_PLUGINS["databricks"].apply_failure_hints(f"{ALERT}.{KEY}")
         assert any("must be a user of this workspace" in hint for hint in hints)
 
+    def test_a_name_another_alert_holds_is_said_and_not_blamed_on_the_recipient(self):
+        # What a workspace answers when a second deployment of one table reaches it.
+        detail = (
+            "A node of same type ALERT_V2 with name 'fluid main.circulation.loans data "
+            "quality.dbalert.json' already exists under parent 3100014455675"
+        )
+        (hint,) = IAC_PLUGINS["databricks"].apply_failure_hints(f"{ALERT}.{KEY}", detail)
+        assert "Another alert of this name is already in the folder" in hint
+        assert "recipient" not in hint
+        # The same text on a resource that is not an alert says nothing about alerts.
+        assert IAC_PLUGINS["databricks"].apply_failure_hints("databricks_job.x", detail) == []
+
     def test_verify_is_told_which_alerts_to_expect(self):
         (alert,) = dbx.managed_alerts(_contract(), {dbx.WAREHOUSE_ENV: WAREHOUSE})
         assert (alert.display_name, alert.recipient, alert.full_name) == (
-            "fluid library.loans: loans data quality",
+            "fluid main.circulation.loans data quality",
             OWNER,
             "main.circulation.loans",
         )
@@ -396,8 +408,8 @@ def test_a_control_character_in_a_name_is_refused():
 
 @pytest.mark.parametrize("where", ["id", "exposeId"])
 def test_a_control_character_in_an_id_is_refused_before_it_names_an_alert(where):
-    # fluid validate's id pattern keeps these out; the alert's name and summary become the
-    # email's subject and first line, so the emitter refuses them on its own too.
+    # fluid validate's id pattern keeps these out; the alert's summary becomes the email's
+    # subject and first line, so the emitter refuses them on its own too.
     contract = _contract()
     if where == "id":
         contract["id"] = "library.loans\nSubject: overdue"

@@ -743,6 +743,153 @@ jobs:
           docker network rm "$SR_NETWORK" || true
 
   # ────────────────────────────────────────────────────────────────────
+  # S3-compatible state backend: `fluid apply --state-backend s3://...` with the
+  # store named in AWS_ENDPOINT_URL_S3, on two stores that are not AWS.
+  #
+  # What tests/iac/test_iac_state_backend_s3_compatible.py proves on each: two
+  # applies (the second plans no change), the state object in the bucket, the lock
+  # object (a conditional write) taken and released, a lock someone else holds
+  # stops the apply, `fluid diff` and `fluid verify --state-drift` read the same
+  # state, and a changed endpoint is refused. The apply target is the Databricks
+  # stand-in, so the only S3 the run reaches is the store.
+  #
+  # The stores: moto's server (the repo's own S3 stand-in, from pip) and SeaweedFS
+  # (a digest-pinned container, the store the issue names that has public images).
+  # MinIO is not one of them: its images need an account to pull since 2025
+  # (Docker Hub and quay.io answered 401 on 2026-12-07, the tag of
+  # tests/_infrastructure/testcontainers_fixtures.py's `minio_container` included),
+  # so that fixture is only the local fallback of the test.
+  #
+  # Keyless and self-contained: test credentials made up for the store, and
+  # nothing here is a secret, so there is no `environment:` and no deployment
+  # record. It still gates on the same label as its siblings.
+  s3-compatible-state:
+    name: S3-compatible state backend integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'ci:integration-emulated')
+    permissions:
+      contents: read
+    env:
+      # Names unique to this run, so the cleanup removes only what it created.
+      STORE_CONTAINER: fluid-s3-state-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      STORE_IMAGE: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+      STORE_ACCESS_KEY: fluidtest
+      STORE_SECRET_KEY: fluidtestsecret  # pragma: allowlist secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # The release zip straight from GitHub, with the checksum the jobs above and iac-tests.yml
+      # pin for this version: the install action looks releases up at get.opentofu.org first,
+      # which refused this job's runner with a 403 on two runs while its siblings were served.
+      - name: Install OpenTofu
+        env:
+          TOFU_VERSION: 1.12.12
+          TOFU_SHA256: 723df4d3044ca2e1fd8469d715a24869889c53e7f45458b1f2ea2e40e344789d  # 1.12.12 linux_amd64 zip  # pragma: allowlist secret
+        run: |
+          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/tofu.zip" \
+            "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"
+          echo "${TOFU_SHA256}  $RUNNER_TEMP/tofu.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/tofu-bin"
+          unzip -q "$RUNNER_TEMP/tofu.zip" tofu -d "$RUNNER_TEMP/tofu-bin"
+          echo "$RUNNER_TEMP/tofu-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/tofu-bin/tofu" version
+
+      # `databricks` and `local` are what the stand-in apply needs, `test-emulators`
+      # brings moto's server and `test-emulators-heavy` boto3 for the assertions.
+      - name: Install fluid-build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,local,databricks,test-emulators,test-emulators-heavy]"
+
+      - name: Run the test against moto's S3 server
+        timeout-minutes: 10
+        env:
+          FLUID_S3_COMPAT_ENDPOINT: http://127.0.0.1:5599
+          FLUID_S3_COMPAT_ACCESS_KEY: ${{ env.STORE_ACCESS_KEY }}
+          FLUID_S3_COMPAT_SECRET_KEY: ${{ env.STORE_SECRET_KEY }}
+        run: |
+          python -m moto.server -H 127.0.0.1 -p 5599 > moto.log 2>&1 &
+          echo $! > moto.pid
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5599/moto-api/ >/dev/null 2>&1 && break
+            sleep 1
+          done
+          status=0
+          python -m pytest -v -m emulated_heavy tests/iac/test_iac_state_backend_s3_compatible.py \
+            --junitxml=s3-state-moto.xml || status=$?
+          kill "$(cat moto.pid)" || true
+          exit "$status"
+
+      # Each store is its own proof: a failure on the first must not hide the second.
+      - name: Start SeaweedFS
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/seaweedfs"
+          # One identity that may do everything; the keys are the job's own, made up.
+          printf '{"identities":[{"name":"ci","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+            "$STORE_ACCESS_KEY" "$STORE_SECRET_KEY" > "$RUNNER_TEMP/seaweedfs/s3.json"
+          # `mini` is SeaweedFS's one-process setup for small and development use: master,
+          # volume, filer and the S3 gateway on 8333, with the identity above.
+          docker run -d --name "$STORE_CONTAINER" -p 127.0.0.1:8333:8333 \
+            -v "$RUNNER_TEMP/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro" \
+            "$STORE_IMAGE" mini -dir=/data -s3.config=/etc/seaweedfs/s3.json
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then
+              echo "SeaweedFS S3 answered $code after ~$((i * 2))s"; break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$STORE_CONTAINER")" != "true" ]; then
+              break
+            fi
+            sleep 2
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ || true)
+          [ "$code" != "000" ] || {
+            echo "::error::SeaweedFS did not answer within 120s."
+            docker logs "$STORE_CONTAINER" --tail=50 || true
+            exit 1
+          }
+
+      - name: Run the test against SeaweedFS
+        if: always()
+        timeout-minutes: 10
+        env:
+          FLUID_S3_COMPAT_ENDPOINT: http://127.0.0.1:8333
+          FLUID_S3_COMPAT_ACCESS_KEY: ${{ env.STORE_ACCESS_KEY }}
+          FLUID_S3_COMPAT_SECRET_KEY: ${{ env.STORE_SECRET_KEY }}
+        run: python -m pytest -v -m emulated_heavy tests/iac/test_iac_state_backend_s3_compatible.py --junitxml=s3-state-seaweedfs.xml
+
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the lane actually exercised both stores
+        if: always()
+        run: |
+          status=0
+          python scripts/ci/assert_lane_coverage.py s3-state-moto.xml \
+            --require "moto=tests/iac/test_iac_state_backend_s3_compatible.py" || status=1
+          python scripts/ci/assert_lane_coverage.py s3-state-seaweedfs.xml \
+            --require "SeaweedFS=tests/iac/test_iac_state_backend_s3_compatible.py" || status=1
+          exit "$status"
+
+      - name: Collect container logs on failure
+        if: failure()
+        run: |
+          docker logs "$STORE_CONTAINER" --tail=100 || true
+          tail -n 50 moto.log || true
+
+      # Only what this run created: its container.
+      - name: Remove the container
+        if: always()
+        run: docker rm -f "$STORE_CONTAINER" || true
+
+  # ────────────────────────────────────────────────────────────────────
   # Debezium Server lane: the embedded runner on a stock distribution.
   #
   # What tests/integration/test_debezium_server_runner_live.py proves, with

@@ -169,11 +169,12 @@ def run_pipeline_build(
     ``pipelines`` is :func:`pipelines_in_state` of the apply that provisioned it, and
     ``contract_file`` the contract file that apply read.
     """
+    from fluid_build.iac.providers import databricks_names as names
     from fluid_build.iac.providers.databricks_jobs import job_build_id, job_product
 
     product = job_product(contract)
     build_id = job_build_id(contract, build)
-    name = f"fluid {product} {build_id}"
+    name = names.build_name(product, build_id, names.build_target(contract, build, table=True))
     full_refresh = (mode or "").strip().lower() in _REPLACE_MODES
     how = " (full refresh)" if full_refresh else ""
     continuous = is_continuous_build(dict(build))

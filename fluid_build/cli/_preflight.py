@@ -1271,11 +1271,16 @@ def _check(name: str, fn: Any) -> Dict[str, str]:
 
 def _failure(exc: BaseException) -> str:
     """The exception's class and, for a cloud API error, its status code (``403``,
-    ``NoSuchBucket``): never its message, which can name the identity or the bucket.
+    ``NoSuchBucket``): never its message, which can name the identity or the bucket, unless the
+    exception says its message is safe to print (``safe_message``).
 
     botocore's ``ClientError.response`` is a dict; google-api-core's
     ``GoogleAPICallError.response`` is a ``requests.Response`` and its HTTP status is
     ``.code``. Anything else names the class alone."""
+    safe = getattr(exc, "safe_message", None)
+    if isinstance(safe, str) and safe:
+        # The exception vouches for its text (it never carries a secret): the S3 endpoint's.
+        return f"{type(exc).__name__}: {safe}"
     code: Any = None
     # A refused Databricks credential (``databricks-host-unset``), a Databricks API
     # error (``PERMISSION_DENIED``): a code only when it has the shape of one.
@@ -1302,7 +1307,7 @@ def _failure(exc: BaseException) -> str:
 _LIVE_TIMEOUT_S = 10
 
 
-def _aws_client(service: str) -> Any:
+def _aws_client(service: str, *, path_style: bool = False) -> Any:
     import boto3
     from botocore.config import Config
 
@@ -1312,6 +1317,7 @@ def _aws_client(service: str) -> Any:
         # One attempt in every retry mode: legacy mode reads ``max_attempts`` as
         # retries after the first try, so ``max_attempts: 1`` would send twice.
         retries={"total_max_attempts": 1},
+        **({"s3": {"addressing_style": "path"}} if path_style else {}),
     )
     return boto3.client(service, config=config)
 
@@ -1352,7 +1358,13 @@ def _backend_reachable(spec: str) -> str:
 
     block = parse_backend(spec) or {}
     if "s3" in block:
-        _aws_client("s3").head_bucket(Bucket=block["s3"]["bucket"])
+        from fluid_build.iac.s3_endpoint import s3_endpoint
+
+        # botocore addresses a bucket as <bucket>.<host> when its name allows, which an
+        # S3-compatible store rarely serves: with a custom endpoint it is path style, as
+        # ``tofu init`` is told for the same endpoint (``runner._s3_backend_args``).
+        custom = s3_endpoint(os.environ) is not None
+        _aws_client("s3", path_style=custom).head_bucket(Bucket=block["s3"]["bucket"])
         return "state bucket readable"
     if "gcs" in block:
         from google.cloud import storage

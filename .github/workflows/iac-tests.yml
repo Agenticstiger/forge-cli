@@ -317,6 +317,7 @@ jobs:
               tests/iac/test_iac_databricks_genie_estate_fake_e2e.py
               tests/iac/test_iac_databricks_metrics_fake_e2e.py
               tests/iac/test_iac_databricks_examples_fake_e2e.py
+              tests/iac/test_iac_databricks_names_fake_e2e.py
             pytest-args: "-p no:randomly"
             junit: databricks-fake.xml
             # The examples' README runs `fluid doctor --live` and `fluid verify`, which
@@ -329,6 +330,7 @@ jobs:
               Databricks Genie estate fake tier=tests/iac/test_iac_databricks_genie_estate_fake_e2e.py
               Databricks metric views fake tier=tests/iac/test_iac_databricks_metrics_fake_e2e.py
               Databricks examples fake tier=tests/iac/test_iac_databricks_examples_fake_e2e.py
+              Databricks names fake tier=tests/iac/test_iac_databricks_names_fake_e2e.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 

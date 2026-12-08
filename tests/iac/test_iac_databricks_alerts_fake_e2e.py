@@ -85,7 +85,7 @@ def test_an_owner_and_an_slo_create_an_alert_that_emails_the_owner(workspace, fa
     rc, out = apply_contract(capfd, path)
     assert rc == 0, out
     alert = _only_alert(fake)
-    assert alert["display_name"] == "fluid dbx.fake.orders: orders data quality"
+    assert alert["display_name"] == "fluid main.sales.orders data quality"
     assert alert["evaluation"]["notification"]["subscriptions"] == [{"user_email": OWNER}]
     assert "FROM system.data_quality_monitoring.table_results" in alert["query_text"]
     assert alert["schedule"]["pause_status"] == "UNPAUSED"

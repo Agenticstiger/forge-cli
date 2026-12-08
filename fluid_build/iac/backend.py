@@ -194,7 +194,7 @@ def parse_backend(
     * ``s3://<bucket>/<key>``     — AWS S3 backend; a trailing
       ``?region=<region>`` names the state bucket's region and is emitted as
       the backend's ``region`` (without it tofu reads ``AWS_REGION``). Locking
-      (``use_lockfile``) is passed at init, see ``runner._s3_lockfile_args``.
+      (``use_lockfile``) is passed at init, see ``runner._s3_backend_args``.
     * ``gcs://<bucket>/<prefix>`` — Google Cloud Storage backend
 
     An explicit key / prefix in the spec always wins. When the spec omits

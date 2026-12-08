@@ -49,6 +49,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ..base import UnsupportedBindingError
+from . import databricks_names as names
 from .databricks_access import string_literal
 from .databricks_quality import monitoring_request
 
@@ -81,6 +82,12 @@ _ALERT_ID_RE = re.compile(r"\A[0-9A-Za-z][0-9A-Za-z-]{0,63}\Z")
 #: which carries no address, is recognised by its text alone.
 _TRASHED_RE = re.compile(
     r"\.dbalert\.json'[^\n]{0,80}\bin trash folder|\bAlert [0-9A-Za-z-]+ is already trashed"
+)
+#: How a workspace refuses an alert whose name another live alert holds in the folder (a live
+#: workspace's text: "A node of same type ALERT_V2 with name '<name>.dbalert.json' already exists
+#: under parent <id>"). The name is a workspace object's, so this is not about the recipient.
+_NAME_TAKEN_RE = re.compile(
+    r"A node of same type ALERT_V2 with name '[^'\n]{0,400}\.dbalert\.json' already exists"
 )
 
 
@@ -147,9 +154,14 @@ class OwnerAlert:
         return f"{self.catalog}.{self.schema}.{self.table}"
 
     @property
+    def target(self) -> names.Target:
+        return names.Target(self.catalog, self.schema, self.table)
+
+    @property
     def display_name(self) -> str:
-        """Unique per product and expose; ``fluid verify`` finds the alert by it."""
-        return f"fluid {self.product}: {self.expose_id} data quality"
+        """Unique per table (``databricks_names.alert_name``), so one product deployed to two
+        schemas of a workspace gets two alerts; ``fluid verify`` finds the alert by it."""
+        return names.alert_name(self.target)
 
     def query(self) -> str:
         """The latest verdict of the table, counted when unhealthy; names only."""
@@ -239,12 +251,12 @@ def plan_alerts(
     for table in tables:
         asks = monitoring_request(table.exposure)
         if asks and owner is not None and _CONTROL_RE.search(f"{product}{table.expose_id}"):
-            # The name and summary become the email's subject and first line.
+            # The summary becomes the email's subject and first line.
             refusals.append(
                 _refusal(
                     "name",
                     f"{table.where}: the product id or exposeId holds a control character, "
-                    "which would reach the owner alert's name and the email's subject.",
+                    "which would reach the email's subject.",
                     "Use letters, digits, '.', '_' and '-' in id and exposeId, as fluid "
                     "validate checks.",
                 )
@@ -453,6 +465,14 @@ def failure_hints(address: str, detail: str = "") -> List[str]:
         ]
     if not ours:
         return []
+    if _NAME_TAKEN_RE.search(detail or ""):
+        return [
+            "Another alert of this name is already in the folder of the identity running this "
+            "apply. Its name is its table's (fluid <catalog>.<schema>.<table> data quality), "
+            "so it was made for the same table by an apply with another state, or by hand. "
+            "Move it to the trash in the workspace (Alerts), or run fluid apply from the state "
+            "that made it, then run fluid apply again."
+        ]
     return [
         (
             "Databricks refused the owner breach alert. Its recipient must be a user of this "

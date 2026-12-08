@@ -28,8 +28,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.databricks]
 WAREHOUSE = "wh-0123456789abcdef"
 GIT = "https://github.com/o/r?tag=v1.2.0"
 HOME = "${data.databricks_current_user.me.home}"
-# One folder per product and build, never shared: ``sales.orders`` folds to a digest.
-ROOT = f".fluid/{digest_ident('sales.orders')}/{digest_ident('transform')}/files"
+# One folder per product, schema and build, never shared: each part carries a digest. The
+# tests' tables are in ``main.sales`` (the contract's ``Main`` is lower-cased, as Unity Catalog does).
+ROOT = (
+    f".fluid/{digest_ident('sales.orders')}/{digest_ident('main.sales')}"
+    f"/{digest_ident('transform')}/files"
+)
 
 
 def _set(target: Any, path: str, value: Any) -> None:
@@ -205,7 +209,7 @@ class TestWorkspaceJob:
 
     def test_the_job_pins_the_serverless_environment_one_run_and_tags(self, tmp_path):
         job = _job(self._compiled(tmp_path))
-        assert job["name"] == "fluid sales.orders transform"
+        assert job["name"] == "fluid sales.orders transform (main.sales)"
         assert job["max_concurrent_runs"] == 1
         assert job["tags"]["fluid_product"] == "sales.orders"
         assert job["tags"]["fluid_product_id"] == "sales.orders"
@@ -921,7 +925,7 @@ class TestTables:
         assert [c["type"] for c in customers.columns] == ["bigint"]
         assert orders.readers == ("analysts",)
         assert sorted(customers.readers) == ["analysts", "bi"]
-        assert [j.name for j in job_list] == ["fluid sales.orders transform"]
+        assert [j.name for j in job_list] == ["fluid sales.orders transform (main.sales)"]
 
     def test_managed_objects_needs_no_contract_source_for_a_local_project(self):
         # It runs while validating: the project files are not read.
@@ -943,13 +947,17 @@ def test_the_module_is_deterministic_for_one_project(tmp_path, monkeypatch):
 
 
 class TestUploadRoot:
-    """One folder per product and build in the applier's home, never shared."""
+    """One folder per product, schema and build in the applier's home, never shared."""
 
     @staticmethod
-    def _root(product: str, build_id: str = "transform") -> str:
+    def _root(product: str, build_id: str = "transform", schema: str = "main.sales") -> str:
         from fluid_build.iac.providers.databricks_jobs import _Build
+        from fluid_build.iac.providers.databricks_names import Target
 
-        return _Build({}, build_id, "builds[0]", product, WAREHOUSE).root
+        catalog, _, name = schema.partition(".")
+        return _Build(
+            {}, build_id, "builds[0]", product, WAREHOUSE, target=Target(catalog, name)
+        ).root
 
     def test_an_id_written_as_another_ids_folded_form_gets_its_own_folder(self):
         # `sales_eu_<digest>` is how `sales-eu` folds: as a product id of its own
@@ -965,9 +973,25 @@ class TestUploadRoot:
 
     def test_each_folder_name_carries_a_128_bit_digest(self):
         # An 8-hex digest of a crafted id that folds alike is a short search away.
-        product, build = self._root("sales.orders").split("/")[2:4]
-        for segment in (product, build):
+        product, target, build = self._root("sales.orders").split("/")[2:5]
+        for segment in (product, target, build):
             assert re.fullmatch(r"[A-Za-z0-9_]+_[0-9a-f]{32}", segment), segment
+
+    def test_one_product_in_two_schemas_gets_two_folders(self):
+        # Two deployments of a product into one workspace upload into one folder each: the
+        # second must not overwrite the first one's models.
+        roots = {self._root("sales.orders", schema=s) for s in ("main.team_a", "main.team_b")}
+        assert len(roots) == 2
+        # Schemas that fold alike, and the same schema in another catalog, stay apart too.
+        assert self._root("p", schema="main.a_b") != self._root("p", schema="main.a.b")
+        assert self._root("p", schema="dev.sales") != self._root("p", schema="prod.sales")
+
+    def test_a_job_with_no_schema_has_no_folder(self):
+        from fluid_build.iac.providers.databricks_jobs import _Build
+
+        job = _Build({}, "transform", "builds[0]", "sales.orders", WAREHOUSE)
+        with pytest.raises(ValueError, match="schema it runs in"):
+            _ = job.root
 
 
 # ── A bound project: the upload is the files the plan or bundle bound ───────

@@ -14,7 +14,8 @@ schema (``binding.location.database`` / ``schema``); the founder's decisions of 
   the expose's columns (typed as the table emitter types them, ``NOT NULL`` where
   ``required``, the contract's comments) and one ``CONSTRAINT <rule id> EXPECT (...)`` per
   row-level rule. The file is uploaded under the applying identity's home, beside a dbt
-  build's project (``<home>/.fluid/<product>/<build>/pipeline``). A materialized view, not a
+  build's project (``<home>/.fluid/<product>/<catalog.schema.table>/<build>/pipeline``, one
+  folder per table: ``databricks_names.py``). A materialized view, not a
   streaming table: the query reads tables another build rewrites (a dbt ``CREATE OR
   REPLACE``), which a stream cannot follow. With expectations, Lakeflow recomputes it in full
   on every update.
@@ -67,9 +68,10 @@ from ...providers._sql_safety import validate_ident
 from ...util.contract import builds_writing_expose, is_lakeflow_build
 from ...util.dq_checks import DqCheck, read_rules
 from ..base import UnsupportedBindingError
-from ..naming import TofuExpr, digest_ident, safe_ident, tofu_ref, unique_ident
+from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..provider_match import canonical_cloud
 from ..source import current_contract_source
+from . import databricks_names as names
 from .databricks_access import quote, quote_table, string_literal
 from .databricks_jobs import (
     BUILD_TAG,
@@ -991,11 +993,13 @@ def _emit(
     table_tags: Tuple[Tuple[str, str], ...],
     column_tags: Tuple[Tuple[str, str, str], ...],
 ) -> None:
-    """The folder, the source file and the pipeline. Each id carries its digest in the
-    folder name (``databricks_jobs.py::_Build.root``): one identity applies many
-    contracts into one home, and two ids that fold alike must not share a folder."""
+    """The folder, the source file and the pipeline. The folder and the name carry the table the
+    pipeline owns (``databricks_names.py``): one identity applies many contracts, and one
+    product deployed to two schemas must not upload both pipelines' sources into one folder or
+    give them one name (a workspace refuses a second pipeline of a name)."""
     key = unique_ident(f"{safe_ident(product)}_{build_id}")
-    root = f"/.fluid/{digest_ident(product)}/{digest_ident(build_id)}/pipeline"
+    target = names.Target(table.catalog, table.schema, table.name)
+    root = names.upload_root(product, build_id, target, "pipeline")
     path = f"{root}/{table.name}.sql"
     dir_key, file_key = f"{key}_pipeline_dir", f"{key}_pipeline_sql"
     compiled.data.setdefault(CURRENT_USER, {})["me"] = {}
@@ -1019,7 +1023,7 @@ def _emit(
             },
         )
     )
-    name = f"fluid {product} {build_id}"
+    name = names.build_name(product, build_id, target)
     settings: Dict[str, Any] = {} if continuous else {"configuration": {RETRY_SETTING: "0"}}
     compiled.resources.append(
         (

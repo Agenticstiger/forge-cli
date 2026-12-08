@@ -257,14 +257,14 @@ Examples:
         "--results-alert",
         metavar="WORKSPACE_FOLDER",
         help=(
-            "With --results-table: keep one SQL alert per product in this workspace folder, "
-            "e.g. '/Workspace/Users/<ci identity>/fluid alerts'. It emails metadata.owner.email when the "
-            "product's latest run has failed checks. Created on first use and updated when "
-            "its definition changed (edits made in the workspace are replaced); an alert you "
-            "paused stays paused. The owner must be a user of the workspace. The alert runs as the "
-            "identity that runs fluid test, so use a folder only trusted identities can edit: "
-            "forge refuses /Workspace/Shared and any folder every workspace user can edit or "
-            "manage."
+            "With --results-table: keep one SQL alert per product and results table in this "
+            "workspace folder, e.g. '/Workspace/Users/<ci identity>/fluid alerts'. It emails "
+            "metadata.owner.email when the product's latest run has failed checks. Created on "
+            "first use and updated when its definition changed (edits made in the workspace are "
+            "replaced); an alert you paused stays paused. The owner must be a user of the "
+            "workspace. The alert runs as the identity that runs fluid test, so use a folder only "
+            "trusted identities can edit: forge refuses /Workspace/Shared and any folder every "
+            "workspace user can edit or manage."
         ),
     )
 
