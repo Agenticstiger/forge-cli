@@ -141,6 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bare number or `true` becomes a string, so the logged line still parses. No other key is
   added to them.
 
+- **A DuckDB distortion test no longer fails on a run time.** The check that a refused value is not
+  echoed read the whole run record as text, where a float duration such as `0.05164361000061035`
+  can hold the digits `10000`. It now reads the error and value fields of the record only, and
+  still fails when a refused value is echoed there.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
+from typing import Any, List
 
 import pytest
 
@@ -241,6 +242,62 @@ class TestBareComparisonsUnderScale:
         assert T._landed(tmp_path, landed) == []
 
 
+#: The record fields that can carry text the engine echoed: the run's and each stream's error.
+_ECHO_FIELDS = frozenset({"error", "message", "reason", "detail", "value", "values"})
+
+
+def _echoed_text(record: Any) -> str:
+    """Every string under an error or value field of a run record, and nothing else.
+
+    A float duration or an ISO timestamp can hold any digits (``0.05164361000061035`` holds
+    ``10000``), so a check that no refused value is echoed reads these fields, not the whole
+    record as text."""
+    found: List[str] = []
+
+    def walk(node: Any, key: str = "") -> None:
+        if isinstance(node, dict):
+            for name, child in node.items():
+                walk(child, str(name))
+        elif isinstance(node, (list, tuple)):
+            for child in node:
+                walk(child, key)
+        elif isinstance(node, str) and key in _ECHO_FIELDS:
+            found.append(node)
+
+    walk(record)
+    return "\n".join(found)
+
+
+class TestTheEchoCheckReadsErrorFieldsOnly:
+    RECORD = {
+        "state": "failed",
+        "started_at": "2026-12-08T10:09:59.999912+00:00",
+        "streams": [
+            {
+                "name": "loans",
+                "duration_seconds": 0.05164361000061035,
+                "error": "loans.borrowed_on: the shifted date is out of range",
+            }
+        ],
+        "error": "stream 'loans': the shifted date is out of range",
+    }
+
+    def test_a_timing_field_holding_the_digits_is_not_an_echoed_value(self):
+        assert "10000" in T._run_text(self.RECORD)  # what the whole-record check tripped on
+        text = _echoed_text(self.RECORD)
+        assert "loans.borrowed_on" in text and "out of range" in text
+        assert "9999" not in text and "10000" not in text
+
+    def test_a_value_echoed_in_an_error_is_still_found(self):
+        record = {"streams": [{"error": "date 9999-12-31 shifted to 10000-01-04"}], "error": "x"}
+        text = _echoed_text(record)
+        assert "9999" in text and "10000" in text
+
+    def test_a_value_echoed_in_a_nested_value_field_is_still_found(self):
+        record = {"facets": {"detail": ["row 3: 10000-01-04"]}}
+        assert "10000" in _echoed_text(record)
+
+
 class TestShiftedDateStaysInTheRepresentableRange:
     def _contract(self, tmp_path: Path, day: dt.date):
         source = T._table(
@@ -267,7 +324,7 @@ class TestShiftedDateStaysInTheRepresentableRange:
         else:
             pytest.fail("no secret shifted the last date forward")
         tmp_path = workspace
-        text = T._run_text(record)
+        text = _echoed_text(record)
         assert "loans.borrowed_on" in text and "out of range" in text
         assert "9999" not in text and "10000" not in text
         assert T._landed(tmp_path) == []
@@ -300,7 +357,7 @@ class TestShiftedDateStaysInTheRepresentableRange:
                 break
         else:
             pytest.fail("no secret shifted the last date forward")
-        text = T._run_text(record)
+        text = _echoed_text(record)
         assert "loans.borrowed_on" in text and "out of range" in text
         assert "9999" not in text and "10000" not in text
         left = [p for p in (workspace / "out").rglob("*") if p.is_file()]
