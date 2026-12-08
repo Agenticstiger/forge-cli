@@ -1187,7 +1187,10 @@ def _run_mesh_mode(args: argparse.Namespace, logger: logging.Logger) -> int:
     edges: List[Tuple[str, str, str]] = []
     for prod in products:
         try:
-            contract = _yaml.safe_load(prod.contract_path.read_text(encoding="utf-8")) or {}
+            from fluid_build.util.safe_yaml import quoting_no_secrets
+
+            with quoting_no_secrets():
+                contract = _yaml.safe_load(prod.contract_path.read_text(encoding="utf-8")) or {}
         except Exception as exc:  # noqa: BLE001 — broken YAML shouldn't kill the walk
             warn(
                 logger,
