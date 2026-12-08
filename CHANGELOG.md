@@ -178,7 +178,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `object-lock` accepted any lock in force, a one-day retention included.
   - **What is judged.** Each object's own retain-until, because a bucket's default retention
     guarantees nothing (an explicit upload can override it). `receipt check` counts N days from now,
-    with no slack, so a lock set to exactly N days at write time passes only until the first check.
+    with no slack, so a lock set to exactly N days at write time fails every check run after the
+    write: with a 30-day default, `--require-locked-days 30` exits 1 right after the receipt is
+    recorded.
     At publish the bucket's default is checked first, before anything is written (a default in
     years counts 365 days a year there), then each object just written must reach `LastModified`
     plus N days within 60 seconds (S3 may floor the date to the second), and an object already there
@@ -207,8 +209,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     full name: everyone who can read the bucket reads the receipt, and receipts can sit in shared
     or public stores. When any `--actor-*` option is
     given the variables are ignored as a whole, and an empty variable counts as unset. Nothing is
-    taken from CI variables such as `GITHUB_ACTOR`: pass `--actor-id "$GITHUB_ACTOR"` to record
-    it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot set it.
+    taken from CI variables such as `GITHUB_ACTOR`: pass
+    `--actor-kind service --actor-id "$GITHUB_ACTOR"` (or set `FLUID_ACTOR_KIND` and
+    `FLUID_ACTOR_ID`) to record it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot
+    set it.
   - **Where it shows.** `fluid runs receipt check` prints it and `--json` carries `actor`, cleaned
     and cut like any text read from a receipt (a malformed actor is left out, with a note under
     `ignored`). `fluid runs status` shows it beside each receipt and deploy.
@@ -815,8 +819,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that carries a credential-shaped `{{ env.* }}`, a credential's value or Jinja is refused (see
   Fixed).
 - **A reference rule reads its file only inside the allowed directories.** The file is read only
-  inside the contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`, and whether it
-  exists is checked only after that.
+  inside the contract's directory, its workspace, `FLUID_DUCKDB_ALLOWED_DIRS` and the roots
+  `FLUID_UPSTREAM_CONTRACTS` names, and whether it exists is checked only after that.
 
 ### Upgrade notes
 
