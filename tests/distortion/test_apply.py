@@ -280,6 +280,34 @@ class TestRefusals:
         assert plan is not None and plan.applies_to("dues")
 
 
+def test_the_two_level_refusal_passes_both_redaction_layers_unchanged():
+    """The wording must not read as an assignment (``secret: <name>``): the redactor would
+    replace the column name with a placeholder in the logs and the run record."""
+    import logging
+
+    from fluid_build.observability.secret_redactor import (
+        SecretRedactingFilter,
+        redact_secret_text,
+    )
+    from fluid_build.providers.snowflake.util.logging import redact_string
+
+    doc = _world.contract()
+    _gym.expose(doc, "account")["contract"]["schema"][3]["type"] = "enum('basic','plus')"
+    with pytest.raises(_apply.DistortionRefused) as err:
+        _plan(doc)
+    text = str(err.value)
+    assert "account.plan_tier" in text
+    assert redact_secret_text(text) == text
+    assert redact_string(text) == text
+    for record in (
+        logging.makeLogRecord({"msg": text}),
+        logging.makeLogRecord({"msg": "refused: %s", "args": (text,)}),
+    ):
+        SecretRedactingFilter().filter(record)
+        assert text in record.getMessage()
+        assert "redacted" not in record.getMessage().lower()
+
+
 class TestBands:
     def test_the_defaults_are_exactly_the_accepted_band(self):
         assert _draws.DEFAULT_SCALE_BAND == _draws.ScaleBand(Decimal("0.05"), Decimal("0.15"))

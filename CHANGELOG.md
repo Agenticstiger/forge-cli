@@ -161,6 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The refusal of a `permute` on two levels reads whole in logs.** The message said the swap was
+  "known without the secret: permute needs ...", and the log redactor read that as an assignment
+  and replaced the column's name with a placeholder. It now says the swap is known without the key
+  and that a permute needs three or more levels, and it passes the redactor unchanged.
 - **A landed `.csv.gz`, `.json.gz` or `.csv.zst` file keeps its compression.** The DuckDB runner
   writes each local landing to a temp file beside the target and renames it over the target, and
   DuckDB takes the codec of a CSV or JSON write from the extension of the file it writes, so the
