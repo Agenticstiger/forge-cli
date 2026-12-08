@@ -80,6 +80,16 @@ class Prepared:
     transforms: Tuple[Dict[str, str], ...]
     #: The scaled columns: ``(table, column)``.
     scaled: FrozenSet[Tuple[str, str]]
+    #: The columns of a profiled table recomputed only where a condition holds: ``(table, column)``.
+    #: Moved in some rows only, so the profile withholds them (:data:`PARTIAL_REASON`).
+    partial: Tuple[Tuple[str, str], ...] = ()
+
+
+#: Why a column recomputed only where a condition holds is not measured.
+PARTIAL_REASON = (
+    "it is moved in some rows only (where its condition holds), and its sums beside a moved "
+    "column would reveal the factor"
+)
 
 
 # -- before any record is read -----------------------------------------------------------------
@@ -140,7 +150,7 @@ def prepare(
             "to distort",
         )
     _check_families(contract, targets)
-    derived = _derived_transforms(contract, plan, profiled)
+    derived, partial = _derived_transforms(contract, plan, profiled)
     order = _read_order(plan, profiled)
     reads = {each: frozenset(plan.reads(each)) for each in order}
     _check_types(contract, reads)
@@ -158,6 +168,7 @@ def prepare(
         scaled=frozenset(
             (each["table"], each["column"]) for each in moved if each["kind"] == "scale"
         ),
+        partial=tuple(sorted(partial)),
     )
 
 
@@ -299,15 +310,15 @@ def _summary_motion(inv: Any, moved: Mapping[Tuple[str, str], Tuple[str, str]]) 
 
 def _derived_transforms(
     contract: Mapping[str, Any], plan: Any, profiled: Set[str]
-) -> List[Dict[str, str]]:
+) -> Tuple[List[Dict[str, str]], List[Tuple[str, str]]]:
     """The transforms of the derived columns the plan recomputes from a moved column.
 
     A derived column moves with its inputs, so a reader must be told: each is a ``scale`` (or
     ``shift``) of the family of the column it is a plain multiple (or shift) of, and is sensitive.
     A column that depends on two families, or is not a plain multiple, is refused, since the
-    profile could not state how it moved. A column recomputed only where a ``when`` holds keeps
-    its measured value in the other rows, so it is not stated as moved at all, and a column
-    derived from one is refused.
+    profile could not state how it moved. A column recomputed only where a ``when`` holds is moved
+    in some rows only: it is not stated as moved, and the profile withholds it (the second value:
+    its ``(table, column)`` in a profiled table), and a column derived from one is refused.
     """
     from fluid_build.fluid_sql import _nodes as n
 
@@ -316,6 +327,7 @@ def _derived_transforms(
     }
     labels = {t.family.key: t.family.label for t in plan.targets.values()}
     partial: Set[Tuple[str, str]] = set()
+    withheld: List[Tuple[str, str]] = []
     found: List[Dict[str, str]] = []
     exposes = [*plan.order, *sorted(each for each in plan.entries if each not in plan.order)]
     for expose_id in exposes:
@@ -361,6 +373,8 @@ def _derived_transforms(
                 continue
             if entry.partial:
                 partial.add(key)
+                if expose_id in profiled:
+                    withheld.append(key)
                 continue
             moved[key] = motion
             if expose_id in profiled:
@@ -381,7 +395,7 @@ def _derived_transforms(
                 "not sensitive: mark it confidential or restricted, or its table so, so the "
                 "profile can state it",
             )
-    return found
+    return found, withheld
 
 
 def _nfc(name: str) -> str:

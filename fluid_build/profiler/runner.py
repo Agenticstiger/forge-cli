@@ -1334,6 +1334,14 @@ def _profile_once(
     why = privacy.withheld_reasons(rules, contract)
     privacy.refuse_every_column_withheld(contract, withheld, [each.expose_id for each in exposes])
     declared_contract, contract = contract, privacy.without_columns(contract, withheld)
+    prepared_early = reads_from is not None
+    if reads_from is not None:
+        # the plan is prepared here: the columns it moves in some rows only are withheld as well
+        _check_reads_from(reads_from, declared_contract, exposes, withheld)
+        for table, name in reads_from.partial():
+            withheld = {**withheld, table: withheld.get(table, frozenset()) | {name}}
+            why = {**why, (table, name): distorted.PARTIAL_REASON}
+        contract = privacy.without_columns(declared_contract, withheld)
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
     coarse_notes: List[Tuple[str, str]] = []
@@ -1351,9 +1359,8 @@ def _profile_once(
                 request, coarse_notes = asked_for.coarse_request(request, sensitive)
     checked = False
     if strict and request is not None and reads_from is not None:
-        # the dates a distortion moves apart are known from the contract: check the plan first,
+        # the dates a distortion moves apart are known from the contract: the plan is prepared,
         # so that --strict can refuse an ask for them before anything is read
-        _check_reads_from(reads_from, declared_contract, exposes, withheld)
         checked = True
     planned = _plan_profile(
         contract,
@@ -1423,7 +1430,7 @@ def _profile_once(
                 )
     else:
         try:
-            if not checked:
+            if not prepared_early:
                 reads_from.check(declared_contract, [each.expose_id for each in exposes], withheld)
             names_of = [
                 _read_names(
@@ -1814,6 +1821,10 @@ class _ReadsFrom:
         """The columns the records had moved, for the block."""
         return ()
 
+    def partial(self) -> Sequence[Tuple[str, str]]:
+        """The ``(table, column)`` the profile withholds for being moved in some rows only."""
+        return ()
+
     def shifts(self) -> Sequence[Mapping[str, str]]:
         """The columns the records are moved in, which a statistic pairing two dates reads."""
         return self.transforms()
@@ -1897,6 +1908,9 @@ class _ExactReads(_ReadsFrom):
     def shifts(self) -> Sequence[Mapping[str, str]]:
         return () if self.prepared is None else self.prepared.transforms
 
+    def partial(self) -> Sequence[Tuple[str, str]]:
+        return () if self.prepared is None else self.prepared.partial
+
 
 class _MovedReads(_ReadsFrom):
     """The records :class:`_ExactReads` read, moved by the contract's distortion plan."""
@@ -1929,6 +1943,9 @@ class _MovedReads(_ReadsFrom):
     def transforms(self) -> Sequence[Mapping[str, str]]:
         assert self.exact.prepared is not None
         return self.exact.prepared.transforms
+
+    def partial(self) -> Sequence[Tuple[str, str]]:
+        return self.exact.partial()
 
     def finish(self, built: Dict[str, Any]) -> None:
         assert self.exact.prepared is not None

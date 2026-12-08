@@ -392,7 +392,7 @@ def test_a_recomputed_total_is_a_scale_of_the_family_of_its_amount_and_carries_a
 PAID_ONLY = "status = 'paid'"
 
 
-def test_a_total_recomputed_only_where_a_condition_holds_is_not_stated_as_moved(tmp_path):
+def test_a_total_recomputed_only_where_a_condition_holds_is_withheld_not_stated_as_moved(tmp_path):
     data = rows(total=True, status=True)
     built = contract(rules=("amount",), total=True, total_when=PAID_ONLY)
     exact, moved = _moved_records(tmp_path, built, data)
@@ -409,12 +409,28 @@ def test_a_total_recomputed_only_where_a_condition_holds_is_not_stated_as_moved(
     result = _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
     block = result.document["confidentiality"]
     assert {each["column"] for each in block["transforms"]} == {"amount"}
-    banded = [
+    # moved in some rows only: nothing of it is published, and it is named as not profiled
+    assert "total" not in result.document["tables"]["dues"]["columns"]
+    assert not [
         each
         for each in block["sensitiveStatistics"]
         if each["at"].startswith("/tables/dues/columns/total/")
     ]
-    assert banded and all("distortion" not in each for each in banded)
+    (table,) = result.tables
+    reasons = dict(table.plan.skipped)
+    assert "some rows only" in reasons["total"] and "factor" in reasons["total"]
+
+
+def test_a_total_moved_in_some_rows_only_publishes_nothing_that_estimates_the_factor(tmp_path):
+    # the open rows keep their total, so the sum of the totals beside the sum of the amounts would
+    # give the factor that scales the amounts: nothing of the total is written to compare
+    data = rows(total=True, status=True)
+    built = contract(rules=("amount",), total=True, total_when=PAID_ONLY)
+    result = _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
+    columns = result.document["tables"]["dues"]["columns"]
+    assert "total" not in columns
+    assert "total" not in json.dumps(result.document["confidentiality"])
+    assert "sum" in json.dumps(columns["amount"])
 
 
 def test_a_total_recomputed_where_a_condition_holds_and_otherwise_is_a_scale(tmp_path):
@@ -1080,7 +1096,7 @@ def test_a_file_that_is_not_a_review_file_is_still_copied(tmp_path):
 # -- the review file is checked again before it is written -------------------------------------
 
 
-def test_the_review_path_is_checked_again_just_before_the_review_file_is_written(
+def test_the_review_path_is_checked_again_just_before_the_profile_is_written_after_the_review(
     workspace, capsys, monkeypatch
 ):
     from fluid_build.cli import profile_cmd
@@ -1089,18 +1105,18 @@ def test_the_review_path_is_checked_again_just_before_the_review_file_is_written
 
     def racing(path, data):
         real(path, data)
-        # the review path now names the profile just written, as a link made in between would
-        if Path(path).name == "p.json" and not (workspace / "r.inside-review.json").exists():
-            (workspace / "r.inside-review.json").hardlink_to(path)
+        # the profile path now names the review just written, as a link made in between would
+        if Path(path).name == "r.inside-review.json" and not (workspace / "p.json").exists():
+            (workspace / "p.json").hardlink_to(path)
 
     monkeypatch.setattr(profile_cmd, "_write", racing)
-    kept = None
     rc = _run("--tier", "distorted", "--out", "p.json", "--review-out", "r.inside-review.json")
-    kept = (workspace / "p.json").read_bytes()
     assert rc == 1
     assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
-    # the profile is still the profile: the review was never written over it
-    assert json.loads(kept)["confidentiality"]["tier"] == ["distorted"]
+    # the profile was never written over the file the link made: it is still the review's bytes
+    assert "confidentiality" not in json.loads((workspace / "p.json").read_bytes())
+    # and the review that was taken back is gone from its own path
+    assert not (workspace / "r.inside-review.json").exists()
 
 
 def test_the_review_path_is_checked_again_just_before_the_profile_is_written(
