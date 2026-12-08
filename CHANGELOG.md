@@ -152,6 +152,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Upgrade note.** A model-level `fluid_*` test name now ends in the rule's id, so
     `fluid_uniqueness_key` of 0.46.0 is `fluid_uniqueness_key_<rule id>`. Names on a column are
     unchanged.
+- **A row filter nested too deeply says so with sqlglot 30.39.** That release reports the parser's
+  recursion limit as a parse error, so a `policy.authz.rowFilters` value too deep to check was
+  still refused, but as one that does not parse, with the wrong hint.
 
 ## [0.46.0] — 2026-12-08
 

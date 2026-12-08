@@ -1377,3 +1377,22 @@ def test_duckdb_names_a_database_file_up_to_its_first_dot(sql, refused):
             _compile_for(sql, expose=expose)
     else:
         _compile_for(sql, expose=expose)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["raised", "wrapped-as-parse-error"])
+def test_a_predicate_too_deep_to_parse_says_so(monkeypatch, wrapped):
+    # sqlglot 30.39 raises the parser's RecursionError as a ParseError caused by it.
+    import sqlglot
+    from sqlglot.errors import ParseError
+
+    from fluid_build.providers._row_filters import RowFilterError, parse_predicate
+
+    def too_deep(*_args, **_kwargs):
+        if wrapped:
+            raise ParseError("Maximum recursion depth exceeded") from RecursionError()
+        raise RecursionError
+
+    monkeypatch.setattr(sqlglot, "parse_one", too_deep)
+
+    with pytest.raises(RowFilterError, match="nests too deeply"):
+        parse_predicate("region = 'EU'", "rowFilters[0]")
