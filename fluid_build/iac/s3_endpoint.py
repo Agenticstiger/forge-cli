@@ -28,6 +28,7 @@ The reader is adapted from ``build_runners/duckdb/runner.py::_s3_endpoint_overri
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -210,10 +211,9 @@ def write_fingerprint(workdir: str, endpoint: Optional[str], bucket: str, key: s
     except OSError as exc:
         logger.debug("s3_endpoint_fingerprint_not_written: %s", type(exc).__name__)
         if temporary is not None:
-            try:
+            # Best effort: the write already failed, and a leftover temporary file is harmless.
+            with contextlib.suppress(OSError):
                 os.unlink(temporary)
-            except OSError:
-                pass
         return False
 
 
