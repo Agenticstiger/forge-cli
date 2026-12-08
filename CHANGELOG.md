@@ -169,8 +169,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<rule>-by-contributor` in its `disclosure` field, and `disclosureRules` carries it with the
   same fields. A contributor whose total is negative withholds the statistic (`C`), named under
   Not measured; a key that names a column the table does not declare is refused before any record
-  is read. The key columns are read and never published, even a column the privacy block
-  withholds. A key value that is a list or a map is refused by name, as in any column, before a
+  is read. A key column read only for the key is never published, even a column the privacy
+  block withholds; one the profile reads anyway is profiled as it would be without a key. A key
+  value that is a list or a map is refused by name, as in any column, before a
   check runs, and a NaN key part counts as a null one. A key only adds strictness: every
   check on the records runs first, as without a key (records that hold at most two values or share
   one residue, the minimum cell, dominance and the p-ratio), so records that offset one another
@@ -178,7 +179,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   complements a grouped mean withholds are also chosen on the records alone, so a group withheld
   without a key stays withheld with one, and a keyed and an unkeyed profile of the same records
   never differ by a published figure. A negative total is named only for a statistic the profile
-  would otherwise release. A table without a key writes the bytes it wrote before.
+  would otherwise release. A distorted profile refuses a `scale` or `shift` rule on a declared key
+  column by name, before any record is read, since it would regroup the contributors; a `permute`
+  rule on it is accepted. A table without a key writes the bytes it wrote before.
 - **The review file is written on every release tier.** A coarse or a distorted profile (and a
   request that makes the release either) writes `<profile name>.inside-review.json` beside it, and
   a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all
@@ -194,8 +197,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hold: the file is never inside the profile, and a bundle, a sealed release archive and a
   release's copied files refuse it by name and by mark. A review target that is a folder, or in a
   folder that cannot be written, is refused before any record is read; a review that cannot be
-  written after the profile is said to be the review only, the profile being written. `fluid init`
-  and the scaffolds ignore `*.inside-review.json` in the `.gitignore` they write.
+  written is refused as a file that could not be written, with nothing written, because the review
+  is written before the profile is put in place. `fluid init` and the scaffolds ignore
+  `*.inside-review.json` in the `.gitignore` they write.
 - **`activeDays` of a keyed parent table is checked by contributor.** When the parent table of a
   relationship declares `policy.privacy.contributorKey`, the days each contributor is active are
   summed first, and the dominance checks and the minimum cell read those totals. The statistic
@@ -1292,7 +1296,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rule under the name `contract-privacy`.
   - A sensitive column is taken out of the contract the output-checked profile is planned from,
     so no statistic, relationship, fact, consumer query, history or table released whole reads
-    it (a contributor key column is read only to group contributors and is never published); the
+    it (a contributor key column read only for the key is never published; one the profile reads
+    anyway is profiled as without a key); the
     report names the columns the block leaves out, an ask that reads one is not measured,
     and a fidelity block (`--bundle`) that names one is refused naming the block. An expose whose
     every column is sensitive is refused (`profile_policy_withholds_every_column`). A column the
