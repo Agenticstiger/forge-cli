@@ -253,7 +253,7 @@ def register(subparsers: argparse._SubParsersAction):
             "database name holds that rest). After a '?' or '#', the rest is read "
             "as the query string or fragment, which is not written. The progress "
             "line, the log and errors still mask the token. Avoid those characters "
-            "in such a token: leave it out of the URI and let the storage client's "
+            "in such a token, and leave it out of the URI and let the storage client's "
             "own credential chain supply it. Type the '//' after the scheme: a "
             "location with no '://' in it is masked only when it starts with "
             "postgres, postgresql, mysql, mariadb, sqlite, file, http, https, s3, "

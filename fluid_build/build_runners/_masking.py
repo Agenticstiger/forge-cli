@@ -186,6 +186,12 @@ _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 #: (``distortion._keys.DEFAULT_SECRET_ENV``; a test pins that they agree).
 DEFAULT_DISTORTION_SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret
 
+#: A variable a distortion may read its secret from. A contract names it, and it may be someone
+#: else's: the operator's other credentials are not for it to read, so the name must start
+#: ``FLUID_DISTORTION_`` (the same rule is in ``distortion._keys``; this module imports no
+#: distortion code).
+_DISTORTION_ENV_NAME_RE = re.compile(r"FLUID_DISTORTION_[A-Z0-9_]{1,100}")
+
 #: A keyring entry a distortion may read. The ``fluid-cli`` keyring also holds stored
 #: credentials, so only entries under this prefix are accepted; the same rule is in
 #: ``distortion._keys`` (this module imports no distortion code).
@@ -539,12 +545,13 @@ def _parse_distortion(
             strategy=strategy,
         )
     if env_name is not None and (
-        not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name)
+        not isinstance(env_name, str) or not _DISTORTION_ENV_NAME_RE.fullmatch(env_name)
     ):
         raise MaskingPolicyError(
             f"{where}: params.secretEnv for column {column!r} must be the NAME of an "
-            "environment variable in upper case ([A-Z_][A-Z0-9_]*), not a secret; its "
-            "value is not repeated here",
+            "environment variable that starts with 'FLUID_DISTORTION_' (then upper case "
+            "letters, digits and _, 1 to 100 characters), not a secret and not the name of "
+            "any other credential; the name given is not repeated here",
             column=column,
             strategy=strategy,
         )

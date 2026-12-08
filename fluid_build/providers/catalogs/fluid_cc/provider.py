@@ -355,7 +355,7 @@ class FluidCommandCenterProvider(BaseCatalogProvider):
                 "be listed and no asset can be created. Set FLUID_API_KEY (or "
                 "FLUID_BEARER_TOKEN with auth type bearer).",
                 suggestions=[
-                    "export FLUID_API_KEY=<Command Center API key>",
+                    "set FLUID_API_KEY to your Command Center API key",
                     "or set catalogs.fluid-command-center.auth.api_key in the FLUID config",
                 ],
             )

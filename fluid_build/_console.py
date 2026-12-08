@@ -88,7 +88,7 @@ def _redact_error_str(value: Any) -> str:
     """
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return redact_secret_text(_redact_str(str(value)))
+    return redact_secret_text(_redact_str(str(value)), short_values=False)
 
 
 def literal_error_text(text: Any, style: str = "") -> RichText:
@@ -111,6 +111,14 @@ def _redact_str(value: str) -> str:
     a ``password=`` or ``token=`` assignment, so that stays the marker a keyword secret prints
     as; run first, it would have the shared redactor rewrite its marker.
 
+    A credential variable's value under 6 characters (``AWS_SECRET_ACCESS_KEY=test``) is not
+    masked by its literal here or in :func:`_redact_error_str`: printed, it is a word or a path
+    segment far more often than a secret. The same rule holds on these surfaces only (this
+    module, a printed error with its details and suggestions, the ``validate`` JSON and SARIF
+    strings, the ``forge`` events). Other printed callers (the ``diff`` output, the build
+    runners' ``_redacted`` helper), log records and stored files (run
+    records, receipts) still mask a short value at any length.
+
     Kept as a single-typed function so static analysers (CodeQL's
     taint tracker, ruff-flake8-bandit, pyright) recognise it as a
     closed sanitiser node.  Every code path that emits potentially
@@ -120,7 +128,9 @@ def _redact_str(value: str) -> str:
     # Deferred, as in :func:`_redact_error_str`: the module is on the ``fluid --help`` path.
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return _SECRET_OUTPUT_PATTERN.sub(r"\1\2<redacted>", redact_secret_text(value))
+    return _SECRET_OUTPUT_PATTERN.sub(
+        r"\1\2<redacted>", redact_secret_text(value, short_values=False)
+    )
 
 
 def _redact_sensitive_output(value: Any) -> Any:

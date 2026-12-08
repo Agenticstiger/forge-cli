@@ -301,7 +301,7 @@ def print_cli_error_to_stderr(error: CLIError) -> int:
             Text.assemble(
                 "  ",
                 (f"{key}:", "dim"),
-                literal_text(_redact_str(redact_secret_text(f" {value}"))),
+                literal_text(_redact_str(redact_secret_text(f" {value}", short_values=False))),
             ),
             soft_wrap=True,
         )
@@ -309,7 +309,11 @@ def print_cli_error_to_stderr(error: CLIError) -> int:
     if suggestions:
         console.print(Text("\n💡 Suggestions:", style="yellow"))
         for suggestion in suggestions:
-            console.print(literal_text(_redact_str(redact_secret_text(f"  • {suggestion}"))))
+            console.print(
+                literal_text(
+                    _redact_str(redact_secret_text(f"  • {suggestion}", short_values=False))
+                )
+            )
     docs_url = getattr(error, "docs_url", None)
     if docs_url:
         console.print(Text(f"\n📖 Documentation: {docs_url}", style="cyan"), soft_wrap=True)

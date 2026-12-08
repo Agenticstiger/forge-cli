@@ -924,7 +924,7 @@ def _print_action_errors(results: List[Dict[str, Any]], io: Any) -> None:
     for r in results:
         if r.get("status") == "error" and r.get("error"):
             # Redacted: an error can quote a value the SQL was templated with.
-            cprint(f"      {redact_secret_text(str(r['error']))}", markup=False)
+            cprint(f"      {redact_secret_text(str(r['error']), short_values=False)}", markup=False)
     if io is not None and io.inputs:
         products = ", ".join(sorted({r.product_id for r in io.inputs}))
         cprint(

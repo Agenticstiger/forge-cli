@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fluid verify` names every masking rule it cannot check.** With a `permute` rule next to a `scale`
+  or `shift` rule, the console printed a pass for the `permute` column and nothing for the other
+  two, while `--format json` marks them not checkable from the data. The console now prints a line
+  for each of them.
+
+- **`fluid verify` reads an `s3://` output of a local-platform contract.** A local contract whose
+  `location.path` is `s3://bucket/key.parquet` (or `.csv.gz`) lands through DuckDB into an
+  S3-compatible store, and `fluid verify` then reported "Output file not found: s3:/bucket/key.parquet":
+  it wrapped the location in a file path, which folds `//`, and looked for it on disk. It now reads the
+  object through the object-store set-up the landing uses (the same extensions, the ambient AWS
+  credential chain and the `AWS_ENDPOINT_URL[_S3]` override, scoped to the object's bucket) and runs
+  the same checks as on a file: row count, columns, `schema_structure` and the masking checks. The
+  URI is shown as written, and a failed read names it without a credential or the endpoint, says
+  nothing about whether the object exists, and is listed under its URI on the `Target:` line. The
+  read is granted as the landing grants its write (the object's directory, or the part of a glob
+  before its first wildcard), so a key under a directory, a glob and a `.csv.gz` all read.
+
 - **A bound rule that cannot be read as a bound is "not executed", not a failure on healthy data.**
   An `anomaly_detection` rule whose `selector` listed several columns was run as a lower bound on
   each column's smallest value, so a "never falls between readings" rule failed on rows that only
@@ -52,6 +69,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The engine's result of a one-column `anomaly_detection` rule says
     `rule_type: anomaly_detection` (it said `accuracy`). `fluid test` on Databricks records the
     engine's result, so it shows the change; the other providers already reported the rule's type.
+
+- **`params.secretEnv` of a `scale`, `shift` or `permute` rule names only a `FLUID_DISTORTION_` variable.**
+  The name must match `^FLUID_DISTORTION_[A-Z0-9_]{1,100}$`, as a keyring entry must start with
+  `distortion.`. The default `FLUID_DISTORTION_SECRET` still works. Any other name (an operator's
+  cloud key, a token) is refused in the schema (0.7.7 pattern and description), in `fluid validate`
+  and when a landing reads the rule, by field only: the name is never repeated. A contract
+  someone else wrote can no longer key a distortion on a credential in your environment.
+  - **Upgrade note.** A contract that names any other variable in `params.secretEnv` now fails
+    validation. Rename the variable to `FLUID_DISTORTION_<NAME>` in your environment and in the
+    contract, or use the default `FLUID_DISTORTION_SECRET` or a `distortion.` keyring entry.
+    The variable's name is not part of the key derivation (only the secret's bytes are), so
+    renaming it keeps the distorted values as they were. The renamed contract has another digest,
+    so a plan saved before the rename must be made again: `fluid apply` refuses it as a bundle
+    mismatch when the plan is bound to a bundle. This
+    closes the Known limit of 0.46.0 on `secretEnv`. `saltEnv` and `keyEnv` of the other masking
+    strategies are unchanged.
+
+- **A short credential value no longer blanks ordinary words in printed output.** Printed lines
+  and the strings of `fluid validate --format json` and `--format sarif` mask the value of a
+  credential variable in your environment (`*_PASSWORD`, `*_TOKEN`, `*_SECRET`, `*_ACCESS_KEY`)
+  wherever it stands as a whole word, and now only when it is 6 or more characters. With
+  `AWS_SECRET_ACCESS_KEY=test` set, as a local emulator expects, a SARIF location `test/contract.fluid.yaml`
+  was printed as `***REDACTED***/contract.fluid.yaml`, and code scanning could not map the result
+  to its file. The same 6-character rule holds on these surfaces only: console lines, a printed
+  error with its details and suggestions, a printed traceback, the events of `fluid forge`, and
+  the JSON strings and the SARIF messages of `fluid validate`. Other printed text, such as the
+  output of `fluid diff` and the build runners' own printed lines, still masks a short value at
+  any length, as do log records and the files `fluid` stores (run records,
+  receipts). The `key=value` patterns still mask what follows a credential-shaped name on every
+  path.
+
+- **Help and hint examples no longer put a value after a credential variable, and `fluid mcp serve`
+  refuses the redaction marker as a token.** Printed text masks the value after a credential
+  variable, so the `fluid mcp` guide showed `FLUID_MCP_AUTH_TOKEN="***REDACTED***" fluid mcp serve
+  --transport http`, and a user who copied it on loopback started a server whose shared token was
+  that public text. The same went for `GOOGLE_APPLICATION_CREDENTIALS=...` in `fluid auth`, the
+  `OPENAI_API_KEY` hint of `fluid ai setup`, the `FLUID_API_KEY` lines of `fluid publish --help` and
+  the Command Center credential error, and the `user:pass@host` URL examples of `fluid forge
+  data-model --uri`. They now say in words what to set a variable to (a random value of 32 or more
+  characters, a path to your key file). `fluid mcp serve` and `fluid mcp output-port` refuse a
+  shared token that is `***REDACTED***`, on loopback as on any other address. The server messages
+  and the curl hints of the DataHub and Data Mesh Manager catalogs name the Bearer scheme in words
+  (`Authorization header, scheme Bearer`), because the console masks an `Authorization: Bearer ...`
+  line, as do the `fluid mcp` guide and `fluid mcp serve --help`. The refusal of a non-https
+  Lakekeeper URL in `fluid policy-apply` no longer says "bearer token". A test runs every
+  guide, every `--help` text and each refusal through the console sanitiser and fails on any change.
+  - **Upgrade note.** If you copied the old `fluid mcp` example into a script, a service file or a
+    shell profile, `FLUID_MCP_AUTH_TOKEN` holds `***REDACTED***` there: the server now refuses to
+    start. Replace it with a random value of 32 or more characters (`openssl rand -hex 32` makes
+    one) and restart the server and its clients.
+
+- **A Spark or Databricks identifier never holds `${`.** `spark.sql()` replaces `${env:X}`,
+  `${system:x}` and `${spark:x}` anywhere in a statement, backticked names included, so a contract
+  column named `${env:NAME}` was read from the server's environment and echoed in an unresolved
+  column error. The shared identifier helper (`providers/_sql_safety.quote_identifier_for`) and
+  with it the FLUID SQL/1 renderer now refuse such a name for `databricks` and `spark`, without
+  repeating it. `judge_rules(..., dialect="databricks")` reports a rule over such a column as
+  skipped (`unsupported`) and sends no query. Other engines are unchanged. This closes the Known
+  limit of 0.46.0 on `judge_rules` and Spark variable substitution.
+
+- **A full-refresh local landing removes a stale temp file left by an interrupted run.** A local
+  landing writes through a hidden temp file beside its target (`.<file>.<run>.fluid-append`) and
+  renames it. A run killed during the write leaves that temp, whose run id no later run reuses.
+  A full-refresh landing now removes such a file once it is a day old, as the 0.46.0 notes already
+  said; in 0.46.0 only incremental appends did, so after a killed full refresh the partial,
+  full-size file stayed beside the target for good. A temp younger than a day is kept, since a run
+  still writing may own it. Only a regular file of the exact name shape, for this target, is removed.
+
+- **`fluid validate --show-schema --format json` prints JSON.** It printed a text header and the
+  schema through the word-wrapping console, which put a newline inside a string and read the
+  `[/?#]` of a 0.7.7 pattern as markup, so the command ended with an error on a 0.7.7 contract.
+  It now prints the schema as a JSON document with no header, as the other JSON output of
+  `fluid validate` does, followed by the validation result as a second document, and keeps schema
+  keys such as `password` and every string of the schema as it is: the output is the bundled
+  schema, with no credential masking over it, which had rewritten eight descriptions and patterns
+  that name a credential word (two patterns then failed to compile). The text format is unchanged.
+
+- **The run record carries `masking` when masked output was written and a later step failed.** The
+  0.46.0 notes said the `masking` section is recorded also for a run that then failed. It was not
+  when the masked file had been written and the stream failed after that, for example when the
+  cursor could not be saved: the stream then counted as not written. The record now notes the
+  masking once a stream's masked write, or a masked dead-letter row, has landed, whatever a later
+  step makes of the stream. A landing refused before anything was written still records no
+  masking section.
+
+- **The local, GCP and AWS provider loggers mask the distortion key.** The global redactor and the
+  Snowflake logger already masked the value of `distortion_key` and `distortionKey` (the secret a
+  keyed distortion draws its parameters from) as an assignment, a JSON member or a YAML line. The
+  three other provider loggers did not name it, so a log record from one of them could carry it.
+  They now read it with the global layer's own assignment pattern, so every layer masks it in
+  every one of those shapes: a quoted value with an escaped quote inside, a value on the line
+  after the key, and a value before a closing brace. A masked JSON member keeps its quotes, a
+  bare number or `true` becomes a string, so the logged line still parses. No other key is
+  added to them.
+
+- **A DuckDB distortion test no longer fails on a run time.** The check that a refused value is not
+  echoed read the whole run record as text, where a float duration such as `0.05164361000061035`
+  can hold the digits `10000`. It now reads the error and value fields of the record only, and
+  still fails when a refused value is echoed there.
 
 ### Added
 

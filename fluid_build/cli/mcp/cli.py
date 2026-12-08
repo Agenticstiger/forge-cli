@@ -249,10 +249,12 @@ def _render_mcp_guide() -> int:
             name="serve --transport http",
             description=(
                 "Serve the same tools at http://127.0.0.1:8766/mcp. Set "
-                "FLUID_MCP_AUTH_TOKEN to require a bearer token; any --host "
-                "other than loopback needs one."
+                "FLUID_MCP_AUTH_TOKEN to a random value of 32 or more "
+                "characters to require a token (clients send it in an "
+                "Authorization header, scheme Bearer); any --host other "
+                "than loopback needs one."
             ),
-            example='FLUID_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" fluid mcp serve --transport http',
+            example="fluid mcp serve --transport http",
         ),
     ]
     guide = SubcommandGuide(

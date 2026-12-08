@@ -297,7 +297,7 @@ class GoogleCloudAuthProvider(AuthProvider):
                 error_message=(
                     "No GCP credentials found. Options:\n"
                     "  • Install gcloud: https://cloud.google.com/sdk/docs/install\n"
-                    "  • Set GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json\n"
+                    "  • Point GOOGLE_APPLICATION_CREDENTIALS at your service-account key file\n"
                     "  • Run interactively: fluid auth login gcp"
                 ),
             )

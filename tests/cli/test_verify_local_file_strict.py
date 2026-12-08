@@ -154,3 +154,37 @@ def test_a_quote_in_the_contract_directory_is_a_path_not_sql(
     _land(cdir / "contract.fluid.yaml", "SELECT 1 AS id, 'a' AS name")
     assert _verify(cdir / "contract.fluid.yaml", "--strict") == 0
     assert _report(cdir / "contract.fluid.yaml")["row_count"] == 1
+
+
+class TestTheTargetLineOfAnErrorResult:
+    def test_a_missing_local_file_shows_its_path(
+        self, contract: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _verify(contract) != 0
+        out = capsys.readouterr().out
+        assert "Target: .." not in out
+        # The console wraps a long path, so read the line with its breaks taken out.
+        flat = "".join(out.split())
+        assert "Target:" + str(contract.parent / "out" / "rows.parquet").replace(" ", "") in flat
+        assert "Output file not found" in out
+
+    def test_an_unreadable_object_shows_its_uri(
+        self,
+        contract: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        uri = "s3://library-shelves/catalog/rows.parquet"
+        contract.write_text(
+            contract.read_text(encoding="utf-8").replace("./out/rows.parquet", uri),
+            encoding="utf-8",
+        )
+
+        def broken(*_a, **_k):
+            raise OSError("connection refused")
+
+        monkeypatch.setattr(verify_cmd, "_read_output", broken)
+        assert _verify(contract) != 0
+        out = capsys.readouterr().out
+        assert f"Target: {uri}" in out
+        assert "Target: .." not in out

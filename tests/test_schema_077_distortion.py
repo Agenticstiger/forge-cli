@@ -34,14 +34,17 @@ def test_the_gym_contract_is_valid(manager):
 
 @pytest.mark.parametrize("strategy", ["scale", "shift", "permute"])
 def test_each_strategy_takes_a_family_and_a_secret_variable(manager, strategy):
-    params = {"family": "money_2", "secretEnv": "GYM_SECRET"}  # pragma: allowlist secret
+    params = {"family": "money_2", "secretEnv": "FLUID_DISTORTION_GYM"}  # pragma: allowlist secret
     rule = {"column": "amount", "strategy": strategy, "params": params}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
-def test_a_keyring_entry_is_accepted(manager):
-    params = {"secretKeyring": "distortion.gym-entry"}  # pragma: allowlist secret
-    rule = {"column": "amount", "strategy": "scale", "params": params}
+@pytest.mark.parametrize(
+    "key, name",
+    [("secretKeyring", "distortion.gym-entry"), ("secretEnv", "FLUID_DISTORTION_GYM")],
+)
+def test_a_secret_source_in_its_namespace_is_accepted(manager, key, name):
+    rule = {"column": "amount", "strategy": "scale", "params": {key: name}}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
@@ -51,6 +54,10 @@ def test_a_keyring_entry_is_accepted(manager):
         {"family": "1money"},
         {"family": "a" * 64},
         {"secretEnv": "lower"},  # pragma: allowlist secret
+        {"secretEnv": "AWS_SECRET_ACCESS_KEY"},  # pragma: allowlist secret
+        {"secretEnv": "GYM_AMOUNT_SECRET"},  # pragma: allowlist secret
+        {"secretEnv": "FLUID_DISTORTION_"},  # pragma: allowlist secret
+        {"secretEnv": "FLUID_DISTORTION_" + "A" * 101},  # pragma: allowlist secret
         {"secretKeyring": "a b"},  # pragma: allowlist secret
         {"secretKeyring": "snowflake.password"},  # pragma: allowlist secret
         {"secretKeyring": "gym-entry"},  # pragma: allowlist secret
@@ -84,17 +91,22 @@ def test_eight_contributor_columns_are_accepted(manager):
     assert _valid(manager, doc)
 
 
+_PASTED = "pasted real secret 7f3a9c1e"  # pragma: allowlist secret
+#: A name outside the distortion namespace is reported at the field, never repeated.
+_OTHER = "AWS_SECRET_ACCESS_KEY"  # pragma: allowlist secret (a variable name)
+
+
 @pytest.mark.parametrize(
-    ("strategy", "key"),
+    ("strategy", "key", "pasted"),
     [
-        ("scale", "secretEnv"),
-        ("shift", "secretKeyring"),
-        ("hash", "saltEnv"),
-        ("encrypt", "keyEnv"),
+        ("scale", "secretEnv", _PASTED),
+        ("scale", "secretEnv", _OTHER),
+        ("shift", "secretKeyring", _PASTED),
+        ("hash", "saltEnv", _PASTED),
+        ("encrypt", "keyEnv", _PASTED),
     ],
 )
-def test_a_secret_pasted_into_a_variable_name_is_not_echoed(manager, strategy, key):
-    pasted = "pasted real secret 7f3a9c1e"  # pragma: allowlist secret
+def test_a_secret_pasted_into_a_variable_name_is_not_echoed(manager, strategy, key, pasted):
     rule = {"column": "amount", "strategy": strategy, "params": {key: pasted}}
     result = manager.validate_contract(_rule(_gym.contract(), rule), offline_only=True)
     assert not result.is_valid

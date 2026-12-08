@@ -379,7 +379,8 @@ def quote_identifier_for(dialect: str | None, name: str) -> str:
     (``Net Amount``, ``order``): :func:`validate_ident` refuses those, and quoting is
     what makes them safe. Every quote inside is doubled, so no name can end the
     identifier early. A name with a control character is refused, and so is a
-    dialect whose identifier quoting this module does not know yet (fail closed).
+    dialect whose identifier quoting this module does not know yet (fail closed). On Spark
+    and Databricks a name holding ``${`` is refused too (variable substitution reads it).
     """
     if not isinstance(name, str) or not name:
         raise ValueError(f"Invalid SQL identifier: {name!r}")
@@ -389,6 +390,15 @@ def quote_identifier_for(dialect: str | None, name: str) -> str:
     if key in _DOUBLE_QUOTE_IDENT_DIALECTS:
         return '"' + name.replace('"', '""') + '"'
     if key in _DOUBLED_BACKTICK_IDENT_DIALECTS:
+        if "${" in name:
+            # ``spark.sql()`` replaces ``${env:X}``, ``${system:x}`` and ``${spark:x}`` anywhere
+            # in the text, a backticked identifier included, and an unresolved-column error
+            # quotes the result. There is no spelling of ``${`` inside an identifier that
+            # escapes it, so the name is refused (and never repeated).
+            raise ValueError(
+                "Invalid SQL identifier: it holds '${', which Spark replaces with a variable, "
+                "setting or environment value before it reads the statement"
+            )
         return "`" + name.replace("`", "``") + "`"
     if key == "bigquery":
         # BigQuery reads escape sequences inside a quoted identifier, as inside a string

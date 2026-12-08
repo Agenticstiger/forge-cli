@@ -878,7 +878,7 @@ def run_ai_setup_interactive(
         console_error(
             "Interactive AI setup requires a terminal with Rich support.\n"
             "Install Rich: pip install rich\n"
-            "Or set API keys directly: export OPENAI_API_KEY=sk-..."
+            "Or set an API key variable in your environment, such as OPENAI_API_KEY"
         )
         return None
 

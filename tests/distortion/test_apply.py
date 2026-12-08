@@ -241,11 +241,11 @@ class TestRefusals:
             {
                 "column": "dues_total",
                 "strategy": "scale",
-                "params": {"secretEnv": "OTHER_SECRET"},  # pragma: allowlist secret
+                "params": {"secretEnv": "FLUID_DISTORTION_OTHER"},  # pragma: allowlist secret
             }  # pragma: allowlist secret
         )
         with pytest.raises(_apply.DistortionError, match="different secrets"):
-            _plan(doc, environ={**ENV, "OTHER_SECRET": _world.OTHER_SECRET})
+            _plan(doc, environ={**ENV, "FLUID_DISTORTION_OTHER": _world.OTHER_SECRET})
 
     def test_a_derive_through_a_link_is_refused_naming_the_invariant(self):
         doc = _world.contract()

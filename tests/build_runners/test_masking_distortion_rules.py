@@ -35,52 +35,75 @@ def test_a_distortion_rule_parses_and_is_not_a_string_strategy(strategy):
 
 
 def test_family_and_secret_params_are_read():
-    params = {"family": "money", "secretEnv": "GYM_SECRET"}  # pragma: allowlist secret
+    params = {"family": "money", "secretEnv": "FLUID_DISTORTION_GYM"}  # pragma: allowlist secret
     (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "scale", "params": params}))
-    assert (rule.family, rule.secret_env) == ("money", "GYM_SECRET")
+    assert (rule.family, rule.secret_env) == ("money", "FLUID_DISTORTION_GYM")
     assert rule.describe() == {
         "strategy": "scale",
         "family": "money",
-        "secretEnv": "GYM_SECRET",  # pragma: allowlist secret
+        "secretEnv": "FLUID_DISTORTION_GYM",  # pragma: allowlist secret
     }  # pragma: allowlist secret
 
 
-def test_a_keyring_entry_is_read():
-    params = {"secretKeyring": "distortion.gym-entry"}  # pragma: allowlist secret
-    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
-    assert (
-        rule.secret_keyring == "distortion.gym-entry"  # pragma: allowlist secret
-        and rule.secret_env is None
-    )  # pragma: allowlist secret
+#: Each way a rule names its secret, with the namespace the name must start in.
+_SOURCES = [("secretEnv", "FLUID_DISTORTION_"), ("secretKeyring", "distortion.")]
 
 
 @pytest.mark.parametrize(
-    "entry",
+    "key, name",
     [
-        "snowflake.password",
-        "gym-entry",
-        "Distortion.gym",
-        "distortion",
-        "distortion.",
-        "x.distortion.a",
+        ("secretEnv", "FLUID_DISTORTION_SECRET"),
+        ("secretEnv", "FLUID_DISTORTION_GYM"),
+        ("secretKeyring", "distortion.gym-entry"),
     ],
 )
-def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_by_name_only(entry):
-    """The keyring holds stored credentials too; a distortion may read only its own entries,
-    and the refusal repeats neither the entry nor a value."""
-    params = {"secretKeyring": entry}  # pragma: allowlist secret
+def test_a_secret_source_in_its_namespace_is_read(key, name):
+    params = {key: name}  # pragma: allowlist secret
+    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
+    other = "secretKeyring" if key == "secretEnv" else "secretEnv"
+    assert getattr(rule, "secret_env" if key == "secretEnv" else "secret_keyring") == name
+    assert getattr(rule, "secret_keyring" if key == "secretEnv" else "secret_env") is None
+    assert other not in rule.describe()
+
+
+@pytest.mark.parametrize(
+    "key, name",
+    [
+        # A contract may not name the operator's other credentials.
+        ("secretEnv", "AWS_SECRET_ACCESS_KEY"),  # pragma: allowlist secret (a variable name)
+        ("secretEnv", "GYM_AMOUNT_SECRET"),  # pragma: allowlist secret (a variable name)
+        ("secretEnv", "GITHUB_TOKEN"),
+        ("secretEnv", "FLUID_DISTORTION_"),
+        ("secretEnv", "FLUID_PII_HASH_SECRET"),
+        ("secretEnv", "FLUID_DISTORTION_" + "A" * 101),
+        # The keyring holds stored credentials too.
+        ("secretKeyring", "snowflake.password"),
+        ("secretKeyring", "gym-entry"),
+        ("secretKeyring", "Distortion.gym"),
+        ("secretKeyring", "distortion"),
+        ("secretKeyring", "distortion."),
+        ("secretKeyring", "x.distortion.a"),
+    ],
+)
+def test_a_secret_source_outside_its_namespace_is_refused_by_field_only(key, name):
+    """The refusal says which field and its namespace, and repeats neither the name nor a value."""
+    stem = dict(_SOURCES)[key]
+    params = {key: name}
     with pytest.raises(m.MaskingPolicyError) as err:
-        m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
+        m.masking_rules(_expose({"column": "amount", "strategy": "scale", "params": params}))
     text = str(err.value)
-    assert "params.secretKeyring" in text and "distortion." in text
-    assert entry not in text.replace("distortion.", "")
+    assert f"params.{key}" in text and stem in text
+    assert name not in text.replace(stem, "")
     assert "password" not in text and "snowflake" not in text
 
 
 @pytest.mark.parametrize(
     "params",
     [
-        {"secretEnv": "A_B", "secretKeyring": "entry"},  # pragma: allowlist secret
+        {
+            "secretEnv": "FLUID_DISTORTION_B",  # pragma: allowlist secret
+            "secretKeyring": "distortion.entry",  # pragma: allowlist secret
+        },
         {"family": "1bad"},
         {"family": "x" * 64},
         {"secretEnv": "lower"},  # pragma: allowlist secret

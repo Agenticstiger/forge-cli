@@ -567,7 +567,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         Text.assemble(
                             "  ",
                             (f"{key}:", "dim"),
-                            literal_text(_redact_str(redact_secret_text(f" {value}"))),
+                            literal_text(
+                                _redact_str(redact_secret_text(f" {value}", short_values=False))
+                            ),
                         ),
                         soft_wrap=True,
                     )
@@ -576,7 +578,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 context.console.print("\n[yellow]💡 Suggestions:[/yellow]")
                 for suggestion in suggestions:
                     context.console.print(
-                        literal_text(_redact_str(redact_secret_text(f"  • {suggestion}")))
+                        literal_text(
+                            _redact_str(redact_secret_text(f"  • {suggestion}", short_values=False))
+                        )
                     )
             docs_url = getattr(e, "docs_url", None)
             if docs_url:

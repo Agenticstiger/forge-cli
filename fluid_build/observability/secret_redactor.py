@@ -323,6 +323,8 @@ _ORACLE_JDBC_RE = re.compile(
 _PEM_PRIVATE_KEY_RE = re.compile(
     r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----"
 )
+
+
 # Quantifiers are upper-bounded ({,N}) so an adversarial log line can't
 # trigger catastrophic backtracking — the key prefix, separator padding
 # and value span are all length-capped.
@@ -357,14 +359,21 @@ _PEM_PRIVATE_KEY_RE = re.compile(
 # This regex is the secondary net for values we do NOT hold; its residual
 # truncation on such values is a known, documented limit, not an oversight.
 # Pinned by ``tests/security/test_security_regressions_round3.py``.
-_ASSIGNMENT_RE = re.compile(
-    r"(?ix)"
-    r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b)"
-    r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
-    r"(?P<quote>['\"]?)"
-    r"(?P<value>.{,256}?)(?P=quote)"
-    r"(?=(?:[\s,;}\]]|$))"
-)
+def _assignment_pattern(words: str) -> "re.Pattern[str]":
+    """The ``key=value`` assignment pattern for the credential key names ``words`` (an
+    alternation): the one the global layer runs with every name, and a provider logger runs
+    with the one key it must also know (:data:`_DISTORTION_KEY_ASSIGNMENT_RE`)."""
+    return re.compile(
+        r"(?ix)"
+        r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?(?:" + words + r")\b)"
+        r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
+        r"(?P<quote>['\"]?)"
+        r"(?P<value>.{,256}?)(?P=quote)"
+        r"(?=(?:[\s,;}\]]|$))"
+    )
+
+
+_ASSIGNMENT_RE = _assignment_pattern(_CREDENTIAL_KEY_WORDS)
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a
 # field the generic assignment regex does NOT recognize (OAuthBearer
 # ``clientSecret=``, custom ``rawCredentialBlob=``). The dict-key path masks it
@@ -752,6 +761,7 @@ def redact_known_values(
     *,
     placeholder: str = _REDACTED,
     extra: Iterable[str] = (),
+    short_values: bool = True,
 ) -> str:
     """Replace every registered (and ``extra``) literal secret in ``text``.
 
@@ -766,6 +776,11 @@ def redact_known_values(
 
     A value split by a terminal control sequence is masked too
     (:func:`redact_through_terminal_readings`).
+
+    ``short_values=False`` leaves a value shorter than :data:`_MIN_REGISTERED_SECRET_LEN`
+    unmasked: for the printed surfaces that ask for it (see :func:`fluid_build._console._redact_str`),
+    where such a value is a common word (``test``) more often than a secret. Every other
+    caller, log records and stored files (run records, receipts) included, keeps the default.
     """
     if not isinstance(text, str) or not text:
         return text
@@ -774,15 +789,21 @@ def redact_known_values(
     if not held and not _known_secrets:
         return text
     if not _holds_terminal_sequence(text):
-        return _redact_known_values(text, placeholder=placeholder, extra=held)
+        return _redact_known_values(
+            text, placeholder=placeholder, extra=held, short_values=short_values
+        )
     return redact_through_terminal_readings(
         text,
-        lambda part: _redact_known_values(part, placeholder=placeholder, extra=held),
+        lambda part: _redact_known_values(
+            part, placeholder=placeholder, extra=held, short_values=short_values
+        ),
         placeholder,
     )
 
 
-def _redact_known_values(text: str, *, placeholder: str, extra: tuple[str, ...]) -> str:
+def _redact_known_values(
+    text: str, *, placeholder: str, extra: tuple[str, ...], short_values: bool = True
+) -> str:
     """:func:`redact_known_values` on one reading of the text."""
     candidates: tuple[str, ...] = _known_secrets
     if extra:
@@ -795,6 +816,10 @@ def _redact_known_values(text: str, *, placeholder: str, extra: tuple[str, ...])
     if not candidates:
         return text
     forms = [(secret, len(secret) < _MIN_REGISTERED_SECRET_LEN) for secret in candidates]
+    if not short_values:
+        forms = [form for form in forms if not form[1]]
+        if not forms:
+            return text
     if "%" in text or "+" in text:
         # A value written into a URL (a password in a connection string, a token in a query)
         # is printed in its URL-encoded spelling: that spelling is the same secret.
@@ -1055,7 +1080,38 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
     return "".join(pieces)
 
 
-def redact_secret_text(text: str, *, extra_secrets: Iterable[str] = ()) -> str:
+#: ``distortion_key`` / ``distortionKey`` as an assignment, a JSON member or a YAML line, read
+#: exactly as the global layer reads every credential key (:func:`_assignment_pattern`). The
+#: provider loggers (local, GCP, AWS) run it where the global layer has its full assignment
+#: pattern, so that a secret every layer knows by name is masked in each of them.
+_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(r"distortion[_-]?key")
+
+
+def _mask_distortion_assignment(match: "re.Match[str]", placeholder: str) -> str:
+    """:func:`_mask_assignment` for the distortion key, and a JSON member stays JSON.
+
+    The member's value may be bare (a number or ``true``): the placeholder is then written
+    as a string, so a line that parsed as JSON still does.
+    """
+    quote = match.group("quote") or ""
+    sep = match.group("sep")
+    if not quote and sep[:1] in "\"'":
+        quote = '"'
+    return f"{match.group('key')}{sep}{quote}{placeholder}{quote}"
+
+
+def _redact_distortion_key(text: str, *, placeholder: str) -> str:
+    """``text`` with the value of every ``distortion_key`` / ``distortionKey`` assignment
+    replaced by ``placeholder`` (the key name, its separator and the quotes around the value
+    are kept, so a masked JSON member is still a JSON member)."""
+    return _DISTORTION_KEY_ASSIGNMENT_RE.sub(
+        lambda match: _mask_distortion_assignment(match, placeholder), text
+    )
+
+
+def redact_secret_text(
+    text: str, *, extra_secrets: Iterable[str] = (), short_values: bool = True
+) -> str:
     """Redact secret-like substrings in plain text.
 
     ``extra_secrets`` are literals to mask for THIS call only — for callers
@@ -1065,23 +1121,34 @@ def redact_secret_text(text: str, *, extra_secrets: Iterable[str] = ()) -> str:
 
     A secret next to or inside a terminal control sequence is masked too
     (:func:`redact_through_terminal_readings`).
+
+    ``short_values=False``: a registered value shorter than 6 characters is not masked by its
+    literal (see :func:`redact_known_values`); the ``key=value`` patterns still apply. Pass it
+    only for the printed or emitted surfaces that ask for it (see
+    :func:`fluid_build._console._redact_str`), never for a log record or a stored file.
     """
     if not isinstance(text, str) or not text:
         return text
     # Read once: each reading of the text needs every value.
     held = tuple(extra_secrets) if extra_secrets else ()
     if not _holds_terminal_sequence(text):
-        return _redact_secret_text(text, extra_secrets=held)
+        return _redact_secret_text(text, extra_secrets=held, short_values=short_values)
     return redact_through_terminal_readings(
-        text, lambda part: _redact_secret_text(part, extra_secrets=held), _REDACTED
+        text,
+        lambda part: _redact_secret_text(part, extra_secrets=held, short_values=short_values),
+        _REDACTED,
     )
 
 
-def _redact_secret_text(text: str, *, extra_secrets: tuple[str, ...]) -> str:
+def _redact_secret_text(
+    text: str, *, extra_secrets: tuple[str, ...], short_values: bool = True
+) -> str:
     """:func:`redact_secret_text` on one reading of the text."""
     # Layer 1 FIRST: remove the literals we hold before any pattern gets a
     # chance to chew a value into a truncated fragment.
-    redacted = _redact_known_values(text, placeholder=_REDACTED, extra=extra_secrets)
+    redacted = _redact_known_values(
+        text, placeholder=_REDACTED, extra=extra_secrets, short_values=short_values
+    )
     redacted = _BEARER_RE.sub(r"\1" + _REDACTED, redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``
     # runs that would otherwise be partially mangled by the token regexes.

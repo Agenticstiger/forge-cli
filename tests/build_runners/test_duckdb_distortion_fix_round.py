@@ -295,7 +295,7 @@ class TestOnlyWhatTheExposeNeeds:
         return _contract(source, [loans, other])
 
     def test_another_exposes_unset_secret_does_not_affect_this_landing(self, tmp_path):
-        other = "FEES_SECRET"  # pragma: allowlist secret
+        other = "FLUID_DISTORTION_FEES"  # pragma: allowlist secret
         params = {"secretEnv": other}
         rules = [{"column": "amount", "strategy": "scale", "params": params}]
         rc, record = _run(tmp_path, self._two(tmp_path, rules))

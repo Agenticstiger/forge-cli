@@ -2439,9 +2439,9 @@
                       },
                       "secretEnv": {
                         "type": "string",
-                        "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
+                        "pattern": "^FLUID_DISTORTION_[A-Z0-9_]{1,100}$",
                         "default": "FLUID_DISTORTION_SECRET",
-                        "description": "scale, shift and permute only. The environment variable holding the secret, at least 32 bytes. Unset, empty or too short, the run is refused. Not with secretKeyring."
+                        "description": "scale, shift and permute only. The environment variable holding the secret, at least 32 bytes. The name must start with FLUID_DISTORTION_ (for example FLUID_DISTORTION_GYM); any other variable is refused, since the environment also holds the operator's other credentials. Unset, empty or too short, the run is refused. Not with secretKeyring."
                       },
                       "secretKeyring": {
                         "type": "string",

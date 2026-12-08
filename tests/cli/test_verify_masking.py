@@ -335,6 +335,46 @@ def test_a_permuted_column_that_holds_passes_next_to_a_scaled_one(contract: Path
     assert masking["status"] == "match"
 
 
+def test_the_console_names_every_rule_the_report_marks_not_checkable(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A permute that passes next to a scale and a shift: the console and the JSON agree."""
+    _levels(
+        contract,
+        [
+            {"column": "id", "strategy": "scale"},
+            {"column": "visits", "strategy": "shift"},
+            {"column": "zip", "strategy": "permute"},
+        ],
+    )
+    doc = yaml.safe_load(contract.read_text(encoding="utf-8"))
+    doc["exposes"][0]["contract"]["schema"].append({"name": "visits", "type": "INTEGER"})
+    contract.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    target = (contract.parent / "out" / "subs.parquet").as_posix()
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (id INTEGER, msisdn VARCHAR, zip VARCHAR, visits INTEGER)")
+    con.execute("INSERT INTO t VALUES (0, 'a', 'north', 4), (1, 'b', 'south', 7)")
+    con.execute(f"COPY t TO '{target}' (FORMAT parquet)")
+    con.close()
+
+    assert _verify(contract) == 0
+    shown = capsys.readouterr().out
+    columns = _report(contract)["dimensions"]["masking"]["columns"]
+    unchecked = [e for e in columns if e["status"] == "info"]
+    assert {(e["column"], e["strategy"]) for e in unchecked} == {
+        ("id", "scale"),
+        ("visits", "shift"),
+    }
+    for entry in unchecked:
+        line = next(
+            line
+            for line in shown.splitlines()
+            if f"{entry['column']} ({entry['strategy']})" in line
+        )
+        assert "⚪" in line and "not checkable from the data" in line, line
+    assert "zip (permute)" in shown
+
+
 def test_permuted_values_that_are_declared_levels_or_placeholders_pass(contract: Path) -> None:
     _levels(contract, [{"column": "zip", "strategy": "permute"}])
     _land(contract, [(0, "a", "north"), (1, "b", "unknown"), (2, "c", None)])

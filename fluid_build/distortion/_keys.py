@@ -4,7 +4,7 @@
 """The secret a distortion is keyed by, and every parameter derived from it.
 
 The operator supplies the secret through an environment variable (``FLUID_DISTORTION_SECRET``
-unless a rule names another) or an entry of the ``fluid-cli`` OS keyring service whose name
+unless a rule names another whose name starts ``FLUID_DISTORTION_``) or an entry of the ``fluid-cli`` OS keyring service whose name
 starts with ``distortion.`` (the service also holds stored credentials). It is never
 read from the contract or a workspace file, and nothing here writes it: errors name the
 variable or the entry, never the value, and the value is registered with the exact-value log
@@ -48,9 +48,13 @@ _SCRYPT_R = 8
 _SCRYPT_P = 1
 _GENERATE_HINT = 'python -c "import secrets; print(secrets.token_urlsafe(32))"'
 
-# Upper case only, and a value that is not one is never echoed: a secret pasted where its
-# variable's NAME belongs is refused without being repeated into a log or a record.
-_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
+# A contract names the variable, and it may be someone else's contract: the operator's other
+# credentials (``AWS_SECRET_ACCESS_KEY``, a token) are not for it to read, or its output would
+# be a guessing oracle for them. So only a name in this namespace is accepted, the same way the
+# keyring is limited to ``distortion.`` entries. A name that is not one is never echoed: a
+# secret pasted where its variable's NAME belongs is refused without being repeated into a log
+# or a record. ``build_runners._masking`` holds the same rule and the schema its pattern.
+_ENV_NAME_RE = re.compile(r"FLUID_DISTORTION_[A-Z0-9_]{1,100}")
 #: The ``fluid-cli`` keyring also holds stored credentials (a warehouse password), so a
 #: distortion may read only an entry under this prefix.
 KEYRING_ENTRY_PREFIX = "distortion."
@@ -88,8 +92,9 @@ class SecretSource:
             not isinstance(self.env, str) or not _ENV_NAME_RE.fullmatch(self.env)
         ):
             raise DistortionError(
-                "the secret's environment variable must be a NAME in upper case "
-                "([A-Z_][A-Z0-9_]*), not a secret; its value is not repeated here"
+                "the secret's environment variable must be named FLUID_DISTORTION_ followed by "
+                "upper case letters, digits and _ ([A-Z0-9_], 1 to 100 characters); the name "
+                "given is not repeated here"
             )
         if self.keyring is not None and (
             not isinstance(self.keyring, str) or not _KEYRING_ENTRY_RE.fullmatch(self.keyring)
