@@ -1036,7 +1036,7 @@ def _refuse_answer_with_a_saved_plan(args, bound: Optional[Any]) -> None:
     )
     err.suggestions = [
         "Answer when you make the plan (fluid plan <contract> --tofu --env <env> "
-        "--state-owner-env <answer>), then apply that plan without it."
+        + "--state-owner-env <answer>), then apply that plan without it."
     ]
     raise err
 
@@ -2208,7 +2208,7 @@ def _leave_or_refuse_workspace_state(target: StateTarget, parked: Path) -> State
     err.suggestions = [
         f"If it is {target.env}'s, move it yourself under {target.workdir}, then run this again.",
         f"If it is not, run with --state-owner-env default until {target.env} has resources "
-        "(it is left untouched; forge records no answer for a TF_WORKSPACE).",
+        + "(it is left untouched; forge records no answer for a TF_WORKSPACE).",
     ]
     raise err
 
@@ -2298,35 +2298,35 @@ def _env_state_error(exc: StateMigrationError, target: StateTarget, ask: str) ->
         command = f"fluid plan <contract> --tofu --env {env} --state-owner-env"
         err.suggestions = [
             "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there "
-            "it answers for whichever environment runs first after the upgrade. This command "
-            "deploys nothing.",
+            + "it answers for whichever environment runs first after the upgrade. This command "
+            + "deploys nothing.",
             f"If it is {env}'s, run: {command} {env} (copies it to {target.location}; the old "
-            "one stays where it is).",
+            + "one stays where it is).",
             f"If it belongs to another environment, run: {command} <that environment> (leaves "
-            f"it untouched and starts {env} empty).",
+            + f"it untouched and starts {env} empty).",
             f"If it belongs to runs without --env, run: {command} default (leaves it untouched "
-            f"and starts {env} empty).",
+            + f"and starts {env} empty).",
             "If this state was already copied to another environment, answer with that "
-            "environment's name.",
+            + "environment's name.",
         ]
         for name in exc.data.get("alike") or ():
             err.suggestions += [
                 f"If it was copied to {name}, run: {command} {name} ({env} starts empty).",
                 f"If {name} is a separate workspace or account with objects of the same names, "
-                f"run: {command} {env} (copies it).",
+                + f"run: {command} {env} (copies it).",
             ]
         if ask == "read":
             err.suggestions.append("Then run this command again.")
     elif exc.code == "state_env_answer_unrecorded":
         err.suggestions = [
             f"Check that no other run is applying {env}, and that this run may write its state, "
-            "then run it again."
+            + "then run it again."
         ]
     elif exc.code == "state_env_owner_taken":
         holder = (list(exc.data.get("holders") or []) or ["that environment"])[0]
         err.suggestions = [
             f"Answer with the environment that holds it: --state-owner-env {holder} (leaves the "
-            f"old state untouched and starts {env} empty).",
+            + f"old state untouched and starts {env} empty).",
         ]
     return err
 
