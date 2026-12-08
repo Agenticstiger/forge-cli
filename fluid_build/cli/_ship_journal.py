@@ -187,20 +187,25 @@ def plan_digests(root: Path) -> Dict[str, str]:
 
 def _tofu_states(root: Path) -> List[Dict[str, Any]]:
     """The lineage and serial of each local OpenTofu state ``fluid apply``
-    keeps under ``.fluid/iac/<provider>/<id>/``: which state version the
-    attempt left. A remote backend's state is not read (no network), and no
-    state reached through a link is."""
+    keeps under ``.fluid/iac/<provider>/<id>/`` (and ``<id>/<env>/``, one directory
+    per environment a run named): which state version the attempt left. A remote
+    backend's state is not read (no network), and no state reached through a link
+    is."""
     states: List[Dict[str, Any]] = []
     iac = root / ".fluid" / "iac"
     try:
         if iac.parent.is_symlink() or iac.is_symlink():
             return states
-        found = sorted(iac.glob("*/*/terraform.tfstate"))
+        found = sorted({*iac.glob("*/*/terraform.tfstate"), *iac.glob("*/*/*/terraform.tfstate")})
     except OSError:
         return states
     for path in found:
+        if path.parent.name.startswith("."):
+            continue  # ``.terraform/terraform.tfstate``: tofu's record of the backend
         try:
-            if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
+            # The file and every directory between it and ``.fluid/iac`` (which was
+            # checked above): the provider's, the contract's and the environment's.
+            if any(p.is_symlink() for p in (path, *(q for q in path.parents if iac in q.parents))):
                 continue
             body = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):

@@ -256,6 +256,12 @@ transformations, access grants, and orchestration tasks.
         help="with --tofu: the OpenTofu state `fluid apply` will use (as on apply)",
     )
     p.add_argument(
+        "--state-owner-env",
+        metavar="ENV",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    p.add_argument(
         "--adopt-shared-container",
         action="store_true",
         default=False,

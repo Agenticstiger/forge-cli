@@ -211,6 +211,83 @@ def test_no_apply_here_is_not_checked_and_runs_no_tofu(workspace, monkeypatch, c
     assert not (workspace / ".fluid").exists()
 
 
+def test_an_environment_over_state_kept_without_one_fails_the_gate_until_answered(
+    workspace, monkeypatch
+):
+    """The state kept without an environment is the owner question: never "not run"."""
+    from fluid_build.cli import _apply_opentofu_engine as engine
+    from fluid_build.iac.state_migration import StateMigrationError
+
+    _applied(workspace)  # what a run without an environment left
+    tofu = _Tofu(monkeypatch, plan_rc=0, doc=_plan_doc(tagged=False))
+
+    def unanswered(**kw):
+        old = kw["sources"][0]["local"]["path"]
+        raise StateMigrationError("state_env_owner_unknown", "asked", {"old": old})
+
+    monkeypatch.setattr(engine, "reconcile_env_state", unanswered)
+    contract = _write(workspace, _contract(S3_ONLY))
+    out = workspace / "diff.json"
+
+    code, _ = _invoke(["diff", str(contract), "--env", "dev", "--exit-on-drift", "--out", str(out)])
+
+    assert code != 0
+    section = _state(out)
+    assert section["status"] == "error"
+    assert "does not say which environment it belongs to" in section["detail"]
+    assert "--state-owner-env <environment or default>" in section["detail"]
+    assert not any(call.startswith("plan") for call in tofu.calls)
+
+
+def test_old_state_that_is_another_environment_s_leaves_this_one_not_checked(
+    workspace, monkeypatch
+):
+    from fluid_build.cli import _apply_opentofu_engine as engine
+    from fluid_build.iac.state_migration import SIBLING, StateReconciliation
+
+    _applied(workspace)
+    tofu = _Tofu(monkeypatch, plan_rc=0, doc=_plan_doc(tagged=False))
+    monkeypatch.setattr(
+        engine,
+        "reconcile_env_state",
+        lambda **kw: StateReconciliation(SIBLING, kw["sources"][0], kw["current"], env="dev"),
+    )
+    contract = _write(workspace, _contract(S3_ONLY))
+    out = workspace / "diff.json"
+
+    assert _invoke(["diff", str(contract), "--env", "dev", "--out", str(out)]) == (0, None)
+    assert _state(out)["status"] == "not_checked"
+    assert not any(call.startswith("plan") for call in tofu.calls)
+
+
+def test_without_an_environment_the_environments_that_hold_state_are_named(workspace, monkeypatch):
+    monkeypatch.setattr(runner, "_run", lambda *a, **k: pytest.fail("tofu ran"))
+    for env in ("prod", "qa", ".terraform"):
+        state = _workdir(workspace) / env / "terraform.tfstate"
+        state.parent.mkdir(parents=True)
+        state.write_text('{"resources": [1]}', encoding="utf-8")
+    contract = _write(workspace, _contract(S3_ONLY))
+    out = workspace / "diff.json"
+
+    assert _invoke(["diff", str(contract), "--out", str(out)]) == (0, None)
+    detail = _state(out)["detail"]
+    assert "holds state for the environment(s) prod, qa: pass --env" in detail
+
+
+def test_an_environment_reads_the_state_in_its_own_directory(workspace, monkeypatch):
+    env_dir = _workdir(workspace) / "dev"
+    env_dir.mkdir(parents=True)
+    (env_dir / "main.tf.json").write_text('{"applied": true}', encoding="utf-8")
+    (env_dir / "terraform.tfstate").write_text('{"resources": [1]}', encoding="utf-8")
+    tofu = _Tofu(monkeypatch, plan_rc=0, doc=_plan_doc(tagged=False))
+    contract = _write(workspace, _contract(S3_ONLY))
+    out = workspace / "diff.json"
+
+    assert _invoke(["diff", str(contract), "--env", "dev", "--out", str(out)]) == (0, None)
+    assert str((env_dir / "terraform.tfstate").relative_to(workspace)) in _state(out)["state"]
+    assert tofu.calls[0] == "init backend=False"
+
+
 def test_a_local_contract_keeps_no_opentofu_state(workspace, monkeypatch):
     monkeypatch.setattr(runner, "_run", lambda *a, **k: pytest.fail("tofu ran"))
     contract = _write(workspace, _contract(LOCAL))

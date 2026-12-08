@@ -64,6 +64,28 @@ cloud, so a state is attributed by its other resources.
 A read-only caller (``fluid diff``, ``fluid verify --state-drift``) asks with
 ``migrate=False`` and reads the old key while the move is pending, so a drift
 gate that runs before the first upgraded apply still sees the real state.
+
+**State kept before an environment had its own location** is a different move.
+A provider's name is in the resources' own addresses; an environment's is in no
+document, so :func:`reconcile_env_state` never guesses it. A run with an
+environment, an empty location of its own and this provider's resources at the
+old, environment-less location stops and asks (``state_env_owner_unknown``): the
+operator answers once with the environment that owns it (``--state-owner-env``).
+The answer is the run's own environment (copy it, as above), another
+environment's or ``default`` (leave it untouched and start empty). Nothing is ever
+deleted, so after a copy the old location still holds the state; before it asks, a
+run therefore looks in the sibling environments' locations. A state with the same
+lineage is a copy (:func:`same_lineage`, what a local copy keeps): the run starts empty
+without asking, and refuses an operator who claims the same state for a second
+environment (``state_env_owner_taken``). A remote copy gets a fresh lineage, so a
+sibling that holds every object of the old state is only evidence
+(:func:`shared_objects`): the question names it, and the operator's answer is taken.
+An answer that leaves the old state is kept at the environment's own location, as a
+state holding only an output that tofu writes (:func:`_record_answer`), so it is asked
+once and a run in a pipeline is not stopped again. The scratch directories of this move carry the
+run's own ``terraform.encryption`` block: they read an encrypted old state and
+write only encrypted copies of it, and a plaintext one is refused until
+``--migrate-state-encryption``.
 """
 
 from __future__ import annotations
@@ -73,9 +95,21 @@ import logging
 import re
 import shlex
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from . import runner
 from .backend import backend_location
@@ -90,6 +124,14 @@ OTHER_PROVIDER = "other_provider"
 PENDING = "pending"
 #: The old key's state was copied to the new key.
 MIGRATED = "migrated"
+#: The operator named another environment (or ``default``) as the old state's owner: it is
+#: left untouched and not read, and this environment starts empty.
+LEFT = "left"
+#: The output a "leave" answer is kept under, at the environment's own location.
+_ANSWER_OUTPUT = "fluid_state_owner"
+#: Another environment already holds a copy of the old state: it is not this one's to
+#: copy again, and this environment starts empty.
+SIBLING = "sibling"
 
 #: Provider sources a previous release wrote under a name the pins no longer
 #: use: the Snowflake provider moved from ``Snowflake-Labs`` to ``snowflakedb``
@@ -107,9 +149,12 @@ _LOG = logging.getLogger(__name__)
 class StateMigrationError(RuntimeError):
     """The state could not be moved, or whose it is could not be told."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, data: Optional[Mapping[str, Any]] = None) -> None:
         super().__init__(message)
         self.code = code
+        #: What a caller needs to say the fix (locations, environment names). Never state
+        #: content: it can hold secrets and a message must not carry it.
+        self.data: Mapping[str, Any] = dict(data or {})
 
 
 @dataclass(frozen=True)
@@ -119,6 +164,8 @@ class StateDoc:
     lineage: str
     serial: int
     resources: Tuple[Mapping[str, Any], ...]
+    #: The "leave" answer recorded at an environment's location, or ``""``.
+    answer: str = ""
 
     @property
     def exists(self) -> bool:
@@ -137,6 +184,15 @@ class StateReconciliation:
     current: Mapping[str, Any]
     resources: int = 0
     detail: str = ""
+    #: The environment this run is for, and the answer it was given (``--state-owner-env``).
+    env: str = ""
+    owner: str = ""
+    #: ``(environment, location)`` of the siblings that already hold a copy of the old state.
+    holders: Tuple[Tuple[str, str], ...] = ()
+    #: ``(environment, location, count)`` of siblings holding the same objects (evidence).
+    alike: Tuple[Tuple[str, str, int], ...] = ()
+    #: True when ``owner`` is an answer recorded by an earlier run, not this one's.
+    recorded: bool = False
 
     @property
     def read_from(self) -> Mapping[str, Any]:
@@ -151,6 +207,13 @@ class StateReconciliation:
         how to name an object for.
         """
         legacy = self.legacy
+        # An environment's old location is also the state of the runs without --env.
+        checked = ". Once you have checked the new state" + (
+            ", and nothing applies this contract without --env," if self.env else ","
+        )
+        if "local" in legacy:
+            path = legacy["local"]["path"]
+            return f"{checked} remove the old file yourself: rm {shlex.quote(path)}"
         if "s3" in legacy:
             s3 = legacy["s3"]
             uri = f"s3://{s3['bucket']}/{s3['key']}"
@@ -158,17 +221,14 @@ class StateReconciliation:
             rm = f"aws s3 rm {shlex.quote(uri)}{region}"
             rm_lock = f"aws s3 rm {shlex.quote(uri + '.tflock')}{region}"
             return (
-                ". Once you have checked the new state, remove the old one yourself "
+                f"{checked} remove the old one yourself "
                 f"(the second command clears a stale lock object): {rm}; {rm_lock}"
             )
         if "gcs" in legacy:
             gcs = legacy["gcs"]
             prefix = gcs.get("prefix")
             obj = f"gs://{gcs['bucket']}/" + (f"{prefix}/" if prefix else "") + "default.tfstate"
-            return (
-                ". Once you have checked the new state, remove the old one yourself: "
-                f"gcloud storage rm {shlex.quote(obj)}"
-            )
+            return f"{checked} remove the old one yourself: gcloud storage rm {shlex.quote(obj)}"
         return ""
 
     def summary(self) -> str:
@@ -176,14 +236,30 @@ class StateReconciliation:
         old = backend_location(self.legacy)
         new = backend_location(self.current)
         if self.outcome == MIGRATED:
+            evidence = "".join(
+                f". Note: the state of {name} ({place}) holds the same {count} object(s)"
+                for name, place, count in self.alike
+            )
             return (
                 f"moved {self.resources} resource(s) from {old} to {new} with "
-                "`tofu init -migrate-state`; the old object is left in place" + self.cleanup_hint()
+                "`tofu init -migrate-state`; the old object is left in place"
+                + evidence
+                + self.cleanup_hint()
             )
         if self.outcome == PENDING:
             return f"read from {old}: `fluid apply` moves it to {new}"
         if self.outcome == OTHER_PROVIDER:
             return f"{old} holds {self.detail}, not this provider's; left in place"
+        if self.outcome == LEFT:
+            earlier = ", answered earlier" if self.recorded else ""
+            return (
+                "left the state kept without an environment untouched "
+                f"(--state-owner-env {self.owner}{earlier}: not {self.env}'s); "
+                f"{self.env} starts empty"
+            )
+        if self.outcome == SIBLING:
+            where = " and ".join(f"{name} ({place})" for name, place in self.holders)
+            return f"{old} was already copied to {where}; {self.env} starts empty"
         return ""
 
 
@@ -327,76 +403,395 @@ def reconcile_state_key(
         if verdict == "other":
             return StateReconciliation(OTHER_PROVIDER, legacy, current, len(old.resources), detail)
         if verdict != "mine":
-            raise StateMigrationError(
-                "state_migration_ambiguous",
-                f"{backend_location(legacy)} holds {detail}, and {backend_location(current)} "
-                f"holds no state, so it cannot be told whether it is the {provider} apply's "
-                "and nothing was moved. Move it yourself (`tofu init -migrate-state` from a "
-                "directory configured with the old key), or name the key this apply should "
-                "use explicitly in --state-backend / FLUID_STATE_BACKEND",
-            )
+            raise _ambiguous(legacy, current, detail, provider)
         if not migrate:
             return StateReconciliation(PENDING, legacy, current, len(old.resources))
 
-        # Looked at again right before the copy: -force-copy would overwrite
-        # a state another job wrote since the first probe.
-        again = _pull(current_dir, env)
-        if again.exists:
-            if again.resources == old.resources:
-                return StateReconciliation(CURRENT, legacy, current)
-            raise StateMigrationError(
-                "state_migration_raced",
-                f"{backend_location(current)} received a different state while this apply "
-                f"was about to move {backend_location(legacy)} there; nothing was moved",
+        return _move_state(
+            workdir=current_dir,
+            current=current,
+            legacy=legacy,
+            old=old,
+            provider=provider,
+            env=env,
+            tmp=Path(tmp),
+            log=log,
+        )
+
+
+def _move_state(
+    *,
+    workdir: Path,
+    current: Mapping[str, Any],
+    legacy: Mapping[str, Any],
+    old: StateDoc,
+    provider: str,
+    env: Mapping[str, str],
+    tmp: Path,
+    log: logging.Logger,
+    encryption: Optional[Mapping[str, Any]] = None,
+    over_empty: bool = False,
+) -> StateReconciliation:
+    """Copy ``legacy``'s state (``old``, just read) to ``current``, once, and check the copy.
+
+    ``workdir`` is the apply's own, initialised on ``current``. The new key is looked at
+    again right before the copy, since ``-force-copy`` overwrites; the old object is never
+    touched. Shared by the provider's move and the environment's, which may copy over a
+    destination that holds a state without resources (``over_empty``).
+    """
+    # Looked at again right before the copy: -force-copy would overwrite
+    # a state another job wrote since the first probe.
+    again = _pull(workdir, env)
+    if again.resources if over_empty else again.exists:
+        if again.resources == old.resources:
+            return StateReconciliation(CURRENT, legacy, current)
+        raise StateMigrationError(
+            "state_migration_raced",
+            f"{backend_location(current)} received a different state while this apply "
+            f"was about to move {backend_location(legacy)} there; nothing was moved",
+        )
+    # The copy starts from a directory initialised on the old key, whose
+    # module pins the providers the old state names to the plugin's own
+    # versions (see the module docstring).
+    move_dir = tmp / "move"
+    pins = plugin_pins(provider, state_sources(old.resources))
+    _write_backend(move_dir, legacy, pins, encryption)
+    first = runner.tofu_init(str(move_dir), env=env)
+    if not first.ok:
+        raise StateMigrationError(
+            "state_migration_failed",
+            f"could not initialise on {backend_location(legacy)} to move it: "
+            + _tail(first.stderr or first.stdout),
+        )
+    _write_backend(move_dir, current, pins, encryption)
+    init = runner.tofu_init(str(move_dir), env=env, force_copy=True)
+    if not init.ok:
+        raise StateMigrationError(
+            "state_migration_failed",
+            "`tofu init -force-copy` could not copy the state: "
+            + _tail(init.stderr or init.stdout),
+        )
+    # Verified on content, not lineage: OpenTofu 1.12 writes the copy into
+    # an empty destination under a fresh lineage and serial 1 (measured
+    # against an S3 backend), so only the resources can be compared.
+    moved = _pull(workdir, env)
+    if moved.resources != old.resources:
+        raise StateMigrationError(
+            "state_migration_unverified",
+            f"after the copy {backend_location(current)} holds "
+            f"{len(moved.resources)} resource(s) that are not the "
+            f"{len(old.resources)} copied from {backend_location(legacy)}; the old "
+            "object is untouched",
+        )
+    result = StateReconciliation(MIGRATED, legacy, current, len(old.resources))
+    log.warning("state_migrated: %s", result.summary())
+    return result
+
+
+def _ambiguous(
+    legacy: Mapping[str, Any], current: Mapping[str, Any], detail: str, provider: str
+) -> StateMigrationError:
+    return StateMigrationError(
+        "state_migration_ambiguous",
+        f"{backend_location(legacy)} holds {detail}, and {backend_location(current)} "
+        f"holds no state, so it cannot be told whether it is the {provider} apply's "
+        "and nothing was moved. Move it yourself (`tofu init -migrate-state` from a "
+        "directory configured with the old key), or name the key this apply should "
+        "use explicitly in --state-backend / FLUID_STATE_BACKEND",
+    )
+
+
+def _managed_instances(
+    resources: Iterable[Mapping[str, Any]],
+) -> Iterator[Tuple[Mapping[str, Any], Mapping[str, Any], Any]]:
+    """``(resource, instance, id)`` of each managed instance that has a scalar ``id``."""
+    for resource in resources:
+        if resource.get("mode") != "managed":
+            continue
+        for instance in resource.get("instances") or ():
+            attributes = instance.get("attributes") if isinstance(instance, dict) else None
+            object_id = attributes.get("id") if isinstance(attributes, dict) else None
+            if object_id not in (None, "") and not isinstance(object_id, (dict, list)):
+                yield resource, instance, object_id
+
+
+def _managed_ids(resources: Iterable[Mapping[str, Any]]) -> FrozenSet[Tuple[str, ...]]:
+    """The managed objects a state holds, as ``(module, type, name, index key, id)``.
+
+    Only the ``id`` attribute is read, and only to be compared: nothing else of an
+    instance is kept, and no id reaches a message or a log.
+    """
+    return frozenset(
+        (
+            str(resource.get("module") or ""),
+            str(resource.get("type") or ""),
+            str(resource.get("name") or ""),
+            json.dumps(instance.get("index_key")),
+            str(object_id),
+        )
+        for resource, instance, object_id in _managed_instances(resources)
+    )
+
+
+def same_lineage(old: StateDoc, other: StateDoc) -> bool:
+    """Proof that ``other`` is a copy of ``old``'s state: the same lineage, which a local
+    copy keeps."""
+    return bool(old.lineage) and old.lineage == other.lineage
+
+
+def shared_objects(old: StateDoc, other: StateDoc) -> int:
+    """How many managed objects ``old`` holds, when ``other`` holds every one of them (same
+    address, same id); else 0.
+
+    Evidence, not proof. A remote copy gets a fresh lineage (OpenTofu writes it into an empty
+    key, and ``PersistState`` of its remote state refreshes that key, clearing the lineage it
+    was given), so a remote copy shows only by its objects. Many ids are names, though, so
+    another account or workspace holding the same names looks the same: the operator is told
+    and decides. All of them are needed, since one shared grant is not evidence, and a state
+    with no managed object that has an id matches nothing.
+    """
+    wanted = _managed_ids(old.resources)
+    return len(wanted) if wanted and wanted <= _managed_ids(other.resources) else 0
+
+
+def _look_for_copies(
+    old: StateDoc,
+    siblings: Sequence[Tuple[str, Mapping[str, Any]]],
+    env: Mapping[str, str],
+    encryption: Optional[Mapping[str, Any]],
+) -> Tuple[List[Tuple[str, str]], List[Tuple[str, str, int]], List[str]]:
+    """``(proven, alike, unchecked)`` among the sibling environments: those whose state is a
+    copy of ``old`` by lineage (``(name, location)``), those that only hold its objects
+    (``(name, location, how many)``), and those whose state could not be read (permission,
+    encryption), so it cannot be told. A sibling with no state is none of these."""
+    proven: List[Tuple[str, str]] = []
+    alike: List[Tuple[str, str, int]] = []
+    unchecked: List[str] = []
+    for name, block in siblings:
+        with tempfile.TemporaryDirectory(prefix="fluid-state-") as tmp:
+            try:
+                doc = _probe(Path(tmp), block, env, encryption)
+            except StateMigrationError:
+                unchecked.append(name)
+                continue
+        if not doc.exists:
+            continue
+        if same_lineage(old, doc):
+            proven.append((name, backend_location(block)))
+        elif count := shared_objects(old, doc):
+            alike.append((name, backend_location(block), count))
+    return proven, alike, unchecked
+
+
+def _owner_taken(
+    found: StateReconciliation, holders: Sequence[Tuple[str, str]], provider: str
+) -> StateMigrationError:
+    names = " and ".join(f"{name} ({place})" for name, place in holders)
+    return StateMigrationError(
+        "state_env_owner_taken",
+        f"{backend_location(found.legacy)} holds {found.resources} resource(s) of the "
+        f"{provider} provider, and {names} already holds a copy of it, so it cannot be "
+        f"{found.env}'s as well: one state cannot belong to two environments. Nothing was "
+        "moved and nothing was planned.",
+        {"env": found.env, "holders": [name for name, _ in holders]},
+    )
+
+
+def _owner_unknown(
+    found: StateReconciliation,
+    provider: str,
+    unchecked: Sequence[str],
+    alike: Sequence[Tuple[str, str, int]],
+) -> StateMigrationError:
+    where, here = backend_location(found.legacy), backend_location(found.current)
+    message = (
+        f"{where} holds {found.resources} resource(s) of the {provider} provider, and {here}, "
+        f"the state of --env {found.env}, holds none. State kept before each environment had "
+        "its own location does not say which environment it belongs to, so nothing was moved "
+        "and nothing was planned: a plan against the empty location would create every "
+        "resource again."
+    )
+    for name, place, count in alike:
+        message += f" The state of {name} ({place}) holds the same {count} object(s) as it."
+    if unchecked:
+        message += (
+            f" The state of {', '.join(unchecked)} could not be read, so it could not be told "
+            "whether this state was already copied there."
+        )
+    return StateMigrationError(
+        "state_env_owner_unknown",
+        message,
+        {
+            "env": found.env,
+            "old": where,
+            "new": here,
+            "unchecked": list(unchecked),
+            "alike": [name for name, _, _ in alike],
+        },
+    )
+
+
+def reconcile_env_state(
+    *,
+    workdir: Path,
+    current: Mapping[str, Any],
+    sources: Sequence[Mapping[str, Any]],
+    siblings: Sequence[Tuple[str, Mapping[str, Any]]],
+    provider: str,
+    env_name: str,
+    owner: Optional[str],
+    env: Mapping[str, str],
+    migrate: bool,
+    unchecked: Sequence[str] = (),
+    encryption: Optional[Mapping[str, Any]] = None,
+    logger: Optional[logging.Logger] = None,
+) -> StateReconciliation:
+    """Bring state kept before ``env_name`` had a location of its own along, if it is its.
+
+    ``current`` is the environment's own location, ``workdir`` its workdir already
+    initialised on it, ``sources`` the old, environment-less locations in the order they are
+    looked at, and ``siblings`` the other environments' locations (``(name, block)``);
+    ``unchecked`` names those already known to be unreadable. ``owner`` is the operator's
+    answer (``--state-owner-env``): ``env_name`` copies, another name or ``default`` leaves
+    the old state untouched and unread, ``None`` is no answer yet. ``encryption`` is the
+    run's ``terraform.encryption`` block and its variables, for the scratch directories.
+
+    In order: a location that already holds resources is used and nothing moves; an answer that
+    is not ``env_name`` leaves; then the first old location that was ever written decides
+    (what lies behind it was copied from it, so it is stale). Another provider's resources
+    are left alone and a state that cannot be attributed is refused, as for the provider's
+    move. This provider's resources go to a sibling check first: a sibling whose state is a
+    copy by lineage means this environment starts empty (``SIBLING``), or refuses an answer
+    that claims the same state again (``state_env_owner_taken``). Without that proof, no
+    answer is ``state_env_owner_unknown``, which names the siblings holding the same objects
+    as evidence (nothing moved, nothing planned: a plan against the empty location would
+    create everything again), and ``env_name`` as the answer copies through
+    :func:`_move_state` (``migrate=False``: ``PENDING``).
+    """
+    log = logger or _LOG
+    current_dir = Path(workdir)
+    first = sources[0]
+    # A state without resources is not the environment's yet: an adoption a dry run takes
+    # back leaves one behind, and treating it as "current" would never copy the old state.
+    now = _pull(current_dir, env)
+    if now.resources:
+        return StateReconciliation(CURRENT, first, current, env=env_name)
+    left = StateReconciliation(LEFT, first, current, env=env_name, owner=owner or now.answer)
+    if owner is None and now.answer:
+        return replace(left, recorded=True)
+    if owner is not None and owner != env_name:
+        if migrate and now.answer != owner:
+            _record_answer(current, owner, env, encryption)
+        return left
+    for source in sources:
+        with tempfile.TemporaryDirectory(prefix="fluid-state-") as tmp:
+            old = _probe(Path(tmp), source, env, encryption)
+            if not old.exists:
+                continue
+            found = StateReconciliation(NOTHING, source, current, len(old.resources), env=env_name)
+            if not old.resources:
+                # A GCS backend writes an empty state under a prefix just by being read
+                # (its StateMgr persists one when none exists), so an empty one there may be
+                # this look's own, and what lies behind it is still looked at.
+                if "gcs" in source:
+                    continue
+                return found
+            if same_lineage(old, now):
+                # This environment's own copy, emptied since: nothing to ask or copy.
+                return replace(found, outcome=CURRENT)
+            verdict, detail = classify(old.resources, provider)
+            if verdict == "other":
+                return replace(found, outcome=OTHER_PROVIDER, detail=detail)
+            if verdict != "mine":
+                raise _ambiguous(source, current, detail, provider)
+            proven, alike, unread = _look_for_copies(old, siblings, env, encryption)
+            if proven:
+                if owner == env_name:
+                    raise _owner_taken(found, proven, provider)
+                return replace(found, outcome=SIBLING, holders=tuple(proven))
+            if owner is None:
+                raise _owner_unknown(found, provider, [*unchecked, *unread], alike)
+            if not migrate:
+                return replace(found, outcome=PENDING, owner=owner)
+            moved = _move_state(
+                workdir=current_dir,
+                current=current,
+                legacy=source,
+                old=old,
+                provider=provider,
+                env=env,
+                tmp=Path(tmp),
+                log=log,
+                encryption=encryption,
+                over_empty=True,
             )
-        # The copy starts from a directory initialised on the old key, whose
-        # module pins the providers the old state names to the plugin's own
-        # versions (see the module docstring).
-        move_dir = Path(tmp) / "move"
-        pins = plugin_pins(provider, state_sources(old.resources))
-        _write_backend(move_dir, legacy, pins)
-        first = runner.tofu_init(str(move_dir), env=env)
-        if not first.ok:
+            return replace(moved, env=env_name, owner=owner, alike=tuple(alike))
+    return StateReconciliation(NOTHING, first, current, env=env_name)
+
+
+def _changes_no_resource(plan: Mapping[str, Any]) -> bool:
+    """True when a ``tofu show -json`` plan leaves every resource as it is."""
+    for change in plan.get("resource_changes") or ():
+        detail = change.get("change") if isinstance(change, dict) else None
+        actions = detail.get("actions") if isinstance(detail, dict) else None
+        if actions not in (["no-op"], ["read"]):
+            return False
+    return True
+
+
+def _record_answer(
+    current: Mapping[str, Any],
+    owner: str,
+    env: Mapping[str, str],
+    encryption: Optional[Mapping[str, Any]],
+) -> None:
+    """Keep the operator's "leave" answer at the environment's own location: a state holding
+    only an output, written by ``tofu`` itself, so a later run is not asked again."""
+    with tempfile.TemporaryDirectory(prefix="fluid-state-") as tmp:
+        scratch = Path(tmp)
+        _write_backend(scratch, current, encryption=encryption, outputs={_ANSWER_OUTPUT: owner})
+        result = runner.tofu_init(str(scratch), env=env)
+        if result.ok:
+            result = runner.tofu_plan(str(scratch), env=env)
+        if result.ok:
+            # The scratch module declares no resource, so a state that gained some since it was
+            # read (an apply of this environment running at the same time) would be planned for
+            # destruction: the plan is applied only when it changes no resource. A change after
+            # this plan makes it stale, which tofu refuses.
+            shown = runner.tofu_show_plan(str(scratch), plan_file="tfplan", env=env)
+            if shown is None or not _changes_no_resource(shown):
+                raise StateMigrationError(
+                    "state_env_answer_unrecorded",
+                    f"{backend_location(current)} holds resources now (another run applied this "
+                    "environment), so the answer was not written and nothing was planned",
+                )
+            result = runner.tofu_apply(str(scratch), env=env)
+        if not result.ok:
             raise StateMigrationError(
-                "state_migration_failed",
-                f"could not initialise on {backend_location(legacy)} to move it: "
-                + _tail(first.stderr or first.stdout),
+                "state_env_answer_unrecorded",
+                f"the answer could not be recorded at {backend_location(current)}, so nothing "
+                "was planned: " + _tail(result.stderr or result.stdout),
             )
-        _write_backend(move_dir, current, pins)
-        init = runner.tofu_init(str(move_dir), env=env, force_copy=True)
-        if not init.ok:
-            raise StateMigrationError(
-                "state_migration_failed",
-                "`tofu init -force-copy` could not copy the state: "
-                + _tail(init.stderr or init.stdout),
-            )
-        # Verified on content, not lineage: OpenTofu 1.12 writes the copy into
-        # an empty destination under a fresh lineage and serial 1 (measured
-        # against an S3 backend), so only the resources can be compared.
-        moved = _pull(current_dir, env)
-        if moved.resources != old.resources:
-            raise StateMigrationError(
-                "state_migration_unverified",
-                f"after the copy {backend_location(current)} holds "
-                f"{len(moved.resources)} resource(s) that are not the "
-                f"{len(old.resources)} copied from {backend_location(legacy)}; the old "
-                "object is untouched",
-            )
-        result = StateReconciliation(MIGRATED, legacy, current, len(old.resources))
-        log.warning("state_migrated: %s", result.summary())
-        return result
 
 
 def _write_backend(
     workdir: Path,
     backend: Mapping[str, Any],
     required_providers: Optional[Mapping[str, Any]] = None,
+    encryption: Optional[Mapping[str, Any]] = None,
+    outputs: Optional[Mapping[str, str]] = None,
 ) -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     terraform: Dict[str, Any] = {"backend": dict(backend)}
     if required_providers:
         terraform["required_providers"] = dict(required_providers)
-    doc = {"terraform": terraform}
+    doc: Dict[str, Any] = {"terraform": terraform}
+    if encryption:
+        terraform["encryption"] = dict(encryption["encryption"])
+        if encryption.get("variables"):
+            doc["variable"] = dict(encryption["variables"])
+    if outputs:
+        doc["output"] = {name: {"value": value} for name, value in outputs.items()}
     (workdir / "main.tf.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
 
@@ -413,7 +808,12 @@ def plugin_pins(provider: str, sources: Iterable[str]) -> Dict[str, Dict[str, st
     }
 
 
-def _probe(tmp: Path, backend: Mapping[str, Any], env: Mapping[str, str]) -> StateDoc:
+def _probe(
+    tmp: Path,
+    backend: Mapping[str, Any],
+    env: Mapping[str, str],
+    encryption: Optional[Mapping[str, Any]] = None,
+) -> StateDoc:
     """``backend``'s state, read with nothing installed (see the module docstring).
 
     ``tofu init -plugin-dir`` with an empty directory: a state that names a
@@ -425,12 +825,12 @@ def _probe(tmp: Path, backend: Mapping[str, Any], env: Mapping[str, str]) -> Sta
     empty = tmp / "no-providers"
     empty.mkdir(parents=True, exist_ok=True)
     probe_dir = tmp / "legacy"
-    _write_backend(probe_dir, backend)
+    _write_backend(probe_dir, backend, encryption=encryption)
     init = runner.tofu_init(str(probe_dir), env=env, plugin_dir=str(empty))
     if init.ok or records_backend(probe_dir, backend):
         return _pull(probe_dir, env)
     plain_dir = tmp / "legacy-plain"
-    _write_backend(plain_dir, backend)
+    _write_backend(plain_dir, backend, encryption=encryption)
     init = runner.tofu_init(str(plain_dir), env=env)
     if not init.ok:
         raise StateMigrationError(
@@ -477,10 +877,13 @@ def parse_state(text: str) -> StateDoc:
             "state_migration_probe_failed", "`tofu state pull` printed JSON that is not a state"
         )
     resources = doc.get("resources") or []
+    outputs = doc.get("outputs")
+    answer = outputs.get(_ANSWER_OUTPUT) if isinstance(outputs, dict) else None
     return StateDoc(
         lineage=str(doc.get("lineage") or ""),
         serial=int(doc.get("serial") or 0),
         resources=tuple(r for r in resources if isinstance(r, dict)),
+        answer=str(answer.get("value") or "") if isinstance(answer, dict) else "",
     )
 
 

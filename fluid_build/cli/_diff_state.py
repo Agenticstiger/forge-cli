@@ -112,6 +112,67 @@ def _local_state_present(workdir: Path) -> bool:
     return (workdir / LOCAL_STATE_FILE).is_file() or (workdir / "terraform.tfstate.d").is_dir()
 
 
+def _environment_hint(target: Any) -> str:
+    """For a run without an environment that found no state: the environments that hold state
+    in the directories below it, so "no apply state" never hides state that is one flag away.
+    Empty when there are none, and for a run that names an environment (state kept without one
+    is the owner question, :func:`_kept_without_env`)."""
+    from ._apply_opentofu_engine import LOCAL_STATE_FILE, _is_env_name_for_state
+
+    if target.env is not None:
+        return ""
+    try:
+        names = sorted(
+            child.name
+            for child in target.workdir.iterdir()
+            if _is_env_name_for_state(child.name) and (child / LOCAL_STATE_FILE).is_file()
+        )
+    except OSError:
+        return ""
+    if not names:
+        return ""
+    return f". This directory holds state for the environment(s) {', '.join(names)}: pass --env"
+
+
+def _kept_without_env(target: Any) -> bool:
+    """State kept without an environment beside this environment's directory: a run for the
+    environment must put the owner question before it reads "no state"."""
+    from ._apply_opentofu_engine import (
+        LOCAL_STATE_FILE,
+        _no_state_file,
+        _parked_workspace_state,
+    )
+
+    if target.env is None:
+        return False
+    old = target.workdir.parent / LOCAL_STATE_FILE
+    return not _no_state_file(old) or _parked_workspace_state(target, os.environ) is not None
+
+
+def _no_state_detail(target: Any) -> str:
+    return (
+        f"no apply state for this contract at {target.workdir}: run from the directory "
+        "`fluid apply` ran in (or pass --workspace-dir), or name the remote state with "
+        "--state-backend / FLUID_STATE_BACKEND" + _environment_hint(target)
+    )
+
+
+def _read_refusal(exc: CLIError, target: Any) -> str:
+    """The owner question as a read-only pass reports it: the short form, since the detail is
+    capped and the apply prints the full one."""
+    if exc.event != "state_env_owner_unknown":
+        return _cli_error_text(exc)
+    context = exc.context or {}
+    alike = context.get("alike") or []
+    evidence = f" {', '.join(alike)} holds the same objects." if alike else ""
+    return (
+        f"--env {target.env} holds no state, and state kept without an environment at "
+        f"{context.get('old')} does not say which environment it belongs to.{evidence} Answer "
+        f"once with `fluid plan <contract> --tofu --env {target.env} --state-owner-env "
+        "<environment or default>`, then run this again."
+    )
+
+
 def check_state_drift(
     contract: Mapping[str, Any], args: Any, logger: logging.Logger
 ) -> StateDriftReport:
@@ -158,13 +219,12 @@ def _check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> St
             else "the state backend"
         )
         return _error(f"{what} is not usable: {_cli_error_text(exc)}")
-    if target.backend is None and not _local_state_present(target.workdir):
-        return _not_checked(
-            f"no apply state for this contract at {target.workdir}: run from the directory "
-            "`fluid apply` ran in (or pass --workspace-dir), or name the remote state with "
-            "--state-backend / FLUID_STATE_BACKEND",
-            state=target.location,
-        )
+    if (
+        target.backend is None
+        and not _local_state_present(target.workdir)
+        and not _kept_without_env(target)
+    ):
+        return _not_checked(_no_state_detail(target), state=target.location)
     if runner.tofu_path() is None and getattr(args, "ensure_opentofu", False):
         # Same provisioning ``fluid apply --ensure-opentofu`` does: a pinned,
         # SHA-256-verified build, prepended to PATH for this process.
@@ -242,9 +302,13 @@ def _plan_and_classify(
         # no state, and a drift gate that runs before the first upgraded
         # apply must still see the real one.
         try:
-            read = read_target(target, plugin.name, env, logger)
+            read = read_target(target, plugin.name, env, logger, ask="read")
         except CLIError as exc:
-            return _error(_cli_error_text(exc), location)
+            return _error(_read_refusal(exc, target), location)
+        if read is target and target.backend is None and not _local_state_present(workdir):
+            # The state kept without an environment is not this one's (a sibling holds a copy
+            # of it, or it is another cloud's): nothing is applied here to compare.
+            return _not_checked(_no_state_detail(target), state=location)
         if read is not target:
             target, location = read, read.location
             module, _actions = emit_module(plugin, contract, target, logger)
