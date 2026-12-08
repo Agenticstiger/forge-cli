@@ -100,7 +100,9 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set,
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.binding_paths import (
     ENV_PLACEHOLDER_RE,
+    asks_local_provider_for_iceberg,
     is_remote_uri,
+    local_iceberg_why_and_fix,
     local_provider_landing,
     resolve_binding_path,
 )
@@ -863,9 +865,16 @@ class _Workspace:
     skipped: List[Tuple[Path, str]]
 
 
-def _upstream_contract(ws: _Workspace, product_id: str, expose_id: str) -> Path:
-    """The one contract file declaring ``product_id``, or the typed error."""
-    where = _entry(product_id, expose_id)
+def _upstream_contract(
+    ws: _Workspace, product_id: str, expose_id: Optional[str], *, where: Optional[str] = None
+) -> Path:
+    """The one contract file declaring ``product_id``, or the typed error.
+
+    A ``consumes[]`` entry names the expose it reads (``expose_id``), and the error says how
+    to bind it by hand. A caller that names none (a reference rule, which has a product and a
+    column) passes its own ``where`` and no ``expose_id``.
+    """
+    where = where or _entry(product_id, str(expose_id))
     paths = ws.index.get(product_id) or []
     if not paths:
         unread = "; ".join(f"{p} ({why})" for p, why in ws.skipped)
@@ -878,7 +887,8 @@ def _upstream_contract(ws: _Workspace, product_id: str, expose_id: str) -> Path:
             fix=(
                 "Check the productId, keep the upstream contract under the directory "
                 "holding fluid.workspace.yaml, or add its repository to "
-                "FLUID_UPSTREAM_CONTRACTS. " + _EXPLICIT_INPUT_FIX.format(name=expose_id)
+                "FLUID_UPSTREAM_CONTRACTS."
+                + (" " + _EXPLICIT_INPUT_FIX.format(name=expose_id) if expose_id else "")
             ),
             doc=doc_url(),
             extras={"productId": product_id, "roots": [str(r) for r in ws.roots]},
@@ -895,26 +905,39 @@ def _upstream_contract(ws: _Workspace, product_id: str, expose_id: str) -> Path:
     return paths[0]
 
 
-def _upstream_expose(
-    upstream_path: Path, product_id: str, expose_id: str, env: Optional[str], log: logging.Logger
-) -> Tuple[Mapping[str, Any], Mapping[str, Any]]:
-    """``(upstream contract, its expose expose_id)``, as this run's ``env`` overlay leaves them."""
+def _load_upstream(
+    upstream_path: Path,
+    env: Optional[str],
+    log: logging.Logger,
+    where: str,
+    *,
+    by_hand: bool = True,
+) -> Mapping[str, Any]:
+    """The upstream contract at ``upstream_path``, as this run's ``env`` overlay leaves it."""
     from fluid_build._contract_loader import load_contract_with_overlay
     from fluid_build.contract_refs import quiet_ref_warnings
 
-    where = _entry(product_id, expose_id)
     try:
         # Another product's contract, read for one expose: its ref warnings are for its own
         # author, so they are DEBUG lines here and leave the warn-once registry alone.
         with quiet_ref_warnings("this build read the upstream contract only for its expose"):
-            upstream = load_contract_with_overlay(str(upstream_path), env, log)
+            return load_contract_with_overlay(str(upstream_path), env, log)
     except Exception as exc:  # noqa: BLE001 - reported as the typed error below
         raise ConsumesResolutionError(
             what=f"{where}: could not load {upstream_path}",
             why=f"{type(exc).__name__}: {exc}",
-            fix="Fix the upstream contract (`fluid validate` it), or bind the input by hand.",
+            fix="Fix the upstream contract (`fluid validate` it)"
+            + (", or bind the input by hand." if by_hand else "."),
             doc=doc_url(),
         ) from exc
+
+
+def _upstream_expose(
+    upstream_path: Path, product_id: str, expose_id: str, env: Optional[str], log: logging.Logger
+) -> Tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """``(upstream contract, its expose expose_id)``, as this run's ``env`` overlay leaves them."""
+    where = _entry(product_id, expose_id)
+    upstream = _load_upstream(upstream_path, env, log, where)
     expose = _find_expose(upstream, expose_id)
     if expose is None:
         available = [
@@ -1104,6 +1127,7 @@ def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, whe
     with nothing where the contract said it would be.
     """
     fmt = _normalize_format(binding.get("format")) or "unset"
+    _refuse_local_iceberg(binding, where)
     _refuse_partitioned_table(binding, where)
     text = str(path or "")
     scheme = text.split("://", 1)[0].lower() if is_remote_uri(text) else ""
@@ -1135,6 +1159,27 @@ def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, whe
             doc=doc_url(),
             extras={"platform": platform, "format": fmt},
         )
+
+
+def _refuse_local_iceberg(binding: Mapping[str, Any], where: str) -> None:
+    """Refuse a local binding of an Iceberg format: the local writer lands a file, not a table.
+
+    Every expose that reaches the embedded-SQL landing is one this path writes
+    (a Spark build on ``runtime: local`` never comes through it), so a local
+    Iceberg binding here would be reported as applied with no table in the
+    catalog.
+    """
+    if not asks_local_provider_for_iceberg(binding):
+        return
+    why, fix = local_iceberg_why_and_fix(binding)
+    fmt = str(binding.get("format") or "").strip()
+    raise EmbeddedSqlLandingError(
+        what=f"{where}: the local provider cannot write format {fmt}",
+        why=why,
+        fix=fix,
+        doc=doc_url(),
+        extras={"platform": str(binding.get("platform") or "").strip() or "unset", "format": fmt},
+    )
 
 
 def _refuse_partitioned_table(binding: Mapping[str, Any], where: str) -> None:
@@ -1251,6 +1296,7 @@ def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Li
                 extras={"exposeId": extra_id, "platform": platform or "unset"},
             )
         if platform in _LOCAL_PLATFORMS and path:
+            _refuse_local_iceberg(binding, f"expose {extra_id}")
             continue  # written as a local file beside the first expose
         warnings.append(
             f"expose {extra_id} is named in the build's outputs, but binds "
@@ -1456,6 +1502,7 @@ def refuse_unlandable_stage_exposes(contract: Mapping[str, Any], build: Mapping[
         platform = str(binding.get("platform") or "").strip().lower()
         path = raw_loc.get("path")
         if platform in {"", "local"} and not (path and is_remote_uri(str(path))):
+            _refuse_local_iceberg(binding, f"expose {expose_id}")
             continue
         raise EmbeddedSqlLandingError(
             what=(

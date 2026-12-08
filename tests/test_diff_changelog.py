@@ -19,7 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from fluid_build.api.changelog import compare_contracts, render_markdown, render_text
+from fluid_build.api.changelog import (
+    ContractValidationError,
+    compare_contracts,
+    render_markdown,
+    render_text,
+)
 from fluid_build.api.changelog_rules import (
     _classify_type_diff,
     _norm_type,
@@ -1214,14 +1219,52 @@ def test_076_an_expose_id_declared_twice_in_the_new_contract_is_breaking():
     as_int = [{"name": "a", "type": "int"}]
     old = _contract_with_exposes(("orders", as_string))
     new = _contract_with_exposes(("orders", as_int), ("orders", as_string))
-    _assert_schema_valid(old, new)
+    _assert_schema_valid(old)
 
-    report = compare_contracts(old, new)
+    # Validate refuses a repeated expose id, so the default diff stops on the contract;
+    # the advisory diff of a contract still being repaired reports it as breaking.
+    with pytest.raises(ContractValidationError) as refused:
+        compare_contracts(old, new)
+    assert list(refused.value.errors) == ["new"]
+    assert "exposes[1].exposeId" in refused.value.errors["new"][0]
+
+    report = compare_contracts(old, new, validate=False)
 
     assert report.total == 1
     (change,) = report.breaking
     assert (change.kind, change.path) == ("expose_duplicate_id", "exposes[1]")
     assert change.after == {"id": "orders", "indexes": [0, 1]}
+
+
+def test_076_a_repeated_expose_id_only_the_baseline_holds_does_not_stop_the_diff():
+    """The change that removes a repeated id is diffed against the contract that has it."""
+    as_string = [{"name": "a", "type": "string"}]
+    old = _contract_with_exposes(("orders", as_string), ("orders", as_string))
+    fixed = _contract_with_exposes(("orders", as_string), ("orders_b", as_string))
+
+    report = compare_contracts(old, fixed)
+
+    assert report.breaking == []
+    # the contract being compared is held to the rule, whichever side repeats
+    with pytest.raises(ContractValidationError) as refused:
+        compare_contracts(fixed, old)
+    assert list(refused.value.errors) == ["new"]
+
+
+def test_076_a_repeated_build_id_only_the_baseline_holds_does_not_stop_the_diff():
+    as_string = [{"name": "a", "type": "string"}]
+    build = {"id": "load_orders", "pattern": "embedded-logic", "engine": "sql"}
+    build["properties"] = {"sql": "SELECT 1 AS a"}
+    old = _contract_with_exposes(("orders", as_string))
+    old["builds"] = [dict(build), dict(build)]
+    fixed = copy.deepcopy(old)
+    fixed["builds"][1]["id"] = "load_orders_b"
+
+    compare_contracts(old, fixed)
+
+    with pytest.raises(ContractValidationError) as refused:
+        compare_contracts(fixed, old)
+    assert "builds[1].id" in refused.value.errors["new"][0]
 
 
 def test_076_distinct_names_and_ids_are_not_duplicates():

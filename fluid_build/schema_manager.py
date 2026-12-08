@@ -11,6 +11,7 @@ against the official FLUID schema repository.
 from __future__ import annotations
 
 import functools
+import importlib
 import json
 import logging
 import re
@@ -1111,6 +1112,11 @@ class FluidSchemaManager:
                 is_valid = self._validate_with_jsonschema(contract, schema, result, locate)
                 if is_valid:
                     is_valid = self._validate_managed_streaming(contract, result)
+                # Read apart from the schema's verdict: it looks at the ids only and skips every
+                # other shape, so a contract with this and another problem reports both in one run.
+                is_valid = self._validate_unique_build_ids(contract, result) and is_valid
+                is_valid = self._validate_unique_expose_ids(contract, result) and is_valid
+                self._warn_unexecuted_dq_rules(contract, result)
             else:
                 # Fallback to a minimal required-field check only when the
                 # jsonschema library is unavailable (jsonschema is a hard
@@ -1182,6 +1188,111 @@ class FluidSchemaManager:
                 pointer=message_pointer(message.removeprefix("Managed Flink: "), contract),
             )
         return len(result.errors) == before
+
+    def _validate_unique_build_ids(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """A ``builds[].id`` used twice: an error at each later use, naming the first.
+
+        The id names a build's run state, its result table and its schedule task, so the second
+        build would replace the first's output, or stop a later stage on a message that never
+        names the id. JSON Schema cannot say "unique on one key" (``uniqueItems`` compares whole
+        items), so the rule is here, in the whole-contract checks that validate, plan and apply
+        all run. The pointer is the later entry's, as Kubernetes' validation reports a
+        duplicate list item (``spec.ports[1].name: Duplicate value``), and the message names
+        the earlier one, as actionlint does ("previously defined at"). Only a non-empty string
+        id is compared: the schema reports every other shape.
+        """
+        builds = contract.get("builds")
+        if not isinstance(builds, list):
+            return True
+        before = len(result.errors)
+        first: Dict[str, int] = {}
+        for position, build in enumerate(builds):
+            build_id = build.get("id") if isinstance(build, dict) else None
+            if not isinstance(build_id, str) or not build_id:
+                continue
+            if build_id not in first:
+                first[build_id] = position
+                continue
+            result.add_error(
+                f"builds[{position}].id: the build id {build_id!r} is already used by "
+                f"builds[{first[build_id]}]. The id names a build's run state, its result table "
+                "and its schedule task, so the second build would replace the first one's "
+                "output. Give each build its own id.",
+                event="contract_duplicate_build_id",
+                pointer=json_pointer(["builds", position, "id"]),
+            )
+        return len(result.errors) == before
+
+    def _validate_unique_expose_ids(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """An ``exposes[]`` id used twice: an error at each later use, naming the first.
+
+        Plan and apply key an expose's action and its output by the id, so the second expose
+        collapsed into the first (or stopped a later stage on a message that never names the
+        id). Both spellings the schema admits (``exposeId`` and its ``id`` alias) count as the
+        one id. The pointer is the later entry's, and the message names the earlier one, as for
+        :meth:`_validate_unique_build_ids`.
+        """
+        exposes = contract.get("exposes")
+        if not isinstance(exposes, list):
+            return True
+        before = len(result.errors)
+        first: Dict[str, int] = {}
+        for position, expose in enumerate(exposes):
+            if not isinstance(expose, dict):
+                continue
+            key = "exposeId" if expose.get("exposeId") else "id"
+            expose_id = expose.get(key)
+            if not isinstance(expose_id, str) or not expose_id:
+                continue
+            if expose_id not in first:
+                first[expose_id] = position
+                continue
+            result.add_error(
+                f"exposes[{position}].{key}: the expose id {expose_id!r} is already used by "
+                f"exposes[{first[expose_id]}]. The id names an expose's plan action and its "
+                "output, so the second expose would replace the first one's. Give each expose "
+                "its own id.",
+                event="contract_duplicate_expose_id",
+                pointer=json_pointer(["exposes", position, key]),
+            )
+        return len(result.errors) == before
+
+    def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
+        """A warning for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
+        reports as not executed whatever the data holds (``quality_engine.rule_not_executed``:
+        a uniqueness key with a repeated, undeclared or non-identifier column, a column list on a
+        one-column rule). Warnings only: a rule that runs and fails is a result of ``fluid
+        test``, not of validate."""
+        exposes = contract.get("exposes")
+        if not isinstance(exposes, list):
+            return
+        # By name, not ``from ... import``: ``_error_catalog`` (a tier-0 leaf) reaches this module,
+        # and the engine's own deferred build_runners edge would put one behind that leaf.
+        engine = importlib.import_module("fluid_build.providers.quality_engine")
+        expose_columns, rule_not_executed = engine.expose_columns, engine.rule_not_executed
+
+        for i, expose in enumerate(exposes):
+            spec = expose.get("contract") if isinstance(expose, dict) else None
+            dq = spec.get("dq") if isinstance(spec, dict) else None
+            rules = dq.get("rules") if isinstance(dq, dict) else None
+            if not isinstance(rules, list):
+                continue
+            columns = expose_columns(expose)
+            for j, rule in enumerate(rules):
+                found = rule_not_executed(rule, columns)
+                if found is None:
+                    continue
+                reason, fix = found
+                result.add_warning(
+                    f"exposes[{i}].contract.dq.rules[{j}]: rule {rule.get('id')!r} {reason}, "
+                    f"so fluid test reports it as not executed and nothing is checked. {fix}.",
+                    event="contract_dq_rule_not_executed",
+                    pointer=json_pointer(["exposes", i, "contract", "dq", "rules", j]),
+                )
 
     def _validate_with_jsonschema(
         self,

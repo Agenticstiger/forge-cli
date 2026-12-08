@@ -171,6 +171,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that. Operands that no decimal of 38 digits holds together still raise instead of comparing a
   rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
   differential test runs random decimal predicates in DuckDB against the exact evaluator.
+- **A local Iceberg binding is refused, not written as a plain file.** An expose bound to
+  `platform: local` with `format: iceberg` (or `iceberg-table`, any case) passed `fluid validate`
+  and `fluid plan`, and `fluid apply` then wrote a file at `location.path`, reported success and
+  created no table in the catalog. `fluid validate`, `fluid plan` and `fluid apply` now stop,
+  naming the expose and the binding, and give two ways out: set `binding.format: parquet`, or land
+  the table with a Spark build whose `properties.parameters.spark.runtime` is `local`, which writes
+  it through the catalog. The same stop applies in the local planner, the local provider's writer
+  and the embedded-SQL landing, so a build run by any of them refuses before it writes. Only an
+  expose a build the local provider runs is refused: a Spark build on `runtime: local`, a
+  streaming sink's runner and a job that runs outside forge-cli keep writing their Iceberg
+  output, and `fluid apply --mode reconcile` and `--mode maintain`, which write no file, are
+  not stopped. Upgrade note: a contract that relied on the silent file must set `format: parquet`
+  (the file it got before) or move the table to a Spark build.
+- **A repeated `builds[].id` is an error at default validate.** Two builds sharing an id passed
+  `fluid validate`, even under `--strict`, and a later stage then stopped on a message that never
+  named the id (`planner_failed`, a dependency cycle), or one build's result replaced the other's:
+  the id names a build's run state, its result table and its schedule task. The shared
+  whole-contract check now reports each later use as an error at `builds[N].id`, naming the first
+  entry, so validate, plan and apply all stop with the same message. Upgrade note: an overlay
+  merged by position (a contract older than 0.7.6) whose patch names another entry's id renames
+  that entry, which can leave two builds with one id; that contract now fails validate beside the
+  existing `overlay_patch_retargeted` warning. Merge builds by id (`fluidVersion: 0.7.6` or later)
+  or put the overlay's entries in the base's order.
+- **A reference rule runs on the local provider.** A `valid_values` rule on a column that declares
+  `labels.references: <product id>.<column>` is checked against that product's file by
+  `fluid test` and `fluid contract-validation`: every non-null value must exist in the referenced
+  column, as dbt's `relationships` test and Soda's reference check read it. The local provider
+  passed no resolver, so the rule always read "not executed: this platform cannot look up another
+  product's table", in dev and CI where it is cheapest to catch. The product is found as an
+  embedded-SQL build finds a `consumes[]` upstream (the workspace and `FLUID_UPSTREAM_CONTRACTS`,
+  the run's `--env` overlay, the same `{{ env.* }}` refusals), and the one expose of it that has the
+  column is read as parquet, CSV or JSON; none or several is refused, naming them. The file is
+  granted to the check's SQL one by one, before the connection locks, and only inside the
+  contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`. A reference that cannot be
+  read (no such contract or file, two contracts for one id, a path outside those directories, a
+  non-local binding, a DuckDB database) stays "not executed" and says why, naming the path.
+- **A uniqueness rule over several columns checks their combination.** `selector:
+  "site_id,changed_at"` was reported "not executed ... Write one rule per column" by
+  `fluid test` and refused or turned into a column named `site_id,changed_at` by the other
+  surfaces. It is now one composite key: a row with a NULL in any key column is left out of both
+  counts (as Soda and datacontract-cli leave it out), so (S1,d1), (S1,d1), (S2,d2) is 2/3 and
+  fails a threshold of 1.0. `fluid test`, the Databricks dbt job and Lakeflow checks, the SodaCL
+  export (`duplicate_count(a, b) = 0`), the ODCS export (one object-level `duplicateValues`
+  check naming the columns) and the dbt tests (`fluid_unique_combination`, a macro forge writes
+  next to the schema, no dbt_utils) all read it that way. A column named twice, an empty name or
+  a column the schema does not declare is refused with the fix, and `fluid validate` warns
+  (`contract_dq_rule_not_executed`, also for a column list on a freshness rule). Upgrade note: a
+  composite rule that was "not executed" now runs and can fail a gate; single-column rules are
+  unchanged.
+- **A repeated `exposes[].exposeId` is an error at default validate.** Two exposes sharing an id
+  (or one `exposeId` and one `id` alias) passed `fluid validate`, even under `--strict`; `fluid
+  plan` then stopped on `planner_failed: 'provision_loans'` and `fluid apply` on a build that
+  "declares no outputs", because the id names an expose's plan action and its output. The same
+  whole-contract check as for build ids now reports each later use as an error at
+  `exposes[N].exposeId` (or `id`), naming the first entry, so validate, plan and apply stop with
+  one message. `fluid diff` stops on it in the contract being compared, as on any invalid
+  contract, but a baseline may still repeat one, so the change that removes the repeat can be
+  diffed against the contract that has it (`compare_contracts` reports a repeat only with
+  `validate=False`). Upgrade note, for this check and the build-id one: a contract that repeats an id
+  now fails validate, among them one that `fluid product-add exposure` wrote a second time into a
+  contract whose expose lives in a fragment, and a contract older than 0.7.6 whose positional
+  overlay patch renames an entry into an id the base already has. Give each entry its own id.
+  `fluid import dbt` now names each version of a versioned model `<name>_v<version>`: the
+  versions share one name, so it wrote the same expose id once per version.
+
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`
   (v0.24.4), and the digests of `python:3.12-slim` and `python:3.12`, follow their tags again

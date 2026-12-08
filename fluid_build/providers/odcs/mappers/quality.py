@@ -335,6 +335,14 @@ def _attach_declared_quality(
             )
             continue
         base_id = rule.get("id") or rule.get("type")
+        if len(columns) > 1 and rule.get("type") == "uniqueness":
+            # One key of several columns: one object-level check naming them, placed once.
+            rule_id = _stable_id(base_id)
+            if rule_id in taken:
+                continue  # re-export: the rule arrived on this object already
+            taken.add(rule_id)
+            _append_quality(obj, {"id": rule_id, **_composite_uniqueness(check, rule, columns)})
+            continue
         if not columns:
             # freshness: a custom rule, on the column it names when the schema declares
             # it, else on the object (as before).
@@ -372,6 +380,26 @@ def _attach_declared_quality(
             continue
         taken.add(rule_id)
         _append_quality(obj, {"id": rule_id, **_expression_to_quality(expr)})
+
+
+def _composite_uniqueness(
+    check: Dict[str, Any], rule: Mapping[str, Any], columns: List[str]
+) -> Dict[str, Any]:
+    """``check`` (a ``duplicateValues`` library check) as the check of the combination of
+    ``columns``: the key in ``arguments.properties``, and a description that says how a
+    NULL reads."""
+    key = ", ".join(columns)
+    meaning = (
+        f"the combination of {key} must be unique; rows with a NULL key column are not counted"
+    )
+    described = rule.get("description")
+    return {
+        **check,
+        "arguments": {"properties": list(columns)},
+        "description": (
+            f"{described} ({meaning})" if described else meaning[0].upper() + meaning[1:]
+        ),
+    }
 
 
 def _quality_ids(target: Mapping[str, Any]) -> Set[str]:
@@ -504,6 +532,15 @@ def _dq_rule_columns(
     text = raw.strip() if isinstance(raw, str) else ""
     if not text or text == "*":
         return [], "it selects no column, and the check is about columns"
+    if rule.get("type") == "uniqueness" and "," in text:
+        # One key: the combination, so a repeated column is a mistake, not a duplicate to drop,
+        # and an empty element is named as one before it is read as a column called "".
+        from fluid_build.providers.quality_engine import UniquenessKeyError, uniqueness_key
+
+        try:
+            uniqueness_key(text)
+        except UniquenessKeyError as exc:
+            return [], f"it {exc.problem}. {exc.fix}"
     columns: List[str] = []
     for part in (p.strip() for p in text.split(",")):
         name = part if part in properties else None
@@ -514,11 +551,6 @@ def _dq_rule_columns(
             return [], f"it selects {part!r}, which the expose's schema does not declare"
         if name not in columns:
             columns.append(name)
-    if rule.get("type") == "uniqueness" and len(columns) > 1:
-        return [], (
-            "a uniqueness rule checks one column; a list could mean each column or their "
-            "combination"
-        )
     return columns, ""
 
 

@@ -201,7 +201,8 @@ def test_accuracy_multi_column_no_data_fails():
 # ------------------------------------- single-column rules over >1 columns
 
 
-@pytest.mark.parametrize("rtype", ["uniqueness", "valid_values", "freshness"])
+# A uniqueness rule over a list is one composite key now (tests/test_composite_uniqueness.py).
+@pytest.mark.parametrize("rtype", ["valid_values", "freshness"])
 def test_single_column_rule_over_many_columns_not_executed(rtype):
     rec = Recorder()
     res = run({"id": "r", "type": rtype, "selector": "a,b"}, rec)

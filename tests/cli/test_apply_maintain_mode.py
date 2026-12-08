@@ -279,7 +279,9 @@ def test_the_apply_hooks_and_schema_gate_run_before_a_run_starts(tmp_path, capsy
     order = []
     real_gate = apply._gate_contract_for_apply
     monkeypatch.setattr(
-        apply, "_gate_contract_for_apply", lambda c, log: (order.append("gate"), real_gate(c, log))
+        apply,
+        "_gate_contract_for_apply",
+        lambda c, log, **kw: (order.append("gate"), real_gate(c, log, **kw)),
     )
     real_hooks = apply._run_apply_hooks_for_source
 

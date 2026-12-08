@@ -841,7 +841,18 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   `quality_engine.value_domain` is what a `valid_values` rule allows: the rule's own list,
   else every declaration its column makes (`enum`, `regex`, `range` validationRules, and
   `labels.references`, resolved by the provider's `resolve_reference`; Databricks finds the
-  table by its `fluid_product_id` tag). The SodaCL exporter renders the same reading (a
+  table by its `fluid_product_id` tag, and the local provider reads the referenced product's
+  one parquet, CSV or JSON file through `build_runners/_reference_files.py`, which reuses the
+  `consumes[]` lookup of `_embedded_sql_io.py` and grants the file with
+  `DuckDBAllowlist.with_declared` before the connection locks; a reference it cannot read
+  stays "not executed" and says why). A `uniqueness` selector that lists several columns is one
+  composite key (`quality_engine.uniqueness_key`: a row with a NULL in any key column leaves both
+  counts; a repeated or undeclared column is refused). `util/dq_checks` (`DqCheck.key`), the
+  Databricks dbt and Lakeflow lowerings, SodaCL (`duplicate_count(a, b)`), ODCS (one object-level
+  `duplicateValues` with `arguments.properties`) and the dbt mapping (`fluid_unique_combination`,
+  a forge-owned generic test, macro in `engines/dbt/_test_mapping.py`) read it the same way, and
+  `fluid validate` warns (`contract_dq_rule_not_executed`) about a rule the native engine cannot
+  run. The SodaCL exporter renders the same reading (a
   reference or a strict bound stays unmapped); the dbt test mapping
   (`engines/dbt/_test_mapping.py`) still has its own. Identifiers are quoted per dialect
   (backticks on Databricks and BigQuery, where `"x"` is a string), string literals through

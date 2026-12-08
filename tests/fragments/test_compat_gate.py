@@ -337,7 +337,13 @@ def _overlaid(version: str) -> Dict[str, str]:
             },
             {"exposeId": "out", "binding": {"location": {"path": "runtime/out/out-prod.csv"}}},
         ],
-        "builds": [{"id": "rollup", "properties": {"sql": "SELECT 2 AS id"}}],
+        # Both builds, in reverse order, as for the exposes: before 0.7.6 each patch retargets
+        # the build at its position, and naming only one would rename the first build into the
+        # id of the second, a repeated id that validate refuses.
+        "builds": [
+            {"id": "rollup", "properties": {"sql": "SELECT 2 AS id"}},
+            {"id": "transform"},
+        ],
     }
     return {"contract.fluid.yaml": _yaml(doc), "overlays/prod.yaml": _yaml(overlay)}
 

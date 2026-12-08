@@ -23,7 +23,7 @@ import sys
 import tarfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import pytest
 import yaml
@@ -403,14 +403,21 @@ class TestCollectOverlayWarnings:
         assert _events(caplog) == ["overlay_patch_retargeted"]
 
 
-def _write_product(tmp_path: Path, version: str, overlay: Dict[str, Any]) -> None:
+def _write_product(
+    tmp_path: Path,
+    version: str,
+    overlay: Dict[str, Any],
+    builds: Optional[List[Dict[str, Any]]] = None,
+) -> None:
     contract = {
         "fluidVersion": version,
         "kind": "DataProduct",
         "id": "network.service-instances",
         "name": "Service instances",
         "metadata": {"owner": {"team": "data-engineering"}},
-        "builds": [{"id": b["id"], "engine": "custom", "description": b["id"]} for b in BUILDS],
+        "builds": [
+            {"id": b["id"], "engine": "custom", "description": b["id"]} for b in (builds or BUILDS)
+        ],
         "exposes": [
             {
                 "exposeId": "service_instances",
@@ -431,6 +438,11 @@ def _write_product(tmp_path: Path, version: str, overlay: Dict[str, Any]) -> Non
 
 #: Written against ``[ingest, transform]``: its second entry patches transform.
 PROD_BY_POSITION = {"builds": [{}, {"id": "transform", "description": "8 executors"}]}
+#: The base those tests patch: ``backfill`` and ``ingest``. The overlay's second entry lands on
+#: ``ingest`` and renames it ``transform``, which the warning reports. With ``transform`` also in
+#: the base (``BUILDS``) the same patch leaves two builds with one id, which validate refuses
+#: (``test_a_retargeted_patch_that_repeats_an_id_is_an_error_beside_its_warning``).
+BASE_BUILDS_WITHOUT_TRANSFORM = BUILDS[:2]
 
 #: Environment variables a CLI subprocess here must not inherit: API keys, and
 #: debug switches, such as one a developer exported. (``tests/cli/conftest.py``
@@ -462,7 +474,7 @@ def _validate(tmp_path: Path, *argv: str) -> "subprocess.CompletedProcess[str]":
 
 class TestValidateStrict:
     def test_the_retargeted_patch_is_a_warning(self, tmp_path: Path) -> None:
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         result = _validate(tmp_path)
         assert result.returncode == 0, result.stdout + result.stderr
         out = result.stdout + result.stderr
@@ -475,21 +487,21 @@ class TestValidateStrict:
 
     def test_strict_fails_on_it_and_says_why(self, tmp_path: Path) -> None:
         # The summary above reads "Valid FLUID contract".
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         result = _validate(tmp_path, "--strict")
         assert result.returncode == 1
         assert "Validation failed: warnings treated as errors (--strict)" in result.stdout
 
     def test_quiet_still_shows_it(self, tmp_path: Path) -> None:
         # --quiet prints errors only, but the loader always printed this one.
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         result = _validate(tmp_path, "--quiet")
         assert result.returncode == 0, result.stdout + result.stderr
         assert result.stdout.startswith("WARNING: overlay_patch_retargeted: in ")
         assert (result.stdout + result.stderr).count("overlay_patch_retargeted") == 1
 
     def test_quiet_strict_names_it_as_the_error(self, tmp_path: Path) -> None:
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         result = _validate(tmp_path, "--quiet", "--strict")
         assert result.returncode == 1
         assert result.stdout.startswith("ERROR (--strict): overlay_patch_retargeted: in ")
@@ -497,7 +509,7 @@ class TestValidateStrict:
 
     def test_quiet_strict_names_it_beside_other_errors(self, tmp_path: Path) -> None:
         # --strict must not show less than --quiet alone.
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         contract = yaml.safe_load((tmp_path / "contract.fluid.yaml").read_text("utf-8"))
         contract["bogusTopLevel"] = 1
         (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), "utf-8")
@@ -507,7 +519,7 @@ class TestValidateStrict:
         assert "ERROR (--strict): overlay_patch_retargeted: in " in result.stdout
 
     def test_strict_json_lists_it(self, tmp_path: Path) -> None:
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         result = _validate(tmp_path, "--strict", "--format", "json")
         assert result.returncode == 1
         warnings = json.loads(result.stdout)["warnings"]
@@ -518,6 +530,19 @@ class TestValidateStrict:
         _write_product(tmp_path, "0.7.6", overlay)
         result = _validate(tmp_path, "--strict")
         assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_a_retargeted_patch_that_repeats_an_id_is_an_error_beside_its_warning(
+        self, tmp_path: Path
+    ) -> None:
+        # With ``transform`` still in the base, the patch renames ``ingest`` to ``transform``:
+        # two builds share an id. That is an error at default validate, and the warning that
+        # explains how it happened is still printed.
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        result = _validate(tmp_path)
+        out = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 1, out
+        assert "builds[2].id: the build id 'transform' is already used by builds[1]" in out
+        assert out.count("overlay_patch_retargeted") == 1
 
     def test_an_added_build_does_not_fail_strict(self, tmp_path: Path) -> None:
         overlay = {"builds": [{"id": "reindex", "engine": "custom", "description": "reindex"}]}
@@ -565,14 +590,14 @@ def _manifest_source(tgz: Path) -> Dict[str, Any]:
 def retargeted_bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A bundle ``fluid bundle --env prod`` built from a positional 0.7.5 overlay."""
     path = tmp_path_factory.mktemp("retargeted")
-    _write_product(path, "0.7.5", PROD_BY_POSITION)
+    _write_product(path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
     _bundle(path)
     return path
 
 
 class TestValidateBundleStrict:
     def test_the_bundle_records_it_and_says_it_once(self, tmp_path: Path) -> None:
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         built = _bundle(tmp_path)
         out = built.stdout + built.stderr
         # Said by the bundle command, not also logged by the loader.
@@ -628,7 +653,7 @@ class TestValidateBundleStrict:
     def test_quiet_strict_names_it_beside_other_errors(self, tmp_path: Path) -> None:
         # --quiet printed nothing for a bundle, so --strict named the warning
         # as the error and hid the real one.
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         contract = yaml.safe_load((tmp_path / "contract.fluid.yaml").read_text("utf-8"))
         contract["bogusTopLevel"] = 1
         (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), "utf-8")
@@ -677,7 +702,7 @@ class TestValidateBundleStrict:
         # A lone surrogate made validate crash before writing --report.
         from fluid_build.forge.core.bundle import write_tgz
 
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         _bundle(tmp_path)
         files: Dict[str, bytes] = {}
         with tarfile.open(tmp_path / "b.tgz", "r:gz") as tar:
@@ -702,7 +727,7 @@ class TestValidateBundleStrict:
         from fluid_build.cli.bundle import bundle_contract_id, materialize_contract
         from fluid_build.forge.core.bundle import build_bundle_tgz, make_bundle_source
 
-        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+        _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
         contract = tmp_path / "contract.fluid.yaml"
         compiled, overlay_path = materialize_contract(contract, "prod", logging.getLogger("t"))
         out = tmp_path / "b.tgz"
@@ -735,7 +760,7 @@ def test_workspace_validate_strict_fails_on_it(tmp_path: Path) -> None:
     )
     product = tmp_path / "products" / "svc"
     product.mkdir(parents=True)
-    _write_product(product, "0.7.5", PROD_BY_POSITION)
+    _write_product(product, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
     run = [sys.executable, "-m", "fluid_build.cli", "validate", "--env", "prod", "--offline"]
     env = _cli_env()
     lenient = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, env=env)
@@ -780,7 +805,7 @@ def test_an_id_that_reads_as_markup_does_not_break_either_table(capsys) -> None:
 def test_contract_validation_reports_it_as_a_warning(tmp_path: Path) -> None:
     from fluid_build.cli.contract_validation import ContractValidator
 
-    _write_product(tmp_path, "0.7.5", PROD_BY_POSITION)
+    _write_product(tmp_path, "0.7.5", PROD_BY_POSITION, BASE_BUILDS_WITHOUT_TRANSFORM)
     report = ContractValidator(
         tmp_path / "contract.fluid.yaml", env="prod", check_data=False, track_history=False
     ).validate()

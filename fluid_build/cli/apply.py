@@ -282,7 +282,9 @@ def _run_apply_hooks_for_source(
     return rc
 
 
-def _gate_contract_for_apply(contract: Dict[str, Any], logger: logging.Logger) -> None:
+def _gate_contract_for_apply(
+    contract: Dict[str, Any], logger: logging.Logger, *, local_iceberg: bool = True
+) -> None:
     """Reject pre-0.7 + schema-invalid contracts before any DDL.
 
     Thin wrapper over ``cli/plan.py::_gate_contract_for_plan_or_apply`` so
@@ -298,7 +300,7 @@ def _gate_contract_for_apply(contract: Dict[str, Any], logger: logging.Logger) -
     """
     from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
 
-    _gate_contract_for_plan_or_apply(contract, logger, command="apply")
+    _gate_contract_for_plan_or_apply(contract, logger, command="apply", local_iceberg=local_iceberg)
 
 
 def _gate_build_ids_for_apply(contract: Dict[str, Any]) -> None:
@@ -1764,7 +1766,8 @@ def _run_reconcile_mode(
         )
     try:
         contract = _load_apply_source(args, None, logger)
-        _gate_contract_for_apply(contract, logger)
+        # Reconcile writes no file, so the local Iceberg refusal is not its to make.
+        _gate_contract_for_apply(contract, logger, local_iceberg=False)
         _gate_selected_build_for_apply(contract, build_id)
     except CLIError as exc:
         _log_apply_failure(logger, start_time, exc)
@@ -1839,7 +1842,7 @@ def _run_maintain_mode(
         )
     try:
         contract = _load_apply_source(args, None, logger)
-        _gate_contract_for_apply(contract, logger)
+        _gate_contract_for_apply(contract, logger, local_iceberg=False)
     except CLIError as exc:
         _log_apply_failure(logger, start_time, exc)
         raise

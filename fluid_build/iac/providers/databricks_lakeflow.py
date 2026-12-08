@@ -484,7 +484,17 @@ def _check_view(
     expectation is named after the rule, so the Data quality tab lists the rule's id."""
     source = quote(table.name)
     column = quote(str(check.column).lower())
-    if check.kind == "unique":
+    if check.kind == "unique" and check.key:
+        # One key of several columns: a row with a NULL in any of them is left out, as
+        # fluid test leaves it out, and each combination must occur once.
+        keys = ", ".join(quote(name.lower()) for name in check.key)
+        present = " AND ".join(f"{quote(name.lower())} IS NOT NULL" for name in check.key)
+        expect = "(_fluid_rows = 1)"
+        query = (
+            f"SELECT {keys}, count(*) AS _fluid_rows FROM {source}\n"
+            f" WHERE {present} GROUP BY {keys}"
+        )
+    elif check.kind == "unique":
         # NULLs are left out, as fluid test and dbt's unique test leave them out.
         expect = "(_fluid_rows = 1)"
         query = (
@@ -544,7 +554,16 @@ def _check_problem(
             "digit).",
             "Rename the rule.",
         )
-    if check.kind != "schema" and str(check.column or "").lower() not in known:
+    if check.kind == "unique" and check.key:
+        missing = [name for name in check.key if name.lower() not in known]
+        if missing:
+            return (
+                "rule-column",
+                f"rule {check.rule_id!r} checks the key {', '.join(check.key)}, and the table "
+                f"does not have {', '.join(missing)} (the name was refused above).",
+                "Rename the column to a plain identifier, then the rule checks it.",
+            )
+    elif check.kind != "schema" and str(check.column or "").lower() not in known:
         return (
             "rule-column",
             f"rule {check.rule_id!r} checks {check.column}, which the table does not have (its "

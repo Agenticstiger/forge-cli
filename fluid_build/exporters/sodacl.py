@@ -344,9 +344,19 @@ def _convert_dq_rule(
 
     if not selector:
         return [], "rule declares no 'selector' (column name)"
-    from fluid_build.providers.quality_engine import rule_columns
+    from fluid_build.providers.quality_engine import is_column_list, rule_columns
 
     listed = rule_columns(selector)
+    if rule_type == "uniqueness" and is_column_list(selector):
+        # One key, as the native engine reads it: the combination must be unique.
+        from fluid_build.providers.quality_engine import UniquenessKeyError, uniqueness_key
+
+        try:
+            key = uniqueness_key(selector, columns)
+        except UniquenessKeyError as exc:
+            return [], f"the rule {exc.problem}. {exc.fix}"
+        # ``uniqueness_key`` has refused any name that is not a plain identifier (``\Z``-anchored).
+        return _uniqueness_checks(", ".join(key), threshold, operator)
     if len(listed) > 1:
         # As the native engine reads it: every listed column must hold.
         if rule_type not in ("completeness", "accuracy", "anomaly_detection") + _VALIDITY:

@@ -77,6 +77,77 @@ def rule_columns(selector: Any) -> List[str]:
     return [part.strip() for part in selector.split(",") if part.strip()]
 
 
+def is_column_list(selector: Any) -> bool:
+    """Whether ``selector`` is written as a list (it holds a comma), empty elements and all.
+
+    The gate for a uniqueness key: ``"site_id,"`` is a list with a column missing, not the one
+    column :func:`rule_columns` reads from it, so every surface refuses it the same way.
+    """
+    return isinstance(selector, str) and "," in selector
+
+
+class UniquenessKeyError(ValueError):
+    """A uniqueness rule's column list that cannot be a key: ``problem`` says what is wrong
+    and ``fix`` what to change; the message holds both."""
+
+    def __init__(self, problem: str, fix: str) -> None:
+        super().__init__(f"{problem}. {fix}")
+        self.problem = problem
+        self.fix = fix
+
+
+def uniqueness_key(selector: Any, columns: Any = None) -> Tuple[str, ...]:
+    """The columns whose combination a ``uniqueness`` rule's ``selector`` makes the key.
+
+    ``"site_id,changed_at"`` is one key of two columns: a row counts when none of them is
+    NULL, and the rule holds when no combination repeats. A selector of one column (or none)
+    gives that column (or ``()``), as :func:`rule_columns` does. For a list of two or more
+    this raises :class:`UniquenessKeyError` (a ``ValueError``) for an empty element, a name
+    that is not a plain identifier (the key reaches SQL on every surface), a column named twice
+    (case-insensitive) and, when ``columns`` (the expose's
+    ``contract.schema``, a list of dicts with ``name``) is given, a column it does not
+    declare. The key comes back as written, stripped.
+    """
+    if not isinstance(selector, str):
+        return ()
+    parts = [part.strip() for part in selector.split(",")]
+    if len(parts) < 2:
+        return tuple(rule_columns(selector))
+    if any(not part for part in parts):
+        raise UniquenessKeyError(
+            "has an empty column name in its key",
+            "Write each column once, comma-separated, with none missing: 'site_id,changed_at'",
+        )
+    for part in parts:
+        if not _SAFE_IDENT.match(part):
+            raise UniquenessKeyError(
+                f"lists {part!r} in its key, which is not a plain column name",
+                "Use column names of letters, digits and underscores that start with a letter "
+                "or an underscore",
+            )
+    seen: Dict[str, str] = {}
+    for part in parts:
+        if part.lower() in seen:
+            raise UniquenessKeyError(
+                f"lists column {part!r} twice in its key",
+                "List each column of the key once",
+            )
+        seen[part.lower()] = part
+    declared = {
+        str(c.get("name", "")).lower()
+        for c in (columns if isinstance(columns, (list, tuple)) else [])
+        if isinstance(c, dict)
+    }
+    if declared:
+        for part in parts:
+            if part.lower() not in declared:
+                raise UniquenessKeyError(
+                    f"lists {part!r} in its key, which the expose's schema does not declare",
+                    "Name columns of exposes[].contract.schema, or declare the column there",
+                )
+    return tuple(parts)
+
+
 def _column_constraint(columns: Any, name: str, kind: str) -> Optional[str]:
     """The ``constraint`` of the first ``validationRules[]`` entry of ``kind`` on
     the contract column called ``name`` (case-insensitive), if any."""
@@ -206,6 +277,30 @@ def value_domain(rule: Dict[str, Any], columns: Any = None, column: Optional[str
     )
 
 
+def rule_references(rules: List[Dict[str, Any]], columns: Any = None) -> List[Tuple[str, str]]:
+    """Each ``(product id, column)`` that ``rules`` would check against another product.
+
+    The engine asks its ``resolve_reference`` for these while it runs (a
+    ``valid_values`` rule's column whose values the rule does not list and that
+    declares ``labels.references``), and a runner that must open the referenced
+    file before its connection is locked needs them first. In order of first use,
+    each once; the dispatch is :func:`execute_quality_checks`'s own: a rule over
+    several columns reads each column's domain by itself.
+    """
+    found: List[Tuple[str, str]] = []
+    for rule in rules:
+        if not isinstance(rule, dict) or str(rule.get("type") or "").lower() not in _VALIDITY_TYPES:
+            continue
+        for name in rule_columns(rule.get("selector", "")):
+            try:
+                reference = value_domain(rule, columns, name).reference
+            except Exception:  # noqa: BLE001 - the rule's own run reports it, rule by rule
+                continue
+            if reference is not None and reference not in found:
+                found.append(reference)
+    return found
+
+
 #: ``resolve_reference(product id, column) -> table reference for SQL``; raises
 #: ``LookupError`` (with a message that says why) when the table cannot be found.
 ReferenceResolver = Callable[[str, str], str]
@@ -259,8 +354,20 @@ def _completeness_columns_sql(table_ref: str, columns: List[str], dialect: str) 
     return f"SELECT {ratios} FROM {table_ref}"
 
 
-def _uniqueness_sql(table_ref: str, column: str, dialect: str = "ansi") -> str:
-    """Generate SQL to compute distinct-value fraction for a column."""
+def _uniqueness_sql(table_ref: str, column: Any, dialect: str = "ansi") -> str:
+    """Generate SQL to compute distinct-value fraction for a column, or, for a key of two or
+    more columns, the share of key combinations among the rows that have none of them NULL."""
+    if not isinstance(column, str):
+        key = list(column)
+        if len(key) > 1:
+            cols = [_qi(c, dialect) for c in key]
+            present = " AND ".join(f"{c} IS NOT NULL" for c in cols)
+            return (
+                f"SELECT CAST(COUNT(*) AS {_double(dialect)}) / NULLIF(SUM(n), 0) "
+                f"AS uniqueness_ratio FROM (SELECT COUNT(*) AS n FROM {table_ref} "
+                f"WHERE {present} GROUP BY {', '.join(cols)}) AS k"
+            )
+        column = key[0]
     col = _qi(column, dialect)
     return (
         "SELECT "
@@ -521,6 +628,41 @@ def extract_valid_values(rule: Dict[str, Any], columns: Any = None) -> List[str]
     return []
 
 
+def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str]]:
+    """``(reason, fix)`` when the native engine reports ``rule`` as not executed whatever the
+    data holds, else ``None``.
+
+    Only structural cases, read from the rule and the expose's ``contract.schema``: a uniqueness
+    key that cannot be one (an empty or repeated column, a name that is not a plain identifier,
+    a column the schema does not declare) and a column list on a rule that takes one column
+    (freshness). What depends on the environment (a reference's file, an upstream) is not judged
+    here, and neither is a rule that declares too little to check (no selector, a valid_values
+    column with no allowed values): ``fluid test`` fails those.
+    """
+    if not isinstance(rule, dict):
+        return None
+    selector = rule.get("selector")
+    if not selector or not isinstance(selector, str):
+        return None
+    rule_type = str(rule.get("type") or "").lower()
+    names = rule_columns(selector)
+    if rule_type == "uniqueness" and is_column_list(selector):
+        try:
+            uniqueness_key(selector, columns)
+        except UniquenessKeyError as exc:
+            return exc.problem, exc.fix
+    elif (
+        len(names) > 1
+        and rule_type in _IMPLEMENTED_RULE_TYPES
+        and rule_type not in _MULTI_COLUMN_RULE_TYPES
+    ):
+        return (
+            f"is a {rule_type} rule over {len(names)} columns, and takes one",
+            f"Write one {rule_type} rule per column",
+        )
+    return None
+
+
 # ------------------------------------------------------------------
 # Public API
 # ------------------------------------------------------------------
@@ -604,6 +746,7 @@ def execute_quality_checks(
                     operator=operator,
                     domain=value_domain(rule, columns),
                     resolve_reference=resolve_reference,
+                    schema_columns=columns,
                     window=rule.get("window", rule.get("freshness")),
                     table_ref=table_ref,
                     execute_fn=execute_fn,
@@ -691,13 +834,32 @@ def _execute_single_rule(
     execute_fn,
     dialect: str,
     resolve_reference: Optional[ReferenceResolver] = None,
+    schema_columns: Any = None,
 ) -> QualityCheckResult:
 
     columns = rule_columns(selector)
-    if len(columns) > 1 and rule_type not in _MULTI_COLUMN_RULE_TYPES:
-        # ``uniqueness`` over a list would mean a composite key and
-        # ``valid_values`` / ``freshness`` one column's domain or clock;
-        # guessing either would check something the author did not write.
+    key: Tuple[str, ...] = ()
+    if rule_type == "uniqueness" and is_column_list(selector):
+        # A list is one key: the combination must be unique (NULL rows are left out).
+        try:
+            key = uniqueness_key(selector, schema_columns)
+        except UniquenessKeyError as exc:
+            return QualityCheckResult(
+                rule_id=rule_id,
+                rule_type=rule_type,
+                selector=selector,
+                passed=False,
+                severity=severity,
+                message=(
+                    f"Rule '{rule_id}' (uniqueness over {selector!r}) {exc.problem}, so "
+                    f"nothing was checked. {exc.fix}."
+                ),
+                expected="a key of distinct, declared columns",
+                actual="not executed",
+            )
+    elif len(columns) > 1 and rule_type not in _MULTI_COLUMN_RULE_TYPES:
+        # ``freshness`` measures one clock; guessing which column of a list
+        # would check something the author did not write.
         return QualityCheckResult(
             rule_id=rule_id,
             rule_type=rule_type,
@@ -736,6 +898,7 @@ def _execute_single_rule(
             table_ref,
             execute_fn,
             dialect,
+            key=key,
         )
     elif rule_type == "accuracy":
         return _check_accuracy(
@@ -940,11 +1103,13 @@ def _check_uniqueness(
     table_ref,
     execute_fn,
     dialect: str = "ansi",
+    key: Tuple[str, ...] = (),
 ) -> QualityCheckResult:
-    sql = _uniqueness_sql(table_ref, selector, dialect)
+    sql = _uniqueness_sql(table_ref, key if len(key) > 1 else selector, dialect)
     rows = execute_fn(sql)
     ratio = rows[0][0] if rows and rows[0][0] is not None else 0.0
     passed = _compare(ratio, threshold, operator) if threshold is not None else ratio == 1.0
+    label = f"'{', '.join(key)}' (the combination)" if len(key) > 1 else f"'{selector}'"
     return QualityCheckResult(
         rule_id=rule_id,
         rule_type="uniqueness",
@@ -952,9 +1117,9 @@ def _check_uniqueness(
         passed=passed,
         severity=severity,
         message=(
-            f"{description or rule_id} — uniqueness for '{selector}' is {float(ratio):.2%}"
+            f"{description or rule_id}: uniqueness for {label} is {float(ratio):.2%}"
             if not passed
-            else f"Uniqueness OK for '{selector}'"
+            else f"Uniqueness OK for {label}"
         ),
         expected=f"{operator} {threshold}" if threshold is not None else "1.0",
         actual=f"{float(ratio):.4f}",

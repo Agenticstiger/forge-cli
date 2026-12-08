@@ -149,10 +149,68 @@ def local_provider_landing(path: str, declared_format: Any) -> Tuple[str, str]:
     return str(Path(path).with_suffix(".parquet")), "parquet"
 
 
+def asks_local_provider_for_iceberg(binding: Any) -> bool:
+    """Whether ``binding`` is a local binding (platform unset or ``local``) of an Iceberg format.
+
+    The local provider writes files: parquet, or CSV for any other format
+    (:func:`local_provider_landing`). An Iceberg table lives in a catalog, so a
+    binding that asks for one cannot be landed by it, and the file it would
+    write instead is not the table the contract names. The format is read as
+    every Iceberg consumer reads it (``_iceberg_catalog.is_iceberg_format``: any
+    case, ``iceberg`` or ``iceberg-table``).
+
+    A local binding written by another engine (a Spark build with
+    ``parameters.spark.runtime: local`` writes its table through a REST catalog
+    on platform local) is no request to this provider: the callers decide which
+    exposes the provider writes, and ask this only of those.
+    """
+    if not isinstance(binding, Mapping):
+        return False
+    if str(binding.get("platform") or "").strip().lower() not in {"", "local"}:
+        return False
+    # Function-local: this module is stdlib-only at import, and the verify and
+    # build-runner paths that import it never need the catalog table.
+    from fluid_build.providers._iceberg_catalog import is_iceberg_format
+
+    return is_iceberg_format(binding.get("format"))
+
+
+def local_iceberg_why_and_fix(binding: Mapping[str, Any]) -> Tuple[str, str]:
+    """``(why, fix)`` for a binding :func:`asks_local_provider_for_iceberg` is true of.
+
+    One text for every place that refuses it (validate, plan, the planner, both
+    apply writers), so the contract author reads the same two sentences wherever
+    it stops. They name the binding and the two ways out.
+    """
+    loc = binding.get("location") if isinstance(binding.get("location"), Mapping) else {}
+    detail = [
+        f"platform {str(binding.get('platform') or '').strip() or 'unset'}",
+        f"format {str(binding.get('format') or '').strip()}",
+    ]
+    catalog = str(loc.get("catalog") or "").strip()
+    if catalog:
+        detail.append(f"catalog {catalog}")
+    table = ".".join(str(loc[k]).strip() for k in ("schema", "table") if loc.get(k))
+    if table:
+        detail.append(f"table {table}")
+    why = (
+        f"The binding ({', '.join(detail)}) asks for an Iceberg table, which lives in a "
+        "catalog. The local provider writes a plain file at location.path (parquet, or CSV "
+        "for any other format), so apply would report success while no table exists."
+    )
+    fix = (
+        "Set binding.format: parquet to write a file, or land the table with a Spark build "
+        "whose properties.parameters.spark.runtime is local, which writes it through the catalog."
+    )
+    return why, fix
+
+
 __all__ = [
     "ENV_PLACEHOLDER_RE",
     "anchor_binding_paths",
+    "asks_local_provider_for_iceberg",
     "is_remote_uri",
+    "local_iceberg_why_and_fix",
     "local_provider_landing",
     "resolve_binding_path",
     "resolve_env_placeholders_in_path",
