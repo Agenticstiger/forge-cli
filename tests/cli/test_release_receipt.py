@@ -1450,3 +1450,303 @@ def test_the_minimum_judges_the_signed_files_and_leaves_the_bucket_rule_alone(
     )
     assert found.exit_code == 1 and found.reason.startswith("--require-locked-days 7: ")
     assert any(".intoto.jsonl" in str(item["uri"]) for item in found.locks)  # the Statement too
+
+
+# ---------------------------------------------------------------------------
+# The actor: who acted, as a claim
+# ---------------------------------------------------------------------------
+
+AGENT = {"kind": "agent", "id": "release-bot", "sponsor": "data-team", "model": "model-x"}
+AGENT_FLAGS = [
+    "--actor-kind",
+    "agent",
+    "--actor-id",
+    "release-bot",
+    "--actor-sponsor",
+    "data-team",
+    "--actor-model",
+    "model-x",
+]
+
+
+def _on_disk(tmp_path: Path) -> Tuple[Path, Path]:
+    """Two sealed releases of one commit, and a passing report of nonprod's."""
+    sealed(tmp_path / "nonprod", environment="nonprod")
+    sealed(tmp_path / "prod", environment="prod")
+    return tmp_path / "prod", _report(tmp_path / "verify.json", tmp_path / "nonprod")
+
+
+def _stored(tmp_path: Path) -> Tuple[Path, Dict[str, Any]]:
+    """The one receipt on disk for nonprod: its path and its content."""
+    (path,) = [
+        p
+        for p in (tmp_path / "receipts" / "nonprod").glob("*.json")
+        if not p.name.endswith(".report.json")
+    ]
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _record_cli(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, report: Path, *extra: str
+) -> Tuple[Any, str]:
+    return _run(capsys, "record", str(tmp_path / "nonprod"), "--report", str(report), *extra)
+
+
+def test_record_writes_the_actor_and_check_shows_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    code, out = _record_cli(capsys, tmp_path, report, *AGENT_FLAGS, "--json")
+    assert code == 0 and json.loads(out)["receipt"]["actor"] == AGENT
+    assert _stored(tmp_path)[1]["actor"] == AGENT
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod", "--json")
+    assert code == 0 and json.loads(out)["actor"] == AGENT
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod")
+    assert "  actor    agent release-bot for data-team (model-x)" in out
+
+
+def test_a_receipt_without_an_actor_has_no_key_and_check_says_null(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    assert _record_cli(capsys, tmp_path, report)[0] == 0
+    assert "actor" not in _stored(tmp_path)[1]
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod", "--json")
+    assert code == 0 and json.loads(out)["actor"] is None
+    assert "actor" not in _run(capsys, "check", str(prod), "--env", "nonprod")[1]
+
+
+def test_the_environment_names_the_actor_when_no_option_does(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    monkeypatch.setenv("FLUID_ACTOR_KIND", "service")
+    monkeypatch.setenv("FLUID_ACTOR_ID", "ci-runner")
+    monkeypatch.setenv("FLUID_ACTOR_SPONSOR", "")  # an empty variable is unset
+    assert _record_cli(capsys, tmp_path, report)[0] == 0
+    assert _stored(tmp_path)[1]["actor"] == {"kind": "service", "id": "ci-runner"}
+
+
+def test_any_option_means_the_environment_is_ignored_as_a_whole(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    for name, value in (
+        ("FLUID_ACTOR_KIND", "agent"),
+        ("FLUID_ACTOR_ID", "env-bot"),
+        ("FLUID_ACTOR_SPONSOR", "old-sponsor"),
+        ("FLUID_ACTOR_MODEL", "model-env"),
+    ):
+        monkeypatch.setenv(name, value)
+    assert (
+        _record_cli(capsys, tmp_path, report, "--actor-kind", "person", "--actor-id", "ali")[0] == 0
+    )
+    assert _stored(tmp_path)[1]["actor"] == {"kind": "person", "id": "ali"}  # no stale sponsor
+
+
+@pytest.mark.parametrize(
+    "flags, problem",
+    [
+        (["--actor-kind", "agent"], "kind and an id together"),
+        (["--actor-id", "release-bot"], "kind and an id together"),
+        (["--actor-sponsor", "data-team"], "kind and an id together"),
+        (["--actor-kind", "person", "--actor-id", "ali", "--actor-model", "m"], "model is for an"),
+        (["--actor-kind", "robot", "--actor-id", "ali"], "kind is not one of"),
+        (["--actor-kind", "person", "--actor-id", ""], "--actor-id is empty"),
+        (["--actor-kind", "person", "--actor-id", "a" * 129], "id has 129 characters"),
+        (["--actor-kind", "person", "--actor-id", "a\nb"], "id has a character"),
+        (["--actor-kind", "person", "--actor-id", "bob:pw@host"], "looks like user:password"),
+    ],
+)
+def test_a_bad_actor_exits_2_and_writes_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    flags: List[str],
+    problem: str,
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    code, _out = _record_cli(capsys, tmp_path, report, *flags)
+    assert code == 2 and problem in caplog.text
+    assert not (tmp_path / "receipts").exists()
+
+
+def test_an_environment_that_names_half_an_actor_exits_2(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _prod, report = _on_disk(tmp_path)
+    monkeypatch.setenv("FLUID_ACTOR_KIND", "person")
+    monkeypatch.setenv("FLUID_ACTOR_ID", "")
+    code, _out = _record_cli(capsys, tmp_path, report)
+    assert code == 2 and "kind and an id together" in caplog.text
+    assert not (tmp_path / "receipts").exists()
+
+
+def _tamper_with_actor(tmp_path: Path, actor: Any) -> None:
+    path, receipt = _stored(tmp_path)
+    receipt["actor"] = actor
+    path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def test_a_foreign_receipts_actor_is_cleaned_cut_and_never_changes_the_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    _record_cli(capsys, tmp_path, report)
+    plain = receipts.check_receipt(str(prod), environment="nonprod")
+    _tamper_with_actor(
+        tmp_path,
+        {
+            "kind": "person",
+            "id": "al\x1b[2Jice" + "z" * 400,
+            "sponsor": "::set-output name=x::y\n::error::boom",
+            "model": 7,
+            "extra": "dropped",
+        },
+    )
+    found = receipts.check_receipt(str(prod), environment="nonprod")
+    assert (found.exit_code, found.reason) == (plain.exit_code, plain.reason)
+    assert found.actor is not None and set(found.actor) == {"kind", "id", "sponsor"}
+    assert "\x1b" not in found.actor["id"] and len(found.actor["id"]) == 128
+    assert "\n" not in found.actor["sponsor"] and found.ignored == []
+    code, out = _run(capsys, "check", str(prod), "--env", "nonprod")
+    assert code == 0 and "\x1b" not in out
+    assert not any(line.lstrip().startswith("::") for line in out.splitlines())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["root", ["person", "ali"], {"kind": "robot", "id": "x"}, {"kind": "person"}, {"id": "x"}],
+)
+def test_a_malformed_actor_is_dropped_with_a_note_and_the_verdict_stands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: Any
+) -> None:
+    prod, report = _on_disk(tmp_path)
+    _record_cli(capsys, tmp_path, report)
+    plain = receipts.check_receipt(str(prod), environment="nonprod")
+    _tamper_with_actor(tmp_path, raw)
+    found = receipts.check_receipt(str(prod), environment="nonprod")
+    assert (found.exit_code, found.reason) == (plain.exit_code, plain.reason)
+    assert found.actor is None
+    assert [note for note in found.ignored if "actor" in note], found.ignored
+
+
+def test_the_actor_is_none_when_nothing_was_decided(tmp_path: Path) -> None:
+    sealed(tmp_path / "prod", environment="prod")
+    found = receipts.check_receipt(str(tmp_path / "prod"), environment="nonprod")
+    assert found.exit_code == 1 and found.actor is None and found.as_dict()["actor"] is None
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        {"kind": "person", "id": "ali"},
+        {"kind": "service", "id": "ci@example.com", "sponsor": "platform"},
+        AGENT,
+        {"kind": "person", "id": "approved-by-the-cto"},
+    ],
+)
+def test_no_actor_changes_whether_a_receipt_passes(
+    tmp_path: Path, s3: FakeS3, actor: Dict[str, str]
+) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "ok.json", uris["nonprod"], clients=s3)
+    receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), clients=s3, actor=actor, now=T0
+    )
+    found = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3)
+    assert found.exit_code == 0 and found.actor == actor
+    bad = _report(tmp_path / "bad.json", uris["nonprod"], FAILING, clients=s3)
+    receipts.record_receipt(
+        uris["nonprod"], report_path=str(bad), clients=s3, actor=actor, now=T0 + timedelta(hours=1)
+    )
+    failed = receipts.check_receipt(uris["prod"], environment="nonprod", clients=s3)
+    assert failed.exit_code == 1 and failed.actor == actor
+
+
+def _signed_statement(s3: FakeS3, receipt_uri: str) -> Dict[str, Any]:
+    stem = receipt_uri.split("/", 3)[3][: -len(".json")]
+    return json.loads(s3.objects[("acme-releases", f"{stem}.intoto.jsonl")])
+
+
+def test_the_signed_statement_carries_the_actor_only_when_the_receipt_has_one(
+    tmp_path: Path, s3: FakeS3, cosign: Dict[str, Any]
+) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "verify.json", uris["nonprod"], clients=s3)
+    with_actor = receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), sign=True, clients=s3, actor=AGENT, now=T0
+    )
+    without = receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), sign=True, clients=s3, now=T0 + timedelta(hours=1)
+    )
+    extension = receipts.RECEIPT_EXTENSION
+    assert _signed_statement(s3, with_actor.uri)["predicate"][extension]["actor"] == AGENT
+    assert "actor" not in _signed_statement(s3, without.uri)["predicate"][extension]
+    assert with_actor.receipt["actor"] == AGENT and "actor" not in without.receipt
+
+
+@pytest.mark.parametrize(
+    "recorded, stated, passes",
+    [
+        (None, None, True),  # an old receipt with an old Statement
+        (AGENT, "same", True),
+        (None, AGENT, False),  # only the Statement names one
+        (AGENT, None, False),  # only the receipt names one
+        (AGENT, {**AGENT, "id": "other-bot"}, False),  # they differ
+    ],
+)
+def test_the_statement_and_the_receipt_must_say_the_same_of_the_actor(
+    tmp_path: Path,
+    s3: FakeS3,
+    cosign: Dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Any,
+    stated: Any,
+    passes: bool,
+) -> None:
+    uris = _published(tmp_path, s3, "nonprod", "prod")
+    report = _report(tmp_path / "verify.json", uris["nonprod"], clients=s3)
+    real = receipts.statement
+
+    def stated_as(receipt: Any, data: bytes) -> Dict[str, Any]:
+        out = real(receipt, data)
+        extension = out["predicate"][receipts.RECEIPT_EXTENSION]
+        if stated is None:
+            extension.pop("actor", None)
+        elif stated != "same":
+            extension["actor"] = dict(stated)
+        return out
+
+    monkeypatch.setattr(receipts, "statement", stated_as)
+    receipts.record_receipt(
+        uris["nonprod"], report_path=str(report), sign=True, clients=s3, actor=recorded
+    )
+    found = receipts.check_receipt(uris["prod"], environment="nonprod", signer=SIGNER, clients=s3)
+    assert (found.exit_code == 0) is passes, found.reason
+    if not passes:
+        assert found.exit_code == 1
+        assert "--require-signed: the signed Statement's actor is not the receipt's" in found.reason
+
+
+def test_runs_status_prints_the_actor_in_text_and_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fluid_build.cli.ops import release_status as rs
+
+    prod, report = _on_disk(tmp_path)
+    receipts.record_receipt(str(tmp_path / "nonprod"), report_path=str(report), now=T0, actor=AGENT)
+    (found,) = rs.find_releases([str(prod)], "acme.orders").releases
+    assert found.receipts["nonprod"]["actor"] == AGENT
+    assert "  receipt  nonprod PASSED " in "\n".join(rs.describe(found))
+    assert any(
+        line.endswith(" by agent release-bot for data-team (model-x)")
+        for line in rs.describe(found)
+    )
+    assert found.as_dict()["receipts"]["nonprod"]["actor"] == AGENT
+    _tamper_with_actor(tmp_path, {"kind": "person", "id": "x\x1b[31mred"})
+    (again,) = rs.find_releases([str(prod)], "acme.orders").releases
+    assert again.receipts["nonprod"]["actor"] == {"kind": "person", "id": "x?[31mred"}

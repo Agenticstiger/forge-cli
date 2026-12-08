@@ -257,6 +257,12 @@ def test_the_names_agree_with_the_modules_that_read_them() -> None:
         "FLUID_SCHEDULER_RUN_ID",
         "AIRFLOW_CTX_DAG_ID",
         "AIRFLOW_CTX_DAG_RUN_ID",
+        # who a receipt says acted: the operator's claim, never a project's
+        "FLUID_ACTOR_KIND",
+        "FLUID_ACTOR_ID",
+        "FLUID_ACTOR_SPONSOR",
+        "FLUID_ACTOR_MODEL",
+        "fluid_actor_id",
     ],
 )
 def test_protected(name: str) -> None:

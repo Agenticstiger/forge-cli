@@ -16,6 +16,10 @@ Receipts sit beside the release they name, one directory per environment:
 ``<code hex>/receipts/<env>/<utc>-<identity16>.json``, and each is written once. The name
 carries the time, so name order is time order.
 
+A receipt may also say who acted: an optional ``actor`` (:func:`build_actor`, :func:`actor_of`). It
+is the writer's claim, read by everyone who reads the bucket: it never changes whether a receipt
+passes, and a signature over the receipt proves who signed, not who acted.
+
 Standard library only: ``fluid runs status`` imports this.
 """
 
@@ -25,6 +29,8 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from fluid_build.util.release_record import clean  # standard library only, like this module
 
 RECEIPT_SCHEMA = "fluid-receipt/1"
 RECEIPTS_DIR = "receipts"
@@ -47,6 +53,24 @@ MAX_REPORT_BYTES = 16 * 1_048_576
 MAX_ENTRIES = 50_000
 #: What the stored report beside a receipt is called: ``<receipt stem>.report.json``.
 REPORT_SUFFIX = ".report.json"
+
+#: The kinds of actor a receipt may name (PROV-O's Person and SoftwareAgent, and a service in
+#: between), and the parts of one: ``kind`` and ``id`` always, ``sponsor`` (who it acted for)
+#: and, for an agent only, ``model``.
+ACTOR_KINDS = ("person", "service", "agent")
+ACTOR_FIELDS = ("kind", "id", "sponsor", "model")
+#: Characters of one actor value: SPIFFE bounds an id the same way, and a receipt is read for
+#: years by everyone with read access to the bucket.
+ACTOR_MAX = 128
+#: The variables that name the actor when no ``--actor-*`` option does.
+ACTOR_ENV = {
+    "kind": "FLUID_ACTOR_KIND",
+    "id": "FLUID_ACTOR_ID",
+    "sponsor": "FLUID_ACTOR_SPONSOR",
+    "model": "FLUID_ACTOR_MODEL",
+}
+#: ``user:password@host``, in a URL or bare: a credential does not belong in a receipt.
+_USERINFO = re.compile(r"[^\s:/@]+:[^\s/@]+@")
 
 #: ``20261126T072555.123456Z-0123456789abcdef.json``
 _NAME = re.compile(r"(?P<stamp>[0-9]{8}T[0-9]{6}\.[0-9]{6}Z)-(?P<identity>[0-9a-f]{16})\.json")
@@ -134,3 +158,124 @@ def folder_of(check: str) -> str:
 def newest_first(names: Sequence[str]) -> List[str]:
     """Receipt names, the newest first (the name carries the time)."""
     return sorted((n for n in names if is_receipt_name(n)), reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# The actor: who acted
+# ---------------------------------------------------------------------------
+
+
+def build_actor(
+    kind: Any = None,
+    id: Any = None,  # noqa: A002 - the field's name in the receipt
+    sponsor: Any = None,
+    model: Any = None,
+    *,
+    names: Optional[Mapping[str, str]] = None,
+) -> Optional[Dict[str, str]]:
+    """The ``actor`` a writer records, checked, or ``None`` when no part was given.
+
+    ``kind`` and ``id`` go together. Each value is 1 to :data:`ACTOR_MAX` printable characters
+    with no space at either end, and no ``user:password@host`` shape. ``model`` is for an agent.
+    The writer refuses; it never cleans, so a receipt says what was meant or nothing. A refusal
+    names the part (``names``: how the caller calls each part, such as ``--actor-id``) and never
+    echoes a value, which may be a credential.
+
+    Raises:
+        ValueError: a part is missing or not allowed; the message says what to give.
+    """
+
+    def label(part: str) -> str:
+        return (names or {}).get(part) or f"actor {part}"
+
+    given = {"kind": kind, "id": id, "sponsor": sponsor, "model": model}
+    present = {part: value for part, value in given.items() if value is not None}
+    if not present:
+        return None
+    if "kind" not in present or "id" not in present:
+        raise ValueError(
+            f"an actor needs a kind and an id together: give {label('kind')} and {label('id')}"
+        )
+    if present["kind"] not in ACTOR_KINDS:  # also a kind that is not text
+        raise ValueError(f"{label('kind')} is not one of {', '.join(ACTOR_KINDS)}")
+    if "model" in present and present["kind"] != "agent":
+        raise ValueError(
+            f"{label('model')} is for an agent: give {label('kind')} agent, or drop the model"
+        )
+    for part, value in present.items():
+        if part == "kind":
+            continue
+        name = label(part)
+        if not isinstance(value, str):
+            raise ValueError(f"{name} is not text")
+        if not value.strip():
+            raise ValueError(f"{name} is empty: give a value, or drop it")
+        if len(value) > ACTOR_MAX:
+            raise ValueError(f"{name} has {len(value)} characters (at most {ACTOR_MAX})")
+        if value != value.strip(" "):
+            raise ValueError(f"{name} starts or ends with a space")
+        if not value.isprintable():
+            raise ValueError(
+                f"{name} has a character that does not print (a control or format character, a "
+                "line break, a tab): give plain text"
+            )
+        if _USERINFO.search(value):
+            raise ValueError(
+                f"{name} looks like user:password@host (a colon before an @): give a handle, not "
+                "a credential, and drop a prefix such as serviceAccount:"
+            )
+    return {part: str(present[part]) for part in ACTOR_FIELDS if part in present}
+
+
+def actor_from(
+    options: Mapping[str, Optional[str]], environ: Mapping[str, str]
+) -> Optional[Dict[str, str]]:
+    """The actor to record, checked: from the ``--actor-*`` options (``options``, by part) when any
+    is given, and then the environment is ignored as a whole, so a stale sponsor never joins
+    another actor; otherwise from :data:`ACTOR_ENV`, where an empty variable is unset (a CI
+    template fills an unset one with an empty string). An empty option is refused.
+
+    Raises:
+        ValueError: see :func:`build_actor`.
+    """
+    given = {part: value for part, value in options.items() if value is not None}
+    if given:
+        return build_actor(**given, names={part: f"--actor-{part}" for part in ACTOR_FIELDS})
+    named = {part: environ[var] for part, var in ACTOR_ENV.items() if environ.get(var, "") != ""}
+    return build_actor(**named, names=ACTOR_ENV)
+
+
+def actor_of(receipt: Mapping[str, Any]) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    """The actor a parsed receipt names, as text a terminal can show, and why it was left out.
+
+    A receipt is someone else's file: the four known parts are copied, each cleaned and cut at
+    :data:`ACTOR_MAX`; anything else in it is dropped. An ``actor`` that is not an object, names
+    a kind that is not one of :data:`ACTOR_KINDS`, or has no id is dropped whole, with the reason
+    (a note for the reader). Whatever it says, it decides nothing.
+    """
+    raw = receipt.get("actor")
+    if raw is None:
+        return None, None
+    if not isinstance(raw, Mapping):
+        return None, "its actor is not an object (left out)"
+    if raw.get("kind") not in ACTOR_KINDS:
+        return None, "its actor names a kind that is not person, service or agent (left out)"
+    ident = raw.get("id")
+    if not isinstance(ident, str) or not ident.strip():
+        return None, "its actor has no id (left out)"
+    actor = {"kind": str(raw["kind"]), "id": clean(ident, ACTOR_MAX)}
+    for part in ("sponsor", "model"):
+        value = raw.get(part)
+        if isinstance(value, str) and value.strip():
+            actor[part] = clean(value, ACTOR_MAX)
+    return actor, None
+
+
+def describe_actor(actor: Mapping[str, str]) -> str:
+    """An actor from :func:`actor_of` on one line: ``agent release-bot for data-team (model-x)``."""
+    text = f"{actor['kind']} {actor['id']}"
+    if actor.get("sponsor"):
+        text += f" for {actor['sponsor']}"
+    if actor.get("model"):
+        text += f" ({actor['model']})"
+    return text

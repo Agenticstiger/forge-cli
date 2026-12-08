@@ -679,6 +679,11 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # role, mount and token, or a runner's response-wrapped token
     # (secrets/_vault.py)
     "FLUID_VAULT_",
+    # who ``fluid runs receipt record`` and ``fluid runs deploy`` write into a receipt as having
+    # acted (FLUID_ACTOR_KIND, _ID, _SPONSOR, _MODEL): the operator's claim, which a project
+    # file must not make for them. Neither command reads a project .env today, so this is
+    # defence in depth (cli/ops/_cli.py)
+    "FLUID_ACTOR_",
     # the credential references, token endpoint and scope ``fluid policy apply``
     # signs in to Lakekeeper with to change its grants (policy/lakekeeper_apply.py):
     # a project file must not choose which credential is sent, or where

@@ -62,6 +62,10 @@ _KEYS = (
     "OPENMETADATA_SERVER_URL",
     "OPENMETADATA_HOST",
     "OPENMETADATA_JWT_TOKEN",
+    "FLUID_ACTOR_KIND",
+    "FLUID_ACTOR_ID",
+    "FLUID_ACTOR_SPONSOR",
+    "FLUID_ACTOR_MODEL",
 )
 _TEST_API_KEY = "test-key-not-a-secret"  # pragma: allowlist secret
 
@@ -925,3 +929,22 @@ def test_project_dotenv_cannot_set_the_compile_cache_settings(
     assert name not in os.environ
     message = _warnings(caplog)[0].getMessage()
     assert name in message and "/tmp/planted" not in message
+
+
+def test_a_dotenv_cannot_say_who_acted_on_a_receipt(tmp_path: Path) -> None:
+    # `fluid runs receipt record` and `fluid runs deploy` write FLUID_ACTOR_* into a receipt as
+    # who acted. The two commands read no project .env themselves, so this guards the day one
+    # does: a project file must not choose a name for an operator's run.
+    (tmp_path / ".env").write_text(
+        "FLUID_ACTOR_KIND=person\n"
+        "FLUID_ACTOR_ID=someone-else\n"
+        "FLUID_ACTOR_SPONSOR=the-cto\n"
+        "FLUID_ACTOR_MODEL=model-x\n"
+        f"PROTECTED_ENV_TEST_API_KEY={_TEST_API_KEY}\n"
+    )
+
+    hydrate_dotenv(tmp_path)
+
+    for name in ("FLUID_ACTOR_KIND", "FLUID_ACTOR_ID", "FLUID_ACTOR_SPONSOR", "FLUID_ACTOR_MODEL"):
+        assert name not in os.environ, name
+    assert os.environ.get("PROTECTED_ENV_TEST_API_KEY") == _TEST_API_KEY
