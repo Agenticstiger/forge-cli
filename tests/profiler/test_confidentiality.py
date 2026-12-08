@@ -15,6 +15,7 @@ import pytest
 from fluid_build.profiler import confidentiality as conf
 from fluid_build.profiler import document
 from fluid_build.profiler.runner import ProfileError
+from fluid_build.util.ref_confinement import format_pointer
 from tests.profiler import _gym
 
 pytestmark = pytest.mark.unit
@@ -73,7 +74,7 @@ def test_a_contract_wide_classification_is_every_table_s_own_when_it_states_none
 
 
 def test_a_pointer_escapes_the_tilde_and_the_slash():
-    assert conf.pointer("tables", "a/b", "c~d", 3) == "/tables/a~1b/c~0d/3"
+    assert format_pointer(("tables", "a/b", "c~d", 3)) == "/tables/a~1b/c~0d/3"
 
 
 def _statistic(**more):

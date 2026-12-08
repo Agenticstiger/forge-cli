@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 import pytest
 
 from fluid_build.profiler import confidentiality as conf
+from fluid_build.util.ref_confinement import format_pointer
 from tests.profiler import test_date_pairs as shop
 
 pytestmark = pytest.mark.unit
@@ -125,7 +126,7 @@ def test_sensitive_statistics_lists_relationship_dates_and_exposure_in_a_full_pr
 def _definitions(node: Any, steps: List[Any]) -> List[str]:
     if isinstance(node, dict):
         if "definition" in node:
-            return [conf.pointer(*steps)]
+            return [format_pointer(steps)]
         return [at for key, value in node.items() for at in _definitions(value, [*steps, key])]
     if isinstance(node, list):
         return [at for i, value in enumerate(node) for at in _definitions(value, [*steps, i])]

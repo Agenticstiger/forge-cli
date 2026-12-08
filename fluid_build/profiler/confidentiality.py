@@ -42,6 +42,8 @@ from typing import (
     Tuple,
 )
 
+from fluid_build.util.ref_confinement import format_pointer
+
 __all__ = [
     "CLASSIFICATIONS",
     "COARSE_UNBINNED_METRICS",
@@ -59,7 +61,6 @@ __all__ = [
     "drop_uncoarsenable",
     "merge_edges",
     "parse_tier",
-    "pointer",
     "refuse_declared_other",
     "sensitive_columns",
     "sensitive_statistics",
@@ -234,11 +235,6 @@ def parse_tier(text: str) -> Tuple[str, ...]:
             f"{text!r} is not a tier: full, coarse, distorted or coarse,distorted",
         )
     return _TIER_FORMS[key]
-
-
-def pointer(*steps: Any) -> str:
-    """An RFC 6901 JSON Pointer to *steps*, each ``~`` and ``/`` escaped."""
-    return "".join("/" + str(step).replace("~", "~0").replace("/", "~1") for step in steps)
 
 
 # -- the contract: classifications and sensitivities -----------------------------------------
@@ -560,7 +556,7 @@ def sensitive_statistics(
         if top == "confidentiality":
             continue
         for steps, statistic in _definitions(part, (top,)):
-            at = pointer(*steps)
+            at = format_pointer(steps)
             if top == "tables":
                 involved = _in_table(document, steps, statistic, sensitive)
             elif top == "relationships":
