@@ -931,6 +931,57 @@ def _plan_history_asks(
     return asks, plans, blocks
 
 
+@dataclass(frozen=True)
+class _TierAsks:
+    """What a coarse or a distorted profile holds a request to, known before any record is read.
+
+    *joint* are a coarse profile's sensitive columns by table, *notes* what it cannot hold of the
+    request (named, not read) and *shifted* a distorted profile's shifted ``(table, column)`` to
+    the shift family.
+    """
+
+    joint: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    notes: Sequence[Tuple[str, str]] = ()
+    shifted: Mapping[Tuple[str, str], str] = field(default_factory=dict)
+
+
+_NO_TIER_ASKS = _TierAsks()
+
+
+def _plan_asks(
+    contract: Mapping[str, Any],
+    declared_contract: Mapping[str, Any],
+    request: Request,
+    backend: StatisticsBackend,
+    withheld: Mapping[str, FrozenSet[str]],
+    why: Optional[Mapping[Tuple[str, str], str]],
+    joint: Optional[Mapping[str, FrozenSet[str]]],
+) -> Tuple[List[facts.FactPlan], "query_rates.QueryPlans"]:
+    """What each fact and each query of *request* needs, planned before any record is read.
+
+    A coarse profile forms no fact and no query over a sensitive column: each is named as one the
+    privacy block's own withholding is, with the coarse reason. The queries are planned over the
+    schema without those columns, so a query that reads, filters on or groups by one is refused
+    by the check and then named.
+    """
+    held_back, held_why = _with_coarse_reasons(withheld, why, joint)
+    fact_plans = _withheld_facts(_plan_facts(declared_contract, request), held_back, held_why)
+    if joint:
+        from fluid_build.profiler import policy as privacy
+
+        queried = privacy.without_columns(contract, held_back)
+    else:
+        queried = contract
+    query_plans = query_rates.plan_queries(
+        queried,
+        request,
+        backend.enum_levels,
+        declared=declared_contract,
+        withheld=_withheld_pairs(held_back, held_why),
+    )
+    return fact_plans, query_plans
+
+
 def _check_reads_from(
     reads_from: "_ReadsFrom",
     contract: Mapping[str, Any],
@@ -966,9 +1017,7 @@ def _plan_profile(
     declared_contract: Optional[Mapping[str, Any]] = None,
     withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
     why: Optional[Mapping[Tuple[str, str], str]] = None,
-    joint: Optional[Mapping[str, FrozenSet[str]]] = None,
-    coarse_notes: Sequence[Tuple[str, str]] = (),
-    shifted: Optional[Mapping[Tuple[str, str], str]] = None,
+    tier: "_TierAsks" = _NO_TIER_ASKS,
 ) -> _Planned:
     """Check the call and plan every table, relationship and request ask before a record is read.
 
@@ -1017,24 +1066,8 @@ def _plan_profile(
         fractional_bits = request.fractional_bits
         asked_for.check_tables(request, declared_contract)
         asked_for.check_sources(request, [each.expose_id for each in exposes])
-        # A coarse profile forms no fact and no query over a sensitive column: each is named
-        # as one the privacy block's own withholding is, with the coarse reason. The queries are
-        # planned over the schema without those columns, so a query that reads, filters on or
-        # groups by one is refused by the check and then named.
-        held_back, held_why = _with_coarse_reasons(withheld, why, joint)
-        fact_plans = _withheld_facts(_plan_facts(declared_contract, request), held_back, held_why)
-        if joint:
-            from fluid_build.profiler import policy as privacy
-
-            queried = privacy.without_columns(contract, held_back)
-        else:
-            queried = contract
-        query_plans = query_rates.plan_queries(
-            queried,
-            request,
-            backend.enum_levels,
-            declared=declared_contract,
-            withheld=_withheld_pairs(held_back, held_why),
+        fact_plans, query_plans = _plan_asks(
+            contract, declared_contract, request, backend, withheld, why, tier.joint
         )
     if fractional_bits is not None:
         document.check_fractional_bits(fractional_bits)
@@ -1112,9 +1145,7 @@ def _plan_profile(
             query_plans,
             backend,
             fractional_bits,
-            joint,
-            coarse_notes,
-            shifted,
+            tier,
         )
     history_asks: Dict[str, Optional[Tuple[str, ...]]] = {}
     history_plans: Dict[str, ExposePlan] = {}
@@ -1336,9 +1367,11 @@ def _profile_once(
         declared_contract=declared_contract,
         withheld=withheld,
         why=why,
-        joint=joint,
-        coarse_notes=coarse_notes,
-        shifted=_shifted_by(reads_from) if checked and reads_from is not None else {},
+        tier=_TierAsks(
+            joint,
+            coarse_notes,
+            _shifted_by(reads_from) if checked and reads_from is not None else {},
+        ),
     )
     fact_plans, plans, asked, blocks = (
         planned.fact_plans,
@@ -1548,15 +1581,7 @@ def _profile_once(
             else replace(result, uncovered=missing, no_span=spanless)
         )
     kept_out = {each: found.sensitive for each, found in coarse.items()}
-    shifted = (
-        {}
-        if reads_from is None
-        else {
-            (each["table"], each["column"]): each["family"]
-            for each in reads_from.shifts()
-            if each["kind"] == "shift"
-        }
-    )
+    shifted = {} if reads_from is None else _shifted_by(reads_from)
     dated = dates.DateStage(
         raw_exposes, by_expose, tables_doc, backend, rule, tallies, fractional_bits, held, timings,
         coarse_kept=kept_out, shifted=shifted,
@@ -2171,9 +2196,7 @@ def _refuse_unformable(
     query_plans: "query_rates.QueryPlans",
     backend: StatisticsBackend,
     fractional_bits: int,
-    joint: Optional[Mapping[str, FrozenSet[str]]] = None,
-    coarse_notes: Sequence[Tuple[str, str]] = (),
-    shifted: Optional[Mapping[Tuple[str, str], str]] = None,
+    tier: _TierAsks = _NO_TIER_ASKS,
 ) -> None:
     """``--strict``: refuse the request when the contract shows an ask of it cannot be formed.
 
@@ -2192,7 +2215,7 @@ def _refuse_unformable(
     ]
     answered = _answer_groupings(
         request, plans, empty, declared, unfiltered, relationships, held, backend, fractional_bits,
-        joint,
+        tier.joint,
     )  # fmt: skip
     no_mean = {
         plan.expose_id: _no_fixed_mean(
@@ -2221,25 +2244,12 @@ def _refuse_unformable(
             ),
             metric_domains=_metric_domains(backend),
             queries=query_plans,
-            coarse=joint,
+            coarse=tier.joint,
         )
     )
-    found.extend(coarse_notes)
+    found.extend(tier.notes)
     found.extend(answered.not_measured)
-    found.extend(
-        dates.contract_unformed(
-            request,
-            by_plan,
-            held,
-            [each for each in relationships if not each.entity],
-            coarse_kept=joint,
-            shifted=shifted,
-        )
-    )
-    for each in relationships:
-        if each.entity:
-            found.extend(_entity_date_notes(each, asked_for.relationship_dates_asks(request, each)))
-    found.extend(calendars.contract_unformed(request, by_plan, held, joint))
+    found.extend(_unformed_dates(request, by_plan, held, relationships, tier))
     for table in request.tables:
         domains = {column.name: column.domain for column in by_plan[table.expose_id].columns}
         found.extend(
@@ -2248,7 +2258,7 @@ def _refuse_unformable(
                 domains,
                 held.get(table.expose_id, frozenset()),
                 dict(by_plan[table.expose_id].withheld),
-                (joint or {}).get(table.expose_id, frozenset()),
+                tier.joint.get(table.expose_id, frozenset()),
             )
         )
     found.extend((f"fact {each.name}", each.reason) for each in fact_plans if each.reason)
@@ -2257,6 +2267,30 @@ def _refuse_unformable(
     refused = [item for item in dict.fromkeys(found) if not asked_for.decided_by_records(item[1])]
     if refused:
         raise asked_for.refuse_asks(refused)
+
+
+def _unformed_dates(
+    request: Request,
+    by_plan: Mapping[str, ExposePlan],
+    held: Mapping[str, FrozenSet[str]],
+    relationships: Sequence[Relationship],
+    tier: _TierAsks,
+) -> List[Tuple[str, str]]:
+    """Each date and calendar ask the contract rules out: ``(what, reason)``."""
+    from fluid_build.profiler import request as asked_for
+
+    found = dates.contract_unformed(
+        request,
+        by_plan,
+        held,
+        [each for each in relationships if not each.entity],
+        dates.TierDates(tier.joint, tier.shifted),
+    )
+    for each in relationships:
+        if each.entity:
+            found.extend(_entity_date_notes(each, asked_for.relationship_dates_asks(request, each)))
+    found.extend(calendars.contract_unformed(request, by_plan, held, tier.joint))
+    return found
 
 
 def _unread_history_asks(request: Request, full: Mapping[str, ExposePlan]) -> List[Tuple[str, str]]:
@@ -2484,6 +2518,7 @@ def _answer_groupings(
     which group each row is in. A grouping a column's structure does not allow is named in
     ``not_measured`` with the reason.
     """
+    sensitive = sensitive or {}
     by_expose = {plan.expose_id: (plan, read) for plan, read in zip(plans, reads, strict=True)}
     domains = {
         plan.expose_id: {column.name: column.domain for column in plan.columns} for plan in plans
@@ -2504,26 +2539,19 @@ def _answer_groupings(
             fractional_bits=fractional_bits,
             held=held.get(plan.expose_id, frozenset()),
             withheld=dict(plan.withheld),
-            sensitive=(sensitive or {}).get(plan.expose_id, frozenset()),
+            sensitive=sensitive.get(plan.expose_id, frozenset()),
         )
         added.setdefault(plan.expose_id, []).extend(found)
         result.not_measured.extend(missing)
     for position, each in enumerate(relationships):
         spelled = f"{each.child}({', '.join(each.child_columns)}) to {each.parent}"
         if each.counted and each.group_by:
-            wanted_by, unstable = _stable_names(each, each.group_by)
-            held_by = (sensitive or {}).get(each.parent, frozenset())
-            coarse_by = [
-                name for name in wanted_by if name in held_by and name in domains[each.parent]
-            ]
-            wanted_by = [name for name in wanted_by if name not in coarse_by]
-            unstable = [
-                *unstable,
-                *(
-                    (f"grouped by {each.parent}.{name}", grouped.COARSE_GROUPED)
-                    for name in coarse_by
-                ),
-            ]
+            wanted_by, unstable = _without_sensitive(
+                each,
+                *_stable_names(each, each.group_by),
+                sensitive.get(each.parent, frozenset()),
+                domains[each.parent],
+            )
             chosen, missing = grouped.parent_groupings(
                 wanted_by,
                 parent=each.parent,
@@ -2550,7 +2578,7 @@ def _answer_groupings(
                 structures,
                 backend,
                 fractional_bits,
-                sensitive or {},
+                sensitive,
             )
             what = f"{column} of {each.child} grouped by {each.parent}.{parent_column}"
             if isinstance(made, str):
@@ -2596,6 +2624,57 @@ def _stable_names(
     ]
 
 
+def _without_sensitive(
+    relationship: Relationship,
+    names: List[str],
+    unstable: List[Tuple[str, str]],
+    sensitive: FrozenSet[str],
+    domains: Mapping[str, str],
+) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """The parent columns in *names* a coarse profile may group by, and each one it may not.
+
+    A parent column the profile holds that is sensitive is no grouping: the size of each group is
+    a count of that column. It is added, with why, to the *unstable* columns already left out.
+    """
+    coarse = [name for name in names if name in sensitive and name in domains]
+    return (
+        [name for name in names if name not in coarse],
+        [
+            *unstable,
+            *(
+                (f"grouped by {relationship.parent}.{name}", grouped.COARSE_GROUPED)
+                for name in coarse
+            ),
+        ],
+    )
+
+
+def _coarse_link(
+    relationship: Relationship,
+    column: str,
+    parent_column: str,
+    by_expose: Mapping[str, Tuple[ExposePlan, sources.SourceColumns]],
+    domains: Mapping[str, Mapping[str, str]],
+    sensitive: Mapping[str, FrozenSet[str]],
+) -> Optional[str]:
+    """Why a coarse profile forms no histogram of *column* grouped by a sensitive *parent_column*.
+
+    ``None`` when the parent column is not sensitive. The privacy block's reason for a column it
+    withholds is the one named.
+    """
+    child, parent = relationship.child, relationship.parent
+    if parent_column not in sensitive.get(parent, frozenset()):
+        return None
+    for name, table in ((column, child), (parent_column, parent)):
+        if name not in domains[table]:
+            return f"{name}: {grouped.not_read(name, dict(by_expose[table][0].withheld))}"
+    return (
+        grouped.COARSE_JOINT
+        if column in sensitive.get(child, frozenset())
+        else grouped.COARSE_GROUPED
+    )
+
+
 def _linked_statistic(
     relationship: Relationship,
     column: str,
@@ -2615,16 +2694,9 @@ def _linked_statistic(
     none (:func:`grouped.link_assignment`).
     """
     child, parent = relationship.child, relationship.parent
-    if parent_column in sensitive.get(parent, frozenset()):
-        # the privacy block's reason for a column it withholds is the one named
-        for name, table in ((column, child), (parent_column, parent)):
-            if name not in domains[table]:
-                return f"{name}: {grouped.not_read(name, dict(by_expose[table][0].withheld))}"
-        return (
-            grouped.COARSE_JOINT
-            if column in sensitive.get(child, frozenset())
-            else grouped.COARSE_GROUPED
-        )
+    coarse = _coarse_link(relationship, column, parent_column, by_expose, domains, sensitive)
+    if coarse is not None:
+        return coarse
     if relationship.entity and parent_column not in relationship.stable:
         return f"{parent_column}: {_UNSTABLE}"
     base = grouped.histogram_of(structures.get(child), column)
@@ -3687,6 +3759,28 @@ def _coarsen_levels(
     return listed, replace(read, values=values, decoded={})
 
 
+def _coarsened_plan(
+    planned: defaults.DefaultPlan, coarse: "_Coarse"
+) -> Tuple[defaults.DefaultPlan, Tuple[Tuple[str, str], ...], FrozenSet[str]]:
+    """*planned* with a coarse profile's limits applied to the block's sensitive columns.
+
+    Also the histograms the block drops for being grouped by a sensitive column, with why, and
+    the columns whose levels the records were relabelled to.
+    """
+    block = planned.block
+    refused = tuple(
+        (
+            each["column"],
+            f"its level histogram per level of {each['groupBy']!r}: {grouped.COARSE_GROUPED}",
+        )
+        for each in block["properties"]
+        if each.get("groupBy") in coarse.sensitive
+    )
+    levels_of = {name: each for name, each in coarse.levels.items() if name in block["columns"]}
+    coarsened = confidentiality.coarsen_block(block, coarse.sensitive, coarse.limits, levels_of)
+    return replace(planned, block=coarsened), refused, frozenset(levels_of)
+
+
 def _default_block(
     contract: Mapping[str, Any],
     plan: ExposePlan,
@@ -3726,24 +3820,8 @@ def _default_block(
     retyped = frozenset(levelled)
     refused_grouping: Tuple[Tuple[str, str], ...] = ()
     if coarse is not None:
-        refused_grouping = tuple(
-            (
-                each["column"],
-                f"its level histogram per level of {each['groupBy']!r}: {grouped.COARSE_GROUPED}",
-            )
-            for each in planned.block["properties"]
-            if each.get("groupBy") in coarse.sensitive
-        )
-        levels_of = {
-            name: each for name, each in coarse.levels.items() if name in planned.block["columns"]
-        }
-        planned = replace(
-            planned,
-            block=confidentiality.coarsen_block(
-                planned.block, coarse.sensitive, coarse.limits, levels_of
-            ),
-        )
-        retyped |= frozenset(levels_of)
+        planned, refused_grouping, relabelled = _coarsened_plan(planned, coarse)
+        retyped |= relabelled
     extended = defaults.with_timestamp_histograms(planned)
     if retyped:
         # A key is counted by the keys of the table it references, which are text: the registry
@@ -4058,7 +4136,6 @@ def _profile_table(
     timings: Optional[StageTimings] = None,
     as_text: FrozenSet[str] = frozenset(),
     queried: FrozenSet[str] = frozenset(),
-    *,
     coarse: Optional["_Coarse"] = None,
 ) -> Tuple[Dict[str, Any], TableResult]:
     """One table of the document, from one read of its records, and its summary.
@@ -4076,6 +4153,7 @@ def _profile_table(
     """
     tally, cell_tally = tallies
     domains = {column.name: column.domain for column in plan.columns}
+    sensitive = frozenset() if coarse is None else coarse.sensitive
     # A foreign key's own values are each parent's children, key by key: its sum, extremes
     # and quantiles describe them as a binned number's do its bins, so it withholds them too.
     binned = (
@@ -4109,11 +4187,7 @@ def _profile_table(
             | (_BINNED_WITHHELD if column.name in binned else frozenset()),
             None if asked is None else asked.column(column.name),
             rounded,
-            (
-                confidentiality.COARSE_UNBINNED_METRICS
-                if coarse is not None and column.name in coarse.sensitive
-                else frozenset()
-            ),
+            confidentiality.COARSE_UNBINNED_METRICS if column.name in sensitive else frozenset(),
         )
         for column in plan.columns
     }
@@ -4130,7 +4204,7 @@ def _profile_table(
                 fractional_bits,
                 (timings, plan.expose_id),
                 queried,
-                None if coarse is None else (coarse.limits.step, coarse.sensitive),
+                None if coarse is None else (coarse.limits.step, sensitive),
             )
         )
     table_doc: Dict[str, Any] = {"columns": columns_doc}

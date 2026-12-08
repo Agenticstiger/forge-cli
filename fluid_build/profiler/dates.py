@@ -1621,13 +1621,34 @@ def _days_metric(
 # ---------------------------------------------------------------------------
 
 
-def _coarse_names(
-    coarse_kept: Optional[Mapping[str, FrozenSet[str]]], *named: Tuple[str, str]
-) -> bool:
-    """Whether any of the ``(exposeId, column)`` pairs *named* is a coarse profile's sensitive
-    column (*coarse_kept*, by table)."""
-    kept = coarse_kept or {}
-    return any(column in kept.get(table, frozenset()) for table, column in named)
+@dataclass(frozen=True)
+class TierDates:
+    """What a coarse or a distorted profile rules out of a date ask before any record is read.
+
+    *coarse_kept* are a coarse profile's sensitive columns by table: an ask that names one is
+    named as such (:data:`_COARSE_COLUMN`). *shifted* are a distorted profile's shifted columns,
+    ``(table, column)`` to the shift family: an ask of two dates the masking rules move apart is
+    named as such (:data:`_SHIFTED_APART`).
+    """
+
+    coarse_kept: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    shifted: Mapping[Tuple[str, str], str] = field(default_factory=dict)
+
+    def reason(self, base: Optional[str], columns: Sequence[Tuple[str, str]]) -> Optional[str]:
+        """Why the ask of the ``(table, column)`` dates *columns* is not formed: *base*, the
+        reason the contract alone gives, unless the tier rules it out first."""
+        if any(column in self.coarse_kept.get(table, frozenset()) for table, column in columns):
+            return _COARSE_COLUMN
+        if (
+            base is None
+            and len(columns) == 2
+            and (self.shifted.get(columns[0]) != self.shifted.get(columns[1]))
+        ):
+            return _SHIFTED_APART
+        return base
+
+
+_NO_TIER = TierDates()
 
 
 def contract_unformed(
@@ -1635,28 +1656,18 @@ def contract_unformed(
     plans: Mapping[str, "ExposePlan"],
     held: Mapping[str, FrozenSet[str]],
     relationships: Sequence["Relationship"],
-    coarse_kept: Optional[Mapping[str, FrozenSet[str]]] = None,
-    shifted: Optional[Mapping[Tuple[str, str], str]] = None,
+    tier: TierDates = _NO_TIER,
 ) -> List[Tuple[str, str]]:
     """Each date pair, relationship date and exposure the contract rules out: ``(what, reason)``.
-
-    *coarse_kept* are a coarse profile's sensitive columns by table: a pair, date or exposure
-    that names one is named as such (:data:`_COARSE_COLUMN`). *shifted* are a distorted
-    profile's shifted columns, to the shift family: a pair, date or exposure of two dates the
-    masking rules move apart is named as such (:data:`_SHIFTED_APART`).
 
     The same asks, in the same words, as :func:`table_date_pairs`, :func:`_date_entries` and
     :func:`_exposure` name once the records are read, for the reasons that need none: a column
     the profile does not read, a key of a counted relationship, a column that is not a DATE, and
-    the most entries a profile holds. *relationships* are the declared relationships the profile
-    reads, which a request's dates and exposure are asked of. Never a value.
+    the most entries a profile holds, and what the *tier* rules out (:class:`TierDates`).
+    *relationships* are the declared relationships the profile reads, which a request's dates
+    and exposure are asked of. Never a value.
     """
     found: List[Tuple[str, str]] = []
-    moved = shifted or {}
-
-    def apart(first: Tuple[str, str], second: Tuple[str, str]) -> bool:
-        return moved.get(first) != moved.get(second)
-
     for table in request.tables:
         plan = plans[table.expose_id]
         kept, cut = _bounded(
@@ -1666,14 +1677,15 @@ def contract_unformed(
         found.extend(cut)
         for start, end in kept:
             held_here = held.get(table.expose_id, frozenset())
-            if _coarse_names(coarse_kept, (table.expose_id, start), (table.expose_id, end)):
-                found.append((f"date pair {start} to {end} of {table.expose_id}", _COARSE_COLUMN))
-                continue
-            reason = plan_reasons(
-                [(plan, start, held_here, table.expose_id), (plan, end, held_here, table.expose_id)]
+            reason = tier.reason(
+                plan_reasons(
+                    [
+                        (plan, start, held_here, table.expose_id),
+                        (plan, end, held_here, table.expose_id),
+                    ]
+                ),
+                [(table.expose_id, start), (table.expose_id, end)],
             )
-            if reason is None and apart((table.expose_id, start), (table.expose_id, end)):
-                reason = _SHIFTED_APART
             if reason is not None:
                 found.append((f"date pair {start} to {end} of {table.expose_id}", reason))
     from fluid_build.profiler import request as asked_for
@@ -1685,22 +1697,15 @@ def contract_unformed(
         pairs, cut = _bounded(asked_dates, f"dates of {link}")
         found.extend(cut)
         for parent_column, child_column in pairs:
-            if _coarse_names(coarse_kept, (parent, parent_column), (child, child_column)):
-                found.append(
-                    (
-                        f"dates {parent}.{parent_column} to {child}.{child_column} of {link}",
-                        _COARSE_COLUMN,
-                    )
-                )
-                continue
-            reason = plan_reasons(
-                [
-                    (plans[parent], parent_column, held.get(parent, frozenset()), parent),
-                    (plans[child], child_column, held.get(child, frozenset()), child),
-                ]
+            reason = tier.reason(
+                plan_reasons(
+                    [
+                        (plans[parent], parent_column, held.get(parent, frozenset()), parent),
+                        (plans[child], child_column, held.get(child, frozenset()), child),
+                    ]
+                ),
+                [(parent, parent_column), (child, child_column)],
             )
-            if reason is None and apart((parent, parent_column), (child, child_column)):
-                reason = _SHIFTED_APART
             if reason is not None:
                 found.append(
                     (f"dates {parent}.{parent_column} to {child}.{child_column} of {link}", reason)
@@ -1709,16 +1714,16 @@ def contract_unformed(
         found.extend(cut)
         for start, end in lifetimes:
             columns = [start] if end is None else [start, end]
-            if _coarse_names(coarse_kept, *((parent, name) for name in columns)):
-                span = start if end is None else f"{start} to {end}"
-                found.append((f"exposure {parent}.{span} of {link}", _COARSE_COLUMN))
-                continue
-            reason = plan_reasons(
-                [(plans[parent], name, held.get(parent, frozenset()), parent) for name in columns],
-                _EXPOSURE_DATE,
+            reason = tier.reason(
+                plan_reasons(
+                    [
+                        (plans[parent], name, held.get(parent, frozenset()), parent)
+                        for name in columns
+                    ],
+                    _EXPOSURE_DATE,
+                ),
+                [(parent, name) for name in columns],
             )
-            if reason is None and end is not None and apart((parent, start), (parent, end)):
-                reason = _SHIFTED_APART
             if reason is not None:
                 span = start if end is None else f"{start} to {end}"
                 found.append((f"exposure {parent}.{span} of {link}", reason))
