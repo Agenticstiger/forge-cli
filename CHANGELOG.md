@@ -114,6 +114,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full-size file stayed beside the target for good. A temp younger than a day is kept, since a run
   still writing may own it. Only a regular file of the exact name shape, for this target, is removed.
 
+- **`fluid validate --show-schema --format json` prints JSON.** It printed a text header and the
+  schema through the word-wrapping console, which put a newline inside a string and read the
+  `[/?#]` of a 0.7.7 pattern as markup, so the command ended with an error on a 0.7.7 contract.
+  It now prints the schema as a JSON document with no header, as the other JSON output of
+  `fluid validate` does, followed by the validation result as a second document, and keeps schema
+  keys such as `password` and every string of the schema as it is: the output is the bundled
+  schema, with no credential masking over it, which had rewritten eight descriptions and patterns
+  that name a credential word (two patterns then failed to compile). The text format is unchanged.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

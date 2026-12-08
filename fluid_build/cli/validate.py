@@ -7,6 +7,7 @@ import argparse
 import json
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -2370,9 +2371,14 @@ def _show_schema_info(
     if args.format == "json":
         import json
 
-        cprint("Schema Information:")
-        cprint("==================")
-        cprint(json.dumps(schema, indent=2))
+        # The schema as a JSON document: no header, and not through the Rich console, which
+        # wraps a string across lines and reads ``[...]`` in a pattern as markup (the 0.7.7
+        # schema holds ``[/?#]``, which ended the run). It is written as it is, without the
+        # credential masker: the schema is package data (or the cached or fetched copy of it),
+        # its prose and patterns name credential words, and the masker rewrote eight strings
+        # of it, two of them into patterns that no longer compile. ``json.dumps`` escapes every
+        # control character, so nothing in it reaches the terminal as one.
+        sys.stdout.write(json.dumps(schema, indent=2) + "\n")
     else:
         cprint(f"\nSchema Information for v{version}:")
         cprint("=" * 40)
