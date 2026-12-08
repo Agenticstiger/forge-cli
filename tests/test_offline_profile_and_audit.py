@@ -146,8 +146,8 @@ def write_members(path: Path, count: int, first: int, seed: int) -> None:
 def need_current_statistics() -> None:
     """The request digest is formed as the pinned statistics release forms it."""
     found = tuple(int(part) for part in importlib.metadata.version("flux-stats").split(".")[:2])
-    if found < (0, 15):
-        pytest.skip("needs flux-stats 0.15 or later")
+    if found < (0, 16):
+        pytest.skip("needs flux-stats 0.16 or later")
 
 
 @pytest.fixture

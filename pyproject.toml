@@ -446,6 +446,8 @@ lineage = [
 # pairs and the cover a privacy block states), the profile request format 1-4-0, whose
 # weights split a private release's budget by class (flux_stats.request), and the canonical
 # form that writes a contract's decimals as numbers for its digest (flux_stats.canonical).
+# 0.16.0 is the first release that holds profile format 1-7-0, the ``confidentiality`` block
+# a release tier writes, and the profile request format 1-5-0 (tier, coarsening, transforms).
 # highspy (MIT) is the Python interface of the HiGHS solver; it solves the integer programs of
 # the cell-level audit, which bounds what a reader can work out of a history's withheld cells
 # (fluid_build/profiler/cell_suppression.py). The audit builds each model as a HiGHS program once
@@ -456,7 +458,7 @@ lineage = [
 # Both are imported only when an audit runs, so they stay off the CLI's cold path.
 profile = [
   "duckdb>=1.5.0",
-  "flux-stats[yaml]>=0.15,<1",
+  "flux-stats[yaml]>=0.16,<1",
   "highspy>=1.13",
   "numpy>=1.22.4",
 ]
