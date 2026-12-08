@@ -111,6 +111,12 @@ def parse_predicate(where: str, at: str, *, dialect: Optional[str] = None) -> An
             ("Write the predicate with fewer nested parentheses.",),
         ) from None
     except SqlglotError as exc:
+        # Newer sqlglot reports a runaway nesting as its own error, not RecursionError.
+        if "recursion depth" in str(exc).lower():
+            raise RowFilterError(
+                f"{at}.where nests too deeply to be checked.",
+                ("Write the predicate with fewer nested parentheses.",),
+            ) from None
         # A tokenizer error (an unterminated quote) is not a ParseError, so the base
         # class is caught: every unreadable predicate is refused the same way.
         raise RowFilterError(

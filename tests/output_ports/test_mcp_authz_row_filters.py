@@ -755,6 +755,39 @@ def test_startup_refuses_a_policy_every_call_would_refuse(expose, reason):
     assert message is not None and reason in message, message
 
 
+def test_a_recursion_depth_error_from_sqlglot_is_read_as_a_predicate_that_nests_too_deeply(
+    monkeypatch,
+):
+    """Newer sqlglot raises its own ParseError for a runaway nesting, not RecursionError."""
+    import sqlglot
+    from sqlglot.errors import ParseError
+
+    from fluid_build.providers._row_filters import RowFilterError, parse_predicate
+
+    def _too_deep(*_args, **_kwargs):
+        raise ParseError("Maximum recursion depth exceeded while parsing. Line 1, Col: 145.")
+
+    monkeypatch.setattr(sqlglot, "parse_one", _too_deep)
+    with pytest.raises(RowFilterError) as refused:
+        parse_predicate("a = 1", at="exposes[x].policy.a")
+    assert "nests too deeply" in str(refused.value)
+
+
+def test_a_plain_parse_error_from_sqlglot_still_says_it_does_not_parse(monkeypatch):
+    import sqlglot
+    from sqlglot.errors import ParseError
+
+    from fluid_build.providers._row_filters import RowFilterError, parse_predicate
+
+    def _bad(*_args, **_kwargs):
+        raise ParseError("Expecting ). Line 1, Col: 9.")
+
+    monkeypatch.setattr(sqlglot, "parse_one", _bad)
+    with pytest.raises(RowFilterError) as refused:
+        parse_predicate("a = (1", at="exposes[x].policy.a")
+    assert "does not parse" in str(refused.value)
+
+
 def test_serve_refuses_a_policy_that_is_not_a_mapping_before_anything_reads_it(tmp_path):
     """The row-filter check runs before the rest of ``serve`` reads the expose's policy,
     so a policy that is not a mapping stops the gateway with the reason instead of an
