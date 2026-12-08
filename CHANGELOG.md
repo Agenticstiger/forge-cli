@@ -389,6 +389,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     such an expose through `consumes[]` reads that Parquet file, and `fluid publish` reports that
     `.parquet` path as the expose's location.
 
+### Security
+
+- **`fluid test` and `fluid contract-validation` mask a URL password, as `validate` does.** The
+  table, `--output json`, the JUnit report, report files, `--publish`, `--results-table` and the
+  Soda engine printed or sent a password from a rejected contract field in clear. 0.45.0 and 0.46.0
+  did too, although 0.46.0 said every printed line masked it. The same now holds for the other
+  records that quote a contract: the validation history (`runtime/validation-history.jsonl`), the
+  `fluid diff` drift report, `validate-artifacts --report`, the policy check report, the Data Mesh
+  dry-run preview, the `fluid docs` catalog and the warnings a provider logs. A file that is the
+  contract (a bundle, an export, generated code) keeps it as written.
+  - **Also masked.** A key that is a URL, in a JSON pointer, where its `/` is written `~1` and no
+    mask took it for one: `validate --format json` and `--format sarif`, `doctor --contract` and the
+    bundle validation report (`runtime/validate-report.json`, which `fluid ship` writes).
+    `fluid verify` names an output path as declared, not as the path library folds it (`://` into
+    `:/`). `fluid mcp output-port` masks the platform, table reference and expose id that `list`,
+    `doctor` and `serve` print.
+  - **Upgrade note.** These reports now mask as the console does. That includes its `key: value`
+    rule, so a message such as `Field token: type mismatch` shows `***REDACTED***` after the colon.
+    Ids, versions and rule ids that are plain identifiers stay as written.
+- **A YAML parse error no longer prints part of a URL password.** Any command that read the
+  contract could print it: PyYAML quotes a window around the error, which can start inside a URL,
+  past where it can be recognized. When the document holds a credential, the error quotes the
+  masked line, or only the line and column.
+- **A refused location says nothing about paths outside the allowed directories.** A reference rule
+  or a `consumes[]` input naming a directory outside them told whether it existed (the message
+  gained `/*.parquet`), read an unreadable parent differently and named a symlink's target. Present,
+  absent and unreadable paths now read alike, which makes the 0.46.0 statement true.
+  - **Upgrade note.** The refusal names the path the contract declares and no longer the one it
+    resolves to. Run `realpath` on it to see where a symlink points.
+- **A path a contract declares is checked where it is opened.** A `consumes[]` input, an output, a
+  landing or an acquisition source was checked with `..` collapsed in its text and then opened as
+  written, which can name another place when the `..` follows a symlink. The path must now also
+  resolve inside the allowed directories as it is written, and a `..` after a wildcard is refused.
+- **DuckDB is held below 2.** DuckDB 2.0 applies `allowed_directories` to a path with `..`
+  collapsed (`<dir>/link/../x` as `<dir>/x`), where 1.5 applies it to the path as written, and the
+  sandbox's checks and tests are written for the latter. The `local` and `profile` extras and the
+  verify image now take `duckdb>=1.5.0,<2`, and a release lifts the bound by passing
+  `test_a_dot_dot_after_a_link_is_checked_as_written`.
+  - **Upgrade note.** An upgrade moves an install that holds DuckDB 2.x back to 1.5.x. A database
+    file forge wrote on 2.x opens on 1.5.
+- **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
+  so a first object that came back without a lock no longer reads "nothing was written", and when
+  `release.json` is up the refusal says a reader can take the release as published.
+
 ## [0.46.0] — 2026-12-08
 
 ### Added
