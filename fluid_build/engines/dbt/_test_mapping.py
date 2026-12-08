@@ -351,6 +351,20 @@ def sentinel_test(kind: str, column: str | None = None) -> str:
     return f"{SENTINEL_PREFIX}{kind}_{column}" if column else f"{SENTINEL_PREFIX}{kind}"
 
 
+def _named_after(rule: Mapping[str, Any], sentinel: str, taken: set[str]) -> str:
+    """``sentinel`` ending in its rule's id, for a model's own tests. Two rules with one sentinel
+    there give dbt the same test name twice, and dbt then refuses the whole project, so no test
+    of it runs. A name already ``taken`` (compared without case) is numbered."""
+    own = re.sub(r"[^0-9A-Za-z_]+", "_", str(rule.get("id") or "")).strip("_") or "rule"
+    base = name = f"{sentinel}_{own}"
+    number = 1
+    while name.lower() in taken:
+        number += 1
+        name = f"{base}_{number}"
+    taken.add(name.lower())
+    return name
+
+
 # ── Field-level constraint recognition (best-effort, in-the-wild keys) ─────
 # Mirrors the canonical FLUID column-constraint recognition already used across
 # the codebase (the exporter + ``copilot.enrichment``) so every surface agrees
@@ -780,6 +794,11 @@ def partition_rules(
     by_column: dict[str, list[Any]] = {}
     model_tests: list[Any] = []
     fallback_field = default_recency_field(schema_cols)
+    taken: set[str] = set()
+
+    def on_model(rule: Mapping[str, Any], test: Any) -> None:
+        # A bare name at this level is a sentinel: every real model-level test is a mapping.
+        model_tests.append(_named_after(rule, test, taken) if isinstance(test, str) else test)
 
     for rule in rules:
         if not isinstance(rule, Mapping):
@@ -791,16 +810,14 @@ def partition_rules(
         key = composite_key(rule, schema_cols)
         if key is not None:
             # A list of columns is one key: a model-level test, never a column named "a,b".
-            model_tests.append(
-                unique_combination_test(key) if key else sentinel_test("uniqueness_key")
-            )
+            on_model(rule, unique_combination_test(key) if key else sentinel_test("uniqueness_key"))
             continue
 
         bound = bound_columns(rule, schema_cols)
         if bound is not None:
             if not bound:
                 # A rule dbt cannot test as written: a model-level sentinel, never a column "a,b".
-                model_tests.append(sentinel_test(f"{rule_type(rule)}_columns"))
+                on_model(rule, sentinel_test(f"{rule_type(rule)}_columns"))
             for name in bound:
                 dbt_test = forward_column_rule(rule, name)
                 if dbt_test is not None:
@@ -810,7 +827,7 @@ def partition_rules(
         if is_model_scoped(rule):
             dbt_test = forward_model_rule(rule, field=column or fallback_field)
             if dbt_test is not None:
-                model_tests.append(dbt_test)
+                on_model(rule, dbt_test)
             continue
 
         dbt_test = forward_column_rule(rule, selector)

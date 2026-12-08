@@ -254,7 +254,7 @@ class TestExporterDialect:
         model = doc["models"][0]
         # Table-wide ("*") rule lands at model level under the modern key
         # (uniqueness at table scope maps to the fluid sentinel test name).
-        assert model["data_tests"] == ["fluid_uniqueness_table_level"]
+        assert model["data_tests"] == ["fluid_uniqueness_table_level_table_wide"]
         cid = next(col for col in model["columns"] if col["name"] == "customer_id")
         assert "unique" in cid["data_tests"]
         # Orphan dq-rule column also honours the key.

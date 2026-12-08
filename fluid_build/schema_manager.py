@@ -1110,14 +1110,9 @@ class FluidSchemaManager:
         try:
             if JSONSCHEMA_AVAILABLE and "$schema" in schema:
                 # Use JSON Schema validation
-                is_valid = self._validate_with_jsonschema(contract, schema, result, locate)
-                if is_valid:
-                    is_valid = self._validate_managed_streaming(contract, result)
-                # Read apart from the schema's verdict: it looks at the ids only and skips every
-                # other shape, so a contract with this and another problem reports both in one run.
-                is_valid = self._validate_unique_build_ids(contract, result) and is_valid
-                is_valid = self._validate_unique_expose_ids(contract, result) and is_valid
-                self._warn_unexecuted_dq_rules(contract, result)
+                schema_valid = self._validate_with_jsonschema(contract, schema, result, locate)
+                is_valid = self.check_whole_contract(contract, result, schema_valid=schema_valid)
+                is_valid = is_valid and schema_valid
             else:
                 # Fallback to a minimal required-field check only when the
                 # jsonschema library is unavailable (jsonschema is a hard
@@ -1142,6 +1137,32 @@ class FluidSchemaManager:
 
         result.validation_time = time.time() - start_time
         return result
+
+    def check_whole_contract(
+        self, contract: Dict[str, Any], result: ValidationResult, *, schema_valid: bool
+    ) -> bool:
+        """The checks of a whole contract that JSON Schema cannot express, added to ``result``:
+        managed streaming (only when ``schema_valid``: it reads shapes the schema has checked),
+        repeated build and expose ids, and quality rules that cannot run. ``False`` when one of
+        them found an error.
+
+        The one list of these checks for both reports of ``fluid validate``: a contract file's
+        (:meth:`validate_contract`) and a bundle's (``cli/validate.py``, which pipeline stage 2
+        and ``fluid ship`` run). A check written anywhere else does not reach a bundle.
+        """
+        try:
+            valid = self._validate_managed_streaming(contract, result) if schema_valid else True
+            # Read apart from the schema's verdict: it looks at the ids only and skips every
+            # other shape, so a contract with this and another problem reports both in one run.
+            valid = self._validate_unique_build_ids(contract, result) and valid
+            valid = self._validate_unique_expose_ids(contract, result) and valid
+            self._warn_unexecuted_dq_rules(contract, result)
+        except Exception as e:
+            result.add_error(
+                f"Validation failed with error: {str(e)}", event="validation_error", pointer=""
+            )
+            return False
+        return valid
 
     def _validate_managed_streaming(
         self, contract: Dict[str, Any], result: ValidationResult

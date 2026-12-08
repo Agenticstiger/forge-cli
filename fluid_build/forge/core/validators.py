@@ -394,6 +394,17 @@ def validate_json_schema(
                 )
             ]
         schema = schema_manager.get_schema(version)
+        if schema is None:
+            # An error as for a contract file, strict or not: nothing was checked.
+            return [
+                ValidationIssue(
+                    file=path,
+                    validator="json-schema",
+                    severity="error",
+                    message=f"Schema not available for version {version}",
+                    code="SCHEMA-NOT-AVAILABLE",
+                )
+            ]
         from fluid_build.schema_manager import (
             JSONSCHEMA_AVAILABLE,
             format_schema_error,
@@ -622,12 +633,16 @@ def validate_bundle(
         dialect: Optional[str] = None
         if "contract.resolved.yaml" in declared_files:
             try:
+                from fluid_build._contract_loader import _as_loaded
                 from fluid_build.contract_refs import unescape_ref_keys
 
                 raw_doc = load_yaml_safe(_read_tgz_file(tar, "contract.resolved.yaml"))
                 # Checked as the contract it holds: ``fluid bundle`` writes a
-                # payload's literal ``$ref`` key ``$$ref``, read back here first.
-                resolved_contract = unwrap_source_pointers(unescape_ref_keys(raw_doc), _resolve)
+                # payload's literal ``$ref`` key ``$$ref``, read back here first,
+                # and the loader's rewrites apply, as to a contract file.
+                resolved_contract = _as_loaded(
+                    unwrap_source_pointers(unescape_ref_keys(raw_doc), _resolve)
+                )
                 dialect = infer_sqlglot_dialect(resolved_contract)
             except (yaml.YAMLError, ValueError) as exc:
                 issues.append(
