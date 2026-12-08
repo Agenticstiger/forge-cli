@@ -106,6 +106,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skipped (`unsupported`) and sends no query. Other engines are unchanged. This closes the Known
   limit of 0.46.0 on `judge_rules` and Spark variable substitution.
 
+- **A full-refresh local landing removes a stale temp file left by an interrupted run.** A local
+  landing writes through a hidden temp file beside its target (`.<file>.<run>.fluid-append`) and
+  renames it. A run killed during the write leaves that temp, whose run id no later run reuses.
+  A full-refresh landing now removes such a file once it is a day old, as the 0.46.0 notes already
+  said; in 0.46.0 only incremental appends did, so after a killed full refresh the partial,
+  full-size file stayed beside the target for good. A temp younger than a day is kept, since a run
+  still writing may own it. Only a regular file of the exact name shape, for this target, is removed.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

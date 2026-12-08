@@ -1058,8 +1058,11 @@ def _copy_to_file_atomically(
     """``COPY`` ``select_sql`` into one local file through a temp file beside it, renamed over
     ``out_path`` only once the write succeeded. A refusal or engine error part way through the
     rows leaves no file at ``out_path`` (a previous file stays as it was) and no temp behind.
+    A run killed during the write leaves its temp, whose run id no later run reuses, so a
+    temp of this target a day old is removed first, as :func:`_commit_select` does.
     Returns the ``COPY`` answer (the rows written)."""
     tmp = _append_tmp_path(out_path, run_id)
+    _remove_stale_temps(out_path)
     _remove_quietly(tmp)
     try:
         written = first_row(
