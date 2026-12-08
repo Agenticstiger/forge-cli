@@ -3280,19 +3280,15 @@ def _bundle_contract_rule_issues(
 
     import fluid_build.cli.validate as _self
     from fluid_build._contract_loader import (
+        _as_loaded,
         _load_contract_from_bundle,
-        _normalize_contract_aliases,
-        _normalize_singular_build_key,
         source_contract_path,
     )
     from fluid_build.forge.core.bundle import read_bundle_source
     from fluid_build.forge.core.validators import ValidationIssue
 
     try:
-        # As the loader reads a contract file: value aliases, then the legacy ``build:``.
-        contract = _normalize_singular_build_key(
-            _normalize_contract_aliases(_load_contract_from_bundle(str(tgz_path), logger))
-        )
+        contract = _as_loaded(_load_contract_from_bundle(str(tgz_path), logger))
     except CLIError as exc:
         return [
             ValidationIssue(

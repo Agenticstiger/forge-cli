@@ -14,6 +14,9 @@ Each check kind is compared finding for finding: severity (a note is a bundle's 
 code, pointer and text. The JSON Schema step is the one part each path words for itself
 (``at <path>: ...`` with ``SCHEMA001`` on a bundle), so a schema error is only held to be an
 error on both. A source guard fails when a check is added to one path and not the other.
+
+A bundle is also read as the file is: the loader's rewrites (value aliases, the legacy
+``build:``) apply to what validate reads from it, its schema step included.
 """
 
 from __future__ import annotations
@@ -33,10 +36,13 @@ from typing import Any, Callable, Dict, List, Set, Tuple
 import pytest
 import yaml
 
+from fluid_build import _contract_loader
+from fluid_build.api import contract as contract_api
 from fluid_build.cli import _ship_table, main
 from fluid_build.cli import validate as validate_mod
 from fluid_build.schema_manager import FluidSchemaManager
 from tests._flink_support import flink_contract
+from tests.api.test_contract_load import _ALIASES, _LEGACY_BUILD
 from tests.cli._ci_env import ci_source_names
 
 pytestmark = pytest.mark.unit
@@ -344,27 +350,70 @@ def test_a_bundle_within_the_constraints_passes(
     assert code == 0, report
 
 
-def test_fluid_ship_stops_a_repeated_build_id_at_validate(tmp_path: Path):
-    (tmp_path / "contract.fluid.yaml").write_text(
-        yaml.safe_dump(_duplicate_build_id()), encoding="utf-8"
-    )
+def _ship(root: Path, *argv: str) -> Tuple[int, str]:
+    """``fluid ship contract.fluid.yaml --env dev`` in ``root``: exit code and output."""
     dropped = {"FLUID_LOG_LEVEL", "FLUID_DEBUG", "FLUID_RUN_ID", *ci_source_names()}
     dropped.update(_ship_table.STAGE_TOGGLES.values(), _ship_table.SHIP_VARIABLES)
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and k not in dropped}
-
     run = subprocess.run(
-        [sys.executable, "-m", "fluid_build.cli", "ship", "contract.fluid.yaml"]
-        + ["--env", "dev", "--stage", "1-2"],
-        cwd=str(tmp_path),
+        [sys.executable, "-m", "fluid_build.cli", "ship", "contract.fluid.yaml", "--env", "dev"]
+        + list(argv),
+        cwd=str(root),
         capture_output=True,
         text=True,
         env=env,
     )
+    return run.returncode, " ".join((run.stdout + run.stderr).split())
 
-    out = " ".join((run.stdout + run.stderr).split())
-    assert run.returncode == 1, out
+
+def test_fluid_ship_stops_a_repeated_build_id_at_validate(tmp_path: Path):
+    (tmp_path / "contract.fluid.yaml").write_text(
+        yaml.safe_dump(_duplicate_build_id()), encoding="utf-8"
+    )
+
+    code, out = _ship(tmp_path, "--stage", "1-2")
+
+    assert code == 1, out
     assert "stage 2 validate failed (exit 1)" in out and "Ship complete" not in out
     assert "builds[1].id: the build id 'load' is already used by builds[0]" in out
+
+
+# ── a bundle is read as the contract file is ─────────────────────────────────────────────
+
+#: The loader's rewrites: aliases (``pg``, ``incremental``, ``iceberg_table``), the legacy
+#: ``build:``, and an alias under a legacy ``build:``, which the file loader leaves as written.
+_READ_AS = {
+    "aliases": _ALIASES,
+    "legacy-build": _LEGACY_BUILD,
+    "alias-under-legacy-build": _LEGACY_BUILD.replace("kind: postgres", "kind: pg"),
+}
+
+
+@pytest.mark.parametrize("fixture", ["aliases", "legacy-build"])
+def test_a_bundle_accepts_what_the_contract_file_accepts(
+    fixture: str, bundled, capsys: pytest.CaptureFixture[str]
+):
+    bundled(yaml.safe_load(_READ_AS[fixture]))
+    capsys.readouterr()
+
+    file_code, document = _json(capsys, "contract.fluid.yaml")
+    bundle_code, report = _json(capsys, "b.tgz")
+
+    assert (file_code, bundle_code) == (0, 0), report
+    assert [row for row in report["issues"] if row["validator"] == "json-schema"] == []
+    assert sorted(row["message"] for row in report["issues"]) == sorted(
+        issue["message"] for issue in document["issues"]
+    )
+
+
+def test_the_bundle_is_rewritten_with_the_file_loaders_steps():
+    # tests/api/test_contract_load.py holds _ENGINE_REWRITES to the file loader's own steps.
+    rewrites = {
+        node.func.id
+        for node in _calls(_contract_loader._as_loaded)
+        if isinstance(node.func, ast.Name)
+    }
+    assert rewrites == set(contract_api._ENGINE_REWRITES)
 
 
 # ── a check added to one path only ───────────────────────────────────────────────────────

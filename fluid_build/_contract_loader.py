@@ -259,6 +259,13 @@ def _read_bundle_contract(
     return contract, frozen
 
 
+def _as_loaded(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """A bundle's contract with the rewrites :func:`load_contract_with_overlay` applies to a
+    contract file, in its order: value aliases, then the legacy ``build:``. ``fluid bundle``
+    writes the contract as it was authored."""
+    return _normalize_singular_build_key(_normalize_contract_aliases(contract))
+
+
 def _load_bundle(
     path: str, env: Optional[str], logger: logging.Logger
 ) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
