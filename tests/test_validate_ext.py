@@ -237,21 +237,21 @@ class TestOutputJsonResults:
     def test_valid_returns_0(self):
         result = _make_validation_result(valid=True)
         args = _make_args(strict=False)
-        with patch("fluid_build.cli.validate.cprint"):
+        with patch("fluid_build.cli.validate.cprint_json"):
             code = _output_json_results(result, args)
         assert code == 0
 
     def test_invalid_returns_1(self):
         result = _make_validation_result(valid=False, errors=["bad field"])
         args = _make_args(strict=False)
-        with patch("fluid_build.cli.validate.cprint"):
+        with patch("fluid_build.cli.validate.cprint_json"):
             code = _output_json_results(result, args)
         assert code == 1
 
     def test_warnings_with_strict_returns_1(self):
         result = _make_validation_result(valid=True, warnings=["check this"])
         args = _make_args(strict=True)
-        with patch("fluid_build.cli.validate.cprint"):
+        with patch("fluid_build.cli.validate.cprint_json"):
             code = _output_json_results(result, args)
         assert code == 1
 

@@ -79,11 +79,12 @@ def literal_text(text: Any, style: str = "") -> RichText:
 
 
 def _redact_error_str(value: Any) -> str:
-    """``value`` with the credential shapes of both redactors masked.
+    """``value`` as text with every credential shape masked, in the shared redactor's marker.
 
-    ``_redact_str`` only knows ``key=value``; ``redact_secret_text`` adds the bare
-    ``sk-``/``ghp_``/JWT/bearer shapes, which a bracketed ``[ghp_...]`` in an error
-    message would otherwise print as written once markup stops swallowing it.
+    :func:`_redact_str` ends on this module's ``<redacted>`` for a ``key=value`` secret. The
+    shared redactor goes last here and restates it as ``***REDACTED***``, so a caller that
+    spells control characters out next (:func:`error`, :func:`cprint_literal`) prints the same
+    marker whether or not a control character hid the key from that last :func:`_redact_str`.
     """
     from fluid_build.observability.secret_redactor import redact_secret_text
 
@@ -103,14 +104,23 @@ def literal_error_text(text: Any, style: str = "") -> RichText:
 def _redact_str(value: str) -> str:
     """Pure ``str -> str`` sanitiser for credential-shaped substrings.
 
+    Two passes. The shared redactor (``observability/secret_redactor.py``) goes first: the
+    password in the userinfo of a URL, the bare ``sk-``, ``ghp_``, JWT and
+    bearer shapes, and every ``key=value`` shape it knows, each as ``***REDACTED***``. This
+    module's keyword pattern goes second and writes its own ``<redacted>`` over the value of
+    a ``password=`` or ``token=`` assignment, so that stays the marker a keyword secret prints
+    as; run first, it would have the shared redactor rewrite its marker.
+
     Kept as a single-typed function so static analysers (CodeQL's
     taint tracker, ruff-flake8-bandit, pyright) recognise it as a
     closed sanitiser node.  Every code path that emits potentially
     sensitive text to a user-facing sink must terminate on a call
     to this function.
     """
+    # Deferred, as in :func:`_redact_error_str`: the module is on the ``fluid --help`` path.
+    from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return _SECRET_OUTPUT_PATTERN.sub(r"\1\2<redacted>", value)
+    return _SECRET_OUTPUT_PATTERN.sub(r"\1\2<redacted>", redact_secret_text(value))
 
 
 def _redact_sensitive_output(value: Any) -> Any:
@@ -181,10 +191,43 @@ def cprint(*args: Any, **kwargs: Any) -> None:
 
 _JSON_STRING_SRC = r'"(?:[^"\\\x00-\x1f]|\\.)*"'
 _JSON_STRING = re.compile(_JSON_STRING_SRC)
-#: A key and the scalar after it: a string, a number, ``true``, ``false`` or ``null``.
-_JSON_PAIR = re.compile(
-    rf"({_JSON_STRING_SRC})(\s*:\s*)({_JSON_STRING_SRC}|-?[0-9][0-9.eE+\-]*|true|false|null)"
+#: What follows a key: the colon, then its scalar, a string, a number, ``true``, ``false`` or ``null``.
+_JSON_COLON_SCALAR = re.compile(
+    rf"(\s*:\s*)({_JSON_STRING_SRC}|-?[0-9][0-9.eE+\-]*|true|false|null)"
 )
+
+
+def _mask_credential_values(document: str) -> str:
+    """``document`` with the scalar after each credential-named key replaced by the placeholder.
+
+    One walk over the strings of the document, each read once from its opening quote. A search
+    that starts again at every quote it meets, an escaped one inside a string it did not match
+    too, reads the rest of that string each time, so its time is quadratic in the length of a
+    string full of quotes.
+    """
+    import json
+
+    from fluid_build.observability.secret_redactor import _REDACTED, is_sensitive_key_name
+
+    placeholder = json.dumps(_REDACTED)
+    parts: list[str] = []
+    copied = 0  # ``document[:copied]`` is in ``parts`` already
+    position = 0  # the next string starts at or after this index
+    while True:
+        key = _JSON_STRING.search(document, position)
+        if key is None:
+            break
+        tail = _JSON_COLON_SCALAR.match(document, key.end())
+        if tail is None:  # a value, an element of an array, or a key over an object or an array
+            position = key.end()
+            continue
+        position = tail.end()  # the key and its scalar are read as one unit
+        if tail.group(2) != "null" and is_sensitive_key_name(json.loads(key.group(0))):
+            parts.append(document[copied : tail.start(2)])
+            parts.append(placeholder)
+            copied = tail.end(2)
+    parts.append(document[copied:])
+    return "".join(parts)
 
 
 def _redact_json_text(document: str) -> str:
@@ -192,13 +235,17 @@ def _redact_json_text(document: str) -> str:
 
     Two passes over the text, never over the whole of it as one string: the ``key=value``
     pattern runs to the next space or comma, so it can take the closing quote of a string
-    and break the document.
+    and break the document. Each pass is one walk over the strings, so the time is linear in
+    the length of the document.
 
     1. A key whose name looks like a credential (``password``, ``api_key``, ...) gets the
        placeholder for its scalar value, whatever the value is.
     2. Each string is decoded, run through both redactors (``key=value``, URL user info, bearer
        and provider tokens, JWTs) and written back as a JSON string, so what a match can reach
-       ends at that string.
+       ends at that string. A string with nothing to mask is written back as it was, and a
+       masked one keeps the escapes its literal had: ``json.dumps`` escapes every character past
+       ASCII, and a document that was ASCII stays one, so a stream that cannot encode such a
+       character still takes it.
 
     A document that is not JSON (YAML, XML) is redacted as one text.
     """
@@ -209,18 +256,15 @@ def _redact_json_text(document: str) -> str:
     except ValueError:
         return _redact_error_str(document)
 
-    from fluid_build.observability.secret_redactor import _REDACTED, is_sensitive_key_name
-
-    def pair(match: "re.Match[str]") -> str:
-        key, separator, value = match.groups()
-        if value != "null" and is_sensitive_key_name(json.loads(key)):
-            return f"{key}{separator}{json.dumps(_REDACTED)}"
-        return match.group(0)
-
     def string(match: "re.Match[str]") -> str:
-        return json.dumps(_redact_error_str(json.loads(match.group(0))), ensure_ascii=False)
+        literal = match.group(0)
+        text = json.loads(literal)
+        masked = _redact_error_str(text)
+        if masked == text:
+            return literal
+        return json.dumps(masked, ensure_ascii=literal.isascii())
 
-    return _JSON_STRING.sub(string, _JSON_PAIR.sub(pair, document))
+    return _JSON_STRING.sub(string, _mask_credential_values(document))
 
 
 def cprint_json(document: str, **kwargs: Any) -> None:

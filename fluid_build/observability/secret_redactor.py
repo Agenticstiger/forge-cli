@@ -43,6 +43,7 @@ import os
 import re
 import threading
 import traceback
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -243,33 +244,57 @@ _PROVIDER_KEY_RES = (
 # Fernet token — URL-safe base64 starting with the fixed ``gAAAAA`` header
 # emitted by ``cryptography.fernet`` (version byte 0x80 + timestamp).
 _FERNET_TOKEN_RE = re.compile(r"\bgAAAAA[A-Za-z0-9_-]{20,}")
-# URL userinfo credentials: ``scheme://user:password@host`` (incl. the  # pragma: allowlist secret
-# password-only ``scheme://:password@host`` form used by redis / AMQP / Celery
-# brokers — the username run is zero-or-more). The password is the run between
-# the first ``:`` after the scheme and the ``@`` that ends the authority.
-# Userinfo is constrained to authority characters (no ``/?#`` and no whitespace)
-# so an ``@`` later in a path/query is never mistaken for a userinfo delimiter.
-# Only the password is masked — scheme, user, and host survive (URLs themselves
-# are safe to log). EVERY repeated run is length-bounded so an uncapped log line
-# (the filter scrubs every traceback) cannot drive polynomial backtracking: the
-# scheme body is ``{,40}`` (real URI schemes are short) — bounding THIS is what
-# flattens the cost, since an unbounded ``[A-Za-z0-9+.\-]*`` re-scans a long alnum
-# run from O(n) start positions -> O(n²). The username is ``{,256}``; the password
-# is ``{,4096}`` — generous enough for the long secrets that genuinely live in
-# userinfo (Azure SAS tokens, signed-URL secrets, base64 service credentials); a
-# tighter bound would let those leak. It stays linear because the scheme body (the
-# real multiplier) is already capped. SHARED with the Snowflake-local twin
-# (providers/snowflake/util/logging.py imports this exact object) so the two
-# redaction layers cannot drift — the CLAUDE.md "extend both" invariant, enforced
-# by a single source of truth.
-# A password that is already the ``***`` mask is left alone: masking it again
-# turned ``postgres://u:***@db/x`` into ``postgres://u:***REDACTED***@db/x``.
-_URL_USERINFO_RE = re.compile(
-    r"([A-Za-z][A-Za-z0-9+.\-]{0,40}://[^/?#@:\s]{0,256}:)(?!\*{3}@)[^/?#@\s]{1,4096}(@)"
-)
+# The password in URL userinfo: ``scheme://user:password@host``, and the password-only  # pragma: allowlist secret
+# ``scheme://:password@host`` of redis, AMQP and Celery brokers. Only the password is masked;
+# the scheme, the user and the host stay, since a URL is safe to log.
+#
+# URL consumers disagree on what a password may hold. RFC 3986, ``urllib`` and the WHATWG URL
+# parser end the authority at the first ``/``, ``?`` or ``#`` and split the userinfo at the LAST
+# ``@`` before it, so a password may hold a raw ``@``. SQLAlchemy reads the password to the
+# FIRST ``@`` and lets it hold a raw ``/``. A password is masked as far as either of them reads
+# it (:func:`_redact_url_userinfo`):
+#
+# * an ``@`` inside the authority: the password runs from the first ``:`` of the userinfo to
+#   the last ``@`` of the authority, before any quote that follows the first. ``u:p@h/a/@b``
+#   masks ``p``; ``:p@ss@h`` masks ``p@ss``.
+# * no ``@`` inside the authority, and a ``:`` that is no port's: the password runs from that
+#   ``:`` across any ``/`` to the first ``@`` after it, and on over later ones until a ``/``,
+#   ``?`` or ``#``. ``u:Zx9/Qw+k7=@db`` is masked. A ``?``, a ``#`` or a quote before that ``@``
+#   makes it an ``@`` in a query, a fragment or the next value of a document, and nothing is
+#   masked here: ``api:${PORT}/v1?token=a@b`` is left to the ``key=value`` rule, which masks the
+#   whole value, and so is the email of ``{"u":"http://h","o":"/team","e":"a@b"}``. ``host:8080/q?to=a@b``,
+#   ``registry:5000/img@sha256:x``, ``h1:27017,h2:27017/db?x=a@b``, ``example.com/@alice`` and
+#   ``user@host`` are not masked either.
+#
+# What no reading can tell apart is left to the first rule: a password that holds an ``@`` and
+# a later ``/`` reads as a user, a password, a host and a path; one of digits that holds a ``/``
+# reads as a port and a path; a raw ``?``, ``#`` or quote in a password that holds a ``/`` ends it, as
+# it did before.
+#
+# This is a scan and not one pattern. With a raw ``/`` allowed in the password, a bounded
+# pattern rescans its whole bound at every ``scheme://user:`` in the text (seconds on a few
+# hundred kilobytes that hold many), and the log filter scrubs every record and traceback. The
+# scan reads each run of text once. Its authority rules are those of RFC 3986 and of ``urllib``'s
+# ``_userinfo``; a scan that took the password to the last ``@`` of the whole run of text would
+# mask the path of ``host:8080/q?to=a@b``.
+# A password that is already the ``***`` mask is left alone: masking it again turned
+# ``postgres://u:***@db/x`` into ``postgres://u:***REDACTED***@db/x``.
+#
+# Every layer calls this one function (the console, the log filter and the provider twins), so
+# they cannot drift: the "extend every layer" rule of CLAUDE.md, kept by one source of truth.
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,40}://")
+# What ends an authority, and what ends the run of text a URL sits in.
+_URL_AUTHORITY_END_RE = re.compile(r"[/?#]")
+# What ends the stretch rule B reads as a password: an ``@`` closes it; a ``?`` or ``#`` means it
+# was a query or a fragment, and a quote that it ran into the next value of a document.
+_URL_STOP_RE = re.compile(r"[@?#\"']")
+# No host holds a quote, and in compact JSON the next field follows the one that holds the URL.
+_URL_QUOTE_RE = re.compile(r"[\"']")
+_URL_RUN_END_RE = re.compile(r"[ \t\r\n]")
+# A ``:`` that is no port's: not followed by digits and then a ``,`` (a host list) or the end.
+_URL_NOT_A_PORT_RE = re.compile(r":(?![0-9]*(?:,|$))")
 # The other userinfo shape: a token as the ONLY userinfo, ``https://<token>@host`` (a ``git clone``
-# URL, a personal access token or an API key), with no ``:`` for :data:`_URL_USERINFO_RE` to
-# start at. A user name is no secret and stays (``https://alice@host``), so only a run of 16 or
+# URL, a personal access token or an API key), with no ``:`` for the scan above to start at. A user name is no secret and stays (``https://alice@host``), so only a run of 16 or
 # more characters of a token's alphabet that holds both a letter and a digit is masked. Two
 # unnamed groups (the text up to the token, and the ``@``), rendered like the rule above, and
 # shared with the Snowflake twin. Every repeat is length-bounded.
@@ -285,8 +310,8 @@ _URL_TOKEN_USERINFO_RE = re.compile(
 # its closing quote, and so is a user name in double quotes (``"SCOTT"/pw@h``). ``thin:@host``
 # and ``thin:user@host`` have no password: no match. Two unnamed
 # groups (the text up to the password, and the ``@``), so the Snowflake twin renders it as
-# ``\1[REDACTED]\2`` and imports THIS object, as it does :data:`_URL_USERINFO_RE`. Every repeat
-# is length-bounded: the cost is linear in the line.
+# ``\1[REDACTED]\2`` and imports THIS object, as it does :data:`_URL_TOKEN_USERINFO_RE`. Every
+# repeat is length-bounded: the cost is linear in the line.
 _ORACLE_JDBC_RE = re.compile(
     r"(?i)(jdbc:oracle:(?:thin|oci8?|kprb):(?:\\?\"[^\"\r\n]{1,128}\\?\"|[^/@\s'\"]{1,128})/)"
     r"(?:\\?\"[^\"\r\n]{0,512}\"|[^\s'\"]{1,512})(@)"
@@ -666,9 +691,9 @@ def register_secrets_from_payload(payload: Any, *, max_depth: int = 12) -> int:
 # ``*_API_KEY``, ``*_TOKEN``, ``*_SECRET``) and excludes all four of the above.
 # Deliberately absent: ``*_CREDENTIALS`` (``GOOGLE_APPLICATION_CREDENTIALS`` is
 # a file path) and ``*_URL`` (a connection URL's password is already masked by
-# ``_URL_USERINFO_RE``, whose ``@`` terminator is required by RFC 3986 rather
-# than guessed, so it cannot truncate — and registering the whole URL would
-# additionally mask the host, which is safe and useful to log).
+# ``_redact_url_userinfo``, which ends it at an ``@`` that RFC 3986 and the URL
+# parsers require rather than at one it guesses, so it cannot truncate, and registering the
+# whole URL would additionally mask the host, which is safe and useful to log).
 _SECRET_ENV_SUFFIXES = (
     "PASSWORD",
     "PASSWD",
@@ -896,8 +921,8 @@ def redact_jose_tokens(text: str, *, placeholder: str = _REDACTED) -> str:
     """``text`` with every JWT, JWS and JWE masked, and dotted names left as written.
 
     One implementation for both redaction layers: the Snowflake twin
-    (``providers/snowflake/util/logging.py``) calls it with its own placeholder, as it
-    imports ``_URL_USERINFO_RE``, so the two cannot drift.
+    (``providers/snowflake/util/logging.py``) calls it with its own placeholder, so the two
+    cannot drift.
     """
     if not isinstance(text, str) or not text:
         return text
@@ -941,6 +966,95 @@ def _redact_provider_tokens(text: str, *, placeholder: str) -> str:
     return _FERNET_TOKEN_RE.sub(placeholder, text)
 
 
+def _url_userinfo_span(
+    text: str, start: int, run_end: int, last_at: int, stops: list[int]
+) -> tuple[int, int]:
+    """The ``:`` that starts the password in the userinfo of the URL whose authority begins at
+    ``start``, and the ``@`` that ends it.
+
+    Returns ``(colon, at)``: ``at`` is -1 when the URL has no userinfo; ``colon`` is -1 when the
+    userinfo is a user name alone. ``run_end`` ends the run of text the URL sits in, ``last_at``
+    is the last ``@`` in it, and ``stops`` holds the ``@``, ``?`` and ``#`` of the run, found
+    on the first URL that needs them (a list the caller empties when a run ends). The rules are
+    in the note above :data:`_URL_SCHEME_RE`.
+    """
+    stop = _URL_AUTHORITY_END_RE.search(text, start, run_end)
+    authority_end = stop.start() if stop is not None else run_end
+    first = text.find("@", start, authority_end)
+    if first >= 0:
+        # An "@" inside the authority: the userinfo ends at the last one, before any quote.
+        quote = _URL_QUOTE_RE.search(text, first + 1, authority_end)
+        at = text.rfind("@", first, quote.start() if quote is not None else authority_end)
+        return text.find(":", start, at), at
+    colon = text.find(":", start, authority_end)
+    if (
+        colon < 0
+        or last_at <= authority_end
+        or text.find("[", start, authority_end) >= 0
+        or _URL_QUOTE_RE.search(text, start, authority_end) is not None
+        or _URL_NOT_A_PORT_RE.search(text, start, authority_end) is None
+    ):
+        return colon, -1
+    # The userinfo runs past a "/": to the first "@" after it, unless a "?", a "#" or a quote
+    # comes first (an "@" after one sits in a query, a fragment or the next value of a
+    # document), and on over the later ones that sit before the end of the host. ``stops`` is read by position, so a run with many URLs is not
+    # scanned once for each.
+    if not stops:
+        stops.extend(m.start() for m in _URL_STOP_RE.finditer(text, start, run_end))
+    first_at = stops[bisect_left(stops, authority_end)]
+    if text[first_at] != "@":
+        return colon, -1
+    stop = _URL_AUTHORITY_END_RE.search(text, first_at + 1, run_end)
+    return colon, text.rfind("@", first_at, stop.start() if stop is not None else run_end)
+
+
+def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
+    """``text`` with the password in the userinfo of every URL in it masked.
+
+    The rules, and why this is a scan and not one pattern, are in the note above
+    :data:`_URL_SCHEME_RE`. The work is linear in the length of the text: a run of text with no
+    space, tab or line break is measured once, with its last ``@``; each URL in it reads its
+    authority and, when it has to, on to the ``@`` that ends its password (:func:`_url_userinfo_span`);
+    and the scan goes on after that ``@``, so no character is read for a second URL.
+    ``placeholder`` is the layer's.
+    """
+    if "@" not in text or "://" not in text:
+        return text
+    pieces: list[str] = []
+    copied = 0  # text[:copied] is in ``pieces``
+    pos = 0  # where the next scheme is looked for
+    run_end = -1  # the end of the run of text that holds the scheme being read
+    last_at = -1  # the last "@" in that run
+    stops: list[int] = []  # the "@", "?" and "#" of that run, once a URL in it needs them
+    while True:
+        scheme = _URL_SCHEME_RE.search(text, pos)
+        if scheme is None:
+            break
+        start = scheme.end()
+        if start >= run_end:
+            stop = _URL_RUN_END_RE.search(text, start)
+            run_end = stop.start() if stop is not None else len(text)
+            last_at = text.rfind("@", start, run_end)
+            stops.clear()
+        if last_at < start:
+            pos = run_end  # no "@" is left in this run, for this URL or a later one in it
+            continue
+        colon, at = _url_userinfo_span(text, start, run_end, last_at, stops)
+        if at < 0:
+            pos = start  # no userinfo in this URL
+            continue
+        pos = at + 1
+        if colon < 0 or colon + 1 >= at or text[colon + 1 : at] in ("***", placeholder):
+            continue  # a user name alone, an empty password, or one masked already
+        pieces.append(text[copied : colon + 1])
+        pieces.append(placeholder)
+        copied = at
+    if not pieces:
+        return text
+    pieces.append(text[copied:])
+    return "".join(pieces)
+
+
 def redact_secret_text(text: str, *, extra_secrets: Iterable[str] = ()) -> str:
     """Redact secret-like substrings in plain text.
 
@@ -981,7 +1095,7 @@ def _redact_secret_text(text: str, *, extra_secrets: tuple[str, ...]) -> str:
     # host preserved). Runs before the assignment regex so a credentialed URL is
     # scrubbed even when its key name isn't credential-shaped (``uri=https://u:p@h``,
     # ``connection_url=...``).
-    redacted = _URL_USERINFO_RE.sub(r"\1" + _REDACTED + r"\2", redacted)
+    redacted = _redact_url_userinfo(redacted, placeholder=_REDACTED)
     # A token as the only userinfo (``https://<token>@host``), which has no ``:`` to start at.
     redacted = _URL_TOKEN_USERINFO_RE.sub(r"\1" + _REDACTED + r"\2", redacted)
     # The same for an Oracle JDBC URL, whose login has no ``://`` and no ``:`` before the password.

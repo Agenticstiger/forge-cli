@@ -14,8 +14,8 @@ from typing import Any, Dict, List
 
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
-    _URL_USERINFO_RE,
     _redact_known_values,
+    _redact_url_userinfo,
     is_sensitive_key_name,
     redact_through_terminal_readings,
 )
@@ -42,14 +42,21 @@ SENSITIVE_PATTERNS = [
     # Database passwords and connection strings
     re.compile(r'"password":\s*"[^"]*"', re.IGNORECASE),
     re.compile(r"password=[^\s;&]+", re.IGNORECASE),
-    re.compile(r"postgresql://[^:]+:[^@]+@", re.IGNORECASE),  # postgres://user:pass@host
-    re.compile(r"mysql://[^:]+:[^@]+@", re.IGNORECASE),  # mysql://user:pass@host
     # Generic secrets
     re.compile(r'"secret":\s*"[^"]*"', re.IGNORECASE),
     re.compile(r'"token":\s*"[^"]*"', re.IGNORECASE),
     # File paths containing sensitive data
     re.compile(r"(\.pem|\.key|\.p12|\.pfx)\b", re.IGNORECASE),
 ]
+
+# A postgresql:// or mysql:// URL (any case) read the way SQLAlchemy reads it: the password runs
+# from the first ":" after the user to the first "@" and may hold a "/", a "?", a "#", a "[" or a
+# space. The shared scan reads such a password as a port and a path when it can
+# (digits first, or a "/" first), so this pattern, the password-only successor of the two
+# whole-prefix patterns this logger used to carry, runs after it; a password that is already
+# masked stays masked. The schemes are those of the patterns it replaces, and the quantifiers are
+# bounded, so it stays linear on long lines.
+_DB_URL_PASSWORD_RE = re.compile(r"(?i)((?:postgresql|mysql)://[^:@/\s]{0,256}:)[^@]{1,1024}(@)")
 
 # Keys that should be redacted in dictionaries
 SENSITIVE_KEYS = {
@@ -94,12 +101,16 @@ def _redact_string(text: str) -> str:
     """:func:`redact_string` on one reading of the text."""
     # The two layers the Snowflake twin runs first: the credentials this
     # process holds, masked whole (before a pattern below can cut one short),
-    # then any ``scheme://user:password@`` userinfo, which the patterns below  # pragma: allowlist secret
-    # knew only for ``postgresql://``. The record's ``ctx`` goes out through
-    # here, and a JSON log formatter renders it. An exception's text gets the
-    # full shared redactor where the provider logs it (``local.py``).
+    # then the password in the userinfo of any URL, by the one scan every
+    # layer shares (the patterns below used to know ``postgresql://`` and
+    # ``mysql://`` only, and hid the scheme and the user with it; their
+    # password-only successor follows the scan). The
+    # record's ``ctx`` goes out through here, and a JSON log formatter renders
+    # it. An exception's text gets the full shared redactor where the provider
+    # logs it (``local.py``).
     redacted = _redact_known_values(text, placeholder="[REDACTED]", extra=())
-    redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]\2", redacted)
+    redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
+    redacted = _DB_URL_PASSWORD_RE.sub(r"\1[REDACTED]\2", redacted)
     redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
 
     for pattern in SENSITIVE_PATTERNS:

@@ -300,6 +300,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Airflow and a producer in one environment never starts a consumer in another: generate a producer
   and its consumers with the same `--env`. A loop that runs through several products cannot be seen
   from one contract. The table pool is unchanged (it counts storage assets only).
+- **A URL password that holds an `@` or a `/` is masked, and so is the one on every printed line.**
+  The redaction layers masked the password in the userinfo of a URL only when it held none of `@`,
+  `/`, `?` and `#`, so a generated base64 password, or a broker password with an `@`, stayed
+  whole or half in the clear in the global redactor, the log filter and the Snowflake and local
+  loggers, and the GCP and AWS loggers masked no URL password at all. One scan, shared by all six
+  layers, now reads the userinfo as `urllib` and the WHATWG parser do (the password runs to the last
+  `@` of the authority, which ends at the first `/`, `?` or `#`) and as SQLAlchemy does (with no `@`
+  in the authority and a `:` that is no port's, the password runs to the first `@` and may hold a
+  `/`): `u:p@h/a/@b` masks `p`, `:p@ss@h` masks `p@ss`, `u:Zx9/Qw+k7=@db` is masked, and
+  `host:8080/q?to=a@b`, `example.com/@alice` and `user@host` are left as written. The console
+  sanitiser knew `key=value` only, so `cprint`, `info`, `warning`, `hint`, `detail` and the JSON of
+  `fluid validate --format json` printed the password of a connection string in a rejected contract
+  field as written while masking a token beside it; it now runs the shared redactor first and
+  keeps `<redacted>` as the marker of a keyword secret. The JSON of `fluid validate` (`--format
+  json`, with or without `--diagnostics`) and its SARIF are masked string by string: a `token=` or
+  `api_key=` pair that ended a string took its closing quote with it, so `--diagnostics` and
+  `--format sarif` printed a document `json.loads` refuses, and a bearer token did the same once
+  the shared rules masked it. The documents are otherwise what they were, byte for byte, except
+  that a keyword secret in them reads `***REDACTED***`, the shared marker, where it read
+  `<redacted>`, and that a `key=value` value holding a tab, a line feed or a no-break space ends
+  there, as one holding a space always did. Some passwords no reading can tell from a host, a path
+  or a query are masked only as far as the URL is read: one that holds an `@` and then a `/`; one
+  of digits only, or one that starts with a `/`, that holds a `/` (read as a port and a path); one
+  that holds a `[` and then a `/`; one that holds a raw `?`, `#` or quote together with a `/`; and
+  one with a quote before a second `@`. Each is left as it was before this change (the local
+  provider's logger still reads a `postgresql://` or `mysql://` password to the first `@`, as it
+  always did). An `@` after a `?`, a `#` or a quote is an `@` in a query, a fragment or the next
+  value of a document, so a `password=` there is masked whole by the `key=value` rule. Upgrade
+  note: a printed line costs 30 to 90 microseconds more; the local provider's logger keeps the
+  scheme and the user of a `postgresql://` or `mysql://` URL where it hid them with the password;
+  and the `credentials:` line of the OpenTofu apply banner is now `auth vars:`, because the console
+  reads `credentials: <word>` as an assignment and masked the word.
 
 ## [0.45.0] — 2026-12-07
 

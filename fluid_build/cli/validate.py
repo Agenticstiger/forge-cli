@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from fluid_build.cli.console import cprint, cprint_literal
+from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.cli.console import error as console_error
 from fluid_build.observability.tracing import traced_stage as _traced_stage
 
@@ -2650,20 +2650,18 @@ def _cli_error_sarif(error: CLIError, args: Any) -> None:
 
 
 def _cprint_json(payload: str) -> None:
-    """Emit a machine-readable JSON document on stdout.
+    """Emit a machine-readable JSON document on stdout, each string of it masked on its own.
 
-    ``cprint`` renders through Rich, which WORD-WRAPS at the console
-    width (80 when stdout is a pipe). Any validation message longer than
-    that got a newline injected mid-string, which is a literal control
-    character inside a JSON string — so ``fluid validate --format json``
-    produced a document ``json.load`` refuses:
-    ``JSONDecodeError: Invalid control character``. ``soft_wrap=True``
-    turns wrapping off; ``markup=False`` stops Rich from eating a
-    ``[tag]``-shaped substring of a message. Still routed through
-    ``cprint`` (rather than ``sys.stdout.write``) so the console's secret
-    redaction stays on the path.
+    The document must not go through ``cprint``, for two reasons. ``cprint`` masks its
+    argument as one text, so a ``key=value`` pair or a bearer token that ends a string takes
+    that string's closing quote with it and the document no longer parses. And it renders
+    through Rich, which WORD-WRAPS at the console width (80 when stdout is a pipe): a message
+    longer than that got a newline injected mid-string, a literal control character inside a
+    JSON string, and ``json.load`` refused it (``JSONDecodeError: Invalid control character``).
+    :func:`cprint_json` masks string by string, so what a match can reach ends at the string,
+    and writes the text as it is, with no Rich in the way.
     """
-    cprint(payload, soft_wrap=True, markup=False, highlight=False)
+    cprint_json(payload)
 
 
 def _cprint_literal(line: str) -> None:
@@ -2674,12 +2672,11 @@ def _cprint_literal(line: str) -> None:
     named no expose at all (``exposes declares ...``) while ``--format json``
     named the right one. Any lowercase ``[word]`` goes the same way: a bundle
     issue's ``[error]`` severity, an extra in ``pip install 'pkg[gcp]'``.
-    Messages are data, not markup, so ``markup=False``, as in
-    :func:`_cprint_json`. The redaction pass in ``cprint`` still runs.
-    ``soft_wrap`` leaves wrapping to the terminal, so Rich never breaks a line
-    inside an identifier or a copy-pasteable command. ``highlight=False``, as
-    in :func:`_cprint_json`: Rich's highlighter takes time quadratic in a run
-    of ``<`` (4 s for 10,000), and a bundle's MANIFEST can carry one.
+    Messages are data, not markup, so ``markup=False``. The redaction pass in
+    ``cprint`` still runs. ``soft_wrap`` leaves wrapping to the terminal, so
+    Rich never breaks a line inside an identifier or a copy-pasteable command.
+    ``highlight=False``: Rich's highlighter takes time quadratic in a run of
+    ``<`` (4 s for 10,000), and a bundle's MANIFEST can carry one.
     Printed through :func:`cprint_literal`, which redacts it and spells each
     control character: a terminal escape in an argument or a contract value
     (``\\x1b]0;...``) shows as text and never reaches the terminal.
