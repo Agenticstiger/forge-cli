@@ -6,9 +6,10 @@ multi-column selectors."""
 
 from __future__ import annotations
 
+import pytest
 import yaml
 
-from fluid_build.exporters.sodacl import render_sodacl_document
+from fluid_build.exporters.sodacl import _convert_dq_rule, render_sodacl_document
 
 COLUMNS = [
     {"name": "status", "validationRules": [{"type": "enum", "constraint": "A | B"}]},
@@ -89,3 +90,64 @@ def test_multi_column_uniqueness_with_an_undeclared_column_is_unmapped():
     assert checks == [] and result.mapped == []
     (rule,) = result.unmapped
     assert "does not declare" in rule.reason
+
+
+BOUND_COLUMNS = [
+    {"name": "a", "type": "INTEGER"},
+    {"name": "b", "type": "DECIMAL(10,2)"},
+    {"name": "zone", "type": "STRING"},
+]
+
+
+@pytest.mark.parametrize("selector", ["a,b", "a,"])
+def test_a_multi_column_anomaly_rule_is_unmapped_as_a_column_list(selector):
+    checks, reason = _convert_dq_rule(
+        {"selector": selector, "threshold": 1}, "anomaly_detection", BOUND_COLUMNS
+    )
+    assert checks == []
+    assert "column list" in reason
+
+
+def test_a_multi_column_accuracy_rule_lowers_one_bound_per_numeric_column():
+    checks, reason = _convert_dq_rule(
+        {"selector": "a,b", "threshold": 1, "operator": ">="}, "accuracy", BOUND_COLUMNS
+    )
+    assert reason == ""
+    assert len(checks) == 2
+    assert "min(a) >= 1" in str(checks[0])
+    assert "min(b) >= 1" in str(checks[1])
+
+
+@pytest.mark.parametrize("selector", ["zone", "a,zone"])
+def test_an_accuracy_rule_over_a_text_column_is_unmapped_naming_it(selector):
+    checks, reason = _convert_dq_rule(
+        {"selector": selector, "threshold": 1}, "accuracy", BOUND_COLUMNS
+    )
+    assert checks == []
+    assert "zone" in reason and "text" in reason
+
+
+def test_a_single_numeric_anomaly_column_still_lowers_to_a_bound():
+    checks, reason = _convert_dq_rule(
+        {"selector": "a", "threshold": 1, "operator": ">="}, "anomaly_detection", BOUND_COLUMNS
+    )
+    assert reason == ""
+    assert len(checks) == 1
+    assert "min(a) >= 1" in str(checks[0])
+
+
+def test_an_accuracy_list_with_a_hostile_part_is_unmapped():
+    checks, reason = _convert_dq_rule(
+        {"selector": "a b,c", "threshold": 1}, "accuracy", BOUND_COLUMNS
+    )
+    assert checks == []
+    assert reason
+
+
+def test_an_accuracy_rule_over_an_undeclared_column_still_lowers():
+    checks, reason = _convert_dq_rule(
+        {"selector": "ghost", "threshold": 1, "operator": ">="}, "accuracy", BOUND_COLUMNS
+    )
+    assert reason == ""
+    assert len(checks) == 1
+    assert "min(ghost) >= 1" in str(checks[0])
