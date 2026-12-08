@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1. (4) dbt: a multi-column `accuracy` selector is split per column (it was one test on a column
     named `a,b`), and an `anomaly_detection` column list, an accuracy rule over a declared
     non-numeric column, or an accuracy list with a part that is not a plain column name (letters,
-    digits and underscores) is a failing `fluid_anomaly_detection_columns_<rule id>` or
+    digits and underscores, not starting with a digit) is a failing `fluid_anomaly_detection_columns_<rule id>` or
     `fluid_accuracy_columns_<rule id>` test. (5) Databricks dbt job and Lakeflow: an accuracy rule over a declared non-numeric column
     is refused with the fix, whatever its severity (these checks refuse every rule they cannot lower);
     `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The engine's result of a one-column `anomaly_detection` rule says
@@ -110,27 +110,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a repeated `exposes[].exposeId` or `builds[].id`;
   - nested column types the streaming model refuses, and the managed Flink lane's errors and
     warnings;
-  - a pre-0.7 `fluidVersion`. `--min-version` and `--max-version`, ignored for a bundle until now,
+  - a pre-0.7 `fluidVersion`, and a `fluidVersion` with no schema (on a bundle without `--strict`,
+    only a warning before). `--min-version` and `--max-version`, ignored for a bundle until now,
     apply to it too.
+  - A bundle is also read as a file is: the value aliases (`iceberg_table`, `pg`, `incremental`)
+    and the legacy `build:` key, by its JSON Schema step too. A bundle used to refuse aliased
+    values the contract file accepts.
   - **This makes the 0.46.0 note true.** It said `fluid ship` and generated pipelines fail on its
-    uniqueness and freshness findings; until now they did not. The fix also covers the bound rules
-    above and the repeated ids that 0.46.0 made errors.
+    uniqueness and freshness findings; until now they did not. They do now for an `error` or
+    `critical` rule (a `warn` or `info` rule is a note and fails nothing). The fix also covers the
+    bound rules above and the repeated ids that 0.46.0 made errors.
   - **Upgrade notes.** `fluid validate <bundle>` and `fluid ship` stage 2 (validate) now refuse
-    what `fluid validate <contract>` refuses. (1) Errors: a repeated `exposeId` or `builds[].id`
-    (errors at validate since 0.46.0) and a pre-0.7 `fluidVersion` passed stage 2, and `fluid ship`
-    stopped them later, at plan. Fix the contract as the message says. (2) Warnings, which fail
-    `--strict`, ship's default: an `error` or `critical` quality rule that cannot run (fix the rule,
+    what `fluid validate <contract>` refuses. (1) Errors that stage 2 passed and a later stage
+    stopped: a repeated `exposeId` (generate-artifacts) or `builds[].id` (plan), errors at validate
+    since 0.46.0, and a pre-0.7 `fluidVersion` whose schema forge could fetch, such as 0.5.7 (plan).
+    Fix the contract as the message says. (2) Warnings, which fail `--strict`, ship's default: an `error` or `critical` quality rule that cannot run (fix the rule,
     or give it severity `warn` if it must not block; stage 2 passed such a contract before), and
-    the managed Flink lane's warnings, such as a build running its own SQL that
-    `FLUID_FLINK_CONTRACT_SQL_ALLOWLIST` does not list (set that variable for the validate stage
-    too, not only for apply). `fluid ship --no-strict`, or `VALIDATE_STRICT=false`, lists warnings
-    and goes on; errors stop either way. (3) A bundle's report (`--report`, `--format json`) gains
+    the managed Flink lane's warnings. The one to expect is a managed Flink build that runs its own
+    SQL and is not listed in `FLUID_FLINK_CONTRACT_SQL_ALLOWLIST`: stage 2 now stops on it. Fix:
+    list it in that variable, set for the validate stage too and not only for apply, or run without
+    `--strict` (`fluid ship --no-strict`, or `VALIDATE_STRICT=false`), which lists warnings and
+    goes on. Errors stop either way. (3) A bundle's report (`--report`, `--format json`) gains
     these rows, so a check that expects `issues` to be empty sees them.
-- **A dbt project with two rules it cannot test compiles again.** Two model-level `fluid_*` tests of
-  one kind on a model (two accuracy rules over a text column, say) had the same name, so `dbt parse`
-  failed on the whole project and no test ran. Each is now named after its rule,
-  `fluid_<kind>_<rule id>`, and fails on its own.
-  - **Upgrade note.** A model-level `fluid_*` test name now ends in the rule id, so
+- **`fluid plan` and `fluid apply` of a bundle run a legacy `build:`.** Loading a bundle did not
+  read the singular `build:` key as `builds`, as loading the contract file does, so `fluid ship` of
+  such a contract planned no build: `--apply-mode amend-and-build` exited 0, printed "No builds
+  defined in contract" and wrote nothing. `fluid_build.api.load_contract` of a bundle read it the
+  same way. All now see the build, and `fluid bundle` packs its dbt project.
+  - **Upgrade note.** A pipeline that shipped this contract from a bundle has never run the build:
+    check what it does before the next apply, since apply now runs it as for the contract file, in
+    `amend` (the default) and `create-only` too. Plan again: a plan made before still runs nothing.
+    A bundle made before with a dbt build under `build:` holds no dbt project and apply refuses it,
+    so bundle again. `fluid bundle --format tgz` now fails for such a build where it fails for a
+    `builds:` entry: no `id`, no project to find, a templated `repository`, or a symlink in the
+    project.
+- **A dbt project with two model-level rules it cannot test compiles again.** Two model-level
+  `fluid_*` tests of one kind on a model (two accuracy rules over a text column, say) had the same
+  name, so `dbt parse` failed on the whole project and no test ran. Each is now named after its rule,
+  `fluid_<kind>_<rule id>` (the id cleaned to letters, digits and underscores, numbered when two
+  would give one name, `rule` without one), and fails on its own.
+  - **Upgrade note.** A model-level `fluid_*` test name now ends in the rule's id, so
     `fluid_uniqueness_key` of 0.46.0 is `fluid_uniqueness_key_<rule id>`. Names on a column are
     unchanged.
 
