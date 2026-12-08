@@ -1084,6 +1084,42 @@ def test_a_release_copy_refuses_a_review_file(tmp_path):
     assert not (tmp_path / "staging" / "y.json").exists()
 
 
+def test_a_review_file_renamed_with_another_extension_is_refused_by_its_mark(tmp_path):
+    from fluid_build.cli import _ship_release
+    from fluid_build.forge.core.bundle import write_tgz
+    from fluid_build.util import inside_only
+
+    renamed = _review_file(tmp_path, "notes.txt")
+    with pytest.raises(inside_only.InsideOnlyRefused):
+        inside_only.check_file(renamed)
+    with pytest.raises(inside_only.InsideOnlyRefused):
+        inside_only.check_entry("x/notes.txt", renamed.stat().st_size, lambda: renamed.open("rb"))
+    with pytest.raises(inside_only.InsideOnlyRefused):
+        write_tgz(tmp_path / "t.tgz", {"x/notes.txt": renamed.read_bytes()})
+    for copy in (
+        lambda: _ship_release._copy(renamed, tmp_path / "staging" / "x.txt"),
+        lambda: _ship_release._copy_hashed(renamed, tmp_path / "staging" / "y.txt"),
+    ):
+        with pytest.raises(_ship_release.ReleaseError, match="inside-only"):
+            copy()
+    assert not (tmp_path / "staging" / "x.txt").exists()
+    assert not (tmp_path / "staging" / "y.txt").exists()
+
+
+def test_a_text_file_that_is_not_a_marked_json_object_is_still_copied(tmp_path):
+    from fluid_build.cli import _ship_release
+    from fluid_build.util import inside_only
+
+    for number, body in enumerate(
+        (b"insideOnly: true\n", b'["insideOnly", true]', b'{"insideOnly": false}', b"\x00\xff{")
+    ):
+        plain = tmp_path / f"note{number}.txt"
+        plain.write_bytes(body)
+        inside_only.check_file(plain)
+        _ship_release._copy(plain, tmp_path / "staging" / plain.name)
+        assert (tmp_path / "staging" / plain.name).is_file()
+
+
 def test_a_file_that_is_not_a_review_file_is_still_copied(tmp_path):
     from fluid_build.cli import _ship_release
 

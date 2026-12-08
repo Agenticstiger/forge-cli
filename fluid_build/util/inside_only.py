@@ -34,7 +34,7 @@ __all__ = [
 INSIDE_ONLY_KEY = "insideOnly"
 #: The name a review file ends with.
 INSIDE_ONLY_SUFFIX = ".inside-review.json"
-#: The largest JSON file read to look for the key. A bigger one is not a review file.
+#: The largest file read to look for the key, whatever its name. A bigger one is not a review file.
 _MOST_BYTES = 8 * 1024 * 1024
 
 
@@ -49,11 +49,40 @@ def is_inside_only_name(name: str) -> bool:
 
 def holds_mark(data: bytes) -> bool:
     """Whether *data* is a JSON object that sets :data:`INSIDE_ONLY_KEY` to ``true``."""
+    if not data.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] == b"{":
+        return False  # no JSON object starts otherwise: a large file of anything else is not parsed
     try:
         found = json.loads(data.decode("utf-8-sig"))
     except (ValueError, RecursionError):
         return False
     return isinstance(found, dict) and found.get(INSIDE_ONLY_KEY) is True
+
+
+_PROBE_BYTES = 4096
+_SKIPPED = b"\xef\xbb\xbf \t\r\n"
+
+
+def _body_holds_mark(body: BinaryIO) -> bool:
+    """Whether the bytes of *body* (up to the size cap) are a JSON object with the mark.
+
+    Only the first bytes are read at first: the rest is read when, after an optional byte order
+    mark and whitespace, the content starts with ``{``. A file of anything else costs one probe.
+    """
+    seen = b""
+    while True:
+        more = body.read(_PROBE_BYTES)
+        if not more:
+            return False
+        seen += more
+        head = seen.lstrip(_SKIPPED)
+        if head:
+            break
+        if len(seen) > _MOST_BYTES:
+            return False
+    if head[:1] != b"{":
+        return False
+    data = seen + body.read(_MOST_BYTES + 1 - len(seen))
+    return len(data) <= _MOST_BYTES and holds_mark(data)
 
 
 def _refuse(name: str) -> InsideOnlyRefused:
@@ -66,15 +95,16 @@ def _refuse(name: str) -> InsideOnlyRefused:
 def check_entry(name: str, size: int, opener: Callable[[], BinaryIO]) -> None:
     """Refuse an entry to pack that is named, or marked, as an inside-only file.
 
-    *opener* opens the entry's bytes anew; only a ``.json`` entry small enough to be one is read.
+    *opener* opens the entry's bytes anew; an entry small enough to be one is read, whatever its
+    name, so a review file renamed is still refused.
     """
     if is_inside_only_name(name):
         raise _refuse(name)
-    if not name.lower().endswith(".json") or size > _MOST_BYTES:
+    if size > _MOST_BYTES:
         return
     with opener() as body:
-        data = body.read(_MOST_BYTES + 1)
-    if len(data) <= _MOST_BYTES and holds_mark(data):
+        marked = _body_holds_mark(body)
+    if marked:
         raise _refuse(name)
 
 
@@ -82,12 +112,12 @@ def check_file(path: Path) -> None:
     """Refuse a file to pack that is named, or marked, as an inside-only file.
 
     A link is not followed, and a file that cannot be read is left to the packer's own checks.
+    A regular file up to the size cap is read whatever its name, so a renamed review file is
+    still refused.
     """
     name = path.name
     if is_inside_only_name(name):
         raise _refuse(name)
-    if not name.lower().endswith(".json"):
-        return
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
@@ -96,6 +126,6 @@ def check_file(path: Path) -> None:
     with os.fdopen(fd, "rb") as body:
         if not stat.S_ISREG(os.fstat(body.fileno()).st_mode):
             return
-        data = body.read(_MOST_BYTES + 1)
-    if len(data) <= _MOST_BYTES and holds_mark(data):
+        marked = _body_holds_mark(body)
+    if marked:
         raise _refuse(name)
