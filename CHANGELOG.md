@@ -123,6 +123,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schema, with no credential masking over it, which had rewritten eight descriptions and patterns
   that name a credential word (two patterns then failed to compile). The text format is unchanged.
 
+- **The run record carries `masking` when masked output was written and a later step failed.** The
+  0.46.0 notes said the `masking` section is recorded also for a run that then failed. It was not
+  when the masked file had been written and the stream failed after that, for example when the
+  cursor could not be saved: the stream then counted as not written. The record now notes the
+  masking once a stream's masked write, or a masked dead-letter row, has landed, whatever a later
+  step makes of the stream. A landing refused before anything was written still records no
+  masking section.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

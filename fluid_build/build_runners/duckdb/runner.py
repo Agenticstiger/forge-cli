@@ -2459,6 +2459,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     on_error = (quality_config.get("onError") or "fail").strip().lower()
     dlq_writer: Optional[DLQWriter] = None
     dlq_total_records = 0
+    # Set the moment a stream's masked COPY has written, whatever the stream's step after it
+    # (cursor write, partition check) makes of its state.
+    copy_written = False
     # An append splits its own rows at land time (earlier runs' rows are never
     # reclassified); the post-land split then skips those streams.
     append_late_plan = (
@@ -2577,6 +2580,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     # to write (pinned for a partitioned distortion refusal in
                     # tests/build_runners/test_duckdb_partitioned_distortion_refusal.py).
                     written = first_row(con.execute(copy_sql))
+                copy_written = True
                 if partitioned is not None:
                     _refuse_null_partitions(con, ctx, out_path, partitioned, sink_format)
                 if written is not None and isinstance(written[0], int):
@@ -2699,12 +2703,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         if dlq_writer is not None:
             dlq_writer.close()
 
-    # Masked output is on disk when a stream's COPY succeeded or a DLQ row was written, whatever
-    # a later load or the onError mode makes of the run. Read here, before a load failure turns
-    # a succeeded stream into a failed one.
-    masked_output_written = dlq_total_records > 0 or any(
-        sr.state is RunState.SUCCEEDED for sr in stream_results
-    )
+    # Masked output is on disk when a stream's COPY wrote or a DLQ row was written, whatever
+    # a later step (the cursor write, a load) or the onError mode makes of the stream or the run.
+    # A stream's state is no guide: one whose COPY wrote and whose next step failed is FAILED.
+    masked_output_written = dlq_total_records > 0 or copy_written
 
     # Post-land PII scan — when the contract declares
     # ``preLand: [dlp_scan]`` AND we successfully landed rows, sample
