@@ -150,6 +150,7 @@ def prepare(
             "(exposes[].policy.privacy.masking) for the exposes profiled, so there is nothing "
             "to distort",
         )
+    _check_keys_not_moved(contract, profiled, targets)
     _check_families(contract, targets)
     derived, partial = _derived_transforms(contract, plan, profiled)
     order = _read_order(plan, profiled)
@@ -191,6 +192,31 @@ def _build_plan(contract: Mapping[str, Any], environ: Optional[Mapping[str, str]
             "(exposes[].policy.privacy.masking), so there is nothing to distort",
         )
     return plan
+
+
+def _check_keys_not_moved(
+    contract: Mapping[str, Any], profiled: Set[str], targets: Sequence[Any]
+) -> None:
+    """A scale or shift rule on a declared contributor key column is refused, by name.
+
+    Scaling or shifting a key would regroup the contributors after the distortion. A permute is a
+    bijection on the declared levels, so it keeps the groups and is allowed.
+    """
+    from fluid_build.policy._common import iter_exposes
+    from fluid_build.profiler import holding
+
+    try:
+        keys = holding.declared_keys(iter_exposes(dict(contract)), profiled)
+    except holding.HoldingRefused:
+        return  # the profile refuses a key it cannot read, by its own event, before any read
+    for target in sorted(targets, key=lambda each: (each.expose, each.column)):
+        if target.kind in ("scale", "shift") and target.column in keys.get(target.expose, ()):
+            raise _refused(
+                "profile_distorted_key_moved",
+                f"column {target.column!r} of {target.expose!r} is the table's contributor key "
+                f"and a {target.kind} rule moves it, which would regroup the contributors after "
+                "the distortion: permute is the one rule a key may carry",
+            )
 
 
 def _check_families(contract: Mapping[str, Any], targets: Sequence[Any]) -> None:
