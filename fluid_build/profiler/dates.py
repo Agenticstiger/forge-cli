@@ -1651,6 +1651,78 @@ class TierDates:
 _NO_TIER = TierDates()
 
 
+def _pairs_unformed(
+    table: RequestTable,
+    plan: "ExposePlan",
+    held: Mapping[str, FrozenSet[str]],
+    tier: TierDates,
+) -> List[Tuple[str, str]]:
+    """Each date pair asked of *table* that the contract rules out: ``(what, reason)``."""
+    kept, found = _bounded(
+        [(each.start, each.end) for each in table.date_pairs],
+        f"date pairs of {table.expose_id}",
+    )
+    held_here = held.get(table.expose_id, frozenset())
+    for start, end in kept:
+        reason = tier.reason(
+            plan_reasons(
+                [
+                    (plan, start, held_here, table.expose_id),
+                    (plan, end, held_here, table.expose_id),
+                ]
+            ),
+            [(table.expose_id, start), (table.expose_id, end)],
+        )
+        if reason is not None:
+            found.append((f"date pair {start} to {end} of {table.expose_id}", reason))
+    return found
+
+
+def _relationship_unformed(
+    request: Request,
+    relationship: "Relationship",
+    plans: Mapping[str, "ExposePlan"],
+    held: Mapping[str, FrozenSet[str]],
+    tier: TierDates,
+) -> List[Tuple[str, str]]:
+    """Each date and exposure asked of *relationship* that the contract rules out."""
+    from fluid_build.profiler import request as asked_for
+
+    asked_dates, asked_exposure = asked_for.relationship_dates_asks(request, relationship)
+    parent, child = relationship.parent, relationship.child
+    link = f"{child}({', '.join(relationship.child_columns)}) to {parent}"
+    pairs, found = _bounded(asked_dates, f"dates of {link}")
+    for parent_column, child_column in pairs:
+        reason = tier.reason(
+            plan_reasons(
+                [
+                    (plans[parent], parent_column, held.get(parent, frozenset()), parent),
+                    (plans[child], child_column, held.get(child, frozenset()), child),
+                ]
+            ),
+            [(parent, parent_column), (child, child_column)],
+        )
+        if reason is not None:
+            found.append(
+                (f"dates {parent}.{parent_column} to {child}.{child_column} of {link}", reason)
+            )
+    lifetimes, cut = _bounded(asked_exposure, f"exposure of {link}")
+    found.extend(cut)
+    for start, end in lifetimes:
+        columns = [start] if end is None else [start, end]
+        reason = tier.reason(
+            plan_reasons(
+                [(plans[parent], name, held.get(parent, frozenset()), parent) for name in columns],
+                _EXPOSURE_DATE,
+            ),
+            [(parent, name) for name in columns],
+        )
+        if reason is not None:
+            span = start if end is None else f"{start} to {end}"
+            found.append((f"exposure {parent}.{span} of {link}", reason))
+    return found
+
+
 def contract_unformed(
     request: Request,
     plans: Mapping[str, "ExposePlan"],
@@ -1669,62 +1741,7 @@ def contract_unformed(
     """
     found: List[Tuple[str, str]] = []
     for table in request.tables:
-        plan = plans[table.expose_id]
-        kept, cut = _bounded(
-            [(each.start, each.end) for each in table.date_pairs],
-            f"date pairs of {table.expose_id}",
-        )
-        found.extend(cut)
-        for start, end in kept:
-            held_here = held.get(table.expose_id, frozenset())
-            reason = tier.reason(
-                plan_reasons(
-                    [
-                        (plan, start, held_here, table.expose_id),
-                        (plan, end, held_here, table.expose_id),
-                    ]
-                ),
-                [(table.expose_id, start), (table.expose_id, end)],
-            )
-            if reason is not None:
-                found.append((f"date pair {start} to {end} of {table.expose_id}", reason))
-    from fluid_build.profiler import request as asked_for
-
+        found.extend(_pairs_unformed(table, plans[table.expose_id], held, tier))
     for relationship in relationships:
-        asked_dates, asked_exposure = asked_for.relationship_dates_asks(request, relationship)
-        parent, child = relationship.parent, relationship.child
-        link = f"{child}({', '.join(relationship.child_columns)}) to {parent}"
-        pairs, cut = _bounded(asked_dates, f"dates of {link}")
-        found.extend(cut)
-        for parent_column, child_column in pairs:
-            reason = tier.reason(
-                plan_reasons(
-                    [
-                        (plans[parent], parent_column, held.get(parent, frozenset()), parent),
-                        (plans[child], child_column, held.get(child, frozenset()), child),
-                    ]
-                ),
-                [(parent, parent_column), (child, child_column)],
-            )
-            if reason is not None:
-                found.append(
-                    (f"dates {parent}.{parent_column} to {child}.{child_column} of {link}", reason)
-                )
-        lifetimes, cut = _bounded(asked_exposure, f"exposure of {link}")
-        found.extend(cut)
-        for start, end in lifetimes:
-            columns = [start] if end is None else [start, end]
-            reason = tier.reason(
-                plan_reasons(
-                    [
-                        (plans[parent], name, held.get(parent, frozenset()), parent)
-                        for name in columns
-                    ],
-                    _EXPOSURE_DATE,
-                ),
-                [(parent, name) for name in columns],
-            )
-            if reason is not None:
-                span = start if end is None else f"{start} to {end}"
-                found.append((f"exposure {parent}.{span} of {link}", reason))
+        found.extend(_relationship_unformed(request, relationship, plans, held, tier))
     return found

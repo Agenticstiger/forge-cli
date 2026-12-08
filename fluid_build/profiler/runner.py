@@ -4204,7 +4204,7 @@ def _profile_table(
                 fractional_bits,
                 (timings, plan.expose_id),
                 queried,
-                None if coarse is None else (coarse.limits.step, sensitive),
+                coarse,
             )
         )
     table_doc: Dict[str, Any] = {"columns": columns_doc}
@@ -4383,6 +4383,18 @@ def _check_declared_columns(declared: DeclaredBlock, plan: ExposePlan) -> None:
                 )
 
 
+def _share_step(coarse: Optional["_Coarse"], statistic: DeclaredStatistic) -> Optional[Fraction]:
+    """The step a coarse profile rounds each cell of *statistic* to a share of its group in.
+
+    ``None`` unless the statistic reads, or is grouped by, a sensitive column.
+    """
+    if coarse is None:
+        return None
+    if statistic.column in coarse.sensitive or statistic.group_by in coarse.sensitive:
+        return coarse.limits.step
+    return None
+
+
 def _declare_statistics(
     declared: DeclaredBlock,
     read: sources.SourceColumns,
@@ -4393,7 +4405,7 @@ def _declare_statistics(
     fractional_bits: int,
     timed: Tuple[Optional[StageTimings], str] = (None, ""),
     queried: FrozenSet[str] = frozenset(),
-    share: Optional[Tuple[Fraction, FrozenSet[str]]] = None,
+    coarse: Optional["_Coarse"] = None,
 ) -> List[Tuple[str, str]]:
     """Form every declared statistic and add it to its column; return those left out.
 
@@ -4446,12 +4458,7 @@ def _declare_statistics(
             decided.get(position),
             records=_records_grouped(statistic, read),
             cells=_group_cells_shown(statistic, level_cells, queried),
-            share_step=(
-                share[0]
-                if share is not None
-                and (statistic.column in share[1] or statistic.group_by in share[1])
-                else None
-            ),
+            share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
     return left_out
