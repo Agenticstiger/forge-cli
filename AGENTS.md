@@ -881,6 +881,42 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   The dashboard (`cli/_test_dashboard_databricks.py`) is found by its workspace path, created,
   PATCHed only when its definition differs, and published without embedded credentials.
 
+## OpenTofu state per environment (2026-12-08)
+
+`fluid apply --env <env>` keeps its state apart from every other environment of the contract:
+the workdir is `.fluid/iac/<provider>/<id>/<env>/` and the default remote key
+`fluid/<id>/<provider>/<env>/terraform.tfstate` (`iac/backend.py::state_env`, `default_state_key`,
+`cli/_apply_opentofu_engine.py::_state_env`, `resolve_state_target`). Rules that took reading several
+files to learn:
+
+- **No env, no segment.** A run without `--env` keeps today's workdir and key byte for byte, and the
+  environment never joins an explicit key or the shared legacy key (as the provider never does).
+  `_applied_env` stays tolerant (it feeds the run report and the credential scope); `_state_env`
+  is the strict twin (`--env`, else the bundle's, else the applied `plan.json`'s own
+  `contract_metadata.env`), and what it cannot read refuses.
+- **Ownership is asked, never guessed.** State does not record which environment wrote it, so an
+  environment with an empty location and this provider's resources at the old location stops with
+  `state_env_owner_unknown`; `--state-owner-env` (hidden on `apply` and `plan`) answers once
+  (`iac/state_migration.py::reconcile_env_state`, the copy is the provider move's `_move_state`).
+  Never put it in a pipeline. A lookup that cannot read a path asks or refuses, never "no state".
+  A "leave" answer is kept at the environment's own location as a state holding only an output
+  (`fluid_state_owner`, written by `tofu`; `_record_answer`), so `fluid plan --tofu` answers
+  without deploying; that write is applied only if its plan changes no resource (a concurrent
+  apply would otherwise be destroyed); a state without resources is never "current". A GCS backend writes an empty
+  state just by reading a prefix, so an empty one there never ends the search.
+- **The scratch directories of the move carry the run's `terraform.encryption` block**, so an
+  encrypted state is copied encrypted and a plaintext one is never copied under an encryption
+  setting. The older provider-key move does not (a follow-up).
+- **Lineage is proof, object ids are evidence.** A local copy keeps the lineage, so a sibling
+  with it means the environment starts empty and a second claim is refused (`same_lineage`). A
+  remote copy gets a fresh lineage (OpenTofu writes it into an empty key), and many ids are
+  names, so a sibling holding every object of the old state (`shared_objects`) is only named in
+  the question: the operator decides, never the code. Messages name environments, locations and
+  counts, never ids or attribute values.
+- Pins: `tests/iac/test_state_env_key.py`, `test_state_env_owner.py`, `test_state_env_owner_encrypted.py`,
+  `test_state_env_owner_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and Databricks
+  lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
+
 ## Links
 
 - **Documentation**: [https://agenticstiger.github.io/forge_docs/](https://agenticstiger.github.io/forge_docs/)
