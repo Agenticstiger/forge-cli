@@ -373,6 +373,7 @@ class DuckDBAllowlist:
                 out = out.with_locations(raw)
                 continue
             out = out._with_local(_absolute(raw, base), roots=roots, declared=raw)
+            _confine_as_opened(_as_written(raw, base), roots, raw)
         return out
 
     def _with_local(
@@ -424,15 +425,39 @@ def _local_glob_prefix(path: str) -> Tuple[str, bool]:
         start = end
 
 
-def _absolute(raw: str, base: Optional[PathLike]) -> str:
+def _as_written(raw: str, base: Optional[PathLike]) -> str:
     """``raw`` with ``~`` expanded as DuckDB expands it, made absolute at ``base``."""
     # '~' as DuckDB itself would expand it (home_directory is $HOME).
     path = Path(raw).expanduser()
     if not path.is_absolute():
         path = Path(base if base is not None else os.getcwd()) / path
+    return str(path)
+
+
+def _absolute(raw: str, base: Optional[PathLike]) -> str:
+    """:func:`_as_written`, normalised."""
     # Lexically normalised first, so '<root>/*/../../etc/x' is confined as the
     # '/etc/x' it names rather than as the '<root>' its glob prefix suggests.
-    return os.path.normpath(str(path))
+    return os.path.normpath(_as_written(raw, base))
+
+
+def _confine_as_opened(written: str, roots: Tuple[str, ...], declared: str) -> None:
+    """Refuse a path that leads outside every root when it is opened as written.
+
+    A ``..`` after a symlink goes up from where the link leads, not from the link's name, so
+    the normalised path can name another place than the one opened: both must be inside.
+    ``realpath`` resolves as the file system opens. A ``..`` after a wildcard goes wherever
+    each match leads, so it is refused.
+    """
+    prefix, globbed = _local_glob_prefix(written)
+    if globbed and ".." in Path(written[len(prefix) :]).parts:
+        raise _sandbox_error(
+            what=f"The contract declares {declared!r}, with a '..' after a wildcard",
+            why="What the wildcard matches decides where the '..' goes, so the path names no "
+            "place that can be checked.",
+            fix="Write the path without '..' after the wildcard.",
+        )
+    _confine(prefix, roots, declared)
 
 
 def _is_within(real: str, root: str) -> bool:
@@ -548,7 +573,9 @@ def confine_declared(
     """
     raw = os.fspath(location)
     absolute = _absolute(raw, base)
-    _confine(absolute, _confinement_roots(within), raw)
+    roots = _confinement_roots(within)
+    _confine(absolute, roots, raw)
+    _confine_as_opened(_as_written(raw, base), roots, raw)
     return os.path.realpath(absolute)
 
 

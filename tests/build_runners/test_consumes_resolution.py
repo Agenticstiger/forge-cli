@@ -348,6 +348,22 @@ def test_an_outside_upstream_directory_is_not_looked_at(tmp_path):
     assert uri() == absent and "*" not in absent
 
 
+def test_a_consumed_path_that_opens_outside_the_workspace_is_refused(tmp_path):
+    root = _workspace(tmp_path / "ws")
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "child").mkdir(parents=True)
+    _parquet(elsewhere / "probe.parquet")
+    data = root / "contracts" / "customer_subscriptions" / "data"
+    data.mkdir(parents=True)
+    (data / "link").symlink_to(elsewhere / "child")
+    location = {"path": "data/link/../probe.parquet"}
+    _bronze(root, {"platform": "local", "format": "parquet", "location": location})
+    contract = _silver(root)
+
+    assert _run(root, contract) != 0
+    assert not (_silver_dir(root) / "out" / "subscription_status_summary.parquet").exists()
+
+
 def test_a_json_upstream_prefix_globs_the_files_the_runner_names_ndjson(tmp_path):
     root = _workspace(tmp_path / "ws")
     _bronze(

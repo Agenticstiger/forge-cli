@@ -911,6 +911,37 @@ def test_a_declared_glob_cannot_read_through_a_matched_symlink(tmp_path, monkeyp
         DuckDBAllowlist.none().with_declared("away/*.csv", within=[root], base=root)
 
 
+@pytest.mark.parametrize("declared", ["data/link/../probe", "data/link/../*.csv"])
+def test_a_declared_path_is_confined_where_it_opens(tmp_path, declared):
+    """``..`` after a link goes up from where the link leads, not from the link's name."""
+    root, outside = tmp_path / "ws", tmp_path / "elsewhere"
+    (root / "data").mkdir(parents=True)
+    (outside / "child").mkdir(parents=True)
+    (outside / "probe").write_text("branch_id\n1\n", encoding="utf-8")
+    (root / "data" / "link").symlink_to(outside / "child")
+    with pytest.raises(DuckDBSandboxError, match="outside the directories"):
+        DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+    with pytest.raises(DuckDBSandboxError, match="outside the directories"):
+        sandbox.confine_declared(declared, within=[root], base=root)
+
+
+def test_a_dot_dot_that_stays_inside_is_still_declared(tmp_path):
+    root = tmp_path / "ws"
+    (root / "data" / "sub").mkdir(parents=True)
+    (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
+    (root / "alias").symlink_to(root / "data" / "sub")
+    for declared in ("data/sub/../b.csv", "alias/../b.csv", "data/./sub/../*.csv"):
+        DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+
+
+def test_a_dot_dot_after_a_wildcard_is_refused(tmp_path):
+    """What a wildcard matches decides where the ``..`` after it goes, so it names no place."""
+    root = tmp_path / "ws"
+    (root / "data").mkdir(parents=True)
+    with pytest.raises(DuckDBSandboxError, match=r"'\.\.' after a wildcard"):
+        DuckDBAllowlist.none().with_declared("data/*/../b.csv", within=[root], base=root)
+
+
 def test_a_glob_over_many_files_grants_one_directory(tmp_path, monkeypatch):
     """Granting each match made the allowlist quadratic in the file count and
     rebuilt it on every action's connection (20,000 files: ~15 s each)."""
