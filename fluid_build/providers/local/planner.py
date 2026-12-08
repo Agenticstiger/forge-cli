@@ -24,7 +24,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
 
@@ -37,6 +37,10 @@ except ImportError:
     _HAS_SDK_CONTRACT = False
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build.util.binding_paths import (
+    asks_local_provider_for_iceberg,
+    local_iceberg_why_and_fix,
+)
 from fluid_build.util.contract import (
     BuildOutputsError,
     build_output_exposes,
@@ -60,6 +64,8 @@ class LocalPlanError(FluidUserError):
     problems) or ``build_has_no_sql`` (a build the local engine must run has no
     SQL). Both used to end in a placeholder file (``id,value / 1,materialized``,
     ``SELECT 1 AS demo_col``) and "Data product deployed successfully".
+    ``local_iceberg_unsupported`` is an expose bound to platform local with an
+    Iceberg format: this engine would write a plain file and no table.
 
     The stages of a ``pattern: multi-stage`` build add ``build_stage_cycle``,
     ``build_stage_unknown_dependency``, ``build_stage_has_no_sql``,
@@ -393,6 +399,12 @@ def plan_actions(
         ch = None
         contract_id = contract.get("id", "unknown")
     log.info(f"Planning local actions for contract: {contract_id}")
+
+    # An Iceberg table lives in a catalog, which this engine does not write: the materialize
+    # below would put a plain file where the contract names a table. Refuse before planning.
+    iceberg = local_iceberg_exposes(contract)
+    if iceberg:
+        raise local_iceberg_plan_error(iceberg)
 
     # ==================== 1. Load Data Actions ====================
     # Import all consumes[] files into DuckDB tables
@@ -1130,8 +1142,8 @@ _ACQUISITION_ENGINES = frozenset(
 def _is_acquisition_build(build: Mapping[str, Any]) -> bool:
     """``pattern: acquisition`` with an engine that has a runner: the runner
     lands what the build writes, and this planner plans nothing for it."""
-    pattern = (build.get("pattern") or "").strip().lower()
-    engine = (build.get("engine") or "").strip().lower()
+    pattern = str(build.get("pattern") or "").strip().lower()
+    engine = str(build.get("engine") or "").strip().lower()
     return pattern == "acquisition" and engine in _ACQUISITION_ENGINES
 
 
@@ -1152,6 +1164,82 @@ def _landed_by_runner(expose_id: Any, builds: List[Dict[str, Any]]) -> List[str]
         for i, b in enumerate(builds)
         if any(b is p for p in producers)
     ]
+
+
+def _declares_sql(build: Mapping[str, Any]) -> bool:
+    """Whether a build names SQL for this planner to run, in the three places
+    :func:`_extract_sql` looks: ``properties.sql``, the legacy
+    ``transformation.properties.model`` path and ``build.sql``.
+
+    It opens no file and trusts no shape: :func:`local_iceberg_exposes` also runs
+    at validate, on a contract that may be invalid, and a model path is contract
+    text a gate must not open. A build that names a model has SQL to run, found
+    or not.
+    """
+    props = build.get("properties")
+    transformation = build.get("transformation")
+    trans_props = transformation.get("properties") if isinstance(transformation, Mapping) else None
+    named = (
+        props.get("sql") if isinstance(props, Mapping) else None,
+        trans_props.get("model") if isinstance(trans_props, Mapping) else None,
+        build.get("sql"),
+    )
+    return any(isinstance(value, str) and value.strip() for value in named)
+
+
+def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mapping[str, Any]]]:
+    """``(position, expose)`` of each expose this provider would write as a plain file
+    although it asks for Iceberg, in the contract's order.
+
+    An expose is this provider's when a build the local planner runs writes it
+    (``builds[].outputs``, or the contract's one expose): not an acquisition
+    build (its runner lands what it writes, as the Kafka Connect and Debezium
+    Iceberg sinks do), not a job that runs outside forge-cli, not a Spark build
+    (forge's Spark runner writes the table through its catalog, the supported way
+    to land Iceberg on platform local), and one with SQL or stages to run. An
+    expose no build writes is nothing this provider writes, so it is not listed.
+    """
+    exposes = [e for e in contract.get("exposes") or []]
+    found: List[Tuple[int, Mapping[str, Any]]] = []
+    for build in get_builds(contract):
+        if not isinstance(build, Mapping):
+            continue
+        if (
+            _is_acquisition_build(build)
+            or is_externally_run_build(build)
+            or is_spark_job_build(build)
+        ):
+            continue
+        if not (is_multi_stage_build(build) or _declares_sql(build)):
+            continue
+        try:
+            landed = build_output_exposes(contract, build)
+        except BuildOutputsError:
+            continue  # reported by the checks that own it, not by this one
+        for expose in landed:
+            if not asks_local_provider_for_iceberg(expose.get("binding")):
+                continue
+            position = next((i for i, e in enumerate(exposes) if e is expose), -1)
+            if not any(expose is seen for _, seen in found):
+                found.append((position, expose))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def local_iceberg_plan_error(found: Sequence[Tuple[int, Mapping[str, Any]]]) -> LocalPlanError:
+    """The refusal for what :func:`local_iceberg_exposes` found: names each expose and the binding."""
+    names = ", ".join(repr(str(get_expose_id(e))) for _, e in found)
+    binding = found[0][1].get("binding") or {}
+    why, fix = local_iceberg_why_and_fix(binding)
+    fmt = str(binding.get("format") or "").strip()
+    return LocalPlanError(
+        code="local_iceberg_unsupported",
+        what=f"{'expose' if len(found) == 1 else 'exposes'} {names}: the local provider cannot write format {fmt}",
+        why=why,
+        fix=fix,
+        doc=doc_url(),
+        extras={"exposeIds": [str(get_expose_id(e)) for _, e in found]},
+    )
 
 
 def _determine_source_table(

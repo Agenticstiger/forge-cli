@@ -739,6 +739,11 @@ def render(check: DqCheck, model: str, source: Optional[Tuple[str, str]] = None)
     ref = f"ref({_jinja_str(model)})"
     if check.kind == "schema":
         return header + _schema_sql(check, ref)
+    if check.kind == "unique" and check.key:
+        keys = [quote(str(name)) for name in check.key]
+        if check.share is not None:
+            return header + _key_share_sql(check, ref, keys)
+        return header + _key_row_sql(ref, keys)
     column = quote(str(check.column))
     parent = None
     if check.kind == "reference":
@@ -775,6 +780,39 @@ def _predicate(check: DqCheck, column: str) -> str:
     if check.kind == "accepted_values":
         return f"{column} in ({', '.join(_text(lit) for lit in _literals(check))})"
     raise AssertionError(check.kind)
+
+
+def _key_row_sql(ref: str, keys: List[str]) -> str:
+    """A composite key, every row: one failing row per combination that repeats. A row with a
+    NULL in any key column is left out, as ``fluid test`` leaves it out."""
+    cols = ", ".join(keys)
+    present = " and ".join(f"{k} is not null" for k in keys)
+    return (
+        f"select {cols}, count(*) as n\n"
+        f"from {{{{ {ref} }}}}\n"
+        f"where {present}\n"
+        f"group by {cols}\n"
+        "having count(*) > 1\n"
+    )
+
+
+def _key_share_sql(check: DqCheck, ref: str, keys: List[str]) -> str:
+    """A composite key, as a share: key combinations over the rows that have none of the key
+    columns NULL, in the shape of the other shares."""
+    operator, threshold = check.share or (">=", 1.0)
+    cols = ", ".join(keys)
+    present = " and ".join(f"{k} is not null" for k in keys)
+    limit = _number(threshold)
+    return (
+        f"select passing_share, {limit} as required_share\n"
+        "from (\n"
+        "  select try_divide(count(*), sum(n)) as passing_share\n"
+        f"  from (select count(*) as n from {{{{ {ref} }}}} where {present} group by {cols}) "
+        "as grouped\n"
+        ") as measured\n"
+        f"where passing_share is not null and not (passing_share {_SQL_OPERATORS[operator]} "
+        f"{limit})\n"
+    )
 
 
 def _row_sql(check: DqCheck, ref: str, column: str, parent: Optional[Tuple[str, str]]) -> str:

@@ -22,7 +22,7 @@ import contextlib
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping
+from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
 from .changelog_rules import (
     diff_agent_policy,
@@ -68,8 +68,12 @@ def compare_contracts(
     reported whatever the baseline holds (see :func:`diff_duplicates`).
 
     Both are first validated (:func:`_require_valid`), and an invalid one
-    raises :class:`ContractValidationError`. ``validate=False`` diffs whatever
-    it is given, for an advisory diff of a contract still being repaired.
+    raises :class:`ContractValidationError`. An expose or build id declared
+    twice is invalid in ``new`` (only a column or nested field name declared
+    twice reaches the report), but not in ``baseline``: the change that removes
+    the repeat is diffed against the contract that has it. ``validate=False``
+    diffs whatever it is given, for an advisory diff of a contract still being
+    repaired, and reports a repeated expose id too.
     """
     report = ChangelogReport()
 
@@ -155,7 +159,9 @@ def _require_valid(contracts: Mapping[str, Mapping[str, Any]]) -> None:
     with _schema_manager() as manager:
         for side, contract in contracts.items():
             try:
-                found = _schema_errors(manager, contract)
+                found = _schema_errors(
+                    manager, contract, tolerated=_BASELINE_MAY_REPEAT if side == "baseline" else ()
+                )
             except Exception as exc:  # noqa: BLE001 — a contract nothing can validate is refused
                 found = [f"the contract cannot be validated: {exc}"]
             if found:
@@ -188,7 +194,15 @@ def _schema_manager() -> Iterator[Any]:
         yield FluidSchemaManager(cache_dir=Path(cache))
 
 
-def _schema_errors(manager: Any, contract: Mapping[str, Any]) -> List[str]:
+#: The checks whose errors a baseline may carry: a build or expose id used twice. The change that
+#: removes the repeat is diffed against the contract that has it, so the baseline is not refused for it
+#: (the contract being compared still is).
+_BASELINE_MAY_REPEAT = ("contract_duplicate_build_id", "contract_duplicate_expose_id")
+
+
+def _schema_errors(
+    manager: Any, contract: Mapping[str, Any], *, tolerated: Sequence[str] = ()
+) -> List[str]:
     version = manager.detect_version(dict(contract))
     if version is not None and (version.major, version.minor) < (0, 7):
         return [
@@ -197,7 +211,9 @@ def _schema_errors(manager: Any, contract: Mapping[str, Any]) -> List[str]:
             "or later"
         ]
     result = manager.validate_contract(dict(contract), offline_only=True)
-    return [] if result.is_valid else list(result.errors)
+    if result.is_valid:
+        return []
+    return [e for e in result.errors if result.issue_meta.get(e, ("",))[0] not in tolerated]
 
 
 # Characters ``str.isprintable`` passes that still draw nothing: the Unicode

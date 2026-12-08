@@ -123,6 +123,39 @@ def unique_test() -> str:
     return "unique"
 
 
+#: The forge-owned generic test for a uniqueness rule over several columns: dbt's own ``unique``
+#: takes one column and ``dbt_utils`` is not a dependency. Not a ``fluid_`` sentinel: those
+#: name no test (``sentinel_test``), this one is defined by :data:`UNIQUE_COMBINATION_MACRO`.
+UNIQUE_COMBINATION_TEST_NAME = "fluid_unique_combination"
+#: Where the macro goes, below the project's first macro path.
+UNIQUE_COMBINATION_MACRO_FILE = "fluid/fluid_unique_combination.sql"
+#: First line of the macro file: a re-run may overwrite a file carrying it, never another.
+UNIQUE_COMBINATION_MACRO_SENTINEL = "-- managed-by: fluid"
+UNIQUE_COMBINATION_MACRO = UNIQUE_COMBINATION_MACRO_SENTINEL + """
+-- Written by fluid from a contract's uniqueness rule over several columns: the combination of
+-- the key columns must be unique. A row with a NULL in any key column is not counted, as
+-- fluid test and SodaCL's duplicate_count leave it out. A row returned is a failure.
+-- The names are written as they are, as dbt's own unique test and dbt_utils write them: a quoted
+-- lower-case name does not find the upper-case column Snowflake folds an unquoted one to.
+{% test fluid_unique_combination(model, key_columns) %}
+select
+  {%- for column in key_columns %} {{ column }},{% endfor %} count(*) as n
+from {{ model }}
+where
+  {%- for column in key_columns %} {{ column }} is not null
+  {%- if not loop.last %} and{% endif %}{% endfor %}
+group by
+  {%- for column in key_columns %} {{ column }}{% if not loop.last %},{% endif %}{% endfor %}
+having count(*) > 1
+{% endtest %}
+"""
+
+
+def unique_combination_test(columns: Sequence[str]) -> dict[str, Any]:
+    """Model-level test: no combination of ``columns`` repeats (NULL rows left out)."""
+    return {UNIQUE_COMBINATION_TEST_NAME: {"key_columns": list(columns)}}
+
+
 #: Keys dbt v2 allows beside a generic test's name. Everything else is a
 #: test *input* and must move under ``arguments:``. From the authoritative v2
 #: spec (``fs-schema-dbt-yaml-files-v2.0.5.json``), ``CustomTestInner`` is
@@ -649,6 +682,25 @@ def forward_model_rule(rule: Mapping[str, Any], *, field: str | None = None) -> 
     return sentinel_test(f"unmapped_{kind}")
 
 
+def composite_key(
+    rule: Mapping[str, Any], schema_cols: Sequence[Any] = ()
+) -> tuple[str, ...] | None:
+    """The key of a ``uniqueness`` rule over two or more columns; ``None`` for any other rule,
+    ``()`` for a list that cannot be a key (an empty element, a repeated or undeclared
+    column), which gets a fail-loud sentinel."""
+    if rule_type(rule) != "uniqueness":
+        return None
+    from ...providers.quality_engine import UniquenessKeyError, is_column_list, uniqueness_key
+
+    selector = rule.get("selector")
+    if not is_column_list(selector):
+        return None
+    try:
+        return uniqueness_key(selector, [c for c in schema_cols if isinstance(c, Mapping)])
+    except UniquenessKeyError:
+        return ()
+
+
 def is_model_scoped(rule: Mapping[str, Any]) -> bool:
     """True when this rule's dbt test must attach at model level.
 
@@ -709,6 +761,14 @@ def partition_rules(
         selector = rule.get("selector")
         selector = selector.strip() if isinstance(selector, str) else ""
         column = "" if selector == TABLE_SELECTOR else selector
+
+        key = composite_key(rule, schema_cols)
+        if key is not None:
+            # A list of columns is one key: a model-level test, never a column named "a,b".
+            model_tests.append(
+                unique_combination_test(key) if key else sentinel_test("uniqueness_key")
+            )
+            continue
 
         if is_model_scoped(rule):
             dbt_test = forward_model_rule(rule, field=column or fallback_field)

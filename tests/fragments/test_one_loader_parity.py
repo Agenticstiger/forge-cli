@@ -1894,8 +1894,8 @@ def test_g26_product_add_exposure_does_not_see_an_expose_that_lives_in_a_fragmen
 ) -> None:
     """SG-41, characterization. ``product-add`` edits the raw root. Adding the exposure the
     contract already has: on the flat twin it is 'already present'; on the fragment contract
-    it is added a second time (two exposes named ``out``), and ``validate`` accepts it.
-    Reported as a finding."""
+    it is added a second time (two exposes named ``out``), which ``validate`` now refuses as a
+    repeated exposeId. Reported as a finding."""
     flat_rc, flat_text = run_in(
         flat.parent,
         ["product-add", "contract.fluid.yaml", "exposure", "--id", "out"],
@@ -1913,7 +1913,8 @@ def test_g26_product_add_exposure_does_not_see_an_expose_that_lives_in_a_fragmen
     assert fx_rc == 0 and "Added exposure 'out'" in fx_text
     composed = loader.load_contract(fx)
     assert [e["exposeId"] for e in composed["exposes"]] == ["out", "out"]
-    assert run_in(fx.parent, ["validate", "contract.fluid.yaml"], capsys, monkeypatch)[0] == 0
+    rc, text = run_in(fx.parent, ["validate", "contract.fluid.yaml"], capsys, monkeypatch)
+    assert rc == 1 and "exposes[1].exposeId" in text and "'out'" in text
 
 
 def test_g26_product_add_dq_lands_beside_the_ref_and_merges_into_the_fragments_expose(

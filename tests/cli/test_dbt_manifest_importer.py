@@ -828,6 +828,46 @@ class TestSplitDefaultStability:
             _split_import("banana")
 
 
+class TestVersionedModels:
+    """The versions of one dbt model share its name, and an expose id names one output."""
+
+    @staticmethod
+    def _manifest(tmp_path: Path) -> Path:
+        manifest = json.loads((FIXTURES / "manifest_v12.json").read_text(encoding="utf-8"))
+        nodes = manifest["nodes"]
+        first = nodes["model.jaffle_shop.orders"]
+        first["version"] = 1
+        second = copy.deepcopy(first)
+        second["version"] = 2
+        second["unique_id"] = "model.jaffle_shop.orders.v2"
+        nodes["model.jaffle_shop.orders.v2"] = second
+        path = tmp_path / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return path
+
+    def test_each_version_is_its_own_expose_and_the_contract_validates(
+        self, tmp_path: Path, schema_manager: FluidSchemaManager
+    ) -> None:
+        contract, _ = DbtManifestImporter().import_to_contract(str(self._manifest(tmp_path)))
+
+        ids = [e["exposeId"] for e in contract["exposes"]]
+        assert {"orders_v1", "orders_v2"} <= set(ids)
+        assert "orders" not in ids
+        assert len(ids) == len(set(ids))
+        result = schema_manager.validate_contract(contract, offline_only=True)
+        assert result.is_valid, result.errors
+
+    def test_a_model_without_a_version_keeps_its_name(self) -> None:
+        from fluid_build.cli.import_workflow.dbt import _expose_id
+
+        assert _expose_id({"name": "orders"}, "orders") == "orders"
+        assert _expose_id({"name": "orders", "version": None}, "orders") == "orders"
+        assert _expose_id({"name": "orders", "version": 3}, "orders") == "orders_v3"
+        # a version dbt allows as text goes through the same identifier rule as a name
+        assert _expose_id({"name": "orders", "version": "2024-q1"}, "orders") == "orders_v2024-q1"
+        assert " " not in _expose_id({"name": "orders", "version": "2024 q1"}, "orders")
+
+
 class TestDbt110ArgumentsNesting:
     def test_arguments_nested_test_params_recovered(self):
         """dbt >=1.10 authors test params under `arguments:` — the reverse
