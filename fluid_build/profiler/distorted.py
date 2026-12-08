@@ -55,6 +55,7 @@ _ROWS_PER_INSERT_PARAMS = 8000
 _NO_READ = {"read": "nothing: no record was read"}
 #: The engine's own text for a shifted date that leaves the years 1 to 9999.
 _SHIFT_RANGE = "the shifted date is out of range"
+_DOES_NOT_FIT = "the distorted value does not fit the column's type"
 
 
 class DistortedRefused(ValueError):
@@ -681,6 +682,14 @@ class Distorter:
                     "profile_distorted_refused",
                     f"{where}: the shift moves a date outside the date range (years 1 to 9999) "
                     "with this secret; nothing was written",
+                    before_reading=False,
+                ) from None
+            if text.endswith(_DOES_NOT_FIT):
+                where = text[: -len(_DOES_NOT_FIT)].rstrip(": ") or expose_id
+                raise DistortedRefused(
+                    "profile_distorted_refused",
+                    f"{where}: the distorted value does not fit the column's declared type (a "
+                    "scale takes a figure past the declared precision); nothing was written",
                     before_reading=False,
                 ) from None
             raise

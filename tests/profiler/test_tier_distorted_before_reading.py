@@ -68,6 +68,29 @@ def test_a_shifted_date_that_leaves_the_date_range_is_refused_naming_the_column(
     assert edge not in str(refused.value)
 
 
+def test_a_scale_that_overflows_the_declared_decimal_is_refused_naming_the_column(
+    tmp_path, monkeypatch
+):
+    # every secret whose factor is above one pushes a figure at the declared maximum past it
+    secret = "gym-profile-secret-1-0123456789abcdef-0123456789"  # pragma: allowlist secret
+    monkeypatch.setenv("FLUID_DISTORTION_SECRET", secret)
+    data = rows(300)
+    for each in data:
+        each["amount"] = "99999999.99"
+    built = contract()
+    built["exposes"][0]["contract"]["schema"][0]["validationRules"][0][
+        "constraint"
+    ] = ">= 0 and <= 99999999.99"
+    with pytest.raises(ProfileError) as refused:
+        _gym.profile(built, _gym.write(tmp_path, data), release=DISTORTED)
+    assert refused.value.event == "profile_distorted_refused"
+    assert "dues.amount" in str(refused.value)
+    assert "does not fit" in str(refused.value)
+    assert "nothing was written" in str(refused.value)
+    assert "99999999" not in str(refused.value)
+    assert refused.value.context == {"written": "nothing"}
+
+
 _REQUEST_URL = (
     "https://agenticstiger.github.io/flux/engine/spec/profile-request/1-5-0/FluxProfileRequest.json"
 )
