@@ -65,7 +65,7 @@ TEXT_LAYERS: Dict[str, Callable[[str], str]] = {
     "snowflake": snowflake_layer.redact_string,
     "local": local_layer.redact_string,
     "gcp": gcp_layer.redact_string,
-    "aws": lambda text: aws_layer.redact_string(text),
+    "aws": aws_layer.redact_string,
 }
 
 #: The twins also mask what a dict, a list or an event holds.
