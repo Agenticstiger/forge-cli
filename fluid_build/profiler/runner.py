@@ -3768,6 +3768,7 @@ def _coarsened_plan(
     the columns whose levels the records were relabelled to.
     """
     block = planned.block
+    assert block is not None  # the caller returned for a plan that declares nothing
     refused = tuple(
         (
             each["column"],
