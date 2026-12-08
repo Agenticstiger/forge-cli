@@ -176,7 +176,8 @@ class TestReadSecret:
 
 
 @pytest.mark.parametrize(
-    "entry", ["snowflake.password", "gym-entry", "Distortion.gym", "distortion."]
+    "entry",
+    ["snowflake.password", "gym-entry", "Distortion.gym", "distortion.", "distortion." + "a" * 118],
 )
 def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_without_echo(entry):
     calls = []
@@ -194,6 +195,11 @@ def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_without_echo(e
         "digits and _ . : -; it must not be a secret or the name of another stored "
         "credential, and the name given is not repeated here"
     )
+
+
+def test_the_longest_keyring_entry_is_accepted():
+    entry = "distortion." + "a" * 117
+    assert len(entry) == 128 and k.SecretSource(keyring=entry).keyring == entry
 
 
 class TestStretchEdges:

@@ -767,8 +767,9 @@ def test_judge_rules_needs_a_dialect() -> None:
         fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract())  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         judge.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract())  # type: ignore[call-arg]
+    args = (_Cursor(seen, (1, 0, 1)), _quoted_literal_contract(), "duckdb")
     with pytest.raises(TypeError):  # keyword-only: no third positional argument
-        fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract(), "duckdb")  # type: ignore[misc]
+        fluid_sql.judge_rules(*args)
     assert seen == []
 
 

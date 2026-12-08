@@ -54,7 +54,7 @@ _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 #: The ``fluid-cli`` keyring also holds stored credentials (a warehouse password), so a
 #: distortion may read only an entry under this prefix.
 KEYRING_ENTRY_PREFIX = "distortion."
-_KEYRING_ENTRY_RE = re.compile(r"distortion\.[A-Za-z0-9_.:-]{1,117}")
+_KEYRING_ENTRY_RE = re.compile(re.escape(KEYRING_ENTRY_PREFIX) + r"[A-Za-z0-9_.:-]{1,117}")
 _TAG = DOMAIN_TAG.encode("ascii")
 
 
