@@ -359,14 +359,21 @@ _PEM_PRIVATE_KEY_RE = re.compile(
 # This regex is the secondary net for values we do NOT hold; its residual
 # truncation on such values is a known, documented limit, not an oversight.
 # Pinned by ``tests/security/test_security_regressions_round3.py``.
-_ASSIGNMENT_RE = re.compile(
-    r"(?ix)"
-    r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b)"
-    r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
-    r"(?P<quote>['\"]?)"
-    r"(?P<value>.{,256}?)(?P=quote)"
-    r"(?=(?:[\s,;}\]]|$))"
-)
+def _assignment_pattern(words: str) -> "re.Pattern[str]":
+    """The ``key=value`` assignment pattern for the credential key names ``words`` (an
+    alternation): the one the global layer runs with every name, and a provider logger runs
+    with the one key it must also know (:data:`_DISTORTION_KEY_ASSIGNMENT_RE`)."""
+    return re.compile(
+        r"(?ix)"
+        r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?(?:" + words + r")\b)"
+        r"(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
+        r"(?P<quote>['\"]?)"
+        r"(?P<value>.{,256}?)(?P=quote)"
+        r"(?=(?:[\s,;}\]]|$))"
+    )
+
+
+_ASSIGNMENT_RE = _assignment_pattern(_CREDENTIAL_KEY_WORDS)
 # ``sasl.jaas.config`` carries the SASL login secret inside the value, often in a
 # field the generic assignment regex does NOT recognize (OAuthBearer
 # ``clientSecret=``, custom ``rawCredentialBlob=``). The dict-key path masks it
@@ -1071,6 +1078,35 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
         return text
     pieces.append(text[copied:])
     return "".join(pieces)
+
+
+#: ``distortion_key`` / ``distortionKey`` as an assignment, a JSON member or a YAML line, read
+#: exactly as the global layer reads every credential key (:func:`_assignment_pattern`). The
+#: provider loggers (local, GCP, AWS) run it where the global layer has its full assignment
+#: pattern, so that a secret every layer knows by name is masked in each of them.
+_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(r"distortion[_-]?key")
+
+
+def _mask_distortion_assignment(match: "re.Match[str]", placeholder: str) -> str:
+    """:func:`_mask_assignment` for the distortion key, and a JSON member stays JSON.
+
+    The member's value may be bare (a number or ``true``): the placeholder is then written
+    as a string, so a line that parsed as JSON still does.
+    """
+    quote = match.group("quote") or ""
+    sep = match.group("sep")
+    if not quote and sep[:1] in "\"'":
+        quote = '"'
+    return f"{match.group('key')}{sep}{quote}{placeholder}{quote}"
+
+
+def _redact_distortion_key(text: str, *, placeholder: str) -> str:
+    """``text`` with the value of every ``distortion_key`` / ``distortionKey`` assignment
+    replaced by ``placeholder`` (the key name, its separator and the quotes around the value
+    are kept, so a masked JSON member is still a JSON member)."""
+    return _DISTORTION_KEY_ASSIGNMENT_RE.sub(
+        lambda match: _mask_distortion_assignment(match, placeholder), text
+    )
 
 
 def redact_secret_text(

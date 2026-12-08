@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
+    _redact_distortion_key,
     _redact_known_values,
     _redact_url_userinfo,
     is_sensitive_key_name,
@@ -70,6 +71,8 @@ SENSITIVE_KEYS = {
     "secret",
     "token",
     "credentials",
+    "distortion_key",
+    "distortionkey",
     "auth",
     "authorization",
     "aws_secret_access_key",
@@ -112,6 +115,9 @@ def _redact_string(text: str) -> str:
     redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
     redacted = _DB_URL_PASSWORD_RE.sub(r"\1[REDACTED]\2", redacted)
     redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
+
+    # The secret a keyed distortion draws its parameters from, as every other layer masks it.
+    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
 
     for pattern in SENSITIVE_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)

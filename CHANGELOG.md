@@ -131,6 +131,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   step makes of the stream. A landing refused before anything was written still records no
   masking section.
 
+- **The local, GCP and AWS provider loggers mask the distortion key.** The global redactor and the
+  Snowflake logger already masked the value of `distortion_key` and `distortionKey` (the secret a
+  keyed distortion draws its parameters from) as an assignment, a JSON member or a YAML line. The
+  three other provider loggers did not name it, so a log record from one of them could carry it.
+  They now read it with the global layer's own assignment pattern, so every layer masks it in
+  every one of those shapes: a quoted value with an escaped quote inside, a value on the line
+  after the key, and a value before a closing brace. A masked JSON member keeps its quotes, a
+  bare number or `true` becomes a string, so the logged line still parses. No other key is
+  added to them.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

@@ -9,6 +9,7 @@ AWS-specific logging utilities.
 from typing import Any, Dict
 
 from fluid_build.observability.secret_redactor import (
+    _redact_distortion_key,
     _redact_url_userinfo,
     redact_through_terminal_readings,
 )
@@ -18,7 +19,8 @@ _PLACEHOLDER = "***REDACTED***"
 
 def redact_string(text: str) -> str:
     """
-    Redact the password in the userinfo of every URL in a string.
+    Redact the password in the userinfo of every URL in a string, and the value of a
+    ``distortion_key`` / ``distortionKey`` assignment (every redaction layer masks that key).
 
     The one scan every redaction layer shares (``secret_redactor._redact_url_userinfo``), so a
     raw ``@`` or ``/`` in a password is read the same way here as in the global layer. A
@@ -33,9 +35,13 @@ def redact_string(text: str) -> str:
     """
     if not isinstance(text, str):
         return text
-    return redact_through_terminal_readings(
-        text, lambda part: _redact_url_userinfo(part, placeholder=_PLACEHOLDER), _PLACEHOLDER
-    )
+    return redact_through_terminal_readings(text, _redact_part, _PLACEHOLDER)
+
+
+def _redact_part(part: str) -> str:
+    """:func:`redact_string` on one reading of the text: URL passwords, then the distortion key."""
+    redacted = _redact_url_userinfo(part, placeholder=_PLACEHOLDER)
+    return _redact_distortion_key(redacted, placeholder=_PLACEHOLDER)
 
 
 def format_event(event: str, **kwargs: Any) -> str:
