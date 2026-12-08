@@ -13,7 +13,8 @@ error.
 The undistorted reads are kept in memory for one purpose: the statistics measured on them, with
 the same plan, give each figure of a scaled column the band of how far the released one lies
 from it (:func:`bands`), and an owner's review file holds the distances (:func:`review`). The
-band is the document's; the distance never is.
+band is the document's; the distance never is. Both are taken over the quantities in the
+column's units; counts and histogram cells are not among them.
 
 This module holds what does not need the profile runner: the checks made before a record is
 read (:func:`prepare`), the move itself (:class:`Distorter`), the bands and the review file.
@@ -892,6 +893,10 @@ def review(digest: str, found: Distances) -> bytes:
     ``{insideOnly: true, profileDigest, distances: [{at, relativeDistance}]}``: no measured
     value, no released value and no factor. The distances are the owner's, for deciding whether
     the profile may be shared; the file is never part of one.
+
+    A distance is taken over the quantities a statistic releases in the column's units (sums,
+    means, extremes, quantiles, witnesses, bin edges). Counts and histogram cells are not among
+    them, so a distance of ``0.000000`` beside moved cells does not say that nothing moved.
     """
     body = {
         INSIDE_ONLY_KEY: True,

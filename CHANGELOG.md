@@ -21,16 +21,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused by name before any record is read.
 - `--tier coarse` holds the sensitive columns to at most 5 bins, 10 levels and `other` (the most
   frequent levels stay, ties by code point; a declared level named `other` is refused before
-  reading), counts in multiples of `max(roundingBase, ceil(0.05 * k))`, no `quantile/1`, `quantiles`
-  or `distinctCount` of them, and no statistic over two sensitive columns, applied before the
+  reading), histogram cells (a bin's or a level's count) in multiples of
+  `max(roundingBase, ceil(0.05 * k))`, `k` being the group's published count, no `quantile/1`,
+  `quantiles` or `distinctCount` of them, and no statistic over two sensitive columns, applied before the
   disclosure checks so they run on the released cells. A calendar of a sensitive column, a date
   pair that names one, and the dates and exposure of a relationship over one are not formed, and
   are named among what the profile does not measure, so the published counts never include them.
+  The share step is applied to histogram cells and to the three counts of a `quantile/2` of a
+  sensitive column (`k`, `binBelow` and `binThrough`), which are differences of such cells; a
+  `quantile/2` group whose coarser counts no longer place the order statistic in its bin is
+  withheld. Every other count stays at the rounding base: a group's own `k` and `sampleSize` and
+  the counts of a mean's or a support's groups. A rank correlation states its
+  group's `k` exactly, as its `S` and `A4` are formed from it.
   The monthly means over a sensitive date column are left out and named too. A table with no date
   span, or whose date column declares a range, is held to the limits too. What the contract's `privacy` block withholds stays withheld,
   and the limits are written in the block's `coarsening`. A coarse profile with `--bundle`
   is refused before reading; a finished document that breaks a limit is refused rather
-  than written.
+  than written. A sensitive foreign key into a table of more keys than the level limit lists the
+  most frequent keys and `other`, as a category's levels are, and a column derived from a
+  sensitive one that states no sensitivity of its own is refused before reading, as the distorted
+  tier refuses it. What is read as derived is a FLUID SQL `derive` expression or summary; a `check`
+  equality is not read. Unlike the distorted tier, any sensitivity FLUID knows is accepted as the
+  label (`internal` or `cleartext` to say it is not sensitive), and the refusal names them. When the
+  contract's model cannot be built, a coarse profile with a sensitive column is refused before
+  reading, since it cannot tell what is derived.
 - `fluid profile --tier distorted` (and `--tier coarse,distorted`) releases a profile of records the
   contract's `scale`, `shift` and `permute` masking rules have moved: the records are read as for any
   profile, moved in memory by the keyed distortion (the secret is read from the environment, never
@@ -39,13 +53,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each statistic of a scaled column: the largest relative distance of the statistic's quantities
   to the same statistics measured on the unmoved records, computed exactly, over every quantity
   the statistic releases in the column's units (a sum, a mean, a minimum, a maximum, quantiles, a
-  witness, a bin edge). Every statistic of one scaled column carries the same band, the column's
-  largest, so a figure that rounded back to its measured value does not show it. A column
+  witness, a bin edge). Counts and histogram cells are not among those quantities: a distance
+  of `0.000000` beside moved cells does not mean that nothing moved. Every statistic of one
+  scaled column carries the same band, the column's largest, so a figure that rounded back to its
+  measured value does not show it. A column
   recomputed from a scaled one (a derived total) is listed as a `scale` of the same family and
   banded; one that is not a plain multiple of one moved column is refused before reading. A
-  column recomputed only where a `when` holds keeps its measured value in the other rows, so the
-  profile does not state it as moved (it holds no band), and a column derived from it is refused;
-  the run record lists such a column as `derived_when` instead of `derived`. Two
+  column recomputed only where a `when` holds is moved in some rows only, and its sums beside a
+  scaled column would let the factor be estimated, so the profile leaves it out and names it as
+  not profiled, with the reason, and a column derived from it is refused; the run record lists
+  such a column as `derived_when` instead of `derived`. Two
   dates the rules moved apart (one shifted and one not, or two shift families) are not paired in a
   relationship's dates or exposure, and are named among what the profile does not measure (and
   refused with `--strict` before any record is read, as any ask the contract rules out). A
@@ -53,14 +70,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   family label that is not an id, or an expose a summary reads that has no `--source`, is refused
   by name before any record is read, as is a shift of a timestamp with a time zone and a profile
   whose every distorted column the privacy block withholds. A bundle beside the tier is refused
-  before reading.
+  before reading. A scale that takes a figure past its column's declared precision, or a shift
+  past the date range, is refused after reading by naming the table and the column, with nothing
+  written and no value quoted.
 - A distorted profile also writes an inside-only review file beside it
   (`<profile name>.inside-review.json`, or `--review-out`): owner-only, created atomically, never
   through a link, holding `"insideOnly": true`, the profile's digest and, for each statistic of a
   scaled column, how far it lies from the measured one, rounded to six places. It is refused as
   the profile's own file whatever the case of its name on a file system that ignores case. It is
   never part of the profile, and a bundle, a sealed release archive and a release's copied files refuse a file
-  that is named `*.inside-review.json` or holds `"insideOnly": true`. A `--review-out` must end
+  that is named `*.inside-review.json` or holds `"insideOnly": true` (read in any regular file up
+  to 8 MiB whose content is a JSON object, whatever its name or extension). The review file is
+  written to a temporary file beside its path, then the profile is written, then the review is
+  renamed into place; a failure, an interrupt included, removes the temporary file alone, so a
+  previous profile and review stay as they were and a profile is never left without its review. A
+  write that fails says that nothing was written. A `--review-out` must end
   with `.inside-review.json`, is checked in full (the path checks `--out` gets, the profile's own
   file under any case or Unicode form of its name) before any record is read, and is refused beside
   the private release's flags, which write no review file.
@@ -132,6 +156,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that refuses a consumer query reading a sensitive column now also covers each fact (invariant):
   a fact that reads one, or whose reads are not known, is refused by name before anything is
   written. A coarse profile already leaves such a fact out, so this is a backstop.
+
+### Changed
+
+- `fluid mask` writes `"kind": "derived_when"` in `masking.json`, where it wrote `"derived"`, for a
+  derived column that is recomputed only where a `when` holds. A reader that branches on `derived`
+  must read `derived_when` too.
+- A non-writable output directory for `fluid profile` now reports `profile_write_failed` (it was
+  `directory_not_writable`), for every profile run, with the same message that nothing was written.
 
 ### Fixed
 
