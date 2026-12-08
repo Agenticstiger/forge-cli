@@ -7,90 +7,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] — 2026-12-08
+
 ### Added
 
-- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies
-  a number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule
-  moves a date or a timestamp without a time zone by a whole number of days, and a `permute`
-  rule relabels the
-  declared levels of a column. The secret is read from the variable `params.secretEnv` names
-  (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
-  never from the contract. A keyring entry must start with `distortion.`; any other entry is
-  refused, by the schema and again when the rule is read, because the keyring also holds stored
-  credentials, and the refusal names the field and never the entry. The secret must be at least 32
-  bytes and is stretched with scrypt before any parameter is derived; the scrypt step sees the
-  secret alone. The contract's product `id` enters the key of every family, named or derived, and
-  the contributor parts, so two products with different ids that share a secret draw different
-  parameters. A distortion refuses, before any read or write, a contract whose `id` is missing,
-  empty or not a string. The id is
-  NFC-normalised; changing its case or spelling re-keys every parameter, and two products that
-  state the same id share their parameters by design. Columns the contract's rules relate share one parameter, so a
-  derived total still follows its inputs, a summary still sums its rows and every date order
-  holds; `params.family` joins columns no rule relates, and `policy.privacy.contributorKey`
-  gives every contributor its own factor. The DuckDB runner applies the rules at landing and
-  refuses what it cannot keep equal one expose at a time; `fluid mask CONTRACT --in DIR --out DIR`
-  applies every masking rule to records already held, measures the contract's rules before and
-  after, refuses the write naming a rule that held and now fails, and writes
-  `masking.json`. `fluid verify` counts the values of a `permute` column that are not a
-  declared level. A run records the strategy,
-  the column and the family, never a factor, an offset, a permutation or the secret.
-  By default a `scale` factor moves a value by 5 % to 15 % before rounding, and a value whose
-  change is below the column's rounding unit stays as it is (small integers); every `shift` date
-  moves by 3 to 60 days. When any date or timestamp column of an expose is shifted, every one
-  of that expose is, by the same offset (with `contributorKey`, a contributor's own offset). A
-  column a `derive` or an equality `check` (`column = expression`) ties to a distorted one is
-  recomputed from the distorted inputs; a `check`, `when` or summary `filter` that relates a
-  distorted column to another column of its class that is neither distorted nor recomputed
-  refuses the run before any write, and so does a `permute` column a rule compares by order or
-  with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen those bands
-  and never narrow them (the spread stays at least 10 percentage points and 57 days), and the
-  columns of one family state one band. A percentage has at most seven decimal places,
-  since a factor is held to nine; a finer bound is refused. A family left without `params.family` takes its key
-  from its smallest distorted column, so `fluid validate` warns once per such rule: name the
-  family to keep its parameters across edits of the contract. A landing reads the secret of and
-  plans only the families that touch the expose it writes, measures the expose's own rules on
-  the source and on the distorted records before the first file is written, fails the run when
-  a row bound for the dead-letter queue cannot be distorted, and never puts an engine message
-  that could hold a distorted value in the run record. A landing with several streams describes
-  every stream before the first one lands, so a column a rule cannot take refuses the run
-  before any file is written. `fluid mask` writes every expose a distortion forces it to write
-  (a summary's rows or total, the exposes of a shared family) with its whole masking policy,
-  lists every rule it applied and, per scaled column, how many non-null values came back
-  unchanged (a count only), and lists the rules it could not measure with their reason.
-  `fluid verify` reports `scale` and `shift` columns as not checkable from the data, and under
-  `--strict` a `permute` column that passes its level check too (a file that was never masked
-  holds only declared levels). A `permute` is never the identity: a draw that leaves every level
-  where it was is replaced by the next draw, and a column with fewer than three levels (or an
-  enum that reads as different lists at commas and at pipes) is refused, since two levels have
-  one permutation that moves both and it is known without the secret. A run record carries the
-  `masking` section only when masked output was written (masked files or masked dead-letter
-  rows), also for a run that then failed, and not for a landing refused before any write. The
-  redaction of logs and run records masks `distortion_key` and `distortionKey` in assignments,
-  YAML and mappings.
-  These strategies protect against casual reading, not against analysis of structured data:
-  each family holds one keyed constant, so values in whole thousands reveal a `scale` factor,
-  calendar patterns (month ends, business days) reveal a `shift` offset, and level frequencies
-  invert a `permute`. A `policy.privacy.contributorKey` and a wider band make `scale` and `shift`
-  stronger; a `permute` has neither. The
-  schema descriptions say so, and `fluid validate` notes it once for each expose that carries one.
-  A `permute` on a column with fewer than three declared levels is refused by the plan and by
-  the landing, and the message names the column and never a level; `fluid validate` shows a note
-  for it ahead of the run, naming the column. Both are notes: `--strict` does not count them.
-  A build of a contract whose `id` is not a string writes no run record, instead of a traceback.
-  The CLI's schema check rejects such an id before a run, so only a runner called directly meets it.
-  The `masking` schema description and the MCP output-port gateway's docstring now say what the
-  code does: `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns
-  and the levels of a `permute` column, and cannot check a `scale` or `shift` column from the
-  data (nor, under `--strict`, show that a `permute` was applied); the gateway drops every column a masking rule names, whatever its strategy.
-- **A contract can state its own version.** A root `version` (a semantic version) names the
-  contract as a whole; each expose keeps its own. It is part of the 0.7.7 preview schema, so a
-  0.7.6 contract that sets it is told to declare 0.7.7. The validation report and the ODPS,
-  ODCS, Data Mesh Manager and OPDS exports state it, and a per-port ODCS contract still shows
-  the port's own version first. A contract that states none has none, and each export keeps its
-  default. The ODCS and ODPS importers write it back when the declared schema has a root
-  `version`; otherwise it stays in the round-trip bucket, which an edited root `version` wins
-  over. `get_contract_version` now returns this version (or `None`), and the schema version
-  moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
+- **Masking keeps a column's type with `scale`, `shift` and `permute`.** A `scale` rule multiplies a
+  number by a factor drawn from a secret and rounds it to the column's scale, a `shift` rule moves a
+  date or a timestamp without a time zone by a whole number of days, and a `permute` rule relabels
+  the declared levels of a column.
+  - **What each does.** By default a `scale` factor moves a value by 5 % to 15 % before rounding,
+    and a value whose change is below the column's rounding unit stays as it is (small integers);
+    every `shift` date moves by 3 to 60 days. When any date or timestamp column of an expose is
+    shifted, every one of that expose is, by the same offset (with `contributorKey`, a contributor's
+    own offset). A column a `derive` or an equality `check` (`column = expression`) ties to a
+    distorted one is recomputed from the distorted inputs; a `check`, `when` or summary `filter`
+    that relates a distorted column to another column of its class that is neither distorted nor
+    recomputed refuses the run before any write, and so does a `permute` column a rule compares by
+    order or with a text literal. `minPercent`, `maxPercent`, `minDays` and `maxDays` may widen
+    those bands and never narrow them (the spread stays at least 10 percentage points and 57 days),
+    and the columns of one family state one band. A percentage has at most seven decimal places,
+    since a factor is held to nine; a finer bound is refused. A `permute` is never the identity: a
+    draw that leaves every level where it was is replaced by the next draw, and a column with fewer
+    than three levels (or an enum that reads as different lists at commas and at pipes) is refused,
+    since two levels have one permutation that moves both and it is known without the key. The
+    refusal names the column and never a level.
+  - **The secret.** It is read from the variable `params.secretEnv` names (default
+    `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names, never from
+    the contract. It must be at least 32 bytes and is stretched with scrypt before any parameter is
+    derived; the scrypt step sees the secret alone. A keyring entry must be named
+    `distortion.<name>`; the schema and the rule reader both refuse any other (see Security).
+  - **Families and keys.** The contract's product `id` enters the key of every family, named or
+    derived, and the contributor parts, so two products with different ids that share a secret draw
+    different parameters. A distortion refuses, before any read or write, a contract whose `id` is
+    missing, empty or not a string. The id is NFC-normalised; changing its case or spelling re-keys
+    every parameter, and two products that state the same id share their parameters by design.
+    Columns the contract's rules relate share one parameter, so a derived total still follows its
+    inputs, a summary still sums its rows and every date order holds; `params.family` joins columns
+    no rule relates, and `policy.privacy.contributorKey` gives every contributor its own factor. A
+    family left without `params.family` takes its key from its smallest distorted column: name the
+    family to keep its parameters across edits of the contract.
+  - **Landing.** The DuckDB runner applies the rules at landing and refuses what it cannot keep
+    equal one expose at a time. A landing reads the secret of and plans only the families that touch
+    the expose it writes, measures the expose's own rules on the source and on the distorted records
+    before the first file is written, fails the run when a row bound for the dead-letter queue
+    cannot be distorted, and never puts an engine message that could hold a distorted value in the
+    run record. A landing with several streams describes every stream before the first one lands, so
+    a column a rule cannot take refuses the run before any file is written. A run records the
+    strategy, the column and the family, never a factor, an offset, a permutation or the secret.
+  - **`fluid mask`.** `fluid mask CONTRACT --in DIR --out DIR` applies every masking rule to records
+    already held, measures the contract's rules before and after, refuses the write naming a rule
+    that held and now fails, and writes `masking.json`. It writes every expose a distortion forces
+    it to write (a summary's rows or total, the exposes of a shared family) with its whole masking
+    policy, lists every rule it applied, and lists the rules it could not measure with their reason.
+    It prints counts to the console; how many non-null values of a scaled column came back unchanged
+    is a count per column and appears only in `masking.json` and in `--json`. `--expose X` masks
+    that expose alone and is refused, with `mask_no_rules` and exit status 1 before any record is
+    read or written, when X has no masking rule and no distortion recomputes it or relates it to a
+    distorted column (it would have been copied as it was and passed for masked records); the
+    message names the expose and says to name one that has a rule. A run without `--expose` still
+    masks every expose that has a rule.
+  - **`fluid verify`.** It counts the values of a `permute` column that are not a declared level,
+    and reports `scale` and `shift` columns as not checkable from the data instead of a pass. A
+    masking dimension of only such columns is shown as not checkable and counted apart from a match,
+    and the summary says that the other checks passed and masking is not checkable. Under `--strict`
+    or `--fail-on-warning` a `permute` column that passes its level check is reported the same way,
+    since a file that was never masked holds only declared levels (see Upgrade notes for the exit
+    status). The refusal names `VERIFY_STRICT=false` for a generated pipeline, and the help of both
+    flags names this gate.
+  - **`fluid validate`.** It warns once per distortion rule without `params.family` (under
+    `--strict` that warning fails validate: name the family), reports a distortion band that narrows
+    the default one, notes once for each expose that carries a distortion what the limits below say,
+    and shows a note, naming the column, for a `permute` on a column with fewer than three declared
+    levels ahead of the run that would refuse it. The notes are not counted by `--strict`.
+  - **Limits.** These strategies protect against casual reading, not against analysis of structured
+    data: each family holds one keyed constant, so values in whole thousands reveal a `scale`
+    factor, calendar patterns (month ends, business days) reveal a `shift` offset, and level
+    frequencies invert a `permute`. A `policy.privacy.contributorKey` and a wider band make `scale`
+    and `shift` stronger; a `permute` has neither. The schema descriptions say so. The `masking`
+    schema description and the MCP output-port gateway's docstring now say what the code does:
+    `fluid verify` checks the shape of `mask`, `hash`, `tokenize` and `encrypt` columns and the
+    levels of a `permute` column, and cannot check a `scale` or `shift` column from the data (nor,
+    under `--strict`, show that a `permute` was applied); the gateway drops every column a masking
+    rule names, whatever its strategy.
+- **A contract can state its own version.** A root `version` (a semantic version) names the contract
+  as a whole; each expose keeps its own. It is part of the 0.7.7 preview schema, so a 0.7.6 contract
+  that sets it is told to declare 0.7.7. The validation report and the ODPS, ODCS, Data Mesh Manager
+  and OPDS exports state it, and a per-port ODCS contract still shows the port's own version first.
+  A contract that states none has none, and each export keeps its default (`1.0.0`). The ODCS and
+  ODPS importers write it back when the declared schema has a root `version`; otherwise it stays in
+  the round-trip bucket, which an edited root `version` wins over. `get_expose_versions` lists each
+  expose's version.
 - **A program can judge a contract's rules about valid data on its own connection.**
   `fluid_build.fluid_sql.compile_rules(contract, dialect=None)` compiles every rule into the SQL
   that counts its covered and violating rows, and `judge_rules(connection, contract, *, dialect)`
@@ -114,170 +120,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `import fluid_build.fluid_sql` and both functions load the standard library only (PyYAML now loads
   when the build manifest is first read), and an import contract keeps it that way.
 
-### Known limits
-
-- `fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute`
-  rule, because the data alone cannot show the rule was applied. A follow-up will bind the run
-  record to the digest of the output file.
-
-### Security
-
-- A masking distortion refuses, before any write, a copy of one fact that does not move with its
-  original or holds another kind of value (a relationship's shared column, key pair or `asOf`
-  column, or a shared attribute), a landing whose rule reads another expose and is not a plain
-  column set against a plain column of one family (`fluid mask` measures it), a scaled pair
-  compared other than by `<=`, `>=` or `=` or declared with two types, a column recomputed from a
-  distorted one set against a column that does not move, a dead-letter row it cannot distort, a
-  shifted date outside years 1 to 9999, and a `shift` of a timestamp with a time zone (its local
-  clock would show the offset; land it as a timestamp). `fluid validate` reports a distortion
-  band that narrows the default one. `fluid verify` reports a masking dimension of only `scale`
-  and `shift` columns as not checkable from the data instead of a pass, counts such an expose
-  apart from a match, and its summary says the other checks passed and masking is not
-  checkable. Under `--strict` (or `--fail-on-warning`) a rule that is not checkable fails the
-  run, since a file that was never masked passes it: that holds for `scale`, `shift` and
-  `permute` alike (a `permute` column that passes its level check counts the same way, and its
-  masking line says so). `--warn-only` downgrades that to a warning, and it downgrades the
-  other gates too (drift, freshness, reconcile), not the masking gate alone.
-  A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
-  without engine text. A rule over an expose a distortion touches that the contract SQL cannot
-  parse (for example a derived column using a function the dialect lacks) is refused, naming the
-  expose and the rule, before any read or write, instead of releasing the derived column unmoved
-  beside the column it is derived from.
-
 ### Changed
 
-- **A landing path that is a symbolic link is replaced by a regular file.** A local landing is
-  written to a temp file and renamed over the target, so a target that is a symbolic link is
-  replaced by the new file and the file the link pointed to is left as it was.
+- **`get_contract_version` returns the contract's own version, which breaks Python callers that read
+  the schema version from it.** It returned the contract's `fluidVersion` (`0.7.3`); it now returns
+  the root `version`, or `None` when the contract states none or states something that is not a
+  non-empty string. The schema version is read with the new `get_fluid_version`. A caller that used
+  `get_contract_version` for the schema version must switch, and one that shows a version must
+  decide what to show for `None`.
+- **A local landing is written to a hidden temp file and renamed into place.** The DuckDB runner
+  writes a local, non-partitioned file (a full refresh, and the main file of a late-arrival split,
+  as the append rewrite already did) to `.<file>.<token>.fluid-append` beside the target and renames
+  it over the target, so a failed write leaves the previous file whole. This holds for every
+  landing, not only a masked one. The hidden file exists during a run, and a run killed during a
+  full refresh leaves a hidden `.<file>.<run>.fluid-append` beside the target: delete it, or let the
+  next run of that landing remove it once it is a day old. A landing path that is a symbolic link is
+  replaced by a regular file, and the file the link pointed to is left as it was.
+- **A run record carries the `masking` section only when masked output was written.** That holds for
+  every masking strategy (`mask`, `hash`, `tokenize` and `encrypt` as well as `scale`, `shift` and
+  `permute`): the section is written when masked files or masked dead-letter rows were, also for a
+  run that then failed, and not for a landing refused before any write. A run that was refused or
+  failed before it wrote anything no longer carries a section that an earlier version could write
+  for a `mask`, `hash`, `tokenize` or `encrypt` rule.
+- **A runner called directly with an id that is not a string writes no run record.** A product or
+  build id that is not a string gives no directory to name, so the record is skipped with a log
+  line, not a traceback and not the run. The CLI's schema check rejects such an id before a run, so
+  only a runner called directly meets it.
 - **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
   exponent (`12.5`, `4e7`) was refused as a binary float, so a table written by a tool that writes
   numbers as numbers had to be rewritten with every amount a string. It is read as the decimal it
   spells (`12.50` stays `12.50`, `4e7` is `40000000`), never as a binary float, and the same table
   as JSON lines and as Parquet gives byte-identical profiles. A column whose type states a scale
-  takes its numbers at that scale. A number with a fraction digit past it (`1.234` in a
-  `decimal(10,2)` column, `2.5` in an integer column), a number too long to write out, and `NaN`
-  or an infinity are each refused, naming the column and the line and never the value. A string
-  such as `"12.50"` is read as before.
+  takes its numbers at that scale: in an integer column `7.0` is `7`, and in a `decimal(10,2)`
+  column `4` is `4.00` (the values are equal, so no statistic and no digest moves). A number with a
+  fraction digit past the scale (`1.234` in a `decimal(10,2)` column, `2.5` in an integer column) is
+  refused naming the column and the line, and never the value. `NaN` or an infinity, and a number
+  that needs more than a thousand digits written out, are refused too: those name the line, and the
+  column too where the scale is what finds the number too long. A string such as `"12.50"` is read
+  as before. `fluid profile`, a private release and `fluid privacy-audit` all read a JSON-lines
+  table this way.
+- **The dependency and action pins are updated.** The release, AWS credentials, Node setup and
+  actionlint actions each point to the commit of a newer release tag, the CI tool locks are
+  regenerated for uv 0.13.12, and the Python 3.14-slim base image digest is refreshed. The Flink
+  example runtime takes newer flink, maven, temurin, snappy-java and lz4-java versions, and the
+  examples raise their floors to idna 3.21, pandas 3.1.2, google-cloud-bigquery 3.47.1,
+  google-cloud-storage 3.17.3 and google-cloud-logging 3.17.2.
 
 ### Fixed
 
-- **The `fluid verify` masking gate names the pipeline switch.** Under `--strict` or
-  `--fail-on-warning`, the refusal for an expose with a `scale`, `shift` or `permute` rule now says
-  that a generated pipeline, which passes no `--warn-only`, is accepted with `VERIFY_STRICT=false`,
-  and the help of both flags names this gate.
-- **`fluid mask --expose X` refuses an expose that has no masking rule.** An expose named with
-  `--expose` that declares no masking rule, and that no distortion recomputes or relates to a
-  distorted column, was copied to `--out` as it was, and the copy passed for masked records. The
-  run is now refused with `mask_no_rules` and exit status 1 before any record is read or written,
-  and the message names the expose and says to name an expose that has a masking rule. A run
-  without `--expose` still masks every expose that has a rule.
-- **The refusal of a `permute` on two levels reads whole in logs.** The message said the swap was
-  "known without the secret: permute needs ...", and the log redactor read that as an assignment
-  and replaced the column's name with a placeholder. It now says the swap is known without the key
-  and that a permute needs three or more levels, and it passes the redactor unchanged.
-- **A landed `.csv.gz`, `.json.gz` or `.csv.zst` file keeps its compression.** The DuckDB runner
-  writes each local landing to a temp file beside the target and renames it over the target, and
-  DuckDB takes the codec of a CSV or JSON write from the extension of the file it writes, so the
-  temp file came out as plain text under a compressed name. The temp write now passes the codec of
-  the real path (`gzip` for `.gz`, `zstd` for `.zst`) in the full refresh, the append rewrite and
-  the late-arrival split, for both the main file and the side file. Parquet is unaffected. The
-  append path already wrote plain text in 0.45.0, and a file written that way no longer reads
-  back through its name, so move it aside before the next run.
-
+- **A landed `.csv.gz`, `.json.gz` or `.csv.zst` file is compressed on every write path.** DuckDB
+  takes the codec of a CSV or JSON write from the extension of the file it writes, and the append
+  rewrite wrote through a temp file whose name has none, so an append left plain text under a
+  compressed name. Every temp write of a local landing now passes the codec of the real path (`gzip`
+  for `.gz`, `zstd` for `.zst`): the full refresh, the append rewrite and the late-arrival split,
+  for both the main file and the side file. Parquet is unaffected. A plain-text file that an older
+  version appended under such a name no longer reads back through its name: move it aside before the
+  next run.
 - **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
   column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was
   accepted on a column of type `enum('a (b)', 'c, d')`. The lint now takes the levels from the type
   as well, read as the FLUID 0.7.7 type pattern writes them (a quoted string with its own quote
-  doubled, or a list of words, each kept as written and NFC-normalized), and refuses a literal
-  only when neither the type nor a rule lists it. A type with an empty list, or one the pattern
-  does not derive, lists no level. The FLUID SQL/1 conformance vectors are 1.3.0, with a model
-  whose columns carry their levels in the type alone.
+  doubled, or a list of words, each kept as written and NFC-normalized), and refuses a literal only
+  when neither the type nor a rule lists it. A type with an empty list, or one the pattern does not
+  derive, lists no level. The FLUID SQL/1 conformance vectors are 1.3.0, with a model whose columns
+  carry their levels in the type alone.
 - **A comparison, `IN`, `BETWEEN`, `CASE` or `COALESCE` over a `ROUND` to many places no longer
   fails on a value of 1 or more.** The SQL rendering cast every number operand to a decimal of the
   largest static scale, and `ROUND(x, s)` has the static scale `s` whatever `x` holds, so
   `ROUND(net, 38) = net` cast `1.25` to `DECIMAL(38, 38)`, which holds no integer digit, and the
   engine raised "value is out of range". The cast now takes the largest scale a value can hold,
-  which for `ROUND(x, s)` is `x`'s when that is below `s`, and a division's dividend keeps up to
-  18 places of its static scale, so no quotient digit is lost. No verdict changes, but a `ROUND` to more places than its argument holds now casts at the
-  argument's scale, so the rendered SQL of `ROUND(i, 2) = i` over an integer `i` reads
-  `DECIMAL(38, 0)` where it read `DECIMAL(38, 2)`; code that pins or digests rendered SQL sees
-  that. Operands that no decimal of 38 digits holds together still raise instead of comparing a
-  rounded value. The conformance vectors add a scale of 38 beside a value of 1 or more, and a
-  differential test runs random decimal predicates in DuckDB against the exact evaluator.
+  which for `ROUND(x, s)` is `x`'s when that is below `s`, and a division's dividend keeps up to 18
+  places of its static scale, so no quotient digit is lost. No verdict changes, but a `ROUND` to
+  more places than its argument holds now casts at the argument's scale, so the rendered SQL of
+  `ROUND(i, 2) = i` over an integer `i` reads `DECIMAL(38, 0)` where it read `DECIMAL(38, 2)`; code
+  that pins or digests rendered SQL sees that. Operands that no decimal of 38 digits holds together
+  still raise instead of comparing a rounded value. The conformance vectors add a scale of 38 beside
+  a value of 1 or more, and a differential test runs random decimal predicates in DuckDB against the
+  exact evaluator.
 - **A local Iceberg binding is refused, not written as a plain file.** An expose bound to
   `platform: local` with `format: iceberg` (or `iceberg-table`, any case) passed `fluid validate`
   and `fluid plan`, and `fluid apply` then wrote a file at `location.path`, reported success and
-  created no table in the catalog. `fluid validate`, `fluid plan` and `fluid apply` now stop,
-  naming the expose and the binding, and give two ways out: set `binding.format: parquet`, or land
-  the table with a Spark build whose `properties.parameters.spark.runtime` is `local`, which writes
-  it through the catalog. The same stop applies in the local planner, the local provider's writer
-  and the embedded-SQL landing, so a build run by any of them refuses before it writes. Only an
-  expose a build the local provider runs is refused: a Spark build on `runtime: local`, a
-  streaming sink's runner and a job that runs outside forge-cli keep writing their Iceberg
-  output, and `fluid apply --mode reconcile` and `--mode maintain`, which write no file, are
-  not stopped. Upgrade note: a contract that relied on the silent file must set `format: parquet`
-  (the file it got before) or move the table to a Spark build.
+  created no table in the catalog. `fluid validate`, `fluid plan` and `fluid apply` now stop, naming
+  the expose and the binding, and give two ways out: set `binding.format: parquet`, or land the
+  table with a Spark build whose `properties.parameters.spark.runtime` is `local`, which writes it
+  through the catalog. The same stop applies in the local planner, the local provider's writer and
+  the embedded-SQL landing, so a build run by any of them refuses before it writes. Only an expose a
+  build the local provider runs is refused: a Spark build on `runtime: local`, a streaming sink's
+  runner and a job that runs outside forge-cli keep writing their Iceberg output, and
+  `fluid apply --mode reconcile` and `--mode maintain`, which write no file, are not stopped.
+  Upgrade note: a contract that relied on the silent file must set `format: parquet` (the file it
+  got before) or move the table to a Spark build.
 - **A repeated `builds[].id` is an error at default validate.** Two builds sharing an id passed
   `fluid validate`, even under `--strict`, and a later stage then stopped on a message that never
   named the id (`planner_failed`, a dependency cycle), or one build's result replaced the other's:
   the id names a build's run state, its result table and its schedule task. The shared
   whole-contract check now reports each later use as an error at `builds[N].id`, naming the first
-  entry, so validate, plan and apply all stop with the same message. Upgrade note: an overlay
-  merged by position (a contract older than 0.7.6) whose patch names another entry's id renames
-  that entry, which can leave two builds with one id; that contract now fails validate beside the
-  existing `overlay_patch_retargeted` warning. Merge builds by id (`fluidVersion: 0.7.6` or later)
-  or put the overlay's entries in the base's order.
+  entry, so validate, plan and apply all stop with the same message. Upgrade note: an overlay merged
+  by position (a contract older than 0.7.6) whose patch names another entry's id renames that entry,
+  which can leave two builds with one id; that contract now fails validate beside the existing
+  `overlay_patch_retargeted` warning. Merge builds by id (`fluidVersion: 0.7.6` or later) or put the
+  overlay's entries in the base's order.
 - **A reference rule runs on the local provider.** A `valid_values` rule on a column that declares
-  `labels.references: <product id>.<column>` is checked against that product's file by
-  `fluid test` and `fluid contract-validation`: every non-null value must exist in the referenced
-  column, as dbt's `relationships` test and Soda's reference check read it. The local provider
-  passed no resolver, so the rule always read "not executed: this platform cannot look up another
-  product's table", in dev and CI where it is cheapest to catch. The product is found as an
-  embedded-SQL build finds a `consumes[]` upstream (the workspace and `FLUID_UPSTREAM_CONTRACTS`,
-  the run's `--env` overlay, the same `{{ env.* }}` refusals), and the one expose of it that has the
-  column is read as parquet, CSV or JSON; none or several is refused, naming them. The file is
-  granted to the check's SQL one by one, before the connection locks, and only inside the
-  contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`. A reference that cannot be
-  read (no such contract or file, two contracts for one id, a path outside those directories, a
-  non-local binding, a DuckDB database) stays "not executed" and says why, naming the path.
-- **A uniqueness rule over several columns checks their combination.** `selector:
-  "site_id,changed_at"` was reported "not executed ... Write one rule per column" by
-  `fluid test` and refused or turned into a column named `site_id,changed_at` by the other
-  surfaces. It is now one composite key: a row with a NULL in any key column is left out of both
-  counts (as Soda and datacontract-cli leave it out), so (S1,d1), (S1,d1), (S2,d2) is 2/3 and
-  fails a threshold of 1.0. `fluid test`, the Databricks dbt job and Lakeflow checks, the SodaCL
-  export (`duplicate_count(a, b) = 0`), the ODCS export (one object-level `duplicateValues`
-  check naming the columns) and the dbt tests (`fluid_unique_combination`, a macro forge writes
-  next to the schema, no dbt_utils) all read it that way. A column named twice, an empty name or
-  a column the schema does not declare is refused with the fix, and `fluid validate` warns
+  `labels.references: <product id>.<column>` is checked against that product's file by `fluid test`
+  and `fluid contract-validation`: every non-null value must exist in the referenced column, as
+  dbt's `relationships` test and Soda's reference check read it. The local provider passed no
+  resolver, so the rule always read "not executed: this platform cannot look up another product's
+  table", in dev and CI where it is cheapest to catch. The product is found as an embedded-SQL build
+  finds a `consumes[]` upstream (the workspace and `FLUID_UPSTREAM_CONTRACTS`, the run's `--env`
+  overlay, the same `{{ env.* }}` refusals), and the one expose of it that has the column is read as
+  parquet, CSV or JSON; none or several is refused, naming them. The file is granted to the check's
+  SQL one by one, before the connection locks, and only inside the contract's directory, its
+  workspace, `FLUID_DUCKDB_ALLOWED_DIRS` and the roots `FLUID_UPSTREAM_CONTRACTS` names, which only
+  the operator sets, by design. A reference that cannot be read (no such contract or file, two
+  contracts for one id, a path outside those directories, a non-local binding, a DuckDB database)
+  stays "not executed" and says why, naming the path.
+- **A uniqueness rule over several columns checks their combination.**
+  `selector: "site_id,changed_at"` was reported "not executed ... Write one rule per column" by
+  `fluid test` and refused or turned into a column named `site_id,changed_at` by the other surfaces.
+  It is now one composite key: a row with a NULL in any key column is left out of both counts (as
+  Soda and datacontract-cli leave it out), so (S1,d1), (S1,d1), (S2,d2) is 2/3 and fails a threshold
+  of 1.0. `fluid test`, the Databricks dbt job and Lakeflow checks, the SodaCL export
+  (`duplicate_count(a, b) = 0`), the ODCS export (one object-level `duplicateValues` check naming
+  the columns) and the dbt tests (`fluid_unique_combination`, a macro forge writes next to the
+  schema, no dbt_utils) all read it that way. A column named twice, an empty name or a column the
+  schema does not declare is refused with the fix, and `fluid validate` warns
   (`contract_dq_rule_not_executed`, also for a column list on a freshness rule). Upgrade note: a
   composite rule that was "not executed" now runs and can fail a gate; single-column rules are
-  unchanged.
-- **A repeated `exposes[].exposeId` is an error at default validate.** Two exposes sharing an id
-  (or one `exposeId` and one `id` alias) passed `fluid validate`, even under `--strict`; `fluid
-  plan` then stopped on `planner_failed: 'provision_loans'` and `fluid apply` on a build that
-  "declares no outputs", because the id names an expose's plan action and its output. The same
-  whole-contract check as for build ids now reports each later use as an error at
-  `exposes[N].exposeId` (or `id`), naming the first entry, so validate, plan and apply stop with
-  one message. `fluid diff` stops on it in the contract being compared, as on any invalid
-  contract, but a baseline may still repeat one, so the change that removes the repeat can be
-  diffed against the contract that has it (`compare_contracts` reports a repeat only with
-  `validate=False`). Upgrade note, for this check and the build-id one: a contract that repeats an id
-  now fails validate, among them one that `fluid product-add exposure` wrote a second time into a
-  contract whose expose lives in a fragment, and a contract older than 0.7.6 whose positional
-  overlay patch renames an entry into an id the base already has. Give each entry its own id.
-  `fluid import dbt` now names each version of a versioned model `<name>_v<version>`: the
-  versions share one name, so it wrote the same expose id once per version.
-
+  unchanged. `fluid validate --strict` (and `fluid ship` and generated pipelines, where
+  `VALIDATE_STRICT` is on by default) now fails a contract with a freshness rule over a column list,
+  or a uniqueness key that cannot be one; `fluid test` already failed such a rule as not executed.
+- **A repeated `exposes[].exposeId` is an error at default validate.** Two exposes sharing an id (or
+  one `exposeId` and one `id` alias) passed `fluid validate`, even under `--strict`; `fluid plan`
+  then stopped on `planner_failed: 'provision_loans'` and `fluid apply` on a build that "declares no
+  outputs", because the id names an expose's plan action and its output. The same whole-contract
+  check as for build ids now reports each later use as an error at `exposes[N].exposeId` (or `id`),
+  naming the first entry, so validate, plan and apply stop with one message. `fluid diff` stops on
+  it in the contract being compared, as on any invalid contract, but a baseline may still repeat
+  one, so the change that removes the repeat can be diffed against the contract that has it
+  (`compare_contracts` reports a repeat only with `validate=False`). Upgrade note, for this check
+  and the build-id one: a contract that repeats an id now fails validate, among them one that
+  `fluid product-add exposure` wrote a second time into a contract whose expose lives in a fragment,
+  and a contract older than 0.7.6 whose positional overlay patch renames an entry into an id the
+  base already has. Give each entry its own id. `fluid import dbt` now names each version of a
+  versioned model `<name>_v<version>`: the versions share one name, so it wrote the same expose id
+  once per version. A model that declares a single version is named `<name>_v<version>` too, so
+  re-importing renames its expose: rename it back or re-point consumers.
 - **Generated CI pins are current, and the code-scanning upload moves to CodeQL Action v4.** The
   pinned commits of `aws-actions/configure-aws-credentials` (v6.3.2) and `anchore/sbom-action`
-  (v0.24.4), and the digests of `python:3.12-slim` and `python:3.12`, follow their tags again
-  (the dbt container fallback's bootstrap image with them). The `--add security` workflow uploads
-  with `github/codeql-action/upload-sarif` v4.39.5, because v3 is deprecated in December 2026. v4
-  runs on the Node.js 24 runtime, so GitHub Enterprise Server needs 3.19 or newer (on 3.19 an
-  administrator enables GitHub Connect first); the generated workflow says so in its header. A
-  pipeline generated earlier keeps its pins until it is generated again.
-
+  (v0.24.4), and the digests of `python:3.12-slim` and `python:3.12`, follow their tags again (the
+  dbt container fallback's bootstrap image with them). The `--add security` workflow uploads with
+  `github/codeql-action/upload-sarif` v4.39.5, because v3 is deprecated in December 2026. v4 runs on
+  the Node.js 24 runtime, so GitHub Enterprise Server needs 3.19 or newer (on 3.19 an administrator
+  enables GitHub Connect first); the generated workflow says so in its header. A pipeline generated
+  earlier keeps its pins until it is generated again.
 - **The generated Jenkinsfile compiles on current Jenkins.** The approval stage ended with
   `milestone(label: 'apply approved')`, which the current pipeline-milestone-step plugin refuses (a
   named milestone needs its `ordinal`), so the first build of an adopted pipeline failed at parse
@@ -289,45 +284,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bring (`lockable-resources`, `junit`, and `copyartifact` with `--diff-last-applied`), which a bare
   Jenkins image lacks. A CI job now posts every generated Jenkinsfile, in both install modes, to a
   real Jenkins' declarative linter. Generate the Jenkinsfile again to pick the fix up.
-
 - **A dbt-duckdb build on the local platform finds its database.** The generated profile named
   `target/dev.duckdb`, a path relative to the contract's directory, where dbt runs, so a dbt project
-  in a folder of its own (`repository: ./dbt`) failed at its first query with `Cannot open file ...
-  No such file or directory`: DuckDB creates the file but not the directories above it. The default
-  is now `<dbt project>/target/dev.duckdb`, and forge makes that directory before dbt starts (a dry
-  run makes nothing). A container run keeps the relative default, since its working directory is the
-  mounted project. Upgrade: a database path a contract names (`execution.runtime.resources.path` or
-  `build.properties.path`) must now resolve inside the contract's workspace (the repository, for a
-  hybrid-reference build) or inside a directory you list in `FLUID_DUCKDB_ALLOWED_DIRS`, with `~` and
-  symlinks followed, because DuckDB creates that file; a path outside both is refused, naming the
-  field. Keep the file inside the project, list its directory, or point `DBT_PROFILES_DIR` at a
-  profile of your own. A relative path is still read from the contract's directory, and its directory
-  is now made for you. `:memory:` (named or not) and `md:<name>` (MotherDuck) pass as before. A
-  MotherDuck value with options (its connection string can carry the token), a URL, and any `name:`
-  prefix DuckDB reads as an extension (`s3://...`, `sqlite:x.db`) are refused. dbt prints the path
-  in its errors and logs and forge records it, so a `{{ env.NAME }}` for a credential-shaped
-  variable (`..._TOKEN`, `..._PASSWORD`, `..._KEY` and the other names forge treats as secrets) is
-  not filled into it, nor is a credential's value that a plan already filled in: export
-  `motherduck_token` for MotherDuck instead. A path longer than 1024 characters is refused. dbt renders every
-  profile value as Jinja after forge has checked the path, so a path with `{{`, `{%` or `{#` is
-  refused too (`{{ '..' }}` would leave the workspace, and `{{ env_var('NAME') }}` would put a
-  variable's value into the file name); `{{ env.NAME }}` is filled in by forge first and still works.
-
+  in a folder of its own (`repository: ./dbt`) failed at its first query with
+  `Cannot open file ... No such file or directory`: DuckDB creates the file but not the directories
+  above it. The default is now `<dbt project>/target/dev.duckdb`, and forge makes that directory
+  before dbt starts (a dry run makes nothing). A container run keeps the relative default, since its
+  working directory is the mounted project. Upgrade: a database path a contract names
+  (`execution.runtime.resources.path`) must now resolve inside the contract's workspace (the
+  repository, for a hybrid-reference build) or inside a directory you list in
+  `FLUID_DUCKDB_ALLOWED_DIRS`, with `~` and symlinks followed, because DuckDB creates that file; a
+  path outside both is refused, naming the field. Keep the file inside the project, list its
+  directory, or point `DBT_PROFILES_DIR` at a profile of your own. A relative path is still read
+  from the contract's directory, and its directory is now made for you. `:memory:` (named or not)
+  and `md:<name>` (MotherDuck) pass as before. A MotherDuck value with options (its connection
+  string can carry the token), a URL, and any `name:` prefix DuckDB reads as an extension
+  (`s3://...`, `sqlite:x.db`) are refused. dbt prints the path in its errors and logs and forge
+  records it, so a `{{ env.NAME }}` for a credential-shaped variable (`..._TOKEN`, `..._PASSWORD`,
+  `..._KEY` and the other names forge treats as secrets) is not filled into it, nor is a
+  credential's value that a plan already filled in: export `motherduck_token` for MotherDuck
+  instead. A path longer than 1024 characters is refused, and so is a named path whose text contains
+  the value of any credential variable in the environment (6 or more characters), even when it is
+  written without a placeholder: `postgres_mirror.duckdb` is refused while
+  `POSTGRES_PASSWORD=postgres` is set. dbt renders every profile value as Jinja after forge has
+  checked the path, so a path with `{{`, `{%` or `{#` is refused too (`{{ '..' }}` would leave the
+  workspace, and `{{ env_var('NAME') }}` would put a variable's value into the file name);
+  `{{ env.NAME }}` is filled in by forge first and still works.
 - **A product's DAG can trigger on another product's expose, whatever its binding.**
   `trigger.datasets` takes `{productId, exposeId}`, but `fluid generate schedule` refused another
   product's, and an expose bound per environment (`{{ env.X }}`) had no asset for its own DAG to
   declare, so products were chained by clock offsets. Every expose now has a logical asset,
-  `x-fluid://<productId>/<exposeId>`, which needs no binding: each task declares the logical asset of
-  every expose its build writes, next to the storage asset where the binding names one, and a
+  `x-fluid://<productId>/<exposeId>`, which needs no binding: each task declares the logical asset
+  of every expose its build writes, next to the storage asset where the binding names one, and a
   `{productId, exposeId}` dataset of any product resolves to it. A consumer needs nothing but the
   producer's contract. Every part of it (product id, expose id, env) must match the schema's
-  identifier grammar, or generation is refused.
-  Airflow leaves an `x-` scheme alone, so the files load unchanged on Airflow 2.6 and 2.11 and on 3.x
-  (a CI job loads them in each). Upgrade: a `{productId, exposeId}` dataset of this contract now
-  resolves to the logical asset, not to the storage one. Generate the DAGs of a product and of the
-  products that trigger on it again together: a consumer that waits on another product's logical
-  asset fires only once that producer's DAGs have been generated again by this version, because an
-  older DAG file does not declare it. DAGs generated with `--env` carry the env as the last segment
+  identifier grammar, or generation is refused. Airflow leaves an `x-` scheme alone, so the files
+  load unchanged on Airflow 2.6 and 2.11 and on 3.x (a CI job loads them in each). Upgrade: a
+  `{productId, exposeId}` dataset of this contract now resolves to the logical asset, not to the
+  storage one. Generate the DAGs of a product and of the products that trigger on it again together:
+  a consumer that waits on another product's logical asset fires only once that producer's DAGs have
+  been generated again by this version, because an older DAG file does not declare it. DAGs
+  generated with `--env` carry the env as the last segment
   (`x-fluid://<productId>/<exposeId>/<env>`, the env that is in the DAG id
   `<product>__<env>__<build>`), so the DAGs of several environments of a product can share one
   Airflow and a producer in one environment never starts a consumer in another: generate a producer
@@ -335,37 +332,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from one contract. The table pool is unchanged (it counts storage assets only).
 - **A URL password that holds an `@` or a `/` is masked, and so is the one on every printed line.**
   The redaction layers masked the password in the userinfo of a URL only when it held none of `@`,
-  `/`, `?` and `#`, so a generated base64 password, or a broker password with an `@`, stayed
-  whole or half in the clear in the global redactor, the log filter and the Snowflake and local
-  loggers, and the GCP and AWS loggers masked no URL password at all. One scan, shared by all six
-  layers, now reads the userinfo as `urllib` and the WHATWG parser do (the password runs to the last
-  `@` of the authority, which ends at the first `/`, `?` or `#`) and as SQLAlchemy does (with no `@`
-  in the authority and a `:` that is no port's, the password runs to the first `@` and may hold a
-  `/`): `u:p@h/a/@b` masks `p`, `:p@ss@h` masks `p@ss`, `u:Zx9/Qw+k7=@db` is masked, and
+  `/`, `?` and `#`, so a generated base64 password, or a broker password with an `@`, stayed whole
+  or half in the clear in the global redactor, the log filter and the Snowflake and local loggers,
+  and the GCP and AWS loggers masked no URL password at all. One scan, shared by all six layers, now
+  reads the userinfo as `urllib` and the WHATWG parser do (the password runs to the last `@` of the
+  authority, which ends at the first `/`, `?` or `#`) and as SQLAlchemy does (with no `@` in the
+  authority and a `:` that is no port's, the password runs to the first `@` and may hold a `/`):
+  `u:p@h/a/@b` masks `p`, `:p@ss@h` masks `p@ss`, `u:Zx9/Qw+k7=@db` is masked, and
   `host:8080/q?to=a@b`, `example.com/@alice` and `user@host` are left as written. The console
   sanitiser knew `key=value` only, so `cprint`, `info`, `warning`, `hint`, `detail` and the JSON of
   `fluid validate --format json` printed the password of a connection string in a rejected contract
-  field as written while masking a token beside it; it now runs the shared redactor first and
-  keeps `<redacted>` as the marker of a keyword secret. The JSON of `fluid validate` (`--format
-  json`, with or without `--diagnostics`) and its SARIF are masked string by string: a `token=` or
+  field as written while masking a token beside it; it now runs the shared redactor first and keeps
+  `<redacted>` as the marker of a keyword secret. The JSON of `fluid validate` (`--format json`,
+  with or without `--diagnostics`) and its SARIF are masked string by string: a `token=` or
   `api_key=` pair that ended a string took its closing quote with it, so `--diagnostics` and
-  `--format sarif` printed a document `json.loads` refuses, and a bearer token did the same once
-  the shared rules masked it. The documents are otherwise what they were, byte for byte, except
-  that a keyword secret in them reads `***REDACTED***`, the shared marker, where it read
-  `<redacted>`, and that a `key=value` value holding a tab, a line feed or a no-break space ends
-  there, as one holding a space always did. Some passwords no reading can tell from a host, a path
-  or a query are masked only as far as the URL is read: one that holds an `@` and then a `/`; one
-  of digits only, or one that starts with a `/`, that holds a `/` (read as a port and a path); one
-  that holds a `[` and then a `/`; one that holds a raw `?`, `#` or quote together with a `/`; and
-  one with a quote before a second `@`. Each is left as it was before this change (the local
-  provider's logger still reads a `postgresql://` or `mysql://` password to the first `@`, as it
-  always did). An `@` after a `?`, a `#` or a quote is an `@` in a query, a fragment or the next
-  value of a document, so a `password=` there is masked whole by the `key=value` rule. Upgrade
-  note: a printed line costs 30 to 90 microseconds more; the local provider's logger keeps the
-  scheme and the user of a `postgresql://` or `mysql://` URL where it hid them with the password;
-  and the `credentials:` line of the OpenTofu apply banner is now `auth vars:`, because the console
-  reads `credentials: <word>` as an assignment and masked the word.
-
+  `--format sarif` printed a document `json.loads` refuses, and a bearer token did the same once the
+  shared rules masked it. The documents are otherwise what they were, byte for byte, except that a
+  keyword secret in them reads `***REDACTED***`, the shared marker, where it read `<redacted>`, and
+  that a `key=value` value holding a tab, a line feed or a no-break space ends there, as one holding
+  a space always did. Some passwords no reading can tell from a host, a path or a query are masked
+  only as far as the URL is read: one that holds an `@` and then a `/`; one of digits only, or one
+  that starts with a `/`, that holds a `/` (read as a port and a path); one that holds a `[` and
+  then a `/`; one that holds a raw `?`, `#` or quote together with a `/`; and one with a quote
+  before a second `@`. Each is left as it was before this change (the local provider's logger still
+  reads a `postgresql://` or `mysql://` password to the first `@` when the user name holds no `@`,
+  `/` or space and the password is at most 1024 characters). An `@` after a `?`, a `#` or a quote is
+  an `@` in a query, a fragment or the next value of a document, so a `password=` there is masked
+  whole by the `key=value` rule. Upgrade note: a printed line costs 30 to 90 microseconds more; the
+  local provider's logger keeps the scheme and the user of a `postgresql://` or `mysql://` URL where
+  it hid them with the password; and the `credentials:` line of the OpenTofu apply banner is now
+  `auth vars:`, because the console reads `credentials: <word>` as an assignment and masked the
+  word.
 - **One product deployed twice into one Databricks workspace no longer collides.** The owner alert
   was named after the product and the expose, the dbt job and the Lakeflow pipeline after the
   product and the build, and every deployment of a product uploaded its dbt project and pipeline
@@ -373,42 +370,196 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test schema beside a dev one) the second apply failed on the alert's name, left the table without
   its alert, with a hint that blamed the recipient; `fluid verify` reported two jobs of one name;
   and the second upload overwrote the first one's models. Each name now carries what the object
-  serves: the alert is `fluid <catalog>.<schema>.<table> data quality`, a job or a pipeline `fluid
-  <product> <build> (<catalog.schema>)` (a pipeline's target is its table), and the upload folder is
-  `/.fluid/<product>/<target>/<build>` (a job's catalog.schema, a pipeline's table). One module
-  builds them (`iac/providers/databricks_names.py`), the build runners and `fluid verify` say the
-  same names, a name another alert already holds in the folder now gets its own hint, and the alert
-  `fluid test --results-alert` keeps is `fluid <product>: failed checks (<results table>)`, one per
-  product and table: when the new name is missing, one an earlier forge-cli made under the product's
-  name in the same folder is renamed in place, and pointed at the results table, by the next run, so
-  it is not left emailing beside a new one; when both exist, the run changes neither and names the
-  earlier one so it can be moved to the trash. The state of an apply is per product id, so two
-  deployments that live side by side keep one workdir each (`--workspace-dir`). **Upgrade:** from
-  state an older forge-cli wrote, the next `fluid apply` renames each alert, job and pipeline in
-  place and replaces each upload folder (the provider's path is ForceNew): the files are deleted and
-  uploaded again, no table data is touched and `--allow-data-loss` is not asked for. The empty
-  `/.fluid/<product>/<build>` folder an older apply made stays and can be deleted. Until that apply,
-  `fluid verify` reports the alert and the job as missing; it keeps no fallback for the old names,
-  and neither does anything else that finds them by name.
+  serves: the alert is `fluid <catalog>.<schema>.<table> data quality`, a job or a pipeline
+  `fluid <product> <build> (<catalog.schema>)` (a pipeline's target is its table), and the upload
+  folder is `/.fluid/<product>/<target>/<build>` (a job's catalog.schema, a pipeline's table). One
+  module builds them (`iac/providers/databricks_names.py`), the build runners and `fluid verify` say
+  the same names, a name another alert already holds in the folder now gets its own hint, and the
+  alert `fluid test --results-alert` keeps is `fluid <product>: failed checks (<results table>)`,
+  one per product and table: when the new name is missing, one an earlier forge-cli made under the
+  product's name in the same folder is renamed in place, and pointed at the results table, by the
+  next run, so it is not left emailing beside a new one; when both exist, the run changes neither
+  and names the earlier one so it can be moved to the trash. The state of an apply is per product
+  id, so two deployments that live side by side keep one workdir each (`--workspace-dir`).
+  **Upgrade:** from state an older forge-cli wrote, the next `fluid apply` renames each alert, job
+  and pipeline in place and replaces each upload folder (the provider's path is ForceNew): the files
+  are deleted and uploaded again, no table data is touched and `--allow-data-loss` is not asked for.
+  The empty `/.fluid/<product>/<build>` folder an older apply made stays and can be deleted. Until
+  that apply, `fluid verify` reports the alert and the job as missing; it keeps no fallback for the
+  old names, and neither does anything else that finds them by name.
 - **`fluid apply --state-backend s3://...` works on an S3-compatible store.** OpenTofu's S3 backend
   checks the caller against AWS STS, the region and the account, and addresses a bucket as
   `<bucket>.<host>`, so `tofu init` failed against MinIO, Ceph or SeaweedFS whatever the environment
   said: the four switches that turn that off (`use_path_style`, `skip_credentials_validation`,
   `skip_region_validation`, `skip_requesting_account_id`) have no environment variable and forge-cli
   never passed them. With `AWS_ENDPOINT_URL_S3` (else `AWS_ENDPOINT_URL`) naming the store in your
-  environment, `fluid apply`, `fluid diff` and `fluid verify --state-drift` now pass them at `tofu
-  init`, with a default region when nothing names one; the endpoint itself stays in the environment,
-  where OpenTofu reads it. Nothing else switches them on: a lone `AWS_ENDPOINT_URL_GLUE`, an AWS
-  host, or `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` leaves state on AWS S3 with its checks, and a
-  project `.env` cannot set the variables. The emitted module, and the backend block `fluid apply`
-  writes, are unchanged. An endpoint with credentials, a query or a fragment, or one that is not
-  http(s), is refused without being shown; `http` to a host that is not loopback warns. The apply's
-  workdir records the endpoint its state was initialised at (`s3-endpoint.json`): with the same
-  bucket and key under another endpoint, OpenTofu would read an empty state and plan every resource
-  as new, so `fluid` stops and says how to move the state; a workdir older than this change adopts
-  the endpoint it is given. `fluid doctor --contract <file> --live` looks at the state bucket by
-  path for such a store. Resources on real AWS S3 beside state on such a store need another route:
-  the AWS provider reads the same variable.
+  environment, `fluid apply`, `fluid diff` and `fluid verify --state-drift` now pass them at
+  `tofu init`, with a default region when nothing names one; the endpoint itself stays in the
+  environment, where OpenTofu reads it. Nothing else switches them on: a lone
+  `AWS_ENDPOINT_URL_GLUE`, an AWS host, or `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` leaves state
+  on AWS S3 with its checks, and a project `.env` cannot set the variables. The emitted module, and
+  the backend block `fluid apply` writes, are unchanged. An endpoint with credentials, a query or a
+  fragment, or one that is not http(s), is refused without being shown; `http` to a host that is not
+  loopback warns. The apply's workdir records the endpoint its state was initialised at
+  (`s3-endpoint.json`): with the same bucket and key under another endpoint, OpenTofu would read an
+  empty state and plan every resource as new, so `fluid` stops and says how to move the state; a
+  workdir older than this change adopts the endpoint it is given.
+  `fluid doctor --contract <file> --live` looks at the state bucket by path for such a store.
+  Resources on real AWS S3 beside state on such a store need another route: the AWS provider reads
+  the same variable.
+
+### Security
+
+- **Masking distortions refuse what they cannot keep safe.** A masking distortion refuses, before
+  any write, a copy of one fact that does not move with its original or holds another kind of value
+  (a relationship's shared column, key pair or `asOf` column, or a shared attribute), a landing
+  whose rule reads another expose and is not a plain column set against a plain column of one family
+  (`fluid mask` measures it), a scaled pair compared other than by `<=`, `>=` or `=` or declared
+  with two types, a column recomputed from a distorted one set against a column that does not move,
+  a dead-letter row it cannot distort, a shifted date outside years 1 to 9999, and a `shift` of a
+  timestamp with a time zone (its local clock would show the offset; land it as a timestamp). A rule
+  over an expose a distortion touches that the contract SQL cannot parse (for example a derived
+  column using a function the dialect lacks) is refused, naming the expose and the rule, before any
+  read or write, instead of releasing the derived column unmoved beside the column it is derived
+  from. A backslash in `fluid mask --out` is a separator, and an unreadable input gives a message
+  without engine text.
+- **The distortion secret cannot be read from stored credentials.** The keyring also holds stored
+  credentials, so `params.secretKeyring` accepts only an entry named `distortion.<name>`. The schema
+  refuses any other entry, and so does the rule reader; the refusal names the field and never the
+  entry.
+- **The redaction of logs and run records masks `distortion_key` and `distortionKey`** in
+  assignments, YAML and mappings.
+- **A URL password that holds an `@` or a `/` is masked in every redaction layer.** The GCP and AWS
+  provider loggers now mask URL passwords at all. The console masks it on every printed line, and
+  `fluid validate --format json` and `--format sarif` mask string by string (see Fixed).
+- **A DuckDB database path that a dbt-duckdb contract names must stay inside the workspace.** It
+  must resolve inside the workspace or a directory listed in `FLUID_DUCKDB_ALLOWED_DIRS`. A path
+  that carries a credential-shaped `{{ env.* }}`, a credential's value or Jinja is refused (see
+  Fixed).
+- **A reference rule reads its file only inside the allowed directories.** The file is read only
+  inside the contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`, and whether it
+  exists is checked only after that.
+
+### Upgrade notes
+
+- **`get_contract_version` no longer returns the schema version.** Python code that called it to
+  read a contract's `fluidVersion` must call `get_fluid_version`; the old call now returns the
+  contract's root `version`, or `None`.
+- **Rendered SQL over a `ROUND` moves, so a saved plan is out of date.** A `ROUND` to more places
+  than its argument holds, and a negation, sum, difference, product, `CASE` or `COALESCE` over one,
+  and a division whose dividend is one, now cast at a smaller scale. The SQL that is rendered from a
+  contract's data rules changes where it appears: in the generated Databricks OpenTofu module (its
+  data-quality checks), in the dbt tests, and in the ODCS quality export. Verdicts do not change. A
+  plan saved by 0.45.0 for such a contract no longer matches what `fluid generate iac` writes and
+  can be refused as stale: run `fluid plan` again before `fluid apply`. A digest or a pinned copy of
+  the rendered SQL moves too.
+- **`fluid validate` is stricter about `enum(...)` columns.** A string literal in a data rule that
+  is compared with a column whose type lists levels must be one of those levels (or one of the
+  column's `validationRules` enum values). A rule that 0.45.0 accepted because only the rule enum
+  was checked can now fail `enum-literal`: correct the literal or list the level.
+- **The FLUID SQL/1 conformance vectors are 1.3.0.** A tool that reads the bundled vectors and pins
+  their version sees the change.
+- **The exports state the contract's root `version` only.** ODCS, ODPS, Data Mesh Manager and OPDS
+  read `metadata.version` in 0.45.0 and no longer do: a contract that still carries
+  `metadata.version` (no 0.7.x schema accepts it) exports `1.0.0` where it exported that value (OPDS
+  first takes a `_v1.2` style version from the contract's id). Move it to the root `version`, which
+  is part of the 0.7.7 schema. The catalog entry, the plan metadata and the validation report read
+  the root `version` as before, but now only a non-empty string counts; a contract with none keeps
+  the defaults (`1.0.0` in the catalog entry, `unknown` in the plan metadata).
+- **A JSON-lines number is read as a decimal.** A table that 0.45.0 refused for a number with a
+  fraction or an exponent is now read, and the profile of a number column reads the digits as
+  written (`12.50`). `fluid privacy-audit` refuses a fraction in a column it reads as a category (a
+  level or a label) with `privacy_audit_value_unreadable`, naming the column and the row. Write such
+  a level as a string.
+- **`fluid verify --strict` and `--fail-on-warning` fail an expose with `scale`, `shift` or
+  `permute`.** The data alone cannot show that such a rule was applied, and a file that was never
+  masked passes the check, so the gate fails the run (a `permute` column that passes its level check
+  counts the same way). `fluid ship` stage 9 and every generated pipeline run `--strict`, so the
+  pipeline of a product that uses one of these rules stays red until you set `VERIFY_STRICT=false`;
+  on a direct call, pass `--warn-only`. Neither switch is limited to this gate.
+  `VERIFY_STRICT=false` runs the stage without `--strict`, so critical drift, verification errors
+  and a run that verified nothing stop failing it too. `--warn-only` keeps `--strict` but downgrades
+  this failure, the nothing-verified failure, and the drift, freshness and reconcile failures to
+  warnings.
+- **`fluid validate --strict` fails on a distortion rule without `params.family`.** The finding is a
+  warning, and `--strict` counts warnings. Name the family: a rule left without one takes its key
+  from its smallest distorted column, so editing the contract can change its parameters.
+- **A distortion needs a secret of at least 32 bytes.** Set `FLUID_DISTORTION_SECRET`, or name
+  another variable with `params.secretEnv` or a keyring entry with `params.secretKeyring`. A keyring
+  entry must be named `distortion.<name>`, and a contract that names any other entry now fails
+  validation. A landing and `fluid mask` refuse without the secret.
+- **`judge_rules` takes `dialect` as a required keyword.**
+  `judge_rules(connection, contract, *, dialect)` writes every rule in the one engine the connection
+  speaks, and a call without `dialect` is a `TypeError`. The function is new in 0.46.0, so only code
+  written against a development build is affected. `compile_rules` keeps `dialect=None`, since it
+  runs nothing.
+- **A `.gz` or `.zst` CSV or JSON landing is now compressed, and a symbolic link is replaced.** A
+  plain-text file that an older version wrote under such a name (an append wrote one) makes the next
+  append fail: move it aside before the next run. A landing path that is a symbolic link is replaced
+  by a regular file, and the file the link pointed to is left as it was.
+- **`fluid mask --expose` refuses an expose with no masking rule.** The run stops with
+  `mask_no_rules` before any record is read or written. Name an expose that declares a rule, or
+  leave `--expose` out to mask every expose that has one.
+- **Schema 0.7.7 (preview) allows the three strategies.** `scale`, `shift` and `permute`, their
+  params (`secretEnv`, `secretKeyring`, `family`, `minPercent`, `maxPercent`, `minDays`, `maxDays`)
+  and `policy.privacy.contributorKey` are accepted from 0.7.7 on. The 0.7.6 and older schemas are
+  unchanged and still reject them.
+- **`fluid mask` prints counts to the console.** The per-column count of values a `scale` left
+  unchanged appears only in `masking.json` and in the `--json` output.
+- **Printed lines and the `fluid validate` JSON and SARIF also mask credential values from the
+  environment.** Every printed line, and every string of `fluid validate --format json` and
+  `--format sarif`, now masks the value of each credential variable in the environment
+  (`*_PASSWORD`, `*_TOKEN`, `*_SECRET`, `*_ACCESS_KEY` and the like) wherever it stands as a whole
+  word. A short value masks ordinary words and paths: with LocalStack's
+  `AWS_SECRET_ACCESS_KEY=test`, a SARIF location under `test/` reads `***REDACTED***/...`. Use
+  credential values in CI that are not common words.
+- **Help and hint lines print an example credential masked.** A line that shows a credential
+  variable with an example value (`FLUID_MCP_AUTH_TOKEN=...`, `GOOGLE_APPLICATION_CREDENTIALS=...`,
+  `Authorization: Bearer ...`) now prints the example masked. Do not copy a masked value; set your
+  own.
+
+### Known issues
+
+- **`fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute` rule,
+  and neither can `--fail-on-warning`.** The data alone cannot show the rule was applied, so the
+  gate fails every run that covers such an expose, in `fluid ship` stage 9 and in a generated
+  pipeline too. To get past it set `VERIFY_STRICT=false` in a pipeline, or pass `--warn-only` to a
+  direct call; each also relaxes other checks (see Upgrade notes). A way to bind the run record to
+  the digest of the output file, which would let the gate pass a masked file, is not built yet.
+- **An older flux-stats left in place breaks `fluid profile --request` badly, not politely.** If
+  forge is upgraded without the `[profile]` extra and flux-stats 0.13 or 0.14 stays installed, a
+  request that names a contract digest stops with a `TypeError` instead of the install message,
+  because forge checks that flux-stats imports and not its version. Nothing is written. Upgrade
+  flux-stats with `pip install -U 'data-product-forge[profile]'`.
+- **A withheld history of a foreign key still tells that a row is null or outside the published
+  keys.** A key a history follows reads a value that is none of the referenced table's keys as a
+  NULL, and a key that holds a NULL has both members of its history withheld whole, so a withheld
+  status there shows that at least one row was null or outside the keys: one bit, which the
+  profile's per-key counts no longer give. A later release removes it.
+- **An owner alert in the workspace trash is dropped from the state only where forge can read it.**
+  Without `databricks-sdk`, or when the read fails, `fluid apply` and `fluid plan --tofu` leave the
+  alert in the state with a note, and `fluid apply` then fails as in 0.44.0
+  (`failed to delete alert_v2`: `Alert <id> is already trashed`, or `failed to update alert_v2`).
+  Install `databricks-sdk` and run again, or delete the alert permanently with
+  `DELETE /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`, which
+  recreates it. A saved plan made before the alert was trashed meets the trashed alert at apply and
+  says to run the apply again.
+- **A private release counts a foreign key per key only where a history follows it.** The per-key
+  counts of a key into a table published whole belong to the profile without `--privacy-unit`; a
+  plain per-key count in a private release needs a change to which public tables it writes.
+- **The complements of a grouped statistic follow the complement rule, not an interval audit of the
+  whole table.** A reader who holds a declared range and the published bins can still narrow the sum
+  of the groups withheld together. The tests audit each of their worlds with the profile's
+  integer-program audit.
+- **`params.secretEnv` of a `scale`, `shift` or `permute` rule may name any upper-case environment
+  variable.** Review a contract you did not write before you build it with credentials in the
+  environment, and prefer the default `FLUID_DISTORTION_SECRET` or a `distortion.` keyring entry.
+- **`judge_rules(..., dialect="databricks")` writes column names that Spark can substitute into.**
+  Contract column names are written as backticked identifiers, which Spark variable substitution
+  (`${...}`) still reads. Judge an untrusted contract on Databricks with
+  `spark.sql.variable.substitute=false`.
+- **`fluid validate --show-schema` prints a readable view, not JSON, even with `--format json`.**
+  Its lines now mask schema keys named like credentials (`password`, `token`).
 
 ## [0.45.0] — 2026-12-07
 
