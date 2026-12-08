@@ -586,10 +586,29 @@ class PartitionedWrite:
     file_stem: str = "data"
 
 
+#: The codec DuckDB picks for a CSV or JSON write from the end of the path it writes, by
+#: extension and ignoring case (probed with DuckDB 2.0: ``.gz`` and ``.zst``, and no other).
+_CODEC_BY_EXTENSION = {".gz": "gzip", ".zst": "zstd"}
+
+
+def _codec_of(path: str) -> Optional[str]:
+    """The codec a landed file at ``path`` is written in, or None for plain text."""
+    return _CODEC_BY_EXTENSION.get(os.path.splitext(os.fspath(path))[1].lower())
+
+
 def _build_copy_destination(
-    out_path: str, fmt: str, partitioned: Optional[PartitionedWrite] = None
+    out_path: str,
+    fmt: str,
+    partitioned: Optional[PartitionedWrite] = None,
+    compression_from: Optional[str] = None,
 ) -> str:
     """COPY ... TO '<path>' (FORMAT <fmt>).
+
+    ``compression_from`` is the path the file will have once it is landed, for a write to a
+    temp file renamed over it. DuckDB takes the codec of a CSV or JSON write from the extension
+    of the path it writes, and a temp name ends in ``.fluid-append``, so without it a landed
+    ``x.csv.gz`` would hold plain text. A ``.gz`` path writes gzip and a ``.zst`` path writes
+    zstd (``COMPRESSION``); Parquet is unaffected, its codec is an option and not the extension.
 
     The output path is passed through ``quote_ansi_string_literal`` so a path
     containing a single quote can't escape the literal and inject SQL.
@@ -613,6 +632,9 @@ def _build_copy_destination(
         options = "FORMAT 'json'"
     else:
         raise ValueError(f"unsupported sink format: {fmt}")
+    codec = _codec_of(compression_from) if compression_from is not None else None
+    if codec is not None and fmt != "parquet":
+        options += f", COMPRESSION '{codec}'"
     if partitioned is not None and partitioned.keys:
         # Quoted: a key may be a word DuckDB reserves (``order``, ``group``).
         keys = ", ".join(f'"{validate_ident(key)}"' for key in partitioned.keys)
@@ -1017,7 +1039,11 @@ def _commit_select(
     _remove_stale_temps(out_path)
     _remove_quietly(tmp)
     try:
-        con.execute(_build_copy_destination(tmp, fmt).replace("{select}", select_sql, 1))
+        con.execute(
+            _build_copy_destination(tmp, fmt, compression_from=out_path).replace(
+                "{select}", select_sql, 1
+            )
+        )
         _fsync_path(tmp)
         os.replace(tmp, out_path)
     except BaseException:
@@ -1037,7 +1063,11 @@ def _copy_to_file_atomically(
     _remove_quietly(tmp)
     try:
         written = first_row(
-            con.execute(_build_copy_destination(tmp, fmt).replace("{select}", select_sql, 1))
+            con.execute(
+                _build_copy_destination(tmp, fmt, compression_from=out_path).replace(
+                    "{select}", select_sql, 1
+                )
+            )
         )
         os.replace(tmp, out_path)
     except BaseException:

@@ -146,6 +146,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A landing path that is a symbolic link is replaced by a regular file.** A local landing is
+  written to a temp file and renamed over the target, so a target that is a symbolic link is
+  replaced by the new file and the file the link pointed to is left as it was.
 - **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
   exponent (`12.5`, `4e7`) was refused as a binary float, so a table written by a tool that writes
   numbers as numbers had to be rewritten with every amount a string. It is read as the decimal it
@@ -157,6 +160,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as `"12.50"` is read as before.
 
 ### Fixed
+
+- **A landed `.csv.gz`, `.json.gz` or `.csv.zst` file keeps its compression.** The DuckDB runner
+  writes each local landing to a temp file beside the target and renames it over the target, and
+  DuckDB takes the codec of a CSV or JSON write from the extension of the file it writes, so the
+  temp file came out as plain text under a compressed name. The temp write now passes the codec of
+  the real path (`gzip` for `.gz`, `zstd` for `.zst`) in the full refresh, the append rewrite and
+  the late-arrival split, for both the main file and the side file. Parquet is unaffected. The
+  append path already wrote plain text in 0.45.0, and a file written that way no longer reads
+  back through its name, so move it aside before the next run.
 
 - **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
   column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was
