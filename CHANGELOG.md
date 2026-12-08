@@ -161,6 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `fluid verify` masking gate names the pipeline switch.** Under `--strict` or
+  `--fail-on-warning`, the refusal for an expose with a `scale`, `shift` or `permute` rule now says
+  that a generated pipeline, which passes no `--warn-only`, is accepted with `VERIFY_STRICT=false`,
+  and the help of both flags names this gate.
 - **`fluid mask --expose X` refuses an expose that has no masking rule.** An expose named with
   `--expose` that declares no masking rule, and that no distortion recomputes or relates to a
   distorted column, was copied to `--out` as it was, and the copy passed for masked records. The

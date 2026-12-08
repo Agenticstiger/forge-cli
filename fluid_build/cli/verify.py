@@ -184,7 +184,9 @@ Use Cases:
             "skipped (no verifier for its binding, or a reference-only table not "
             "built yet) and no build's post-apply probe read a run record. A run "
             "that verified anything only reports its skips. --warn-only "
-            "downgrades the nothing-verified failure."
+            "downgrades the nothing-verified failure. Also fails when a scale, shift or "
+            "permute rule cannot be checked from the data; --warn-only downgrades that "
+            "too, and VERIFY_STRICT=false does in a generated pipeline."
         ),
     )
 
@@ -196,7 +198,9 @@ Use Cases:
             "Exit non-zero on ANY mismatch, including the non-critical drift "
             "--strict downgrades. Use for a CI gate that must not let a "
             "required→nullable change through. Like --strict, also fails a run "
-            "that verified nothing."
+            "that verified nothing, and a run with a scale, shift or permute rule "
+            "that cannot be checked from the data (--warn-only, or VERIFY_STRICT=false "
+            "in a generated pipeline, downgrades both)."
         ),
     )
     p.add_argument(
@@ -2574,7 +2578,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             flag = "--strict" if args.strict else "--fail-on-warning"
             console_error(
                 f"{flag}: {what}. Check the run record of the landing, or pass --warn-only "
-                "if the rule is expected to stay unchecked."
+                "if the rule is expected to stay unchecked (in a generated pipeline, which "
+                "passes no --warn-only, set VERIFY_STRICT=false)."
             )
             return 1
 
