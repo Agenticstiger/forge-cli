@@ -1610,7 +1610,8 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
 def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
     """Errors for an opt in to ``sensitiveSums: perturb`` that a run would refuse, and for twins.
 
-    If an expose opts in, each refusal the profile makes from the contract alone is reported:
+    If an expose opts in, or holds a ``perturbation`` block without the opt in (which a run
+    refuses), each refusal the profile makes from the contract alone is reported:
     no ``contributorKey``, a ``groupBy`` that names no declared scalar column, a sensitive column
     that a scale, shift or permute rule also moves, a sensitive number whose type states no scale
     (or one above the most or the precision), an invalid ``basePercent`` or secret source. An
@@ -1623,9 +1624,9 @@ def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict
     the exposes and the column, no value and no place. Nothing is read, no secret is looked up,
     and the profiler is imported only when an expose opts in.
     """
-    from fluid_build._privacy_opt_in import any_opt_in
+    from fluid_build._privacy_opt_in import any_perturbation_setting
 
-    if not any_opt_in(contract):
+    if not any_perturbation_setting(contract):
         return
     from fluid_build.profiler import perturbed
 

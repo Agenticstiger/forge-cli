@@ -3093,6 +3093,15 @@ def test_validate_names_each_unreadable_twin_and_not_only_a_twin_that_differs():
     assert len(_own_messages(found, "dues_two")) == 1
 
 
+def test_validate_refuses_a_perturbation_block_without_the_opt_in(tmp_path, no_reading):
+    built = contract(perturb=False, perturbation={"groupBy": ["region"]})
+    found = _own_messages(_validated(built))
+    assert found, "validate passed a contract every run refuses"
+    assert any("sensitiveSums" in each and "perturbation" in each for each in found)
+    assert [each for each, _ in perturbed.contract_refusals(built)] == [EXPOSE]
+    assert perturbed.contract_refusals(built)[0][1] == str(_refused(tmp_path, built))
+
+
 def test_validate_gives_no_message_when_nothing_opts_in(monkeypatch):
     def looked(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the contract was read as an opt in")

@@ -17,7 +17,7 @@ from typing import Any, Mapping
 
 from fluid_build.policy._common import iter_exposes, mapping_at
 
-__all__ = ["OPT_IN", "any_opt_in", "privacy"]
+__all__ = ["OPT_IN", "any_opt_in", "any_perturbation_setting", "privacy"]
 
 #: The value of ``sensitiveSums`` that asks for perturbation.
 OPT_IN = "perturb"
@@ -32,4 +32,16 @@ def any_opt_in(contract: Mapping[str, Any]) -> bool:
     """Whether any expose of the contract opts in (a plain read: nothing is looked up)."""
     return any(
         privacy(each).get("sensitiveSums") == OPT_IN for each in iter_exposes(dict(contract))
+    )
+
+
+def any_perturbation_setting(contract: Mapping[str, Any]) -> bool:
+    """Whether any expose opts in or holds a ``perturbation`` block, opted in or not.
+
+    A block without the opt in is a contract a profile refuses, so ``fluid validate`` has to
+    read it too.
+    """
+    return any(
+        privacy(each).get("sensitiveSums") == OPT_IN or "perturbation" in privacy(each)
+        for each in iter_exposes(dict(contract))
     )
