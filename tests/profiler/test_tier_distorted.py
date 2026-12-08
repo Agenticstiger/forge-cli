@@ -187,7 +187,8 @@ def test_a_family_label_that_is_an_id_is_accepted(label):
 
 def test_a_rule_the_plan_refuses_is_refused_before_reading(tmp_path, no_reading):
     built = contract(rules=("amount",))
-    built["exposes"][0]["policy"]["privacy"]["masking"][0]["params"] = {"secretEnv": "lower_case"}
+    masking = built["exposes"][0]["policy"]["privacy"]["masking"]
+    masking[0]["params"] = {"secretEnv": "lower_case"}  # pragma: allowlist secret
     with pytest.raises(ProfileError) as refused:
         _gym.profile(built, _gym.write(tmp_path), release=DISTORTED)
     assert refused.value.event == "profile_distorted_rule_refused"
