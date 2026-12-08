@@ -63,6 +63,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     closes the Known limit of 0.46.0 on `secretEnv`. `saltEnv` and `keyEnv` of the other masking
     strategies are unchanged.
 
+- **A short credential value no longer blanks ordinary words in printed output.** Printed lines
+  and the strings of `fluid validate --format json` and `--format sarif` mask the value of a
+  credential variable in your environment (`*_PASSWORD`, `*_TOKEN`, `*_SECRET`, `*_ACCESS_KEY`)
+  wherever it stands as a whole word, and now only when it is 6 or more characters. With
+  `AWS_SECRET_ACCESS_KEY=test` set, as a local emulator expects, a SARIF location `test/contract.fluid.yaml`
+  was printed as `***REDACTED***/contract.fluid.yaml`, and code scanning could not map the result
+  to its file. The same 6-character rule holds on these surfaces only: console lines, a printed
+  error with its details and suggestions, a printed traceback, the events of `fluid forge`, and
+  the JSON strings and the SARIF messages of `fluid validate`. Other printed text, such as the
+  output of `fluid diff` and the build runners' own printed lines, still masks a short value at
+  any length, as do log records and the files `fluid` stores (run records,
+  receipts). The `key=value` patterns still mask what follows a credential-shaped name on every
+  path.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and

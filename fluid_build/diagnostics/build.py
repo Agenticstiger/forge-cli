@@ -155,9 +155,10 @@ def _without_location_prefix(message: str, location: Optional[SourceLocation]) -
 
 
 def redacted(text: str) -> str:
-    from fluid_build.observability.secret_redactor import redact_secret_text
-
-    return redact_secret_text(text)
+    """``text`` for a SARIF or JSON message, which is printed: a registered credential value
+    is masked only at 6 characters or more, as on the surfaces listed at
+    ``_console._redact_str``."""
+    return redact_secret_text(text, short_values=False)
 
 
 def build_report(

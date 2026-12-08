@@ -323,6 +323,8 @@ _ORACLE_JDBC_RE = re.compile(
 _PEM_PRIVATE_KEY_RE = re.compile(
     r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----"
 )
+
+
 # Quantifiers are upper-bounded ({,N}) so an adversarial log line can't
 # trigger catastrophic backtracking — the key prefix, separator padding
 # and value span are all length-capped.
@@ -752,6 +754,7 @@ def redact_known_values(
     *,
     placeholder: str = _REDACTED,
     extra: Iterable[str] = (),
+    short_values: bool = True,
 ) -> str:
     """Replace every registered (and ``extra``) literal secret in ``text``.
 
@@ -766,6 +769,11 @@ def redact_known_values(
 
     A value split by a terminal control sequence is masked too
     (:func:`redact_through_terminal_readings`).
+
+    ``short_values=False`` leaves a value shorter than :data:`_MIN_REGISTERED_SECRET_LEN`
+    unmasked: for the printed surfaces that ask for it (see :func:`fluid_build._console._redact_str`),
+    where such a value is a common word (``test``) more often than a secret. Every other
+    caller, log records and stored files (run records, receipts) included, keeps the default.
     """
     if not isinstance(text, str) or not text:
         return text
@@ -774,15 +782,21 @@ def redact_known_values(
     if not held and not _known_secrets:
         return text
     if not _holds_terminal_sequence(text):
-        return _redact_known_values(text, placeholder=placeholder, extra=held)
+        return _redact_known_values(
+            text, placeholder=placeholder, extra=held, short_values=short_values
+        )
     return redact_through_terminal_readings(
         text,
-        lambda part: _redact_known_values(part, placeholder=placeholder, extra=held),
+        lambda part: _redact_known_values(
+            part, placeholder=placeholder, extra=held, short_values=short_values
+        ),
         placeholder,
     )
 
 
-def _redact_known_values(text: str, *, placeholder: str, extra: tuple[str, ...]) -> str:
+def _redact_known_values(
+    text: str, *, placeholder: str, extra: tuple[str, ...], short_values: bool = True
+) -> str:
     """:func:`redact_known_values` on one reading of the text."""
     candidates: tuple[str, ...] = _known_secrets
     if extra:
@@ -795,6 +809,10 @@ def _redact_known_values(text: str, *, placeholder: str, extra: tuple[str, ...])
     if not candidates:
         return text
     forms = [(secret, len(secret) < _MIN_REGISTERED_SECRET_LEN) for secret in candidates]
+    if not short_values:
+        forms = [form for form in forms if not form[1]]
+        if not forms:
+            return text
     if "%" in text or "+" in text:
         # A value written into a URL (a password in a connection string, a token in a query)
         # is printed in its URL-encoded spelling: that spelling is the same secret.
@@ -1055,7 +1073,9 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
     return "".join(pieces)
 
 
-def redact_secret_text(text: str, *, extra_secrets: Iterable[str] = ()) -> str:
+def redact_secret_text(
+    text: str, *, extra_secrets: Iterable[str] = (), short_values: bool = True
+) -> str:
     """Redact secret-like substrings in plain text.
 
     ``extra_secrets`` are literals to mask for THIS call only — for callers
@@ -1065,23 +1085,34 @@ def redact_secret_text(text: str, *, extra_secrets: Iterable[str] = ()) -> str:
 
     A secret next to or inside a terminal control sequence is masked too
     (:func:`redact_through_terminal_readings`).
+
+    ``short_values=False``: a registered value shorter than 6 characters is not masked by its
+    literal (see :func:`redact_known_values`); the ``key=value`` patterns still apply. Pass it
+    only for the printed or emitted surfaces that ask for it (see
+    :func:`fluid_build._console._redact_str`), never for a log record or a stored file.
     """
     if not isinstance(text, str) or not text:
         return text
     # Read once: each reading of the text needs every value.
     held = tuple(extra_secrets) if extra_secrets else ()
     if not _holds_terminal_sequence(text):
-        return _redact_secret_text(text, extra_secrets=held)
+        return _redact_secret_text(text, extra_secrets=held, short_values=short_values)
     return redact_through_terminal_readings(
-        text, lambda part: _redact_secret_text(part, extra_secrets=held), _REDACTED
+        text,
+        lambda part: _redact_secret_text(part, extra_secrets=held, short_values=short_values),
+        _REDACTED,
     )
 
 
-def _redact_secret_text(text: str, *, extra_secrets: tuple[str, ...]) -> str:
+def _redact_secret_text(
+    text: str, *, extra_secrets: tuple[str, ...], short_values: bool = True
+) -> str:
     """:func:`redact_secret_text` on one reading of the text."""
     # Layer 1 FIRST: remove the literals we hold before any pattern gets a
     # chance to chew a value into a truncated fragment.
-    redacted = _redact_known_values(text, placeholder=_REDACTED, extra=extra_secrets)
+    redacted = _redact_known_values(
+        text, placeholder=_REDACTED, extra=extra_secrets, short_values=short_values
+    )
     redacted = _BEARER_RE.sub(r"\1" + _REDACTED, redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``
     # runs that would otherwise be partially mangled by the token regexes.
