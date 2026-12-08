@@ -321,13 +321,18 @@ def _dbt_projects(
     (``build_runners/dbt/project_files.py``). Function-local import: the build
     runners stay off the ``--help`` path.
     """
+    from fluid_build._contract_loader import _normalize_singular_build_key
     from fluid_build.build_runners.dbt.project_files import (
         DbtProjectFilesError,
         collect_bundle_projects,
     )
 
     try:
-        projects = collect_bundle_projects(compiled, contract_path.resolve())
+        # The legacy ``build:`` packs too: plan and apply read it as ``builds``. The
+        # bundled contract itself stays as authored (this view is a copy).
+        projects = collect_bundle_projects(
+            _normalize_singular_build_key(compiled), contract_path.resolve()
+        )
     except DbtProjectFilesError as e:
         sys.stderr.write(f"❌ Bundle tgz build failed: {e}\n")
         return None
