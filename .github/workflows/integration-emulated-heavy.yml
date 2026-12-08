@@ -378,6 +378,13 @@ jobs:
   #   - Lakekeeper refuses a request with no token, or with a token
   #     minted for another audience.
   #
+  # What tests/integration/test_local_iceberg_lakekeeper_live.py proves,
+  # on Postgres, Lakekeeper and Silo:
+  #   - `fluid apply` publishes a `platform: local` Iceberg expose into a
+  #     warehouse that vends storage keys and into one that does not, one
+  #     snapshot per apply, and DuckDB reads the same rows back;
+  #   - a changed column type is refused and writes no snapshot.
+  #
   # Keyless: the stacks are self-contained (Postgres, Lakekeeper, Silo,
   # KRaft Kafka, cp-kafka-connect, Keycloak, every image pinned by
   # digest), so there is no `environment:` and no deployment record. The
@@ -385,7 +392,7 @@ jobs:
   # this job is a secret. It still gates on the same label as its
   # siblings so un-vouched PR code gets no runner.
   #
-  # The two modules run one after the other, each on a stack of its own
+  # The three modules run one after the other, each on a stack of its own
   # (module-scoped fixtures), under the fixed project names below.
   #
   # The test downloads the Apache Iceberg sink ZIP itself and verifies
@@ -413,13 +420,14 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      # The test imports only forge's pure derivation modules and drives the
-      # stack through `docker compose` and urllib: the base install plus the
-      # pytest plugin pyproject.toml configures is all it needs.
+      # The sink tests need only the base install. The local publish test runs
+      # `fluid apply` itself, which takes the `local` and `iceberg` extras.
+      # Every stack is driven through `docker compose` and urllib; the pytest
+      # plugin is the one pyproject.toml configures.
       - name: Install fluid-build
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e . "pytest>=7.4" "pytest-timeout>=2.3"
+          python -m pip install -e ".[local,iceberg]" "pytest>=7.4" "pytest-timeout>=2.3"
 
       - name: Restore the Iceberg sink plugin
         id: plugin-cache
@@ -428,8 +436,9 @@ jobs:
           path: ${{ runner.temp }}/iceberg-kafka-connect
           key: iceberg-kafka-connect-${{ env.ICEBERG_SINK_VERSION }}-${{ env.ICEBERG_SINK_SHA1 }}
 
-      # Two stacks, one after the other: the OAuth2 module adds a second
-      # bring-up (Keycloak included) and its own warm-up commit rounds.
+      # Three stacks, one after the other: the OAuth2 module adds a second
+      # bring-up (Keycloak included) and its own warm-up commit rounds, the
+      # local publish module a third, small one.
       - name: Run the Lakekeeper + Kafka Connect live tests
         timeout-minutes: 45
         env:
@@ -440,11 +449,13 @@ jobs:
           # up (a timeout kill).
           FLUID_LK_PROJECT: fluid-lk-ci
           FLUID_LK_AUTH_PROJECT: fluid-lk-auth-ci
+          FLUID_LK_LOCAL_PROJECT: fluid-lk-local-ci
           FLUID_LK_LOG_DIR: ${{ runner.temp }}/lakekeeper-logs
         run: |
           python -m pytest -v -m emulated_heavy \
             tests/integration/test_lakekeeper_kafka_connect_live.py \
             tests/integration/test_lakekeeper_oauth_live.py \
+            tests/integration/test_local_iceberg_lakekeeper_live.py \
             --junitxml=lakekeeper.xml
 
       # pytest exits 0 on an all-skipped run. This does not.
@@ -453,7 +464,8 @@ jobs:
         run: |
           python scripts/ci/assert_lane_coverage.py lakekeeper.xml \
             --require "Lakekeeper + Kafka Connect=tests/integration/test_lakekeeper_kafka_connect_live.py" \
-            --require "Lakekeeper OAuth2 (Keycloak) catalogAuth=tests/integration/test_lakekeeper_oauth_live.py"
+            --require "Lakekeeper OAuth2 (Keycloak) catalogAuth=tests/integration/test_lakekeeper_oauth_live.py" \
+            --require "Local Iceberg publish=tests/integration/test_local_iceberg_lakekeeper_live.py"
 
       # Saved whether or not the tests passed: the download does not depend on
       # them. Only a verified install is saved; the test's one-shot writes the
@@ -483,7 +495,7 @@ jobs:
           LOG_DIR: ${{ runner.temp }}/lakekeeper-logs
         run: |
           mkdir -p "$LOG_DIR"
-          for project in fluid-lk-ci fluid-lk-auth-ci; do
+          for project in fluid-lk-ci fluid-lk-auth-ci fluid-lk-local-ci; do
             docker compose -p "$project" logs --no-color --tail=500 \
               > "$LOG_DIR/$project-left-behind.log" 2>&1 || true
           done
@@ -502,7 +514,7 @@ jobs:
       - name: Tear down a stack left behind
         if: always()
         run: |
-          for project in fluid-lk-ci fluid-lk-auth-ci; do
+          for project in fluid-lk-ci fluid-lk-auth-ci fluid-lk-local-ci; do
             docker compose -p "$project" down -v --remove-orphans || true
           done
 
