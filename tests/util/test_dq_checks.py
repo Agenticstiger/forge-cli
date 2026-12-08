@@ -114,10 +114,13 @@ class TestTypes:
             "r_completeness__antenna_count",
         ]
 
-    def test_uniqueness_on_several_columns_is_refused(self):
-        assert "one uniqueness rule per column" in _refused(
-            _rule("uniqueness", "tenancy_id,site_id")
-        )
+    def test_uniqueness_on_several_columns_is_one_composite_key(self):
+        # Was refused ("one uniqueness rule per column"): a list is the combination now.
+        check = _one(_rule("uniqueness", "tenancy_id,site_id"))
+        assert (check.kind, check.column, check.key) == ("unique", None, ("tenancy_id", "site_id"))
+
+    def test_a_key_naming_a_column_twice_is_refused(self):
+        assert "twice" in _refused(_rule("uniqueness", "tenancy_id,Tenancy_ID"))
 
     def test_valid_values_reads_the_columns_enum_split_on_pipes(self):
         check = _one(_rule("valid_values", "tenant_operator"))

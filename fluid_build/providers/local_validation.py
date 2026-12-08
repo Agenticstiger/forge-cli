@@ -12,6 +12,7 @@ JSON, and DuckDB tables).
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -34,6 +35,13 @@ from fluid_build.providers.validation_provider import (
 from fluid_build.util.binding_paths import resolve_binding_path
 
 LOG = logging.getLogger("fluid.providers.local_validation")
+
+
+def _why(exc: BaseException) -> str:
+    """Why a path cannot be read, in words: the system's text for an OS error."""
+    if isinstance(exc, OSError) and exc.errno:
+        return os.strerror(exc.errno)
+    return str(exc)
 
 
 def _build_duckdb_table_ref(schema_name: str, table_name: str) -> str:
@@ -88,6 +96,8 @@ class LocalValidationProvider(ValidationProvider):
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self.base_dir = config.get("base_dir", ".")
+        #: The overlay this run reads the other products' contracts with (reference rules).
+        self.env = config.get("env")
         self._duckdb = None
 
     def _get_duckdb(self):
@@ -359,6 +369,78 @@ class LocalValidationProvider(ValidationProvider):
                 )
         return fields
 
+    def _with_references(
+        self, allow: DuckDBAllowlist, resource_spec: Dict[str, Any], rules: List[Dict[str, Any]]
+    ):
+        """``(allow, resolve_reference)``: the files the reference rules read, granted.
+
+        A ``valid_values`` column that declares ``labels.references: <product>.<column>`` is
+        checked against that product's file (``build_runners._reference_files``). The file is
+        read by the rules' SQL, so it is granted here, before the connection locks its
+        configuration, one file per reference and only inside the directories the contract may
+        declare files in (``DuckDBAllowlist.with_declared``: its own directory, its workspace
+        and the operator's ``FLUID_DUCKDB_ALLOWED_DIRS``). A reference that cannot be resolved,
+        or whose file is outside them or does not exist yet, leaves its rule "not executed"
+        with the reason, never passed.
+        """
+        from fluid_build.providers._duckdb_sandbox import (
+            DuckDBSandboxError,
+            broad_root_reason,
+            workspace_grant,
+        )
+        from fluid_build.providers.quality_engine import rule_references
+        from fluid_build.util.upstream_discovery import collect_search_roots
+
+        wanted = rule_references(rules, expose_columns(resource_spec))
+        if not wanted:
+            return allow, None
+        from fluid_build.build_runners._reference_files import (
+            open_workspace,
+            require_present,
+            resolve_reference_file,
+        )
+
+        contract_dir = Path(self.base_dir).resolve()
+        grant = workspace_grant(contract_dir)
+        # As the local provider confines its own declarations: the contract's directory unless
+        # it is a broad one ($HOME, a temp directory), and the vetted workspace with its roots.
+        anchor = None if broad_root_reason(contract_dir) else contract_dir
+        within = [anchor, grant.granted, *collect_search_roots(grant.granted)]
+        workspace = open_workspace(contract_dir)
+        found: Dict[Any, Any] = {}
+        refused: Dict[Any, str] = {}
+        for product, column in wanted:
+            try:
+                ref = resolve_reference_file(workspace, product, column, env=self.env, logger=LOG)
+            except LookupError as exc:
+                refused[(product, column)] = str(exc)
+                continue
+            try:
+                granted = allow.with_declared(ref.path, within=within)
+            except DuckDBSandboxError as exc:
+                refused[(product, column)] = exc.what
+                continue
+            except (OSError, ValueError) as exc:
+                # A path the file system cannot resolve (a NUL in it, a name too long).
+                refused[(product, column)] = f"{ref.path!r} cannot be read ({_why(exc)})"
+                continue
+            try:
+                # Only now that the path is inside the roots: a path outside them is not asked about.
+                require_present(ref)
+            except LookupError as exc:
+                refused[(product, column)] = str(exc)
+                continue
+            allow = granted
+            found[(product, column)] = ref
+
+        def resolve(product: str, column: str) -> str:
+            key = (product, column)
+            if key in refused:
+                raise LookupError(refused[key])
+            return found[key].table_ref
+
+        return allow, resolve
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
@@ -422,7 +504,8 @@ class LocalValidationProvider(ValidationProvider):
                         path="exposes[].binding.location",
                     )
                 ]
-            conn = self._connect(abs_path, allow=DuckDBAllowlist.none(), read_only=True)
+            allow, resolver = self._with_references(DuckDBAllowlist.none(), resource_spec, rules)
+            conn = self._connect(abs_path, allow=allow, read_only=True)
             try:
 
                 def _exec(sql):
@@ -434,6 +517,7 @@ class LocalValidationProvider(ValidationProvider):
                     execute_fn=_exec,
                     dialect="ansi",
                     columns=expose_columns(resource_spec),
+                    resolve_reference=resolver,
                 )
                 return quality_results_to_issues(results)
             finally:
@@ -456,7 +540,10 @@ class LocalValidationProvider(ValidationProvider):
             ]
         table_ref = "{fn}({p})".format(fn=read_fn, p=quote_ansi_string_literal(abs_path))
         # The rules are contract input: they reach the file they check, no other.
-        conn = self._connect(allow=DuckDBAllowlist.none().with_paths(abs_path))
+        allow, resolver = self._with_references(
+            DuckDBAllowlist.none().with_paths(abs_path), resource_spec, rules
+        )
+        conn = self._connect(allow=allow)
         try:
 
             def _exec(sql):
@@ -468,6 +555,7 @@ class LocalValidationProvider(ValidationProvider):
                 execute_fn=_exec,
                 dialect="ansi",
                 columns=expose_columns(resource_spec),
+                resolve_reference=resolver,
             )
             return quality_results_to_issues(results)
         finally:

@@ -107,6 +107,9 @@ class DbtTests:
     yaml: str
     uses_fluid_rule: bool
     skipped: List[Any] = field(default_factory=list)
+    #: Whether it calls ``fluid_unique_combination`` (a uniqueness rule over several columns),
+    #: the forge-owned test whose macro the project must carry.
+    uses_unique_combination: bool = False
 
 
 def render_dbt_tests(contract: Mapping[str, Any], *, tests_key: str | None = None) -> str:
@@ -175,7 +178,13 @@ def render_project_tests(contract: Mapping[str, Any], *, tests_key: str | None =
         "# Generated from fluid contract — do not edit between the sentinels.\n"
         f"{body}"
     )
-    return DbtTests(text, any(rule_tests.values()), skipped)
+    combo = any(
+        _tm.UNIQUE_COMBINATION_TEST_NAME in test
+        for model in models
+        for test in model.get(resolved_tests_key) or []
+        if isinstance(test, Mapping)
+    )
+    return DbtTests(text, any(rule_tests.values()), skipped, combo)
 
 
 def _rule_tests(contract: Mapping[str, Any]) -> tuple[dict[str, list[Any]], list[Any]]:

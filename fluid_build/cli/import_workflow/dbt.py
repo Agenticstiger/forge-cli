@@ -508,7 +508,7 @@ def _cross_product_consumes(
             )
             continue
         sibling = bucket_product_id[uid_to_bucket[uid]]
-        expose_id = _safe_identifier(name)
+        expose_id = _expose_id(node, name)
         if (sibling, expose_id) in seen:
             continue
         seen.add((sibling, expose_id))
@@ -587,6 +587,18 @@ def _product_layer(layers_present: set[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _expose_id(node: Dict[str, Any], name: str) -> str:
+    """A model's expose id: its name, with ``_v<version>`` when dbt versions the model.
+
+    The versions of one dbt model (``model.shop.orders.v1``, ``.v2``) all carry the name
+    ``orders``, and one expose id names one output: the same id twice fails ``fluid validate``.
+    """
+    version = node.get("version")
+    if version is None or str(version).strip() == "":
+        return _safe_identifier(name)
+    return _safe_identifier(f"{name}_v{version}")
+
+
 def _build_expose(
     uid: str,
     node: Dict[str, Any],
@@ -598,7 +610,7 @@ def _build_expose(
     report: ImportReport,
 ) -> Dict[str, Any]:
     name = str(node.get("name") or uid.rsplit(".", 1)[-1])
-    expose_id = _safe_identifier(name)
+    expose_id = _expose_id(node, name)
     kind = "view" if materialized == "view" else "table"
 
     columns = _build_columns(uid, node, catalog, tests, report)

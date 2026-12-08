@@ -98,7 +98,8 @@ def test_a_selector_in_another_case_finds_its_column():
         ({"id": "x", "type": "completeness"}, "selects no column"),
         ({"id": "x", "type": "completeness", "selector": "*"}, "selects no column"),
         ({"id": "x", "type": "completeness", "selector": "nope"}, "'nope'"),
-        ({"id": "x", "type": "uniqueness", "selector": "a, b"}, "one column"),
+        # "a, b" is a composite key now (tests/test_composite_uniqueness.py); a repeat is not.
+        ({"id": "x", "type": "uniqueness", "selector": "a, a"}, "twice"),
     ],
 )
 def test_a_rule_without_its_columns_is_not_exported_object_level(rule, needle, caplog):

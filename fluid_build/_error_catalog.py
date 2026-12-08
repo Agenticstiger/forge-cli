@@ -1543,6 +1543,27 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_duplicate_build_id": (
+        [
+            "Give each build its own id: rename the later build the message names (the id "
+            + "names the build's run state, its result table and its schedule task)",
+        ],
+        "validate",
+    ),
+    "contract_duplicate_expose_id": (
+        [
+            "Give each expose its own exposeId: rename the later expose the message names "
+            + "(the id names the expose's plan action and its output)",
+        ],
+        "validate",
+    ),
+    "contract_dq_rule_not_executed": (
+        [
+            "Fix what the message names so the rule runs: list each key column once and only "
+            + "columns the expose declares, and write one rule per column for a freshness rule",
+        ],
+        "validate",
+    ),
     "contract_composition_violation": (
         [
             "Consume only products of a type this product accepts: SDP takes none, ADP "
@@ -1860,6 +1881,12 @@ _EXAMPLES: Dict[str, str] = {
     "contract_product_type_inconsistent": _CLASSIFIED,
     "contract_duplicate_id": (
         "exposes:\n- exposeId: orders_raw\n  contract:\n    id: sales.orders_raw.orders_raw\n"
+    ),
+    "contract_duplicate_build_id": _BUILD,
+    "contract_duplicate_expose_id": _EXPOSE,
+    "contract_dq_rule_not_executed": (
+        "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"
+        "  selector: branch_id,loaned_at\n  severity: error\n"
     ),
     "contract_composition_violation": (
         "metadata:\n  productType: ADP\n  layer: Silver\n"

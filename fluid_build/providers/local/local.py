@@ -841,6 +841,9 @@ class LocalProvider(BaseProvider):
                     extras={"buildId": str(build_id)},
                 )
 
+        # Written here, so an Iceberg table is refused here (not before the decisions above: a
+        # build another runner owns lands nothing through this provider).
+        self._refuse_iceberg(exposes)
         return [{"op": "sql", "sql": sql_text, "inputs": inputs_spec, "outputs": output_paths}]
 
     def _derive_stage_actions(
@@ -865,6 +868,7 @@ class LocalProvider(BaseProvider):
         # other builds, which the mini-contract does not carry.
         stages = validate_stage_build(contract, build, whole_contract=not prevalidated)
         exposes = build_output_exposes(contract, build)
+        self._refuse_iceberg(exposes)
         by_table: Dict[str, List[Dict[str, Any]]] = {}
         for expose in exposes:
             by_table.setdefault(str(get_expose_id(expose)), []).append(expose)
@@ -904,6 +908,22 @@ class LocalProvider(BaseProvider):
                     }
                 )
         return actions
+
+    @staticmethod
+    def _refuse_iceberg(exposes: List[Dict[str, Any]]) -> None:
+        """Refuse an expose this provider is about to write as a plain file though it names
+        an Iceberg table (``util.binding_paths.asks_local_provider_for_iceberg``)."""
+        from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+        from .planner import local_iceberg_plan_error
+
+        found = [
+            (position, expose)
+            for position, expose in enumerate(exposes)
+            if asks_local_provider_for_iceberg(expose.get("binding"))
+        ]
+        if found:
+            raise local_iceberg_plan_error(found)
 
     @staticmethod
     def _param_inputs_spec(props: Dict[str, Any]) -> List[Any]:

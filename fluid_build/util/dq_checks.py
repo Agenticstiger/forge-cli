@@ -14,8 +14,10 @@ How each rule type reads:
 
 * ``completeness``: ``not_null`` on each selected column. ``selector`` may list several,
   comma-separated; each gets its own check.
-* ``uniqueness``: ``unique`` on the one selected column. A list is refused: it could mean each
-  column or their combination, and ``fluid test`` reads one column too.
+* ``uniqueness``: ``unique`` on the one selected column. A list is one key, as ``fluid test``
+  reads it: the combination of the columns must be unique, and a row with a NULL in any of them
+  is not counted. It is one check with ``column`` unset and ``key`` set. A column named twice or
+  one the schema does not declare is refused.
 * ``valid_values``: a valid value of each selected column is what ``fluid test`` takes it
   to be (``providers/quality_engine.py::value_domain``): the values the rule itself lists
   (``"<column> valid values: A, B."`` in its description), or else every declaration the
@@ -106,6 +108,9 @@ class DqCheck:
     #: ``error`` or ``warn`` (:data:`SEVERITIES`).
     severity: str
     column: Optional[str] = None
+    #: ``unique`` over a list of columns: the columns whose combination is the key (``column``
+    #: is then ``None``). Empty for a check of one column.
+    key: Tuple[str, ...] = ()
     #: ``(operator, threshold)``: the share of rows that must pass. ``None``: every row.
     share: Optional[Tuple[str, float]] = None
     #: ``accepted_values``: the allowed values, as text.
@@ -260,6 +265,8 @@ def _declared(column: Mapping[str, Any], kind: str) -> Optional[str]:
 def describe(check: DqCheck) -> str:
     """What ``check`` asserts, in a few words, for a report."""
     column = f" {check.column}" if check.column else ""
+    if check.key:
+        column = f" ({', '.join(check.key)})"
     if check.share is not None:
         return f"{check.rule_type}{column} (share {check.share[0]} {_number(check.share[1])})"
     return f"{check.rule_type}{column}"
@@ -364,16 +371,31 @@ class _Rule:
         return [{"kind": "not_null", "column": c, "share": share} for c in columns]
 
     def _uniqueness(self) -> List[Dict[str, Any]]:
+        from fluid_build.providers.quality_engine import (
+            UniquenessKeyError,
+            is_column_list,
+            uniqueness_key,
+        )
+
+        raw = self.rule.get("selector")
+        if isinstance(raw, str) and is_column_list(raw):
+            share = self._share()
+            try:
+                listed = uniqueness_key(raw, list(self.columns.values()))
+            except UniquenessKeyError as exc:
+                self.refuse(exc.problem, f"{exc.fix}.")
+                return []
+            key = [self._column(name) for name in listed]
+            if None in key:
+                self.refuse(
+                    f"selects {listed[key.index(None)]!r}, which exposes[].contract.schema "
+                    "does not declare",
+                    "Name columns of the expose's schema, or declare the column there.",
+                )
+                return []
+            return [{"kind": "unique", "key": tuple(str(c) for c in key), "share": share}]
         columns = self._selected(required=True)
         share = self._share()
-        if len(columns) > 1:
-            self.refuse(
-                f"selects {len(columns)} columns ({', '.join(columns)}); a uniqueness rule checks "
-                "one column, as fluid test reads it, and a list could mean each column or their "
-                "combination",
-                "Write one uniqueness rule per column.",
-            )
-            return []
         return [{"kind": "unique", "column": c, "share": share} for c in columns]
 
     def _valid_values(self) -> List[Dict[str, Any]]:

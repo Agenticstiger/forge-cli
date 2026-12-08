@@ -158,6 +158,16 @@ class DbtEngine(TransformationEngine):
                 emitted_models=_emitted_model_names,
             )
             files.update(schema_files)
+            # A uniqueness rule over several columns is a forge-owned generic test: the
+            # project carries its macro (dbt loads a generic test only from a macro path).
+            from ._test_mapping import (
+                UNIQUE_COMBINATION_MACRO,
+                UNIQUE_COMBINATION_MACRO_FILE,
+                UNIQUE_COMBINATION_TEST_NAME,
+            )
+
+            if any(UNIQUE_COMBINATION_TEST_NAME in text for text in schema_files.values()):
+                files[f"macros/{UNIQUE_COMBINATION_MACRO_FILE}"] = UNIQUE_COMBINATION_MACRO
         elif mesh_hub:
             # DV2 / dimensional techniques own schema.yml themselves.
             # dependencies.yml is orthogonal to schema.yml, so we still

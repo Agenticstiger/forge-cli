@@ -83,8 +83,9 @@ def test_multi_column_completeness_is_one_check_per_column_and_mapped():
     assert result.mapped == ["e1.c"] and result.unmapped == []
 
 
-def test_multi_column_uniqueness_is_unmapped():
+def test_multi_column_uniqueness_with_an_undeclared_column_is_unmapped():
+    # A list is one key now (``duplicate_count(a, b)``); columns the schema lacks are refused.
     result, checks = render([{"id": "u", "type": "uniqueness", "selector": "a,b"}])
     assert checks == [] and result.mapped == []
     (rule,) = result.unmapped
-    assert "takes one column" in rule.reason
+    assert "does not declare" in rule.reason
