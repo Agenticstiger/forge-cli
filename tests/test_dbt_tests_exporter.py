@@ -314,7 +314,7 @@ def test_table_scoped_freshness_without_a_temporal_column_fails_loud():
     contract = _table_freshness_contract([{"name": "id", "type": "NUMBER"}])
     doc = _parse(render_dbt_tests(contract))
     model = doc["models"][0]
-    assert "fluid_freshness_check" in model["tests"]
+    assert "fluid_freshness_check_rows_fresh" in model["tests"]
     assert not any(isinstance(t, dict) and "dbt_utils.recency" in t for t in model["tests"])
 
 
@@ -675,7 +675,7 @@ def test_a_multi_column_anomaly_rule_is_a_model_level_sentinel():
     by_column, model_tests = partition_rules(
         [_bound_rule("anomaly_detection", "a,b")], schema_cols=_BOUND_SCHEMA
     )
-    assert "fluid_anomaly_detection_columns" in model_tests
+    assert "fluid_anomaly_detection_columns_r" in model_tests
     assert "a,b" not in by_column
     assert by_column == {}
 
@@ -684,7 +684,7 @@ def test_an_accuracy_rule_over_a_text_column_is_a_model_level_sentinel():
     by_column, model_tests = partition_rules(
         [_bound_rule("accuracy", "zone")], schema_cols=_BOUND_SCHEMA
     )
-    assert "fluid_accuracy_columns" in model_tests
+    assert "fluid_accuracy_columns_r" in model_tests
     assert by_column == {}
 
 
@@ -696,7 +696,7 @@ def test_a_hostile_part_of_an_accuracy_list_is_a_sentinel_never_a_column(hostile
     by_column, model_tests = partition_rules(
         [_bound_rule("accuracy", f"a,{hostile}")], schema_cols=_BOUND_SCHEMA
     )
-    assert "fluid_accuracy_columns" in model_tests
+    assert "fluid_accuracy_columns_r" in model_tests
     assert hostile not in by_column
     assert by_column == {}
 
