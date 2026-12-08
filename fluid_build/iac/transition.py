@@ -417,8 +417,9 @@ def state_rm_commands(
 
     ``-chdir`` is included when a workdir is known so the command runs
     against the right per-contract state without the operator having to
-    find it (``fluid`` keeps it under ``.fluid/iac/<provider>/<id>/``,
-    which is not where an operator's shell is).
+    find it (``fluid`` keeps it under ``.fluid/iac/<provider>/<id>/``, and
+    under ``<id>/<env>/`` for a run that names an environment, which is not where an
+    operator's shell is).
     """
     chdir = f" -chdir={shlex.quote(workdir)}" if workdir else ""
     return tuple(

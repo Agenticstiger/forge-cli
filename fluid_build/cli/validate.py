@@ -381,26 +381,8 @@ def run(args, logger: logging.Logger) -> int:
         if args.show_schema:
             _show_schema_info(target_version, schema_manager, args, logger)
 
-        # Run plugin-supplied extension validators (entry-point group
-        # ``fluid_build.extension_validators``). Each plugin claims a
-        # sub-key of ``contract.extensions`` and validates its own shape
-        # there. Errors get appended to the validation result as if they
-        # had been emitted by the core schema validator.
-        _run_extension_validators(contract, validation_result, logger, locate=locate)
-
-        # Run plugin-supplied contract validators (entry-point group
-        # ``fluid_build.validators`` — the fluid_sdk ``Validator`` role). Each
-        # plugin inspects the whole contract and emits findings; error/critical
-        # findings fail validation, warnings surface as warnings.
-        _run_role_validators(contract, validation_result, logger)
-
-        # The alert routes that need plugins: a package's route kind, and the org packs'
-        # default routes, which the contract's DAGs take unless alerts.defaults is false.
-        _check_alert_plugins(contract, validation_result, logger)
-
-        # The maintenance actions a package ships (fluid_build.maintenance_actions): each
-        # kind loaded and its statements checked, as fluid plan compiles them.
-        _check_maintenance_plugins(contract, validation_result, logger)
+        # The checks of installed packages, appended as if the core had found them.
+        _run_plugin_checks(contract, validation_result, logger, locate=locate)
 
         # Log metrics
         duration = time.time() - start_time
@@ -2495,6 +2477,31 @@ def _run_role_validators(
             logger.debug("validator info finding: %s", msg)
 
 
+def _run_plugin_checks(
+    contract: Dict[str, Any],
+    validation_result: ValidationResult,
+    logger: logging.Logger,
+    locate: Optional[Callable[..., Optional[str]]] = None,
+) -> None:
+    """The findings of installed packages, for both reports of ``fluid validate``: a contract
+    file's and a bundle's. A check added here reaches both.
+    """
+    # Plugin-supplied extension validators (entry-point group
+    # ``fluid_build.extension_validators``). Each plugin claims a sub-key of
+    # ``contract.extensions`` and validates its own shape there.
+    _run_extension_validators(contract, validation_result, logger, locate=locate)
+    # Plugin-supplied contract validators (entry-point group ``fluid_build.validators``,
+    # the fluid_sdk ``Validator`` role): error/critical findings fail validation,
+    # warnings surface as warnings.
+    _run_role_validators(contract, validation_result, logger)
+    # The alert routes that need plugins: a package's route kind, and the org packs'
+    # default routes, which the contract's DAGs take unless alerts.defaults is false.
+    _check_alert_plugins(contract, validation_result, logger)
+    # The maintenance actions a package ships (fluid_build.maintenance_actions): each
+    # kind loaded and its statements checked, as fluid plan compiles them.
+    _check_maintenance_plugins(contract, validation_result, logger)
+
+
 def _output_results(
     result: ValidationResult,
     args,
@@ -2945,10 +2952,7 @@ def _run_rules_into(
     rule_args = SimpleNamespace(quiet=True, verbose=False, strict=False, contract=None, env=None)
     _run_contract_rules(contract, version, result, rule_args, log)
     if plugins:
-        _run_extension_validators(contract, result, log)
-        _run_role_validators(contract, result, log)
-        _check_alert_plugins(contract, result, log)
-        _check_maintenance_plugins(contract, result, log)
+        _run_plugin_checks(contract, result, log)
     result.is_valid = result.is_valid and not result.errors
 
 
@@ -3090,16 +3094,20 @@ def _run_bundle_validation(
         report.issues.insert(0, env_issue)
         report.status = "fail"
 
-    # The overlay warnings ``fluid bundle --env`` recorded, then the
-    # contract-level rules (sovereignty, agent policy, binding prerequisites,
-    # packaging, semantics, composition, plugin validators) on the resolved
-    # contract the bundle carries — what the contract path reports.
+    # The overlay warnings ``fluid bundle --env`` recorded, then every
+    # contract-level check the contract path runs, on the resolved contract the
+    # bundle carries (:func:`_bundle_contract_rule_issues`).
     # Skipped when the MANIFEST gate already failed: there is no trustworthy
     # contract to run them on, and the tamper finding is the answer.
     manifest_ok = not any(i.code == "MANIFEST-TAMPER" for i in report.issues)
     if manifest_ok and not (fail_fast and report.status == "fail"):
+        schema_valid = not any(i.validator == "json-schema" for i in report.issues)
         report.issues.extend(_bundle_overlay_issues(tgz_path))
-        report.issues.extend(_bundle_contract_rule_issues(tgz_path, args, schema_manager, logger))
+        report.issues.extend(
+            _bundle_contract_rule_issues(
+                tgz_path, args, schema_manager, logger, schema_valid=schema_valid
+            )
+        )
         has_error = any(i.severity == "error" for i in report.issues)
         has_warning = any(i.severity == "warning" for i in report.issues)
         report.status = "fail" if has_error or (strict and has_warning) else "pass"
@@ -3255,8 +3263,17 @@ def _bundle_contract_rule_issues(
     args: argparse.Namespace,
     schema_manager: FluidSchemaManager,
     logger: logging.Logger,
+    *,
+    schema_valid: bool,
 ) -> list:
-    """Run :func:`_run_contract_rules` + plugin validators on a bundle's contract.
+    """Run every contract-level check of the contract path on a bundle's contract.
+
+    In its order: the pre-0.7 refusal and the ``--min-version`` /
+    ``--max-version`` gates, the whole-contract checks
+    (:meth:`FluidSchemaManager.check_whole_contract`; ``schema_valid`` is the
+    verdict of the bundle's own JSON Schema step), :func:`_run_contract_rules`
+    and :func:`_run_plugin_checks`. A check added to one of those reaches both
+    paths.
 
     Returns ``ValidationIssue`` rows (validator ``contract``) for the bundle
     report. The rules that consult the filesystem (composition's workspace
@@ -3269,15 +3286,15 @@ def _bundle_contract_rule_issues(
 
     import fluid_build.cli.validate as _self
     from fluid_build._contract_loader import (
+        _as_loaded,
         _load_contract_from_bundle,
-        _normalize_contract_aliases,
         source_contract_path,
     )
     from fluid_build.forge.core.bundle import read_bundle_source
     from fluid_build.forge.core.validators import ValidationIssue
 
     try:
-        contract = _normalize_contract_aliases(_load_contract_from_bundle(str(tgz_path), logger))
+        contract = _as_loaded(_load_contract_from_bundle(str(tgz_path), logger))
     except CLIError as exc:
         return [
             ValidationIssue(
@@ -3289,8 +3306,18 @@ def _bundle_contract_rule_issues(
             )
         ]
 
+    result = _self.ValidationResult(is_valid=True)
+    try:
+        _reject_pre_07_contract(contract)
+    except CLIError as exc:
+        # The contract path stops here too. A row, not a raise, so ``--report`` records it.
+        message = str(exc.context["message"])
+        result.add_error(message, event=exc.event, pointer="/fluidVersion")
+        return _bundle_rows(result)
     target_version, _auto = _determine_target_version(contract, args, schema_manager, logger)
-    result = _self.ValidationResult(is_valid=True, schema_version=target_version)
+    # Raises as on the contract path: the same message and exit code.
+    _validate_version_constraints(target_version, args, logger)
+    result.schema_version = target_version
 
     rule_args = _copy.copy(args)
     source_contract = source_contract_path(tgz_path)
@@ -3301,13 +3328,17 @@ def _bundle_contract_rule_issues(
     rule_args.contract = str(source_contract) if source_contract is not None else None
     rule_args.env = source.get("env") if source_contract is not None else None
 
+    # What the contract path gets from ``validate_contract`` beyond the JSON Schema.
+    schema_manager.check_whole_contract(contract, result, schema_valid=schema_valid)
     _run_contract_rules(contract, target_version, result, rule_args, logger)
-    _run_extension_validators(contract, result, logger)
-    _run_role_validators(contract, result, logger)
-    _check_alert_plugins(contract, result, logger)
-    _check_maintenance_plugins(contract, result, logger)
+    _run_plugin_checks(contract, result, logger)
+    return _bundle_rows(result)
 
+
+def _bundle_rows(result: ValidationResult) -> list:
+    """``result``'s findings as rows of a bundle report."""
     from fluid_build._validation_issues import build_issues
+    from fluid_build.forge.core.validators import ValidationIssue
 
     # A note is the report's info: counted and listed, never failed on by --strict.
     # build_issues lists the same findings in the same order (errors, warnings, notes),

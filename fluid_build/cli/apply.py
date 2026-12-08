@@ -909,6 +909,16 @@ def register(subparsers: argparse._SubParsersAction):
         default=False,
         help=argparse.SUPPRESS,
     )
+    # Once per environment, when state kept before environments had a location of their own
+    # exists and this run's own location holds none: which environment owns the old state
+    # (iac/state_migration.py). Hidden for the same reason; the state_env_owner_unknown
+    # error that needs it names it.
+    advanced_group.add_argument(
+        "--state-owner-env",
+        metavar="ENV",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
 
     p.set_defaults(cmd=COMMAND, func=run)
 

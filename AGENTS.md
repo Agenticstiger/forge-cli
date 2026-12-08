@@ -27,7 +27,7 @@ Every contract is delivered through an 11-stage pipeline. Each stage is a hard g
 | # | Command | What it does |
 |---|---|---|
 | 1 | `fluid bundle contract.fluid.yaml --format tgz` | Deterministic tgz + `MANIFEST.json` (SHA-256 merkle root). Root of trust for every downstream stage. |
-| 2 | `fluid validate <bundle.tgz>` | Extension-routed: schema (JSON-Schema) + sqlglot (embedded SQL) + openapi-spec-validator (OpenAPI ports). |
+| 2 | `fluid validate <bundle.tgz>` | Extension-routed: schema (JSON-Schema) + sqlglot (embedded SQL) + openapi-spec-validator (OpenAPI ports), then every contract-level check `fluid validate <contract>` runs, on the resolved contract (`cli/validate.py::_bundle_contract_rule_issues`; a note is an `info` row). A new check goes into `FluidSchemaManager.check_whole_contract`, `_run_contract_rules` or `_run_plugin_checks`: anywhere else it does not reach a bundle. `tests/test_bundle_validate_parity.py` reads the source of both paths and fails on a check call or a finding added to the file path alone. |
 | 3 | `fluid generate artifacts <bundle.tgz>` | Fanout: ODCS + **Bitol ODPS v1.0.0 (default)** + LF/ODPI ODPS v4.1 (opt-in) + schedule DAGs + policy bindings. Writes a unified MANIFEST. (`--emit opds` accepted as a deprecated letter-swap alias of `--emit odps`.) |
 | 4 | `fluid validate-artifacts dist/artifacts/` | Re-verifies SHA-256 + per-format schema validators. OPA `conftest` integration for policy tests. |
 | 5 | `fluid diff --exit-on-drift --env <env>` | Compares live warehouse schema against contract and, for a cloud contract whose apply state is reachable (same workdir/`FLUID_STATE_BACKEND` as apply), refreshes that OpenTofu state: a resource changed outside the apply is drift, what the next apply will change is pending. Hard gate — no plan against an unknown baseline. |
@@ -854,7 +854,8 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   `fluid validate` reports (`contract_dq_rule_not_executed`) a rule the native engine cannot
   run: a warning for `error` and `critical` severity, a note for `warn` and `info`, so
   `--strict` and `fluid ship` stop on the finding only for a rule that must block (the Databricks
-  dbt job and Lakeflow refuse a rule they cannot lower whatever its severity). An `accuracy` or
+  dbt job and Lakeflow refuse a rule they cannot lower whatever its severity). A bundle's report
+  lists the same finding, as every contract check (see stage 2 above). An `accuracy` or
   `anomaly_detection` rule is a numeric bound (`quality_engine.bound_rule_columns`, one reading
   for the engine, validate, SodaCL, the dbt tests and the Databricks checks): an
   `anomaly_detection` column list (a sequence needs an order column the contract cannot declare),
@@ -863,7 +864,8 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   "not executed" as a whole (`passed=False`, `actual="not executed"`, at the rule's severity)
   instead of failing a comparison that never made sense; an unknown or undeclared type is left to
   the data. SodaCL leaves such a rule unmapped (`--engine soda` exits 1), the dbt tests split an
-  accuracy list per column and write a model-level `fluid_*_columns` sentinel for a refused rule,
+  accuracy list per column and write a model-level sentinel per refused rule,
+  `fluid_<kind>_<rule id>` (`_named_after`: two sentinels of one name make dbt refuse the project),
   and `dq_checks` refuses it (an `anomaly_detection` rule stays refused as needing history, so a
   monitored expose still skips it). The SodaCL exporter renders the same reading (a
   reference or a strict bound stays unmapped); the dbt test mapping
@@ -880,6 +882,42 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   half-written. Databricks schemas are never served from the validation cache.
   The dashboard (`cli/_test_dashboard_databricks.py`) is found by its workspace path, created,
   PATCHed only when its definition differs, and published without embedded credentials.
+
+## OpenTofu state per environment (2026-12-08)
+
+`fluid apply --env <env>` keeps its state apart from every other environment of the contract:
+the workdir is `.fluid/iac/<provider>/<id>/<env>/` and the default remote key
+`fluid/<id>/<provider>/<env>/terraform.tfstate` (`iac/backend.py::state_env`, `default_state_key`,
+`cli/_apply_opentofu_engine.py::_state_env`, `resolve_state_target`). Rules that took reading several
+files to learn:
+
+- **No env, no segment.** A run without `--env` keeps today's workdir and key byte for byte, and the
+  environment never joins an explicit key or the shared legacy key (as the provider never does).
+  `_applied_env` stays tolerant (it feeds the run report and the credential scope); `_state_env`
+  is the strict twin (`--env`, else the bundle's, else the applied `plan.json`'s own
+  `contract_metadata.env`), and what it cannot read refuses.
+- **Ownership is asked, never guessed.** State does not record which environment wrote it, so an
+  environment with an empty location and this provider's resources at the old location stops with
+  `state_env_owner_unknown`; `--state-owner-env` (hidden on `apply` and `plan`) answers once
+  (`iac/state_migration.py::reconcile_env_state`, the copy is the provider move's `_move_state`).
+  Never put it in a pipeline. A lookup that cannot read a path asks or refuses, never "no state".
+  A "leave" answer is kept at the environment's own location as a state holding only an output
+  (`fluid_state_owner`, written by `tofu`; `_record_answer`), so `fluid plan --tofu` answers
+  without deploying; that write is applied only if its plan changes no resource (a concurrent
+  apply would otherwise be destroyed); a state without resources is never "current". A GCS backend writes an empty
+  state just by reading a prefix, so an empty one there never ends the search.
+- **The scratch directories of the move carry the run's `terraform.encryption` block**, so an
+  encrypted state is copied encrypted and a plaintext one is never copied under an encryption
+  setting. The older provider-key move does not (a follow-up).
+- **Lineage is proof, object ids are evidence.** A local copy keeps the lineage, so a sibling
+  with it means the environment starts empty and a second claim is refused (`same_lineage`). A
+  remote copy gets a fresh lineage (OpenTofu writes it into an empty key), and many ids are
+  names, so a sibling holding every object of the old state (`shared_objects`) is only named in
+  the question: the operator decides, never the code. Messages name environments, locations and
+  counts, never ids or attribute values.
+- Pins: `tests/iac/test_state_env_key.py`, `test_state_env_owner.py`, `test_state_env_owner_encrypted.py`,
+  `test_state_env_owner_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and Databricks
+  lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
 
 ## Links
 

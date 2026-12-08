@@ -306,7 +306,7 @@ def test_every_surface_refuses_a_bad_key_by_name(selector: str) -> None:
     if selector.startswith(",") or selector.endswith(","):
         assert "empty column name" in why
     _, model_tests = tm.partition_rules([rule], schema_cols=SCHEMA)
-    assert model_tests == ["fluid_uniqueness_key"]
+    assert model_tests == ["fluid_uniqueness_key_key_unique"]
     assert qe.rule_not_executed(rule, SCHEMA) is not None
 
 
@@ -603,4 +603,4 @@ def test_a_key_column_that_is_not_a_plain_identifier_is_refused_everywhere(name:
     assert "not a plain column name" in str(raised.value)
     assert qe.rule_not_executed(_rule(selector, severity="error")) is not None
     _, model_tests = tm.partition_rules([_rule(selector, severity="error")], schema_cols=[])
-    assert model_tests == ["fluid_uniqueness_key"]
+    assert model_tests == ["fluid_uniqueness_key_key_unique"]

@@ -47,22 +47,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     a column with no values (still "no data") reads as before.
   - **Upgrade notes.** (1) `fluid test`: a `warn` rule does not fail the run and an `error` or
     `critical` rule does, as when it failed on the comparison; an accuracy rule over numeric-looking
-    text or a boolean column no longer passes when it used to (every value met the bound); an `==` or
+    text or a boolean column no longer passes when it used to (every value met the bound), and neither
+    does a multi-column `anomaly_detection` rule over numeric columns, which passed when each
+    column's smallest value met the bound, so an `error` or `critical` one now fails; an `==` or
     `!=` bound over a column the schema does not declare stays with the warehouse, unless it
     refuses the comparison. (2) `fluid validate` reports each not-executed rule by its severity, these
     cases and the uniqueness and freshness cases of 0.46.0 alike: a warning for `error` and
-    `critical` (`--strict` and `fluid ship` stop), a note for `warn` and `info` (they do not, except on the Databricks path, see (5)). For a
-    `warn` or `info` rule that relaxes 0.46.0, where it was a warning, and a tool that reads
-    only the `warnings` of `fluid validate --format json` must read `notes` too. (3) `fluid test --engine
+    `critical` (`--strict` stops, on a contract file and on a bundle, so `fluid ship` stops at its
+    validate stage unless run with `--no-strict`), a note for `warn` and `info`, an `info` row in a
+    bundle's report (neither stops, except on the Databricks path, see (5)). For a `warn` or `info`
+    rule that relaxes 0.46.0, where validating the contract file warned, and a tool that reads only
+    the `warnings` of `fluid validate --format json` must read `notes` too. (3) `fluid test --engine
     soda`: a multi-column `anomaly_detection` rule, which was lowered to a minimum per column, and
     an `accuracy` rule over a declared non-numeric column are unmapped, and an unmapped rule exits
     1. (4) dbt: a multi-column `accuracy` selector is split per column (it was one test on a column
-    named `a,b`), and an `anomaly_detection` column list or an accuracy rule over a declared
-    non-numeric column is a failing `fluid_anomaly_detection_columns` or `fluid_accuracy_columns`
-    test. (5) Databricks dbt job and Lakeflow: an accuracy rule over a declared non-numeric column
+    named `a,b`), and an `anomaly_detection` column list, an accuracy rule over a declared
+    non-numeric column, or an accuracy list with a part that is not a plain column name (letters,
+    digits and underscores, not starting with a digit) is a failing `fluid_anomaly_detection_columns_<rule id>` or
+    `fluid_accuracy_columns_<rule id>` test. (5) Databricks dbt job and Lakeflow: an accuracy rule over a declared non-numeric column
     is refused with the fix, whatever its severity (these checks refuse every rule they cannot lower);
-    `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The result of a one-column `anomaly_detection` rule now reports
-    `rule_type: anomaly_detection` (it read `accuracy`).
+    `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The engine's result of a one-column `anomaly_detection` rule says
+    `rule_type: anomaly_detection` (it said `accuracy`). `fluid test` on Databricks records the
+    engine's result, so it shows the change; the other providers already reported the rule's type.
 
 - **`params.secretEnv` of a `scale`, `shift` or `permute` rule names only a `FLUID_DISTORTION_` variable.**
   The name must match `^FLUID_DISTORTION_[A-Z0-9_]{1,100}$`, as a keyring entry must start with
@@ -207,6 +213,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and cut like any text read from a receipt (a malformed actor is left out, with a note under
     `ignored`). `fluid runs status` shows it beside each receipt and deploy.
   - **Upgrade note.** Nothing changes unless an actor is given.
+
+### Fixed
+
+- **A bundle, and so `fluid ship`, is validated with every check the contract file is validated
+  with.** `fluid validate <bundle>.tgz`, which pipeline stage 2 and `fluid ship` run with
+  `--strict`, checked the bundle's JSON Schema and the contract rules, but not the rest of what
+  `fluid validate contract.fluid.yaml` checks. A bundle now reports, with the same text and code,
+  from the same code:
+  - data-quality rules that cannot run (`contract_dq_rule_not_executed`): a `warning` row for an
+    `error` or `critical` rule, an `info` row for a `warn` or `info` rule;
+  - a repeated `exposes[].exposeId` or `builds[].id`;
+  - nested column types the streaming model refuses, and the managed Flink lane's errors and
+    warnings;
+  - a pre-0.7 `fluidVersion`, and a `fluidVersion` with no schema (on a bundle without `--strict`,
+    only a warning before). `--min-version` and `--max-version`, ignored for a bundle until now,
+    apply to it too.
+  - A bundle is also read as a file is: the value aliases (`iceberg_table`, `pg`, `incremental`)
+    and the legacy `build:` key, by its JSON Schema step too. A bundle used to refuse aliased
+    values the contract file accepts.
+  - **This makes the 0.46.0 note true.** It said `fluid ship` and generated pipelines fail on its
+    uniqueness and freshness findings; until now they did not. They do now for an `error` or
+    `critical` rule (a `warn` or `info` rule is a note and fails nothing). The fix also covers the
+    bound rules above and the repeated ids that 0.46.0 made errors.
+  - **Upgrade notes.** `fluid validate <bundle>` and `fluid ship` stage 2 (validate) now refuse
+    what `fluid validate <contract>` refuses. (1) Errors that stage 2 passed and a later stage
+    stopped: a repeated `exposeId` (generate-artifacts) or `builds[].id` (plan), errors at validate
+    since 0.46.0, and a pre-0.7 `fluidVersion` whose schema forge could fetch, such as 0.5.7 (plan).
+    Fix the contract as the message says. (2) Warnings, which fail `--strict`, ship's default: an `error` or `critical` quality rule that cannot run (fix the rule,
+    or give it severity `warn` if it must not block; stage 2 passed such a contract before), and
+    the managed Flink lane's warnings. The one to expect is a managed Flink build that runs its own
+    SQL and is not listed in `FLUID_FLINK_CONTRACT_SQL_ALLOWLIST`: stage 2 now stops on it. Fix:
+    list it in that variable, set for the validate stage too and not only for apply, or run without
+    `--strict` (`fluid ship --no-strict`, or `VALIDATE_STRICT=false`), which lists warnings and
+    goes on. Errors stop either way. (3) A bundle's report (`--report`, `--format json`) gains
+    these rows, so a check that expects `issues` to be empty sees them.
+- **`fluid plan` and `fluid apply` of a bundle run a legacy `build:`.** Loading a bundle did not
+  read the singular `build:` key as `builds`, as loading the contract file does, so `fluid ship` of
+  such a contract planned no build: `--apply-mode amend-and-build` exited 0, printed "No builds
+  defined in contract" and wrote nothing. `fluid_build.api.load_contract` of a bundle read it the
+  same way. All now see the build, and `fluid bundle` packs its dbt project.
+  - **Upgrade note.** A pipeline that shipped this contract from a bundle has never run the build:
+    check what it does before the next apply, since apply now runs it as for the contract file, in
+    `amend` (the default) and `create-only` too. Plan again: a plan made before still runs nothing.
+    A bundle made before with a dbt build under `build:` holds no dbt project and apply refuses it,
+    so bundle again. `fluid bundle --format tgz` now fails for such a build where it fails for a
+    `builds:` entry: no `id`, no project to find, a templated `repository`, or a symlink in the
+    project.
+- **A dbt project with two model-level rules it cannot test compiles again.** Two model-level
+  `fluid_*` tests of one kind on a model (two accuracy rules over a text column, say) had the same
+  name, so `dbt parse` failed on the whole project and no test ran. Each is now named after its rule,
+  `fluid_<kind>_<rule id>` (the id cleaned to letters, digits and underscores, numbered when two
+  would give one name, `rule` without one), and fails on its own.
+  - **Upgrade note.** A model-level `fluid_*` test name now ends in the rule's id, so
+    `fluid_uniqueness_key` of 0.46.0 is `fluid_uniqueness_key_<rule id>`. Names on a column are
+    unchanged.
+- **A row filter nested too deeply says so with sqlglot 30.39.** That release reports the parser's
+  recursion limit as a parse error, so a `policy.authz.rowFilters` value too deep to check was
+  still refused, but as one that does not parse, with the wrong hint.
+
+### Changed
+
+- **State is kept per environment when you pass `--env`.** One contract applied with `--env dev`
+  and `--env prod` kept one OpenTofu state, so the second apply planned against the first one's
+  resources: it updated the first one's job in place and removed what its own module did not
+  declare. A run that names an environment (`--env`, else the bundle's, else the one the
+  `plan.json` being applied was made for) now has its own workdir
+  (`.fluid/iac/<provider>/<id>/<env>/`) and its own default remote key
+  (`fluid/<id>/<provider>/<env>/terraform.tfstate`, the GCS prefix the same). A run without
+  `--env`, the shared `fluid/terraform.tfstate` and a key or prefix you name in `--state-backend`
+  are unchanged. A bundle or a plan that cannot be read for its environment is refused
+  (`apply_state_env_unreadable`). A name is held to the
+  grammar `fluid publish --env` already enforces (letters, digits, `.`, `_` and `-`, at most 64
+  characters), and may not be `default`, `tfplan`, `main.tf.json`, `fluid-drift.tfplan`, `s3-endpoint.json` or start with `terraform.`
+  (`apply_state_env_invalid`): the loader accepts more, so a name such as `prod+eu` that loaded
+  before is refused here. `fluid diff` and `fluid verify --state-drift` read the environment's
+  state and say where the state is when they find none, and the run journal lists an
+  environment's state too.
+
+### Upgrade notes
+
+- **State kept before environments had a location asks which environment owns it, once.** When a
+  run with `--env` finds its own location empty and this provider's resources at the old,
+  environment-less location (the key without the environment, the key from before the provider
+  joined it, or the contract's own `terraform.tfstate` in the local workdir), it stops with
+  `state_env_owner_unknown` and changes nothing: the state does not record which environment wrote
+  it, and a plan against the empty location would create every resource again. Answer once, from a
+  terminal, with `fluid plan <contract> --tofu --env <env> --state-owner-env <answer>`, which
+  deploys nothing. The run's own environment copies the old state to its location with
+  `tofu init -force-copy` (the old object is left where it is, and the run prints the command that
+  removes it). Another environment's name, or `default` for the runs without `--env`, leaves it
+  untouched and unread; the answer is kept at the environment's own location, as a state holding
+  only an output, so it is asked once. Never put `--state-owner-env` in a pipeline or a script:
+  there it answers for whichever environment runs first after the upgrade. `fluid apply` of a saved
+  plan refuses it, and an answer that differs from `--env` only in case is refused.
+- **What counts as a copy.** A local copy keeps its lineage: when another environment's state has
+  it, a run without an answer starts empty and says so, and an answer that claims the same state
+  for a second environment is refused (`state_env_owner_taken`). A remote copy gets a fresh lineage
+  from OpenTofu, so on remote state each later environment answers once. When another environment
+  holds every object of the old state with the same ids, the question says so; that is evidence,
+  not proof (many ids are names, so another account or workspace with the same names looks the
+  same), and the answer you give is taken.
+- **Also:** with `FLUID_STATE_ENCRYPTION` the copy and the kept answer use the run's own encryption
+  (an encrypted state is copied encrypted, and a plaintext one is refused before anything is written
+  until the run carries `--migrate-state-encryption`); `fluid diff` and `fluid verify
+  --state-drift` report an unanswered question as a failed check; on a GCS backend, OpenTofu
+  writes an empty state under a prefix just by reading it, so looking for copies leaves empty
+  states under the other environments' prefixes.
+- **Upgrade every runner that applies the contract before the first apply with `--env`.** A run
+  on an older version keeps using the old location. A saved plan made for an environment before
+  the upgrade is refused; make it again with `fluid plan --tofu`. A `TF_WORKSPACE` state
+  (`terraform.tfstate.d/`) is not moved: a run that would start an environment empty over one
+  stops with `state_env_workspace_unmoved`.
 
 ## [0.46.0] — 2026-12-08
 

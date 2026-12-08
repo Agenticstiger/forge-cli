@@ -259,6 +259,14 @@ def _read_bundle_contract(
     return contract, frozen
 
 
+def _as_loaded(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """A bundle's contract with the rewrites :func:`load_contract_with_overlay` applies to a
+    contract file, in its order: value aliases, then the legacy ``build:``. Applied where a
+    bundle is loaded (plan, apply, the API) and where ``fluid validate`` checks it;
+    ``fluid bundle`` writes the contract as it was authored."""
+    return _normalize_singular_build_key(_normalize_contract_aliases(contract))
+
+
 def _load_bundle(
     path: str, env: Optional[str], logger: logging.Logger
 ) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
@@ -266,7 +274,7 @@ def _load_bundle(
     the ``$ref`` values it holds unresolved (:func:`_read_bundle_contract`)."""
     contract, frozen = _read_bundle_contract(path, logger)
     check_bundle_env(path, env, logger)
-    return _normalize_contract_aliases(contract), frozen
+    return _as_loaded(contract), frozen
 
 
 def load_contract_with_overlay(

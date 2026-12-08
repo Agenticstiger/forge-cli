@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import shlex
+import stat
 import tempfile
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -38,9 +39,11 @@ from fluid_build.iac import build_module, get_iac_plugin, runner, target_identit
 from fluid_build.iac.backend import (
     STATE_BACKEND_ENV,
     backend_location,
+    envless_default_backend,
     legacy_default_backend,
     parse_backend,
     resolve_state_backend_spec,
+    state_env,
 )
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.credentials import backend_clouds, build_tofu_env, credential_report
@@ -58,11 +61,16 @@ from fluid_build.iac.module import write_dependency_lock
 from fluid_build.iac.naming import safe_ident
 from fluid_build.iac.source import contract_source, source_contract_file
 from fluid_build.iac.state_migration import (
+    CURRENT,
+    LEFT,
+    NOTHING,
+    OTHER_PROVIDER,
     PENDING,
     StateMigrationError,
     StateReconciliation,
     other_clouds,
     read_state,
+    reconcile_env_state,
     records_backend,
 )
 from fluid_build.iac.state_migration import reconcile_state_key as _reconcile_state
@@ -151,9 +159,11 @@ def _apply_via_opentofu(
     # snowflake). This is the same gate, replicated here so the
     # OpenTofu path matches the native path's stage-7 guarantee.
     plan_data = _verify_plan_binding_for_opentofu(args, logger)
+    _name_planned_env(args, plan_data)
     # A plan.json from ``fluid plan --tofu`` binds a saved OpenTofu plan: read
     # once and checked here, before init, and those bytes are what is applied.
     bound = _bound_tofu_plan(args, plan_data, logger)
+    _refuse_answer_with_a_saved_plan(args, bound)
 
     eng = _open_engine(args, logger, contract, bound=bound[0] if bound else None)
     # Consumed subjects whose registry needs a credential: plan leaves them to apply,
@@ -174,8 +184,14 @@ def _apply_via_opentofu(
         read = read_target(eng.target, eng.provider, eng.env, logger)
         if read is not eng.target:
             eng.target = read
+            eng.module_path = read.workdir / "main.tf.json"
             eng.emit(logger)
-            init = runner.tofu_init(eng.workdir, backend=True, env=eng.env, reconfigure=True)
+            init = runner.tofu_init(
+                eng.workdir,
+                backend=read.backend is not None,
+                env=eng.env,
+                reconfigure=read.backend is not None,
+            )
             if not init.ok:
                 raise CLIError(
                     1, "opentofu_init_failed", {"error": _tail(init.stderr or init.stdout)}
@@ -809,7 +825,7 @@ def _plan_with_opentofu(
     # Before anything reads or writes state: the files go next to plan.json.
     out.parent.mkdir(parents=True, exist_ok=True)
     eng = _open_engine(args, logger, contract)
-    reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True)
+    reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True, ask="plan")
     _guard_before_plan(eng, args, logger)
     # The saved plan is made from the state as it is after this, so it creates again what
     # was in the trash; a state change after it would leave that plan stale.
@@ -1003,6 +1019,26 @@ def _target_record(eng: _Engine) -> Dict[str, Any]:
         "tofu": ".".join(str(part) for part in version) if version else "",
         "providers": _locked_providers(eng.workdir),
     }
+
+
+def _refuse_answer_with_a_saved_plan(args, bound: Optional[Any]) -> None:
+    """A saved plan was made against the state as it was: an answer that copies or records
+    state now would change it and the plan would be refused as stale, after the change."""
+    if bound is None or getattr(args, "state_owner_env", None) is None:
+        return
+    err = CLIError(
+        1,
+        "apply_state_owner_with_saved_plan",
+        {
+            "error": "--state-owner-env cannot be given when applying a saved plan: the plan was "
+            "made against the state as it was, and nothing was changed."
+        },
+    )
+    err.suggestions = [
+        "Answer when you make the plan (fluid plan <contract> --tofu --env <env> "
+        + "--state-owner-env <answer>), then apply that plan without it."
+    ]
+    raise err
 
 
 def _refuse_another_target(
@@ -1617,18 +1653,25 @@ def _enforce_after_failed_apply(plugin: Any, contract: Mapping[str, Any]) -> Non
         cprint(f"  access enforcement after the failed apply could not run: {type(exc).__name__}")
 
 
-def _applied_env(args) -> Optional[str]:
-    """The overlay env this apply is for: ``--env``, else the bundle's own (``--bundle``, a
-    bundle given as the contract, or the one found beside the plan)."""
-    env = getattr(args, "env", None)
-    if env:
-        return str(env)
+def _bundle_of(args) -> Optional[str]:
+    """The bundle a run takes its environment from: ``--bundle`` (the one found beside a
+    plan), else the contract when it is a bundle, else ``None``."""
     bundle = getattr(args, "bundle", None)
     if not bundle:
         from fluid_build.forge.core.plan_digest import is_bundle_path
 
         contract = getattr(args, "contract", None)
         bundle = contract if contract and is_bundle_path(str(contract)) else None
+    return str(bundle) if bundle else None
+
+
+def _applied_env(args) -> Optional[str]:
+    """The overlay env this apply is for: ``--env``, else the bundle's own (``--bundle``, a
+    bundle given as the contract, or the one found beside the plan)."""
+    env = getattr(args, "env", None)
+    if env:
+        return str(env)
+    bundle = _bundle_of(args)
     if not bundle:
         return None
     try:
@@ -1638,6 +1681,68 @@ def _applied_env(args) -> Optional[str]:
     except Exception:  # noqa: BLE001 - the env is a report field, not a gate
         return None
     return str(source["env"]) if source.get("env") else None
+
+
+def _state_env(args) -> Optional[str]:
+    """The environment that keys this run's state: ``--env``, else the one the bundle was
+    built for, else the one the ``plan.json`` being applied was made for (its embedded
+    contract is that environment's), else ``None`` (the state a run without an environment
+    has always had). Apply refuses a ``--env`` or a bundle that disagrees with the plan.
+
+    :func:`_applied_env` reads ``--env`` and the bundle for the run report and the
+    credential scope, where a bundle it cannot read just means "no environment". State is a
+    gate: that read error here would key the run under no environment and plan against
+    another environment's resources, so it refuses (``apply_state_env_unreadable``) before
+    anything is initialised, as does a name that cannot be one segment of a state location
+    (``apply_state_env_invalid``, :func:`fluid_build.iac.backend.state_env`).
+    """
+    env, where = getattr(args, "env", None), "--env"
+    if not env:
+        env, where = _bundle_env(args), "the bundle's environment"
+    if not env:
+        env, where = getattr(args, "planned_env", None), "the plan's environment"
+    if not env:
+        return None
+    try:
+        return state_env(str(env))
+    except ValueError as exc:
+        raise _invalid_env(where, exc) from None
+
+
+def _bundle_env(args) -> Optional[str]:
+    """The environment the run's bundle was built for, refusing one that cannot be read."""
+    bundle = _bundle_of(args)
+    if not bundle:
+        return None
+    try:
+        from fluid_build.forge.core.bundle import read_bundle_source
+
+        source = read_bundle_source(Path(bundle)) or {}
+    except Exception as exc:  # noqa: BLE001 - refused, never read as "no environment"
+        err = CLIError(
+            1,
+            "apply_state_env_unreadable",
+            {
+                "error": f"the bundle {bundle!r} could not be read for the environment it was "
+                f"built for ({type(exc).__name__}), and state is kept per environment. Nothing "
+                "was initialised."
+            },
+        )
+        err.suggestions = [
+            "Rebuild it with `fluid bundle <contract> --env <env> --format tgz`, or pass --env."
+        ]
+        raise err from None
+    return str(source["env"]) if source.get("env") else None
+
+
+def _name_planned_env(args, plan_data: Optional[Mapping[str, Any]]) -> None:
+    """Keep the environment the verified ``plan.json`` was made for, for the state it keys
+    (:func:`_state_env`), or nothing for any other input. Read as the build phase reads it
+    (``build_runners.base._plan_env``: ``contract_metadata.env``, else the env of the bundle
+    an older plan was made from)."""
+    from fluid_build.build_runners.base import _plan_env
+
+    args.planned_env = _plan_env(dict(plan_data)) if plan_data else None
 
 
 def _module_addresses(module_text: str) -> List[str]:
@@ -1669,6 +1774,24 @@ class StateTarget:
     encryption: Optional[StateEncryption] = None
     #: ``--migrate-state-encryption``: this run reads plaintext state, writes it encrypted.
     migrate_encryption: bool = False
+    #: The environment whose state this is (``_state_env``), or ``None``: the run names none
+    #: and keeps the workdir and the key it always had.
+    env: Optional[str] = None
+    #: The environment-less default keys state may still be at (the same key without the
+    #: environment, then the key from before the provider joined it), in the order they are
+    #: looked at. Empty for local state (its old location is the parent directory), for an
+    #: explicit key and for the shared legacy key, none of which an environment changes.
+    old_backends: Tuple[Dict[str, Any], ...] = ()
+    #: ``(environment, backend block)`` of the other environments the workspace declares,
+    #: where a copy of the old state may already be (remote default keys only; local
+    #: siblings are the directories beside this one).
+    siblings: Tuple[Tuple[str, Dict[str, Any]], ...] = ()
+    #: ``--state-owner-env``: the environment the old state belongs to, ``default`` for runs
+    #: without one, or ``None`` (no answer).
+    owner_env: Optional[str] = None
+    #: True when the other environments of a remote default key could not be listed, so a
+    #: copy among them cannot be looked for (the owner question says so).
+    siblings_unlisted: bool = False
 
     @property
     def location(self) -> str:
@@ -1703,17 +1826,27 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     # The provider is part of every per-contract default key, so one contract
     # applied to aws and to gcp (``--env`` overlays) keeps two states: with
     # one, each cloud's plan read the other's resources as orphans to destroy.
+    #
+    # The environment (``--env``, else the bundle's) is part of the default key and of the
+    # workdir too: one contract applied with ``--env dev`` and ``--env prod`` keeps two
+    # states, where it kept one that the second apply planned against.
     backend_spec, backend_origin = resolve_state_backend_spec(getattr(args, "state_backend", None))
     per_contract = backend_origin == STATE_BACKEND_ENV
+    env = _state_env(args)
+    owner = _owner_answer(args, env)
     try:
         backend = parse_backend(
             backend_spec,
             contract,
             per_contract_default=per_contract,
             provider=provider,
+            env=env,
         )
         legacy = legacy_default_backend(
             backend_spec, contract, per_contract_default=per_contract, provider=provider
+        )
+        legacy, old_backends, siblings, unlisted = _env_state_places(
+            args, contract, backend_spec, per_contract, provider, env, legacy
         )
     except ValueError as exc:
         raise CLIError(
@@ -1723,7 +1856,8 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         )
     # Per-contract workdir + state: each contract owns an isolated ``tofu``
     # state, so applying contract B never plans to destroy contract A's
-    # resources (they share the provider but not the state).
+    # resources (they share the provider but not the state). An environment owns its
+    # own directory inside the contract's, for the same reason.
     workdir = (
         Path(getattr(args, "workspace_dir", None) or ".")
         / ".fluid"
@@ -1731,6 +1865,8 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         / provider
         / safe_ident(contract.get("id") or "contract")
     )
+    if env is not None:
+        workdir = workdir / env
     encryption, migrate = _state_encryption(args)
     return StateTarget(
         workdir=workdir,
@@ -1739,7 +1875,145 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         legacy_backend=legacy,
         encryption=encryption,
         migrate_encryption=migrate,
+        env=env,
+        old_backends=old_backends,
+        siblings=siblings,
+        owner_env=owner,
+        siblings_unlisted=unlisted,
     )
+
+
+def _owner_answer(args, env: Optional[str]) -> Optional[str]:
+    """``--state-owner-env``: the environment the state kept without one belongs to,
+    ``default`` for the runs that name no environment, or ``None`` (no answer).
+
+    A name is held to the same grammar as ``--env``; ``default`` is the one reserved word
+    that only an answer may use. An answer needs an environment to be about.
+    """
+    raw = getattr(args, "state_owner_env", None)
+    if raw is None:
+        return None
+    value = str(raw)
+    if value.lower() == "default":
+        answer = "default"
+    else:
+        try:
+            answer = state_env(value)
+        except ValueError as exc:
+            raise _invalid_env("--state-owner-env", exc)
+    if env is None:
+        err = CLIError(
+            1,
+            "apply_state_owner_without_env",
+            {
+                "error": f"--state-owner-env {answer} answers a question about an environment's "
+                "state, and this run has no environment."
+            },
+        )
+        err.suggestions = ["Add --env, or drop --state-owner-env."]
+        raise err
+    if answer != env and answer.lower() == env.lower():
+        # A typo here would read as "another environment's" and start this one empty.
+        err = CLIError(
+            1,
+            "apply_state_env_invalid",
+            {
+                "error": f"--state-owner-env {answer} differs from --env {env} only in case. "
+                "Nothing was initialised."
+            },
+        )
+        err.suggestions = [f"Pass the name exactly as --env does: --state-owner-env {env}."]
+        raise err
+    return answer
+
+
+def _env_state_places(
+    args,
+    contract: Mapping[str, Any],
+    spec: Optional[str],
+    per_contract: bool,
+    provider: str,
+    env: Optional[str],
+    legacy: Optional[Dict[str, Any]],
+) -> Tuple[
+    Optional[Dict[str, Any]],
+    Tuple[Dict[str, Any], ...],
+    Tuple[Tuple[str, Dict[str, Any]], ...],
+    bool,
+]:
+    """``(legacy, old_backends, siblings, siblings unlisted)`` of the run.
+
+    Without an environment the pre-provider key is the provider move's source, as it always
+    was. With one, where an older release kept state without the environment (the key
+    without it, then the pre-provider key) is nobody's by default: whose state it is is not
+    recorded in it, so a move belongs to the operator's answer (``iac.state_migration``),
+    never to a copy that assumes one. ``siblings`` is where a copy may already be.
+    """
+    if env is None:
+        return legacy, (), (), False
+    envless = envless_default_backend(
+        spec, contract, per_contract_default=per_contract, provider=provider, env=env
+    )
+    siblings, unlisted = _sibling_backends(
+        args, contract, spec, per_contract, provider, env, bool(envless)
+    )
+    return None, tuple(block for block in (envless, legacy) if block), siblings, unlisted
+
+
+def _invalid_env(where: str, exc: ValueError) -> CLIError:
+    err = CLIError(
+        1, "apply_state_env_invalid", {"error": f"{where}: {exc}. Nothing was initialised."}
+    )
+    err.suggestions = ["Rename the environment, in its overlay file and in --env."]
+    return err
+
+
+def _sibling_backends(
+    args,
+    contract: Mapping[str, Any],
+    spec: Optional[str],
+    per_contract: bool,
+    provider: str,
+    env: Optional[str],
+    default_key: bool,
+) -> Tuple[Tuple[Tuple[str, Dict[str, Any]], ...], bool]:
+    """``(the other environments' default locations, not listed)``, for the remote sibling
+    check.
+
+    Only a default key changes with the environment (``default_key``), and only the
+    environments the workspace declares can be named: the contract's ``environments`` and,
+    for the contract file behind what was given (itself, or the one a bundle or a
+    ``plan.json`` records), the overlay files beside it and the workspace's declarations
+    (``loader``). Best effort, never a gate: when neither the contract names environments nor
+    its file can be found or read, they are "not listed", which the owner question says.
+    """
+    if env is None or not default_key:
+        return (), False
+    environments = contract.get("environments")
+    names: set = set(map(str, environments)) if isinstance(environments, dict) else set()
+    listed = bool(names)
+    with suppress(Exception):
+        from fluid_build.loader import available_overlay_envs, declared_environments
+
+        for given in (getattr(args, "contract", None), getattr(args, "bundle", None)):
+            source = source_contract_file(given)
+            if source is not None:
+                names.update(available_overlay_envs(source))
+                for _origin, declared in declared_environments(source, contract):
+                    names.update(declared)
+                listed = True
+    found = []
+    for name in sorted(names - {env}):
+        try:
+            state_env(name)
+        except ValueError:
+            continue
+        block = parse_backend(
+            spec, contract, per_contract_default=per_contract, provider=provider, env=name
+        )
+        if block:
+            found.append((name, block))
+    return tuple(found), not listed
 
 
 def _state_encryption(args) -> Tuple[Optional[StateEncryption], bool]:
@@ -1763,14 +2037,18 @@ def _state_encryption(args) -> Tuple[Optional[StateEncryption], bool]:
 
 
 def recorded_legacy_backend(target: StateTarget) -> bool:
-    """True when the workdir's ``.terraform/`` recorded the pre-provider-key backend.
+    """True when the workdir's ``.terraform/`` recorded a backend this run is moving from:
+    the pre-provider key, or, for an environment, a key kept without it, which a dry run
+    that read it leaves recorded.
 
     A plain ``tofu init`` stops there with "Backend configuration changed";
     the caller inits with ``-reconfigure`` instead, and :func:`reconcile_state_key`
     moves the state, so nothing is left behind.
     """
-    return target.legacy_backend is not None and records_backend(
-        target.workdir, target.legacy_backend
+    return any(
+        records_backend(target.workdir, block)
+        for block in (target.legacy_backend, *target.old_backends)
+        if block
     )
 
 
@@ -1781,8 +2059,13 @@ def reconcile_state_key(
     logger: logging.Logger,
     *,
     migrate: bool,
+    ask: str = "apply",
 ) -> Optional[StateReconciliation]:
     """Bring state a previous release kept without the provider in its key along.
+
+    A target with an environment is a different question, whose state is not recorded in
+    it: :func:`_reconcile_env_state` asks the operator. ``ask`` names the command whose fix
+    a refusal prints (``apply``, ``plan``, or ``read`` for the read-only passes).
 
     Runs after the workdir's ``tofu init`` on ``target.backend``.
     ``migrate=True`` (``fluid apply``) copies it with ``tofu init
@@ -1790,6 +2073,8 @@ def reconcile_state_key(
     reports it, and :func:`read_target` then points the read at the old key.
     ``None`` when there is no old key to look at.
     """
+    if target.env is not None:
+        return _reconcile_env_state(target, provider, env, logger, migrate=migrate, ask=ask)
     if target.backend is None or target.legacy_backend is None:
         return None
     try:
@@ -1824,6 +2109,226 @@ def reconcile_state_key(
             resources=outcome.resources,
         )
     return outcome
+
+
+def _env_old_locations(
+    target: StateTarget,
+) -> Tuple[Tuple[Dict[str, Any], ...], Tuple[Tuple[str, Dict[str, Any]], ...], Tuple[str, ...]]:
+    """``(old locations, sibling locations, siblings that could not be looked at)`` of an
+    environment's target.
+
+    Remote: what :func:`resolve_state_target` worked out. Local: the contract's own
+    ``terraform.tfstate`` beside this environment's directory, and the state of every other
+    environment directory there, as ``local`` backend blocks so the one move copies them.
+    Fails closed: a path that cannot be looked at stays an old location (the probe then says
+    why it cannot be read) or is named as a sibling that could not be checked, never taken
+    for "no state". A sibling's state reached through a link is not read, so a planted link
+    cannot make this environment start empty.
+    """
+    if target.backend is not None:
+        unlisted = ("the other environments",) if target.siblings_unlisted else ()
+        return target.old_backends, target.siblings, unlisted
+    parent = target.workdir.parent
+    old_file = parent / LOCAL_STATE_FILE
+    if _no_state_file(old_file):
+        return (), (), ()
+    sources = ({"local": {"path": str(old_file.absolute())}},)
+    try:
+        children = sorted(parent.iterdir())
+    except OSError:
+        return sources, (), ("the other environments",)
+    siblings: List[Tuple[str, Dict[str, Any]]] = []
+    unchecked: List[str] = []
+    for child in children:
+        if child.name == target.env or not _is_env_name_for_state(child.name):
+            continue
+        state = child / LOCAL_STATE_FILE
+        try:
+            linked = child.is_symlink() or state.is_symlink()
+        except OSError:
+            unchecked.append(child.name)
+            continue
+        if linked or _no_state_file(state):
+            continue
+        siblings.append((child.name, {"local": {"path": str(state.absolute())}}))
+    return sources, tuple(siblings), tuple(unchecked)
+
+
+def _no_state_file(path: Path) -> bool:
+    """True only when ``path`` surely holds no state file: missing, or not a regular file.
+    A path that cannot be looked at is not "no state"."""
+    try:
+        return not stat.S_ISREG(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+
+
+def _is_env_name_for_state(name: str) -> bool:
+    try:
+        state_env(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _parked_workspace_state(target: StateTarget, env: Mapping[str, str]) -> Optional[Path]:
+    """Local state a ``TF_WORKSPACE`` other than ``default`` kept without an environment, when
+    this environment's own workspace holds none. ``None`` otherwise (and for remote state,
+    whose probe and copy take the same workspace)."""
+    workspace = (env.get("TF_WORKSPACE") or "").strip()
+    if target.backend is not None or workspace in ("", "default"):
+        return None
+    parked = target.workdir.parent / "terraform.tfstate.d" / workspace / LOCAL_STATE_FILE
+    own = target.workdir / "terraform.tfstate.d" / workspace / LOCAL_STATE_FILE
+    return None if _no_state_file(parked) or not _no_state_file(own) else parked
+
+
+def _leave_or_refuse_workspace_state(target: StateTarget, parked: Path) -> StateReconciliation:
+    """forge moves no workspace state: an answer that leaves it starts this environment empty,
+    and anything else stops before a plan would create everything again."""
+    current = {"local": {"path": str(target.workdir / LOCAL_STATE_FILE)}}
+    legacy = {"local": {"path": str(parked)}}
+    if target.owner_env not in (None, target.env):
+        left = StateReconciliation(
+            LEFT, legacy, current, env=str(target.env), owner=str(target.owner_env)
+        )
+        cprint(f"  state move:  {left.summary()}")
+        return left
+    err = CLIError(
+        1,
+        "state_env_workspace_unmoved",
+        {
+            "error": f"{parked} holds state a TF_WORKSPACE kept without an environment, and "
+            f"--env {target.env} holds none for it. forge does not move workspace state, so "
+            "nothing was planned: a plan would create every resource again."
+        },
+    )
+    err.suggestions = [
+        f"If it is {target.env}'s, move it yourself under {target.workdir}, then run this again.",
+        f"If it is not, run with --state-owner-env default until {target.env} has resources "
+        + "(it is left untouched; forge records no answer for a TF_WORKSPACE).",
+    ]
+    raise err
+
+
+def _say_owner_not_needed(owner: Optional[str]) -> None:
+    """The answer was given and nothing needed it: say so, so it is taken out of the command."""
+    if owner is not None:
+        cprint(
+            "  state move:  --state-owner-env was not needed: no state kept without an "
+            "environment needed an answer here. You can remove it from this command."
+        )
+
+
+def _reconcile_env_state(
+    target: StateTarget,
+    provider: str,
+    env: Mapping[str, str],
+    logger: logging.Logger,
+    *,
+    migrate: bool,
+    ask: str,
+) -> Optional[StateReconciliation]:
+    """An environment's location and the state kept before it had one (``iac.state_migration``).
+
+    ``None`` when no old location can hold state (an explicit key, the shared legacy key,
+    no environment-less file locally): nothing to ask. Otherwise the outcome, printed as the
+    provider's move is; a refusal is a typed error carrying the fix.
+    """
+    parked = _parked_workspace_state(target, env)
+    if parked is not None:
+        return _leave_or_refuse_workspace_state(target, parked)
+    sources, siblings, unchecked = _env_old_locations(target)
+    if not sources:
+        _say_owner_not_needed(target.owner_env)
+        return None
+    current = (
+        target.backend
+        if target.backend is not None
+        else {"local": {"path": str((target.workdir / LOCAL_STATE_FILE).absolute())}}
+    )
+    try:
+        outcome = reconcile_env_state(
+            workdir=target.workdir,
+            current=current,
+            sources=sources,
+            siblings=siblings,
+            provider=provider,
+            env_name=str(target.env),
+            owner=target.owner_env,
+            env=env,
+            migrate=migrate,
+            unchecked=unchecked,
+            encryption=_encryption_args(target) or None,
+            logger=logger,
+        )
+    except StateMigrationError as exc:
+        raise _env_state_error(exc, target, ask)
+    line = outcome.summary()
+    if line:
+        cprint(f"  state move:  {line}")
+        info(
+            logger,
+            "opentofu_state_key_reconciled",
+            outcome=outcome.outcome,
+            state=backend_location(outcome.current),
+            legacy_state=backend_location(outcome.legacy),
+            resources=outcome.resources,
+            environment=target.env,
+        )
+    if outcome.outcome in (CURRENT, NOTHING, OTHER_PROVIDER):
+        _say_owner_not_needed(target.owner_env)
+    return outcome
+
+
+def _env_state_error(exc: StateMigrationError, target: StateTarget, ask: str) -> CLIError:
+    """The typed error of an environment's state move, with the command that answers it."""
+    encrypted = _encryption_failure(str(exc))
+    if encrypted is not None:
+        return encrypted
+    seen = {key: exc.data[key] for key in ("old", "alike") if exc.data.get(key)}
+    err = CLIError(
+        1, exc.code, {"error": str(exc), "state": target.location, "env": target.env, **seen}
+    )
+    env = target.env
+    if exc.code == "state_env_owner_unknown":
+        # `plan --tofu` copies or records the answer and deploys nothing.
+        command = f"fluid plan <contract> --tofu --env {env} --state-owner-env"
+        err.suggestions = [
+            "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there "
+            + "it answers for whichever environment runs first after the upgrade. This command "
+            + "deploys nothing.",
+            f"If it is {env}'s, run: {command} {env} (copies it to {target.location}; the old "
+            + "one stays where it is).",
+            f"If it belongs to another environment, run: {command} <that environment> (leaves "
+            + f"it untouched and starts {env} empty).",
+            f"If it belongs to runs without --env, run: {command} default (leaves it untouched "
+            + f"and starts {env} empty).",
+            "If this state was already copied to another environment, answer with that "
+            + "environment's name.",
+        ]
+        for name in exc.data.get("alike") or ():
+            err.suggestions += [
+                f"If it was copied to {name}, run: {command} {name} ({env} starts empty).",
+                f"If {name} is a separate workspace or account with objects of the same names, "
+                + f"run: {command} {env} (copies it).",
+            ]
+        if ask == "read":
+            err.suggestions.append("Then run this command again.")
+    elif exc.code == "state_env_answer_unrecorded":
+        err.suggestions = [
+            f"Check that no other run is applying {env}, and that this run may write its state, "
+            + "then run it again."
+        ]
+    elif exc.code == "state_env_owner_taken":
+        holder = (list(exc.data.get("holders") or []) or ["that environment"])[0]
+        err.suggestions = [
+            f"Answer with the environment that holds it: --state-owner-env {holder} (leaves the "
+            + f"old state untouched and starts {env} empty).",
+        ]
+    return err
 
 
 def _key_names_provider(backend: Mapping[str, Any], provider: str) -> bool:
@@ -1880,17 +2385,25 @@ def guard_state_shared_with_another_cloud(
 
 
 def read_target(
-    target: StateTarget, provider: str, env: Mapping[str, str], logger: logging.Logger
+    target: StateTarget,
+    provider: str,
+    env: Mapping[str, str],
+    logger: logging.Logger,
+    *,
+    ask: str = "apply",
 ) -> StateTarget:
     """The target a read-only caller reads: the old key while its move is pending.
 
     Call after the workdir's init on ``target.backend``. When this returns a
-    different target, the caller re-emits the module on its backend and
-    re-inits with ``-reconfigure``.
+    different target, the caller re-emits the module on its backend (or, for local state,
+    in its workdir) and re-inits. An environment's pending move is one the operator
+    answered (``--state-owner-env``) on a dry run: without the answer the read refuses.
     """
-    outcome = reconcile_state_key(target, provider, env, logger, migrate=False)
+    outcome = reconcile_state_key(target, provider, env, logger, migrate=False, ask=ask)
     if outcome is None or outcome.outcome != PENDING:
         return target
+    if "local" in outcome.legacy:
+        return replace(target, workdir=Path(outcome.legacy["local"]["path"]).parent)
     return replace(target, backend=dict(outcome.legacy))
 
 

@@ -105,14 +105,9 @@ def parse_predicate(where: str, at: str, *, dialect: Optional[str] = None) -> An
         ) from None
     try:
         tree = parse_one(f"SELECT 1 FROM t WHERE {where}", read=dialect)
-    except RecursionError:
-        raise RowFilterError(
-            f"{at}.where nests too deeply to be checked.",
-            ("Write the predicate with fewer nested parentheses.",),
-        ) from None
-    except SqlglotError as exc:
-        # Newer sqlglot reports a runaway nesting as its own error, not RecursionError.
-        if "recursion depth" in str(exc).lower():
+    except (RecursionError, SqlglotError) as exc:
+        # sqlglot 30.39 raises the parser's RecursionError as a ParseError caused by it.
+        if isinstance(exc, RecursionError) or isinstance(exc.__cause__, RecursionError):
             raise RowFilterError(
                 f"{at}.where nests too deeply to be checked.",
                 ("Write the predicate with fewer nested parentheses.",),
