@@ -360,6 +360,32 @@ def test_strict_fails_a_permuted_column_whose_levels_a_cleartext_file_also_holds
     assert _verify(contract, "--strict", "--warn-only") == 0
 
 
+def test_the_masking_gate_refusal_names_the_pipeline_switch(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pipeline that runs ``--strict`` passes no ``--warn-only``: its switch is the
+    ``VERIFY_STRICT`` variable, which the refusal names beside ``--warn-only``."""
+    _levels(contract, [{"column": "zip", "strategy": "permute"}])
+    _land(contract, [(0, "a", "north"), (1, "b", "south"), (2, "c", None)])
+    for flag in ("--strict", "--fail-on-warning"):
+        assert _verify(contract, flag) == 1
+        shown = capsys.readouterr()
+        text = " ".join((shown.out + shown.err).split())
+        assert f"{flag}: 1 masking rule(s) cannot be checked" in text
+        assert "--warn-only" in text and "VERIFY_STRICT=false" in text
+
+
+def test_the_help_of_both_strict_flags_names_the_masking_gate() -> None:
+    parser = argparse.ArgumentParser(prog="fluid")
+    sub = parser.add_subparsers(dest="cmd")
+    verify_cmd.register(sub)
+    verify_parser = sub.choices["verify"]
+    helps = {a.dest: " ".join(str(a.help).split()) for a in verify_parser._actions}
+    for dest in ("strict", "fail_on_warning"):
+        assert "scale, shift or permute" in helps[dest], dest
+        assert "VERIFY_STRICT=false" in helps[dest], dest
+
+
 def test_a_permute_only_report_says_it_cannot_show_the_rule_was_applied(
     contract: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

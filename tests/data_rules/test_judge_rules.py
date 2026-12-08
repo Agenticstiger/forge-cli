@@ -10,6 +10,7 @@ DuckDB runs in this test only; nothing under ``fluid_build`` imports a database 
 
 from __future__ import annotations
 
+import inspect
 import numbers
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import pytest
 from fluid_build import fluid_sql
 from fluid_build.data_rules import _judge as judge
 from fluid_build.data_rules import lint_contract
+from tests.data_rules.test_compile import _segments
 
 LOCAL = {"platform": "local", "format": "parquet"}
 BOOK_ID = {
@@ -137,7 +139,7 @@ def _library() -> Any:
 def _verdicts(db: Any) -> Dict[str, Tuple[int, int, bool]]:
     return {
         rule: (v["covered"], v["violating"], v["holds"])
-        for rule, v in fluid_sql.judge_rules(db, library_contract()).items()
+        for rule, v in fluid_sql.judge_rules(db, library_contract(), dialect="duckdb").items()
     }
 
 
@@ -154,7 +156,7 @@ def test_judge_rules_gives_the_counts_and_the_verdict_of_each_rule() -> None:
 def test_judge_rules_agrees_with_the_compiler_counts_run_directly() -> None:
     db = _library()
     contract = library_contract()
-    verdicts = fluid_sql.judge_rules(db, contract)
+    verdicts = fluid_sql.judge_rules(db, contract, dialect="duckdb")
     table = lambda expose_id: fluid_sql.sql_name("duckdb", expose_id)  # noqa: E731
     seen = 0
     for rule in fluid_sql.compile_rules(contract):
@@ -205,7 +207,7 @@ def test_a_dbapi_connection_is_enough() -> None:
         def cursor(self) -> _Cursor:
             return _Cursor(seen, (4, 1, 0))
 
-    verdicts = fluid_sql.judge_rules(Connection(), library_contract())
+    verdicts = fluid_sql.judge_rules(Connection(), library_contract(), dialect="duckdb")
     assert verdicts["due_after_loan"] == {"covered": 4, "violating": 1, "holds": False}
     assert len(seen) == len(verdicts) == len(EXPECTED)
     assert all(sql.startswith("SELECT") for sql in seen)
@@ -215,7 +217,7 @@ def test_a_connection_without_a_cursor_executes_itself() -> None:
     """An object that has ``execute`` and no ``cursor`` is used as it is."""
     seen: List[str] = []
     connection = _Cursor(seen, (3, 0, 1))
-    verdicts = fluid_sql.judge_rules(connection, library_contract())
+    verdicts = fluid_sql.judge_rules(connection, library_contract(), dialect="duckdb")
     assert verdicts["price_positive"] == {"covered": 3, "violating": 0, "holds": True}
     assert len(seen) == len(EXPECTED)
 
@@ -225,7 +227,9 @@ def test_counts_come_back_as_int_whatever_type_the_driver_returns() -> None:
 
     seen: List[str] = []
     connection = _Cursor(seen, (Decimal(4), 1.0, True))
-    verdict = fluid_sql.judge_rules(connection, library_contract())["due_after_loan"]
+    verdict = fluid_sql.judge_rules(connection, library_contract(), dialect="duckdb")[
+        "due_after_loan"
+    ]
     assert verdict == {"covered": 4, "violating": 1, "holds": True}
     assert type(verdict["covered"]) is int and type(verdict["violating"]) is int
 
@@ -233,7 +237,7 @@ def test_counts_come_back_as_int_whatever_type_the_driver_returns() -> None:
 def test_a_contract_before_the_rules_has_nothing_to_judge() -> None:
     seen: List[str] = []
     old = dict(library_contract(), fluidVersion="0.7.1")
-    assert fluid_sql.judge_rules(_Cursor(seen, (0, 0, 1)), old) == {}
+    assert fluid_sql.judge_rules(_Cursor(seen, (0, 0, 1)), old, dialect="duckdb") == {}
     assert seen == []
 
 
@@ -276,7 +280,7 @@ def _judged(contract: Dict[str, Any]) -> int:
 def test_every_rule_has_an_entry_when_ids_collide() -> None:
     seen: List[str] = []
     contract = _rule_world()
-    verdicts = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract)
+    verdicts = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract, dialect="duckdb")
     assert _judged(contract) == 4
     # t's invariant and t's column rule share the id "k.identifierFormat" in one expose: their
     # key has one skipped entry and neither runs. u's invariant, whose id spells that key, is
@@ -303,7 +307,7 @@ def test_a_band_with_no_exact_sql_is_refused_before_any_query(band: Dict[str, An
     contract["exposes"][0]["contract"]["invariants"][1].update(band)
     seen: List[str] = []
     with pytest.raises(ValueError, match="price_positive"):
-        fluid_sql.judge_rules(_Cursor(seen, (0, 0, 1)), contract)
+        fluid_sql.judge_rules(_Cursor(seen, (0, 0, 1)), contract, dialect="duckdb")
     assert seen == []  # refused while planning: no query ran
 
 
@@ -324,7 +328,7 @@ def test_one_cursor_serves_every_rule_and_is_closed() -> None:
             return opened[-1]
 
     _Closing.closed = 0
-    fluid_sql.judge_rules(Connection(), library_contract())
+    fluid_sql.judge_rules(Connection(), library_contract(), dialect="duckdb")
     assert len(opened) == 1 and _Closing.closed == 1
     assert len(seen) == len(EXPECTED)
 
@@ -340,13 +344,14 @@ def test_the_cursor_is_closed_when_a_query_fails() -> None:
 
     _Closing.closed = 0
     with pytest.raises(RuntimeError, match="no such table"):
-        fluid_sql.judge_rules(Connection(), library_contract())
+        fluid_sql.judge_rules(Connection(), library_contract(), dialect="duckdb")
     assert _Closing.closed == 1
 
 
 def test_a_connection_that_executes_itself_is_not_closed() -> None:
     _Closing.closed = 0
-    fluid_sql.judge_rules(_Closing([], (1, 0, 1)), library_contract())
+    connection = _Closing([], (1, 0, 1))
+    fluid_sql.judge_rules(connection, library_contract(), dialect="duckdb")
     assert _Closing.closed == 0  # the caller's connection stays open
 
 
@@ -363,7 +368,7 @@ def test_a_failing_close_does_not_hide_the_query_error() -> None:
             return Failing([], ())
 
     with pytest.raises(KeyError, match="the query failed"):
-        fluid_sql.judge_rules(Connection(), library_contract())
+        fluid_sql.judge_rules(Connection(), library_contract(), dialect="duckdb")
 
 
 def test_an_expose_id_no_engine_can_name_is_refused_naming_the_rule() -> None:
@@ -371,7 +376,7 @@ def test_an_expose_id_no_engine_can_name_is_refused_naming_the_rule() -> None:
     contract["exposes"][0]["exposeId"] = "books\nshelf"
     seen: List[str] = []
     with pytest.raises(ValueError, match="copies_positive"):
-        fluid_sql.judge_rules(_Cursor(seen, (0, 0, 1)), contract)
+        fluid_sql.judge_rules(_Cursor(seen, (0, 0, 1)), contract, dialect="duckdb")
     assert seen == []
 
 
@@ -381,7 +386,7 @@ def test_a_counts_query_that_returns_no_single_row_is_refused() -> None:
             return []
 
     with pytest.raises(ValueError, match="returned 0 rows"):
-        fluid_sql.judge_rules(Empty([], ()), library_contract())
+        fluid_sql.judge_rules(Empty([], ()), library_contract(), dialect="duckdb")
 
 
 # -- every rule gets an answer -------------------------------------------------------------
@@ -401,24 +406,16 @@ def _skipped(code: str) -> Dict[str, Any]:
     return {"covered": None, "violating": None, "holds": None, "skipped": code}
 
 
-def test_a_contract_with_no_dialect_skips_every_rule() -> None:
-    expose = _expose(
-        "plants",
-        [{"name": "height", "type": "integer"}],
-        [
-            {"id": "height_positive", "check": "height > 0"},
-            {"id": "height_small", "check": "height < 9"},
-        ],
-    )
-    expose["binding"] = {"platform": "aws", "format": "s3_file"}
+def test_a_binding_with_no_dialect_is_judged_in_the_one_dialect_given() -> None:
+    """No expose renders in its own binding's dialect: the dialect argument writes every rule,
+    so exposes bound to a platform with no FLUID SQL/1 dialect are judged in it too."""
+    contract = library_contract()
+    for expose in contract["exposes"]:
+        expose["binding"] = {"platform": "aws", "format": "s3_file"}
     seen: List[str] = []
-    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _garden(expose))
-    assert result == {
-        "height_positive": _skipped(judge.NO_DIALECT),
-        "height_small": _skipped(judge.NO_DIALECT),
-    }
-    assert not all(v["holds"] for v in result.values())
-    assert seen == []
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract, dialect="duckdb")
+    assert len(result) == len(seen) == len(EXPECTED)
+    assert all("skipped" not in verdict for verdict in result.values())
 
 
 def _mixed() -> Dict[str, Any]:
@@ -439,7 +436,7 @@ def _mixed() -> Dict[str, Any]:
 
 def test_judged_and_skipped_rules_share_one_result() -> None:
     seen: List[str] = []
-    result = fluid_sql.judge_rules(_Cursor(seen, (4, 1, 0)), _mixed())
+    result = fluid_sql.judge_rules(_Cursor(seen, (4, 1, 0)), _mixed(), dialect="duckdb")
     assert result == {
         "height_positive": {"covered": 4, "violating": 1, "holds": False},
         "no_such_column": _skipped(judge.REFUSED_BY_VALIDATOR),
@@ -450,20 +447,35 @@ def test_judged_and_skipped_rules_share_one_result() -> None:
 
 
 def test_a_rule_that_is_judged_has_no_skipped_key() -> None:
-    result = fluid_sql.judge_rules(_Cursor([], (4, 1, 0)), _mixed())
-    assert "skipped" not in result["height_positive"]
+    judged = fluid_sql.judge_rules(_Cursor([], (4, 1, 0)), _mixed(), dialect="duckdb")[
+        "height_positive"
+    ]
+    assert "skipped" not in judged
 
 
-def test_a_link_across_platforms_is_skipped_as_unsupported() -> None:
+def test_a_dependency_naming_no_columns_is_skipped_as_unsupported() -> None:
     contract = library_contract()
-    contract["exposes"][1]["binding"] = {"platform": "snowflake"}
     contract["exposes"][1]["contract"]["invariants"].append(
         {"id": "loan_books", "dependency": {"from": "loans.book_id", "to": "books.book_id"}}
     )
-    result = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), contract)
-    codes = {v.get("skipped") for v in result.values()}
-    assert codes <= {None, judge.UNSUPPORTED, judge.NO_DIALECT, judge.REFUSED_BY_VALIDATOR}
-    assert judge.UNSUPPORTED in codes
+    result = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), contract, dialect="duckdb")
+    assert result["loan_books"] == _skipped(judge.UNSUPPORTED)
+    assert [k for k, v in result.items() if "skipped" in v] == ["loan_books"]
+
+
+def test_a_link_across_platforms_is_judged_on_the_one_connection() -> None:
+    """Every rule is judged in the one dialect on the one connection, so an expose bound to
+    another platform is read as a table of that connection: the link is not skipped. Compiled
+    with no dialect, the same rule is unsupported."""
+    contract = _segments()
+    contract["exposes"][2]["binding"] = {"platform": "snowflake"}
+    key = "customer_segment.invoices.customer_segment"
+    (bare,) = [r for r in fluid_sql.compile_rules(contract) if r.id == key]
+    assert bare.status == "unsupported"
+    seen: List[str] = []
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract, dialect="duckdb")
+    assert result[key] == {"covered": 1, "violating": 0, "holds": True}
+    assert "skipped" not in result[key] and seen
 
 
 def test_the_reason_codes_are_a_small_documented_set() -> None:
@@ -487,7 +499,7 @@ def test_the_same_id_twice_in_one_expose_is_one_skipped_entry() -> None:
         ],
     )
     seen: List[str] = []
-    result = fluid_sql.judge_rules(_Cursor(seen, (2, 0, 1)), _garden(expose))
+    result = fluid_sql.judge_rules(_Cursor(seen, (2, 0, 1)), _garden(expose), dialect="duckdb")
     assert result == {
         "plants:same": _skipped(judge.DUPLICATE_ID),
         "other": {"covered": 2, "violating": 0, "holds": True},
@@ -505,23 +517,31 @@ def _beds_and_plants(extra: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def test_the_same_id_across_exposes_is_keyed_by_expose() -> None:
     seen: List[str] = []
-    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _beds_and_plants([]))
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _beds_and_plants([]), dialect="duckdb")
     assert list(result) == ["plants:k.identifierFormat", "beds:k.identifierFormat"]
     assert all(v["holds"] for v in result.values()) and len(seen) == 2
 
 
 def test_a_skipped_rule_does_not_change_a_judged_rules_key() -> None:
-    plain = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), _beds_and_plants([]))
+    plain = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), _beds_and_plants([]), dialect="duckdb")
     extra = [{"id": "bad", "check": "nope > 0"}]
-    result = fluid_sql.judge_rules(_Cursor([], (1, 0, 1)), _beds_and_plants(extra))
+    result = fluid_sql.judge_rules(
+        _Cursor([], (1, 0, 1)), _beds_and_plants(extra), dialect="duckdb"
+    )
     assert [k for k in result if k in plain] == list(plain)
     assert result["bad"]["skipped"] == judge.REFUSED_BY_VALIDATOR
 
 
 def test_an_old_contract_is_the_only_empty_result() -> None:
-    assert fluid_sql.judge_rules(_Cursor([], (0, 0, 1)), {"fluidVersion": "0.7.1"}) == {}
+    assert (
+        fluid_sql.judge_rules(_Cursor([], (0, 0, 1)), {"fluidVersion": "0.7.1"}, dialect="duckdb")
+        == {}
+    )
     empty = _garden(_expose("plants", [{"name": "h", "type": "integer"}], []))
-    assert fluid_sql.judge_rules(_Cursor([], (0, 0, 1)), empty) == {}
+    assert fluid_sql.judge_rules(_Cursor([], (0, 0, 1)), empty, dialect="duckdb") == {}
+
+
+PLANTED = "PLANTED-ENGINE-VALUE-4711"
 
 
 @pytest.mark.parametrize(
@@ -535,6 +555,9 @@ def test_an_old_contract_is_the_only_empty_result() -> None:
         ((1, 0, 1, 1), "4 values"),
         ((1, 0, "maybe"), "holds"),
         ((1, 0, 2), "holds"),
+        ((PLANTED, 0, 1), "covered count"),
+        ((1, PLANTED, 1), "violating count"),
+        ((1, 0, PLANTED), "holds value"),
     ],
 )
 def test_a_malformed_row_is_refused_naming_the_rule(row: Any, message: str) -> None:
@@ -546,8 +569,9 @@ def test_a_malformed_row_is_refused_naming_the_rule(row: Any, message: str) -> N
         )
     )
     with pytest.raises(ValueError, match="price_positive") as caught:
-        fluid_sql.judge_rules(_Cursor([], row), contract)
+        fluid_sql.judge_rules(_Cursor([], row), contract, dialect="duckdb")
     assert message in str(caught.value)
+    assert PLANTED not in str(caught.value)  # the rule is named, the engine's value never
 
 
 @pytest.mark.parametrize(
@@ -568,7 +592,7 @@ def test_a_holds_value_is_read_by_its_meaning(value: Any, expected: bool) -> Non
             "plants", [{"name": "price", "type": "integer"}], [{"id": "r", "check": "price > 0"}]
         )
     )
-    result = fluid_sql.judge_rules(_Cursor([], (1, 0, value)), contract)
+    result = fluid_sql.judge_rules(_Cursor([], (1, 0, value)), contract, dialect="duckdb")
     assert result["r"]["holds"] is expected
 
 
@@ -596,7 +620,7 @@ def test_an_id_that_spells_another_rules_key_keeps_both_rules() -> None:
         )
     )
     seen: List[str] = []
-    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract)
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract, dialect="duckdb")
     assert list(result) == [
         "plants:k.identifierFormat",
         "beds:k.identifierFormat",
@@ -625,7 +649,9 @@ numbers.Integral.register(_Int)
 
 
 def test_a_drivers_own_integer_is_read_as_a_verdict() -> None:
-    result = fluid_sql.judge_rules(_Cursor([], (_Int(3), _Int(0), _Int(1))), _library_like())
+    result = fluid_sql.judge_rules(
+        _Cursor([], (_Int(3), _Int(0), _Int(1))), _library_like(), dialect="duckdb"
+    )
     assert {v["holds"] for v in result.values()} == {True}
 
 
@@ -656,13 +682,14 @@ class _SequenceCursor:
 
 
 def test_a_result_that_is_any_sequence_of_rows_is_read() -> None:
-    result = fluid_sql.judge_rules(_SequenceCursor((2, 0, 1)), _library_like())
+    result = fluid_sql.judge_rules(_SequenceCursor((2, 0, 1)), _library_like(), dialect="duckdb")
     assert {v["holds"] for v in result.values()} == {True}
 
 
 def test_a_signalling_nan_verdict_is_refused_naming_the_rule() -> None:
+    signalling = Decimal("sNaN")
     with pytest.raises(ValueError, match="rule "):
-        fluid_sql.judge_rules(_Cursor([], (1, 0, Decimal("sNaN"))), _library_like())
+        fluid_sql.judge_rules(_Cursor([], (1, 0, signalling)), _library_like(), dialect="duckdb")
 
 
 def _library_like() -> Dict[str, Any]:
@@ -694,7 +721,7 @@ def test_an_escalated_key_that_meets_another_id_keeps_every_rule() -> None:
         )
     )
     seen: List[str] = []
-    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract)
+    result = fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract, dialect="duckdb")
     assert len(result) == 4 and len(seen) == 4
     assert all(v["holds"] for v in result.values())
 
@@ -715,5 +742,56 @@ class _CountedCursor(_SequenceCursor):
 
 
 def test_a_result_with_no_index_is_refused_naming_the_rule() -> None:
-    with pytest.raises(ValueError, match="rule 'height_positive'"):
-        fluid_sql.judge_rules(_CountedCursor(None), _library_like())
+    cursor = _CountedCursor(None)
+    with pytest.raises(ValueError, match="rule 'height_positive'") as caught:
+        fluid_sql.judge_rules(cursor, _library_like(), dialect="duckdb")
+    assert "no sequence of rows" in str(caught.value)
+
+
+# -- the one dialect the caller names ----------------------------------------------------------
+
+
+def _quoted_literal_contract() -> Dict[str, Any]:
+    """A DuckDB-bound expose whose literal holds a backslash and a quote."""
+    expose = _expose(
+        "plants",
+        [{"name": "tag", "type": "string"}],
+        [{"id": "tag_ok", "check": "tag <> 'it''s\\'"}],
+    )
+    assert expose["binding"]["platform"] == "local"
+    return _garden(expose)
+
+
+def test_judge_rules_needs_a_dialect() -> None:
+    seen: List[str] = []
+    with pytest.raises(TypeError):
+        fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        judge.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract())  # type: ignore[call-arg]
+    # keyword-only: no third positional argument
+    for function in (fluid_sql.judge_rules, judge.judge_rules):
+        kind = inspect.signature(function).parameters["dialect"].kind
+        assert kind is inspect.Parameter.KEYWORD_ONLY
+    assert seen == []
+
+
+def test_a_duckdb_bound_literal_is_written_for_the_dialect_given() -> None:
+    """The backslash that ends a DuckDB literal would open an escape on Snowflake, so the
+    judge writes the literal for the engine the connection speaks."""
+    seen: List[str] = []
+    fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), _quoted_literal_contract(), dialect="snowflake")
+    assert len(seen) == 1
+    assert "'it''s\\\\'" in seen[0]  # it''s followed by two backslashes
+    assert "'it''s\\'" not in seen[0].replace("'it''s\\\\'", "")
+    plain: List[str] = []
+    fluid_sql.judge_rules(_Cursor(plain, (1, 0, 1)), _quoted_literal_contract(), dialect="duckdb")
+    assert "'it''s\\'" in plain[0]
+
+
+@pytest.mark.parametrize("dialect", ["no-such-engine", "", None, 3])
+def test_an_unknown_dialect_is_refused_before_any_query(dialect: Any) -> None:
+    seen: List[str] = []
+    for contract in (_quoted_literal_contract(), {"fluidVersion": "0.7.1"}, {}):
+        with pytest.raises(ValueError, match="dialect"):
+            fluid_sql.judge_rules(_Cursor(seen, (1, 0, 1)), contract, dialect=dialect)
+    assert seen == []

@@ -15,11 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule relabels the
   declared levels of a column. The secret is read from the variable `params.secretEnv` names
   (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
-  never from the contract. The secret must be at least 32 bytes and is stretched with scrypt
-  before any parameter is derived; the scrypt step sees the secret alone. The contract's product
-  `id` enters the key of every family, named or derived, and the contributor parts, so two
-  products with different ids that share a secret draw different parameters. A distortion refuses,
-  before any read or write, a contract whose `id` is missing, empty or not a string. The id is
+  never from the contract. A keyring entry must start with `distortion.`; any other entry is
+  refused, by the schema and again when the rule is read, because the keyring also holds stored
+  credentials, and the refusal names the field and never the entry. The secret must be at least 32
+  bytes and is stretched with scrypt before any parameter is derived; the scrypt step sees the
+  secret alone. The contract's product `id` enters the key of every family, named or derived, and
+  the contributor parts, so two products with different ids that share a secret draw different
+  parameters. A distortion refuses, before any read or write, a contract whose `id` is missing,
+  empty or not a string. The id is
   NFC-normalised; changing its case or spelling re-keys every parameter, and two products that
   state the same id share their parameters by design. Columns the contract's rules relate share one parameter, so a
   derived total still follows its inputs, a summary still sums its rows and every date order
@@ -90,22 +93,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves to the new `get_fluid_version`. `get_expose_versions` lists each expose's version.
 - **A program can judge a contract's rules about valid data on its own connection.**
   `fluid_build.fluid_sql.compile_rules(contract, dialect=None)` compiles every rule into the SQL
-  that counts its covered and violating rows, and `judge_rules(connection, contract,
-  dialect=None)` runs the ones it can on a DB-API connection the caller holds, with the band
-  compared exactly, as the generated dbt tests do. It answers for every rule `compile_rules`
-  returns: a judged rule is `{"covered", "violating", "holds"}`, and a rule it cannot judge is
-  `{"covered": None, "violating": None, "holds": None, "skipped": <code>}`, so
-  `all(v["holds"] for v in result.values())` is false whenever anything was skipped. The codes
-  are `duplicate-id`, `refused-by-validator`, `no-dialect` (the binding has no FLUID SQL/1
-  dialect), `informational` (declared with no operator) and `unsupported`. A contract below
-  `fluidVersion` 0.7.7, or with no rules, returns `{}`, the only empty result. A rule's key is
-  its id when no other rule has it, and `"<expose>:<id>"` when another rule has the same id or
-  the id spells another rule's key; the same id twice in one expose gives that key one skipped
-  `duplicate-id` entry and none of those rules is judged. A malformed result row (a NULL or non-whole count, a row of the wrong width,
-  a verdict other than a bool, 0, 1 or the text `0`, `1`, `false`, `true`) is refused naming
-  the rule. Forge imports no database driver for it. `import fluid_build.fluid_sql` and both
-  functions load the standard library only (PyYAML now loads when the build manifest is first
-  read), and an import contract keeps it that way.
+  that counts its covered and violating rows, and `judge_rules(connection, contract, *, dialect)`
+  runs the ones it can on a DB-API connection the caller holds, with the band compared exactly, as
+  the generated dbt tests do. `dialect` is required and names the one engine the connection speaks:
+  every rule is written in it, whatever its expose's binding says, so contract text is never quoted
+  for an engine other than the connection's, and a call without it is a `TypeError`. An unknown
+  dialect is refused with a `ValueError` before any query runs, and a malformed count or verdict is
+  refused naming the rule and never repeating the engine's value. It answers for every rule
+  `compile_rules` returns: a judged rule is `{"covered", "violating", "holds"}`, and a rule it
+  cannot judge is `{"covered": None, "violating": None, "holds": None, "skipped": <code>}`, so
+  `all(v["holds"] for v in result.values())` is false whenever anything was skipped. The codes are
+  `duplicate-id`, `refused-by-validator`, `informational` (declared with no operator) and
+  `unsupported`. An expose bound to another platform is read as a table of the connection and is not
+  skipped. A contract below `fluidVersion` 0.7.7, or with no rules, returns `{}`, the only empty
+  result. A rule's key is its id when no other rule has it, and `"<expose>:<id>"` when another rule
+  has the same id or the id spells another rule's key; the same id twice in one expose gives that
+  key one skipped `duplicate-id` entry and none of those rules is judged. A malformed result row (a
+  NULL or non-whole count, a row of the wrong width, a verdict other than a bool, 0, 1 or the text
+  `0`, `1`, `false`, `true`) is refused naming the rule. Forge imports no database driver for it.
+  `import fluid_build.fluid_sql` and both functions load the standard library only (PyYAML now loads
+  when the build manifest is first read), and an import contract keeps it that way.
 
 ### Known limits
 
@@ -139,6 +146,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A landing path that is a symbolic link is replaced by a regular file.** A local landing is
+  written to a temp file and renamed over the target, so a target that is a symbolic link is
+  replaced by the new file and the file the link pointed to is left as it was.
 - **A JSON-lines `--source` takes numbers written as numbers.** A number with a fraction or an
   exponent (`12.5`, `4e7`) was refused as a binary float, so a table written by a tool that writes
   numbers as numbers had to be rewritten with every amount a string. It is read as the decimal it
@@ -150,6 +160,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as `"12.50"` is read as before.
 
 ### Fixed
+
+- **The `fluid verify` masking gate names the pipeline switch.** Under `--strict` or
+  `--fail-on-warning`, the refusal for an expose with a `scale`, `shift` or `permute` rule now says
+  that a generated pipeline, which passes no `--warn-only`, is accepted with `VERIFY_STRICT=false`,
+  and the help of both flags names this gate.
+- **`fluid mask --expose X` refuses an expose that has no masking rule.** An expose named with
+  `--expose` that declares no masking rule, and that no distortion recomputes or relates to a
+  distorted column, was copied to `--out` as it was, and the copy passed for masked records. The
+  run is now refused with `mask_no_rules` and exit status 1 before any record is read or written,
+  and the message names the expose and says to name an expose that has a masking rule. A run
+  without `--expose` still masks every expose that has a rule.
+- **The refusal of a `permute` on two levels reads whole in logs.** The message said the swap was
+  "known without the secret: permute needs ...", and the log redactor read that as an assignment
+  and replaced the column's name with a placeholder. It now says the swap is known without the key
+  and that a permute needs three or more levels, and it passes the redactor unchanged.
+- **A landed `.csv.gz`, `.json.gz` or `.csv.zst` file keeps its compression.** The DuckDB runner
+  writes each local landing to a temp file beside the target and renames it over the target, and
+  DuckDB takes the codec of a CSV or JSON write from the extension of the file it writes, so the
+  temp file came out as plain text under a compressed name. The temp write now passes the codec of
+  the real path (`gzip` for `.gz`, `zstd` for `.zst`) in the full refresh, the append rewrite and
+  the late-arrival split, for both the main file and the side file. Parquet is unaffected. The
+  append path already wrote plain text in 0.45.0, and a file written that way no longer reads
+  back through its name, so move it aside before the next run.
 
 - **The data-rules lint reads the levels of an `enum(...)` column type.** A literal compared with a
   column was checked only against the column's `validationRules` enum, so `grade = 'a(b)'` was

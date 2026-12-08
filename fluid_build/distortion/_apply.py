@@ -1073,7 +1073,8 @@ def _ambiguous_enum(column: Mapping[str, Any]) -> bool:
 def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
     """The declared levels of a column ``permute`` relabels. Refuses a column with fewer
     than three: two levels have one permutation that moves both, so the mapping would be the
-    swap, known without the secret."""
+    swap, known without the key. The message must not put a colon after the word secret: the
+    log redactor reads ``secret: <name>`` as an assignment and masks the name."""
     entry = expose.columns.get(fs_nfc(req.column))
     if entry is not None and _ambiguous_enum(entry[1]):
         raise DistortionRefused(
@@ -1091,8 +1092,8 @@ def _levels(expose: Any, req: Request) -> Tuple[str, ...]:
     if len(levels) < 3:
         raise DistortionRefused(
             f"{expose.expose_id}.{req.column} declares only two levels, and a permutation of two "
-            "levels has one form that moves both (the swap), known without the secret: "
-            "permute needs at least three levels"
+            "levels has one form that moves both (the swap), which is known without the key; "
+            "a permute needs three or more levels"
         )
     return levels
 

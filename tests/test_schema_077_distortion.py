@@ -40,7 +40,7 @@ def test_each_strategy_takes_a_family_and_a_secret_variable(manager, strategy):
 
 
 def test_a_keyring_entry_is_accepted(manager):
-    params = {"secretKeyring": "gym-entry"}  # pragma: allowlist secret
+    params = {"secretKeyring": "distortion.gym-entry"}  # pragma: allowlist secret
     rule = {"column": "amount", "strategy": "scale", "params": params}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
@@ -52,6 +52,11 @@ def test_a_keyring_entry_is_accepted(manager):
         {"family": "a" * 64},
         {"secretEnv": "lower"},  # pragma: allowlist secret
         {"secretKeyring": "a b"},  # pragma: allowlist secret
+        {"secretKeyring": "snowflake.password"},  # pragma: allowlist secret
+        {"secretKeyring": "gym-entry"},  # pragma: allowlist secret
+        {"secretKeyring": "Distortion.gym"},  # pragma: allowlist secret
+        {"secretKeyring": "distortion."},  # pragma: allowlist secret
+        {"secretKeyring": "distortion." + "a" * 118},  # pragma: allowlist secret
     ],
 )
 def test_bad_params_are_refused(manager, params):

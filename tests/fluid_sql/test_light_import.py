@@ -46,7 +46,7 @@ class _Cursor:
         return [(1, 0, 1)]
 verdict = fs.judge_rules(_Cursor(), {"fluidVersion": "0.7.7", "exposes": [{"exposeId": "e",
     "binding": {"platform": "local"}, "contract": {"schema": [{"name": "a", "type": "integer"}],
-    "invariants": [{"id": "r", "check": "a > 0"}]}}]})
+    "invariants": [{"id": "r", "check": "a > 0"}]}}]}, dialect="duckdb")
 assert verdict == {"r": {"covered": 1, "violating": 0, "holds": True}}, verdict
 assert "fluid_build.data_rules._judge" in sys.modules
 steps["rules"] = set(sys.modules) - before
@@ -107,7 +107,7 @@ def test_the_rules_api_is_reached_from_the_language_package(monkeypatch) -> None
         calls.append(("compile", contract, dialect))
         return ["rule"]
 
-    def judge_rules(connection, contract, dialect=None):
+    def judge_rules(connection, contract, *, dialect):
         calls.append(("judge", connection, contract, dialect))
         return {"rule": {"covered": 1, "violating": 0, "holds": True}}
 
@@ -116,7 +116,7 @@ def test_the_rules_api_is_reached_from_the_language_package(monkeypatch) -> None
     contract = {"fluidVersion": "0.7.7"}
 
     assert fluid_sql.compile_rules(contract, "duckdb") == ["rule"]
-    assert fluid_sql.judge_rules("connection", contract, "duckdb") == {
+    assert fluid_sql.judge_rules("connection", contract, dialect="duckdb") == {
         "rule": {"covered": 1, "violating": 0, "holds": True}
     }
     assert calls == [

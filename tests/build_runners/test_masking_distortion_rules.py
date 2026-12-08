@@ -46,11 +46,35 @@ def test_family_and_secret_params_are_read():
 
 
 def test_a_keyring_entry_is_read():
-    params = {"secretKeyring": "gym-entry"}  # pragma: allowlist secret
+    params = {"secretKeyring": "distortion.gym-entry"}  # pragma: allowlist secret
     (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
     assert (
-        rule.secret_keyring == "gym-entry" and rule.secret_env is None  # pragma: allowlist secret
+        rule.secret_keyring == "distortion.gym-entry"  # pragma: allowlist secret
+        and rule.secret_env is None
     )  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "snowflake.password",
+        "gym-entry",
+        "Distortion.gym",
+        "distortion",
+        "distortion.",
+        "x.distortion.a",
+    ],
+)
+def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_by_name_only(entry):
+    """The keyring holds stored credentials too; a distortion may read only its own entries,
+    and the refusal repeats neither the entry nor a value."""
+    params = {"secretKeyring": entry}  # pragma: allowlist secret
+    with pytest.raises(m.MaskingPolicyError) as err:
+        m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
+    text = str(err.value)
+    assert "params.secretKeyring" in text and "distortion." in text
+    assert entry not in text.replace("distortion.", "")
+    assert "password" not in text and "snowflake" not in text
 
 
 @pytest.mark.parametrize(

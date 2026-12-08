@@ -2445,8 +2445,8 @@
                       },
                       "secretKeyring": {
                         "type": "string",
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
-                        "description": "scale, shift and permute only. The name of an entry of the fluid-cli OS keyring service that holds the secret. Not with secretEnv."
+                        "pattern": "^distortion\\.[A-Za-z0-9_.:-]{1,117}$",
+                        "description": "scale, shift and permute only. The name of an entry of the fluid-cli OS keyring service that holds the secret. The name must start with distortion. (for example distortion.gym); any other entry is refused, since the service also holds stored credentials. Not with secretEnv."
                       },
                       "minPercent": {
                         "type": "number",

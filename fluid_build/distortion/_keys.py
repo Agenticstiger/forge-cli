@@ -4,7 +4,8 @@
 """The secret a distortion is keyed by, and every parameter derived from it.
 
 The operator supplies the secret through an environment variable (``FLUID_DISTORTION_SECRET``
-unless a rule names another) or an entry of the ``fluid-cli`` OS keyring service. It is never
+unless a rule names another) or an entry of the ``fluid-cli`` OS keyring service whose name
+starts with ``distortion.`` (the service also holds stored credentials). It is never
 read from the contract or a workspace file, and nothing here writes it: errors name the
 variable or the entry, never the value, and the value is registered with the exact-value log
 redactor the moment it is read.
@@ -50,7 +51,10 @@ _GENERATE_HINT = 'python -c "import secrets; print(secrets.token_urlsafe(32))"'
 # Upper case only, and a value that is not one is never echoed: a secret pasted where its
 # variable's NAME belongs is refused without being repeated into a log or a record.
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
-_KEYRING_ENTRY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+#: The ``fluid-cli`` keyring also holds stored credentials (a warehouse password), so a
+#: distortion may read only an entry under this prefix.
+KEYRING_ENTRY_PREFIX = "distortion."
+_KEYRING_ENTRY_RE = re.compile(re.escape(KEYRING_ENTRY_PREFIX) + r"[A-Za-z0-9_.:-]{1,117}")
 _TAG = DOMAIN_TAG.encode("ascii")
 
 
@@ -91,8 +95,9 @@ class SecretSource:
             not isinstance(self.keyring, str) or not _KEYRING_ENTRY_RE.fullmatch(self.keyring)
         ):
             raise DistortionError(
-                "the secret's keyring entry must be a name of letters, digits and _ . : -, not a "
-                "secret; its value is not repeated here"
+                "the secret's keyring entry must start with 'distortion.' and then use letters, "
+                "digits and _ . : -; it must not be a secret or the name of another stored "
+                "credential, and the name given is not repeated here"
             )
 
     @property
