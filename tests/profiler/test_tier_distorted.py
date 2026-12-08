@@ -1095,21 +1095,7 @@ def test_the_review_path_is_checked_again_just_before_the_review_file_is_written
 
     monkeypatch.setattr(profile_cmd, "_write", racing)
     kept = None
-    rc = main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--source",
-            "dues.ndjson",
-            "--tier",
-            "distorted",
-            "--out",
-            "p.json",
-            "--review-out",
-            "r.inside-review.json",
-        ]
-    )
+    rc = _run("--tier", "distorted", "--out", "p.json", "--review-out", "r.inside-review.json")
     kept = (workspace / "p.json").read_bytes()
     assert rc == 1
     assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
@@ -1133,21 +1119,7 @@ def test_the_review_path_is_checked_again_just_before_the_profile_is_written(
         return result
 
     monkeypatch.setattr(runner, "profile_exposes", linking)
-    rc = main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--source",
-            "dues.ndjson",
-            "--tier",
-            "distorted",
-            "--out",
-            "p.json",
-            "--review-out",
-            "r.inside-review.json",
-        ]
-    )
+    rc = _run("--tier", "distorted", "--out", "p.json", "--review-out", "r.inside-review.json")
     assert rc == 1
     assert "profile_review_is_the_profile" in " ".join(capsys.readouterr().out.split())
     # nothing was written into the linked file
