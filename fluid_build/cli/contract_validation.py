@@ -46,6 +46,7 @@ from ..providers.validation_cache import ValidationCache, ValidationResultHistor
 from ..providers.validation_provider import ValidationProvider
 from ..severity import is_error as _is_error_severity
 from ..severity import is_warning as _is_warning_severity
+from ..util.masked_values import mask_printed
 from ._common import load_contract_with_overlay
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
@@ -1771,7 +1772,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     # Execute validation
     try:
-        report = validator.validate()
+        # Masked once, here: both renderers and the report file read this copy.
+        report = mask_printed(validator.validate())
     except Exception as e:
         console_error(f"Validation failed: {e}")
         LOG.exception("Validation error")

@@ -1,0 +1,271 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The report sinks the command sweep cannot reach: publish, results rows, soda, artifacts.
+
+The sweep over the commands is ``test_no_url_password_in_output.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections import namedtuple
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+import yaml
+
+from fluid_build.cli import main
+from fluid_build.cli._test_results_databricks import results_rows
+from fluid_build.cli.contract_validation import CheckOutcome, ValidationReport
+from fluid_build.util.masked_values import mask_printed, mask_stored
+
+pytestmark = pytest.mark.unit
+
+PASSWORD = "Zq7wvNk3pLm9"  # pragma: allowlist secret
+URL = "postgresql://gym:" + PASSWORD + "@db.gym.example/members"
+MASKED = "postgresql://gym:***REDACTED***@db.gym.example/members"
+
+
+def _contract() -> Dict[str, Any]:
+    return {
+        "fluidVersion": "0.7.6",
+        "kind": "DataProduct",
+        "id": "gym.members_v1",
+        "name": "Gym members",
+        "domain": "gym",
+        "metadata": {"layer": "Bronze", "owner": {"team": "front-desk"}},
+        "exposes": [
+            {
+                "exposeId": "members",
+                "kind": URL,
+                "binding": {
+                    "platform": "local",
+                    "format": "parquet",
+                    "location": {"path": "output/members.parquet"},
+                },
+                "contract": {
+                    "schema": [{"name": "member", "type": "VARCHAR"}],
+                    "dq": {
+                        "rules": [
+                            {
+                                "id": "known_member",
+                                "type": "valid_values",
+                                "selector": "member",
+                                "severity": "error",
+                                "values": [URL],
+                            }
+                        ]
+                    },
+                },
+            }
+        ],
+    }
+
+
+@pytest.fixture()
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "contract.fluid.yaml").write_text(
+        yaml.safe_dump(_contract(), sort_keys=False), encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_publish_sends_the_masked_report(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fluid_build.providers.datamesh_manager.datamesh_manager import DataMeshManagerProvider
+
+    sent: List[Any] = []
+    monkeypatch.setenv("DMM_API_KEY", "unused")
+    monkeypatch.setattr(
+        DataMeshManagerProvider,
+        "publish_test_results",
+        lambda self, report, **kwargs: sent.append(report) or {"status_code": 200},
+    )
+    main(["test", "contract.fluid.yaml", "--no-cache", "--publish", "https://dmm.example/results"])
+
+    (report,) = sent
+    messages = " ".join(i.message for i in report.issues)
+    assert MASKED in messages and PASSWORD not in messages
+
+
+def test_results_rows_are_masked_with_what_they_take_from_the_contract() -> None:
+    report = ValidationReport(
+        contract_path="contract.fluid.yaml",
+        contract_id="gym.members_v1",
+        contract_version="0.0.0",
+        validation_time=datetime.now(timezone.utc),
+        duration=0.1,
+    )
+    report.record_check(
+        CheckOutcome(name="members.r", category="quality", passed=False, message=URL, actual=URL)
+    )
+    contract = _contract()
+    contract["version"] = URL
+    contract["metadata"]["layer"] = URL
+
+    rows = results_rows(report, contract, run_id="run-a", fluid_version="0.7.6")
+
+    assert rows and PASSWORD not in json.dumps(rows, default=str)
+    assert rows[0]["message"] == MASKED and rows[0]["layer"] == MASKED
+
+
+_FAKE_SODA = """#!{python}
+import sys
+print("1/1 checks FAILED:")
+print("    members in gym")
+print("      invalid_count(member) = 0 for {url} [FAILED]")
+print("Oops! 1 failures. 0 warnings. 0 errors. 0 pass.")
+sys.stderr.write("x" * {padding} + " {url} could not connect\\n")
+sys.exit(2)
+"""
+
+
+@pytest.mark.parametrize("output", ["text", "json", "junit"])
+@pytest.mark.parametrize("padding", [0, 500 - len("postgresql://gym:" + PASSWORD)])
+def test_a_soda_report_holds_no_password(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    output: str,
+    padding: int,
+) -> None:
+    """The padding puts the URL across the cut of the stderr the report shows."""
+    if sys.platform == "win32":
+        pytest.skip("the fake soda is a script with a shebang")
+    # One rule Soda runs, and one it cannot, whose id is reported as unmapped.
+    contract = _contract()
+    contract["exposes"][0]["contract"]["dq"]["rules"] = [
+        {"id": "present", "type": "completeness", "selector": "member", "severity": "error"},
+        {"id": URL, "type": "valid_values", "selector": "member", "severity": "error"},
+    ]
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+    soda = work / "soda"
+    soda.write_text(
+        _FAKE_SODA.format(python=sys.executable, url=URL, padding=padding), encoding="utf-8"
+    )
+    soda.chmod(0o700)
+    monkeypatch.setenv("SODA_EXECUTABLE", str(soda))
+    argv = ["test", "contract.fluid.yaml", "--engine", "soda", "--datasource", "gym"]
+    main(argv + ["--output", output])
+    printed = capfd.readouterr()
+    assert PASSWORD[:6] not in printed.out + printed.err
+
+    if output != "text":
+        main(argv + ["--output", output, "--output-file", "soda.report"])
+        assert PASSWORD[:6] not in (work / "soda.report").read_text(encoding="utf-8")
+
+
+def test_the_artifact_validation_report_file_is_masked(work: Path) -> None:
+    from fluid_build.forge.core.bundle import build_manifest
+
+    artifact = yaml.safe_dump({"apiVersion": "v3.1.0", "kind": URL, "id": "m"}).encode()
+    arts = work / "arts"
+    (arts / "odcs").mkdir(parents=True)
+    (arts / "odcs" / "members.odcs.yaml").write_bytes(artifact)
+    manifest = build_manifest({"odcs/members.odcs.yaml": artifact})
+    (arts / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    main(["validate-artifacts", "arts", "--report", "report.json"])
+
+    report = (work / "report.json").read_text(encoding="utf-8")
+    assert PASSWORD not in report and "***REDACTED***" in report
+
+
+def test_a_masked_copy_keeps_the_shape_and_what_has_nothing_to_mask() -> None:
+    Point = namedtuple("Point", "label count")
+    clean = {"a": ["b", 1, True, None], "t": ("x",), "s": {"y"}}
+    assert mask_printed(clean) == clean
+    assert mask_stored(Point(URL, 3)) == Point(MASKED, 3)
+    # Two keys that differ only in the password stay two entries.
+    other = URL.replace(PASSWORD, "Another9Pw")  # pragma: allowlist secret
+    assert mask_stored({URL: 1, other: 2}) == {MASKED: 1, f"{MASKED} (2)": 2}
+    original = ["unchanged"]
+    assert mask_stored(original)[0] is original[0]
+
+
+def test_many_keys_that_mask_alike_cost_linear_time() -> None:
+    """A contract may hold thousands of URL keys that differ only in the password."""
+    from fluid_build.util.masked_values import _walk
+
+    started = time.perf_counter()
+    shown = _walk({f"k{i}": i for i in range(20_000)}, lambda _text: "same")
+    assert time.perf_counter() - started < 5
+    assert list(shown)[:3] == ["same", "same (2)", "same (3)"] and len(shown) == 20_000
+
+
+class _Severity(str, Enum):
+    ERROR = "error"
+
+
+def test_a_str_enum_stays_the_member_it_is() -> None:
+    assert mask_printed({"severity": _Severity.ERROR})["severity"] is _Severity.ERROR
+    assert mask_stored([_Severity.ERROR])[0] is _Severity.ERROR
+
+
+def test_drift_finds_the_history_of_a_resource_whose_name_is_masked(tmp_path: Path) -> None:
+    from fluid_build.providers.validation_cache import ValidationResultHistory
+    from fluid_build.providers.validation_provider import ValidationResult
+
+    history = ValidationResultHistory(history_dir=tmp_path)
+    for _ in range(2):
+        history.record_validation(
+            "contract.fluid.yaml",
+            ValidationResult(resource_name=URL, success=True, issues=[]),
+            "local",
+        )
+    assert PASSWORD not in history.history_file.read_text(encoding="utf-8")
+    assert (
+        history.detect_drift("contract.fluid.yaml", URL)["message"]
+        != "Insufficient historical data"
+    )
+
+
+#: Names a provider-token pattern reads as a key, which a schema-valid id may well be.
+_TOKEN_LIKE = ("gold.aml.BSA_suspicious_activity_reports", "sk-demand_forecast_v2_weekly_totals")
+
+
+def test_a_token_shaped_identifier_is_kept_where_it_is_joined_on() -> None:
+    contract_id, expose_id = _TOKEN_LIKE
+    report = ValidationReport(
+        contract_path="contract.fluid.yaml",
+        contract_id=contract_id,
+        contract_version="1.0.0",
+        validation_time=datetime.now(timezone.utc),
+        duration=0.1,
+    )
+    report.record_check(
+        CheckOutcome(name="r", category="quality", passed=True, rule_id="r", expose_id=expose_id)
+    )
+    location = {"database": "gym", "schema": "gold", "table": "members"}
+    contract = {
+        "id": contract_id,
+        "exposes": [{"exposeId": expose_id, "version": "2.0.0", "binding": {"location": location}}],
+    }
+
+    rows = results_rows(mask_printed(report), contract, run_id="run-a", fluid_version="0.7.6")
+
+    assert rows[0]["product_id"] == contract_id and rows[0]["expose_id"] == expose_id
+    assert rows[0]["table_name"] == "gym.gold.members" and rows[0]["product_version"] == "2.0.0"
+    # A URL under the same name is not a plain identifier, and is masked.
+    assert mask_stored({"id": URL, "name": "Gym " + URL}) == {"id": MASKED, "name": "Gym " + MASKED}
+
+
+def test_the_dry_run_preview_masks_a_credential_named_value(
+    work: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    contract = _contract()
+    contract["metadata"]["labels"] = {"password": "hunter2Secretxyz"}  # pragma: allowlist secret
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    argv = ["datamesh-manager", "publish", "contract.fluid.yaml", "--dry-run", "--with-contract"]
+    main(argv + ["--api-key", "unused"])
+
+    printed = capfd.readouterr()
+    assert "Dry Run" in printed.out and "hunter2Secretxyz" not in printed.out + printed.err
