@@ -49,10 +49,10 @@ def test_the_secret_is_long_enough_for_the_tests_to_mean_something() -> None:
 
 def test_a_derived_block_is_the_documented_scrypt_then_hkdf_expand(key) -> None:
     assert key.derive("scale/tail/family", FAMILY).hex() == (
-        "013a6481f48db1ca1982e8ef639a9f10716d8f9b9a9e0cc53e195c10b3919ba1"
+        "013a6481f48db1ca1982e8ef639a9f10716d8f9b9a9e0cc53e195c10b3919ba1"  # pragma: allowlist secret
     )
     assert key.derive("shift/days", "a", "b").hex() == (
-        "f907edc490a29983e671db6b9963a9541954ebe3cbf691bcca5947a98dc26c78"
+        "f907edc490a29983e671db6b9963a9541954ebe3cbf691bcca5947a98dc26c78"  # pragma: allowlist secret
     )
 
 
@@ -180,7 +180,7 @@ def test_scrypt_runs_once_for_each_distinct_secret_source(scrypt_calls) -> None:
     doc = copy.deepcopy(_world.contract())
     for rule in _gym.expose(doc, "dues")["policy"]["privacy"]["masking"]:
         if rule["column"] == "amount":
-            rule["params"] = {"secretEnv": "GYM_AMOUNT_SECRET"}
+            rule["params"] = {"secretEnv": "GYM_AMOUNT_SECRET"}  # pragma: allowlist secret
     environ = {
         _keys.DEFAULT_SECRET_ENV: SECRET,
         "GYM_AMOUNT_SECRET": "another-known-answer-secret-0123456789-abcdef",  # pragma: allowlist secret
