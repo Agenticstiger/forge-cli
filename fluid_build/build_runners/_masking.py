@@ -186,6 +186,10 @@ _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
 #: (``distortion._keys.DEFAULT_SECRET_ENV``; a test pins that they agree).
 DEFAULT_DISTORTION_SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret
 
+#: A keyring entry a distortion may read. The ``fluid-cli`` keyring also holds stored
+#: credentials, so only entries under this prefix are accepted; the same rule is in
+#: ``distortion._keys`` (this module imports no distortion code).
+_KEYRING_ENTRY_RE = re.compile(r"distortion\.[A-Za-z0-9_.:-]{1,117}")
 #: A distortion family's name: letters, digits and underscores, starting with a letter.
 _FAMILY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,62}")
 
@@ -545,13 +549,13 @@ def _parse_distortion(
             strategy=strategy,
         )
     if keyring is not None and (
-        not isinstance(keyring, str)
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", keyring)
+        not isinstance(keyring, str) or not _KEYRING_ENTRY_RE.fullmatch(keyring)
     ):
         raise MaskingPolicyError(
             f"{where}: params.secretKeyring for column {column!r} must be the name of a "
-            "keyring entry (letters, digits and _ . : -), not a secret; its value is not "
-            "repeated here",
+            "keyring entry that starts with 'distortion.' (then letters, digits and _ . : -), "
+            "not a secret and not the name of any other stored credential; the name given is "
+            "not repeated here",
             column=column,
             strategy=strategy,
         )

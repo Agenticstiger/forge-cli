@@ -175,6 +175,27 @@ class TestReadSecret:
         assert pasted not in str(err.value)
 
 
+@pytest.mark.parametrize(
+    "entry", ["snowflake.password", "gym-entry", "Distortion.gym", "distortion."]
+)
+def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_without_echo(entry):
+    calls = []
+    with pytest.raises(k.DistortionError) as err:
+        k.read_key(
+            k.SecretSource(keyring=entry),  # pragma: allowlist secret
+            environ={},
+            keyring_get=lambda e: calls.append(e) or SECRET,
+        )
+    assert calls == []
+    # One fixed text for every entry: it holds no part of what was given. (For the entry
+    # ``distortion.`` the text quotes the prefix, so the whole message is compared, not a part.)
+    assert str(err.value) == (
+        "the secret's keyring entry must start with 'distortion.' and then use letters, "
+        "digits and _ . : -; it must not be a secret or the name of another stored "
+        "credential, and the name given is not repeated here"
+    )
+
+
 class TestStretchEdges:
     def test_a_fixed_vector_pins_the_salt_the_cost_and_the_expand_step(self):
         secret = b"gym-known-answer-0123456789abcdef"  # pragma: allowlist secret

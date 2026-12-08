@@ -15,11 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule relabels the
   declared levels of a column. The secret is read from the variable `params.secretEnv` names
   (default `FLUID_DISTORTION_SECRET`) or from the keyring entry `params.secretKeyring` names,
-  never from the contract. The secret must be at least 32 bytes and is stretched with scrypt
-  before any parameter is derived; the scrypt step sees the secret alone. The contract's product
-  `id` enters the key of every family, named or derived, and the contributor parts, so two
-  products with different ids that share a secret draw different parameters. A distortion refuses,
-  before any read or write, a contract whose `id` is missing, empty or not a string. The id is
+  never from the contract. A keyring entry must start with `distortion.`; any other entry is
+  refused, by the schema and again when the rule is read, because the keyring also holds stored
+  credentials, and the refusal names the field and never the entry. The secret must be at least 32
+  bytes and is stretched with scrypt before any parameter is derived; the scrypt step sees the
+  secret alone. The contract's product `id` enters the key of every family, named or derived, and
+  the contributor parts, so two products with different ids that share a secret draw different
+  parameters. A distortion refuses, before any read or write, a contract whose `id` is missing,
+  empty or not a string. The id is
   NFC-normalised; changing its case or spelling re-keys every parameter, and two products that
   state the same id share their parameters by design. Columns the contract's rules relate share one parameter, so a
   derived total still follows its inputs, a summary still sums its rows and every date order
