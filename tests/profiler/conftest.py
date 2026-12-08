@@ -18,3 +18,17 @@ def no_reading(monkeypatch):
         raise AssertionError("a record was read")
 
     monkeypatch.setattr(sources, "read_columns", refuse)
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """The sources read from: each call of ``read_columns`` is recorded."""
+    found = []
+    real = sources.read_columns
+
+    def counting(*args, **kwargs):
+        found.append(args[0])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "read_columns", counting)
+    return found

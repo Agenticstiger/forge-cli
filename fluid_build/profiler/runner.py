@@ -718,9 +718,7 @@ def _column_metrics(
             verdict, shown = counted, value
             if counted.published:
                 verdict, shown = _check_described(name, value, present, holders, rule, held_by)
-                if name == "sum" and held_by is not None and owners is not None:
-                    if verdict.reason == holding.NEGATIVE:
-                        owners.note(f"{column.name} sum")
+                _note_negative_sum(name, column.name, verdict, held_by, owners)
                 if name in ("min", "max") and not verdict.published and name not in withhold:
                     verdict, shown = _round_end(
                         column, name, verdict, shown, holders, rule, rounded
@@ -731,9 +729,7 @@ def _column_metrics(
             "definition": metric.identifier,
             "status": verdict.status,
             "sampleSize": band,
-            "disclosure": (
-                holding.rule_name(rule.name) if name == "sum" and held_by is not None else rule.name
-            ),
+            "disclosure": _metric_rule_name(name, rule, held_by),
         }
         if verdict.published:
             entry.update(metric.spell(shown))
@@ -742,6 +738,26 @@ def _column_metrics(
             tally[verdict.status] += 1
         metrics[name] = entry
     return metrics
+
+
+def _note_negative_sum(
+    name: str,
+    column: str,
+    verdict: disclosure.Verdict,
+    held_by: Optional[Sequence[holding.Key]],
+    owners: Optional[holding.Owners],
+) -> None:
+    """Note a sum a contributor's negative total withholds, for the Not measured list."""
+    if name == "sum" and held_by is not None and owners is not None:
+        if verdict.reason == holding.NEGATIVE:
+            owners.note(f"{column} sum")
+
+
+def _metric_rule_name(
+    name: str, rule: disclosure.DisclosureRule, held_by: Optional[Sequence[holding.Key]]
+) -> str:
+    """The rule a metric names: a sum checked by contributor says so."""
+    return holding.rule_name(rule.name) if name == "sum" and held_by is not None else rule.name
 
 
 def _check_described(
@@ -1288,6 +1304,9 @@ def profile_exposes(
         release = confidentiality.effective_release(release, request)
     except confidentiality.ConfidentialityError as exc:
         raise _refused_confidentiality(exc) from None
+    # what the second measurement of a review repeats (the exact counts of the same records)
+    again: Tuple[Any, ...] = (contract, exposes, backend, cwd, rule, producer)
+    again += (fractional_bits, bundles, request, row_floor, strict)
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
@@ -1304,11 +1323,7 @@ def profile_exposes(
             result,
             distances=distorted.Distances(
                 by_at=review_file.count_distances(
-                    result.document,
-                    _measured_counts(
-                        recorded, contract, exposes, backend, cwd, rule, producer,
-                        fractional_bits, bundles, request, row_floor, strict,
-                    ),  # fmt: skip
+                    result.document, _measured_counts(recorded, *again)
                 ),
                 bands={},
             ),
@@ -1339,25 +1354,25 @@ def profile_exposes(
     )  # fmt: skip
     found = moved.distances
     if review and found is not None:
-        # a distorted release (coarse or not) also rounds the counts: each is compared with the
-        # count of the records as they were, before any limit, rounding or distortion
         replay = _RecordedReads()
         replay.records = dict(exact.records)
-        counts = review_file.count_distances(
-            result.document,
-            _measured_counts(
-                replay, contract, exposes, backend, cwd, rule, producer,
-                fractional_bits, bundles, request, row_floor, strict,
-            ),  # fmt: skip
-        )
-        # what the release distorts, and the counts of every statistic it releases, as on every
-        # other tier
-        listed = sorted({*found.by_at, *counts})
-        merged = {
-            at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
-        }
-        found = distorted.Distances(by_at=merged, bands=found.bands)
+        counts = review_file.count_distances(result.document, _measured_counts(replay, *again))
+        found = _with_counts(found, counts)
     return replace(result, distances=found)
+
+
+def _with_counts(
+    found: "distorted.Distances", counts: Mapping[str, Fraction]
+) -> "distorted.Distances":
+    """*found*, with the count of every statistic the release lists, as on every other tier.
+
+    A distorted release (coarse or not) also rounds the counts: each is compared with the count
+    of the records as they were, before any limit, rounding or distortion."""
+    listed = sorted({*found.by_at, *counts})
+    merged = {
+        at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
+    }
+    return distorted.Distances(by_at=merged, bands=found.bands)
 
 
 def _measured_counts(
@@ -5190,7 +5205,7 @@ def _own_checked_groups(
         if statistic.kind == "mean" and any(group.owners for group in groups):
             seed = _keyless_withheld(statistic, measured, rule, fractional_bits, cells)
         verdicts = _suppressed(
-            statistic, verdicts, measured, rule, fractional_bits, cells, seed=seed
+            statistic, verdicts, measured, rule, fractional_bits, cells, _Keyed(seed=seed)
         )
     written: List[Dict[str, Any]] = []
     for group, verdict, (_, published) in zip(groups, verdicts, checked, strict=True):
@@ -5282,8 +5297,28 @@ def _keyless_withheld(
         _check_group(statistic, group, rule, fractional_bits, keyless=True)[0]
         for group in measured.groups
     ]
-    plain = _suppressed(statistic, plain, measured, rule, fractional_bits, cells, keyless=True)
+    plain = _suppressed(statistic, plain, measured, rule, fractional_bits, cells, _KEYLESS)
     return [not verdict.published for verdict in plain]
+
+
+@dataclass(frozen=True)
+class _Keyed:
+    """How a keyed mean's complements are chosen: on the records alone (*keyless*), or from a
+    *seed* of groups that start withheld (the groups the records alone withhold)."""
+
+    keyless: bool = False
+    seed: Optional[Sequence[bool]] = None
+
+
+_KEYLESS = _Keyed(keyless=True)
+
+
+def _seeded(verdicts: List[disclosure.Verdict], seed: Sequence[bool]) -> List[disclosure.Verdict]:
+    """*verdicts*, with each published group the *seed* marks withheld under ``D``."""
+    seeded = disclosure.Verdict(disclosure.SECONDARY, "another group of the statistic is withheld")
+    return [
+        seeded if verdict.published and seed[at] else verdict for at, verdict in enumerate(verdicts)
+    ]
 
 
 def _suppressed(
@@ -5293,12 +5328,11 @@ def _suppressed(
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
     cells: Optional[_LevelCells] = None,
-    keyless: bool = False,
-    seed: Optional[Sequence[bool]] = None,
+    keyed: _Keyed = _Keyed(),
 ) -> List[disclosure.Verdict]:
     """A grouped mean's or support's verdicts after secondary suppression.
 
-    A *seed* marks groups that start withheld (under ``D`` where their own check passed),
+    A *keyed* seed marks groups that start withheld (under ``D`` where their own check passed),
     as a keyed mean's groups the records alone withhold are.
 
     The rows a ``groupBy`` null leaves out of every group are still in the column's
@@ -5317,6 +5351,7 @@ def _suppressed(
     Without such a histogram (or where a consumer query groups by the same column, which
     chooses its own complements), every group that passed is withheld when any fails.
     """
+    keyless, seed = keyed.keyless, keyed.seed
     hidden: Optional[disclosure.Verdict] = None
     left_out = measured.left_out
     if measured.left_out_unread:
@@ -5331,13 +5366,7 @@ def _suppressed(
     )
     if not counted or cells is None:
         if seed is not None:
-            seeded = disclosure.Verdict(
-                disclosure.SECONDARY, "another group of the statistic is withheld"
-            )
-            verdicts = [
-                seeded if verdict.published and seed[at] else verdict
-                for at, verdict in enumerate(verdicts)
-            ]
+            verdicts = _seeded(verdicts, seed)
         pooled = [*verdicts, *([hidden] if hidden is not None else [])]
         return list(disclosure.suppress_secondary(pooled))[: len(verdicts)]
     held = [

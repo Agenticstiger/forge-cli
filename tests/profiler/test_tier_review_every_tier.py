@@ -31,38 +31,10 @@ CLUB = "/tables/dues/columns/club/statistics/0"
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.chdir(work)
-    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract()), encoding="utf-8")
-    _gym.write(work, rows())
-    return work
+    return _gym.workspace(tmp_path / "work", monkeypatch, contract(), rows())
 
 
-@pytest.fixture
-def reads(monkeypatch):
-    found = []
-    real = sources.read_columns
-
-    def counting(*args, **kwargs):
-        found.append(args[0])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(sources, "read_columns", counting)
-    return found
-
-
-def _run(*args):
-    return main(
-        [
-            "profile",
-            "--allow-non-dp-release",
-            "contract.fluid.yaml",
-            "--source",
-            "dues.ndjson",
-            *args,
-        ]
-    )
+_run = _gym.run_profile
 
 
 def _distances(path):

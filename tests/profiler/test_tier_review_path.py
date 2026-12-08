@@ -28,20 +28,6 @@ def workspace(tmp_path, monkeypatch):
     return _gym.workspace(tmp_path / "work", monkeypatch, contract(), rows())
 
 
-@pytest.fixture
-def reads(monkeypatch):
-    """The sources read from: each call of ``read_columns`` is recorded."""
-    found = []
-    real = sources.read_columns
-
-    def counting(*args, **kwargs):
-        found.append(args[0])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(sources, "read_columns", counting)
-    return found
-
-
 _run = _gym.run_profile
 
 
