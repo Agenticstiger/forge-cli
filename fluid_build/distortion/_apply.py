@@ -38,6 +38,7 @@ from typing import (
     Callable,
     Dict,
     FrozenSet,
+    Iterable,
     List,
     Mapping,
     NoReturn,
@@ -1266,12 +1267,9 @@ def _equality_target(
     return None
 
 
-def _recomputation(
-    doc: Mapping[str, Any], targets: Mapping[Tuple[str, str], _Target]
-) -> Tuple[Dict[str, List[_Entry]], List[str], Set[Tuple[str, int]]]:
-    """The derived columns and summaries the distortion forces, by expose and in the order
-    they are recomputed, the order of exposes (children before parents), and the equality
-    checks (by expose and position) that are recomputed like a derive."""
+def _invariants(doc: Mapping[str, Any], targets: Mapping[Tuple[str, str], _Target]) -> List[_Inv]:
+    """The recomputable invariants of *doc*: each ``derive`` with an ``expr`` or an ``aggregate``,
+    and each ``check`` that is an equality on a target."""
     invs: List[_Inv] = []
     for expose_id, expose in doc.items():
         for j, raw in enumerate(_as_list(expose.contract.get("invariants"))):
@@ -1322,8 +1320,17 @@ def _recomputation(
                         ("<child>", m) for _r, m in _reads(doc, child, item.aggregate.get("filter"))
                     ]
             invs.append(item)
+    return invs
 
-    touched: Set[Member] = {Member(t.expose, t.column) for t in targets.values()}
+
+def _recomputed(
+    invs: Sequence[_Inv], touched: Set[Member]
+) -> Tuple[Dict[Tuple[str, str], List[_Inv]], Set[Tuple[str, str]]]:
+    """The invariants by ``(expose, target)``, and the targets that follow from *touched*.
+
+    A target follows when it is touched itself or an invariant of it reads one that is, to a
+    fixpoint. *touched* grows by what follows.
+    """
     picked: Dict[Tuple[str, str], List[_Inv]] = {}
     for inv in invs:
         picked.setdefault((inv.expose, inv.target), []).append(inv)
@@ -1338,6 +1345,42 @@ def _recomputation(
                 recomputed.add(key)
                 touched.add(Member(*key))
                 changed = True
+    return picked, recomputed
+
+
+def derived_from(
+    contract: Mapping[str, Any], columns: Iterable[Tuple[str, str]]
+) -> Set[Tuple[str, str]]:
+    """The ``(expose, column)`` the contract derives, to a fixpoint, from any of *columns*.
+
+    The reading the distortion plan recomputes derived columns by, applied to the columns given
+    in place of the masking rules' targets: a ``derive`` whose expression, condition or summarised
+    column reads one of them, and each column derived from those. A ``check`` is not read.
+    Raises :class:`DistortionRefused` when the contract's model cannot be built, so a caller that
+    holds a release to the answer never takes an empty set for "nothing is derived".
+    """
+    from fluid_build.data_rules import _model
+
+    try:
+        doc = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
+    except (ValueError, KeyError, TypeError):
+        raise DistortionRefused(
+            "the contract's model cannot be built, so the columns it derives cannot be read"
+        ) from None
+    start = {Member(table, fs_nfc(name)) for table, name in columns}
+    _picked, recomputed = _recomputed(_invariants(doc, {}), set(start))
+    return {key for key in recomputed if Member(*key) not in start}
+
+
+def _recomputation(
+    doc: Mapping[str, Any], targets: Mapping[Tuple[str, str], _Target]
+) -> Tuple[Dict[str, List[_Entry]], List[str], Set[Tuple[str, int]]]:
+    """The derived columns and summaries the distortion forces, by expose and in the order
+    they are recomputed, the order of exposes (children before parents), and the equality
+    checks (by expose and position) that are recomputed like a derive."""
+    invs = _invariants(doc, targets)
+    touched: Set[Member] = {Member(t.expose, t.column) for t in targets.values()}
+    picked, recomputed = _recomputed(invs, touched)
     for inv in invs:
         if (inv.expose, inv.target) not in recomputed:
             continue

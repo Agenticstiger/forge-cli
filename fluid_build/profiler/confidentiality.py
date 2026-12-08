@@ -104,9 +104,11 @@ _TIER_FORMS = {
 class ConfidentialityError(ValueError):
     """A release the confidentiality block cannot state or keep. The message names where."""
 
-    def __init__(self, event: str, message: str):
+    def __init__(self, event: str, message: str, next_step: Optional[str] = None):
         super().__init__(message)
         self.event = event
+        #: What to do about it, when the refusal has one: shown as the ``next:`` line.
+        self.next_step = next_step
 
 
 @dataclass(frozen=True)
@@ -328,6 +330,48 @@ def sensitive_columns(
             name for name in names if whole or levels.get(name) in _SENSITIVE_LEVELS
         )
     return found
+
+
+def refuse_unlabelled_derived(
+    contract: Mapping[str, Any],
+    expose_ids: Sequence[str],
+    sensitive: Mapping[str, FrozenSet[str]],
+) -> None:
+    """Refuse, before any record is read, a column derived from a sensitive one with no label.
+
+    A coarse profile holds the sensitive columns to its limits, and a column the contract derives
+    from one (a FLUID SQL ``derive`` expression or a summary; a ``check`` equality is not read) carries its values at the same grain.
+    One that states no sensitivity of its own, in a table that is not sensitive whole, is taken
+    for a public one by default, so it is refused: label it (any value FLUID knows is accepted, unlike the distorted tier). The derive is
+    read as the distortion plan reads it (:func:`fluid_build.distortion._apply.derived_from`).
+    """
+    from fluid_build.distortion._apply import DistortionRefused, derived_from
+
+    held = [(table, name) for table in expose_ids for name in sorted(sensitive.get(table, ()))]
+    if not held:
+        return
+    try:
+        derived = derived_from(contract, held)
+    except DistortionRefused:
+        raise ConfidentialityError(
+            "profile_coarse_derived_unreadable",
+            "the contract's model cannot be built, so a coarse profile cannot tell which columns "
+            "are derived from a sensitive one",
+            "correct the contract so that fluid validate passes, then profile again",
+        ) from None
+    for table, name in sorted(derived):
+        if table not in expose_ids or name in sensitive.get(table, frozenset()):
+            continue
+        if name in column_sensitivities(contract, table):
+            continue  # an explicit label, public or not, is the contract's own word
+        raise ConfidentialityError(
+            "profile_coarse_derived_not_sensitive",
+            f"{table}.{name} is derived from a sensitive column and states no sensitivity, so a "
+            "coarse profile cannot tell whether it is sensitive",
+            "label it in the contract: sensitivity confidential (or restricted) to hold it to the "
+            "coarse limits, or a non-sensitive one (internal or cleartext) to say it is not "
+            "sensitive",
+        )
 
 
 # -- the block ---------------------------------------------------------------------------------

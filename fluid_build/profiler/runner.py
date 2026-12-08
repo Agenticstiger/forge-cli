@@ -1353,6 +1353,12 @@ def _profile_once(
         except confidentiality.ConfidentialityError as exc:
             raise _refused_confidentiality(exc) from None
         if release.coarse:
+            try:
+                confidentiality.refuse_unlabelled_derived(
+                    declared_contract, [each.expose_id for each in exposes], sensitive
+                )
+            except confidentiality.ConfidentialityError as exc:
+                raise _refused_confidentiality(exc) from None
             joint = sensitive
             if request is not None:
                 # what a coarse profile cannot hold of what the request asks is named, not read
@@ -3750,7 +3756,10 @@ class _Coarse:
 
 
 def _refused_confidentiality(exc: confidentiality.ConfidentialityError) -> ProfileError:
-    return ProfileError(exc.event, str(exc), {"read": "nothing: no record was read"})
+    context = {"read": "nothing: no record was read"}
+    if exc.next_step is not None:
+        context["next"] = exc.next_step
+    return ProfileError(exc.event, str(exc), context)
 
 
 def _declared_levels(
