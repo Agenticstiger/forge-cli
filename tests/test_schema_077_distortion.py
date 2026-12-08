@@ -39,15 +39,12 @@ def test_each_strategy_takes_a_family_and_a_secret_variable(manager, strategy):
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
-def test_a_variable_in_the_distortion_namespace_is_accepted(manager):
-    params = {"secretEnv": "FLUID_DISTORTION_GYM"}  # pragma: allowlist secret
-    rule = {"column": "amount", "strategy": "scale", "params": params}
-    assert _valid(manager, _rule(_gym.contract(), rule))
-
-
-def test_a_keyring_entry_is_accepted(manager):
-    params = {"secretKeyring": "distortion.gym-entry"}  # pragma: allowlist secret
-    rule = {"column": "amount", "strategy": "scale", "params": params}
+@pytest.mark.parametrize(
+    "key, name",
+    [("secretKeyring", "distortion.gym-entry"), ("secretEnv", "FLUID_DISTORTION_GYM")],
+)
+def test_a_secret_source_in_its_namespace_is_accepted(manager, key, name):
+    rule = {"column": "amount", "strategy": "scale", "params": {key: name}}
     assert _valid(manager, _rule(_gym.contract(), rule))
 
 
@@ -94,26 +91,22 @@ def test_eight_contributor_columns_are_accepted(manager):
     assert _valid(manager, doc)
 
 
-def test_a_variable_name_outside_the_namespace_is_reported_at_the_field_and_not_echoed(manager):
-    name = "AWS_SECRET_ACCESS_KEY"  # pragma: allowlist secret (a variable name)
-    rule = {"column": "amount", "strategy": "scale", "params": {"secretEnv": name}}
-    result = manager.validate_contract(_rule(_gym.contract(), rule), offline_only=True)
-    assert not result.is_valid
-    text = " ".join(str(e) for e in result.errors) + " " + repr(result.errors)
-    assert "secretEnv" in text and name not in text
+_PASTED = "pasted real secret 7f3a9c1e"  # pragma: allowlist secret
+#: A name outside the distortion namespace is reported at the field, never repeated.
+_OTHER = "AWS_SECRET_ACCESS_KEY"  # pragma: allowlist secret (a variable name)
 
 
 @pytest.mark.parametrize(
-    ("strategy", "key"),
+    ("strategy", "key", "pasted"),
     [
-        ("scale", "secretEnv"),
-        ("shift", "secretKeyring"),
-        ("hash", "saltEnv"),
-        ("encrypt", "keyEnv"),
+        ("scale", "secretEnv", _PASTED),
+        ("scale", "secretEnv", _OTHER),
+        ("shift", "secretKeyring", _PASTED),
+        ("hash", "saltEnv", _PASTED),
+        ("encrypt", "keyEnv", _PASTED),
     ],
 )
-def test_a_secret_pasted_into_a_variable_name_is_not_echoed(manager, strategy, key):
-    pasted = "pasted real secret 7f3a9c1e"  # pragma: allowlist secret
+def test_a_secret_pasted_into_a_variable_name_is_not_echoed(manager, strategy, key, pasted):
     rule = {"column": "amount", "strategy": strategy, "params": {key: pasted}}
     result = manager.validate_contract(_rule(_gym.contract(), rule), offline_only=True)
     assert not result.is_valid

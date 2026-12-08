@@ -43,12 +43,17 @@ SHORT = "te" + "st"
 LONG = "Zq" + "7x" * 5
 
 
-def _contract_under_test_dir(tmp_path: Path, monkeypatch) -> str:
-    folder = tmp_path / "test"
-    folder.mkdir()
-    (folder / "contract.fluid.yaml").write_text(BAD_ID, encoding="utf-8")
+def _contract_under_test_dir(tmp_path: Path, monkeypatch, text: str = BAD_ID, folder="test") -> str:
+    (tmp_path / folder).mkdir()
+    (tmp_path / folder / "contract.fluid.yaml").write_text(text, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    return "test/contract.fluid.yaml"
+    return f"{folder}/contract.fluid.yaml"
+
+
+def _registered(monkeypatch, value: str) -> None:
+    sr.forget_known_secrets()
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", value)
+    sr.register_secrets_from_environ()
 
 
 def _uris(document: dict) -> list:
@@ -72,18 +77,14 @@ def test_a_short_credential_value_leaves_the_sarif_file_path_intact(tmp_path, mo
 
 
 def test_a_short_credential_value_leaves_a_printed_line_intact(monkeypatch):
-    sr.forget_known_secrets()
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SHORT)
-    sr.register_secrets_from_environ()
+    _registered(monkeypatch, SHORT)
     line = "Running the " + SHORT + " stage from " + SHORT + "/contract.fluid.yaml"
     assert _console._redact_str(line) == line
     assert _console._redact_error_str(line) == line
 
 
 def test_a_short_credential_value_is_still_masked_by_the_log_layer(monkeypatch):
-    sr.forget_known_secrets()
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SHORT)
-    sr.register_secrets_from_environ()
+    _registered(monkeypatch, SHORT)
     assert sr.redact_secret_text("key was " + SHORT + " here") == "key was ***REDACTED*** here"
 
 
@@ -106,30 +107,19 @@ def test_a_credential_value_of_six_characters_or_more_is_still_masked(
 
 
 def test_a_credential_value_of_six_characters_is_masked_on_a_printed_line(monkeypatch):
-    sr.forget_known_secrets()
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", LONG)
-    sr.register_secrets_from_environ()
+    _registered(monkeypatch, LONG)
     assert LONG not in _console._redact_str("the key is " + LONG + " today")
     assert LONG not in _console._redact_error_str("the key is " + LONG + " today")
-
-
-def _registered(monkeypatch, value: str) -> None:
-    sr.forget_known_secrets()
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", value)
-    sr.register_secrets_from_environ()
 
 
 def test_a_short_credential_value_stays_in_a_sarif_message(tmp_path, monkeypatch, capsys):
     """A contract with ``kind: test`` names that word in its message; the SARIF keeps it."""
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SHORT)
-    folder = tmp_path / "library"
-    folder.mkdir()
-    (folder / "contract.fluid.yaml").write_text(
-        BAD_ID.replace("kind: DataProduct", "kind: " + SHORT), encoding="utf-8"
+    path = _contract_under_test_dir(
+        tmp_path, monkeypatch, BAD_ID.replace("kind: DataProduct", "kind: " + SHORT), "library"
     )
-    monkeypatch.chdir(tmp_path)
 
-    main(["validate", "library/contract.fluid.yaml", "--offline", "--format", "sarif"])
+    main(["validate", path, "--offline", "--format", "sarif"])
 
     messages = [
         result["message"]["text"]
@@ -167,8 +157,6 @@ def test_the_logging_filter_still_masks_a_short_registered_value(monkeypatch):
     import logging
 
     _registered(monkeypatch, SHORT)
-    record = logging.LogRecord(
-        "t", logging.ERROR, __file__, 1, "the " + SHORT + " shelf", None, None
-    )
+    record = logging.makeLogRecord({"msg": "the " + SHORT + " shelf"})
     sr.SecretRedactingFilter().filter(record)
     assert SHORT not in record.getMessage()

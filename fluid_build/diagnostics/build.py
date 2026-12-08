@@ -29,6 +29,7 @@ from fluid_build.diagnostics.model import (
     RelatedLocation,
     SourceLocation,
 )
+from fluid_build.observability.secret_redactor import redact_secret_text
 
 #: A ``required`` finding's pointer is the object: it is located where the object was
 #: defined, the place to add the key, as the message's own location is.

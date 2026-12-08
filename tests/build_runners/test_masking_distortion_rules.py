@@ -45,64 +45,55 @@ def test_family_and_secret_params_are_read():
     }  # pragma: allowlist secret
 
 
+#: Each way a rule names its secret, with the namespace the name must start in.
+_SOURCES = [("secretEnv", "FLUID_DISTORTION_"), ("secretKeyring", "distortion.")]
+
+
 @pytest.mark.parametrize(
-    "name",
+    "key, name",
     [
-        "AWS_SECRET_ACCESS_KEY",  # pragma: allowlist secret (a variable name)
-        "GYM_AMOUNT_SECRET",  # pragma: allowlist secret (a variable name)
-        "GITHUB_TOKEN",
-        "FLUID_DISTORTION_",
-        "FLUID_PII_HASH_SECRET",
-        "FLUID_DISTORTION_" + "A" * 101,
+        ("secretEnv", "FLUID_DISTORTION_SECRET"),
+        ("secretEnv", "FLUID_DISTORTION_GYM"),
+        ("secretKeyring", "distortion.gym-entry"),
     ],
 )
-def test_a_secret_variable_outside_the_distortion_namespace_is_refused_by_field_only(name):
-    """A contract may not name the operator's other credentials; the refusal says which field
-    and never repeats the name."""
-    params = {"secretEnv": name}
+def test_a_secret_source_in_its_namespace_is_read(key, name):
+    params = {key: name}  # pragma: allowlist secret
+    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
+    other = "secretKeyring" if key == "secretEnv" else "secretEnv"
+    assert getattr(rule, "secret_env" if key == "secretEnv" else "secret_keyring") == name
+    assert getattr(rule, "secret_keyring" if key == "secretEnv" else "secret_env") is None
+    assert other not in rule.describe()
+
+
+@pytest.mark.parametrize(
+    "key, name",
+    [
+        # A contract may not name the operator's other credentials.
+        ("secretEnv", "AWS_SECRET_ACCESS_KEY"),  # pragma: allowlist secret (a variable name)
+        ("secretEnv", "GYM_AMOUNT_SECRET"),  # pragma: allowlist secret (a variable name)
+        ("secretEnv", "GITHUB_TOKEN"),
+        ("secretEnv", "FLUID_DISTORTION_"),
+        ("secretEnv", "FLUID_PII_HASH_SECRET"),
+        ("secretEnv", "FLUID_DISTORTION_" + "A" * 101),
+        # The keyring holds stored credentials too.
+        ("secretKeyring", "snowflake.password"),
+        ("secretKeyring", "gym-entry"),
+        ("secretKeyring", "Distortion.gym"),
+        ("secretKeyring", "distortion"),
+        ("secretKeyring", "distortion."),
+        ("secretKeyring", "x.distortion.a"),
+    ],
+)
+def test_a_secret_source_outside_its_namespace_is_refused_by_field_only(key, name):
+    """The refusal says which field and its namespace, and repeats neither the name nor a value."""
+    stem = dict(_SOURCES)[key]
+    params = {key: name}
     with pytest.raises(m.MaskingPolicyError) as err:
         m.masking_rules(_expose({"column": "amount", "strategy": "scale", "params": params}))
     text = str(err.value)
-    assert "params.secretEnv" in text and "FLUID_DISTORTION_" in text
-    assert name not in text.replace("FLUID_DISTORTION_", "")
-
-
-@pytest.mark.parametrize("name", ["FLUID_DISTORTION_SECRET", "FLUID_DISTORTION_GYM"])
-def test_a_secret_variable_in_the_distortion_namespace_is_accepted(name):
-    params = {"secretEnv": name}
-    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
-    assert rule.secret_env == name
-
-
-def test_a_keyring_entry_is_read():
-    params = {"secretKeyring": "distortion.gym-entry"}  # pragma: allowlist secret
-    (rule,) = m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
-    assert (
-        rule.secret_keyring == "distortion.gym-entry"  # pragma: allowlist secret
-        and rule.secret_env is None
-    )  # pragma: allowlist secret
-
-
-@pytest.mark.parametrize(
-    "entry",
-    [
-        "snowflake.password",
-        "gym-entry",
-        "Distortion.gym",
-        "distortion",
-        "distortion.",
-        "x.distortion.a",
-    ],
-)
-def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_by_name_only(entry):
-    """The keyring holds stored credentials too; a distortion may read only its own entries,
-    and the refusal repeats neither the entry nor a value."""
-    params = {"secretKeyring": entry}  # pragma: allowlist secret
-    with pytest.raises(m.MaskingPolicyError) as err:
-        m.masking_rules(_expose({"column": "amount", "strategy": "shift", "params": params}))
-    text = str(err.value)
-    assert "params.secretKeyring" in text and "distortion." in text
-    assert entry not in text.replace("distortion.", "")
+    assert f"params.{key}" in text and stem in text
+    assert name not in text.replace(stem, "")
     assert "password" not in text and "snowflake" not in text
 
 

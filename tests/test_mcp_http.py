@@ -182,8 +182,16 @@ def test_loopback_means_this_machine_only(host: str, loopback: bool) -> None:
     assert _mcp_http.is_loopback_host(host) is loopback
 
 
-def test_an_unauthenticated_server_may_listen_on_loopback() -> None:
-    validator = AuthValidator(mode="none")
+@pytest.mark.parametrize(
+    "validator",
+    [
+        AuthValidator(mode="none"),
+        # A token that only contains the redaction marker's text is not the marker.
+        AuthValidator(mode="shared-token", shared_token="Ab1" * 12 + "***REDACTED***"),
+    ],
+    ids=["mode-none", "token-holding-the-marker-text"],
+)
+def test_an_unauthenticated_server_may_listen_on_loopback(validator: Any) -> None:
     assert (
         _mcp_http.bind_refusal(command="x", host="127.0.0.1", port=1, validator=validator) is None
     )

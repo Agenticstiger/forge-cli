@@ -36,9 +36,9 @@ MASK_ZIP = {"column": "zip", "strategy": "mask", "params": {"keepLast": 2}}
 
 def _incremental(tmp_path: Path) -> Dict[str, Any]:
     contract = _contract(tmp_path, [MASK_ZIP])
-    source = contract["builds"][0]["properties"]["source"]
-    source["mode"] = "incremental_append"
-    source["cursor_field"] = "id"
+    contract["builds"][0]["properties"]["source"].update(
+        mode="incremental_append", cursor_field="id"
+    )
     return contract
 
 

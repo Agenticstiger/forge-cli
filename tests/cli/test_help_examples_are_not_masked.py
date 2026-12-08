@@ -87,11 +87,14 @@ def test_the_bind_refusals_survive_the_console_sanitiser(host, token):
     assert _unchanged(message), message
 
 
-def test_the_startup_message_survives_the_console_sanitiser():
-    validator = _validator(shared_token="Ab1" * 12)
-    message = _mcp_http.startup_message(
+def _startup(validator):
+    return _mcp_http.startup_message(
         command="fluid x", host="127.0.0.1", port=1, validator=validator, what="these tools"
     )
+
+
+def test_the_startup_message_survives_the_console_sanitiser():
+    message = _startup(_validator(shared_token="Ab1" * 12))
     assert _unchanged(message), message
 
 
@@ -113,14 +116,6 @@ def test_the_marker_this_refuses_is_the_one_the_redactor_prints():
     from fluid_build.observability import secret_redactor
 
     assert _mcp_http.REDACTION_MARKER == secret_redactor._REDACTED == MARKER
-
-
-def test_a_token_that_only_contains_the_marker_text_is_not_the_marker():
-    token = "Ab1" * 12
-    validator = _validator(shared_token=token)
-    assert (
-        _mcp_http.bind_refusal(command="x", host="127.0.0.1", port=1, validator=validator) is None
-    )
 
 
 #: A credential variable, then ``=`` and a value.
@@ -163,12 +158,6 @@ def _printed_literals(module: str) -> Iterator[str]:
 def test_no_printed_example_shows_a_value_after_a_credential_variable(module):
     shown = [text for text in _printed_literals(module) if _VALUE_AFTER_CREDENTIAL.search(text)]
     assert not shown, shown
-
-
-def _startup(validator):
-    return _mcp_http.startup_message(
-        command="fluid x", host="127.0.0.1", port=1, validator=validator, what="these tools"
-    )
 
 
 def test_the_startup_and_refusal_messages_name_the_bearer_scheme_unmasked():

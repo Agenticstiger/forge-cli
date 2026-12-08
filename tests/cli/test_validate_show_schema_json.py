@@ -80,13 +80,16 @@ def test_the_json_schema_keeps_the_key_password(tmp_path, capsys):
     assert '"password":' in out
 
 
-def _patterns(node: Any) -> List[str]:
-    if isinstance(node, dict):
-        own = [node["pattern"]] if isinstance(node.get("pattern"), str) else []
-        return own + [p for v in node.values() for p in _patterns(v)]
-    if isinstance(node, list):
-        return [p for v in node for p in _patterns(v)]
-    return []
+def _patterns(schema: Any) -> List[str]:
+    found: List[str] = []
+
+    def collect(mapping: dict) -> dict:
+        if isinstance(mapping.get("pattern"), str):
+            found.append(mapping["pattern"])
+        return mapping
+
+    json.loads(json.dumps(schema), object_hook=collect)
+    return found
 
 
 def test_the_json_schema_is_the_bundled_schema_unchanged(tmp_path, capsys):

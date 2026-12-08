@@ -13,6 +13,8 @@ local file where the object would be.
 
 from __future__ import annotations
 
+from contextlib import closing
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List
 
@@ -29,17 +31,18 @@ duckdb = pytest.importorskip("duckdb")
 URI = "s3://library-shelves/catalog/books.parquet"
 
 
+@dataclass
 class _Standin:
     """A DuckDB connection that answers for the object from a local file."""
 
-    def __init__(self, local: Path, uri: str) -> None:
-        self._real = duckdb.connect()
-        self._local, self._uri = local.as_posix(), uri
-        self.seen: List[str] = []
+    local: Path
+    uri: str
+    seen: List[str] = field(default_factory=list)
+    _real: Any = field(default_factory=duckdb.connect)
 
     def _swap(self, sql: str) -> str:
         self.seen.append(sql)
-        return sql.replace(self._uri, self._local)
+        return sql.replace(self.uri, self.local.as_posix())
 
     def sql(self, sql: str) -> Any:
         return self._real.sql(self._swap(sql))
@@ -69,8 +72,8 @@ def object_store(monkeypatch, tmp_path):
         calls["connections"].append(con)
         return con
 
-    def attach(con, uri, *, region=None, scope=None, name="__fluid_dest"):
-        calls["attach"].append({"uri": uri, "region": region, "scope": scope})
+    def attach(con, uri, **options):
+        calls["attach"].append({"uri": uri, **options})
 
     monkeypatch.setattr("fluid_build.providers._duckdb_sandbox.secure_duckdb_connect", connect)
     monkeypatch.setattr("fluid_build.build_runners.duckdb.runner.attach_object_store", attach)
@@ -119,19 +122,17 @@ def test_the_object_is_read_through_the_landings_object_store_setup(object_store
 
 def test_an_s3_location_never_takes_the_local_file_branch(object_store, monkeypatch):
     looked_up: List[str] = []
-    real_exists, real_is_file = Path.exists, Path.is_file
 
-    def exists(self, *args, **kwargs):
-        looked_up.append(str(self))
-        return real_exists(self, *args, **kwargs)
+    def recording(real):
+        def look(self, *args, **kwargs):
+            looked_up.append(str(self))
+            return real(self, *args, **kwargs)
 
-    def is_file(self, *args, **kwargs):
-        looked_up.append(str(self))
-        return real_is_file(self, *args, **kwargs)
+        return look
 
     with monkeypatch.context() as patched:
-        patched.setattr(Path, "exists", exists)
-        patched.setattr(Path, "is_file", is_file)
+        patched.setattr(Path, "exists", recording(Path.exists))
+        patched.setattr(Path, "is_file", recording(Path.is_file))
         result = _verify(_expose(URI))
     assert result["status"] == "match"
     assert not [path for path in looked_up if "s3" in path or "library-shelves" in path], looked_up
@@ -201,14 +202,13 @@ def test_the_grant_is_the_one_the_landing_gives_for_the_same_uri(uri, monkeypatc
 
 
 def _httpfs_loadable() -> bool:
-    con = duckdb.connect()
-    try:
-        con.execute("LOAD httpfs")
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-    finally:
-        con.close()
+    """Whether the extension loads as installed: nothing is downloaded."""
+    with closing(duckdb.connect()) as con:
+        try:
+            con.execute("LOAD httpfs")
+        except duckdb.Error:
+            return False
+    return True
 
 
 @pytest.mark.parametrize(

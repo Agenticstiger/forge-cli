@@ -168,12 +168,6 @@ class TestReadSecret:
         with pytest.raises(ValueError):
             k.SecretSource(env="FLUID_DISTORTION_A", keyring="distortion.a")
 
-    def test_bad_variable_name_is_refused_without_echo(self):
-        pasted = "not a name but a pasted secret value"
-        with pytest.raises(k.DistortionError) as err:
-            k.SecretSource(env=pasted)
-        assert pasted not in str(err.value)
-
 
 @pytest.mark.parametrize(
     "name",
@@ -186,6 +180,7 @@ class TestReadSecret:
         "FLUID_DISTORTIONX",
         "FLUID_DISTORTION_" + "A" * 101,
         "fluid_distortion_gym",
+        "not a name but a pasted secret value",  # a secret pasted where the name belongs
     ],
 )
 def test_a_variable_outside_the_distortion_namespace_is_refused_without_echo(name):
@@ -202,10 +197,16 @@ def test_a_variable_outside_the_distortion_namespace_is_refused_without_echo(nam
 
 
 @pytest.mark.parametrize(
-    "name", ["FLUID_DISTORTION_SECRET", "FLUID_DISTORTION_GYM", "FLUID_DISTORTION_" + "A" * 100]
+    "field, name",
+    [
+        ("env", "FLUID_DISTORTION_SECRET"),
+        ("env", "FLUID_DISTORTION_GYM"),
+        ("env", "FLUID_DISTORTION_" + "A" * 100),
+        ("keyring", "distortion." + "a" * 117),  # 128 characters, the longest entry
+    ],
 )
-def test_a_variable_in_the_distortion_namespace_is_accepted(name):
-    assert k.SecretSource(env=name).env_name == name
+def test_a_source_in_its_namespace_is_accepted(field, name):
+    assert getattr(k.SecretSource(**{field: name}), field) == name
 
 
 @pytest.mark.parametrize(
@@ -228,11 +229,6 @@ def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_without_echo(e
         "digits and _ . : -; it must not be a secret or the name of another stored "
         "credential, and the name given is not repeated here"
     )
-
-
-def test_the_longest_keyring_entry_is_accepted():
-    entry = "distortion." + "a" * 117
-    assert len(entry) == 128 and k.SecretSource(keyring=entry).keyring == entry
 
 
 class TestStretchEdges:
