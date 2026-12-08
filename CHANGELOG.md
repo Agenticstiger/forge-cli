@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A bound rule that cannot be read as a bound is "not executed", not a failure on healthy data.**
+  An `anomaly_detection` rule whose `selector` listed several columns was run as a lower bound on
+  each column's smallest value, so a "never falls between readings" rule failed on rows that only
+  rise (comparing the smallest text and timestamp with the threshold), and an `accuracy` rule over
+  a text, date, time or timestamp column failed the same way (numeric-looking text and a boolean
+  passed by accident: the value was converted to a float). One helper,
+  `quality_engine.bound_rule_columns`, now reads both rules for `fluid test`, `fluid validate`, the
+  SodaCL and dbt exports and the Databricks checks.
+  - **What reads "not executed".** An `anomaly_detection` rule over a column list (`"a,"` too, and
+    even when every column is numeric: a sequence check per key needs an order column the contract
+    cannot declare), an `accuracy` list with an empty element (`"a,"`), and an `accuracy` or
+    one-column `anomaly_detection` rule over a column the schema declares as text, date, time,
+    timestamp, boolean or binary, or whose smallest or largest value is not a number when the rule
+    runs (numeric-looking text is not one: its smallest value is the alphabetical one). The whole
+    rule is not executed, since a partial verdict could read green. An `==` or `!=` rule over an
+    undeclared text column reads the same way when the warehouse refuses the comparison. `fluid
+    test` reports `passed: false` and `actual: "not executed"` at the rule's severity, and the
+    message names columns and types, never values. A rule over numeric columns, over `*`, or over
+    a column with no values (still "no data") reads as before.
+  - **Upgrade notes.** (1) `fluid test`: a `warn` rule does not fail the run and an `error` or
+    `critical` rule does, as when it failed on the comparison; an accuracy rule over numeric-looking
+    text or a boolean column no longer passes when it used to (every value met the bound); an `==` or
+    `!=` bound over a column the schema does not declare stays with the warehouse, unless it
+    refuses the comparison. (2) `fluid validate` reports each not-executed rule by its severity, these
+    cases and the uniqueness and freshness cases of 0.46.0 alike: a warning for `error` and
+    `critical` (`--strict` and `fluid ship` stop), a note for `warn` and `info` (they do not, except on the Databricks path, see (5)). For a
+    `warn` or `info` rule that relaxes 0.46.0, where it was a warning, and a tool that reads
+    only the `warnings` of `fluid validate --format json` must read `notes` too. (3) `fluid test --engine
+    soda`: a multi-column `anomaly_detection` rule, which was lowered to a minimum per column, and
+    an `accuracy` rule over a declared non-numeric column are unmapped, and an unmapped rule exits
+    1. (4) dbt: a multi-column `accuracy` selector is split per column (it was one test on a column
+    named `a,b`), and an `anomaly_detection` column list or an accuracy rule over a declared
+    non-numeric column is a failing `fluid_anomaly_detection_columns` or `fluid_accuracy_columns`
+    test. (5) Databricks dbt job and Lakeflow: an accuracy rule over a declared non-numeric column
+    is refused with the fix, whatever its severity (these checks refuse every rule they cannot lower);
+    `anomaly_detection` stays refused as needing history, and a monitored expose still skips it. (6) The result of a one-column `anomaly_detection` rule now reports
+    `rule_type: anomaly_detection` (it read `accuracy`).
+
 ## [0.46.0] — 2026-12-08
 
 ### Added

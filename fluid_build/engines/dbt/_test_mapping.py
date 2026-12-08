@@ -701,6 +701,32 @@ def composite_key(
         return ()
 
 
+def bound_columns(
+    rule: Mapping[str, Any], schema_cols: Sequence[Any] = ()
+) -> tuple[str, ...] | None:
+    """The columns an ``accuracy`` or column ``anomaly_detection`` rule's tests go on, one test
+    per column (a list is never one column named ``a,b``); ``()`` for a rule that cannot be one
+    (an anomaly rule over a column list, a part that is not a plain name, a column declared with a
+    non-numeric type: ``quality_engine.bound_rule_columns``), which gets a fail-loud sentinel;
+    ``None`` for any other rule and for a table-wide selector (:func:`is_model_scoped` routes
+    those). Every part of a list passed the engine's identifier rule before it reached a
+    ``column_name``; the one column of a single-column rule is passed on as written, as before."""
+    kind = rule_type(rule)
+    if kind not in ("accuracy", "anomaly_detection"):
+        return None
+    from ...providers.quality_engine import BoundRuleError, bound_rule_columns
+
+    try:
+        return (
+            bound_rule_columns(
+                kind, rule.get("selector"), [c for c in schema_cols if isinstance(c, Mapping)]
+            )
+            or None
+        )
+    except BoundRuleError:
+        return ()
+
+
 def is_model_scoped(rule: Mapping[str, Any]) -> bool:
     """True when this rule's dbt test must attach at model level.
 
@@ -768,6 +794,17 @@ def partition_rules(
             model_tests.append(
                 unique_combination_test(key) if key else sentinel_test("uniqueness_key")
             )
+            continue
+
+        bound = bound_columns(rule, schema_cols)
+        if bound is not None:
+            if not bound:
+                # A rule dbt cannot test as written: a model-level sentinel, never a column "a,b".
+                model_tests.append(sentinel_test(f"{rule_type(rule)}_columns"))
+            for name in bound:
+                dbt_test = forward_column_rule(rule, name)
+                if dbt_test is not None:
+                    by_column.setdefault(name, []).append(dbt_test)
             continue
 
         if is_model_scoped(rule):

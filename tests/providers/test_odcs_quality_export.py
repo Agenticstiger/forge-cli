@@ -428,3 +428,12 @@ def test_exported_document_validates_against_the_vendored_odcs_schema(
     assert schema is not None, "the vendored ODCS v3.1.0 schema is missing"
     errors = validation.collect_errors(_render(copy.deepcopy(fluid)), schema)
     assert not errors, f"exported document is not valid ODCS v3.1.0: {errors}"
+
+
+@pytest.mark.parametrize("rule_type", ["accuracy", "anomaly_detection"])
+@pytest.mark.parametrize("selector", ["a", "a,b", "*"])
+def test_a_bound_rule_has_no_odcs_library_metric(rule_type, selector) -> None:
+    rule = {"id": "bound_rule", "type": rule_type, "severity": "warn", "selector": selector}
+    rule["threshold"] = 1
+    odcs = _render(_with_expose_contract(dq={"rules": [rule]}))
+    assert "bound_rule" not in _quality_ids(odcs)

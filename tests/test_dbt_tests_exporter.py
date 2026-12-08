@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from fluid_build.engines.dbt._test_mapping import partition_rules
 from fluid_build.exporters.dbt_tests import MANAGED_BY_SENTINEL, render_dbt_tests
 
 
@@ -646,3 +647,97 @@ def test_enum_string_aliases_acceptedvalues_camel_and_snake():
         accepted = [t for t in cols["s"]["tests"] if isinstance(t, dict) and "accepted_values" in t]
         assert accepted, f"{key} did not produce an accepted_values test"
         assert accepted[0]["accepted_values"]["values"] == ["a", "b"]
+
+
+# ── Bound rules (accuracy, anomaly_detection) over one or several columns ────
+
+_BOUND_SCHEMA = [
+    {"name": "a", "type": "INTEGER"},
+    {"name": "b", "type": "DECIMAL(10,2)"},
+    {"name": "zone", "type": "STRING"},
+]
+
+
+def _bound_rule(rule_type, selector, **extra):
+    return {"id": "r", "type": rule_type, "selector": selector, "threshold": 5, **extra}
+
+
+def test_an_accuracy_list_gets_a_test_per_numeric_column():
+    by_column, model_tests = partition_rules(
+        [_bound_rule("accuracy", "a,b")], schema_cols=_BOUND_SCHEMA
+    )
+    assert set(by_column) == {"a", "b"}
+    assert not any("," in key for key in by_column)
+    assert model_tests == []
+
+
+def test_a_multi_column_anomaly_rule_is_a_model_level_sentinel():
+    by_column, model_tests = partition_rules(
+        [_bound_rule("anomaly_detection", "a,b")], schema_cols=_BOUND_SCHEMA
+    )
+    assert "fluid_anomaly_detection_columns" in model_tests
+    assert "a,b" not in by_column
+    assert by_column == {}
+
+
+def test_an_accuracy_rule_over_a_text_column_is_a_model_level_sentinel():
+    by_column, model_tests = partition_rules(
+        [_bound_rule("accuracy", "zone")], schema_cols=_BOUND_SCHEMA
+    )
+    assert "fluid_accuracy_columns" in model_tests
+    assert by_column == {}
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    ['a"b', "x}}", "{%", "a b", "a.b", "a;b", "a\x00b"],
+)
+def test_a_hostile_part_of_an_accuracy_list_is_a_sentinel_never_a_column(hostile):
+    by_column, model_tests = partition_rules(
+        [_bound_rule("accuracy", f"a,{hostile}")], schema_cols=_BOUND_SCHEMA
+    )
+    assert "fluid_accuracy_columns" in model_tests
+    assert hostile not in by_column
+    assert by_column == {}
+
+
+def test_a_single_column_anomaly_rule_keeps_its_column_sentinel():
+    by_column, model_tests = partition_rules(
+        [_bound_rule("anomaly_detection", "a")], schema_cols=_BOUND_SCHEMA
+    )
+    assert "fluid_anomaly_detection_a" in by_column["a"]
+    assert model_tests == []
+
+
+def test_a_star_anomaly_rule_with_a_threshold_keeps_the_row_count_test():
+    _, model_tests = partition_rules(
+        [_bound_rule("anomaly_detection", "*")], schema_cols=_BOUND_SCHEMA
+    )
+    assert any(
+        isinstance(t, dict) and "dbt_expectations.expect_table_row_count_to_be_between" in t
+        for t in model_tests
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        _bound_rule("accuracy", "a,b"),
+        _bound_rule("anomaly_detection", "a,b"),
+        _bound_rule("accuracy", "a,zone"),
+        _bound_rule("accuracy", "a,x}}"),
+    ],
+)
+def test_the_emitted_yaml_never_holds_a_column_named_with_a_comma(rule):
+    contract = {
+        "exposes": [
+            {
+                "exposeId": "plants",
+                "binding": {"location": {"table": "PLANTS"}},
+                "contract": {"schema": _BOUND_SCHEMA, "dq": {"rules": [rule]}},
+            }
+        ]
+    }
+    doc = _parse(render_dbt_tests(contract))
+    names = [col["name"] for col in doc["models"][0].get("columns", [])]
+    assert not any("," in name for name in names)

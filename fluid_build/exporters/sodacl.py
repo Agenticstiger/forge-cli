@@ -357,9 +357,19 @@ def _convert_dq_rule(
             return [], f"the rule {exc.problem}. {exc.fix}"
         # ``uniqueness_key`` has refused any name that is not a plain identifier (``\Z``-anchored).
         return _uniqueness_checks(", ".join(key), threshold, operator)
+    if rule_type in ("accuracy", "anomaly_detection"):
+        # One reading for every surface (``quality_engine.bound_rule_columns``): an anomaly rule
+        # over a column list, a part that is not a plain name, or a column declared with a
+        # non-numeric type is refused, never lowered half-checked.
+        from fluid_build.providers.quality_engine import BoundRuleError, bound_rule_columns
+
+        try:
+            bound_rule_columns(rule_type, selector, columns)
+        except BoundRuleError as exc:
+            return [], f"the rule {exc.problem}. {exc.fix}"
     if len(listed) > 1:
         # As the native engine reads it: every listed column must hold.
-        if rule_type not in ("completeness", "accuracy", "anomaly_detection") + _VALIDITY:
+        if rule_type not in ("completeness", "accuracy") + _VALIDITY:
             return [], f"a {rule_type} rule takes one column, not {len(listed)}"
         per_column: list[Any] = []
         for column in listed:
