@@ -394,6 +394,17 @@ def validate_json_schema(
                 )
             ]
         schema = schema_manager.get_schema(version)
+        if schema is None:
+            # An error as for a contract file, strict or not: nothing was checked.
+            return [
+                ValidationIssue(
+                    file=path,
+                    validator="json-schema",
+                    severity="error",
+                    message=f"Schema not available for version {version}",
+                    code="SCHEMA-NOT-AVAILABLE",
+                )
+            ]
         from fluid_build.schema_manager import (
             JSONSCHEMA_AVAILABLE,
             format_schema_error,

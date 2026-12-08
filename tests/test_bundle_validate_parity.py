@@ -297,6 +297,26 @@ def test_a_schema_error_is_an_error_on_both(bundled, capsys: pytest.CaptureFixtu
     )
 
 
+@pytest.mark.parametrize("version", ["1.0.0", "0.7"])
+def test_a_version_with_no_schema_is_an_error_on_both(
+    version: str,
+    bundled,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(FluidSchemaManager, "_fetch_schema", lambda self, v: None)
+    bundled({**_garden(), "fluidVersion": version})
+    capsys.readouterr()
+
+    file_code, document = _json(capsys, "contract.fluid.yaml")
+    bundle_code, report = _json(capsys, "b.tgz")
+
+    assert (file_code, bundle_code) == (1, 1), report
+    message = f"Schema not available for version {version}"
+    assert message in document["errors"], document
+    assert ("error", message) in [(r["severity"], r["message"]) for r in report["issues"]]
+
+
 def test_a_pre_07_contract_is_refused_on_both(
     bundled, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
