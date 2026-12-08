@@ -12,7 +12,12 @@ consistent event formatting.
 import re
 from typing import Any, Dict, List
 
-from fluid_build.observability.secret_redactor import _ORACLE_JDBC_RE, is_sensitive_key_name
+from fluid_build.observability.secret_redactor import (
+    _ORACLE_JDBC_RE,
+    _redact_url_userinfo,
+    is_sensitive_key_name,
+    redact_through_terminal_readings,
+)
 
 # Patterns for sensitive data that should be redacted
 SENSITIVE_PATTERNS = [
@@ -66,11 +71,20 @@ def redact_string(text: str) -> str:
 
     Returns:
         String with sensitive data replaced with [REDACTED]
+
+    A secret next to or inside a terminal control sequence is masked too, as in the
+    global layer and the other twins (``redact_through_terminal_readings``).
     """
     if not isinstance(text, str):
         return text
+    return redact_through_terminal_readings(text, _redact_string, "[REDACTED]")
 
-    redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", text)  # jdbc:oracle:thin:user/pw@host
+
+def _redact_string(text: str) -> str:
+    """:func:`redact_string` on one reading of the text."""
+    # The password in the userinfo of a URL: the one scan every layer shares.
+    redacted = _redact_url_userinfo(text, placeholder="[REDACTED]")
+    redacted = _ORACLE_JDBC_RE.sub(r"\1[REDACTED]\2", redacted)  # jdbc:oracle:thin:user/pw@host
 
     for pattern in SENSITIVE_PATTERNS:
         redacted = pattern.sub("[REDACTED]", redacted)

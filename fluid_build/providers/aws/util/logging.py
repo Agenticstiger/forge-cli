@@ -8,6 +8,35 @@ AWS-specific logging utilities.
 
 from typing import Any, Dict
 
+from fluid_build.observability.secret_redactor import (
+    _redact_url_userinfo,
+    redact_through_terminal_readings,
+)
+
+_PLACEHOLDER = "***REDACTED***"
+
+
+def redact_string(text: str) -> str:
+    """
+    Redact the password in the userinfo of every URL in a string.
+
+    The one scan every redaction layer shares (``secret_redactor._redact_url_userinfo``), so a
+    raw ``@`` or ``/`` in a password is read the same way here as in the global layer. A
+    password next to or inside a terminal control sequence is masked too
+    (``redact_through_terminal_readings``).
+
+    Args:
+        text: Input string that may contain a URL with a password in it
+
+    Returns:
+        String with each such password replaced with ***REDACTED***
+    """
+    if not isinstance(text, str):
+        return text
+    return redact_through_terminal_readings(
+        text, lambda part: _redact_url_userinfo(part, placeholder=_PLACEHOLDER), _PLACEHOLDER
+    )
+
 
 def format_event(event: str, **kwargs: Any) -> str:
     """
@@ -22,7 +51,7 @@ def format_event(event: str, **kwargs: Any) -> str:
     """
     parts = [f"{event}"]
     for key, value in kwargs.items():
-        parts.append(f"{key}={value}")
+        parts.append(f"{key}={redact_string(str(value))}")
     return " | ".join(parts)
 
 
@@ -52,13 +81,22 @@ def redact_dict(data: Dict[str, Any]) -> Dict[str, Any]:
     for key, value in data.items():
         key_lower = key.lower()
         if any(sensitive in key_lower for sensitive in sensitive_keys):
-            redacted[key] = "***REDACTED***"
-        elif isinstance(value, dict):
-            redacted[key] = redact_dict(value)
+            redacted[key] = _PLACEHOLDER
         else:
-            redacted[key] = value
+            redacted[key] = _redact_value(value)
 
     return redacted
+
+
+def _redact_value(value: Any) -> Any:
+    """``value`` with the password of every URL in it masked, through any dict, list or string."""
+    if isinstance(value, dict):
+        return redact_dict(value)
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    if isinstance(value, str):
+        return redact_string(value)
+    return value
 
 
 def duration_ms(start_time: float) -> int:

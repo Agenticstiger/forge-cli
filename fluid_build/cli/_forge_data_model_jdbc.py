@@ -57,7 +57,9 @@ def _run_from_jdbc_source(
         cprint(
             "[red]from-source --source {src}[/red] requires ``--uri``. "
             "Example: ``--uri "
-            "postgresql://user:pass@host:5432/db``.".format(src=args.source)
+            "postgresql://user:***@host:5432/db`` (your password in place of ``***``).".format(
+                src=args.source
+            )
         )
         return 2
 

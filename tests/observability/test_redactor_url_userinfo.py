@@ -9,8 +9,8 @@ have its password masked before it reaches a log line or a persisted run record.
 The password must NOT survive; the scheme/user/host (URLs are safe to log) and
 ordinary (userinfo-free) URLs must be left intact.
 
-Both layers share the single `_URL_USERINFO_RE` source of truth (the global
-`secret_redactor` defines it; the Snowflake twin imports it) — these tests pin
+Both layers share the single `_redact_url_userinfo` scanner (the global
+`secret_redactor` defines it; the Snowflake twin imports it), and these tests pin
 the behaviour on both so they can never drift apart (CLAUDE.md "extend both").
 """
 
@@ -67,9 +67,9 @@ def test_snowflake_dict_path_masks_url_in_neutral_key() -> None:
     assert "secret" not in out["uri"]
 
 
-def test_both_layers_share_one_regex_object() -> None:
-    # Drift-proofing: the twin must use the global's compiled object, not a copy.
-    assert g._URL_USERINFO_RE in sf.SENSITIVE_PATTERNS
+def test_both_layers_share_one_scanner() -> None:
+    # Drift-proofing: the twin must call the global's scanner, not a copy.
+    assert sf._redact_url_userinfo is g._redact_url_userinfo
 
 
 @pytest.mark.parametrize(

@@ -17,9 +17,9 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
     _URL_TOKEN_USERINFO_RE,
-    _URL_USERINFO_RE,
     _redact_jose_tokens,
     _redact_known_values,
+    _redact_url_userinfo,
     is_sensitive_key_name,
     redact_through_terminal_readings,
 )
@@ -47,11 +47,6 @@ SENSITIVE_PATTERNS = [
     # leave the key body behind. ``[^-]*`` so the algorithm word is optional; ``(?s)`` so
     # ``.`` spans newlines.
     re.compile(r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----"),
-    # Connection strings (protocol://user:password@host). SHARED with the global
-    # SecretRedactingFilter via the imported _URL_USERINFO_RE so the two layers
-    # mask the identical shape and cannot drift (CLAUDE.md "extend both"). The
-    # generic 2-group branch in redact_string() renders it as \1[REDACTED]\2.
-    _URL_USERINFO_RE,
     # A token as the only userinfo (``https://<token>@host``): shared object, two groups.
     _URL_TOKEN_USERINFO_RE,
     # An Oracle JDBC URL with the login in it (``jdbc:oracle:thin:user/password@host``): shared
@@ -354,6 +349,10 @@ def _redact_string(text: str) -> str:
     # JWTs, JWSs and JWEs: the global layer's rule, so a dotted table name survives
     # here exactly as it does there.
     redacted = _redact_jose_tokens(redacted, placeholder="[REDACTED]")
+    # The password in the userinfo of a connection string: the global layer's scan, the one
+    # function every layer calls, so a raw ``@`` or ``/`` in a password is read the same way
+    # here and cannot drift (the "extend every layer" rule of AGENTS.md and CLAUDE.md).
+    redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
 
     for pattern in SENSITIVE_PATTERNS:
         # Three substitution shapes, dispatched on the pattern's groups:
