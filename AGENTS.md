@@ -851,8 +851,21 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   Databricks dbt and Lakeflow lowerings, SodaCL (`duplicate_count(a, b)`), ODCS (one object-level
   `duplicateValues` with `arguments.properties`) and the dbt mapping (`fluid_unique_combination`,
   a forge-owned generic test, macro in `engines/dbt/_test_mapping.py`) read it the same way, and
-  `fluid validate` warns (`contract_dq_rule_not_executed`) about a rule the native engine cannot
-  run. The SodaCL exporter renders the same reading (a
+  `fluid validate` reports (`contract_dq_rule_not_executed`) a rule the native engine cannot
+  run: a warning for `error` and `critical` severity, a note for `warn` and `info`, so
+  `--strict` and `fluid ship` stop on the finding only for a rule that must block (the Databricks
+  dbt job and Lakeflow refuse a rule they cannot lower whatever its severity). An `accuracy` or
+  `anomaly_detection` rule is a numeric bound (`quality_engine.bound_rule_columns`, one reading
+  for the engine, validate, SodaCL, the dbt tests and the Databricks checks): an
+  `anomaly_detection` column list (a sequence needs an order column the contract cannot declare),
+  and a column the schema declares with a text, date, time, timestamp, boolean or binary type
+  (`declared_type_kind`; at run time, one whose MIN or MAX is not an int, float or Decimal) read
+  "not executed" as a whole (`passed=False`, `actual="not executed"`, at the rule's severity)
+  instead of failing a comparison that never made sense; an unknown or undeclared type is left to
+  the data. SodaCL leaves such a rule unmapped (`--engine soda` exits 1), the dbt tests split an
+  accuracy list per column and write a model-level `fluid_*_columns` sentinel for a refused rule,
+  and `dq_checks` refuses it (an `anomaly_detection` rule stays refused as needing history, so a
+  monitored expose still skips it). The SodaCL exporter renders the same reading (a
   reference or a strict bound stays unmapped); the dbt test mapping
   (`engines/dbt/_test_mapping.py`) still has its own. Identifiers are quoted per dialect
   (backticks on Databricks and BigQuery, where `"x"` is a string), string literals through
