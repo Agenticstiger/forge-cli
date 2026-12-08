@@ -12,6 +12,8 @@ import json
 
 import pytest
 
+from fluid_build.distortion._draws import shift_days
+from fluid_build.distortion._keys import DistortionKey
 from fluid_build.profiler._stats import load_backend
 from fluid_build.profiler.runner import ExposeSource, ProfileError, profile_exposes
 from tests.profiler import _gym
@@ -44,14 +46,16 @@ def test_an_unmasked_number_without_precision_is_refused_before_any_record_is_re
     assert refused.value.context.get("read") == "nothing: no record was read"
 
 
-@pytest.mark.parametrize(("index", "edge"), [(0, "9999-12-31"), (3, "0001-01-01")])
+@pytest.mark.parametrize(("index", "edge"), [(1, "9999-12-31"), (3, "0001-01-01")])
 def test_a_shifted_date_that_leaves_the_date_range_is_refused_naming_the_column(
     tmp_path, monkeypatch, index, edge
 ):
-    # for each of these secrets the shift of this edge date overflows the years 1 to 9999
-    monkeypatch.setenv(
-        "FLUID_DISTORTION_SECRET", f"gym-profile-secret-{index}-0123456789abcdef-0123456789"
-    )
+    # The secret is pinned, and the test asserts the direction its shift takes: a forward shift
+    # leaves the range past 9999-12-31, a backward one before 0001-01-01.
+    text = f"gym-profile-secret-{index}-0123456789abcdef-0123456789"
+    monkeypatch.setenv("FLUID_DISTORTION_SECRET", text)
+    days = shift_days(DistortionKey(text.encode()), "dues.paid_on")
+    assert (days > 0) == (edge == "9999-12-31")
     data = rows(300)
     data[5]["paid_on"] = edge
     with pytest.raises(ProfileError) as refused:
