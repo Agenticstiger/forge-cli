@@ -110,9 +110,9 @@ def test_a_keyring_entry_outside_the_distortion_prefix_is_refused_by_name_only(e
     "params",
     [
         {
-            "secretEnv": "FLUID_DISTORTION_B",
-            "secretKeyring": "distortion.entry",
-        },  # pragma: allowlist secret
+            "secretEnv": "FLUID_DISTORTION_B",  # pragma: allowlist secret
+            "secretKeyring": "distortion.entry",  # pragma: allowlist secret
+        },
         {"family": "1bad"},
         {"family": "x" * 64},
         {"secretEnv": "lower"},  # pragma: allowlist secret

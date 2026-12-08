@@ -181,8 +181,8 @@ def test_scrypt_runs_once_for_each_distinct_secret_source(scrypt_calls) -> None:
     for rule in _gym.expose(doc, "dues")["policy"]["privacy"]["masking"]:
         if rule["column"] == "amount":
             rule["params"] = {
-                "secretEnv": "FLUID_DISTORTION_GYM_AMOUNT"
-            }  # pragma: allowlist secret
+                "secretEnv": "FLUID_DISTORTION_GYM_AMOUNT"  # pragma: allowlist secret
+            }
     environ = {
         _keys.DEFAULT_SECRET_ENV: SECRET,
         "FLUID_DISTORTION_GYM_AMOUNT": "another-known-answer-secret-0123456789-abcdef",  # pragma: allowlist secret
