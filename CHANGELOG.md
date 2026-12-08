@@ -97,6 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     start. Replace it with a random value of 32 or more characters (`openssl rand -hex 32` makes
     one) and restart the server and its clients.
 
+- **A Spark or Databricks identifier never holds `${`.** `spark.sql()` replaces `${env:X}`,
+  `${system:x}` and `${spark:x}` anywhere in a statement, backticked names included, so a contract
+  column named `${env:NAME}` was read from the server's environment and echoed in an unresolved
+  column error. The shared identifier helper (`providers/_sql_safety.quote_identifier_for`) and
+  with it the FLUID SQL/1 renderer now refuse such a name for `databricks` and `spark`, without
+  repeating it. `judge_rules(..., dialect="databricks")` reports a rule over such a column as
+  skipped (`unsupported`) and sends no query. Other engines are unchanged. This closes the Known
+  limit of 0.46.0 on `judge_rules` and Spark variable substitution.
+
 ### Added
 
 - **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and
