@@ -1548,6 +1548,8 @@ def _profile_once(
         followed_as_text = history.read_as_text(plans, withheld_keys)
         # The stage's own blocks stay as they were: a history reads those, and follows none of
         # these keys.
+        if limits is not None:
+            _fold_key_levels(plans, reads, table_reads, keyed, backend, coarse)
         _declare_key_histograms(
             contract, plans, reads, keyed, backend, fractional_bits, held, spans,
             measured, measured_uncovered, coarse,
@@ -1961,6 +1963,61 @@ def _withheld_children_notes(
         for each in relationships
         if each.counted and follows_key(each, withheld_keys)
     ]
+
+
+def _fold_key_levels(
+    plans: Sequence[ExposePlan],
+    reads: Sequence[sources.SourceColumns],
+    table_reads: List[sources.SourceColumns],
+    keyed: Mapping[Tuple[str, str], Tuple[str, ...]],
+    backend: StatisticsBackend,
+    coarse: Mapping[str, "_Coarse"],
+) -> None:
+    """Fold, in place, the keys of a sensitive foreign key past ``maxLevels`` into ``other``.
+
+    The same rule as the levels of a category column (:func:`confidentiality.coarse_levels`): the
+    most frequent keys stay, ties by code point, and the records at the others are relabelled.
+    A record whose key is none of the published keys is left as it is, and is counted outside.
+    """
+    for position, (plan, read) in enumerate(zip(plans, reads, strict=True)):
+        here = coarse[plan.expose_id]
+        values = dict(table_reads[position].values)
+        for column in plan.columns:
+            levels = keyed.get((plan.expose_id, column.name))
+            if levels is None or column.name not in here.sensitive:
+                continue
+            spelled = [
+                _key_spelling(column, raw, row, backend)
+                for row, raw in enumerate(read.values[column.name])
+            ]
+            counts = Counter({level: 0 for level in levels})
+            counts.update(text for text in spelled if text is not None and text in counts)
+            merged = confidentiality.coarse_levels(counts, here.limits.max_levels)
+            if merged is None:
+                continue
+            names, where = merged
+            here.levels[column.name] = tuple(names)
+            folded = _FOLDED_KEY if column.domain == NUMBER else confidentiality.OTHER
+            values[column.name] = [
+                folded if text is not None and where.get(text) == confidentiality.OTHER else raw
+                for text, raw in zip(spelled, values[column.name], strict=True)
+            ]
+        table_reads[position] = replace(table_reads[position], values=values, decoded={})
+
+
+#: A whole-number key folded into ``other``: no number reads as it, so it is spelled as the level.
+_FOLDED_KEY = object()
+
+
+def _key_spelling(
+    column: ColumnPlan, raw: Any, row: int, backend: StatisticsBackend
+) -> Optional[str]:
+    """The key *raw* of *column* as the referenced table spells it, or ``None`` when unreadable."""
+    try:
+        value = backend.read_value(column.domain, raw, column=column.name, row_index=row)
+    except (ReadRefused, ValueError):
+        return None
+    return None if value is None else references.spell(value, domain=column.domain)
 
 
 def _declare_key_histograms(
@@ -3672,7 +3729,7 @@ class _Coarse:
     sensitive: FrozenSet[str]
     limits: confidentiality.Coarsening
     #: Each sensitive level column whose levels pass the limit: the levels it lists, ``other`` too.
-    levels: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
+    levels: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
 
 
 def _refused_confidentiality(exc: confidentiality.ConfidentialityError) -> ProfileError:
@@ -4231,6 +4288,9 @@ def _decimal_texts(
     """A number column's values as the decimal text a reference table spells its keys in."""
     found: List[Optional[str]] = []
     for index, value in enumerate(raw):
+        if value is _FOLDED_KEY:
+            found.append(confidentiality.OTHER)
+            continue
         read = backend.read_value(column.domain, value, column=column.name, row_index=index)
         found.append(None if read is None else references.spell(read, domain=column.domain))
     return found
