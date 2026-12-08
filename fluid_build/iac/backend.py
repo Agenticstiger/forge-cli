@@ -98,9 +98,12 @@ _PROVIDER_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 #: Environment names a state location refuses on top of the ``fluid publish --env``
 #: grammar. ``default`` would read like "no environment" and is not it (a run without
 #: one keeps the key it always had); the others are files an apply keeps in the workdir
-#: (``main.tf.json``, the saved plan ``tfplan``, ``terraform.tfstate`` and its
-#: siblings), which the environment's directory beside them must not collide with.
-_RESERVED_ENVS = frozenset({"default", "tfplan", "main.tf.json"})
+#: (``main.tf.json``, the saved plan ``tfplan``, the drift pass's plan, the S3 endpoint
+#: record, ``terraform.tfstate`` and its siblings), which the environment's directory beside
+#: them must not collide with.
+_RESERVED_ENVS = frozenset(
+    {"default", "tfplan", "main.tf.json", "fluid-drift.tfplan", "s3-endpoint.json"}
+)
 _RESERVED_ENV_PREFIX = "terraform."
 
 #: Environment variable ``fluid apply`` reads for the state backend when
@@ -224,8 +227,8 @@ def state_env(env: str) -> str:
             return env
     raise ValueError(
         f"environment {env!r} cannot name a state location: state is kept per environment, "
-        f"so {ENV_NAME_RULE}; the name may not be 'default', 'tfplan' or 'main.tf.json', "
-        f"or start with '{_RESERVED_ENV_PREFIX}'"
+        f"so {ENV_NAME_RULE}; the name may not be 'default', 'tfplan', 'main.tf.json', "
+        f"'fluid-drift.tfplan' or 's3-endpoint.json', or start with '{_RESERVED_ENV_PREFIX}'"
     )
 
 
@@ -343,13 +346,51 @@ def legacy_default_backend(
     default that did not change (the shared legacy key). Raises
     ``ValueError`` exactly where :func:`parse_backend` does.
     """
-    legacy = parse_backend(spec, contract, per_contract_default=per_contract_default)
-    current = parse_backend(
-        spec, contract, per_contract_default=per_contract_default, provider=provider
+    return _previous_default(
+        spec, contract, per_contract_default, before={}, after={"provider": provider}
     )
-    if legacy is None or current is None or legacy == current:
+
+
+def envless_default_backend(
+    spec: Optional[str],
+    contract: Optional[Mapping[str, Any]],
+    *,
+    per_contract_default: bool,
+    provider: str,
+    env: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Where the default state was before the environment joined the key, or None.
+
+    The block :func:`parse_backend` returns for the same spec and contract without ``env``:
+    ``fluid/<id>/<provider>/terraform.tfstate`` (GCS prefix ``fluid/<id>/<provider>``).
+    ``None`` when there is no environment, or nothing to move from, as for
+    :func:`legacy_default_backend`.
+    """
+    if env is None:
         return None
-    return legacy
+    return _previous_default(
+        spec,
+        contract,
+        per_contract_default,
+        before={"provider": provider},
+        after={"provider": provider, "env": env},
+    )
+
+
+def _previous_default(
+    spec: Optional[str],
+    contract: Optional[Mapping[str, Any]],
+    per_contract_default: bool,
+    *,
+    before: Dict[str, str],
+    after: Dict[str, str],
+) -> Optional[Dict[str, Any]]:
+    """:func:`parse_backend`'s block for ``before``'s keywords when ``after``'s give another."""
+    old = parse_backend(spec, contract, per_contract_default=per_contract_default, **before)
+    new = parse_backend(spec, contract, per_contract_default=per_contract_default, **after)
+    if old is None or new is None or old == new:
+        return None
+    return old
 
 
 def _check_bucket(bucket: str, scheme: str) -> None:
@@ -385,4 +426,6 @@ def backend_location(block: Mapping[str, Any]) -> str:
         gcs = block["gcs"]
         prefix = gcs.get("prefix")
         return f"gcs://{gcs['bucket']}" + (f"/{prefix}" if prefix else "")
+    if "local" in block:
+        return f"local: {block['local']['path']}"
     return str(next(iter(block)))

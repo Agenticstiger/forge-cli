@@ -242,7 +242,7 @@ def _plan_and_classify(
         # no state, and a drift gate that runs before the first upgraded
         # apply must still see the real one.
         try:
-            read = read_target(target, plugin.name, env, logger)
+            read = read_target(target, plugin.name, env, logger, ask="read")
         except CLIError as exc:
             return _error(_cli_error_text(exc), location)
         if read is not target:

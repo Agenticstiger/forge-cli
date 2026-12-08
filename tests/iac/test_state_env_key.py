@@ -15,13 +15,20 @@ environments had a location of their own.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
 
 import pytest
 
-from fluid_build.cli._apply_opentofu_engine import _applied_env, _state_env, resolve_state_target
+from fluid_build.cli._apply_opentofu_engine import (
+    _applied_env,
+    _name_planned_env,
+    _state_env,
+    resolve_state_target,
+)
 from fluid_build.cli._common import CLIError
+from fluid_build.iac import state_migration as mig
 from fluid_build.iac.backend import default_state_key, parse_backend, state_env
 
 pytestmark = pytest.mark.unit
@@ -166,6 +173,8 @@ def test_the_names_publish_accepts_name_a_state(name):
         "main.tf.json",
         "terraform.tfstate",
         "terraform.tfstate.d",
+        "fluid-drift.tfplan",
+        "s3-endpoint.json",
         "C:prod",
     ],
 )
@@ -233,3 +242,186 @@ def test_the_flag_wins_over_an_unreadable_bundle(tmp_path):
     broken.write_bytes(b"x")
     args = argparse.Namespace(env="qa", bundle=str(broken), contract="plan.json")
     assert _state_env(args) == "qa"
+
+
+# --- whether a sibling's state is a copy of the old one ------------------------
+
+_DBX = 'provider["registry.opentofu.org/databricks/databricks"]'
+
+
+def _job(name: str, object_id) -> dict:
+    attributes = {} if object_id is None else {"id": object_id}
+    return {
+        "mode": "managed",
+        "type": "databricks_job",
+        "name": name,
+        "provider": _DBX,
+        "instances": [{"schema_version": 0, "attributes": attributes}],
+    }
+
+
+def _state(lineage: str, *resources: dict) -> mig.StateDoc:
+    document = {"lineage": lineage, "serial": 1, "resources": list(resources)}
+    return mig.parse_state(json.dumps(document))
+
+
+def test_the_same_lineage_is_proof_of_a_copy():
+    assert mig.same_lineage(_state("L", _job("a", None)), _state("L"))
+
+
+def test_a_state_with_no_lineage_proves_nothing():
+    assert not mig.same_lineage(_state("", _job("a", None)), _state(""))
+    assert not mig.same_lineage(_state("L1"), _state("L2"))
+
+
+def test_every_managed_object_of_the_old_state_must_be_in_the_other():
+    old = _state("L1", _job("a", "1"), _job("b", "2"))
+    assert (
+        mig.shared_objects(old, _state("L2", _job("a", "1"), _job("b", "2"), _job("c", "3"))) == 2
+    )
+    assert mig.shared_objects(old, _state("L2", _job("a", "1"))) == 0
+    assert mig.shared_objects(old, _state("L2", _job("a", "1"), _job("b", "9"))) == 0
+    assert mig.shared_objects(old, _state("L2", _job("a", "1"), _job("renamed", "2"))) == 0
+
+
+def test_data_sources_and_instances_without_an_id_are_not_objects():
+    data = dict(_job("a", "1"), mode="data")
+    assert mig.shared_objects(_state("L1", data), _state("L2", data)) == 0
+    assert mig.shared_objects(_state("L1", _job("a", None)), _state("L2", _job("a", None))) == 0
+    assert mig.shared_objects(_state("L1"), _state("L2", _job("a", "1"))) == 0
+
+
+def test_an_index_key_and_a_module_are_part_of_the_address():
+    one = dict(_job("a", "1"), module="module.one")
+    two = dict(_job("a", "1"), module="module.two")
+    assert mig.shared_objects(_state("L1", one), _state("L2", two)) == 0
+    keyed = _job("a", "1")
+    keyed["instances"][0]["index_key"] = "x"
+    assert mig.shared_objects(_state("L1", keyed), _state("L2", _job("a", "1"))) == 0
+
+
+# --- a saved plan carries its environment ---------------------------------------
+
+
+def _plan(path: Path, env, *, source: Path = None) -> Path:
+    metadata = {"env": env} if env else {}
+    if source is not None:
+        metadata["source_path"] = str(source)
+    path.write_text(json.dumps({"contract_metadata": metadata, "contract": _CONTRACT}))
+    return path
+
+
+def test_a_saved_plan_keys_the_state_of_the_environment_it_was_made_for():
+    """The environment of the plan the engine verified, not a second read of the file."""
+    args = argparse.Namespace(env=None, bundle=None, contract="plan.json")
+    _name_planned_env(args, {"contract_metadata": {"env": "prod"}})
+    assert _state_env(args) == "prod"
+    flagged = argparse.Namespace(env="qa", bundle=None, contract="plan.json")
+    _name_planned_env(flagged, {"contract_metadata": {"env": "prod"}})
+    assert _state_env(flagged) == "qa"
+    for plain in ({"contract_metadata": {}}, {}, None):
+        _name_planned_env(args, plain)
+        assert _state_env(args) is None
+
+
+def test_the_siblings_of_a_saved_plan_come_from_the_contract_it_was_made_from(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "contract.fluid.yaml"
+    source.write_text(f"id: {_CID}\n")
+    (tmp_path / "overlays").mkdir()
+    for env in ("dev", "prod"):
+        (tmp_path / "overlays" / f"{env}.yaml").write_text("{}\n")
+    plan = _plan(tmp_path / "plan.json", "prod", source=source)
+    monkeypatch.setenv("FLUID_STATE_BACKEND", "s3://library-state")
+    args = argparse.Namespace(
+        env=None, bundle=None, contract=str(plan), state_backend=None, workspace_dir=str(tmp_path)
+    )
+    _name_planned_env(args, json.loads(plan.read_text()))
+    target = resolve_state_target(args, _CONTRACT, "aws")
+    assert target.env == "prod"
+    assert [name for name, _ in target.siblings] == ["dev"]
+    assert target.siblings[0][1]["s3"]["key"] == f"fluid/{_CID}/aws/dev/terraform.tfstate"
+
+
+def test_the_contract_s_own_environments_are_siblings_without_a_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLUID_STATE_BACKEND", "s3://library-state")
+    contract = {**_CONTRACT, "environments": {"dev": {}, "qa": {}, "prod": {}}}
+    target = resolve_state_target(_args(tmp_path, "prod"), contract, "aws")
+    assert [name for name, _ in target.siblings] == ["dev", "qa"]
+
+
+def test_environments_that_cannot_be_listed_are_marked(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLUID_STATE_BACKEND", "s3://library-state")
+    unlisted = resolve_state_target(_args(tmp_path, "prod"), _CONTRACT, "aws")
+    assert unlisted.siblings_unlisted
+    contract = tmp_path / "contract.fluid.yaml"
+    contract.write_text(f"id: {_CID}\n")
+    listed = resolve_state_target(_args(tmp_path, "prod", contract=str(contract)), _CONTRACT, "aws")
+    assert not listed.siblings_unlisted and listed.siblings == ()
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        {"s3": {"bucket": "b", "key": "k"}},
+        {"gcs": {"bucket": "b", "prefix": "p"}},
+        {"local": {"path": "/w/terraform.tfstate"}},
+    ],
+)
+def test_the_removal_hint_of_an_environment_s_move_keeps_the_runs_without_one_in_mind(legacy):
+    hint = mig.StateReconciliation(mig.MIGRATED, legacy, legacy, 1, env="prod").cleanup_hint()
+    assert "nothing applies this contract without --env" in hint
+    plain = mig.StateReconciliation(mig.MIGRATED, legacy, legacy, 1).cleanup_hint()
+    assert "without --env" not in plain
+
+
+# --- a GCS prefix gets an empty state just by being read ------------------------
+
+_AWS = 'provider["registry.opentofu.org/hashicorp/aws"]'
+
+
+def _old_locations(monkeypatch, tmp_path: Path, scheme: str):
+    """``reconcile_env_state`` over two old locations: the first holds an empty state, as a
+    GCS backend leaves one under a prefix it was only asked to read, the older one resources."""
+    key = "prefix" if scheme == "gcs" else "key"
+    first = {scheme: {"bucket": "b", key: "fluid/p/aws"}}
+    older = {scheme: {"bucket": "b", key: "fluid/p"}}
+    holds = _state("L", {**_job("shelf", "shelf-1"), "type": "aws_s3_bucket", "provider": _AWS})
+    found = {"fluid/p/aws": _state("read-only-created"), "fluid/p": holds}
+    monkeypatch.setattr(mig, "_pull", lambda workdir, env: mig.StateDoc("", 0, ()))
+    monkeypatch.setattr(
+        mig, "_probe", lambda tmp, block, env, encryption=None: found[block[scheme][key]]
+    )
+    return mig.reconcile_env_state(
+        workdir=tmp_path,
+        current={scheme: {"bucket": "b", key: "fluid/p/aws/prod"}},
+        sources=[first, older],
+        siblings=[],
+        provider="aws",
+        env_name="prod",
+        owner=None,
+        env={},
+        migrate=True,
+    )
+
+
+def test_on_gcs_an_empty_state_does_not_hide_the_older_one(monkeypatch, tmp_path):
+    with pytest.raises(mig.StateMigrationError) as raised:
+        _old_locations(monkeypatch, tmp_path, "gcs")
+    assert raised.value.code == "state_env_owner_unknown"
+    assert "gcs://b/fluid/p holds 1 resource(s)" in str(raised.value)
+
+
+def test_on_s3_an_emptied_state_hides_the_stale_one_behind_it(monkeypatch, tmp_path):
+    assert _old_locations(monkeypatch, tmp_path, "s3").outcome == mig.NOTHING
+
+
+@pytest.mark.parametrize(
+    "actions, kept",
+    [(["no-op"], True), (["read"], True), (["delete"], False), (["create"], False), (None, False)],
+)
+def test_only_a_plan_that_changes_no_resource_records_an_answer(actions, kept):
+    plan = {"resource_changes": [{"address": "a.b", "change": {"actions": actions}}]}
+    assert mig._changes_no_resource(plan) is kept
+    assert mig._changes_no_resource({}) is True
