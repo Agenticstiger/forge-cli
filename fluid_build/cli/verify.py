@@ -1032,6 +1032,42 @@ def verify_snowflake_table(
         return {"status": "error", "error": str(exc), "exists": False}
 
 
+def _connect_object(uri: str, region: Any) -> Any:
+    """A DuckDB connection that may read ``uri`` and nothing else, set up as the landing is.
+
+    The extensions and the credential secret (the ambient AWS chain, and an
+    ``AWS_ENDPOINT_URL[_S3]`` override for an S3-compatible store) come from
+    :func:`fluid_build.build_runners.duckdb.runner.attach_object_store`, the helper the
+    landing uses, scoped to the object's bucket.
+    """
+    from fluid_build.build_runners.duckdb.runner import attach_object_store
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    bucket = uri.split("://", 1)[1].split("/", 1)[0]
+    return secure_duckdb_connect(
+        allow=DuckDBAllowlist.none().with_locations(uri),
+        before_lock=lambda con: attach_object_store(
+            con, uri, region=str(region) if region else None, scope=f"s3://{bucket}"
+        ),
+    )
+
+
+def _object_error_text(exc: BaseException) -> str:
+    """What a failed object read says, without a credential or the store's endpoint."""
+    import os
+
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    text = " ".join(str(exc).split())
+    for var in ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"):
+        endpoint = os.environ.get(var, "").strip()
+        if endpoint:
+            text = text.replace(endpoint, "<endpoint>")
+    # As every printed text: a short registered value is not blanked out of ordinary words.
+    text = redact_secret_text(text, short_values=False)
+    return f"{type(exc).__name__}: {text[:300]}"
+
+
 def _verify_local_file(
     expose_name: str,
     expose_config: Dict[str, Any],
@@ -1078,20 +1114,17 @@ def _verify_local_file(
             "exists": False,
         }
 
-    file_path = Path(file_path_str)
-    if not file_path.exists():
-        return {
-            "status": "error",
-            "error": f"Output file not found: {file_path}",
-            "exists": False,
-        }
+    from fluid_build.providers.local.local import _is_s3_uri
 
-    if not file_path.is_file():
-        return {
-            "status": "error",
-            "error": f"Path exists but is not a regular file: {file_path}",
-            "exists": True,
-        }
+    # An ``s3://`` location is an object, not a file on this machine: ``Path`` would fold
+    # ``s3://`` into ``s3:/`` and the existence check would look for it on disk. It is
+    # read through DuckDB with the object-store set-up the landing uses.
+    remote = isinstance(file_path_str, str) and _is_s3_uri(file_path_str)
+    file_path = Path(file_path_str)
+    shown = file_path_str if remote else str(file_path)
+    problem = None if remote else _output_file_problem(file_path)
+    if problem is not None:
+        return {**problem, "path": shown}
 
     # Determine actual format from the file extension when the declared
     # format_type is ambiguous ("local" or "").
@@ -1101,81 +1134,27 @@ def _verify_local_file(
     else:
         actual_fmt = "csv"
 
-    # Introspect with DuckDB.
     try:
-        from fluid_build.providers._duckdb_compat import one_row
-        from fluid_build.providers._duckdb_sandbox import (
-            DuckDBAllowlist,
-            secure_duckdb_connect,
+        row_count, actual_columns, masking = _read_output(
+            file_path_str if remote else file_path,
+            remote=remote,
+            actual_fmt=actual_fmt,
+            region=loc.get("region"),
+            expose_config=expose_config,
         )
-
-        # The masking check below runs SQL built from the contract: it reads
-        # the one file being verified and nothing else.
-        con = secure_duckdb_connect(allow=DuckDBAllowlist.none().with_paths(file_path))
-        try:
-            # A SQL string literal, not Python ``repr``: the path now carries the
-            # contract's directory, and ``repr`` switches to double quotes (a
-            # DuckDB identifier) or backslash escapes (literal in DuckDB) the
-            # moment a directory name holds a quote.
-            literal = quote_ansi_string_literal(file_path.as_posix())
-            if actual_fmt == "parquet":
-                relation_sql = f"SELECT * FROM read_parquet({literal})"
-            else:
-                relation_sql = f"SELECT * FROM read_csv_auto({literal})"
-            rel = con.sql(relation_sql)
-
-            row_count = one_row(rel.aggregate("count(*)"))[0]
-            actual_columns = [col for col in rel.columns]
-            # Did the columns policy.privacy.masking names land treated? Counts
-            # only: a value that fails the check is cleartext and stays out of
-            # the report.
-            from fluid_build.cli._verify_masking import local_dimension
-
-            masking = local_dimension(con, relation_sql, actual_columns, expose_config)
-        finally:
-            con.close()
     except Exception as exc:
         return {
             "status": "error",
-            "error": f"DuckDB could not read {file_path}: {exc}",
-            "exists": True,
+            "error": f"DuckDB could not read {shown}: "
+            + (_object_error_text(exc) if remote else str(exc)),
+            # An object read that failed does not say whether the object exists.
+            "exists": None if remote else True,
+            "path": shown,
         }
 
-    # Compare against the declared schema (best-effort: we report drift but
-    # do not hard-fail the verify run — schema drift detection mirrors what
-    # the BigQuery verifier does for column name / count checks).
-    contract_block = expose_config.get("contract") or {}
-    raw_schema = contract_block.get("schema") or expose_config.get("schema") or []
-    if isinstance(raw_schema, dict):
-        expected_fields = raw_schema.get("fields", [])
-    else:
-        expected_fields = raw_schema
-
-    dimensions: Dict[str, Any] = {}
-
-    # --- Schema Structure dimension ---
-    expected_names = [f["name"] for f in expected_fields if isinstance(f, dict) and "name" in f]
-    if expected_names:
-        actual_set = set(n.lower() for n in actual_columns)
-        missing = [n for n in expected_names if n.lower() not in actual_set]
-        extra = [n for n in actual_columns if n.lower() not in {e.lower() for e in expected_names}]
-        col_count_match = len(actual_columns) == len(expected_names)
-        schema_status = "match" if not missing and not extra else "mismatch"
-        dimensions["schema_structure"] = {
-            "status": schema_status,
-            "expected_count": len(expected_names),
-            "actual_count": len(actual_columns),
-            "missing_fields": missing,
-            "extra_fields": extra,
-            "column_count_match": col_count_match,
-        }
-    else:
-        dimensions["schema_structure"] = {
-            "status": "match",
-            "note": "no expected schema declared; structure not checked",
-            "actual_count": len(actual_columns),
-        }
-
+    dimensions: Dict[str, Any] = {
+        "schema_structure": _local_structure_dimension(expose_config, actual_columns)
+    }
     if masking is not None:
         dimensions["masking"] = masking
 
@@ -1190,11 +1169,108 @@ def _verify_local_file(
         "status": overall_status,
         "exists": True,
         "format": actual_fmt,
-        "path": str(file_path),
+        "path": shown,
         "row_count": row_count,
         "actual_columns": actual_columns,
         "dimensions": dimensions,
-        "severity": _local_file_severity(dimensions.get("schema_structure") or {}, masking),
+        "severity": _local_file_severity(dimensions["schema_structure"], masking),
+    }
+
+
+def _output_file_problem(file_path: Path) -> Optional[Dict[str, Any]]:
+    """The error result for an output that is not a readable regular file, else ``None``."""
+    if not file_path.exists():
+        return {
+            "status": "error",
+            "error": f"Output file not found: {file_path}",
+            "exists": False,
+        }
+    if not file_path.is_file():
+        return {
+            "status": "error",
+            "error": f"Path exists but is not a regular file: {file_path}",
+            "exists": True,
+        }
+    return None
+
+
+def _read_output(
+    target: Any,
+    *,
+    remote: bool,
+    actual_fmt: str,
+    region: Any,
+    expose_config: Dict[str, Any],
+) -> Tuple[int, List[str], Optional[Dict[str, Any]]]:
+    """``(row count, column names, masking dimension)`` of the output, read with DuckDB.
+
+    ``target`` is the ``s3://`` URI as written when ``remote``, else the file's path.
+    """
+    from fluid_build.providers._duckdb_compat import one_row
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    # The masking check below runs SQL built from the contract: it reads
+    # the one file being verified and nothing else.
+    if remote:
+        con = _connect_object(target, region)
+    else:
+        con = secure_duckdb_connect(allow=DuckDBAllowlist.none().with_paths(target))
+    try:
+        # A SQL string literal, not Python ``repr``: the path now carries the
+        # contract's directory, and ``repr`` switches to double quotes (a
+        # DuckDB identifier) or backslash escapes (literal in DuckDB) the
+        # moment a directory name holds a quote.
+        literal = quote_ansi_string_literal(target if remote else target.as_posix())
+        reader = "read_parquet" if actual_fmt == "parquet" else "read_csv_auto"
+        relation_sql = f"SELECT * FROM {reader}({literal})"
+        rel = con.sql(relation_sql)
+
+        row_count = one_row(rel.aggregate("count(*)"))[0]
+        actual_columns = [col for col in rel.columns]
+        # Did the columns policy.privacy.masking names land treated? Counts
+        # only: a value that fails the check is cleartext and stays out of
+        # the report.
+        from fluid_build.cli._verify_masking import local_dimension
+
+        masking = local_dimension(con, relation_sql, actual_columns, expose_config)
+    finally:
+        con.close()
+    return row_count, actual_columns, masking
+
+
+def _local_structure_dimension(
+    expose_config: Dict[str, Any], actual_columns: List[str]
+) -> Dict[str, Any]:
+    """The ``schema_structure`` dimension: the declared column names against the file's.
+
+    Compared against the declared schema (best-effort: we report drift but do not hard-fail
+    the verify run; schema drift detection mirrors what the BigQuery verifier does for
+    column name / count checks).
+    """
+    contract_block = expose_config.get("contract") or {}
+    raw_schema = contract_block.get("schema") or expose_config.get("schema") or []
+    if isinstance(raw_schema, dict):
+        expected_fields = raw_schema.get("fields", [])
+    else:
+        expected_fields = raw_schema
+
+    expected_names = [f["name"] for f in expected_fields if isinstance(f, dict) and "name" in f]
+    if not expected_names:
+        return {
+            "status": "match",
+            "note": "no expected schema declared; structure not checked",
+            "actual_count": len(actual_columns),
+        }
+    actual_set = set(n.lower() for n in actual_columns)
+    missing = [n for n in expected_names if n.lower() not in actual_set]
+    extra = [n for n in actual_columns if n.lower() not in {e.lower() for e in expected_names}]
+    return {
+        "status": "match" if not missing and not extra else "mismatch",
+        "expected_count": len(expected_names),
+        "actual_count": len(actual_columns),
+        "missing_fields": missing,
+        "extra_fields": extra,
+        "column_count_match": len(actual_columns) == len(expected_names),
     }
 
 
@@ -2178,7 +2254,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         # A verifier that knows its own target better (Glue + Athena) says so.
         target = result.get("target") or target
 
-        if result.get("kind") == "local_file":
+        if result.get("kind") == "local_file" or (
+            result.get("status") == "error" and result.get("path")
+        ):
             target = result.get("path") or target
         cprint(f"\n📋 Verifying: {expose_name}")
         cprint(f"   Format: {format_type}")

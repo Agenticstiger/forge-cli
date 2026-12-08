@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fluid verify` reads an `s3://` output of a local-platform contract.** A local contract whose
+  `location.path` is `s3://bucket/key.parquet` (or `.csv.gz`) lands through DuckDB into an
+  S3-compatible store, and `fluid verify` then reported "Output file not found: s3:/bucket/key.parquet":
+  it wrapped the location in a file path, which folds `//`, and looked for it on disk. It now reads the
+  object through the object-store set-up the landing uses (the same extensions, the ambient AWS
+  credential chain and the `AWS_ENDPOINT_URL[_S3]` override, scoped to the object's bucket) and runs
+  the same checks as on a file: row count, columns, `schema_structure` and the masking checks. The
+  URI is shown as written, and a failed read names it without a credential or the endpoint, says
+  nothing about whether the object exists, and is listed under its URI on the `Target:` line. The
+  read is granted as the landing grants its write (the object's directory, or the part of a glob
+  before its first wildcard), so a key under a directory, a glob and a `.csv.gz` all read.
+
 - **A bound rule that cannot be read as a bound is "not executed", not a failure on healthy data.**
   An `anomaly_detection` rule whose `selector` listed several columns was run as a lower bound on
   each column's smallest value, so a "never falls between readings" rule failed on rows that only
