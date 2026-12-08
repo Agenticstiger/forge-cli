@@ -10,18 +10,28 @@ exposes can be published (:func:`publish_problem`), the table a run writes
 (:class:`PublishTarget`), the identity stamped on it and the rule for the catalogue's
 address (:func:`catalog_url_problem`).
 
-Stdlib only at import: provider discovery imports the modules under ``providers``,
+Stdlib and the console helper only at import: provider discovery imports the modules under ``providers``,
 so PyIceberg and PyArrow are loaded by ``_iceberg_pyiceberg`` when a publish runs.
 """
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import importlib.util
 import ipaddress
+import json
+import logging
+import os
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
+
+from fluid_build._console import cprint
+
+LOG = logging.getLogger("fluid.providers.local.iceberg")
 
 #: The action op a local plan carries for one publish.
 PUBLISH_OP = "iceberg_publish"
@@ -127,6 +137,83 @@ def iceberg_writer() -> Any:
     from fluid_build.providers.local._iceberg_pyiceberg import PyIcebergWriter
 
     return PyIcebergWriter()
+
+
+_notice_printed = False
+
+
+def announce_interim_path() -> None:
+    """Print :data:`INTERIM_NOTICE`, once per process."""
+    global _notice_printed
+    if not _notice_printed:
+        _notice_printed = True
+        cprint(INTERIM_NOTICE, markup=False)
+
+
+def write_run_record(
+    root: Path,
+    product_id: Any,
+    build_id: Any,
+    target: PublishTarget,
+    *,
+    started_at: str,
+    source: str,
+    result: Optional[PublishResult] = None,
+    error: Optional[str] = None,
+) -> None:
+    """Record a publish under ``<root>/.fluid/runs/<product>/<build>/runs/``.
+
+    The layout the acquisition and BigQuery-landing runs use. A failed publish is
+    recorded without ``iceberg_publish``: what it left in the table is not known.
+    Skipped for ids the state store refuses, and never changes the publish's result.
+    """
+    from fluid_build.build_runners._acquisition_common import generate_run_id, utc_now_iso
+    from fluid_build.build_runners._ids import IdentifierViolation, validate_identifier
+    from fluid_build.build_runners._state import FileStateStore
+
+    try:
+        product = validate_identifier(str(product_id or ""), kind="contract.id")
+        build = validate_identifier(str(build_id or "build"), kind="build.id")
+    except IdentifierViolation as exc:
+        LOG.warning("iceberg_publish_run_record_skipped reason=%s", type(exc).__name__)
+        return
+    facets: Dict[str, Any] = {
+        "engine": "duckdb",
+        "pattern": "embedded-logic",
+        # which table the run was for, so a later check finds its newest publish
+        "iceberg_publish_expose": {
+            "expose_id": target.expose_id,
+            "table": target.fq_table,
+            "warehouse": target.warehouse,
+            "catalog_uri": target.uri,
+        },
+    }
+    if result is not None:
+        facets["iceberg_publish"] = {
+            "source_sha256": _sha256(source),
+            "table": result.table,
+            "warehouse": target.warehouse,
+            "catalog_uri": target.uri,
+            "snapshot_id": result.snapshot_id,
+            "rows": result.rows,
+            "operation": result.operation,
+            "expose_id": target.expose_id,
+        }
+    record: Dict[str, Any] = {
+        "run_id": generate_run_id(),
+        "state": "succeeded" if result is not None else "failed",
+        "started_at": started_at,
+        "finished_at": utc_now_iso(),
+        "records_total": result.rows if result is not None else 0,
+        "streams": [],
+        "facets": facets,
+    }
+    if error is not None:
+        record["error"] = error
+    try:
+        FileStateStore(Path(root) / ".fluid").write_run_record(product, build, record)
+    except Exception as exc:  # noqa: BLE001 - reported; the publish's outcome stands
+        LOG.warning("iceberg_publish_run_record_failed error=%s", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +344,133 @@ def _table_names(expose: Mapping[str, Any]) -> Tuple[str, str]:
     return iceberg_namespace(located), _text(location.get("table") or binding.get("table"))
 
 
+def publish_state(expose: Mapping[str, Any], root: Path, source: str) -> Optional[Tuple[str, str]]:
+    """``None`` when the newest publish recorded under ``root`` for the table of
+    ``expose`` succeeded and sent exactly the file ``source``, else ``(state, message)``
+    with ``state`` ``no_record``, ``failed`` or ``changed``: the landed file alone says
+    nothing about the table.
+    """
+    names = _rendered(expose, unset="defer")
+    table = f"{names['namespace']}.{names['table']}"
+    mark = {
+        "expose_id": str(expose.get("exposeId")),
+        "table": table,
+        "warehouse": names["warehouse"],
+        "catalog_uri": names["uri"],
+    }
+    newest: Optional[Dict[str, Any]] = None
+    # run ids sort by time, whatever build wrote them
+    for path in sorted(Path(root).glob(".fluid/runs/*/*/runs/*.json"), key=lambda p: p.name):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(record, dict)
+            and (record.get("facets") or {}).get("iceberg_publish_expose") == mark
+        ):
+            newest = record
+    if newest is None:
+        return "no_record", f"no publish of {table} is recorded beside this contract"
+    if newest.get("state") != "succeeded":
+        return "failed", f"the last publish of {table} failed, so the file is not the table"
+    sent = ((newest.get("facets") or {}).get("iceberg_publish") or {}).get("source_sha256")
+    if sent != _sha256(source):
+        return "changed", f"the file was written again after the last publish of {table}"
+    return None
+
+
+def _sha256(path: str) -> Optional[str]:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _rendered(expose: Mapping[str, Any], *, unset: str) -> Dict[str, str]:
+    """The binding's catalogue URL, warehouse, namespace and table, ``{{ env.NAME }}`` rendered.
+
+    ``unset`` is :func:`~fluid_build.util.binding_paths.resolve_env_placeholders`'s:
+    ``"defer"`` leaves a variable that has no value as written.
+    """
+    from fluid_build.util.binding_paths import resolve_env_placeholders
+
+    namespace, table = _table_names(expose)
+    _binding, location = _binding_parts(expose)
+    written = {
+        "uri": _text(location.get("uri")),
+        "warehouse": _text(location.get("warehouse")),
+        "namespace": namespace,
+        "table": table,
+    }
+    return {k: v.strip() for k, v in resolve_env_placeholders(written, unset=unset).items()}
+
+
+_FIELDS = {
+    "uri": ("location.uri", "the catalogue's base URL"),
+    "warehouse": ("location.warehouse", "the catalogue's warehouse"),
+    "namespace": ("location.database", "the table's namespace"),
+    "table": ("location.table", "the table's name"),
+}
+
+
+def _templated(value: str) -> bool:
+    from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
+
+    return ENV_PLACEHOLDER_RE.search(value) is not None
+
+
+def _credential_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
+    """A credential-shaped variable in a setting that is sent to the catalogue and printed."""
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+    from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
+
+    namespace, table = _table_names(expose)
+    _binding, location = _binding_parts(expose)
+    written = (location.get("uri"), location.get("warehouse"), namespace, table)
+    for key, value in zip(_FIELDS, written, strict=True):
+        names = sorted(
+            name for name in ENV_PLACEHOLDER_RE.findall(_text(value)) if is_sensitive_key_name(name)
+        )
+        if names:
+            field = _FIELDS[key][0]
+            return (
+                f"binding.{field} names {', '.join(names)}, which looks like a credential. The "
+                "value would be sent to the catalogue and printed, and the local writer sends "
+                "no credentials.",
+                f"Name binding.{field} with a variable outside the password, secret, token and "
+                "key family.",
+            )
+    return None
+
+
+def _names_problem(settings: Mapping[str, str]) -> Optional[Problem]:
+    """A setting that is empty, or a namespace or table that is not a plain name.
+
+    A value that still holds ``{{ env.NAME }}`` is judged once it has a value.
+    """
+    for key, (field, what) in _FIELDS.items():
+        if not settings[key]:
+            return f"The binding has no {field}.", f"Set binding.{field} to {what}."
+    for key in ("namespace", "table"):
+        value = settings[key]
+        if _templated(value):
+            continue
+        parts = value.split(".") if key == "namespace" else [value]
+        if not all(_IDENTIFIER.fullmatch(part) for part in parts):
+            field = _FIELDS[key][0]
+            return (
+                f"binding.{field} is not a name the writer accepts.",
+                f"Use only letters, digits and _ in binding.{field}"
+                + (" (a dot separates namespace levels)." if key == "namespace" else "."),
+            )
+    return None
+
+
 def publish_problem(
     expose: Mapping[str, Any], *, environ: Optional[Mapping[str, str]] = None
 ) -> Optional[Problem]:
@@ -270,7 +484,7 @@ def publish_problem(
             f"Publishing an Iceberg table needs {' and '.join(missing)}, which is not installed.",
             f"Install the Iceberg extra: {ICEBERG_EXTRA_INSTALL}",
         )
-    return _binding_problem(expose, environ) or _columns(expose)[1]
+    return _binding_problem(expose, environ) or _data_problem(expose) or _columns(expose)[1]
 
 
 def _binding_problem(
@@ -296,23 +510,13 @@ def _binding_problem(
             fix,
         )
 
-    namespace, table = _table_names(expose)
-    values = (
-        ("location.uri", _text(location.get("uri")), "the catalogue's base URL"),
-        ("location.warehouse", _text(location.get("warehouse")), "the catalogue's warehouse"),
-        ("location.database", namespace, "the table's namespace"),
-        ("location.table", table, "the table's name"),
-    )
-    for field, value, what in values:
-        if not value:
-            return f"The binding has no {field}.", f"Set binding.{field} to {what}."
-    for field, parts in (("location.database", namespace.split(".")), ("location.table", [table])):
-        if not all(_IDENTIFIER.fullmatch(part) for part in parts):
-            return (
-                f"binding.{field} is not a name the writer accepts.",
-                f"Use only letters, digits and _ in binding.{field}"
-                + (" (a dot separates namespace levels)." if field.endswith("database") else "."),
-            )
+    problem = _credential_problem(expose)
+    if problem is not None:
+        return problem
+    settings = _rendered(expose, unset="defer")
+    problem = _names_problem(settings)
+    if problem is not None:
+        return problem
 
     iceberg_config = binding.get("icebergConfig")
     declared_spec = (
@@ -328,38 +532,235 @@ def _binding_problem(
                 "unpartitioned tables only.",
                 f"Remove binding.{field}, or build the table with an engine that partitions it.",
             )
-    return catalog_url_problem(str(location.get("uri")), environ=environ)
+    if _templated(settings["uri"]):
+        return None  # judged with its value, and again before a connection is opened
+    return catalog_url_problem(settings["uri"], environ=environ)
+
+
+def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
+    """What the writer would not do to the rows: read them from elsewhere, or mask them."""
+    from fluid_build.util.binding_paths import is_remote_uri, resolve_env_placeholders
+
+    _binding, location = _binding_parts(expose)
+    path = resolve_env_placeholders(_text(location.get("path")), unset="defer")
+    if is_remote_uri(path):
+        return (
+            "binding.location.path is a URI, and the local writer publishes a file this "
+            "machine writes.",
+            "Set binding.location.path to a local file, or remove it.",
+        )
+    policy = expose.get("policy")
+    privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
+    masking = privacy.get("masking") if isinstance(privacy, Mapping) else None
+    if masking:
+        columns = sorted(
+            {str(r.get("column")) for r in masking if isinstance(r, Mapping) and r.get("column")}
+        )
+        return (
+            "The expose declares policy.privacy.masking, which the local writer does not apply, "
+            f"so {', '.join(columns) or 'the masked columns'} would be published in cleartext.",
+            "Write the masking into the build's SQL and declare the columns as they then land, "
+            "or publish with an engine that enforces the masking.",
+        )
+    return None
 
 
 def publish_target(expose: Mapping[str, Any]) -> PublishTarget:
-    """The table ``expose`` is published to. Call when :func:`publish_problem` is ``None``."""
+    """The table ``expose`` is published to. Call when :func:`publish_problem` is ``None``.
+
+    Raises:
+        IcebergPublishError: a ``{{ env.NAME }}`` has no value, or a value is not a name
+            the writer accepts.
+    """
     from fluid_build.providers._iceberg_catalog import iceberg_catalog_kind
+    from fluid_build.util.env_templates import EnvTemplateError
 
     binding, location = _binding_parts(expose)
-    namespace, table = _table_names(expose)
-    columns, problem = _columns(expose)
+    problem = _credential_problem(expose)
+    if problem is not None:
+        raise IcebergPublishError(*problem)
+    try:
+        settings = _rendered(expose, unset="error")
+    except EnvTemplateError as exc:
+        raise IcebergPublishError(f"{exc.what.rstrip('.')}.", exc.fix) from None
+    columns, column_problem = _columns(expose)
+    problem = _names_problem(settings) or column_problem
     if problem is not None:
         raise IcebergPublishError(*problem)
     return PublishTarget(
         expose_id=str(expose.get("exposeId")),
         kind=iceberg_catalog_kind({**binding, "location": location}),
-        uri=_text(location.get("uri")),
-        warehouse=_text(location.get("warehouse")),
-        namespace=namespace,
-        table=table,
+        uri=settings["uri"],
+        warehouse=settings["warehouse"],
+        namespace=settings["namespace"],
+        table=settings["table"],
         columns=columns,
     )
 
 
+# ---------------------------------------------------------------------------
+# Variables that would leave this machine
+# ---------------------------------------------------------------------------
+
+# A URL whose host is one ``{{ env.NAME }}``, or that is one whole variable.
+_HOST_VARIABLE = re.compile(
+    r"(?:https?://)?\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}(?::[0-9]{1,5})?(?:/[^{}]*)?"
+)
+
+
+def publish_variables(expose: Mapping[str, Any], contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """The ``{{ env.NAME }}`` variables that would reach a publish of ``expose``.
+
+    Those of the expose and of every build of ``contract``, both as written: one
+    build can stage a value in a file that the publishing build reads. Names only,
+    never values. ``operator_host`` is true when the catalogue's host is
+    written as one variable that holds the operator's own value (not one a project
+    dotenv file supplied), so the operator chose where the publish goes.
+    """
+    from fluid_build.credentials.dotenv_store import project_value_in_effect
+
+    names: Set[str] = set()
+    _collect_variables(expose, names)
+    _collect_variables(contract.get("builds") or [], names)
+    _binding, location = _binding_parts(expose)
+    host = _HOST_VARIABLE.fullmatch(_text(location.get("uri")))
+    operator_host = bool(host) and not project_value_in_effect(host.group(1), os.environ)
+    return {"env": sorted(names), "operator_host": operator_host}
+
+
+def _collect_variables(value: Any, names: Set[str]) -> None:
+    from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
+
+    if isinstance(value, str):
+        names.update(ENV_PLACEHOLDER_RE.findall(value))
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            _collect_variables(key, names)
+            _collect_variables(item, names)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_variables(item, names)
+
+
+def pairing_problem(
+    target: PublishTarget,
+    variables: Mapping[str, Any],
+    *,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[Problem]:
+    """``(why, fix)`` when a variable would leave this machine for a host the operator
+    did not pair it with, else ``None``.
+
+    The rule for any ``{{ env.NAME }}`` sent where a contract points
+    (``util.env_templates.check_env_pairing``): a loopback catalogue is this machine;
+    a host the operator chose through a variable is theirs; any other host takes a
+    variable only with a ``NAME@host`` entry in the operator's allowlist.
+    """
+    from fluid_build.secrets.policy import ALLOWLIST_ENV, variable_allowed
+
+    names = [str(name) for name in variables.get("env") or []]
+    if not names or variables.get("operator_host") is True:
+        return None
+    host = urlsplit(target.uri).hostname or ""
+    missing = [name for name in names if not variable_allowed(name, host, environ=environ)]
+    if not missing:
+        return None
+    env = os.environ if environ is None else environ
+    held = [entry.strip() for entry in (env.get(ALLOWLIST_ENV) or "").split(",")]
+    entries = ",".join([*filter(None, held), *(f"{name}@{host}" for name in missing)])
+    return (
+        f"{', '.join(missing)} would go with the publish to {host!r}, which is not this "
+        "machine, and the operator has not paired it with that host.",
+        "If that is meant, name it in the operator environment (a shell or CI variable, not "
+        f'a project .env): export {ALLOWLIST_ENV}="{entries}". Otherwise write the value into '
+        "the contract, or use a catalogue on this machine.",
+    )
+
+
+def local_refusal(expose: Mapping[str, Any]) -> Optional[Problem]:
+    """``(why, fix)`` when a local Iceberg ``expose`` is refused on its own, else ``None``.
+
+    For an expose :func:`~fluid_build.util.binding_paths.asks_local_provider_for_iceberg`
+    is true of. Every place that refuses one (validate, plan, apply, both writers) goes
+    through :func:`local_refusals`, so the contract author reads the same sentences
+    wherever it stops.
+    """
+    problem = publish_problem(expose)
+    return None if problem is None else _refusal_text(expose, problem)
+
+
+def local_refusals(exposes: Sequence[Mapping[str, Any]]) -> List[Tuple[int, Problem]]:
+    """``(index, (why, fix))`` for each of ``exposes`` that is refused, in order.
+
+    ``exposes`` are local Iceberg exposes written together. Refused are those
+    :func:`local_refusal` refuses, and those that name one table between them: each
+    publish replaces the table's rows, so only the last would be left.
+    """
+    refused: Dict[int, Problem] = {}
+    tables: Dict[Tuple[str, ...], List[int]] = {}
+    for index, expose in enumerate(exposes):
+        problem = local_refusal(expose)
+        if problem is not None:
+            refused[index] = problem
+            continue
+        names = _rendered(expose, unset="defer")
+        key = tuple(names[k].rstrip("/").casefold() for k in _FIELDS)
+        tables.setdefault(key, []).append(index)
+    for indexes in tables.values():
+        if len(indexes) < 2:
+            continue
+        shared = ", ".join(repr(str(exposes[i].get("exposeId"))) for i in indexes)
+        problem = (
+            f"Exposes {shared} name the same table, and each publish replaces its rows, so "
+            "only the last one's would be left.",
+            "Give each expose its own binding.location.table.",
+        )
+        refused.update({i: _refusal_text(exposes[i], problem) for i in indexes})
+    return sorted(refused.items())
+
+
+def _refusal_text(expose: Mapping[str, Any], problem: Problem) -> Problem:
+    """``problem`` behind the words every refusal of a local Iceberg binding starts with."""
+    from fluid_build.util.binding_paths import local_iceberg_why_and_fix
+
+    binding, _location = _binding_parts(expose)
+    why, fix = local_iceberg_why_and_fix(binding)
+    return (
+        f"{why} The local writer cannot publish it: {problem[0]}",
+        f"{problem[1]} Or {fix[:1].lower()}{fix[1:]}",
+    )
+
+
+def with_default_landings(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """``contract`` with each local Iceberg expose that names no path given the default
+    landing, so that it is anchored beside the contract like a declared one."""
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    result = dict(contract)
+    exposes = []
+    for expose in result.get("exposes") or []:
+        if isinstance(expose, Mapping) and asks_local_provider_for_iceberg(expose.get("binding")):
+            binding, location = _binding_parts(expose)
+            if not _text(location.get("path")) and not isinstance(expose.get("location"), Mapping):
+                filled = {**location, "path": landing_file(expose)}
+                expose = {**expose, "binding": {**binding, "location": filled}}
+        exposes.append(expose)
+    if exposes:
+        result["exposes"] = exposes
+    return result
+
+
 def landing_file(expose: Mapping[str, Any]) -> str:
     """The Parquet file the engine writes for ``expose``, and the writer publishes."""
-    from fluid_build.util.binding_paths import local_provider_landing
+    from fluid_build.util.binding_paths import local_provider_landing, resolve_env_placeholders
 
     _binding, location = _binding_parts(expose)
     path = _text(location.get("path"))
     if not path:
         return f"runtime/out/{expose.get('exposeId')}.parquet"
-    return local_provider_landing(path, "parquet")[0]
+    # Rendered first: a suffix rule applied to ``{{ env.NAME }}`` would cut it apart.
+    path = str(resolve_env_placeholders(path, unset="defer"))
+    return path if _templated(path) else local_provider_landing(path, "parquet")[0]
 
 
 # ---------------------------------------------------------------------------
@@ -375,31 +776,52 @@ def _stamp(value: Any) -> str:
     return re.sub(r"^[^A-Za-z0-9]+", "", safe)[:256]
 
 
-def run_identity(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Dict[str, str]:
-    """What identifies this run on the table and on its snapshot (:data:`IDENTITY_KEYS`)."""
-    from fluid_build.forge.core.plan_digest import compute_contract_digest
+def _as_json(value: Any) -> Any:
+    """``value`` with each date and time, as a value or as a key, as its ISO 8601 text: what
+    an unquoted YAML date loads as (the Spark runner's digest reads it the same way)."""
+    moment = (datetime.date, datetime.time)
+    if isinstance(value, Mapping):
+        return {
+            (k.isoformat() if isinstance(k, moment) else k): _as_json(v) for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_as_json(v) for v in value]
+    return value.isoformat() if isinstance(value, moment) else value
+
+
+def run_id_identity() -> Dict[str, str]:
+    """The ``fluid.run-id`` stamp of the running pipeline, added when a publish runs."""
     from fluid_build.observability.run_id import get_or_create_run_id
 
-    exposes = {
-        e.get("exposeId"): e for e in contract.get("exposes") or [] if isinstance(e, Mapping)
-    }
-    version = ""
-    for output in build.get("outputs") or []:
-        version = _stamp((exposes.get(output) or {}).get("version"))
-        if version:
-            break
+    run_id = _stamp(get_or_create_run_id())
+    return {"fluid.run-id": run_id} if run_id else {}
+
+
+def run_identity(
+    contract: Mapping[str, Any], build: Mapping[str, Any], *, with_run_id: bool = True
+) -> Dict[str, str]:
+    """What identifies this run on the table and on its snapshot (:data:`IDENTITY_KEYS`).
+
+    ``with_run_id=False`` for a plan, which must read the same on every run.
+    """
+    from fluid_build.forge.core.plan_digest import compute_contract_digest
+    from fluid_build.util.contract import BuildOutputsError, build_output_exposes
+
+    # The exposes the build writes: the ones its outputs name, or the contract's only one.
     try:
-        digest = compute_contract_digest(contract)
+        outputs = build_output_exposes(contract, build)
+    except BuildOutputsError:
+        outputs = []
+    version = next((v for v in (_stamp(e.get("version")) for e in outputs) if v), "")
+    try:
+        digest = compute_contract_digest(_as_json(contract))
     except (TypeError, ValueError, RecursionError):
         digest = ""  # a contract no JSON can hold is left without a digest
-    values = (
-        _stamp(contract.get("id")),
-        _stamp(build.get("id")),
-        version,
-        _stamp(digest),
-        _stamp(get_or_create_run_id()),
-    )
-    return {key: value for key, value in zip(IDENTITY_KEYS, values, strict=True) if value}
+    values = (_stamp(contract.get("id")), _stamp(build.get("id")), version, _stamp(digest))
+    identity = {key: value for key, value in zip(IDENTITY_KEYS, values, strict=False) if value}
+    if with_run_id:
+        identity.update(run_id_identity())
+    return identity
 
 
 # ---------------------------------------------------------------------------
@@ -429,9 +851,9 @@ def catalog_url_problem(
 ) -> Optional[Problem]:
     """``(why, fix)`` when the writer may not connect to ``url``, else ``None``.
 
-    The deployment host policy (a link-local or metadata address never, a public one
-    only when the operator lists it), and a host name other than ``localhost`` only
-    when listed, as the managed Flink lane asks of a catalogue.
+    A host name other than ``localhost`` only when listed, as the managed Flink lane
+    asks of a catalogue, and then the deployment host policy (a link-local or metadata
+    address never, a public one only when the operator lists it).
     """
     from fluid_build._net import is_loopback_host
     from fluid_build.build_runners._deployment_host_policy import (
@@ -481,7 +903,6 @@ def catalog_url_problem(
             ipaddress.IPv6Address(host)
         elif ".." in host or host.startswith("."):
             raise ValueError("empty label")
-        verdict = host_verdict(text, environ=environ)
     except (ValueError, UnicodeError):
         return "The catalogue URL's host or port cannot be read.", _URI_FIX
 
@@ -491,6 +912,13 @@ def catalog_url_problem(
         f'variable, not a project .env): export {ALLOWLIST_ENV}="{listed}", or list a parent '
         "domain. Leave the port off."
     )
+    # A name nobody listed is refused here, before anything looks it up.
+    if not (_is_ip_address(host) or is_loopback_host(host.rstrip(".")) or is_listed(host, environ)):
+        return f"Host {host!r} is a name the operator has not listed.", list_it
+    try:
+        verdict = host_verdict(text, environ=environ)
+    except (ValueError, UnicodeError):
+        return "The catalogue URL's host or port cannot be read.", _URI_FIX
     if verdict is not None:
         if verdict.code in ("public", "mixed"):
             return f"Host {host!r} is public, and the operator has not listed it.", list_it
@@ -499,6 +927,4 @@ def catalog_url_problem(
             "catalogue is.",
             _URI_FIX,
         )
-    if _is_ip_address(host) or is_loopback_host(host.rstrip(".")) or is_listed(host, environ):
-        return None
-    return f"Host {host!r} is a name the operator has not listed.", list_it
+    return None

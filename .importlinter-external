@@ -30,6 +30,7 @@ forbidden_modules =
     mcp
     openlineage
     boto3
+    pyiceberg
 ignore_imports =
     # boto3: each of these imports sits inside a function, guarded by
     # try/except ImportError, and runs only once an AWS code path is taken.
@@ -56,6 +57,9 @@ ignore_imports =
     # openlineage: imported inside the emit helpers, so it loads only when a
     # build runner actually emits a lineage event.
     fluid_build.build_runners._lineage -> openlineage
+    # pyiceberg: providers/local/_iceberg_pyiceberg imports it inside functions only,
+    # and iceberg_publish.iceberg_writer loads that module only when a publish runs.
+    fluid_build.providers.local._iceberg_pyiceberg -> pyiceberg
 
 [importlinter:contract:rules-api-standard-library]
 name = the FLUID SQL/1 language and the rules API import the standard library only

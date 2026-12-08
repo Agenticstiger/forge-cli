@@ -102,7 +102,6 @@ from fluid_build.util.binding_paths import (
     ENV_PLACEHOLDER_RE,
     asks_local_provider_for_iceberg,
     is_remote_uri,
-    local_iceberg_why_and_fix,
     local_provider_landing,
     resolve_binding_path,
 )
@@ -1118,7 +1117,7 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
 _UNLANDABLE_PLATFORMS = frozenset({"gcp", "azure", "snowflake", "databricks"})
 
 
-def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, where: str) -> None:
+def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, where: str) -> None:
     """Refuse a landing this path would otherwise write to a local file.
 
     The local provider writes whatever ``location.path`` it is given to the
@@ -1126,8 +1125,10 @@ def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, whe
     GCS or other-cloud binding a local file, and the build reported success
     with nothing where the contract said it would be.
     """
+    raw_binding = expose.get("binding")
+    binding: Mapping[str, Any] = raw_binding if isinstance(raw_binding, Mapping) else {}
     fmt = _normalize_format(binding.get("format")) or "unset"
-    _refuse_local_iceberg(binding, where)
+    _refuse_local_iceberg(expose, where)
     _refuse_partitioned_table(binding, where)
     text = str(path or "")
     scheme = text.split("://", 1)[0].lower() if is_remote_uri(text) else ""
@@ -1161,17 +1162,22 @@ def _refuse_unlandable(binding: Mapping[str, Any], path: Any, platform: str, whe
         )
 
 
-def _refuse_local_iceberg(binding: Mapping[str, Any], where: str) -> None:
-    """Refuse a local binding of an Iceberg format: the local writer lands a file, not a table.
+def _refuse_local_iceberg(expose: Mapping[str, Any], where: str) -> None:
+    """Refuse a local Iceberg expose the local writer cannot publish.
 
     Every expose that reaches the embedded-SQL landing is one this path writes
-    (a Spark build on ``runtime: local`` never comes through it), so a local
-    Iceberg binding here would be reported as applied with no table in the
-    catalog.
+    (a Spark build on ``runtime: local`` never comes through it), so one with no
+    publish would be reported as applied with no table in the catalog.
     """
+    binding = expose.get("binding")
     if not asks_local_provider_for_iceberg(binding):
         return
-    why, fix = local_iceberg_why_and_fix(binding)
+    from fluid_build.providers.local.iceberg_publish import local_refusal
+
+    refusal = local_refusal(expose)
+    if refusal is None:
+        return
+    why, fix = refusal
     fmt = str(binding.get("format") or "").strip()
     raise EmbeddedSqlLandingError(
         what=f"{where}: the local provider cannot write format {fmt}",
@@ -1295,8 +1301,8 @@ def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Li
                 doc=doc_url(),
                 extras={"exposeId": extra_id, "platform": platform or "unset"},
             )
-        if platform in _LOCAL_PLATFORMS and path:
-            _refuse_local_iceberg(binding, f"expose {extra_id}")
+        if platform in _LOCAL_PLATFORMS and (path or asks_local_provider_for_iceberg(binding)):
+            _refuse_local_iceberg(extra, f"expose {extra_id}")
             continue  # written as a local file beside the first expose
         warnings.append(
             f"expose {extra_id} is named in the build's outputs, but binds "
@@ -1482,7 +1488,7 @@ def refuse_unlandable_first_expose(contract: Mapping[str, Any], build: Mapping[s
     raw_loc = binding.get("location")
     loc: Mapping[str, Any] = raw_loc if isinstance(raw_loc, Mapping) else {}
     _refuse_unlandable(
-        binding, loc.get("path"), str(binding.get("platform") or "").strip().lower(), where
+        expose, loc.get("path"), str(binding.get("platform") or "").strip().lower(), where
     )
 
 
@@ -1502,7 +1508,7 @@ def refuse_unlandable_stage_exposes(contract: Mapping[str, Any], build: Mapping[
         platform = str(binding.get("platform") or "").strip().lower()
         path = raw_loc.get("path")
         if platform in {"", "local"} and not (path and is_remote_uri(str(path))):
-            _refuse_local_iceberg(binding, f"expose {expose_id}")
+            _refuse_local_iceberg(expose, f"expose {expose_id}")
             continue
         raise EmbeddedSqlLandingError(
             what=(
@@ -1559,7 +1565,7 @@ def object_store_landing(
         return None  # a BigQuery table: :func:`bigquery_landing` loads it
     raw_path = loc.get("path")
     platform = str(binding.get("platform") or "").strip().lower()
-    _refuse_unlandable(binding, raw_path, platform, where)
+    _refuse_unlandable(expose, raw_path, platform, where)
     if not raw_path:
         return None
     names_bucket = platform == "aws" and bool(loc.get("bucket"))
@@ -1577,7 +1583,7 @@ def object_store_landing(
     if is_remote_uri(path):
         # A resolved path that is still a non-S3 URI is refused like one written
         # out: the local provider would write a file named "gs:/..." instead.
-        _refuse_unlandable(binding, path, platform, where)
+        _refuse_unlandable(expose, path, platform, where)
         uri = path
     else:
         resolved_loc["bucket"] = _resolve_env(

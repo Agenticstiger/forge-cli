@@ -325,6 +325,22 @@ def guarded_rest_catalog(target: PublishTarget) -> Any:
         ) from None
 
 
+#: What PyArrow's S3 errors say when the store does not accept the keys, or has none.
+_ACCESS_DENIED = (
+    "ACCESS_DENIED",
+    "AccessDenied",
+    "INVALID_ACCESS_KEY_ID",
+    "InvalidAccessKeyId",
+    "SIGNATURE_DOES_NOT_MATCH",
+    "SignatureDoesNotMatch",
+)
+
+
+def _storage_refused_access(exc: Exception) -> bool:
+    text = str(exc)
+    return isinstance(exc, OSError) and any(marker in text for marker in _ACCESS_DENIED)
+
+
 def _refusal(target: PublishTarget, exc: Exception) -> IcebergPublishError:
     """``exc`` as a refusal. What the server sent is never repeated."""
     import requests
@@ -345,6 +361,13 @@ def _refusal(target: PublishTarget, exc: Exception) -> IcebergPublishError:
             f"the catalogue at {uri} cannot be reached: {detail}",
             "Check binding.location.uri and that the catalogue is running, then check the table "
             "and run apply again.",
+        )
+    if _storage_refused_access(exc):
+        return IcebergPublishError(
+            f"the object store refused access to the files of {target.fq_table}",
+            "If the catalogue sends no storage keys, set AWS_ACCESS_KEY_ID and "
+            "AWS_SECRET_ACCESS_KEY for the store, or have the warehouse send vended "
+            "credentials.",
         )
     if isinstance(
         exc,
@@ -371,13 +394,15 @@ def _refusal(target: PublishTarget, exc: Exception) -> IcebergPublishError:
     ):
         answered = f", HTTP {status}" if status is not None else ""
         return IcebergPublishError(
-            f"the catalogue at {uri} did not accept the request or gave an answer the writer "
-            f"cannot use ({name}{answered})",
-            "Check the catalogue's logs for the request.",
+            f"the catalogue at {uri} did not accept what the writer sent, or gave an answer "
+            f"it cannot use ({name}{answered})",
+            "Check the catalogue's logs.",
         )
-    return IcebergPublishError(
-        f"publishing {target.fq_table} failed: {name}: {redact_secret_text(str(exc))[:200]}"
-    )
+    text = redact_secret_text(str(exc))
+    # A store's error names the object first and what went wrong last: keep the latter.
+    said = text.find("AWS Error")
+    short = text[said : said + 200] if said > 100 else text[:200]
+    return IcebergPublishError(f"publishing {target.fq_table} failed: {name}: {short}")
 
 
 @contextlib.contextmanager
@@ -404,13 +429,12 @@ def _data_file_writer() -> Callable[..., Any]:
     """
     helper = None
     parameters: Set[str] = set()
-    try:
+    # Whatever is missing or unreadable leaves the check below to refuse.
+    with contextlib.suppress(ImportError, AttributeError, TypeError, ValueError):
         from pyiceberg.io import pyarrow as pyiceberg_pyarrow
 
         helper = pyiceberg_pyarrow._dataframe_to_data_files
         parameters = set(inspect.signature(helper).parameters)
-    except (ImportError, AttributeError, TypeError, ValueError):
-        pass
     if helper is None or not {"table_metadata", "df", "io", "write_uuid"} <= parameters:
         raise IcebergPublishError(
             "The installed PyIceberg is missing, or its data file writer is not the one this "
@@ -483,6 +507,88 @@ def _match_columns(
     return positions
 
 
+#: The Arrow families a declared type takes. Another would change what a value means
+#: (an epoch integer read as microseconds, interval bytes read as text), which PyArrow's
+#: safe cast allows.
+_TAKES: Mapping[str, Tuple[str, ...]] = {
+    "string": ("text", "integer", "floating", "decimal", "boolean", "date", "time", "timestamp"),
+    "int": ("integer", "floating", "decimal", "boolean", "text"),
+    "long": ("integer", "floating", "decimal", "boolean", "text"),
+    "float": ("floating", "integer", "decimal", "text"),
+    "double": ("floating", "integer", "decimal", "text"),
+    "decimal": ("integer", "floating", "decimal", "text"),
+    "boolean": ("boolean", "text"),
+    "date": ("date", "text"),
+    "time": ("time", "text"),
+    "timestamp": ("timestamp", "date", "text"),
+    "timestamptz": ("timestamp", "date", "text"),
+    "binary": ("binary", "text"),
+}
+
+
+def _family(arrow_type: Any) -> str:
+    from pyarrow import types
+
+    if types.is_dictionary(arrow_type):
+        arrow_type = arrow_type.value_type
+    for family, checks in (
+        ("null", ("is_null",)),
+        ("text", ("is_string", "is_large_string", "is_string_view")),
+        ("integer", ("is_integer",)),
+        ("floating", ("is_floating",)),
+        ("decimal", ("is_decimal",)),
+        ("boolean", ("is_boolean",)),
+        ("date", ("is_date",)),
+        ("time", ("is_time",)),
+        ("timestamp", ("is_timestamp",)),
+        ("binary", ("is_binary", "is_large_binary", "is_fixed_size_binary", "is_binary_view")),
+    ):
+        if any(getattr(types, check)(arrow_type) for check in checks if hasattr(types, check)):
+            return family
+    return "other"
+
+
+def _uuid_text(values: Any) -> Any:
+    """A DuckDB UUID column (the ``arrow.uuid`` extension) as its text."""
+    import uuid
+
+    import pyarrow as pa
+
+    held = (value for chunk in values.chunks for value in chunk.storage.to_pylist())
+    return pa.chunked_array(
+        [pa.array([None if v is None else str(uuid.UUID(bytes=v)) for v in held], pa.string())]
+    )
+
+
+def _column_values(values: Any, column: IcebergColumn, field: Any) -> Any:
+    """``values`` as ``field``'s type, refusing a conversion that would change a value."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    refused = IcebergPublishError(
+        f"Column {column.name!r} cannot be converted from {values.type} to {column.type} "
+        "without losing data.",
+        f"Cast {column.name!r} in the build's SQL, or declare the type it holds.",
+    )
+    if getattr(values.type, "extension_name", "") == "arrow.uuid":
+        values = _uuid_text(values)
+    family = _family(values.type)
+    declared = "decimal" if column.type.startswith("decimal") else column.type
+    if family != "null" and family not in _TAKES.get(declared, ()):
+        raise refused
+    # The one cast that may drop precision: Iceberg timestamps are microseconds.
+    truncates = family == "timestamp" and values.type.unit == "ns"
+    try:
+        converted = values.cast(field.type, safe=not truncates)
+    except (pa.ArrowException, ValueError, TypeError):
+        raise refused from None  # PyArrow's message quotes values from the data
+    if declared == "float" and family == "floating":
+        # A double beyond a float's range becomes infinite without a word.
+        if (pc.sum(pc.is_inf(converted)).as_py() or 0) > (pc.sum(pc.is_inf(values)).as_py() or 0):
+            raise refused
+    return converted
+
+
 def _read_rows(source_path: str, columns: Sequence[IcebergColumn], schema: Any) -> Any:
     """The landed file as an Arrow table of exactly the declared columns and types."""
     import pyarrow as pa
@@ -492,7 +598,10 @@ def _read_rows(source_path: str, columns: Sequence[IcebergColumn], schema: Any) 
     if not os.path.isfile(source_path):
         raise IcebergPublishError(f"The data file {source_path} was not written.")
     data = pq.read_table(source_path, partitioning=None)
-    target_schema = schema_to_pyarrow(schema)
+    # No field ids: PyIceberg then places each column by name, with the table's own ids.
+    # Ids counted from the contract put values in other columns once another engine has
+    # added, dropped or moved a column.
+    target_schema = schema_to_pyarrow(schema, include_field_ids=False)
     arrays: List[Any] = []
     for position, column, field in zip(
         _match_columns(columns, data.column_names, source_path),
@@ -500,22 +609,7 @@ def _read_rows(source_path: str, columns: Sequence[IcebergColumn], schema: Any) 
         target_schema,
         strict=True,
     ):
-        values = data.column(position)
-        # The one cast that may drop precision: Iceberg timestamps are microseconds.
-        truncates = (
-            pa.types.is_timestamp(values.type)
-            and values.type.unit == "ns"
-            and pa.types.is_timestamp(field.type)
-        )
-        try:
-            values = values.cast(field.type, safe=not truncates)
-        except (pa.ArrowException, ValueError, TypeError):
-            # PyArrow's message quotes values from the data, so it is dropped.
-            raise IcebergPublishError(
-                f"Column {column.name!r} cannot be converted from {values.type} to "
-                f"{column.type} without losing data.",
-                f"Fix the build's output or the declared type of {column.name!r}.",
-            ) from None
+        values = _column_values(data.column(position), column, field)
         if column.required and values.null_count:
             raise IcebergPublishError(
                 f"Column {column.name!r} is required but has {values.null_count} null values.",
@@ -571,6 +665,12 @@ def _check_existing(table: Any, schema: Any, target: PublishTarget, create_only:
     )
 
 
+def _create_namespaces(catalog: Any, levels: Tuple[str, ...]) -> None:
+    """Each level of a dotted namespace, outermost first: a catalogue may require parents."""
+    for depth in range(1, len(levels) + 1):
+        catalog.create_namespace_if_not_exists(levels[:depth])
+
+
 def _create(
     catalog: Any,
     identifier: Tuple[str, ...],
@@ -579,7 +679,7 @@ def _create(
     identity: Dict[str, str],
 ) -> Tuple[Any, bool]:
     """Create the table and its first rows in one commit."""
-    catalog.create_namespace_if_not_exists(identifier[:-1])
+    _create_namespaces(catalog, identifier[:-1])
     transaction = catalog.create_table_transaction(
         identifier, schema=schema, properties=dict(identity)
     )
@@ -635,7 +735,7 @@ class PyIcebergWriter:
                 catalog.close()
 
     def preflight(self, target: PublishTarget, *, create_only: bool = False) -> None:
-        """Connect, and check an existing table. Writes nothing.
+        """Connect, check an existing table and that its files can be read. Writes nothing.
 
         Raises:
             IcebergPublishError: the publish would not run.
@@ -647,6 +747,10 @@ class PyIcebergWriter:
                 table = _load_table(catalog, (*target.namespace.split("."), target.table))
                 if table is not None:
                     _check_existing(table, schema, target, create_only)
+                    # Keys the store does not take stop here, before the engine writes.
+                    snapshot = table.current_snapshot()
+                    if snapshot is not None:
+                        table.io.new_input(snapshot.manifest_list).exists()
 
     def publish(
         self,

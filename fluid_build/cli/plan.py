@@ -1062,7 +1062,7 @@ def _gate_contract_for_plan_or_apply(
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
     or DDL (a third, for ``plan`` and ``apply``, refuses an Iceberg table the
-    local provider would write as a plain file; ``local_iceberg=False`` skips
+    local provider cannot publish; ``local_iceberg=False`` skips
     it for an apply mode that writes nothing, ``reconcile`` and ``maintain``):
 
     1. **Pre-0.7 rejection.** Shares ``validate.py::_reject_pre_07_contract``
@@ -1139,7 +1139,7 @@ def _gate_contract_for_plan_or_apply(
             },
         )
 
-    # Gate 4 - an Iceberg table the local provider cannot write. ``fluid plan`` on a 0.7.x
+    # Gate 4 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
     # contract never reaches the local planner (it lists abstract actions), and apply would
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
     if local_iceberg and command in ("plan", "apply"):
@@ -1147,11 +1147,11 @@ def _gate_contract_for_plan_or_apply(
 
 
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
-    """Refuse an expose the local provider would write as a plain file though it names Iceberg."""
+    """Refuse an Iceberg expose the local provider writes and cannot publish."""
     # Function-local: the local planner is off the ``fluid --help`` cold path.
-    from fluid_build.providers.local.planner import local_iceberg_exposes, local_iceberg_plan_error
+    from fluid_build.providers.local.planner import local_iceberg_plan_error, local_iceberg_refused
 
-    found = local_iceberg_exposes(contract)
+    found = local_iceberg_refused(contract)
     if found:
         exc = local_iceberg_plan_error(found)
         raise CLIError(

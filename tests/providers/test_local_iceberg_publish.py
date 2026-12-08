@@ -618,10 +618,10 @@ def test_a_schema_is_not_a_namespace(extra_installed: None) -> None:
 
 
 def test_a_dotted_namespace_is_taken_part_by_part(extra_installed: None) -> None:
-    expose = _expose(database="lake.library")
+    expose = _expose(database="depot.library")
 
     assert publish_problem(expose) is None
-    assert publish_target(expose).namespace == "lake.library"
+    assert publish_target(expose).namespace == "depot.library"
 
 
 def test_a_declared_partition_spec_is_refused_too(extra_installed: None) -> None:
@@ -784,7 +784,7 @@ def test_run_identity(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_run_identity_leaves_out_what_it_cannot_say(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FLUID_RUN_ID", "run one\nagain")
-    contract = {"id": "example.p", "created": dt.date(2026, 1, 1)}
+    contract = {"id": "example.p", "shelves": {"a set no JSON can hold"}}
 
     identity = run_identity(contract, {})
 
@@ -904,3 +904,439 @@ def test_userinfo_is_refused_and_never_echoed() -> None:
 )
 def test_unreadable_or_unsupported_addresses_are_refused(url: str) -> None:
     assert catalog_url_problem(url, environ={ALLOWLIST: "cat..alog"}) is not None
+
+
+# ---------------------------------------------------------------------------
+# Casts that would drop part of a timestamp
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("declared", ["date", "time"])
+@pytest.mark.parametrize("unit", ["us", "ns"])
+def test_a_timestamp_is_never_cut_down_to_a_date_or_a_time(
+    tmp_path: Path, catalog, writer: PyIcebergWriter, declared: str, unit: str
+) -> None:
+    import pyarrow as pa
+
+    source = _parquet(
+        tmp_path,
+        {"lent_on": pa.array([dt.datetime(2026, 1, 2, 3, 4, 5)], pa.timestamp(unit))},
+    )
+
+    with pytest.raises(IcebergPublishError) as refused:
+        writer.publish(
+            _target(columns=(IcebergColumn("lent_on", declared, False),)),
+            source,
+            identity=IDENTITY,
+        )
+
+    assert "lent_on" in refused.value.why and declared in refused.value.why
+    assert "2026" not in str(refused.value)
+    assert catalog.list_namespaces() == []
+
+
+def test_a_date_still_lands_in_a_date_column(
+    tmp_path: Path, catalog, writer: PyIcebergWriter
+) -> None:
+    import pyarrow as pa
+
+    source = _parquet(tmp_path, {"lent_on": pa.array([dt.date(2026, 1, 2)], pa.date32())})
+
+    writer.publish(
+        _target(columns=(IcebergColumn("lent_on", "date", False),)), source, identity=IDENTITY
+    )
+
+    assert _table(catalog).scan().to_arrow().column("lent_on").to_pylist() == [dt.date(2026, 1, 2)]
+
+
+# ---------------------------------------------------------------------------
+# {{ env.NAME }} in the binding
+# ---------------------------------------------------------------------------
+
+_TEMPLATED = {
+    "uri": "{{ env.LIBRARY_CATALOG_URI }}",
+    "warehouse": "{{ env.LIBRARY_WAREHOUSE }}",
+    "database": "{{ env.LIBRARY_NAMESPACE }}",
+    "table": "loans_{{ env.LIBRARY_SUFFIX }}",
+}
+_VALUES = {
+    "LIBRARY_CATALOG_URI": "http://127.0.0.1:8181/catalog",
+    "LIBRARY_WAREHOUSE": "demo",
+    "LIBRARY_NAMESPACE": "city.iceberg",
+    "LIBRARY_SUFFIX": "v1",
+}
+
+
+def test_templated_settings_are_judged_once_they_have_values(
+    extra_installed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in _VALUES:
+        monkeypatch.delenv(name, raising=False)
+    # unset: nothing to judge yet, so validate passes ...
+    assert publish_problem(_expose(**_TEMPLATED)) is None
+    # ... and the target cannot be built
+    with pytest.raises(IcebergPublishError) as refused:
+        publish_target(_expose(**_TEMPLATED))
+    assert "LIBRARY_CATALOG_URI" in refused.value.why
+
+    for name, value in _VALUES.items():
+        monkeypatch.setenv(name, value)
+    assert publish_problem(_expose(**_TEMPLATED)) is None
+    target = publish_target(_expose(**_TEMPLATED))
+    assert target.uri == "http://127.0.0.1:8181/catalog"
+    assert target.warehouse == "demo"
+    assert target.fq_table == "city.iceberg.loans_v1"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "field"),
+    [
+        ("LIBRARY_NAMESPACE", "city lights", "location.database"),
+        ("LIBRARY_SUFFIX", "v 1", "location.table"),
+    ],
+)
+def test_a_templated_name_is_checked_with_its_value(
+    extra_installed: None, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, field: str
+) -> None:
+    for name, good in _VALUES.items():
+        monkeypatch.setenv(name, good)
+    monkeypatch.setenv(variable, value)
+
+    why, _fix = publish_problem(_expose(**_TEMPLATED))
+    assert field in why
+    with pytest.raises(IcebergPublishError) as refused:
+        publish_target(_expose(**_TEMPLATED))
+    assert field in refused.value.why
+
+
+def test_a_templated_catalogue_url_is_checked_with_its_value(
+    extra_installed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, good in _VALUES.items():
+        monkeypatch.setenv(name, good)
+    monkeypatch.setenv("LIBRARY_CATALOG_URI", "http://catalog.example.test:8181")
+
+    why, _fix = publish_problem(_expose(**_TEMPLATED))
+
+    assert "catalog.example.test" in why
+
+
+# ---------------------------------------------------------------------------
+# What the local writer would not do to the data
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["s3://library/loans.parquet", "gs://library/loans"])
+def test_a_remote_landing_path_is_refused(extra_installed: None, path: str) -> None:
+    why, fix = publish_problem(_expose(path=path))
+
+    assert "location.path" in why and "location.path" in fix
+
+
+def test_an_expose_that_declares_masking_is_not_published(extra_installed: None) -> None:
+    expose = _expose()
+    expose["policy"] = {"privacy": {"masking": [{"column": "member", "strategy": "hash"}]}}
+
+    why, _fix = publish_problem(expose)
+
+    assert "masking" in why and "member" in why
+
+
+# ---------------------------------------------------------------------------
+# No lookup for a name that is not listed
+# ---------------------------------------------------------------------------
+
+
+def test_an_unlisted_name_is_refused_without_a_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: List[Any] = []
+
+    def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+        asked.append(host)
+        raise socket.gaierror("name not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+
+    why, _fix = catalog_url_problem("https://catalog.example.test:8181", environ={})
+    assert "catalog.example.test" in why and "not listed" in why
+    assert asked == []
+
+    listed = {ALLOWLIST: "catalog.example.test"}
+    assert catalog_url_problem("https://catalog.example.test:8181", environ=listed) is None
+    assert "catalog.example.test" in asked
+
+
+# ---------------------------------------------------------------------------
+# Identity: dates, and a plan without a run id
+# ---------------------------------------------------------------------------
+
+
+def test_a_contract_with_yaml_dates_has_a_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLUID_RUN_ID", "run-one")
+    dated = {"id": "example.p", "since": dt.date(2026, 1, 1), dt.date(2026, 2, 1): "x"}
+    quoted = {"id": "example.p", "since": "2026-01-01", "2026-02-01": "x"}
+
+    assert run_identity(dated, {})["fluid.contract-digest"] == (
+        run_identity(quoted, {})["fluid.contract-digest"]
+    )
+
+
+def test_identity_without_a_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fluid_build.observability import run_id as run_id_mod
+
+    def never() -> str:
+        raise AssertionError("a plan asks for no run id")
+
+    monkeypatch.setattr(run_id_mod, "get_or_create_run_id", never)
+
+    identity = run_identity({"id": "example.p"}, {"id": "load"}, with_run_id=False)
+
+    assert "fluid.run-id" not in identity
+    assert identity["fluid.product"] == "example.p"
+
+
+# ---------------------------------------------------------------------------
+# Storage that refuses access
+# ---------------------------------------------------------------------------
+
+
+def _deny_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pyiceberg.io.pyarrow import PyArrowFileIO
+
+    def denied(self: Any, location: str) -> Any:
+        raise OSError(f"When reading information for key '{location}': AWS Error ACCESS_DENIED")
+
+    monkeypatch.setattr(PyArrowFileIO, "new_input", denied)
+
+
+def test_storage_that_refuses_access_stops_the_preflight(
+    catalog, writer: PyIcebergWriter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer.publish(_target(), _loans(tmp_path, [1, 2]), identity={})
+    _deny_reads(monkeypatch)
+
+    with pytest.raises(IcebergPublishError) as refused:
+        writer.preflight(_target())
+
+    assert "refused access" in refused.value.why
+    assert "AWS_ACCESS_KEY_ID" in refused.value.fix
+
+
+def test_a_publish_the_storage_refuses_names_the_keys(
+    catalog, writer: PyIcebergWriter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer.publish(_target(), _loans(tmp_path, [1, 2]), identity={})
+    before = _table(catalog).current_snapshot().snapshot_id
+    _deny_reads(monkeypatch)
+
+    with pytest.raises(IcebergPublishError) as refused:
+        writer.publish(_target(), _loans(tmp_path, [3], "more.parquet"), identity={})
+
+    assert "AWS_ACCESS_KEY_ID" in refused.value.fix
+    monkeypatch.undo()
+    assert _table(catalog).current_snapshot().snapshot_id == before
+
+
+# ---------------------------------------------------------------------------
+# A table whose columns another engine changed: rows land by name
+# ---------------------------------------------------------------------------
+
+
+def _evolve(catalog, change) -> None:
+    table = _table(catalog)
+    with table.update_schema(allow_incompatible_changes=True) as update:
+        change(update)
+
+
+def test_a_column_another_engine_added_in_the_middle_gets_its_own_values(
+    catalog, writer: PyIcebergWriter, tmp_path: Path
+) -> None:
+    import pyarrow as pa
+    from pyiceberg.types import StringType
+
+    writer.publish(_target(), _loans(tmp_path, [1]), identity={})
+
+    def add(update) -> None:
+        update.add_column("branch", StringType())
+        update.move_after("branch", "loan_id")
+
+    _evolve(catalog, add)
+    columns = (COLUMNS[0], IcebergColumn("branch", "string", False), *COLUMNS[1:])
+    path = _parquet(
+        tmp_path,
+        {
+            "loan_id": pa.array([7], pa.int64()),
+            "branch": pa.array(["north"]),
+            "member": pa.array(["m-7"]),
+            "fee": pa.array([Decimal("2.5")], pa.decimal128(10, 2)),
+            "lent_at": pa.array([dt.datetime(2026, 1, 1)], pa.timestamp("us")),
+        },
+        "evolved.parquet",
+    )
+
+    writer.publish(_target(columns=columns), path, identity={})
+
+    (row,) = _table(catalog).scan().to_arrow().to_pylist()
+    assert (row["loan_id"], row["branch"], row["member"]) == (7, "north", "m-7")
+
+
+def test_a_dropped_column_does_not_move_the_ones_after_it(
+    catalog, writer: PyIcebergWriter, tmp_path: Path
+) -> None:
+    writer.publish(_target(), _loans(tmp_path, [1]), identity={})
+    _evolve(catalog, lambda update: update.delete_column("member"))
+    columns = (COLUMNS[0], *COLUMNS[2:])
+    import pyarrow as pa
+
+    path = _parquet(
+        tmp_path,
+        {
+            "loan_id": pa.array([3], pa.int64()),
+            "fee": pa.array([Decimal("4.5")], pa.decimal128(10, 2)),
+            "lent_at": pa.array([dt.datetime(2026, 2, 3)], pa.timestamp("us")),
+        },
+        "dropped.parquet",
+    )
+
+    writer.publish(_target(columns=columns), path, identity={})
+
+    (row,) = _table(catalog).scan().to_arrow().to_pylist()
+    assert (row["loan_id"], row["fee"], row["lent_at"]) == (
+        3,
+        Decimal("4.5000"),
+        dt.datetime(2026, 2, 3),
+    )
+
+
+def test_reordered_text_columns_do_not_swap_values(
+    catalog, writer: PyIcebergWriter, tmp_path: Path
+) -> None:
+    import pyarrow as pa
+
+    columns = (
+        IcebergColumn("loan_id", "int", True),
+        IcebergColumn("member", "string", False),
+        IcebergColumn("note", "string", False),
+    )
+
+    def rows(name: str, loan: int) -> str:
+        return _parquet(
+            tmp_path,
+            {
+                "loan_id": pa.array([loan], pa.int64()),
+                "member": pa.array([f"member-{loan}"]),
+                "note": pa.array([f"note-{loan}"]),
+            },
+            name,
+        )
+
+    writer.publish(_target(columns=columns), rows("a.parquet", 1), identity={})
+    _evolve(catalog, lambda update: update.move_first("note"))
+
+    reordered = (columns[2], columns[0], columns[1])
+    writer.publish(_target(columns=reordered), rows("b.parquet", 2), identity={})
+
+    (row,) = _table(catalog).scan().to_arrow().to_pylist()
+    assert (row["member"], row["note"]) == ("member-2", "note-2")
+
+
+# ---------------------------------------------------------------------------
+# Conversions that would change what a value means
+# ---------------------------------------------------------------------------
+
+
+def _one_column(kind: str) -> PublishTarget:
+    return _target(columns=(IcebergColumn("value", kind, False),))
+
+
+@pytest.mark.parametrize(
+    "kind, values",
+    [
+        ("timestamp", lambda pa: pa.array([1_767_000_000], pa.int64())),
+        ("date", lambda pa: pa.array([20_000], pa.int32())),
+        ("boolean", lambda pa: pa.array([2], pa.int32())),
+        ("string", lambda pa: pa.array([b"\x00" * 12], pa.binary(12))),
+        ("float", lambda pa: pa.array([1e300], pa.float64())),
+    ],
+    ids=["epoch-as-timestamp", "int-as-date", "int-as-boolean", "bytes-as-text", "overflow"],
+)
+def test_a_conversion_that_would_change_the_value_is_refused(
+    writer: PyIcebergWriter, tmp_path: Path, kind: str, values
+) -> None:
+    import pyarrow as pa
+
+    path = _parquet(tmp_path, {"value": values(pa)}, "v.parquet")
+
+    with pytest.raises(IcebergPublishError) as refused:
+        writer.publish(_one_column(kind), path, identity={})
+
+    assert "'value'" in refused.value.why
+
+
+def test_whole_numbers_held_as_doubles_fit_a_bigint(
+    catalog, writer: PyIcebergWriter, tmp_path: Path
+) -> None:
+    import pyarrow as pa
+
+    path = _parquet(tmp_path, {"value": pa.array([3.0, None], pa.float64())}, "v.parquet")
+
+    writer.publish(_one_column("long"), path, identity={})
+
+    assert sorted(_table(catalog).scan().to_arrow().column("value").to_pylist(), key=str) == [
+        3,
+        None,
+    ]
+
+
+def test_a_uuid_is_published_as_its_text(catalog, writer: PyIcebergWriter, tmp_path: Path) -> None:
+    import uuid
+
+    import duckdb
+
+    path = tmp_path / "u.parquet"
+    duckdb.sql(
+        "COPY (SELECT '6f9619ff-8b86-d011-b42d-00c04fc964ff'::UUID AS value) "
+        f"TO '{path.as_posix()}'"
+    )
+
+    writer.publish(_one_column("string"), str(path), identity={})
+
+    assert _table(catalog).scan().to_arrow().column("value").to_pylist() == [
+        str(uuid.UUID("6f9619ff-8b86-d011-b42d-00c04fc964ff"))
+    ]
+
+
+@pytest.mark.parametrize("marker", ["SIGNATURE_DOES_NOT_MATCH", "INVALID_ACCESS_KEY_ID"])
+def test_the_stores_other_spellings_of_a_refusal_name_the_keys(marker: str) -> None:
+    from fluid_build.providers.local._iceberg_pyiceberg import _refusal
+
+    refused = _refusal(_target(), OSError(f"When writing: AWS Error {marker}: " + "x" * 300))
+
+    assert "AWS_ACCESS_KEY_ID" in refused.fix
+
+
+def test_a_long_storage_error_keeps_what_the_store_said() -> None:
+    from fluid_build.providers.local._iceberg_pyiceberg import _refusal
+
+    text = (
+        "When initiating multiple part upload for key '"
+        + "k" * 300
+        + "': AWS Error NO_SUCH_BUCKET: gone"
+    )
+
+    refused = _refusal(_target(), OSError(text))
+
+    assert "AWS Error NO_SUCH_BUCKET" in refused.why
+
+
+def test_a_dotted_namespace_is_created_level_by_level() -> None:
+    from fluid_build.providers.local._iceberg_pyiceberg import _create_namespaces
+
+    created: List[Any] = []
+
+    class Catalogue:
+        def create_namespace_if_not_exists(self, namespace: Any) -> None:
+            created.append(namespace)
+
+    _create_namespaces(Catalogue(), ("depot", "library"))
+
+    assert created == [("depot",), ("depot", "library")]
