@@ -768,16 +768,38 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _write_profile(out: Path, review_out: Optional[Path], result: Any) -> None:
-    """Write the profile, and beside it a distorted profile's review file.
+    """Write a distorted profile's review file and then the profile, as one unit.
 
-    The review file is refused again, before each write, when it names the profile's own.
+    The review file goes first, so a profile is never left without its review: when the review
+    cannot be written nothing is, and when the profile cannot be written the review just written
+    is removed again. The review file is refused again, before each write, when it names the
+    profile's own.
     """
-    if review_out is not None:
+    if review_out is None:
+        _write(out, result.canonical)
+        return
+    _refuse_review_is_the_profile(review_out, out)
+    _write_review(review_out, result)
+    try:
         _refuse_review_is_the_profile(review_out, out)
-    _write(out, result.canonical)
-    if review_out is not None:
-        _refuse_review_is_the_profile(review_out, out)
-        _write_review(review_out, result)
+        _write(out, result.canonical)
+    except Exception:
+        _remove_review(review_out)
+        raise
+
+
+def _remove_review(review_out: Path) -> None:
+    """Take back a review file whose profile was not written."""
+    from fluid_build.profiler.runner import ProfileError
+
+    try:
+        review_out.unlink(missing_ok=True)
+    except OSError:
+        raise ProfileError(
+            "profile_write_failed",
+            f"the profile was not written and {review_out} could not be removed",
+            {"written": str(review_out), "next": "remove that review file"},
+        ) from None
 
 
 def _report_review(cprint_literal: Any, review_out: Optional[Path]) -> None:
@@ -1259,6 +1281,7 @@ def _write(out: Path, data: bytes) -> None:
     directories, and makes the parent directory; it runs here, once the profile is
     formed, so a refused profile leaves nothing behind.
     """
+    from fluid_build.cli.core import FluidCLIError
     from fluid_build.cli.security import validate_cli_path
     from fluid_build.profiler.runner import ProfileError
     from fluid_build.util.atomic_write import atomic_write_bytes
@@ -1276,6 +1299,15 @@ def _write(out: Path, data: bytes) -> None:
         raise ProfileError(
             "profile_write_failed",
             f"{out} could not be written: {exc.strerror or type(exc).__name__}",
+            {"written": "nothing"},
+        ) from None
+    except FluidCLIError as exc:
+        if exc.event != "directory_not_writable":
+            raise
+        raise ProfileError(
+            "profile_write_failed",
+            f"{out} could not be written: its directory is not writable",
+            {"written": "nothing"},
         ) from None
 
 

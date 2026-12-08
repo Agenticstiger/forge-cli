@@ -121,3 +121,37 @@ def test_a_review_out_beside_the_private_releases_flags_is_refused_before_readin
     assert "profile_review_with_release" in _said(capsys)
     assert reads == []
     assert not (workspace / "x.inside-review.json").exists()
+
+
+@pytest.mark.parametrize(
+    "breakage", ["directory_at_the_path", "file_in_the_path", "read_only_parent"]
+)
+def test_a_review_that_cannot_be_written_leaves_no_profile_behind(workspace, capsys, breakage):
+    import os
+    import stat
+
+    target = workspace / "r" / "x.inside-review.json"
+    if breakage == "directory_at_the_path":
+        target.mkdir(parents=True)
+    elif breakage == "file_in_the_path":
+        (workspace / "r").write_text("a file", encoding="utf-8")
+    else:
+        (workspace / "r").mkdir()
+        os.chmod(workspace / "r", stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert _run("--tier", "distorted", "--out", "p.json", "--review-out", str(target)) == 1
+    finally:
+        if breakage == "read_only_parent":
+            os.chmod(workspace / "r", stat.S_IRWXU)
+    said = _said(capsys)
+    assert "profile_write_failed" in said or "profile_review_unusable" in said
+    assert "written" in said and "nothing" in said
+    assert not (workspace / "p.json").exists()
+
+
+def test_a_profile_that_cannot_be_written_leaves_no_review_behind(workspace, capsys):
+    (workspace / "p.json").mkdir()
+    review = workspace / "p.inside-review.json"
+    assert _run("--tier", "distorted", "--out", "p.json") == 1
+    assert not review.exists()
+    assert "nothing" in _said(capsys)
