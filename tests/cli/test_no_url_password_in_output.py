@@ -33,7 +33,8 @@ pytestmark = pytest.mark.unit
 
 PLAIN = "Zq7wvNk3pLm9"  # pragma: allowlist secret
 ENCODED = "p%40ss/w4Tq9xR2"  # pragma: allowlist secret
-#: What a leak is found by: the plain password, and the part of the other after its "/".
+#: What the check looks for in the output: the plain password, and the part of the other
+#: after its "/".
 MARKERS = (PLAIN, "w4Tq9xR2")  # pragma: allowlist secret
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 #: Spaces and box drawing, so a value that a table folded over lines is still found.
@@ -361,12 +362,12 @@ def test_no_output_holds_the_password(tmp_path: Path, case: Case) -> None:
     printed, written = _run(tmp_path, argv, text)
 
     assert not _holds_password(printed), f"standard output or error of {argv}:\n{printed}"
-    leaked = [
+    holding = [
         name
         for name, content in written.items()
         if _holds_password(content) and not any(fnmatch.fnmatch(name, g) for g in copies)
     ]
-    assert not leaked, f"{argv} wrote the password into {leaked}"
+    assert not holding, f"{argv} wrote the password into {holding}"
     if _name in _WRITES:
         assert _WRITES[_name] in written, f"{argv} wrote {sorted(written)}"
 
