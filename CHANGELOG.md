@@ -391,61 +391,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **`fluid test` and `fluid contract-validation` mask a URL password, as `validate` does.** The
-  table, `--output json`, the JUnit report, report files, `--publish`, `--results-table` and the
-  Soda engine printed or sent a password from a rejected contract field in clear. 0.45.0 and 0.46.0
-  did too, although 0.46.0 said every printed line masked it. The same now holds for the other
-  records that quote a contract: the validation history (`runtime/validation-history.jsonl`), the
+- **`fluid test` and `fluid contract-validation` mask the password of a URL, as `validate` does.**
+  Their table, `--output json`, JUnit report, report files, `--publish`, `--results-table` and the
+  Soda engine's output show a URL that a rejected contract field holds with its password masked,
+  which makes the 0.46.0 statement that every printed line is masked hold. The other records that
+  quote a contract do the same: the validation history (`runtime/validation-history.jsonl`), the
   `fluid diff` drift report, `validate-artifacts --report`, the policy check report, the Data Mesh
   dry-run preview, the `fluid docs` catalog and the warnings a provider logs. A file that is the
   contract (a bundle, an export, generated code) keeps it as written.
-  - **Also masked.** A key that is a URL, in a JSON pointer, where its `/` is written `~1` and no
-    mask took it for one: `validate --format json` and `--format sarif`, `doctor --contract` and the
-    bundle validation report (`runtime/validate-report.json`, which `fluid ship` writes).
-    `fluid verify` names an output path as declared, not as the path library folds it (`://` into
-    `:/`). `fluid mcp output-port` masks the platform, table reference and expose id that `list`,
-    `doctor` and `serve` print.
-  - **Upgrade note.** These reports now mask as the console does. That includes its `key: value`
-    rule, so a message such as `Field token: type mismatch` shows `***REDACTED***` after the colon.
-    Ids, versions and rule ids that are plain identifiers stay as written.
-- **A YAML parse error no longer prints part of a URL password.** Any command that read the
-  contract could print it: PyYAML quotes a window around the error, which can start inside a URL,
-  past where it can be recognized. When the document holds a credential, the error quotes the
-  masked line, or only the line and column.
-- **A refused location says nothing about paths outside the allowed directories.** A reference rule
-  or a `consumes[]` input naming a directory outside them told whether it existed (the message
-  gained `/*.parquet`), read an unreadable parent differently and named a symlink's target. Present,
-  absent and unreadable paths now read alike, which makes the 0.46.0 statement true.
-  - **Upgrade note.** The refusal names the path the contract declares and no longer the one it
-    resolves to. Run `realpath` on it to see where a symlink points.
-- **A path a contract declares is checked where it is opened.** A `consumes[]` input, an output, a
-  landing or an acquisition source was checked with `..` collapsed in its text and then opened as
-  written, which can name another place when the `..` follows a symlink. The path must now also
-  resolve inside the allowed directories as it is written, and a `..` after a wildcard is refused.
-- **DuckDB is held below 2.** DuckDB 2.0 applies `allowed_directories` to a path with `..`
-  collapsed (`<dir>/link/../x` as `<dir>/x`), where 1.5 applies it to the path as written, and the
-  sandbox's checks and tests are written for the latter. The `local` and `profile` extras and the
-  verify image now take `duckdb>=1.5.0,<2`, and a release lifts the bound by passing
-  `test_a_dot_dot_after_a_link_is_checked_as_written`.
-  - **Upgrade note.** An upgrade moves an install that holds DuckDB 2.x back to 1.5.x. A database
-    file forge wrote on 2.x opens on 1.5.
+  - **Also masked.** A key that is a URL, in a JSON pointer (where its `/` is written `~1`):
+    `validate --format json` and `--format sarif`, `doctor --contract` and the bundle validation
+    report (`runtime/validate-report.json`, which `fluid ship` writes). `fluid verify` names an
+    output path as declared (`://` stays `://`). `fluid mcp output-port` masks the platform, table
+    reference and expose id that `list`, `doctor` and `serve` print.
+  - **Upgrade note.** These reports mask as the console does. That includes its `key: value` rule,
+    so a message such as `Field token: type mismatch` shows `***REDACTED***` after the colon. Ids,
+    versions and rule ids that are plain identifiers stay as written.
+- **A YAML parse error quotes the masked line.** When the document holds a credential, the error
+  shows the line with it masked, or only the line and column. A document with no credential keeps
+  PyYAML's message.
+- **A refused location reads the same whatever is at the path.** A reference rule or a
+  `consumes[]` input that names a directory that is not inside the allowed directories is refused
+  with one message, whether the path exists, is unreadable or is a symlink, which makes the 0.46.0
+  statement hold.
+  - **Upgrade note.** The refusal names the path the contract declares, not the one it resolves to.
+    Run `realpath` on it to see where a symlink points.
+- **A path a contract declares is confined as the file system resolves it.** A `consumes[]` input,
+  an output, a landing or an acquisition source must resolve inside the allowed directories both
+  with `..` collapsed in its text and as it is written. A path with `..` after a wildcard is
+  refused.
+- **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
+  extras and the verify image take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
+  `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
+  - **Upgrade note.** An install that holds DuckDB 2.x moves back to 1.5.x, and a database file
+    forge wrote on 2.x opens on 1.5. A package that needs DuckDB 2.x in the same environment, such
+    as `flux-sim-engine` with its `sql` or `calibrate` extra, conflicts with it: install each CLI in
+    its own environment (`uv tool install` or `pipx`).
 - **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
   so a first object that came back without a lock no longer reads "nothing was written", and when
   `release.json` is up the refusal says a reader can take the release as published.
-- **Files a command reads or writes are checked where they open, with every link followed.**
-  `fluid scaffold-composer` (the DAG under `--out-dir`), `fluid scaffold-ide` (a project's config
-  folders and instruction files: checked before anything is written, refused with
-  `scaffold_ide_path_links_outside_project`), `fluid generate dbt-tests` (the macro folder
-  `dbt_project.yml` names; a `--macros-dir` is used as given), `fluid validate-artifacts` (a MANIFEST
-  name that is absolute, holds `..` or links out of the folder is reported as
-  `MANIFEST-PATH-OUTSIDE` and is not opened), the local provider's `copy` action (its source and
-  destination are confined as any declared location is, before anything is made) and `fluid verify`
-  (a declared local output is read only inside the contract's directory, its workspace and
-  `FLUID_DUCKDB_ALLOWED_DIRS`, and a file outside them reads the same whether it exists or not)
-  compared a path as built and then opened it, and an open follows a link.
+- **Paths built under a folder are confined as the file system resolves them.** Each command checks
+  the path with every link followed and opens the path it checked: `fluid scaffold-composer` (the
+  DAG under `--out-dir`), `fluid scaffold-ide` (a project's config folders and instruction files,
+  all checked before anything is written; refused with `scaffold_ide_path_links_outside_project`),
+  `fluid generate dbt-tests` (the macro folder `dbt_project.yml` names; a `--macros-dir` is used as
+  given), `fluid validate-artifacts` (a MANIFEST name that is absolute, holds `..` or leads out of
+  the folder is reported as `MANIFEST-PATH-OUTSIDE` and is not opened), the local provider's `copy`
+  action (its source and destination are confined as any declared location is, before anything is
+  made) and `fluid verify` (a declared local output is read only inside the contract's directory,
+  its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`, and a path that is not inside them reads the same
+  whether it exists or not).
   - **Upgrade note.** A project that keeps a config folder (`.claude`, `.kiro`, `.cursor`,
-    `.clinerules`, `.agents`) as a link to a folder outside it needs the real folder, and a contract
-    whose local output is outside its directory and workspace needs that directory in
+    `.clinerules`, `.agents`) as a link to a folder elsewhere needs the real folder, and a contract
+    whose local output is not inside its directory or workspace needs that directory in
     `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that wrote the file did.
 
 ## [0.46.0] — 2026-12-08
