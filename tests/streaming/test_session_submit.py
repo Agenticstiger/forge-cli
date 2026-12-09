@@ -88,14 +88,108 @@ def test_a_job_that_is_over_does_not_count_as_running(session, gateway, tmp_path
     assert result["status"] == "running"
 
 
-def test_a_different_plan_running_is_not_replaced_without_the_savepoint_step(
+def _old_job(session, gateway, name="0000"):
+    prefix = _job_name(session).rsplit(":", 1)[0]
+    job = {"id": "c" * 32, "name": f"{prefix}:{name}", "status": "RUNNING", "restored_from": {}}
+    gateway.jobs.append(job)
+    return job
+
+
+def test_a_changed_plan_is_stopped_with_a_savepoint_and_restored_from_it(
     session, gateway, tmp_path
 ):
-    prefix = _job_name(session).rsplit(":", 1)[0]
-    gateway.jobs.append({"id": "c" * 32, "name": f"{prefix}:0000", "status": "RUNNING"})
-    with pytest.raises(StreamingError, match="savepoint upgrade"):
+    old = _old_job(session, gateway)
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert gateway.stopped == [old["id"]] and old["status"] == "FINISHED"
+    new = next(j for j in gateway.jobs if j is not old)
+    # Flink 1.20: the key FLIP-406 introduced.
+    assert new["restored_from"] == {
+        "execution.state-recovery.path": "s3://flink-state/savepoints/savepoint-1"
+    }
+    order = [s.split()[0] for s in gateway.statements if s != "SHOW JOBS"]
+    assert order.index("STOP") < order.index("INSERT")
+    records = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    facets = [json.loads(r.read_text())["facets"]["flink_session"] for r in records]
+    assert [f["state"] for f in facets] == ["stopped-for-upgrade", "running"]
+    assert facets[0]["savepoint_path"] == facets[1]["savepoint_path"]
+
+
+@pytest.mark.parametrize(
+    "flink,key",
+    [
+        ("1.18.1", "execution.savepoint.path"),
+        ("1.19.0", "execution.savepoint.path"),
+        ("1.20.3", "execution.state-recovery.path"),
+    ],
+)
+def test_the_restore_key_is_the_one_of_the_clusters_flink(session, tmp_path, flink, key):
+    with FakeGateway(flink=flink) as gateway:
+        managed = session["builds"][0]["properties"]["parameters"]["flink"]
+        managed["session"]["gateway"] = gateway.url
+        _old_job(session, gateway)
         _apply(session, tmp_path)
-    assert not [s for s in gateway.statements if s.startswith(("INSERT", "STOP"))]
+        (new,) = [j for j in gateway.jobs if j["status"] == "RUNNING"]
+    assert list(new["restored_from"]) == [key]
+
+
+@pytest.mark.parametrize("flink", ["1.17.2", "2.0.0", "1.21.0"])
+def test_a_flink_this_was_not_run_on_is_refused_with_the_old_job_still_running(
+    session, tmp_path, flink
+):
+    with FakeGateway(flink=flink) as gateway:
+        managed = session["builds"][0]["properties"]["parameters"]["flink"]
+        managed["session"]["gateway"] = gateway.url
+        old = _old_job(session, gateway)
+        with pytest.raises(StreamingError, match=f"Flink {flink[:4]}"):
+            _apply(session, tmp_path)
+        assert old["status"] == "RUNNING" and gateway.stopped == []
+
+
+def test_a_stop_that_gives_no_savepoint_starts_nothing(session, gateway, tmp_path):
+    _old_job(session, gateway)
+    gateway.savepoint_path = None
+    with pytest.raises(StreamingError, match="no savepoint path"):
+        _apply(session, tmp_path)
+    assert not [s for s in gateway.statements if s.startswith("INSERT")]
+
+
+def test_a_stop_that_fails_starts_nothing(session, gateway, tmp_path):
+    _old_job(session, gateway)
+    gateway.fail_statement = lambda statement: statement.startswith("STOP")
+    with pytest.raises(StreamingError):
+        _apply(session, tmp_path)
+    assert not [s for s in gateway.statements if s.startswith("INSERT")]
+
+
+def test_a_savepoint_that_is_not_a_path_is_never_put_into_a_statement(session, gateway, tmp_path):
+    _old_job(session, gateway)
+    gateway.savepoint_path = "s3://x/y'; DROP TABLE t; --"
+    with pytest.raises(StreamingError, match="no savepoint path"):
+        _apply(session, tmp_path)
+
+
+def test_a_new_job_that_never_started_is_restored_from_the_recorded_savepoint_next_time(
+    session, gateway, tmp_path
+):
+    _old_job(session, gateway)
+    gateway.insert_status = "FAILED"
+    with pytest.raises(StreamingError, match="ended before it was RUNNING"):
+        _apply(session, tmp_path)
+    # The new job's record is the stopped-for-upgrade one, naming the savepoint.
+    gateway.insert_status = "RUNNING"
+    gateway.stopped.clear()
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and gateway.stopped == []  # nothing left to stop
+    new = [j for j in gateway.jobs if j["status"] == "RUNNING"][-1]
+    assert new["restored_from"] == {
+        "execution.state-recovery.path": "s3://flink-state/savepoints/savepoint-1"
+    }
+
+
+def test_a_first_apply_with_no_record_starts_without_a_restore_point(session, gateway, tmp_path):
+    _apply(session, tmp_path)
+    assert gateway.jobs[0]["restored_from"] == {}
 
 
 def test_two_jobs_of_the_build_are_refused_and_nothing_is_stopped(session, gateway, tmp_path):

@@ -28,10 +28,13 @@ class FakeGateway:
         self.not_ready_polls = 0
         self.fail_statement: Callable[[str], bool] = lambda statement: False
         #: Jobs the cluster holds: dicts with "id", "name", "status". An INSERT adds one.
-        self.jobs: list[dict[str, str]] = []
+        self.jobs: list[dict[str, Any]] = []
         #: Settings a session was given (``SET 'k' = 'v'``), by session handle.
         self.settings: dict[str, dict[str, str]] = {}
         self.insert_status = "RUNNING"
+        #: What STOP JOB ... WITH SAVEPOINT gives back; None is a stop with no savepoint row.
+        self.savepoint_path: str | None = "s3://flink-state/savepoints/savepoint-1"
+        self.stopped: list[str] = []
         #: Extra jobs an INSERT leaves behind, as another apply racing this one would.
         self.racing_jobs: list[dict[str, str]] = []
         self._operations: dict[str, dict] = {}
@@ -100,10 +103,23 @@ class FakeGateway:
                 "id": uuid.uuid4().hex,
                 "name": self.settings.get(handle, {}).get("pipeline.name", "insert-into"),
                 "status": self.insert_status,
+                "restored_from": {
+                    k: v
+                    for k, v in self.settings.get(handle, {}).items()
+                    if k in ("execution.savepoint.path", "execution.state-recovery.path")
+                },
             }
             self.jobs.append(job)
             self.jobs.extend(self.racing_jobs)
             return {"columns": ["job id"], "rows": [[job["id"]]], "job_id": job["id"]}
+        if upper.startswith("STOP JOB"):
+            job_id = re.findall(r"'([^']*)'", statement)[0]
+            for job in self.jobs:
+                if job["id"] == job_id:
+                    job["status"] = "FINISHED"
+            self.stopped.append(job_id)
+            rows = [[self.savepoint_path]] if self.savepoint_path else []
+            return {"columns": ["savepoint path"], "rows": rows}
         if upper.startswith("SHOW JOBS"):
             return {
                 "columns": ["job id", "job name", "status", "start time"],

@@ -14,6 +14,7 @@ Nothing here dials the gateway before the operator's policy has passed for every
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -37,6 +38,28 @@ def _quote(value: str) -> str:
     from fluid_build.providers._sql_safety import quote_ansi_string_literal
 
     return quote_ansi_string_literal(value)
+
+
+#: The key that restores a job from a savepoint, by Flink ``(major, minor)``. FLIP-406 renamed
+#: it in 1.20; a version this has not been run on is refused rather than guessed.
+_RESTORE_KEYS = {
+    (1, 18): "execution.savepoint.path",
+    (1, 19): "execution.savepoint.path",
+    (1, 20): "execution.state-recovery.path",
+}
+_JOB_ID = re.compile(r"^[0-9a-f]{32}$")
+_SAVEPOINT = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:/[^\s'\"\\]+$")
+
+
+def _restore_key(client: GatewayClient) -> str:
+    version = client.flink_version()
+    key = _RESTORE_KEYS.get(version)
+    if key is None:
+        raise StreamingError(
+            f"The cluster runs Flink {version[0]}.{version[1]}; a changed plan is replaced "
+            f"through a savepoint only on {', '.join(f'{a}.{b}' for a, b in sorted(_RESTORE_KEYS))}"
+        )
+    return key
 
 
 def preflight(
@@ -101,10 +124,14 @@ def _record(
     started: str,
     job_id: str,
     savepoint: Optional[str],
+    *,
+    state: str = "running",
 ) -> dict[str, Any]:
     """The run record: where, which job, which plan, and the savepoint when there was one.
 
-    Never the SQL, never a token.
+    ``state`` is ``running``, or ``stopped-for-upgrade``: the old job is stopped with its
+    savepoint in this record and the new one is not running yet, so the next apply restores
+    from it. Never the SQL, never a token.
     """
     from urllib.parse import urlsplit
 
@@ -124,6 +151,7 @@ def _record(
                 "job_name": artifact.extra["jobName"],
                 "digest": artifact.digest,
                 "savepoint_path": savepoint,
+                "state": state,
             }
         },
     }
@@ -193,6 +221,7 @@ def _submit_one(
                         f"{len(running)} jobs named {prefix}:* are running ({ids}); nothing was "
                         "stopped. Stop the ones that are not this build's, then apply again"
                     )
+                restore: Optional[tuple[str, str]] = None
                 if running:
                     job = running[0]
                     if mode == "create-only":
@@ -204,11 +233,27 @@ def _submit_one(
                             "digest": artifact.digest,
                             "jobId": job.get("job id"),
                         }
-                    raise StreamingError(
-                        f"A different plan of {artifact.build_id} is running "
-                        f"(job {job.get('job id')}); replacing it needs the savepoint upgrade"
+                    # Checked before anything is stopped: an untested Flink is refused with
+                    # the old job still running.
+                    key = _restore_key(client)
+                    path = _stop_with_savepoint(client, handle, job)
+                    # In the record before the new job starts: if it never does, the path
+                    # is not lost, and the next apply restores from it.
+                    _record(
+                        store,
+                        product,
+                        artifact,
+                        started,
+                        str(job["job id"]),
+                        path,
+                        state="stopped-for-upgrade",
                     )
-                job_id = _submit_statements(client, handle, artifact)
+                    restore = (key, path)
+                else:
+                    pending = _pending_savepoint(store, product, artifact.build_id)
+                    if pending is not None:
+                        restore = (_restore_key(client), pending)
+                job_id = _submit_statements(client, handle, artifact, restore)
                 jobs = _wait_until_running(
                     client, handle, prefix, job_id, time.monotonic() + timeout_seconds
                 )
@@ -220,7 +265,7 @@ def _submit_one(
                     )
             finally:
                 client.close_session(handle)
-    record = _record(store, product, artifact, started, job_id, None)
+    record = _record(store, product, artifact, started, job_id, restore[1] if restore else None)
     report = current_apply_run()
     if report is not None:
         report.record_build(build_id=artifact.build_id, status="succeeded", run=record)
@@ -232,11 +277,21 @@ def _submit_one(
     }
 
 
-def _submit_statements(client: GatewayClient, handle: str, artifact: FlinkArtifacts) -> str:
-    """The job's name and settings, then its statements, in the one session; the INSERT's job id."""
+def _submit_statements(
+    client: GatewayClient,
+    handle: str,
+    artifact: FlinkArtifacts,
+    restore: Optional[tuple[str, str]] = None,
+) -> str:
+    """The job's name, settings and restore point, then its statements, in the one session.
+
+    Returns the INSERT's job id.
+    """
     client.execute(handle, f"SET {_quote('pipeline.name')} = {_quote(artifact.extra['jobName'])}")
     for key, value in artifact.settings:
         client.execute(handle, f"SET {_quote(key)} = {_quote(value)}")
+    if restore is not None:
+        client.execute(handle, f"SET {_quote(restore[0])} = {_quote(restore[1])}")
     job_id: Optional[str] = None
     for statement in artifact.statements:
         result = client.execute(handle, statement)
@@ -245,3 +300,32 @@ def _submit_statements(client: GatewayClient, handle: str, artifact: FlinkArtifa
     if job_id is None:
         raise StreamingError("The gateway returned no job id for the INSERT")
     return job_id
+
+
+def _stop_with_savepoint(client: GatewayClient, handle: str, job: Mapping[str, Any]) -> str:
+    """Stop ``job`` with a savepoint and return its path; no path means the job is not replaced."""
+    job_id = str(job.get("job id"))
+    if not _JOB_ID.match(job_id):  # it goes into a statement: only 32 hex digits do
+        raise StreamingError("The gateway listed a job whose id is not 32 hex digits")
+    result = client.execute(handle, f"STOP JOB {_quote(job_id)} WITH SAVEPOINT")
+    path = result.rows[0][0] if result.rows and result.rows[0] else None
+    if not isinstance(path, str) or not _SAVEPOINT.match(path):
+        raise StreamingError(
+            f"Stopping job {job_id} returned no savepoint path, so no new job was started. "
+            "Check that the cluster has a savepoint directory set"
+        )
+    still = [j for j in _active_jobs(client, handle, str(job.get("job name")).rsplit(":", 1)[0])]
+    if any(j.get("job id") == job_id for j in still):
+        raise StreamingError(f"Job {job_id} is still running after its stop; nothing was started")
+    return path
+
+
+def _pending_savepoint(store: Any, product: str, build_id: str) -> Optional[str]:
+    """The savepoint an upgrade took and has not restored from yet, if the last run says so."""
+    latest = store.list_runs(product, build_id, limit=1)
+    facet = (latest[0].get("facets") or {}).get("flink_session") if latest else None
+    if isinstance(facet, Mapping) and facet.get("state") == "stopped-for-upgrade":
+        path = facet.get("savepoint_path")
+        if isinstance(path, str) and _SAVEPOINT.match(path):
+            return path
+    return None
