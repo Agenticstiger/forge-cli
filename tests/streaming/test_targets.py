@@ -49,7 +49,7 @@ def test_config_schema_joins_the_shared_keys_with_the_targets_own():
     schema = config_schema(_TARGETS["operator"])
     assert schema["required"] == ["management", "source", "deployment"]
     assert {"management", "source", "deployment", "catalogAuth"} <= set(schema["properties"])
-    assert schema["properties"]["management"] == {"enum": ["operator"]}
+    assert schema["properties"]["management"] == {"enum": ["operator", "session"]}
     # A copy: a caller cannot change the shared schema through it.
     schema["properties"].pop("deployment")
     assert "deployment" in config_schema(_TARGETS["operator"])["properties"]
@@ -57,7 +57,7 @@ def test_config_schema_joins_the_shared_keys_with_the_targets_own():
 
 def test_an_unknown_management_names_the_values_there_are(contract):
     managed_config(contract["builds"][0])["management"] = "kubernetes"
-    with pytest.raises(ValueError, match=r"management: must be one of \['operator'\]"):
+    with pytest.raises(ValueError, match=r"management: must be one of \['operator', 'session'\]"):
         compile_contract(contract)
 
 

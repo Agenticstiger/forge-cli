@@ -162,6 +162,16 @@ def _contains(actual: Any, expected: Any) -> bool:
     return bool(actual == expected)
 
 
+def _refuse_session(compiled: Any) -> None:
+    """A session build is generated here, not yet deployed: never exit 0 having done nothing."""
+    for _, artifact in compiled:
+        if artifact.target == "session":
+            raise StreamingError(
+                f"Build {artifact.build_id}: management: session is only generated so far "
+                "(fluid generate flink); run its script with sql-client.sh -f"
+            )
+
+
 def reconcile(
     contract: Mapping[str, Any],
     *,
@@ -172,6 +182,7 @@ def reconcile(
 ) -> list[dict[str, Any]]:
     """Reconcile the contract's managed builds, or only the one ``build_id`` names."""
     compiled = compile_builds(contract)
+    _refuse_session(compiled)
     if build_id is not None:
         compiled = tuple(pair for pair in compiled if pair[1].build_id == build_id)
         if not compiled:
@@ -458,7 +469,9 @@ def catalog_evidence(
 def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Compare live resources to their immutable last-applied spec, not the next plan."""
     results = []
-    for build, artifact in compile_builds(contract):
+    compiled = compile_builds(contract)
+    _refuse_session(compiled)
+    for build, artifact in compiled:
         client = _client(build)
         name = artifact.resources[1]["metadata"]["name"]
         current = client.get("flinkdeployment", name)
@@ -503,7 +516,9 @@ def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _verify_once(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     results = []
-    for build, artifact in compile_builds(contract):
+    compiled = compile_builds(contract)
+    _refuse_session(compiled)
+    for build, artifact in compiled:
         cfg = managed_config(build)
         if cfg is None:
             raise StreamingError("Expected managed configuration")

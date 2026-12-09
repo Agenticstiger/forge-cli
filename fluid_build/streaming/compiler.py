@@ -13,7 +13,7 @@ import copy
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol
 from urllib.parse import urlsplit
 
@@ -160,6 +160,11 @@ class FlinkArtifacts:
     provider: str = "flink-operator"
     op: str = "flink.reconcile"
     state_impact: str = "savepoint upgrade; no automatic reset or table replacement"
+    #: Session settings a target applies before the statements (``SET key = value``), and
+    #: what else it binds into the plan action (the gateway and the job name). The operator
+    #: has neither, so its plan action keeps the bytes it always had.
+    settings: tuple[tuple[str, str], ...] = ()
+    extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def sql(self) -> str:
@@ -178,6 +183,7 @@ class FlinkArtifacts:
                 "artifactDigest": self.digest,
                 "resources": list(self.resources),
                 "stateImpact": self.state_impact,
+                **self.extra,
             },
         }
 
@@ -263,6 +269,9 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
         )
     # schema_validator, so that a pattern ends at the end of the value, not
     # before a trailing newline as jsonschema's own re.search lets it.
+    if cfg.get("management") not in _TARGETS:
+        # Names the accepted values, never the one given: it might be a pasted credential.
+        raise ValueError(f"parameters.flink.management: must be one of {sorted(_TARGETS)}")
     target = target_for(cfg)
     validator = schema_validator(config_schema(target), default=jsonschema.Draft202012Validator)
     errors = list(validator.iter_errors(cfg))
@@ -735,6 +744,119 @@ class OperatorTarget:
         ]
 
 
+_SESSION_PROPERTIES: dict[str, Any] = {
+    "session": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["gateway"],
+        "properties": {
+            "gateway": _TEXT,
+            "auth": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["tokenEnv"],
+                "properties": {"tokenEnv": {"type": "string", "pattern": r"^[A-Z_][A-Z0-9_]*$"}},
+            },
+            "parallelism": _POSITIVE,
+            "checkpointIntervalMs": {"type": "integer", "minimum": 1000},
+            "idleTimeoutMs": _POSITIVE,
+        },
+    },
+}
+#: What a product id and a build id may hold to be part of a job name and a file name.
+_JOB_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class SessionTarget:
+    """A Flink SQL Gateway: the statements run in one session of a cluster someone else runs.
+
+    The job is named ``forge:<product>/<build>:<digest16>``, so a changed plan is told from
+    a running job by name alone. Nothing here dials the gateway; ``fluid apply`` does, under
+    the operator's gateway allowlist (``FLUID_FLINK_GATEWAY_ALLOWLIST``).
+    """
+
+    name: str = "session"
+    config_properties: Mapping[str, Any] = _SESSION_PROPERTIES
+    config_required: tuple[str, ...] = ("session",)
+
+    def check(self, cfg: Mapping[str, Any]) -> None:
+        session = cfg["session"]
+        _url(session["gateway"], "parameters.flink.session.gateway")
+        if session.get("auth") and urlsplit(session["gateway"]).scheme != "https":
+            # A token over http can be read on the way, loopback included.
+            raise ValueError(
+                "parameters.flink.session.auth sends a bearer token, so "
+                "parameters.flink.session.gateway must be an https URL"
+            )
+
+    def render(
+        self,
+        contract: Mapping[str, Any],
+        build: Mapping[str, Any],
+        cfg: Mapping[str, Any],
+        neutral: NeutralBuild,
+    ) -> FlinkArtifacts:
+        session = cfg["session"]
+        product = contract.get("id")
+        bid = neutral.build_id
+        for label, value in (("product id", product), ("build id", bid)):
+            if not isinstance(value, str) or not _JOB_PART.match(value):
+                raise ValueError(
+                    f"A session job is named after the {label}, which may hold letters, digits, "
+                    "'.', '_' and '-' only, and start with a letter or digit"
+                )
+        gateway = session["gateway"].rstrip("/")
+        settings: list[tuple[str, str]] = []
+        if "parallelism" in session:
+            settings.append(("parallelism.default", str(session["parallelism"])))
+        if "checkpointIntervalMs" in session:
+            settings.append(
+                ("execution.checkpointing.interval", f"{session['checkpointIntervalMs']} ms")
+            )
+        if "idleTimeoutMs" in session:
+            settings.append(("table.exec.source.idle-timeout", f"{session['idleTimeoutMs']} ms"))
+        payload = {
+            "artifactVersion": "flink-session-v1",
+            "product": product,
+            "build": bid,
+            "statements": neutral.statements,
+            "settings": settings,
+            "gateway": gateway,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        prefix = f"forge:{product}/{bid}"
+        extra: dict[str, Any] = {
+            "gateway": gateway,
+            "jobName": f"{prefix}:{digest[:16]}",
+            "jobNamePrefix": prefix,
+            "settings": [list(pair) for pair in settings],
+        }
+        if session.get("auth"):
+            extra["tokenEnv"] = session["auth"]["tokenEnv"]
+        return FlinkArtifacts(
+            bid,
+            neutral.expose_id,
+            digest,
+            neutral.statements,
+            (),
+            neutral.fields,
+            target=self.name,
+            provider="flink-session",
+            op="flink.submit",
+            state_impact="stop with a savepoint and restore from it; never a stateless restart",
+            settings=tuple(settings),
+            extra=extra,
+        )
+
+    def identity(self, artifact: FlinkArtifacts) -> tuple[str, ...]:
+        return (urlsplit(artifact.extra["gateway"]).netloc, artifact.extra["jobNamePrefix"])
+
+    def state_prefixes(self, cfg: Mapping[str, Any]) -> list[str]:
+        return []  # the cluster holds the state; the contract names no storage for it
+
+
 _TARGETS: dict[str, FlinkTarget] = {}
 
 
@@ -748,6 +870,7 @@ def register_target(target: FlinkTarget) -> None:
 
 
 register_target(OperatorTarget())
+register_target(SessionTarget())
 
 
 def target_for(cfg: Mapping[str, Any]) -> FlinkTarget:
