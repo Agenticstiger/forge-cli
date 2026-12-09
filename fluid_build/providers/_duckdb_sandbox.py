@@ -1929,12 +1929,23 @@ def is_sandbox_refusal(exc: BaseException) -> bool:
     )
 
 
+def sandbox_refusal_message(
+    allow: DuckDBAllowlist, refused: BaseException, error: Optional[BaseException] = None
+) -> str:
+    """``error`` (else ``refused``) as text, ending with :func:`sandbox_refusal_hint` when it has one."""
+    text = str(error if error is not None else refused)
+    hint = sandbox_refusal_hint(allow, refused)
+    return f"{text} {hint}" if hint else text
+
+
 def sandbox_refusal_hint(allow: DuckDBAllowlist, refusal: Optional[BaseException] = None) -> str:
     """One sentence naming what the refused SQL could have read instead.
 
     With the ``refusal`` itself, a function from an extension that was not
     loaded is named as such rather than as a path to declare.
     """
+    if isinstance(refusal, DuckDBSandboxError) and refusal.fix:
+        return ""  # a refusal of this module says what to do itself
     if refusal is not None and is_unloaded_function(refusal):
         return (
             "DuckDB refused it: contract SQL runs with extension autoloading off and "
@@ -1993,6 +2004,7 @@ __all__ = [
     "operator_allowed_dirs",
     "refuse_broad_root",
     "sandbox_refusal_hint",
+    "sandbox_refusal_message",
     "secure_duckdb_connect",
     "unaliased_dir",
     "workspace_grant",

@@ -182,11 +182,8 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
         # A path the sandbox resolves beyond the granted folders before DuckDB sees it.
         or "resolves outside the directories it may read and write" in errors
     ), errors
-    if (
-        "requires the extension" in errors
-        or "Permission Error" in errors
-        or "resolves outside the directories it may read and write" in errors
-    ):
+    # The sandbox's own refusal of a path carries its own advice; DuckDB's gets the hint.
+    if "requires the extension" in errors or "Permission Error" in errors:
         assert "contract SQL may only read and write" in errors
 
 

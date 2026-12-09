@@ -45,7 +45,7 @@ from fluid_build.providers._duckdb_sandbox import (
     copy_tmp_paths,
     is_sandbox_refusal,
     refuse_broad_root,
-    sandbox_refusal_hint,
+    sandbox_refusal_message,
     secure_duckdb_connect,
     unaliased_dir,
     workspace_grant,
@@ -1421,7 +1421,7 @@ class LocalProvider(BaseProvider):
 
     def _sandbox_refusal(self, refused: BaseException) -> PermissionError:
         """``refused`` as a PermissionError that names what the SQL may read instead."""
-        return PermissionError(f"{refused} {sandbox_refusal_hint(self._last_allow, refused)}")
+        return PermissionError(sandbox_refusal_message(self._last_allow, refused))
 
     def _register_inputs(self, con: Any, inputs: Iterable[Any]) -> List[Dict[str, Any]]:
         info: List[Dict[str, Any]] = []
