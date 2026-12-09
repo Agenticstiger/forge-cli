@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next rule runs). Without them it behaves as before. Two skip codes appear only when a caller opts
   in: `no-table` (with `table_of`, a rule reads an expose it does not list) and `engine-error` (with
   `skip_on_error`; the entry's `error` holds the exception's class name, never its text).
+  A connection with neither `cursor()` nor both `execute()` and `fetchall()` now raises a `TypeError`
+  naming what it lacks before any query runs, where it failed midway with an `AttributeError`.
 
 ### Changed
 
