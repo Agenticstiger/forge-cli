@@ -367,6 +367,15 @@ def test_e_string_escapes_decode_as_postgresql_reads_them():
         assert list(_sql_literals(sql)) == [want], sql
 
 
+def test_strings_separated_by_a_newline_are_one_string(tree):
+    work = tree["work"]
+    sql = f"COPY (SELECT 1) TO '{work}/data/join'\n  'ed.csv' (HEADER false)"
+    _refused_and_absent(tree, sql, "joined.csv")
+    assert list(_sql_literals("SELECT 'a'\n\n'b' -- c\n'd', 'e' 'f'")) == ["abd", "e", "f"]
+    assert list(_sql_literals("SELECT 'a', \n'b'")) == ["a", "b"]
+    assert list(_sql_literals("SELECT E'a\\x2e'\n'b'")) == ["a.b"]
+
+
 def test_a_name_with_a_newline_is_confined(tree):
     sql = _copy(f"{tree['work']}/data/a\nb.csv")
     _refused_and_absent(tree, sql, "a\nb.csv")

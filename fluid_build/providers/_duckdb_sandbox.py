@@ -700,6 +700,16 @@ _SQL_LINK_LISTING_AFTER = 64
 #: A single name with no directory, no wildcard and no ``~``: a file in the working directory.
 _BARE_NAME_RE = re.compile(r"(?!\.\.?$)[^/\\*?\[~][^/\\*?\[]*\Z")
 
+#: What can begin the whitespace between two strings that join (a space, a newline, a comment).
+_SQL_JOIN_START = frozenset(" \t\r\n\f\v-")
+
+#: Whitespace that holds a newline, then the quote that opens the next string.
+_SQL_JOIN_RE = re.compile(r"(?:[ \t\r\f\v]|--[^\n]*)*\n(?:\s|--[^\n]*)*'")
+
+#: The body of a string whose opening quote was just read, up to its closing quote.
+_STRING_BODY_RE = re.compile(r"([^']*(?:''[^']*)*)'")
+_ESTRING_BODY_RE = re.compile(r"([^'\\]*(?:(?:\\.|'')[^'\\]*)*)'", re.DOTALL)
+
 _SQL_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 #: A backslash escape of an ``E'...'`` string, or a doubled quote.
@@ -754,12 +764,24 @@ def _sql_literals(sql: str) -> Iterator[str]:
             return
         kind = match.lastgroup
         pos = match.end()
-        if kind == "str":
-            yield match.group()[1:-1].replace("''", "'")
+        if kind == "str" or kind == "estr":
+            escaped = kind == "estr"
+            text = match.group()
+            parts = [_unescape_estring(text[2:-1]) if escaped else text[1:-1].replace("''", "'")]
+            # Strings separated only by whitespace that holds a newline are one string.
+            while pos < len(sql) and sql[pos] in _SQL_JOIN_START:
+                joined = _SQL_JOIN_RE.match(sql, pos)
+                if joined is None:
+                    break
+                body = (_ESTRING_BODY_RE if escaped else _STRING_BODY_RE).match(sql, joined.end())
+                if body is None:
+                    break
+                pos = body.end()
+                chunk = body.group(1)
+                parts.append(_unescape_estring(chunk) if escaped else chunk.replace("''", "'"))
+            yield "".join(parts)
         elif kind == "ident":
             yield match.group()[1:-1].replace('""', '"')
-        elif kind == "estr":
-            yield _unescape_estring(match.group()[2:-1])
         elif kind == "dollar":
             tag = match.group()
             close = sql.find(tag, pos)
