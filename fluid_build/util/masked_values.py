@@ -103,6 +103,18 @@ def mask_stored(value: _T) -> _T:
     return _walk(value, redact_secret_text)  # type: ignore[no-any-return]
 
 
+def mask_url_passwords(value: _T) -> _T:
+    """``value`` with only the password of a URL masked, in every string and key.
+
+    For text people read as prose (a published catalog): a description that says "the auth
+    token: expires hourly" is not rewritten the way a log record is, and a URL that holds a
+    password is.
+    """
+    from fluid_build.observability.secret_redactor import _redact_url_userinfo
+
+    return _walk(value, _redact_url_userinfo)  # type: ignore[no-any-return]
+
+
 def mask_name(value: str) -> str:
     """An id or a name for a printed line: as written when it is a plain identifier, else masked."""
     from fluid_build._console import _redact_error_str

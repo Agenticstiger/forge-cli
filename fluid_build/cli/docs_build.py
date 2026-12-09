@@ -19,7 +19,7 @@ import stat
 import time
 from typing import Any, Mapping
 
-from ..util.masked_values import mask_stored
+from ..util.masked_values import mask_stored, mask_url_passwords
 from ._common import CLIError, load_contract_with_overlay
 from ._logging import info
 
@@ -475,10 +475,11 @@ def _load_contract_quiet(path: str, logger: logging.Logger) -> tuple[Any, Any]:
     fragments is read whole (``$ref`` resolved), and YAML goes through its
     size and alias guard. A contract that cannot be loaded is reported in its
     index row and gets no page; the rest of the catalog is still written.
-    The catalog is published for people to read, so both are masked.
+    The catalog is published for people to read: the contract keeps its prose and loses
+    the password of any URL it holds, and the error is masked as a log record is.
     """
     try:
-        return mask_stored(load_contract_with_overlay(path, None, logger)), None
+        return mask_url_passwords(load_contract_with_overlay(path, None, logger)), None
     except Exception as exc:  # noqa: BLE001 - one bad contract, not the catalog
         logger.debug("docs_contract_skipped: %s: %s", path, exc)
         return None, mask_stored(f"not loaded: {exc}")

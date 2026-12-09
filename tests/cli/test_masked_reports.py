@@ -164,6 +164,22 @@ def test_a_soda_report_holds_no_password(
         assert PASSWORD[:6] not in (work / "soda.report").read_text(encoding="utf-8")
 
 
+def test_the_docs_catalog_masks_a_url_password_and_keeps_prose(work: Path) -> None:
+    contract = _contract()
+    contract["description"] = "Stores the auth token: expires hourly"
+    contract["name"] = "password: ${DB_PASSWORD} for " + URL
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    main(["docs", "--src", ".", "--out", "site"])
+
+    text = "\n".join(
+        path.read_text(encoding="utf-8") for path in (work / "site").rglob("*") if path.is_file()
+    )
+    assert "Stores the auth token: expires hourly" in text
+    assert "${DB_PASSWORD}" in text
+    assert PASSWORD not in text and "postgresql://gym:***REDACTED***@db.gym.example" in text
+
+
 def test_the_artifact_validation_report_file_is_masked(work: Path) -> None:
     from fluid_build.forge.core.bundle import build_manifest
 
