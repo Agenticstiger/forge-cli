@@ -1814,21 +1814,45 @@ def _consumer_findings(contract: Mapping[str, Any]) -> List[Any]:
         return []  # nothing to check
     try:
         _, classes = confidentiality.table_classifications(contract, ids)
-        # a table that holds a restricted column is as restricted as one so classified
-        classes = {
-            each: (
-                "restricted"
-                if "restricted" in confidentiality.column_sensitivities(contract, each).values()
-                else level
-            )
-            for each, level in classes.items()
-        }
     except confidentiality.ConfidentialityError:
         classes = {}  # the schema names a classification that is not one
+    classes = _restricted_by_peak(contract, ids, classes)
     out: List[Any] = []
     _consumer_entries(listed, ids, classes, finding, out)
     _unmoved_sensitive(contract, listed, ids, classes, finding, out)
     return out
+
+
+def _restricted_by_peak(
+    contract: Mapping[str, Any], ids: List[str], classes: Mapping[str, str]
+) -> Dict[str, str]:
+    """*classes* with each table the runtime serves no tier of to an external consumer, one whose
+    peak is restricted (the peak :func:`fluid_build.policy.clearance.peaks` reads, as
+    :func:`~fluid_build.policy.clearance.decide` does), taken as restricted. When the peaks
+    cannot be read, a table with a restricted column of its own is still taken as restricted:
+    the runtime refuses such a contract, and the check keeps what it can read."""
+    from fluid_build.policy import clearance
+
+    try:
+        peaks = clearance.peaks(contract, ids)
+    except clearance.ClearanceError:
+        from fluid_build.profiler import confidentiality
+
+        try:
+            peaks = {
+                each: (
+                    "restricted"
+                    if "restricted" in confidentiality.column_sensitivities(contract, each).values()
+                    else level
+                )
+                for each, level in classes.items()
+            }
+        except confidentiality.ConfidentialityError:
+            return {}  # the schema names a sensitivity that is not one
+    return {
+        each: "restricted" if peaks.get(each) == "restricted" else level
+        for each, level in classes.items()
+    }
 
 
 def _consumer_entries(

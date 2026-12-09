@@ -76,6 +76,7 @@ __all__ = [
     "KNOWN_KEYS",
     "decide",
     "declares_clearance",
+    "peaks",
 ]
 
 #: Who a consumer is, relative to the organisation that owns the data.
@@ -552,6 +553,18 @@ def decide(
     if refused is None:
         return Decision(True, allowed_tiers=_allowed(who, tables))
     return Decision(False, refused[0], refused[1], _allowed(who, tables))
+
+
+def peaks(contract: Mapping[str, Any], expose_ids: Sequence[str]) -> Dict[str, str]:
+    """The peak of each table of *expose_ids* the contract holds: the level :func:`decide` serves
+    it at when no tier lowers it, and the level "restricted never leaves" is keyed on.
+
+    The higher of the table's class, the confidential and restricted levels of its columns, and
+    the level its unlabelled derived or summary columns inherit from other tables. Raises
+    :class:`ClearanceError` when the contract states a classification or sensitivity FLUID does
+    not know, or its model cannot be built.
+    """
+    return {table.expose_id: table.peak for table in _tables(contract, expose_ids)}
 
 
 def _allowed(who: Consumer, tables: Sequence[_Table]) -> Tuple[str, ...]:

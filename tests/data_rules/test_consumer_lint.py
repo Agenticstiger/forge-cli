@@ -13,6 +13,7 @@ import pytest
 
 from fluid_build.cli.validate import _consumer_check, _consumer_findings
 from fluid_build.data_rules import Finding
+from fluid_build.policy import clearance
 from fluid_build.schema_manager import ValidationResult
 from tests.policy import _consumers
 
@@ -579,3 +580,115 @@ def test_an_external_consumer_that_names_an_expose_holding_a_restricted_column_i
     errors = [each for each in found if each.severity == "error"]
     assert [each.pointer for each in errors] == ["/consumers/0/exposeIds/1"]
     assert "pub" in errors[0].message and "no tier" in errors[0].message
+
+
+# -- the peak an unlabelled column inherits, read as the runtime reads it ---------------------
+
+
+def _club_summing(level: str, consumers: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The totals gym whose unlabelled ``club.dues_total`` sums a column labelled *level*."""
+    built = _consumers.with_unlabelled_summary()
+    for each in built["exposes"]:
+        if each["exposeId"] == "dues":
+            for column in each["contract"]["schema"]:
+                if column["name"] in ("amount", "total"):
+                    column["sensitivity"] = level
+    built["consumers"] = consumers
+    return built
+
+
+_OUTSIDE_CLUB = [
+    {
+        "name": "partner_portal",
+        "type": "application",
+        "audience": "external",
+        "clearance": "restricted",
+        "exposeIds": ["club"],
+    }
+]
+
+
+def test_an_external_consumer_naming_an_expose_whose_unlabelled_column_inherits_restricted_is_an_error():
+    built = _club_summing("restricted", copy.deepcopy(_OUTSIDE_CLUB))
+    decision = clearance.decide(built, clearance.consumer(built, "partner_portal"), ["club"], None)
+    assert decision.event == "consumer_restricted_never_leaves"
+    errors = [each for each in consumer_findings(built) if each.severity == "error"]
+    assert [(each.label, each.pointer) for each in errors] == [
+        ("consumers[partner_portal]", "/consumers/0/exposeIds/0")
+    ]
+    assert "club" in errors[0].message and "no tier" in errors[0].message
+
+
+def test_the_same_contract_passes_when_the_source_is_not_restricted():
+    built = _club_summing("confidential", copy.deepcopy(_OUTSIDE_CLUB))
+    assert [each for each in consumer_findings(built) if each.severity == "error"] == []
+
+
+def test_an_external_consumer_that_lists_no_exposeIds_is_warned_of_such_an_expose():
+    built = _club_summing("restricted", [{**_OUTSIDE_CLUB[0]}])
+    built["consumers"][0].pop("exposeIds")
+    found = [each for each in consumer_findings(built) if each.label == "consumers[partner_portal]"]
+    assert [each.severity for each in found] == ["warning"]
+    assert "club" in found[0].message
+
+
+def test_an_internal_consumer_may_name_such_an_expose():
+    built = _club_summing("restricted", [{**_OUTSIDE_CLUB[0], "audience": "internal"}])
+    assert [each for each in consumer_findings(built) if each.severity == "error"] == []
+
+
+# -- a peak that cannot be read keeps the table's own restricted column -----------------------
+
+
+def _peaks_unreadable(monkeypatch):
+    def refuse(contract, expose_ids):
+        raise clearance.ClearanceError(
+            "consumer_derivation_unreadable", "the contract's model cannot be built"
+        )
+
+    monkeypatch.setattr(clearance, "peaks", refuse)
+
+
+def _outside_notes():
+    built = _consumers.with_column_sensitivity()
+    built["consumers"] = [
+        {
+            "name": "partner_portal",
+            "type": "application",
+            "audience": "external",
+            "clearance": "restricted",
+            "exposeIds": ["notes"],
+        }
+    ]
+    return built
+
+
+def test_a_table_with_a_restricted_column_of_its_own_is_still_named_when_peaks_cannot_be_read(
+    monkeypatch,
+):
+    # the contract's model cannot be built, so the peaks cannot be read; the table's own
+    # restricted column is still read, as it was before peaks existed
+    # (a model that cannot be built is not reachable from a contract: build() holds for every
+    # mutation of the gym tried, so peaks is made to refuse instead)
+    _peaks_unreadable(monkeypatch)
+    errors = [each for each in consumer_findings(_outside_notes()) if each.severity == "error"]
+    assert [(each.label, each.pointer) for each in errors] == [
+        ("consumers[partner_portal]", "/consumers/0/exposeIds/0")
+    ]
+    assert "notes" in errors[0].message and "no tier" in errors[0].message
+
+
+def test_a_table_with_no_restricted_column_is_not_named_when_peaks_cannot_be_read(monkeypatch):
+    _peaks_unreadable(monkeypatch)
+    built = _outside_notes()
+    built["consumers"][0]["exposeIds"] = ["clubs"]
+    assert [each for each in consumer_findings(built) if each.severity == "error"] == []
+
+
+def test_a_sensitivity_that_cannot_be_read_does_not_stop_the_check_when_peaks_cannot_be_read(
+    monkeypatch,
+):
+    _peaks_unreadable(monkeypatch)
+    built = _outside_notes()
+    built["exposes"][0]["contract"]["schema"][0]["sensitivity"] = "bogus"
+    consumer_findings(built)
