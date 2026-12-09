@@ -496,6 +496,17 @@ audit = [
   "syntheval==1.7.3",
 ]
 
+# Publishing a local Iceberg expose to an Iceberg REST catalogue (PyIceberg,
+# Apache-2.0). The pin is tight on purpose: the writer
+# (fluid_build/providers/local/_iceberg_pyiceberg.py) subclasses PyIceberg's REST
+# client and uses one private helper, so a new minor is taken only once checked.
+# Imported only when a publish runs, so it stays off the CLI's cold path.
+iceberg = [
+  "pyiceberg[pyarrow]>=0.12.0,<0.13",
+  # PyIceberg's REST client is requests', and the writer sets up its session.
+  "requests>=2.32.5",
+]
+
 # AI + MCP together: restores the pre-0.28.0 base behaviour (the
 # ``fastapi[standard]`` precedent).
 standard = [
@@ -593,6 +604,10 @@ dev = [
   # the unit lanes install ``.[dev,local]``, which has no pyarrow, so without
   # it those tests would skip in CI instead of running.
   "pyarrow>=14",
+  # The local Iceberg writer's tests publish into PyIceberg's SQLite catalogue
+  # (tests/providers/test_local_iceberg_*.py); without it they would skip in CI.
+  # The pin is the ``[iceberg]`` extra's.
+  "pyiceberg[pyarrow,sql-sqlite]>=0.12.0,<0.13",
   # litellm, mcp and openlineage left the base install in 0.28.0; the tests
   # import all three at module level, so dev names them explicitly. ``profile``
   # brings flux-stats, so the profiler's tests also run against the real registry
@@ -646,7 +661,7 @@ test-emulators-heavy = [
 
 # One-shot install for contributors
 all = [
-  "data-product-forge[local,aws,gcp,snowflake,viz,odps,tui,copilot,postgres,docs,litellm,mcp,lineage,profile,custom-scaffold,dev]"
+  "data-product-forge[local,aws,gcp,snowflake,viz,odps,tui,copilot,postgres,docs,litellm,mcp,lineage,profile,iceberg,custom-scaffold,dev]"
 ]
 
 [project.scripts]

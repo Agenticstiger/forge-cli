@@ -32,7 +32,11 @@ from fluid_build.providers.validation_provider import (
     ValidationProvider,
     ValidationResult,
 )
-from fluid_build.util.binding_paths import resolve_binding_path
+from fluid_build.util.binding_paths import (
+    asks_local_provider_for_iceberg,
+    local_provider_landing,
+    resolve_binding_path,
+)
 
 LOG = logging.getLogger("fluid.providers.local_validation")
 
@@ -291,6 +295,10 @@ class LocalValidationProvider(ValidationProvider):
                 )
             )
 
+        unpublished = self._publish_issue(contract_spec)
+        if unpublished is not None:
+            issues.append(unpublished)
+
         sla = contract_spec.get("sla", {})
         if "row_count_min" in sla and actual_schema.row_count is not None:
             min_rows = sla["row_count_min"]
@@ -332,6 +340,10 @@ class LocalValidationProvider(ValidationProvider):
 
         # location.path is standard for local bindings
         path = location.get("path")
+        if not path and asks_local_provider_for_iceberg(binding):
+            from fluid_build.providers.local.iceberg_publish import landing_file
+
+            path = landing_file(resource_spec)
         if not path:
             props = location.get("properties", {})
             path = props.get("path")
@@ -342,7 +354,35 @@ class LocalValidationProvider(ValidationProvider):
         # Resolve relative to base_dir, after ``{{ env.NAME }}`` is resolved the
         # way the build runner resolves it before it writes (see
         # ``fluid_build.util.binding_paths``); an absolute result is kept as is.
-        return str(resolve_binding_path(str(path), self.base_dir))
+        resolved = str(resolve_binding_path(str(path), self.base_dir))
+        # An Iceberg expose's rows are landed as Parquet, whatever its path's suffix.
+        if asks_local_provider_for_iceberg(binding):
+            return local_provider_landing(resolved, binding.get("format"))[0]
+        return resolved
+
+    def _publish_issue(self, contract_spec: Dict[str, Any]) -> Optional[ValidationIssue]:
+        """For a local Iceberg expose: an error when its last publish failed or sent
+        another file, a warning when none is recorded (another engine may write it)."""
+        if not asks_local_provider_for_iceberg(contract_spec.get("binding")):
+            return None
+        from fluid_build.providers.local.iceberg_publish import publish_state
+
+        state = publish_state(
+            contract_spec, Path(self.base_dir), self._resolve_path(contract_spec) or ""
+        )
+        if state is None:
+            return None
+        recorded = state[0] != "no_record"
+        return ValidationIssue(
+            severity="error" if recorded else "warning",
+            # the categories ``fluid test`` shows: a table that is not there, or a note
+            category="missing_resource" if recorded else "metadata",
+            message=state[1] if recorded else f"{state[1]}: this checks the file only",
+            path="exposes[].binding",
+            expected="the file published into the table",
+            actual=state[0],
+            suggestion="Run fluid apply.",
+        )
 
     @staticmethod
     def _extract_expected_fields(resource_spec: Dict[str, Any]) -> List[FieldSchema]:

@@ -51,6 +51,11 @@ MODE_USERS = {
         "generate artifacts runs where the bundle is built, which need not hold the deploy "
         "environment's variables; fluid apply renders the same contract strictly"
     ),
+    "providers/local/iceberg_publish.py": (
+        "fluid validate judges a local Iceberg binding, and fluid verify finds its landed file, "
+        "where the apply's variables need not be set; apply renders the binding strictly before "
+        "anything is written"
+    ),
     "util/env_templates.py": "the resolver",
 }
 

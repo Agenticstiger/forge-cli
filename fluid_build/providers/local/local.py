@@ -16,8 +16,10 @@
 #
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -27,6 +29,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from fluid_build._console import cprint
 from fluid_build.observability.secret_redactor import redact_secret_text, redact_value
 from fluid_build.providers._duckdb_compat import (
     NO_ROWS_TO_WRITE,
@@ -50,6 +53,7 @@ from fluid_build.providers._duckdb_sandbox import (
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderMetadata
 
+from . import iceberg_publish
 from .util.logging import (
     duration_ms,
     redact_dict,
@@ -266,7 +270,16 @@ class LocalProvider(BaseProvider):
             tags=["local", "development", "duckdb", "sql"],
         )
 
-    SUPPORTED_OPS = {"sql", "query", "copy", "materialize", "noop", "load_data", "execute_sql"}
+    SUPPORTED_OPS = {
+        "sql",
+        "query",
+        "copy",
+        "materialize",
+        "noop",
+        "load_data",
+        "execute_sql",
+        iceberg_publish.PUBLISH_OP,
+    }
 
     def __init__(
         self,
@@ -292,7 +305,9 @@ class LocalProvider(BaseProvider):
             return contract
         from fluid_build.util.binding_paths import anchor_binding_paths
 
-        return anchor_binding_paths(contract, self.anchor_dir)
+        return anchor_binding_paths(
+            iceberg_publish.with_default_landings(contract), self.anchor_dir
+        )
 
     # ------------------------- Sandboxed DuckDB ------------------------- #
 
@@ -452,6 +467,7 @@ class LocalProvider(BaseProvider):
         - load_data: Import consumes[] files
         - execute_sql: Run transformations
         - materialize: Write exposes[] outputs
+        - iceberg_publish: Replace an Iceberg table's rows with what was written
 
         The optional ``mode`` argument carries the apply-time mode
         (``replace`` / ``replace-and-build`` etc.). Forwarded to the
@@ -470,6 +486,7 @@ class LocalProvider(BaseProvider):
             List of actions ready for apply()
         """
         self._log_info("local_plan_start", {"contract_id": contract.get("id"), "mode": mode})
+        written = contract  # a publish's identity is the contract as written
         contract = self._anchored(contract)
 
         # Import planner (lazy to avoid circular import)
@@ -477,7 +494,14 @@ class LocalProvider(BaseProvider):
 
         try:
             try:
-                actions = plan_actions(contract, self.project, self.region, self.logger, mode=mode)
+                actions = plan_actions(
+                    contract,
+                    self.project,
+                    self.region,
+                    self.logger,
+                    mode=mode,
+                    identity_contract=written,
+                )
             except TypeError:
                 # Older planner signature without mode kwarg.
                 actions = plan_actions(contract, self.project, self.region, self.logger)
@@ -599,6 +623,9 @@ class LocalProvider(BaseProvider):
                 extras={"errors": list(problems)},
             )
 
+        # ---- Ask each Iceberg catalogue before anything is written ----
+        self._preflight_publishes(norm_actions)
+
         # ---- Execute ----
         # A session-scoped DB file, so tables persist across actions. Created only
         # once the plan is accepted (a refused plan leaves nothing behind) and
@@ -610,6 +637,7 @@ class LocalProvider(BaseProvider):
             results: List[Dict[str, Any]] = []
             error_count = 0
             failed_builds: set = set()  # builds whose stage failed: their later stages do not run
+            self._written_files: set = set()  # what this run wrote: all a publish may read
             for idx, action in enumerate(norm_actions):
                 build_key = self._stage_build(action)
                 if build_key is not None and build_key in failed_builds:
@@ -630,6 +658,7 @@ class LocalProvider(BaseProvider):
                 try:
                     res = self._execute_action(idx, action)
                     results.append({"i": idx, "status": "ok", **res})
+                    self._written_files.update(os.path.abspath(p) for p in res.get("written", []))
                 except Exception as e:
                     error_count += 1
                     if build_key is not None:
@@ -707,6 +736,7 @@ class LocalProvider(BaseProvider):
             is_spark_job_build,
         )
 
+        written = contract
         contract = self._anchored(contract)
         build = get_primary_build(contract)
         if build and is_externally_run_build(build):
@@ -722,7 +752,9 @@ class LocalProvider(BaseProvider):
         from .planner import is_multi_stage_build
 
         if build and is_multi_stage_build(build):
-            return self._derive_stage_actions(contract, build, prevalidated=prevalidated)
+            return self._derive_stage_actions(
+                contract, build, prevalidated=prevalidated, identity_contract=written
+            )
 
         sql_text: Optional[str] = None
         inputs_spec: List[Any] = []
@@ -793,10 +825,12 @@ class LocalProvider(BaseProvider):
             build_output_exposes(contract, build) if build else (contract.get("exposes") or [])[:1]
         )
         output_paths: List[Any] = []
+        landed: List[Tuple[Dict[str, Any], str]] = []
         for position, expose in enumerate(exposes):
             spec = self._expose_output_spec(contract, expose, first=position == 0)
             if spec is not None:
                 output_paths.append(spec)
+                landed.append((expose, spec["path"]))
         if not exposes:
             output_paths = [{"path": "runtime/out/output.csv", "format": "csv"}]
 
@@ -844,13 +878,20 @@ class LocalProvider(BaseProvider):
         # Written here, so an Iceberg table is refused here (not before the decisions above: a
         # build another runner owns lands nothing through this provider).
         self._refuse_iceberg(exposes)
-        return [{"op": "sql", "sql": sql_text, "inputs": inputs_spec, "outputs": output_paths}]
+        action = {"op": "sql", "sql": sql_text, "inputs": inputs_spec, "outputs": output_paths}
+        return [action, *self._publish_actions(written, build or {}, landed)]
 
     def _derive_stage_actions(
-        self, contract: Dict[str, Any], build: Dict[str, Any], *, prevalidated: bool = False
+        self,
+        contract: Dict[str, Any],
+        build: Dict[str, Any],
+        *,
+        prevalidated: bool = False,
+        identity_contract: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """The actions of a ``pattern: multi-stage`` build: one SQL action per stage
-        (and per extra output of a stage), in ``dependsOn`` order.
+        (and per extra output of a stage), in ``dependsOn`` order, then one publish per
+        Iceberg expose.
 
         They run in the one ``apply`` call, so every stage reads the tables the
         stages before it created by their output names. The action that creates the
@@ -907,12 +948,18 @@ class LocalProvider(BaseProvider):
                         "build": build_key,
                     }
                 )
-        return actions
+        landed = [
+            (expose, spec["path"])
+            for expose in exposes
+            for spec in specs_for(str(get_expose_id(expose)))[:1]
+        ]
+        written = identity_contract if identity_contract is not None else contract
+        return actions + self._publish_actions(written, build, landed)
 
     @staticmethod
     def _refuse_iceberg(exposes: List[Dict[str, Any]]) -> None:
-        """Refuse an expose this provider is about to write as a plain file though it names
-        an Iceberg table (``util.binding_paths.asks_local_provider_for_iceberg``)."""
+        """Refuse an Iceberg expose this provider is about to write and cannot publish
+        (``iceberg_publish.local_refusals``): a file would stand in for the table."""
         from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
 
         from .planner import local_iceberg_plan_error
@@ -922,8 +969,26 @@ class LocalProvider(BaseProvider):
             for position, expose in enumerate(exposes)
             if asks_local_provider_for_iceberg(expose.get("binding"))
         ]
-        if found:
-            raise local_iceberg_plan_error(found)
+        refused = iceberg_publish.local_refusals([expose for _, expose in found])
+        if refused:
+            raise local_iceberg_plan_error([found[index] for index, _problem in refused])
+
+    @staticmethod
+    def _publish_actions(
+        contract: Dict[str, Any],
+        build: Dict[str, Any],
+        landed: List[Tuple[Dict[str, Any], str]],
+    ) -> List[Dict[str, Any]]:
+        """One publish per Iceberg expose of ``landed``, ``(expose, file written for it)``."""
+        from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+        from .planner import publish_action
+
+        return [
+            publish_action(expose, path, contract=contract, build=build)
+            for expose, path in landed
+            if asks_local_provider_for_iceberg(expose.get("binding"))
+        ]
 
     @staticmethod
     def _param_inputs_spec(props: Dict[str, Any]) -> List[Any]:
@@ -982,9 +1047,15 @@ class LocalProvider(BaseProvider):
         another stage, and this provider must not write a local file of that
         name (``further_outputs`` refuses a remote one).
         """
+        from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
         binding = expose.get("binding") or {}
         loc = binding.get("location") or expose.get("location") or {}
         out_path = loc.get("path")
+        # An Iceberg expose is always written, a further one with no path included:
+        # the file is what its publish reads.
+        if not out_path and asks_local_provider_for_iceberg(binding):
+            return {"path": iceberg_publish.landing_file(expose), "format": "parquet"}
         # Resolve declared output format so parquet contracts write parquet.
         fmt_raw = (binding.get("format") or expose.get("format") or "").lower()
         if out_path:
@@ -1042,6 +1113,8 @@ class LocalProvider(BaseProvider):
             return self._run_load_data_action(idx, flat)
         if op in {"copy", "materialize"}:
             return self._run_copy_action(idx, flat)
+        if op == iceberg_publish.PUBLISH_OP:
+            return self._run_publish_action(idx, flat)
         if op == "noop":
             self._log_info(
                 "local_noop", {"i": idx, "original_op": flat.get("original_op", "<unknown>")}
@@ -1051,6 +1124,101 @@ class LocalProvider(BaseProvider):
         # Unknown op => treat as NOOP; don't fail the run.
         self._log_warn("local_unknown_action", {"i": idx, "op": op or "<missing>"})
         return {"op": op or "<missing>", "skipped": True}
+
+    # --------------------------- Iceberg publish ------------------------ #
+
+    def _preflight_publishes(self, actions: List[Dict[str, Any]]) -> None:
+        """Ask the catalogue of every publish whether it would run, before any action does.
+
+        Raises:
+            LocalPlanError: ``local_iceberg_unsupported``; nothing was written.
+        """
+        publishes = [
+            {**(a.get("payload") or {}), **a}
+            for a in actions
+            if isinstance(a, dict) and self._op_name(a) == iceberg_publish.PUBLISH_OP
+        ]
+        if not publishes:
+            return
+        iceberg_publish.announce_interim_path()
+        writer = iceberg_publish.iceberg_writer()
+        for action in publishes:
+            target = iceberg_publish.PublishTarget.from_fields(action["target"])
+            try:
+                # Before connecting: a variable must not reach a host it is not paired with.
+                problem = iceberg_publish.pairing_problem(target, action.get("variables") or {})
+                if problem is not None:
+                    raise iceberg_publish.IcebergPublishError(*problem)
+                writer.preflight(target, create_only=bool(action.get("create_only")))
+            except iceberg_publish.IcebergPublishError as exc:
+                from fluid_build._errors import doc_url
+
+                from .planner import LocalPlanError
+
+                raise LocalPlanError(
+                    code="local_iceberg_unsupported",
+                    what=(
+                        f"expose {target.expose_id!r}: Iceberg table {target.fq_table} cannot "
+                        "be published; nothing was written"
+                    ),
+                    why=exc.why,
+                    fix=exc.fix,
+                    doc=doc_url(),
+                    extras={"exposeIds": [target.expose_id]},
+                ) from None
+
+    def _run_publish_action(self, idx: int, action: Dict[str, Any]) -> Dict[str, Any]:
+        """Replace the rows of one Iceberg table with the file this run wrote for it.
+
+        A file this run did not write is not published, whatever an earlier run left
+        there: the action that should have written it failed.
+        """
+        source = str(action["source"])
+        target = iceberg_publish.PublishTarget.from_fields(action["target"])
+        if os.path.abspath(source) not in getattr(self, "_written_files", set()):
+            self._log_warn("local_iceberg_publish_skipped", {"i": idx, "source": source})
+            return {
+                "op": iceberg_publish.PUBLISH_OP,
+                "table": target.fq_table,
+                "skipped": True,
+                "reason": "source_not_written",
+            }
+
+        from fluid_build.build_runners._acquisition_common import utc_now_iso
+
+        started_at = utc_now_iso()
+        identity = {**(action.get("identity") or {}), **iceberg_publish.run_id_identity()}
+        record = functools.partial(
+            iceberg_publish.write_run_record,
+            self.anchor_dir or Path.cwd(),
+            action.get("product_id"),
+            action.get("build_id"),
+            target,
+            started_at=started_at,
+            source=source,
+        )
+        try:
+            result = iceberg_publish.iceberg_writer().publish(
+                target, source, identity=identity, create_only=bool(action.get("create_only"))
+            )
+        except Exception as exc:
+            record(error=redact_secret_text(str(exc)))
+            raise
+        record(result=result)
+        rows = f"{result.rows} row" + ("" if result.rows == 1 else "s")
+        wrote = f"snapshot {result.snapshot_id}" if result.operation else "no snapshot written"
+        cprint(
+            f"Published Iceberg table {result.table} (warehouse {target.warehouse}): "
+            f"{rows}, {wrote}.",
+            markup=False,
+        )
+        return {
+            "op": iceberg_publish.PUBLISH_OP,
+            "table": result.table,
+            "snapshot_id": result.snapshot_id,
+            "rows": result.rows,
+            "operation": result.operation,
+        }
 
     # ----------------------- Load Data Action (NEW) --------------------- #
 

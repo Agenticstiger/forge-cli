@@ -487,6 +487,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`terraform.tfstate.d/`) is not moved: a run that would start an environment empty over one
   stops with `state_env_workspace_unmoved`.
 
+### Added
+
+- **`fluid apply` publishes a local Iceberg expose to an Iceberg REST catalogue.** An expose with
+  `platform: local` and `format: iceberg` whose `location.catalog` is `rest`, `lakekeeper`,
+  `polaris` or `unity`, with `location.uri`, `warehouse`, `database` and `table`, was refused. It
+  is now written: the engine lands the rows as a Parquet file and then replaces the table's rows
+  with it. Install the `[iceberg]` extra: `pip install "data-product-forge[iceberg]"`.
+  - **The table is `<location.database>.<location.table>`.** `location.schema` is no part of the
+    name: a binding with `database: iceberg`, `schema: library` and `table: loans` writes
+    `iceberg.loans`.
+  - **Rows land by column name** with the declared types and nullability. A conversion that would
+    change a value (an integer read as a timestamp or a boolean, bytes read as text, a double
+    beyond a float's range) is refused, naming the column.
+  - **One snapshot per run.** The first run creates the namespace and the table from
+    `contract.schema`; each later run records one `overwrite` snapshot. The table properties, the
+    snapshot summary and a run record under `.fluid/runs/` name the product, the build, the
+    contract digest and the run. `fluid apply --mode create-only` refuses an existing table.
+  - **An interim write path.** A publish prints, once: `Iceberg: interim write path through
+    PyIceberg. fluid moves to DuckDB's native Iceberg writer once a released DuckDB can replace a
+    table in one commit.`
+  - **Still refused, by `validate`, `plan` and `apply`, or before anything is written:** a
+    catalogue that needs credentials (none is sent, and a variable named like one is not
+    rendered into the binding), remote request signing, storage other than S3 or S3-compatible,
+    partitioning, a change to an existing table's schema, `policy.privacy.masking`, a
+    `location.path` that is a URI, a catalogue host that is not allowed (a name other than
+    `localhost` is listed in `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST`), and a missing extra.
+    forge takes only storage settings from the catalogue server.
+  - **A variable that leaves this machine needs your pairing.** When the catalogue is not on
+    loopback, each `{{ env.NAME }}` in the binding or in any build of the contract needs a
+    `NAME@host` entry in `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST`, unless the catalogue's host
+    itself comes from a variable you set (not a project `.env`).
+  - **`fluid verify` and `fluid test` read the landed Parquet file**, not the table, and `verify`
+    says so in its result. Each fails when the last publish of that table failed or sent another
+    file; `verify` also fails when no publish is recorded beside the contract.
+  - **Upgrade note.** The local engine now lands an Iceberg expose as Parquet, with a `.parquet`
+    suffix, where the file rule gave CSV for any format other than Parquet. A build that reads
+    such an expose through `consumes[]` reads that Parquet file, and `fluid publish` reports that
+    `.parquet` path as the expose's location.
+
 ### Upgrade notes
 
 - **Install `flux-stats` 0.16 or later with forge.** The `[profile]` extra now asks for

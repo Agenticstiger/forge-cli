@@ -1068,6 +1068,61 @@ def _object_error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text[:300]}"
 
 
+def _unpublished_table(
+    expose_config: Dict[str, Any], anchor_dir: Optional[Path]
+) -> Optional[Dict[str, Any]]:
+    """The failure of an Iceberg expose whose landed file is not what the table holds
+    (its last publish failed, or sent another file, or none is recorded), else ``None``."""
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    if not asks_local_provider_for_iceberg(expose_config.get("binding")):
+        return None
+    from fluid_build.providers.local.iceberg_publish import landing_file, publish_state
+    from fluid_build.util.binding_paths import resolve_binding_path
+
+    source = str(resolve_binding_path(landing_file(expose_config), anchor_dir))
+    if not Path(source).is_file():
+        return None  # the file check says it is missing
+    state = publish_state(expose_config, anchor_dir or Path.cwd(), source)
+    if state is None:
+        return None
+    return {
+        "status": "error",
+        "error": f"{state[1]}. Run fluid apply, then verify again.",
+        "exists": False,
+    }
+
+
+def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> str:
+    """Why a local Iceberg expose this provider writes cannot be published, else ``""``."""
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    if not asks_local_provider_for_iceberg(expose_config.get("binding")):
+        return ""
+    from fluid_build.providers.local.iceberg_publish import local_refusal
+    from fluid_build.providers.local.planner import local_iceberg_exposes
+
+    if not any(expose_config is e for _, e in local_iceberg_exposes(contract)):
+        return ""
+    refusal = local_refusal(expose_config)
+    return f"{refusal[0]} {refusal[1]}" if refusal else ""
+
+
+def _published_locally(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> bool:
+    """Whether the local engine lands this Iceberg expose and publishes it, so that the
+    landed file is what there is to check here. One it cannot publish stays unchecked:
+    a file left at its path says nothing about the table."""
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    if not asks_local_provider_for_iceberg(expose_config.get("binding")):
+        return False
+    from fluid_build.providers.local.iceberg_publish import local_refusal
+    from fluid_build.providers.local.planner import local_iceberg_exposes
+
+    written = any(expose_config is e for _, e in local_iceberg_exposes(contract))
+    return written and local_refusal(expose_config) is None
+
+
 def _verify_local_file(
     expose_name: str,
     expose_config: Dict[str, Any],
@@ -1096,13 +1151,25 @@ def _verify_local_file(
     contract. That is what lets ``--strict`` fail on the one-column
     placeholder an ``amend`` apply lands, which it used to downgrade.
     """
-    from fluid_build.util.binding_paths import resolve_binding_path
+    from fluid_build.util.binding_paths import (
+        asks_local_provider_for_iceberg,
+        local_provider_landing,
+        resolve_binding_path,
+    )
 
     # Resolve the file path from binding.location.path or location.path.
     binding = expose_config.get("binding") or {}
     loc = binding.get("location") or expose_config.get("location") or {}
     file_path_str = loc.get("path") or expose_config.get("path") or ""
+    # A local Iceberg expose: what can be read here is the Parquet file its publish sent.
+    iceberg = asks_local_provider_for_iceberg(binding)
+    if iceberg and not file_path_str:
+        from fluid_build.providers.local.iceberg_publish import landing_file
+
+        file_path_str = landing_file(expose_config)
     file_path_str = resolve_binding_path(file_path_str, anchor_dir)
+    if iceberg and file_path_str:
+        file_path_str = local_provider_landing(file_path_str, binding.get("format"))[0]
 
     if not file_path_str:
         return {
@@ -1164,7 +1231,16 @@ def _verify_local_file(
         else "mismatch"
     )
 
+    note = (
+        {
+            "note": "an Iceberg expose: this is the Parquet file published into the table, "
+            "and the Iceberg table itself is not read"
+        }
+        if iceberg
+        else {}
+    )
     return {
+        **note,
         "kind": "local_file",
         "status": overall_status,
         "exists": True,
@@ -1382,6 +1458,8 @@ def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     )
     cprint(f"   📁 File: {result.get('path', '?')} ({result.get('format', '?')})")
     cprint(f"   📊 Rows: {int(result.get('row_count') or 0):,}")
+    if result.get("note"):
+        cprint(f"   ℹ️  {result['note']}", markup=False)
 
     cprint("\n   🔍 Dimension 1: Schema Structure")
     actual_count = structure.get("actual_count", 0)
@@ -2169,12 +2247,18 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     "the bucket the binding names, not on this machine"
                 ),
             }
-        elif format_type in {"csv", "parquet", "pq", "local", ""}:
+        elif reason := _unpublishable_reason(contract, expose_config):
+            results[expose_name] = {"status": "unsupported", "error": reason}
+        elif format_type in {"csv", "parquet", "pq", "local", ""} or _published_locally(
+            contract, expose_config
+        ):
             # Bug A4-1: verify local csv/parquet output files using duckdb.
             # Mirrors what BigQuery/Snowflake branches do: report row count,
             # column presence, and basic readability without requiring cloud
             # credentials.
-            results[expose_name] = _verify_local_file(
+            results[expose_name] = _unpublished_table(
+                expose_config, anchor_dir
+            ) or _verify_local_file(
                 expose_name=expose_name,
                 expose_config=expose_config,
                 format_type=format_type,
