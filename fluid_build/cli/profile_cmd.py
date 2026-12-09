@@ -659,11 +659,21 @@ def _refuse_consumer(
     return who if clearance.declares_clearance(who) else None
 
 
-def _report_consumer(say: Any, who: Any, release: Any) -> None:
+def _held_tier(result: Any, release: Any) -> str:
+    """The tier the written profile holds: its own ``confidentiality.tier``, which names
+    ``distorted`` when a full release perturbed a sum, else the release's, else full."""
+    block = (getattr(result, "document", None) or {}).get("confidentiality")
+    held = block.get("tier") if isinstance(block, dict) else None
+    if isinstance(held, list) and held and all(isinstance(each, str) for each in held):
+        return _tier_names(tuple(held))
+    return _tier_names(release.tiers if release is not None else None)
+
+
+def _report_consumer(say: Any, who: Any, release: Any, result: Any = None) -> None:
     say(
         f"Served to the consumer {who.name} ({who.audience or 'internal'}"
         + (f", cleared {who.clearance}" if who.clearance else "")
-        + f") at tier {_tier_names(release.tiers if release is not None else None)}.",
+        + f") at tier {_held_tier(result, release)}.",
         soft_wrap=True,
     )
 
@@ -870,7 +880,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
     if who is not None:
-        _report_consumer(cprint_literal, who, release)
+        _report_consumer(cprint_literal, who, release, result)
     _report_review(cprint_literal, review_out)
     _report_timings(cprint_literal, result, timings)
     return 0

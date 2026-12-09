@@ -276,8 +276,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check is made at the stricter of `--tier` and the profile request's tier (full when neither names
   one; a private release counts as full), before any record is read and before anything is
   written. A refusal names the consumer, the expose, the classification and the tiers that
-  would be served; no tier is picked for the caller. The report names the consumer and its
-  audience. Without the flag, and for a consumer that states neither field, the bytes are what
+  would be served; no tier is picked for the caller. The report names the consumer, its
+  audience and the tier the written profile holds (`distorted` when a full release perturbed a
+  sum, whatever tier was asked). Without the flag, and for a consumer that states neither field, the bytes are what
   they were.
 - **`fluid mcp output-port serve --consumer NAME` refuses to start above the consumer's
   clearance.** Rows an MCP client reads are full fidelity, so the expose is checked at the full
