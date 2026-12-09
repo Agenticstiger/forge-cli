@@ -17,6 +17,7 @@ so PyIceberg and PyArrow are loaded by ``_iceberg_pyiceberg`` when a publish run
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import importlib.util
 import ipaddress
@@ -139,15 +140,10 @@ def iceberg_writer() -> Any:
     return PyIcebergWriter()
 
 
-_notice_printed = False
-
-
+@functools.lru_cache(maxsize=1)
 def announce_interim_path() -> None:
-    """Print :data:`INTERIM_NOTICE`, once per process."""
-    global _notice_printed
-    if not _notice_printed:
-        _notice_printed = True
-        cprint(INTERIM_NOTICE, markup=False)
+    """Print :data:`INTERIM_NOTICE`, once per process (``cache_clear`` resets it)."""
+    cprint(INTERIM_NOTICE, markup=False)
 
 
 def write_run_record(

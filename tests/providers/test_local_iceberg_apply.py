@@ -103,7 +103,7 @@ def _project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dotenv_store, "_PROJECT_EXPORTS", {})
     monkeypatch.setattr(dotenv_store, "_PROJECT_VALUES", {})
     # the notice prints once per process: each test starts as a new one
-    monkeypatch.setattr(publish_mod, "_notice_printed", False, raising=False)
+    publish_mod.announce_interim_path.cache_clear()
 
 
 class _Catalogue:
@@ -355,7 +355,8 @@ def test_rows_the_table_cannot_take_fail_the_apply(
 
     assert code != 0, output
     assert "is required but has 1 null values" in output
-    assert catalogue.open().list_namespaces() == []
+    namespaces = catalogue.open().list_namespaces()
+    assert namespaces == []
 
 
 def test_a_build_that_fails_publishes_nothing(cli: _Out, catalogue: _Catalogue) -> None:
@@ -391,7 +392,8 @@ def test_a_publish_whose_source_was_not_written_is_skipped(
     (entry,) = result["results"]
     assert entry["skipped"] is True and entry["reason"] == "source_not_written"
     assert result["applied"] == 0
-    assert catalogue.open().list_namespaces() == []
+    namespaces = catalogue.open().list_namespaces()
+    assert namespaces == []
 
 
 def test_a_multi_stage_build_publishes(cli: _Out, catalogue: _Catalogue) -> None:
