@@ -348,7 +348,9 @@ def test_an_outside_upstream_directory_is_not_looked_at(tmp_path):
     assert uri() == absent and "*" not in absent
 
 
-def test_a_consumed_path_that_opens_outside_the_workspace_is_refused(tmp_path):
+def test_a_consumed_path_is_confined_as_the_file_system_resolves_it(tmp_path):
+    """A ``..`` after a link goes up from where the link leads: the refusal is forge's own
+    check of the declared path (its message reaches the printed error), not the engine's."""
     root = _workspace(tmp_path / "ws")
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "child").mkdir(parents=True)
@@ -360,7 +362,13 @@ def test_a_consumed_path_that_opens_outside_the_workspace_is_refused(tmp_path):
     _bronze(root, {"platform": "local", "format": "parquet", "location": location})
     contract = _silver(root)
 
-    assert _run(root, contract) != 0
+    printed: List[str] = []
+    with patch(
+        "fluid_build.build_runners.base.cprint",
+        side_effect=lambda *a, **_k: printed.append(" ".join(str(x) for x in a)),
+    ):
+        assert _run(root, contract) != 0
+    assert any("resolves outside the directories it may read and write" in p for p in printed)
     assert not (_silver_dir(root) / "out" / "subscription_status_summary.parquet").exists()
 
 
