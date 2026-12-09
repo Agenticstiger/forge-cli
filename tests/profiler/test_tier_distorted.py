@@ -1007,7 +1007,7 @@ def test_the_review_file_holds_no_byte_of_the_profile_and_the_profile_none_of_th
     for entry in review["distances"]:
         distance = Fraction(entry["relativeDistance"])
         assert entry["relativeDistance"] not in profile
-        assert f"{1 + distance:.6f}" not in profile
+        assert f"{float(1 + distance):.6f}" not in profile
 
 
 def test_a_distorted_profile_holds_no_factor_and_the_secret_is_never_written(workspace, capsys):
