@@ -307,9 +307,10 @@ class ValidationResultHistory:
         """
         if not self.history_file.exists():
             return {"drift_detected": False, "message": "No historical data"}
-        # The records are masked when written (record_validation), so the keys are asked
-        # for masked alike; a name the redactor changes would otherwise never match.
-        contract_path, resource_name = mask_stored(contract_path), mask_stored(resource_name)
+        # The records are masked when written (record_validation), so the keys are masked as
+        # the record's own fields are: under the same names, a plain identifier stays as it is.
+        keys = mask_stored({"contract": contract_path, "resource": resource_name})
+        contract_path, resource_name = keys["contract"], keys["resource"]
 
         # Find relevant validations
         relevant_validations = []

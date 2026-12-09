@@ -30,6 +30,8 @@ pytestmark = pytest.mark.unit
 PASSWORD = "Zq7wvNk3pLm9"  # pragma: allowlist secret
 URL = "postgresql://gym:" + PASSWORD + "@db.gym.example/members"
 MASKED = "postgresql://gym:***REDACTED***@db.gym.example/members"
+#: A name that a token pattern rewrites, and that a report is joined on.
+_BSA = "BSA_suspicious_activity"
 
 
 def _contract() -> Dict[str, Any]:
@@ -261,6 +263,25 @@ def test_drift_finds_the_history_of_a_resource_whose_name_is_masked(tmp_path: Pa
     )
 
 
+def test_drift_finds_the_history_of_a_resource_a_token_pattern_would_rewrite(
+    tmp_path: Path,
+) -> None:
+    from fluid_build.providers.validation_cache import ValidationResultHistory
+    from fluid_build.providers.validation_provider import ValidationResult
+
+    history = ValidationResultHistory(history_dir=tmp_path)
+    for _ in range(3):
+        history.record_validation(
+            "contract.fluid.yaml",
+            ValidationResult(resource_name=_BSA, success=True, issues=[]),
+            "local",
+        )
+
+    found = history.detect_drift("contract.fluid.yaml", _BSA)
+
+    assert found["message"] != "Insufficient historical data"
+
+
 #: Names a provider-token pattern reads as a key, which a schema-valid id may well be.
 _TOKEN_LIKE = ("gold.aml.BSA_suspicious_activity_reports", "sk-demand_forecast_v2_weekly_totals")
 
@@ -289,9 +310,6 @@ def test_a_token_shaped_identifier_is_kept_where_it_is_joined_on() -> None:
     assert rows[0]["table_name"] == "gym.gold.members" and rows[0]["product_version"] == "2.0.0"
     # A URL under the same name is not a plain identifier, and is masked.
     assert mask_stored({"id": URL, "name": "Gym " + URL}) == {"id": MASKED, "name": "Gym " + MASKED}
-
-
-_BSA = "BSA_suspicious_activity"
 
 
 def test_a_diff_report_names_an_expose_the_same_way_in_every_field(tmp_path: Path) -> None:
