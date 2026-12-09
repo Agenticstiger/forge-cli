@@ -428,10 +428,12 @@ def test_a_domain_that_cannot_be_read_is_each_rules_result_not_a_stop(ws: Worksp
     issues = LocalValidationProvider(config).run_quality_checks(spec, rules)
 
     # each rule reports for itself, the one that cannot be read and the one beside it
-    assert [i.message.split(":")[0] for i in issues] == [
+    assert [i.message.split(" (")[0].split(":")[0] for i in issues] == [
         "Error executing rule 'branch_ref'",
-        "Error executing rule 'loan_present'",
+        "Rule 'loan_present' was not executed",
     ]
+    # the engine's own text (it names a column) is never printed
+    assert "Binder Error" not in issues[1].message and "BinderException" in issues[1].message
 
 
 def test_a_symlink_leading_out_of_the_workspace_is_never_read(

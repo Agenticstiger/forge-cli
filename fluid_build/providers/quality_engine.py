@@ -627,7 +627,7 @@ def _pattern_mismatch(col: str, pattern: str, dialect: str) -> str:
         return f"REGEXP_INSTR({col}, {literal}) = 0"
     if name in ("ansi", "duckdb"):
         return f"NOT regexp_matches({col}, {literal})"
-    raise ValueError(f"no regular-expression test for SQL dialect {dialect!r}")
+    raise RuleNotRunnable(f"no regular-expression test for SQL dialect {dialect!r}")
 
 
 def _range_violation(col: str, bounds: Tuple[Tuple[str, float], ...]) -> str:
@@ -709,7 +709,7 @@ _NEGATED_OPERATORS = {
 def _compare(actual, threshold, operator: str) -> bool:
     fn = _OPERATORS.get(operator)
     if fn is None:
-        raise ValueError(f"Unsupported operator: {operator!r}")
+        raise RuleNotRunnable(f"Unsupported operator: {operator!r}")
     try:
         return fn(float(actual), float(threshold))
     except (TypeError, ValueError):
@@ -839,6 +839,67 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
     return None
 
 
+#: The engine's name in a message.
+ENGINE_NAMES: Dict[str, str] = {
+    "ansi": "duckdb",
+    "duckdb": "duckdb",
+    "bigquery": "bigquery",
+    "databricks": "databricks",
+    "snowflake": "snowflake",
+}
+
+
+class QueryTimeout(Exception):
+    """A statement that ran past its deadline (``seconds``) and was stopped."""
+
+    def __init__(self, seconds: float = 0.0) -> None:
+        super().__init__(f"stopped after {seconds:g} seconds")
+        self.seconds = seconds
+
+
+def engine_failure(rule_id: str, engine: str, exc: BaseException, hint: str = "") -> str:
+    """The message for a rule whose query the engine refused or failed.
+
+    It names the rule, the engine and the error's class, and a ``hint`` made from the parsed rule
+    (functions and columns it uses). It never repeats the engine's own text: a warehouse error
+    quotes the value it choked on, and a data value must not reach a report or a log.
+    """
+    tail = f" {hint}" if hint else ""
+    if isinstance(exc, QueryTimeout):
+        tail = f" It was stopped after {exc.seconds:g} seconds.{tail}"
+    return (
+        f"Rule '{rule_id}' was not executed: the {engine} engine failed ({type(exc).__name__})."
+        f"{tail} The engine's own error text is not shown because it can quote data values; "
+        "run the rule's condition by hand to read it."
+    )
+
+
+class RuleNotRunnable(ValueError):
+    """A rule forge itself cannot write SQL for. Its text is forge's own (it may name contract
+    text, never a data value), so a report may show it."""
+
+
+class _EngineError(Exception):
+    """An exception the engine (``execute_fn``) raised, kept apart from forge's own so a report
+    can name its class and never its text."""
+
+    def __init__(self, original: BaseException) -> None:
+        super().__init__(type(original).__name__)
+        self.original = original
+
+
+def _engine_call(execute_fn):
+    """``execute_fn`` with its exceptions wrapped as :class:`_EngineError`."""
+
+    def call(sql):
+        try:
+            return execute_fn(sql)
+        except Exception as exc:  # noqa: BLE001 - re-raised wrapped, classified by its caller
+            raise _EngineError(exc) from None
+
+    return call
+
+
 # ------------------------------------------------------------------
 # Public API
 # ------------------------------------------------------------------
@@ -880,6 +941,7 @@ def execute_quality_checks(
     list[QualityCheckResult]
     """
     results: List[QualityCheckResult] = []
+    execute_fn = _engine_call(execute_fn)
 
     for rule in rules:
         rule_id = rule.get("id", "unnamed")
@@ -929,7 +991,19 @@ def execute_quality_checks(
                     dialect=dialect,
                 )
             results.append(result)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - reported by class, never by the engine's text
+            if isinstance(e, _EngineError):
+                message = engine_failure(rule_id, ENGINE_NAMES.get(dialect, dialect), e.original)
+            elif isinstance(e, RuleNotRunnable):
+                message = f"Error executing rule '{rule_id}': {e}"
+            else:
+                # Forge's own failure over the rows it read: the exception text can hold a data
+                # value, so only its class is shown.
+                message = (
+                    f"Error executing rule '{rule_id}' ({type(e).__name__}): the rule could "
+                    "not be evaluated, and the exception text is not shown because it can "
+                    "quote data values."
+                )
             results.append(
                 QualityCheckResult(
                     rule_id=rule_id,
@@ -937,7 +1011,9 @@ def execute_quality_checks(
                     selector=selector,
                     passed=False,
                     severity=severity,
-                    message=f"Error executing rule '{rule_id}': {e}",
+                    message=message,
+                    expected="a rule the engine can evaluate",
+                    actual="not executed",
                 )
             )
 

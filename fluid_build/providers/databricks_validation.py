@@ -358,11 +358,10 @@ class DatabricksValidationProvider(ValidationProvider):
             try:
                 self._references[key] = self._find_reference(product_id, column, prefer_catalog)
             except Exception as exc:  # noqa: BLE001 - one failed lookup, said once per rule
-                from fluid_build.providers.databricks.statements import scrub
-
+                # The warehouse's own text can quote a value, so only the class is kept.
                 self._references[key] = LookupError(
                     f"the lookup of the table tagged {PRODUCT_TAG}={product_id} failed "
-                    f"({type(exc).__name__}: {scrub(exc)})"
+                    f"({type(exc).__name__}); the warehouse's own error text is not shown"
                 )
         found = self._references[key]
         if isinstance(found, LookupError):

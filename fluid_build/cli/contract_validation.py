@@ -851,12 +851,14 @@ class ContractValidator:
             else:
                 results = None
                 issues = self.validation_provider.run_quality_checks(expose, rules)
-        except Exception as exc:
-            LOG.warning("Quality check execution failed for %s: %s", expose_id, exc)
+        except Exception as exc:  # noqa: BLE001 - reported by class, never by the engine's text
+            # A warehouse's error text can quote a data value, so only its class is kept.
+            LOG.warning("Quality check execution failed for %s (%s)", expose_id, type(exc).__name__)
             self.report.add_issue(
                 "error",
                 "quality",
-                f"Quality check execution failed: {exc}",
+                f"Quality check execution failed ({type(exc).__name__}); the engine's own error "
+                "text is not shown because it can quote data values",
                 f"{path_prefix}.dq",
                 suggestion="Check provider credentials, the bound table, and the DQ rule syntax",
             )
