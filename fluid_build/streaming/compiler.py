@@ -832,6 +832,7 @@ class SessionTarget:
             "jobName": f"{prefix}:{digest[:16]}",
             "jobNamePrefix": prefix,
             "settings": [list(pair) for pair in settings],
+            "targetTable": neutral.target_name,
         }
         if session.get("auth"):
             extra["tokenEnv"] = session["auth"]["tokenEnv"]

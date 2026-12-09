@@ -35,6 +35,9 @@ class FakeGateway:
         #: What STOP JOB ... WITH SAVEPOINT gives back; None is a stop with no savepoint row.
         self.savepoint_path: str | None = "s3://flink-state/savepoints/savepoint-1"
         self.stopped: list[str] = []
+        #: What DESCRIBE returns: (name, type, null) per column, as Flink 1.20 prints them.
+        self.describe_rows: list[tuple[str, str, bool]] = []
+        self.flink_ready = True
         #: Extra jobs an INSERT leaves behind, as another apply racing this one would.
         self.racing_jobs: list[dict[str, str]] = []
         self._operations: dict[str, dict] = {}
@@ -120,6 +123,11 @@ class FakeGateway:
             self.stopped.append(job_id)
             rows = [[self.savepoint_path]] if self.savepoint_path else []
             return {"columns": ["savepoint path"], "rows": rows}
+        if upper.startswith("DESCRIBE"):
+            return {
+                "columns": ["name", "type", "null", "key", "extras", "watermark"],
+                "rows": [[n, t, null, None, None, None] for n, t, null in self.describe_rows],
+            }
         if upper.startswith("SHOW JOBS"):
             return {
                 "columns": ["job id", "job name", "status", "start time"],

@@ -16,6 +16,7 @@ from fluid_build.cli import build_parser
 from fluid_build.streaming.compiler import compile_contract
 from fluid_build.streaming.policy import GATEWAY_ALLOWLIST_ENV, FlinkPolicyError
 from fluid_build.streaming.runtime import StreamingError, reconcile
+from fluid_build.streaming.target_schema import physical_sql
 
 from .fake_gateway import FakeGateway
 from .test_session_target import to_session
@@ -34,7 +35,16 @@ def session(contract, gateway):
     """The example as a session build whose gateway is the fake one (loopback: no entry)."""
     to_session(contract)
     contract["builds"][0]["properties"]["parameters"]["flink"]["session"]["gateway"] = gateway.url
+    gateway.describe_rows = table_rows(contract)
     return contract
+
+
+def table_rows(contract):
+    """The table the contract describes, as DESCRIBE prints it once Iceberg has stored it."""
+    (artifact,) = compile_contract(contract)
+    return [
+        (name, physical_sql(dtype), not dtype.required) for name, dtype in artifact.target_fields
+    ]
 
 
 def _apply(contract, tmp_path, **kwargs):
@@ -52,9 +62,12 @@ def test_a_new_build_is_submitted_in_one_session_in_order(session, gateway, tmp_
     (artifact,) = compile_contract(session)
     assert result["status"] == "running" and result["digest"] == artifact.digest
     submitted = [s for s in gateway.statements if s != "SHOW JOBS"]
-    assert submitted[0] == f"SET 'pipeline.name' = '{artifact.extra['jobName']}'"
-    assert tuple(submitted[1:]) == artifact.statements
-    assert submitted[-1].startswith("INSERT INTO")
+    *setup, insert = artifact.statements
+    # The session sets up, reads the target table, then names the job and submits.
+    assert submitted[: len(setup)] == setup
+    assert submitted[len(setup)] == f"DESCRIBE {artifact.extra['targetTable']}"
+    assert submitted[len(setup) + 1] == f"SET 'pipeline.name' = '{artifact.extra['jobName']}'"
+    assert submitted[-1] == insert
     assert len(gateway.calls("POST", "/sessions")) == len(gateway.statements) + 1
     assert gateway.closed and not gateway.sessions  # closed, and only the one opened
     assert [j["name"] for j in gateway.jobs] == [artifact.extra["jobName"]]
@@ -127,6 +140,7 @@ def test_the_restore_key_is_the_one_of_the_clusters_flink(session, tmp_path, fli
     with FakeGateway(flink=flink) as gateway:
         managed = session["builds"][0]["properties"]["parameters"]["flink"]
         managed["session"]["gateway"] = gateway.url
+        gateway.describe_rows = table_rows(session)
         _old_job(session, gateway)
         _apply(session, tmp_path)
         (new,) = [j for j in gateway.jobs if j["status"] == "RUNNING"]

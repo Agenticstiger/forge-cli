@@ -30,6 +30,7 @@ from fluid_build.streaming.policy import (
     refuse_unless_source_hosts_allowed,
 )
 from fluid_build.streaming.runtime import StreamingError, _catalog_uri
+from fluid_build.streaming.target_schema import DESCRIBE_VERSIONS, describe_message, differences
 
 #: A job in any of these states is over; every other state is a job that holds the table.
 _OVER = {"FINISHED", "CANCELED", "FAILED"}
@@ -254,6 +255,9 @@ def _submit_one(
                             "digest": artifact.digest,
                             "jobId": job.get("job id"),
                         }
+                    # The table is read before the old job is stopped: a table the plan
+                    # cannot write to must leave the running job alone.
+                    _prepare(client, handle, artifact)
                     # Checked before anything is stopped: an untested Flink is refused with
                     # the old job still running.
                     key = _restore_key(client)
@@ -271,6 +275,7 @@ def _submit_one(
                     )
                     restore = (key, path)
                 else:
+                    _prepare(client, handle, artifact)
                     pending = _pending_savepoint(store, product, artifact.build_id)
                     if pending is not None:
                         restore = (_restore_key(client), pending)
@@ -298,15 +303,49 @@ def _submit_one(
     }
 
 
+def _is_insert(statement: str) -> bool:
+    return statement.lstrip().upper().startswith("INSERT ")
+
+
+def _prepare(client: GatewayClient, handle: str, artifact: FlinkArtifacts) -> None:
+    """Run the setup statements, then refuse a target table the plan cannot write to.
+
+    The operator's runner does the same before its INSERT, so a session build is no easier
+    on a table that drifted. A cluster whose ``DESCRIBE`` was not read is refused: an
+    unchecked submit is never the fallback.
+    """
+    version = client.flink_version()
+    if version not in DESCRIBE_VERSIONS:
+        raise StreamingError(
+            f"The cluster runs Flink {version[0]}.{version[1]}; the target table is checked "
+            "with DESCRIBE, which was read on "
+            f"{', '.join(f'{a}.{b}' for a, b in sorted(DESCRIBE_VERSIONS))} only, so the build "
+            "is not submitted"
+        )
+    for statement in artifact.statements:
+        if not _is_insert(statement):
+            client.execute(handle, statement)
+    target = artifact.extra["targetTable"]
+    rows = client.rows(handle, f"DESCRIBE {target}")
+    try:
+        found = differences(artifact.target_fields, rows)
+    except ValueError as exc:
+        raise StreamingError(
+            f"The target table {target} could not be checked: {exc}. No job was started"
+        ) from None
+    if found:
+        raise StreamingError(describe_message(target, found))
+
+
 def _submit_statements(
     client: GatewayClient,
     handle: str,
     artifact: FlinkArtifacts,
     restore: Optional[tuple[str, str]] = None,
 ) -> str:
-    """The job's name, settings and restore point, then its statements, in the one session.
+    """The job's name, settings and restore point, then its INSERTs, in the one session.
 
-    Returns the INSERT's job id.
+    ``_prepare`` has run the setup statements in it. Returns the INSERT's job id.
     """
     client.execute(handle, f"SET {_quote('pipeline.name')} = {_quote(artifact.extra['jobName'])}")
     for key, value in artifact.settings:
@@ -315,6 +354,8 @@ def _submit_statements(
         client.execute(handle, f"SET {_quote(restore[0])} = {_quote(restore[1])}")
     job_id: Optional[str] = None
     for statement in artifact.statements:
+        if not _is_insert(statement):
+            continue
         result = client.execute(handle, statement)
         if result.job_id:
             job_id = result.job_id
