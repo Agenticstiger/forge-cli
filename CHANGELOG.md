@@ -389,6 +389,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     such an expose through `consumes[]` reads that Parquet file, and `fluid publish` reports that
     `.parquet` path as the expose's location.
 
+### Fixed
+
+- **A refused local Iceberg binding says what the publish lacks.** Each refusal opens with what is
+  missing for the publish, a catalogue that asks for credentials gets a fix line, and the
+  unknown-commit refusal reads as two sentences. `fluid verify` names the table of a local Iceberg
+  expose as `namespace.table`, or says `no table`, and says what it checks on an object-store
+  output (column names, row count and masked-value shapes) instead of "not checked for local
+  files".
+
 ### Security
 
 - **`fluid test` and `fluid contract-validation` mask the password of a URL, as `validate` does.**
@@ -432,18 +441,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `release.json` is up the refusal says a reader can take the release as published.
 - **Paths built under a folder are confined as the file system resolves them.** Each command checks
   the path with every link followed and opens the path it checked: `fluid scaffold-composer` (the
-  DAG under `--out-dir`), `fluid scaffold-ide` (a project's config folders and instruction files,
-  all checked before anything is written; refused with `scaffold_ide_path_links_outside_project`),
+  DAG under `--out-dir`), `fluid scaffold-ide` (a project's config folders, instruction files and
+  skills: every path a target writes is checked before the first write, and a refusal leaves the
+  project as it was; the catalog event is `scaffold_ide_path_links_outside_project`),
   `fluid generate dbt-tests` (the macro folder `dbt_project.yml` names; a `--macros-dir` is used as
-  given), `fluid validate-artifacts` (a MANIFEST name that is absolute, holds `..` or leads out of
-  the folder is reported as `MANIFEST-PATH-OUTSIDE` and is not opened), the local provider's `copy`
-  action (its source and destination are confined as any declared location is, before anything is
-  made) and `fluid verify` (a declared local output is read only inside the contract's directory,
-  its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`, and a path that is not inside them reads the same
+  given), `fluid validate-artifacts` (a MANIFEST name that is absolute, or that leads out of the
+  folder through `..` or a link, is reported as `MANIFEST-PATH-OUTSIDE` and is not opened), the
+  local provider's `copy` action (its source and destination are confined as any declared location
+  is, before anything is made) and `fluid verify` (a declared local output is read only where the
+  local provider may write it: the contract's directory unless it is `$HOME`, a temp directory or
+  `/`, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`; a path that is not inside them reads the same
   whether it exists or not).
-  - **Upgrade note.** A project that keeps a config folder (`.claude`, `.kiro`, `.cursor`,
-    `.clinerules`, `.agents`) as a link to a folder elsewhere needs the real folder, and a contract
-    whose local output is not inside its directory or workspace needs that directory in
+  - **Upgrade note.** A project that keeps one of the config entries `fluid scaffold-ide` writes
+    (`.claude`, `.kiro`, `.cursor`, `.cline`, `.clinerules`, `.agents`, `.mcp.json`, `mcp.json`,
+    `CLAUDE.md`, `AGENTS.md`) as a link to something elsewhere needs the real folder or file, and a
+    contract whose local output is not inside its directory or workspace needs that directory in
     `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that wrote the file did.
 
 ## [0.46.0] — 2026-12-08
