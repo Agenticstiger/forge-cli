@@ -10,7 +10,7 @@ build's own SQL treats it. The apply therefore checks the outcome: each masked c
 file it is about to put in place must have the shape its strategy produces (the shape
 ``fluid verify`` checks), and nothing is put in place otherwise. A strategy with no value shape
 (a distortion, ``k_anonymity``) is refused outright. Validate and plan say what the apply will
-check, as a warning. An acquisition build on DuckDB masks at landing and is left alone.
+check, as a note. An acquisition build on DuckDB masks at landing and is left alone.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import pytest
 import yaml
 
 from fluid_build.cli._common import CLIError
-from fluid_build.iac.iceberg_validation import validate_iceberg_bindings
+from fluid_build.iac.iceberg_validation import local_masking_findings
 from fluid_build.providers.local.local import LocalProvider
 from fluid_build.providers.local.planner import LocalPlanError, plan_actions
 
@@ -160,26 +160,28 @@ def _raised(call: Any) -> LocalPlanError:
     return raised.value
 
 
-# ── validate and plan: a warning for what the apply checks ──────────────────
+# ── validate and plan: a note for what the apply checks ────────────────────
 
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("builder", BUILDERS.values(), ids=list(BUILDERS))
-def test_validate_warns_that_the_apply_checks_the_masked_column(
+def test_validate_notes_that_the_apply_checks_the_masked_column(
     builder: Any, fmt: str, strategy: str
 ) -> None:
     contract = _contract(builder(PLAIN_SQL), fmt=fmt, strategy=strategy)
 
-    errors, warnings = validate_iceberg_bindings(contract)
+    errors, notes = local_masking_findings(contract)
 
     assert errors == []
-    assert len(warnings) == 1, warnings
-    assert warnings[0].startswith("exposes[0].policy.privacy.masking:")
-    assert "'members'" in warnings[0] and f"email ({strategy})" in warnings[0]
-    assert "local apply checks" in warnings[0] and "refuses" in warnings[0]
-    assert "acquisition build on DuckDB, which masks at landing" in warnings[0]
-    assert "Treat the column in the build's SQL" in warnings[0]
+    assert len(notes) == 1, notes
+    assert notes[0].startswith("exposes[0].policy.privacy.masking:")
+    assert "'members'" in notes[0] and f"email ({strategy})" in notes[0]
+    assert "local apply checks" in notes[0] and "refuses" in notes[0]
+    assert "acquisition build on DuckDB, which masks at landing" in notes[0]
+    assert "Treat the column in the build's SQL" in notes[0]
+    # The check shows the shape of the values and not how they were made.
+    assert "shows its shape and not how it was made" in notes[0]
 
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
@@ -199,7 +201,7 @@ def test_a_strategy_with_no_value_shape_is_an_error_everywhere(
         {"column": "email", "strategy": strategy}
     ]
 
-    errors, _warnings = validate_iceberg_bindings(contract)
+    errors, _notes = local_masking_findings(contract)
     assert len(errors) == 1 and errors[0].startswith("exposes[0].policy.privacy.masking:")
     assert "email (" + strategy + ")" in errors[0]
 
@@ -258,24 +260,24 @@ def test_an_acquisition_build_on_duckdb_masks_at_landing_and_is_left_alone() -> 
     from fluid_build.cli.plan import _refuse_local_masking
 
     contract = _contract(ACQUISITION_BUILD)
-    assert validate_iceberg_bindings(contract) == ([], [])
+    assert local_masking_findings(contract) == ([], [])
     _refuse_local_masking(contract)
     plan_actions(contract)
     contract["exposes"][0]["policy"]["privacy"]["masking"][0]["strategy"] = "k_anonymity"
-    assert validate_iceberg_bindings(contract) == ([], [])
+    assert local_masking_findings(contract) == ([], [])
 
 
 @pytest.mark.parametrize("builder", BUILDERS.values(), ids=list(BUILDERS))
 def test_an_expose_without_masking_is_not_asked_anything(builder: Any) -> None:
     contract = _contract(builder(PLAIN_SQL), strategy=None)
-    assert validate_iceberg_bindings(contract) == ([], [])
+    assert local_masking_findings(contract) == ([], [])
     assert plan_actions(contract)
 
 
 def test_an_empty_masking_list_is_not_asked_anything() -> None:
     contract = _contract(_sql_build(PLAIN_SQL))
     contract["exposes"][0]["policy"]["privacy"]["masking"] = []
-    assert validate_iceberg_bindings(contract) == ([], [])
+    assert local_masking_findings(contract) == ([], [])
 
 
 @pytest.mark.parametrize("platform", ["gcp", "aws", "snowflake"])
@@ -286,15 +288,15 @@ def test_a_non_local_platform_is_not_this_providers(platform: str) -> None:
     contract = _contract(_sql_build(PLAIN_SQL), platform=platform, strategy="k_anonymity")
     assert local_masking_exposes(contract) == []
     _refuse_local_masking(contract)
-    errors, warnings = validate_iceberg_bindings(contract)
-    assert not any("policy.privacy.masking" in m for m in [*errors, *warnings])
+    errors, notes = local_masking_findings(contract)
+    assert not any("policy.privacy.masking" in m for m in [*errors, *notes])
 
 
 def test_an_expose_with_no_binding_is_this_providers() -> None:
     contract = _contract(_sql_build(PLAIN_SQL), platform=None)
     del contract["exposes"][0]["binding"]
-    _errors, warnings = validate_iceberg_bindings(contract)
-    assert len(warnings) == 1
+    _errors, notes = local_masking_findings(contract)
+    assert len(notes) == 1
 
 
 # ── the provider: the check of the file, before it is put in place ──────────
@@ -499,7 +501,7 @@ def _column(path: Path, name: str) -> List[str]:
 @pytest.mark.parametrize("strategy", STRATEGIES)
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("builder", BUILDERS.values(), ids=list(BUILDERS))
-def test_validate_and_plan_warn_and_apply_refuses_and_writes_nothing(
+def test_validate_and_plan_note_and_apply_refuses_and_writes_nothing(
     tmp_path: Path, builder: Any, fmt: str, strategy: str
 ) -> None:
     _product(tmp_path, _contract(builder(PLAIN_SQL), fmt=fmt, strategy=strategy))

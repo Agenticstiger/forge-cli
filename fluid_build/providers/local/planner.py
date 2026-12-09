@@ -20,6 +20,7 @@ runs in-memory.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from dataclasses import dataclass
@@ -782,6 +783,7 @@ def plan_actions(
             out_path = landing_file(publishable[str(expose_id)][0])
             fmt = "parquet"
 
+        declared_masking = _declared_masking(_ei["_raw"]) if source_table else None
         actions.append(
             {
                 "op": "materialize",
@@ -793,6 +795,9 @@ def plan_actions(
                     "format": fmt,
                     "source_table": source_table,
                     "schema": _ei["_schema"],
+                    # What the apply checks of the file this action writes, carried so the
+                    # check needs neither the contract nor a path derived from the binding.
+                    **({"masking": declared_masking} if declared_masking else {}),
                     # No table backs it, as its builds' runners land it: validate_plan
                     # asks for none. Never set beside a source_table.
                     **({"landed_by": landed_by} if landed_by else {}),
@@ -1140,6 +1145,15 @@ def _extract_input_tables(
     return _explicit_input_names(build) or loaded_tables.copy()
 
 
+def _outside_producers(
+    expose_id: Any, builds: List[Dict[str, Any]]
+) -> Tuple[List[Mapping[str, Any]], List[Mapping[str, Any]]]:
+    """``(producers, outside)``: the builds that write ``expose_id``, and those of them that run
+    outside this planner (a Flink job outside forge-cli, or forge's Spark runner)."""
+    producers = builds_writing_expose(expose_id, builds)
+    return producers, [b for b in producers if is_externally_run_build(b) or is_spark_job_build(b)]
+
+
 def _produced_outside_forge(expose_id: Any, builds: List[Dict[str, Any]], log: Any) -> bool:
     """True when this planner must not land ``expose_id``: a job it does not run
     writes it, or may (a Flink job outside forge-cli, or forge's Spark runner).
@@ -1151,8 +1165,7 @@ def _produced_outside_forge(expose_id: Any, builds: List[Dict[str, Any]], log: A
     a local table under its name could publish another build's rows, so it is
     not landed and the warning asks for ``outputs``.
     """
-    producers = builds_writing_expose(expose_id, builds)
-    outside = [b for b in producers if is_externally_run_build(b) or is_spark_job_build(b)]
+    producers, outside = _outside_producers(expose_id, builds)
     if not outside:
         return False
     if len(outside) == len(producers):
@@ -1319,16 +1332,18 @@ def local_iceberg_plan_error(found: Sequence[Tuple[int, Mapping[str, Any]]]) -> 
     )
 
 
-# ───────────────────── policy.privacy.masking of a SQL build's output ─────────────────────
+# ───────────────────── policy.privacy.masking of what this provider writes ─────────────────────
 #
-# A SQL build on this provider writes its output as the SQL returns it: no step of the
-# default apply treats a column, so a ``policy.privacy.masking`` rule is met only when the
-# build's own SQL treats the column. What the apply can do is check the outcome: each
-# masked column of the written file against the shape its strategy produces (the shape
-# ``fluid verify`` checks, ``MaskingRule.shape``), before the file is put in place. A
-# strategy with no value shape (a distortion, ``k_anonymity``) cannot be checked, so it is
-# refused outright. :func:`local_masking` is the one place that decides which of the two
-# a rule falls under; validate, plan, the provider and apply all ask it.
+# This provider writes the exposes of the contract as the data it holds returns them: a SQL
+# build's output as the SQL returns it, an input table copied to an expose as the file has it.
+# No step of the default apply treats a column, so a ``policy.privacy.masking`` rule is met
+# only when the data already has the shape the strategy produces. What the apply can do is
+# check the outcome: each masked column of the file it is about to put in place against that
+# shape (the shape ``fluid verify`` checks, ``MaskingRule.shape``). A strategy with no value
+# shape (a distortion, ``k_anonymity``) cannot be checked, so it is refused outright.
+# :func:`local_masking` is the one place that decides which of the two a rule falls under;
+# validate, plan, the provider and apply all ask it. Which exposes it is asked about is
+# :func:`local_masking_exposes`: every expose this provider writes, whatever backs it.
 
 #: The first way forward, in the words every refusal of this kind uses.
 _MASKING_FIX_LAND = (
@@ -1339,11 +1354,12 @@ _MASKING_FIX_LAND = (
 
 @dataclass(frozen=True)
 class LocalMasking:
-    """What ``policy.privacy.masking`` asks of the local apply of one SQL build's expose.
+    """What ``policy.privacy.masking`` asks of the local apply of one expose it writes.
 
     ``checked`` are the rules whose shape the apply checks on the written file;
     ``refused`` those it cannot check (no value shape); ``problem`` is set when the rules
-    cannot be read, which is refused too.
+    cannot be read, which is refused too. ``build`` is the SQL build that writes the expose,
+    empty for an expose copied from an input table.
     """
 
     position: int
@@ -1369,39 +1385,111 @@ def _binding_is_local(expose: Mapping[str, Any]) -> bool:
     return str(platform or "").strip().lower() in {"", "local"}
 
 
+def _declared_masking(expose: Any) -> Optional[List[Any]]:
+    """A copy of the ``policy.privacy.masking`` of a local expose, or ``None``."""
+    if not isinstance(expose, Mapping) or not _binding_is_local(expose):
+        return None
+    policy = expose.get("policy")
+    privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
+    declared = privacy.get("masking") if isinstance(privacy, Mapping) else None
+    return copy.deepcopy(declared) if declared and isinstance(declared, list) else None
+
+
 def local_masking(
-    expose: Mapping[str, Any], build: Mapping[str, Any], position: int = -1
+    expose: Mapping[str, Any], build: Optional[Mapping[str, Any]], position: int = -1
 ) -> Optional[LocalMasking]:
     """What the local apply does about ``expose``'s ``policy.privacy.masking``, or ``None``.
 
     The one decision every place asks (validate, plan, the provider, apply): ``None`` when
     nothing is asked of this provider, which is when the expose declares no masking, is bound
-    to another platform, or is written by a build this planner does not run (an acquisition
-    build on DuckDB masks at landing; a Spark build, an external job and a streaming sink
-    land their own). Otherwise the rules, split by whether the written data can show them.
+    to another platform, or ``build`` is one this planner does not run (an acquisition build on
+    DuckDB masks at landing; a Spark build, an external job and a streaming sink land their
+    own). ``build`` is ``None`` for an expose this provider copies from an input table, which
+    no build writes. Otherwise the rules, split by whether the written data can show them.
     """
-    if not _binding_is_local(expose) or not _writes_locally(build):
+    if not _binding_is_local(expose) or (build is not None and not _writes_locally(build)):
         return None
-    policy = expose.get("policy")
-    privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
+    declared = expose.get("policy")
+    privacy = declared.get("privacy") if isinstance(declared, Mapping) else None
     if not (privacy.get("masking") if isinstance(privacy, Mapping) else None):
         return None
     from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
 
+    written_by: Mapping[str, Any] = build if build is not None else {}
     try:
         rules = masking_rules(expose, allow_unsupported=True)
     except MaskingPolicyError as exc:
-        return LocalMasking(position, expose, build, problem=str(exc))
+        return LocalMasking(position, expose, written_by, problem=str(exc))
     checked = tuple(r for r in rules if r.appliable)
     refused = tuple(r for r in rules if not r.appliable)
     if not (checked or refused):
         return None
-    return LocalMasking(position, expose, build, checked, refused)
+    return LocalMasking(position, expose, written_by, checked, refused)
+
+
+def _input_table_names(contract: Mapping[str, Any]) -> Set[str]:
+    """The tables :func:`plan_actions` loads from files, or keeps as a build's result, that an
+    expose of the same name is copied from (``_determine_source_table``, step 3)."""
+    names: Set[str] = set()
+    for consume in get_consumes(contract) or []:
+        if not isinstance(consume, Mapping):
+            continue
+        location = consume.get("location")
+        path = consume.get("path") or (
+            location.get("path") if isinstance(location, Mapping) else None
+        )
+        name = consume.get("id") or consume.get("name")
+        if name and path:
+            names.add(str(name))
+    for build in get_builds(contract):
+        if not isinstance(build, Mapping) or not _writes_locally(build):
+            continue
+        params = (build.get("properties") or {}).get("parameters") or {}
+        for item in params.get("inputs") or []:
+            if (
+                isinstance(item, Mapping)
+                and item.get("path")
+                and (item.get("name") or item.get("id"))
+            ):
+                names.add(str(item.get("name") or item.get("id")))
+        if not is_multi_stage_build(build):
+            names.add(str(build.get("output_table") or _result_table(build.get("id"))))
+    return names
+
+
+def _copied_from_a_table(
+    contract: Mapping[str, Any], expose: Mapping[str, Any], inputs: Set[str]
+) -> bool:
+    """Whether :func:`plan_actions` materializes ``expose`` from a table no build of this planner
+    names it for: its own ``source_table``, or an input table that has its name."""
+    expose_id = get_expose_id(expose)
+    builds = [b for b in get_builds(contract) if isinstance(b, dict)]
+    if _outside_producers(expose_id, builds)[1]:
+        return False  # a job this planner does not run writes it
+    if expose.get("source_table") or expose.get("source"):
+        return True
+    return str(expose_id) in inputs
 
 
 def local_masking_exposes(contract: Mapping[str, Any]) -> List[LocalMasking]:
-    """:func:`local_masking` of each expose this provider writes, in the contract's order."""
-    found = (local_masking(e, b, position) for position, e, b in _local_writes(contract))
+    """:func:`local_masking` of each expose this provider writes, in the contract's order.
+
+    Every expose it writes, whatever backs it: one a SQL build names (:func:`_local_writes`),
+    and one it copies from a table that no build writes for it (an explicit ``source_table``,
+    or an input table with the expose's name). The provider checks a write it finds at apply
+    time by the action that makes it (``LocalProvider._prepare_masking``), so this list is the
+    early answer validate and plan give, and the provider's answer does not depend on it.
+    """
+    written = {position: (expose, build) for position, expose, build in _local_writes(contract)}
+    inputs = _input_table_names(contract)
+    found: List[Optional[LocalMasking]] = []
+    for position, expose in enumerate(contract.get("exposes") or []):
+        if not isinstance(expose, Mapping):
+            continue
+        if position in written:
+            found.append(local_masking(written[position][0], written[position][1], position))
+        elif _copied_from_a_table(contract, expose, inputs):
+            found.append(local_masking(expose, None, position))
     return [item for item in found if item is not None]
 
 
@@ -1432,8 +1520,8 @@ def local_masking_plan_error(found: Sequence[LocalMasking]) -> LocalPlanError:
             "The masking rules cannot be read as written, so the apply cannot tell what each "
             "column should hold."
             if unreadable
-            else "A SQL build on the local provider writes its output as the SQL returns it, and "
-            "the apply checks each masked column against the shape its strategy produces. A "
+            else "The local provider writes the expose as its data holds it, and the apply "
+            "checks each masked column against the shape its strategy produces. A "
             "scale, shift, permute or k_anonymity rule leaves no value shape, so the default "
             "local apply does not apply that masking and cannot show it was applied."
         ),
@@ -1443,21 +1531,28 @@ def local_masking_plan_error(found: Sequence[LocalMasking]) -> LocalPlanError:
     )
 
 
-def local_masking_warnings(contract: Mapping[str, Any]) -> List[str]:
+def local_masking_notes(contract: Mapping[str, Any]) -> List[str]:
     """One line for each masked column the apply will check, for validate and plan.
 
-    The shape check needs the data, so these can only say what the apply will do.
+    The shape check needs the data, so these can only say what the apply will do. They are
+    notes: the contract is right as written when the SQL treats the column, and ``--strict``
+    must not fail it.
     """
     out: List[str] = []
     for item in local_masking_exposes(contract):
+        how = (
+            "Treat the column in the build's SQL"
+            if item.build
+            else "Write the expose from a build whose SQL treats the column"
+        )
         for rule in item.checked:
             out.append(
                 f"exposes[{item.position}].policy.privacy.masking: expose {item.expose_id!r} "
                 f"declares masking on {rule.column} ({rule.strategy}). The local apply checks "
-                f"the values of {rule.column} the build writes against the shape of "
-                f"{rule.strategy} ({rule.shape_description}) and refuses a file whose values do "
-                f"not have it, before writing anything. Treat the column in the build's SQL, or "
-                f"{_MASKING_FIX_LAND}."
+                f"the values of {rule.column} it writes against the shape of "
+                f"{rule.strategy} ({rule.shape_description}), which shows its shape and not how "
+                f"it was made, and refuses before any masked file is put in place when a value "
+                f"does not have it. {how}, or {_MASKING_FIX_LAND}."
             )
     return out
 
@@ -1502,10 +1597,10 @@ def local_masking_data_error(
         code="local_masking_unapplied",
         what=f"expose {expose_id!r}: {'; '.join(parts)}",
         why=(
-            "The default local apply does not apply policy.privacy.masking to a SQL build's "
-            "output: it checks each masked column against the shape its strategy produces "
-            f"({shapes}) before the file is put in place, and writes nothing when a value does "
-            "not have it."
+            "The default local apply does not apply policy.privacy.masking to what it writes: "
+            "it checks each masked column against the shape its strategy produces "
+            f"({shapes}) before any masked file is put in place, and puts none of them in "
+            "place when a value does not have it."
         ),
         fix=(
             "Treat the column in the build's SQL so that its values have that shape, or "

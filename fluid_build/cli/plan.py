@@ -421,7 +421,7 @@ def run(args, logger: logging.Logger) -> int:
         # non-zero exit, no plan.json written.
         _gate_contract_for_plan_or_apply(contract, logger, command="plan")
         _warn_unusable_build_ids(contract)
-        _warn_local_masking(contract)
+        _note_local_masking(contract)
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
@@ -1171,7 +1171,7 @@ def _refuse_local_masking(contract: Dict[str, Any]) -> None:
     """Refuse a masking rule on an expose the local provider writes and cannot check.
 
     A rule with a value shape is checked when the apply writes the file, so it is no
-    refusal here (:func:`_warn_local_masking` says so); one with none (a distortion,
+    refusal here (:func:`_note_local_masking` says so); one with none (a distortion,
     ``k_anonymity``) is refused, as the apply always refuses it.
     """
     # Function-local: the local planner is off the ``fluid --help`` cold path.
@@ -1187,16 +1187,16 @@ def _refuse_local_masking(contract: Dict[str, Any]) -> None:
         )
 
 
-def _warn_local_masking(contract: Dict[str, Any]) -> None:
-    """Print what the local apply will check of each masked column a SQL build writes.
+def _note_local_masking(contract: Dict[str, Any]) -> None:
+    """Print what the local apply will check of each masked column it writes, as a note.
 
     Printed as :func:`_warn_unusable_build_ids` is, not logged: a ``warn()`` event would
     print the same text again as a JSON line.
     """
-    from fluid_build.providers.local.planner import local_masking_warnings
+    from fluid_build.providers.local.planner import local_masking_notes
 
-    for message in local_masking_warnings(contract):
-        cprint_literal(f"\n⚠️  {message}", highlight=False, soft_wrap=True)
+    for message in local_masking_notes(contract):
+        cprint_literal(f"\nNote: {message}", highlight=False, soft_wrap=True)
 
 
 def _alert_route_errors(contract: Dict[str, Any], result: Any) -> List[str]:

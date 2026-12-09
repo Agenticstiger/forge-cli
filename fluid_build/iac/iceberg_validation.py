@@ -85,7 +85,6 @@ def validate_iceberg_bindings(
     _check_volume_collisions(contract, errors)
     _check_gcp(contract, errors, warnings)
     _check_local(contract, errors)
-    _check_local_masking(contract, errors, warnings)
     return errors, warnings
 
 
@@ -116,22 +115,20 @@ def _check_local(contract: Mapping[str, Any], errors: List[str]) -> None:
         )
 
 
-def _check_local_masking(
-    contract: Mapping[str, Any], errors: List[str], warnings: List[str]
-) -> None:
-    """``policy.privacy.masking`` on an expose a SQL build writes on the local provider.
+def local_masking_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """``(errors, notes)`` for ``policy.privacy.masking`` on an expose the local provider writes.
 
-    The default ``fluid apply`` writes such a build's output as the SQL returns it and
-    checks each masked column against the shape its strategy produces
-    (``planner.local_masking``). A strategy with no value shape (a distortion,
-    ``k_anonymity``) cannot be checked, so it is an error; any other is a warning that
-    says what the apply will check, because only the data can show whether the SQL
-    treats the column. An acquisition build on DuckDB masks at landing and is not listed.
+    The default ``fluid apply`` writes such an expose as its data holds it (a SQL build's
+    output as the SQL returns it, an input table copied to a file) and checks each masked
+    column against the shape its strategy produces (``planner.local_masking``). A strategy
+    with no value shape (a distortion, ``k_anonymity``) cannot be checked, so it is an error.
+    Any other is a note that says what the apply will check: only the data can show whether it
+    is treated, and a contract whose SQL treats the column is right as written, so ``--strict``
+    does not count it. An acquisition build on DuckDB masks at landing and is not listed.
     """
-    from fluid_build.providers.local.planner import local_masking_errors, local_masking_warnings
+    from fluid_build.providers.local.planner import local_masking_errors, local_masking_notes
 
-    errors.extend(local_masking_errors(contract))
-    warnings.extend(local_masking_warnings(contract))
+    return local_masking_errors(contract), local_masking_notes(contract)
 
 
 def _check_catalog_kinds(contract: Mapping[str, Any], errors: List[str]) -> None:

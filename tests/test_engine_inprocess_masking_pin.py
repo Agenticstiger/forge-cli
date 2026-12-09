@@ -95,7 +95,13 @@ async def test_the_engine_validates_and_plans_a_contract_that_masks_in_its_sql(
     report = validated.artifacts["report"]
     assert report["valid"] is True, report
     assert not report.get("errors"), report
-    assert len(report.get("warnings") or []) <= 1, report
+    # What the apply checks is a note, not a warning: ``--strict`` counts warnings.
+    assert not [w for w in report.get("warnings") or [] if "privacy.masking" in w], report
+    notes = [n for n in report.get("notes") or [] if "privacy.masking" in n]
+    assert len(notes) == 1 and "email (hash)" in notes[0], report
+
+    strict = await engine.validate(path, strict=True, output_format="json")
+    assert strict.success, strict.stdout + strict.stderr
 
     planned = await engine.plan(path)
     assert planned.success, planned.stdout + planned.stderr
@@ -113,6 +119,24 @@ async def test_an_expose_with_no_binding_fails_the_schema_alone(tmp_path: Path) 
     assert validated.artifacts["report"]["errors"] == [
         "exposes[0]: 'binding' is a required property"
     ]
+
+
+def test_strict_validate_exits_zero_for_a_contract_that_masks_in_its_sql(tmp_path: Path) -> None:
+    """``fluid ship`` validates with ``--strict``: the note of what the apply checks must not
+    fail it."""
+    path = _write(tmp_path, BINDING)
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+
+    run = subprocess.run(
+        [sys.executable, "-m", "fluid_build.cli", "validate", path.name, "--offline", "--strict"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "email (hash)" in " ".join((run.stdout + run.stderr).split())
 
 
 def test_the_default_apply_writes_the_treated_file(tmp_path: Path) -> None:

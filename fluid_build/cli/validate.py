@@ -1201,6 +1201,31 @@ def _run_contract_rules(
             )
             validation_result.is_valid = False
 
+        # --- policy.privacy.masking on what the local provider writes ------
+        # A rule the apply cannot check is an error; one it checks against the written
+        # data is a note (the contract is right as written when its SQL treats the column).
+        try:
+            from fluid_build.iac.iceberg_validation import local_masking_findings
+
+            mask_errors, mask_notes = local_masking_findings(contract)
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_privacy",
+                mask_errors,
+                (),
+                mask_notes,
+                anchor="exposes",
+            )
+        except Exception as exc:  # noqa: BLE001 (reported, never swallowed)
+            validation_result.add_error(
+                f"Local masking check could not run ({type(exc).__name__}: {exc}); "
+                "the contract was NOT checked for masking the local apply cannot check",
+                event="contract_check_failed",
+                pointer="",
+            )
+            validation_result.is_valid = False
+
         # --- GCP binding checks (anti-no-op gate) ---------------------------
         # The GCP IaC emitter resolves each expose to a BigQuery / GCS /
         # Pub-Sub / Iceberg target and emits nothing when it cannot. Surface
