@@ -11,25 +11,27 @@ from pathlib import Path
 import pytest
 
 import fluid_build.schema_manager as schema_manager
-from fluid_build.schema_manager import SchemaCache, SchemaVersion, default_cache_dir
 
 pytestmark = pytest.mark.unit
+
+# Bound at import, before the per-test fixture in conftest replaces the module attribute.
+_REAL_DEFAULT_CACHE_DIR = schema_manager.default_cache_dir
 
 
 def test_building_a_cache_makes_no_folder_until_a_schema_is_written(tmp_path):
     folder = tmp_path / "home" / "schema_cache"
 
-    cache = SchemaCache(folder)
+    cache = schema_manager.SchemaCache(folder)
     assert not folder.exists()
 
-    version = SchemaVersion.parse("0.7.7")
+    version = schema_manager.SchemaVersion.parse("0.7.7")
     cache.cache_schema(version, {"title": "x"})
     assert (folder / "index.json").is_file()
     assert cache.get_cached_schema(version) == {"title": "x"}
 
 
 def test_clearing_a_cache_that_was_never_written_is_a_no_op(tmp_path):
-    cache = SchemaCache(tmp_path / "never")
+    cache = schema_manager.SchemaCache(tmp_path / "never")
     assert cache.clear_cache() == 0
     assert not (tmp_path / "never").exists()
 
@@ -51,7 +53,7 @@ def test_an_import_checks_its_proposal_without_creating_the_cache_folder(tmp_pat
     monkeypatch.setenv("USERPROFILE", str(home))
     assert Path.home() == home
     # The suite points the default cache at a per-test folder; this test is about the real default.
-    monkeypatch.setattr(schema_manager, "default_cache_dir", default_cache_dir)
+    monkeypatch.setattr(schema_manager, "default_cache_dir", _REAL_DEFAULT_CACHE_DIR)
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     (jobs / "job.py").write_text(JOB, encoding="utf-8")

@@ -75,7 +75,8 @@ def test_the_lineage_emitter_falls_back_to_the_expose_id_and_to_nothing():
     ],
 )
 def test_one_object_in_every_spelling_has_one_identity(one, other):
-    assert names.object_identity(one) == names.object_identity(other) is not None
+    assert names.object_identity(one) is not None
+    assert names.object_identity(one) == names.object_identity(other)
 
 
 @pytest.mark.parametrize(
@@ -123,7 +124,8 @@ _PATH = "dues.parquet"
     ],
 )
 def test_an_object_has_one_identity_in_every_scheme_and_host_it_is_named_by(one, other):
-    assert names.object_identity(one) == names.object_identity(other) is not None
+    assert names.object_identity(one) is not None
+    assert names.object_identity(one) == names.object_identity(other)
 
 
 @pytest.mark.parametrize(

@@ -701,7 +701,6 @@ def _dominated(released: str, sign: int) -> AuditCell:
 
 
 def test_audit_refuses_a_cell_whose_inversion_interval_is_narrower_than_p_x1() -> None:
-    total = AuditCell(Fraction(0), Fraction(0), Fraction(0), False)
     # released - x2 - rest = 100: far from x1 for the direct check, yet x1 is pinned to within
     # a few units by knowing the sign, which the width check refuses.
     narrow = _dominated("195", 1)

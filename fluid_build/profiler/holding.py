@@ -17,6 +17,7 @@ sharded; per-cell totals merge into one total per contributor with :func:`merge_
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
@@ -67,7 +68,7 @@ def is_missing(part: Any) -> bool:
     if part is None:
         return True
     if isinstance(part, float):
-        return part != part
+        return math.isnan(part)
     if isinstance(part, Decimal):
         return part.is_nan()
     return False
