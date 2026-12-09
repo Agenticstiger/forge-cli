@@ -639,7 +639,7 @@ def _with_perturbed(
         each["perturbed"] = True
     if not hit:
         return tiers
-    return [name for name in _TIERS if name in {*tiers, "distorted"} and name != "full"]
+    return [name for name in ("coarse", "distorted") if name in {*tiers, "distorted"}]
 
 
 def build_block(
