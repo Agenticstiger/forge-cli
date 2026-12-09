@@ -74,7 +74,7 @@ def _named_like_input() -> Dict[str, Any]:
     return contract
 
 
-def _two_masked_second_untreated() -> Dict[str, Any]:
+def _two_masked_second_unshaped() -> Dict[str, Any]:
     contract = _contract(_sql_build(HASHED_SQL), strategy="hash")
     second = copy.deepcopy(contract["builds"][0])
     second["id"] = "members_two"
@@ -225,7 +225,7 @@ def test_a_materialize_action_carries_the_masking_of_its_expose() -> None:
 
 
 def test_a_second_masked_expose_that_fails_leaves_the_first_where_it_was(tmp_path: Path) -> None:
-    _product(tmp_path, _two_masked_second_untreated())
+    _product(tmp_path, _two_masked_second_unshaped())
     old = tmp_path / "runtime" / "out" / "members.csv"
     old.parent.mkdir(parents=True)
     old.write_bytes(OLD_TARGET)
@@ -242,7 +242,7 @@ def test_a_second_masked_expose_that_fails_leaves_the_first_where_it_was(tmp_pat
 def test_two_masked_exposes_that_pass_are_both_put_in_place_with_their_previews(
     tmp_path: Path,
 ) -> None:
-    contract = _two_masked_second_untreated()
+    contract = _two_masked_second_unshaped()
     contract["builds"][1]["properties"]["sql"] = HASHED_SQL + "\n"
     _product(tmp_path, contract)
 
@@ -253,6 +253,45 @@ def test_two_masked_exposes_that_pass_are_both_put_in_place_with_their_previews(
     assert {"members.csv", "members2.csv"} <= set(names)
     assert len([n for n in names if n.startswith("preview_")]) == 2, names
     assert not [n for n in names if n.startswith("tmp_")]
+
+
+# ── an Iceberg expose that declares masking ─────────────────────────────────
+
+
+def _masked_iceberg_beside_a_masked_file() -> Dict[str, Any]:
+    """A publishable Iceberg expose that declares masking, then a masked file expose."""
+    contract = _two_masked_second_unshaped()
+    contract["exposes"][0]["binding"] = {
+        "platform": "local",
+        "format": "iceberg",
+        "location": {
+            "catalog": "rest",
+            "uri": "http://127.0.0.1:8181",
+            "warehouse": "library",
+            "database": "iceberg",
+            "schema": "library",
+            "table": "members",
+        },
+    }
+    return contract
+
+
+def test_a_masked_iceberg_expose_is_refused_before_any_file_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.providers.local import iceberg_publish
+
+    monkeypatch.setattr(iceberg_publish.importlib.util, "find_spec", lambda name: object())
+    contract = _masked_iceberg_beside_a_masked_file()
+    _product(tmp_path, contract)
+
+    with pytest.raises(LocalPlanError) as planned:
+        plan_actions(contract)
+    run = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
+
+    assert "policy.privacy.masking" in planned.value.what + planned.value.why
+    assert run.returncode != 0, run.stdout + run.stderr
+    assert _out_files(tmp_path) == []
 
 
 # ── the direct API ──────────────────────────────────────────────────────────
@@ -282,6 +321,39 @@ def test_the_direct_api_checks_a_masked_expose(
 
     assert raised.code == CODE and "email (hash)" in raised.what
     assert _out_files(tmp_path) == []
+
+
+def _edited_materialize_masking(provider: LocalProvider, contract: Dict[str, Any]) -> Any:
+    actions = provider.plan(contract)
+    for action in actions:
+        if action.get("op") == "materialize" and "masking" in (action.get("payload") or {}):
+            action["payload"]["masking"] = [{"column": "email", "strategy": "hash"}]
+    return actions
+
+
+def test_the_direct_api_uses_the_contract_rules_over_an_edited_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = _contract(_sql_build(HASHED_SQL), strategy="mask")  # SQL hashes; rule says mask
+    provider = _direct(tmp_path, monkeypatch, contract)
+    actions = _edited_materialize_masking(provider, contract)
+
+    raised = _raised(lambda: provider.apply(actions=actions, plan={"contract": contract}))
+
+    assert raised.code == CODE
+    assert _out_files(tmp_path) == []
+
+
+def test_the_direct_api_applies_an_unedited_action_with_a_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = _contract(_sql_build(HASHED_SQL), strategy="hash")
+    provider = _direct(tmp_path, monkeypatch, contract)
+
+    result = provider.apply(actions=provider.plan(contract), plan={"contract": contract})
+
+    assert result["failed"] == 0
+    assert (tmp_path / "runtime" / "out" / "members.csv").is_file()
 
 
 def test_the_direct_api_still_writes_a_treated_contract(

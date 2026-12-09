@@ -249,7 +249,13 @@ def test_the_refusal_names_the_expose_and_column_and_the_two_ways_forward() -> N
     assert "fluid apply --mode amend-and-build" in text
     assert "remove the rule" in text
     # The wording of the older refusals of this kind, which this one does not use.
-    for word in ("clear" + "text", "un" + "treated", "silent" + "ly", "would " + "land", "leak"):
+    for word in (
+        "clear" + "text",
+        "un" + "treated",
+        "silent" + "ly",
+        "would " + "land",
+        "lea" + "k",
+    ):
         assert word not in text.lower()
 
 
