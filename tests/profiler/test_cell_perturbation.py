@@ -47,9 +47,12 @@ from tests.distortion._world import OTHER_SECRET, SECRET
 pytestmark = pytest.mark.unit
 
 EXPOSE = "dues"
-TWO_SOURCES = {"secretEnv": "A_KEY", "secretKeyring": "an-entry"}  # pragma: allowlist secret
+TWO_SOURCES = {
+    "secretEnv": "FLUID_DISTORTION_A_KEY",
+    "secretKeyring": "distortion.an-entry",
+}  # pragma: allowlist secret
 LOWER_ENV = {"secretEnv": "lower"}  # pragma: allowlist secret
-OTHER_ENV = "OTHER_SUMS_SECRET"  # pragma: allowlist secret
+OTHER_ENV = "FLUID_DISTORTION_OTHER_SUMS"  # pragma: allowlist secret
 SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret (a variable name)
 _ABSOLUTE = {"type": "absolute", "value": "5"}
 GRID = 2**16
@@ -319,9 +322,55 @@ def test_a_short_secret_is_refused_before_reading_without_its_value(
 
 def test_a_named_variable_is_the_one_read(tmp_path, no_reading, monkeypatch):
     monkeypatch.delenv(SECRET_ENV)
-    refused = _refused(tmp_path, contract(perturbation={"secretEnv": "GYM_SUMS_SECRET"}))
+    refused = _refused(tmp_path, contract(perturbation={"secretEnv": "FLUID_DISTORTION_GYM_SUMS"}))
     assert refused.event == "profile_perturbation_secret_missing"
-    assert "GYM_SUMS_SECRET" in str(refused)
+    assert "FLUID_DISTORTION_GYM_SUMS" in str(refused)
+
+
+def test_an_unset_an_empty_and_a_short_secret_are_refused_with_one_text(
+    tmp_path, no_reading, monkeypatch
+):
+    # a contract may be someone else's, so the refusal must not tell its author which case it met
+    seen = []
+    for value in (None, "", "tiny-secret-xyz", "a" * 31):
+        if value is None:
+            monkeypatch.delenv(SECRET_ENV)
+        else:
+            monkeypatch.setenv(SECRET_ENV, value)
+        refused = _refused(tmp_path, contract())
+        assert refused.event == "profile_perturbation_secret_missing"
+        seen.append((refused.event, str(refused), refused.context))
+        monkeypatch.setenv(SECRET_ENV, SECRET)
+    assert all(each == seen[0] for each in seen)
+
+
+@pytest.mark.parametrize(
+    ("member", "name"),
+    [
+        ("secretEnv", "AWS_SECRET_ACCESS_KEY"),  # pragma: allowlist secret
+        ("secretEnv", "PATH"),
+        ("secretKeyring", "snowflake.password"),  # pragma: allowlist secret
+    ],
+)
+def test_a_secret_outside_the_distortion_namespace_is_refused_by_field_and_never_read(
+    tmp_path, no_reading, monkeypatch, member, name
+):
+    held = "operator-credential-0123456789abcdefghijklmnop"  # pragma: allowlist secret
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", held)
+
+    def looked(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a secret outside the namespace was read")
+
+    monkeypatch.setattr(perturbed, "read_key", looked)
+    built = contract(perturbation={member: name})
+    refused = _refused(tmp_path, built)
+    assert refused.event == "profile_perturbation_invalid"
+    assert member in str(refused)
+    assert name not in str(refused) and held not in str(refused)
+    # a run and `fluid validate` say the same words
+    assert perturbed.contract_refusals(built) == [(EXPOSE, str(refused))]
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+    assert str(_refused(tmp_path, built)) == str(refused)  # set or not, the same text
 
 
 def test_a_formal_guarantee_requirement_refuses_a_perturbed_release(tmp_path, no_reading):
@@ -3112,8 +3161,8 @@ def test_validate_gives_no_message_when_nothing_opts_in(monkeypatch):
 
 
 def test_a_message_of_the_contract_names_no_secret_and_no_place(monkeypatch):
-    monkeypatch.setenv("GYM_SUMS_SECRET", "kept-out-of-messages-0123456789abcdef-01")
-    built = contract(perturbation={"secretEnv": "GYM_SUMS_SECRET"})
+    monkeypatch.setenv("FLUID_DISTORTION_GYM_SUMS", "kept-out-of-messages-0123456789abcdef-01")
+    built = contract(perturbation={"secretEnv": "FLUID_DISTORTION_GYM_SUMS"})
     _drop_key(built["exposes"][0])
     found = "".join(_validated(built))
     assert "kept-out-of-messages" not in found

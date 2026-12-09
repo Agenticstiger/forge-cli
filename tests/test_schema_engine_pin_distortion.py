@@ -86,14 +86,14 @@ EXTENSIONS = {
         partial(
             _with_perturbation,
             basePercent=10,
-            secretEnv="GYM_PERTURBATION_KEY",  # pragma: allowlist secret
+            secretEnv="FLUID_DISTORTION_GYM_PERTURBATION",  # pragma: allowlist secret
         ),
         "perturbation",
     ),
     "perturbationKeyring": (
         partial(
             _with_perturbation,
-            secretKeyring="gym-perturbation",  # pragma: allowlist secret
+            secretKeyring="distortion.gym-perturbation",  # pragma: allowlist secret
         ),
         "perturbation",
     ),

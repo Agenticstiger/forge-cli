@@ -2536,14 +2536,14 @@
                 },
                 "secretEnv": {
                   "type": "string",
-                  "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
+                  "pattern": "^FLUID_DISTORTION_[A-Z0-9_]{1,100}$",
                   "default": "FLUID_DISTORTION_SECRET",
-                  "description": "The environment variable holding the secret, at least 32 bytes. Unset, empty or too short, the run is refused. Not with secretKeyring."
+                  "description": "The environment variable holding the secret, at least 32 bytes. The name must start with FLUID_DISTORTION_ (for example FLUID_DISTORTION_GYM); any other variable is refused, since the environment also holds the operator's other credentials. Unset, empty or too short, the run is refused, and the refusal does not say which. Not with secretKeyring."
                 },
                 "secretKeyring": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
-                  "description": "The name of an entry of the fluid-cli OS keyring service that holds the secret. Not with secretEnv."
+                  "pattern": "^distortion\\.[A-Za-z0-9_.:-]{1,117}$",
+                  "description": "The name of an entry of the fluid-cli OS keyring service that holds the secret. The name must start with distortion. (for example distortion.gym); any other entry is refused, since the service also holds stored credentials. Not with secretEnv."
                 }
               },
               "not": {

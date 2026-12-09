@@ -209,9 +209,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`groupBy`, `basePercent`, `secretEnv` or `secretKeyring`), releases the sum of a sensitive
   number column with keyed noise where it would otherwise be withheld because one or two
   contributors make it up. It needs a `contributorKey`, a secret of at least the usual length, and
-  a sensitive column whose type states a scale (`decimal(p,s)`). It releases the sum and the mean
-  of the column by the declared groups; the total of a grouping is the exact sum of its released
-  cells and carries no noise of its own. A cell that is not dominated moves by at most
+  a sensitive column whose type states a scale (`decimal(p,s)`). The secret comes from the same
+  places as a distortion's: `perturbation.secretEnv` must be a `FLUID_DISTORTION_` variable and
+  `perturbation.secretKeyring` a `distortion.` entry, so a contract cannot make a run read an
+  operator's other credentials. A name outside them is refused by field, without repeating it,
+  and a secret that is unset, empty or too short gets one refusal text. It releases the sum and
+  the mean of the column by the declared groups; the total of a grouping is the exact sum of its
+  released cells and carries no noise of its own. A cell that is not dominated moves by at most
   `basePercent` (10 by default, never lower) of its largest contributor. A dominated cell moves by
   a draw sized from the output rule (the ACRO default, p-ratio 0.10), keyed on the secret, the
   group, the largest contributor and that contributor's total, and every released cell is
@@ -246,6 +250,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must read `derived_when` too.
 - A non-writable output directory for `fluid profile` now reports `profile_write_failed` (it was
   `directory_not_writable`), for every profile run, with the same message that nothing was written.
+- A `scale`, `shift` or `permute` secret that is unset, empty, too short or not valid UTF-8 text now
+  gets one refusal text (`distortion_secret_missing`), where it had three. A contract names the
+  variable and may be someone else's, so the text no longer tells its author whether the variable
+  is set or how long it is. It still names where the run looked and never the value.
 
 ### Fixed
 
@@ -15384,7 +15392,3 @@ via the Trusted-Publishing release pipeline.
 [0.7.6]: https://github.com/Agenticstiger/forge-cli/compare/v0.7.1...v0.7.6
 [0.7.1]: https://github.com/Agenticstiger/forge-cli/compare/v0.5.7...v0.7.1
 [0.5.7]: https://github.com/Agenticstiger/forge-cli/releases/tag/v0.5.7
-- A `scale`, `shift` or `permute` secret that is unset, empty, too short or not valid UTF-8 text now
-  gets one refusal text (`distortion_secret_missing`), where it had three. A contract names the
-  variable and may be someone else's, so the text no longer tells its author whether the variable
-  is set or how long it is. It still names where the run looked and never the value.

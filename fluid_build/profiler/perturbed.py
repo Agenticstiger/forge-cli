@@ -265,10 +265,31 @@ def _base(perturbation: Mapping[str, Any], where: str) -> Fraction:
 
 
 def _source(perturbation: Mapping[str, Any], where: str) -> SecretSource:
+    """The secret's place, in the namespace every distortion key is read from.
+
+    A contract may be someone else's and may name any variable, so the name goes through the
+    one check the distortion keys use (:class:`SecretSource`) before anything is read. A refusal
+    names the field and never the name given or whether anything is set there.
+    """
     try:
         return SecretSource(perturbation.get("secretEnv"), perturbation.get("secretKeyring"))
     except DistortionError as exc:
-        raise PerturbationRefused("profile_perturbation_invalid", f"{where}: {exc}") from None
+        field = _refused_field(perturbation)
+        raise PerturbationRefused(
+            "profile_perturbation_invalid", f"{where}{field}: {exc}"
+        ) from None
+
+
+def _refused_field(perturbation: Mapping[str, Any]) -> str:
+    """``.secretEnv`` or ``.secretKeyring`` for the one the namespace check refuses, else ``""``."""
+    for member, argument in (("secretEnv", "env"), ("secretKeyring", "keyring")):
+        if perturbation.get(member) is None:
+            continue
+        try:
+            SecretSource(**{argument: perturbation[member]})
+        except DistortionError:
+            return f".{member}"
+    return ""
 
 
 def _declared_columns(expose: Mapping[str, Any]) -> List[Tuple[str, Any]]:

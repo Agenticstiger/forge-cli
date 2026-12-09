@@ -5,12 +5,18 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
+import fluid_build
 from fluid_build.schema_manager import FluidSchemaManager
 from tests.distortion import _gym
 
 pytestmark = pytest.mark.unit
+
+SCHEMA_FILE = "fluid-schema-0.7.7.json"
 
 
 @pytest.fixture(scope="module")
@@ -134,7 +140,7 @@ def _privacy(doc):
             "perturbation": {
                 "groupBy": ["region"],
                 "basePercent": 12.5,
-                "secretEnv": "GYM_KEY",  # pragma: allowlist secret
+                "secretEnv": "FLUID_DISTORTION_GYM_KEY",  # pragma: allowlist secret
             },
         },
         {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["region"], "basePercent": 100}},
@@ -142,7 +148,7 @@ def _privacy(doc):
             "sensitiveSums": "perturb",
             "perturbation": {
                 "groupBy": ["region"],
-                "secretKeyring": "gym-entry",  # pragma: allowlist secret
+                "secretKeyring": "distortion.gym-entry",  # pragma: allowlist secret
             },
         },
     ],
@@ -171,7 +177,11 @@ def test_cell_perturbation_shapes_are_accepted(manager, members):
         {"sensitiveSums": "perturb", "perturbation": {"groupBy": ["r"], "basePercent": 101}},
         {
             "sensitiveSums": "perturb",
-            "perturbation": {"groupBy": ["r"], "secretEnv": "K", "secretKeyring": "e"},
+            "perturbation": {
+                "groupBy": ["r"],
+                "secretEnv": "FLUID_DISTORTION_K",
+                "secretKeyring": "distortion.e",
+            },
         },
         {
             "sensitiveSums": "perturb",
@@ -190,3 +200,50 @@ def test_bad_cell_perturbation_shapes_are_refused(manager, members):
     doc = _gym.contract()
     _privacy(doc).update(members)
     assert not _valid(manager, doc)
+
+
+_OUTSIDE_THE_NAMESPACE = [
+    ("secretEnv", "AWS_SECRET_ACCESS_KEY"),  # pragma: allowlist secret
+    ("secretEnv", "GYM_SUMS_SECRET"),  # pragma: allowlist secret
+    ("secretEnv", "OTHER_FLUID_DISTORTION_GYM"),  # pragma: allowlist secret
+    ("secretEnv", "FLUID_DISTORTION_" + "A" * 101),  # pragma: allowlist secret
+    ("secretKeyring", "snowflake.password"),  # pragma: allowlist secret
+    ("secretKeyring", "gym-entry"),  # pragma: allowlist secret
+    ("secretKeyring", "distortion."),  # pragma: allowlist secret
+]
+
+
+@pytest.mark.parametrize(("member", "name"), _OUTSIDE_THE_NAMESPACE)
+def test_a_perturbation_secret_outside_the_distortion_namespace_is_refused(manager, member, name):
+    doc = _gym.contract()
+    _privacy(doc).update(
+        sensitiveSums="perturb", perturbation={"groupBy": ["region"], member: name}
+    )
+    result = manager.validate_contract(doc, offline_only=True)
+    assert not result.is_valid
+    text = " ".join(str(e) for e in result.errors) + " " + repr(result.errors)
+    assert member in text  # reported at the field
+    assert name not in text  # and the name given is not repeated
+
+
+def _patterns_of(node, member, found):
+    """Every ``pattern`` the schema gives a property called *member*."""
+    if isinstance(node, dict):
+        props = node.get("properties")
+        if isinstance(props, dict) and isinstance(props.get(member), dict):
+            found.append(props[member].get("pattern"))
+        for each in node.values():
+            _patterns_of(each, member, found)
+    elif isinstance(node, list):
+        for each in node:
+            _patterns_of(each, member, found)
+    return found
+
+
+@pytest.mark.parametrize("member", ["secretEnv", "secretKeyring"])
+def test_a_perturbation_secret_takes_the_pattern_a_distortion_rule_takes(member):
+    schema = json.loads((Path(fluid_build.__file__).parent / "schemas" / SCHEMA_FILE).read_text())
+    found = _patterns_of(schema, member, [])
+    # the masking params, which name a source in the distortion namespace, and the perturbation
+    assert len(found) >= 2 and None not in found
+    assert len(set(found)) == 1, found
