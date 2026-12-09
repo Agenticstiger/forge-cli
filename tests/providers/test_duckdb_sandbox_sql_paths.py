@@ -44,6 +44,8 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
     outside = (base / "outside").resolve()
     # A link in the data folder whose target is not there, and leads out.
     os.symlink("../../outside/nothere.csv", work / "data" / "dangl.csv")
+    # A name with no extension and no directory, in the working directory.
+    os.symlink("../outside/noext", work / "out")
     # The same, leading to a name inside the folder.
     os.symlink("../other/inside.csv", work / "data" / "inlink.csv")
     # A link to an existing file inside the folder.
@@ -255,3 +257,44 @@ def test_a_quality_rule_query_is_confined(tree, monkeypatch):
     provider.run_quality_checks({"binding": {"location": {"path": str(data)}}}, [{"id": "r"}])
     assert len(asked) == 1
     assert not (tree["outside"] / "nothere.csv").exists()
+
+
+def test_a_bare_name_that_is_a_dangling_link_is_refused(tree):
+    provider = LocalProvider(anchor_dir=tree["work"])
+    action = {"sql": _copy("out"), "preview": False}
+    with pytest.raises(PermissionError, match="resolves outside the directories"):
+        provider._run_sql_action(0, action)
+    assert not (tree["outside"] / "noext").exists()
+
+
+def test_a_bare_data_string_that_names_nothing_is_not_refused(tree):
+    allow = DuckDBAllowlist.none().with_dirs(tree["work"])
+    confine_sql_paths("SELECT 'A', 'B', 'plain text' AS c", allow)
+    con = _connect(tree["work"])
+    try:
+        assert query_relation(con, "SELECT 'A' AS a").fetchall() == [("A",)]
+    finally:
+        con.close()
+
+
+def test_an_existing_file_with_a_bare_name_inside_the_roots_still_reads_and_writes(tree):
+    (tree["work"] / "out").unlink()
+    (tree["work"] / "out").write_text("a\n1\n")
+    con = _connect(tree["work"])
+    try:
+        assert query_relation(con, "SELECT * FROM read_csv('out')").fetchall() == [(1,)]
+        query_relation(con, _copy("out"))
+    finally:
+        con.close()
+    assert (tree["work"] / "out").read_text().strip() == "planted"
+
+
+def test_100000_bare_names_are_cheap(tree):
+    allow = DuckDBAllowlist.none().with_dirs(tree["work"])
+    names = ", ".join(f"('v{i}')" for i in range(100_000))
+    repeated = ", ".join("('A'), ('B')" for _ in range(50_000))
+    for values in (names, repeated):
+        started = time.perf_counter()
+        confine_sql_paths(f"SELECT * FROM (VALUES {values})", allow)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 3.0, f"100,000 bare names took {elapsed:.2f}s"
