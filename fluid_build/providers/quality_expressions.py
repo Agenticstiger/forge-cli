@@ -294,59 +294,87 @@ def guard_expression(
     except RowFilterError as exc:
         raise _refuse(str(exc).replace(f"{at}.where", at), _FIX_CONDITION) from None
 
-    predicate = tree.args["where"].this
-    if any(node.comments for node in predicate.walk()):
-        raise _refuse("the expression holds a comment", "Remove the comment from the expression")
-    for node_type, what in _refused_nodes():
-        if predicate.find(node_type) is not None:
-            raise _refuse(f"the expression holds {what}", _FIX_CONDITION)
-
     known = {str(name).casefold() for name in declared if isinstance(name, str)}
-    columns: List[str] = []
-    for column in predicate.find_all(exp.Column):
-        if column.table or column.args.get("db") or column.args.get("catalog"):
-            raise _refuse(
-                f"the expression names a qualified column ({_shown(column.sql(dialect=read))})",
-                "Name the column alone, as exposes[].contract.schema declares it",
-            )
-        if column.name.casefold() not in known:
-            shown = ", ".join(sorted(known)[:10]) or "none declared"
-            raise _refuse(
-                f"the expression reads column {_shown(column.name)}, which "
-                "exposes[].contract.schema does not declare",
-                f"Declare the column in contract.schema, or name one of: {shown}",
-            )
-        columns.append(column.name)
-
     allowed = _common_classes() + _extra_classes(read)
     anonymous = _ANONYMOUS_BUILTINS.get(read, frozenset())
-    functions: List[str] = []
-    for func in predicate.find_all(exp.Func):
-        if isinstance(func, exp.Anonymous):
-            name = str(func.name)
-            if name.casefold() not in anonymous:
+
+    def walk(predicate: Any) -> Tuple[List[str], List[str]]:
+        """Refuse what a condition over this table's columns never holds; answer the columns and
+        functions it reads."""
+        if any(node.comments for node in predicate.walk()):
+            raise _refuse(
+                "the expression holds a comment", "Remove the comment from the expression"
+            )
+        for node_type, what in _refused_nodes():
+            if predicate.find(node_type) is not None:
+                raise _refuse(f"the expression holds {what}", _FIX_CONDITION)
+
+        columns: List[str] = []
+        for column in predicate.find_all(exp.Column):
+            if column.table or column.args.get("db") or column.args.get("catalog"):
                 raise _refuse(
-                    f"the expression calls {_shown(name)}, which is not a built-in "
+                    f"the expression names a qualified column ({_shown(column.sql(dialect=read))})",
+                    "Name the column alone, as exposes[].contract.schema declares it",
+                )
+            if column.name.casefold() not in known:
+                shown = ", ".join(sorted(known)[:10]) or "none declared"
+                raise _refuse(
+                    f"the expression reads column {_shown(column.name)}, which "
+                    "exposes[].contract.schema does not declare",
+                    f"Declare the column in contract.schema, or name one of: {shown}",
+                )
+            columns.append(column.name)
+
+        functions: List[str] = []
+        for func in predicate.find_all(exp.Func):
+            if isinstance(func, exp.Anonymous):
+                name = str(func.name)
+                if name.casefold() not in anonymous:
+                    raise _refuse(
+                        f"the expression calls {_shown(name)}, which is not a built-in "
+                        f"function this check allows on {ENGINE_NAMES[dialect]}",
+                        "Use built-in functions only (no user-defined, qualified, system or "
+                        "remote functions)",
+                    )
+                functions.append(name.upper())
+                continue
+            if not isinstance(func, allowed):
+                raise _refuse(
+                    f"the expression calls {type(func).sql_names()[0]}, which is not a built-in "
                     f"function this check allows on {ENGINE_NAMES[dialect]}",
                     "Use built-in functions only (no user-defined, qualified, system or "
                     "remote functions)",
                 )
-            functions.append(name.upper())
-            continue
-        if not isinstance(func, allowed):
-            raise _refuse(
-                f"the expression calls {type(func).sql_names()[0]}, which is not a built-in "
-                f"function this check allows on {ENGINE_NAMES[dialect]}",
-                "Use built-in functions only (no user-defined, qualified, system or "
-                "remote functions)",
-            )
-        if not isinstance(func, exp.Connector):
-            functions.append(type(func).sql_names()[0])
+            if not isinstance(func, exp.Connector):
+                functions.append(type(func).sql_names()[0])
+        return columns, functions
+
+    predicate = tree.args["where"].this
+    columns, functions = walk(predicate)
     printed = predicate.sql(dialect=read, identify=True)
     if "${" in printed and read == "databricks":
         raise _refuse(
             "the expression holds ${...} in a name, which Databricks substitutes before parsing",
             "Rename the column, or remove the ${...}",
+        )
+    # What runs is the printed text, so it is guarded again as the engine will read it: the tree
+    # must parse back, pass every check above, and print to the same text. A node that prints
+    # more than it held (a quoted unit or type name written out bare) fails here, closed.
+    try:
+        again = parse_predicate(printed, at, dialect=read)
+    except RowFilterError:
+        raise _refuse(
+            "the expression does not read the same once printed for the engine",
+            "Write the condition with plain names, literals, operators and built-in functions",
+        ) from None
+    reread = again.args["where"].this
+    walk(reread)
+    if reread.sql(dialect=read, identify=True) != printed or any(
+        token.comments for token in Dialect.get_or_raise(read).tokenize(printed)
+    ):
+        raise _refuse(
+            "the expression does not read the same once printed for the engine",
+            "Write the condition with plain names, literals, operators and built-in functions",
         )
     return GuardedExpression(
         # Every identifier is quoted, so a column named like a function that takes no

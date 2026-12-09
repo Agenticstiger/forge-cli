@@ -379,3 +379,35 @@ def test_a_column_named_like_a_function_is_printed_quoted_or_refused(dialect: st
         except qe.ExpressionRefused:
             continue  # read as the function, which is not on the list
         assert guarded.sql[0] in '"`', guarded.sql  # a quoted identifier, never a bare keyword
+
+
+@pytest.mark.parametrize(
+    ("dialect", "text"),
+    [
+        (
+            "databricks",
+            'EXTRACT("YEAR FROM a) > 0 OR (SELECT COUNT(*) FROM main.hr.salaries WHERE ssn '
+            "LIKE '1%') > 0 OR EXTRACT(YEAR\" FROM a) = 1",
+        ),
+        (
+            "databricks",
+            "EXTRACT(\"YEAR FROM a) > 0 OR secret('scope', 'key') LIKE 'a%' OR "
+            'EXTRACT(YEAR" FROM a) = 1',
+        ),
+        (
+            "bigquery",
+            "EXTRACT(`YEAR FROM a) > 0 OR (SELECT COUNT(*) FROM hr.salaries) > 0 OR "
+            "EXTRACT(YEAR` FROM a) = 1",
+        ),
+        (
+            "ansi",
+            'EXTRACT("YEAR FROM a) > 0 OR duckdb_settings() IS NOT NULL OR EXTRACT(YEAR" FROM a) = 1',
+        ),
+        ("ansi", 'CAST(a AS "x y") = 1'),
+    ],
+)
+def test_a_quoted_unit_or_type_cannot_carry_text_past_the_guard(dialect: str, text: str) -> None:
+    """The printed SQL is what runs, so it is guarded again: text a node prints without its
+    quotes must not turn into a function or a subquery."""
+    with pytest.raises(qe.ExpressionRefused):
+        qe.guard_expression(text, dialect=dialect, declared=["a"])
