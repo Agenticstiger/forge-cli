@@ -760,11 +760,18 @@ def _home_expanded(path: str) -> str:
 
 
 def _file_uri_path(literal: str) -> str:
-    """The local path of a ``file:`` URI, else ``literal`` as it is."""
+    """The local path of a ``file:`` URI, else ``literal`` as it is.
+
+    ``file:///x``, ``file://localhost/x`` and ``file://LOCALHOST/x`` are ``/x``, and ``file:/x``
+    is ``/x``. A ``file://`` URI on any other host is not a local path: ``""``.
+    """
     if literal[:5].lower() == "file:":
         rest = literal[5:]
         if rest.startswith("//"):
-            return "/" + rest.lstrip("/") if rest.startswith("///") else ""
+            host, slash, tail = rest[2:].partition("/")
+            if host.lower() in ("", "localhost"):
+                return "/" + tail if slash else ""
+            return ""
         return rest
     return literal
 

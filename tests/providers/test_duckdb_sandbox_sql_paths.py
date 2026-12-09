@@ -332,6 +332,14 @@ def test_a_path_with_two_leading_slashes_is_confined(tree):
     _refused_and_absent(tree, sql, "lead.csv")
 
 
+def test_a_file_uri_on_localhost_is_confined(tree):
+    sql = _copy(f"file://localhost{tree['work']}/data/local.csv")
+    _refused_and_absent(tree, sql, "local.csv")
+    allow = DuckDBAllowlist.none().with_dirs(tree["work"])
+    # A file URI on another host names no local path here.
+    confine_sql_paths(_copy(f"file://example.org{tree['work']}/data/local.csv"), allow)
+
+
 def test_a_name_with_a_newline_is_confined(tree):
     sql = _copy(f"{tree['work']}/data/a\nb.csv")
     _refused_and_absent(tree, sql, "a\nb.csv")
