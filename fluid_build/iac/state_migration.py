@@ -86,6 +86,14 @@ once and a run in a pipeline is not stopped again. The scratch directories of th
 run's own ``terraform.encryption`` block: they read an encrypted old state and
 write only encrypted copies of it, and a plaintext one is refused until
 ``--migrate-state-encryption``.
+
+**The key every contract without packaging shares** (``fluid/terraform.tfstate``, or a
+gcs bucket's root) is one of those old locations, and it is nobody's in particular: it
+may hold another contract's resources. Before it is copied (and before a dry run reads
+it as the pending state) :func:`refuse_undeclared_resources` plans this run's module
+against it, reading only, and refuses a plan that would delete or replace anything:
+``state_env_shared_undeclared``, or ``state_env_shared_unchecked`` when the plan itself
+fails. The question about it says it is shared, and so does the cleanup hint.
 """
 
 from __future__ import annotations
@@ -94,6 +102,7 @@ import json
 import logging
 import re
 import shlex
+import shutil
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -112,7 +121,7 @@ from typing import (
 )
 
 from . import runner
-from .backend import backend_location
+from .backend import backend_location, is_shared_default
 
 #: The new key already holds state: it is used and nothing moves.
 CURRENT = "current"
@@ -211,6 +220,12 @@ class StateReconciliation:
         checked = ". Once you have checked the new state" + (
             ", and nothing applies this contract without --env," if self.env else ","
         )
+        if self.env and is_shared_default(legacy):
+            checked = (
+                ". That location is shared by every contract without a packaging block: once you "
+                "have checked the new state, no other contract keeps state there and nothing "
+                "applies this one without --env,"
+            )
         if "local" in legacy:
             path = legacy["local"]["path"]
             return f"{checked} remove the old file yourself: rm {shlex.quote(path)}"
@@ -481,7 +496,8 @@ def _move_state(
             f"after the copy {backend_location(current)} holds "
             f"{len(moved.resources)} resource(s) that are not the "
             f"{len(old.resources)} copied from {backend_location(legacy)}; the old "
-            "object is untouched",
+            "object is untouched. The next run would read the copy as its state: check it, "
+            "and remove it yourself if it is wrong, before you apply again",
         )
     result = StateReconciliation(MIGRATED, legacy, current, len(old.resources))
     log.warning("state_migrated: %s", result.summary())
@@ -602,6 +618,7 @@ def _owner_unknown(
     provider: str,
     unchecked: Sequence[str],
     alike: Sequence[Tuple[str, str, int]],
+    shared: bool = False,
 ) -> StateMigrationError:
     where, here = backend_location(found.legacy), backend_location(found.current)
     message = (
@@ -611,6 +628,12 @@ def _owner_unknown(
         "and nothing was planned: a plan against the empty location would create every "
         "resource again."
     )
+    if shared:
+        message += (
+            f" {where} holds the state of every contract without a packaging block, so it may be "
+            "another contract's: for a contract that never wrote there, the usual answer is "
+            "default, which leaves it."
+        )
     for name, place, count in alike:
         message += f" The state of {name} ({place}) holds the same {count} object(s) as it."
     if unchecked:
@@ -627,7 +650,95 @@ def _owner_unknown(
             "new": here,
             "unchecked": list(unchecked),
             "alike": [name for name, _, _ in alike],
+            "shared": shared,
         },
+    )
+
+
+def refuse_undeclared_resources(
+    workdir: Path, found: StateReconciliation, env: Mapping[str, str]
+) -> None:
+    """Refuse ``found.legacy`` unless a plan of this run's module against it destroys nothing.
+
+    It is the location every contract without a packaging block shares, so it may hold
+    another contract's resources, another environment's (an overlay names other objects),
+    or ones this contract has since removed, which the first apply after a copy would
+    destroy. The module and the dependency lock are the apply's own, from ``workdir``,
+    on that backend; the plan refreshes nothing, locks nothing and saves nothing
+    (:func:`.runner.tofu_plan_check`), so no copy of the state reaches the disk and no
+    resource of the state is read from the cloud (a data source the module declares is
+    looked up, as in any plan). tfmigrate
+    (github.com/minamijoyo/tfmigrate, MIT) gates a state move on a plan with no change;
+    here only a delete or a replacement refuses, since creates and updates are the apply's
+    ordinary work. Messages give counts and locations, never a resource of the state, and
+    never what ``tofu`` printed about the plan, which can name one.
+    """
+    with tempfile.TemporaryDirectory(prefix="fluid-state-") as tmp:
+        scratch = Path(tmp)
+        try:
+            _module_on(Path(workdir), found.legacy, scratch)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise _shared_unchecked(found, type(exc).__name__) from None
+        init = runner.tofu_init(str(scratch), env=env)
+        if not init.ok:
+            # Not what it printed: a diagnostic can quote the module.
+            raise _shared_unchecked(found, f"`tofu init` exited {init.returncode}")
+        plan = runner.tofu_plan_check(str(scratch), env=env)
+        if not plan.ok:
+            raise _shared_unchecked(found, f"the read-only `tofu plan` exited {plan.returncode}")
+        undeclared, replaced = runner.planned_removal_counts(plan)
+    if undeclared or replaced:
+        raise _shared_undeclared(found, undeclared, replaced)
+
+
+def _shared_undeclared(
+    found: StateReconciliation, undeclared: int, replaced: int
+) -> StateMigrationError:
+    where, here = backend_location(found.legacy), backend_location(found.current)
+    parts = []
+    if undeclared:
+        parts.append(
+            f"{undeclared} resource(s) this contract does not declare for --env {found.env} "
+            "(another contract's, another environment's, or ones it removed)"
+        )
+    if replaced:
+        parts.append(f"{replaced} resource(s) that a plan of this contract would replace")
+    return StateMigrationError(
+        "state_env_shared_undeclared",
+        f"{where}, which every contract without a packaging block shares, holds "
+        + " and ".join(parts)
+        + f". Copied to {here}, the next apply of --env {found.env} would destroy them, so "
+        "nothing was moved and nothing was planned.",
+        {
+            "env": found.env,
+            "old": where,
+            "new": here,
+            "undeclared": undeclared,
+            "replaced": replaced,
+        },
+    )
+
+
+def _module_on(workdir: Path, backend: Mapping[str, Any], scratch: Path) -> None:
+    """``workdir``'s module and dependency lock in ``scratch``, with ``backend`` instead."""
+    from .module import LOCK_FILE_NAME
+
+    document = json.loads((workdir / "main.tf.json").read_text(encoding="utf-8"))
+    document["terraform"]["backend"] = dict(backend)
+    (scratch / "main.tf.json").write_text(json.dumps(document), encoding="utf-8")
+    lock = workdir / LOCK_FILE_NAME
+    if lock.is_file():
+        shutil.copyfile(lock, scratch / LOCK_FILE_NAME)
+
+
+def _shared_unchecked(found: StateReconciliation, why: str) -> StateMigrationError:
+    where, here = backend_location(found.legacy), backend_location(found.current)
+    return StateMigrationError(
+        "state_env_shared_unchecked",
+        f"{where}, which every contract without a packaging block shares, could not be "
+        "checked for resources this contract does not declare, so nothing was moved to "
+        f"{here} and nothing was planned: {why}",
+        {"env": found.env, "old": where, "new": here},
     )
 
 
@@ -644,6 +755,7 @@ def reconcile_env_state(
     migrate: bool,
     unchecked: Sequence[str] = (),
     encryption: Optional[Mapping[str, Any]] = None,
+    shared: Optional[Mapping[str, Any]] = None,
     logger: Optional[logging.Logger] = None,
 ) -> StateReconciliation:
     """Bring state kept before ``env_name`` had a location of its own along, if it is its.
@@ -655,6 +767,8 @@ def reconcile_env_state(
     answer (``--state-owner-env``): ``env_name`` copies, another name or ``default`` leaves
     the old state untouched and unread, ``None`` is no answer yet. ``encryption`` is the
     run's ``terraform.encryption`` block and its variables, for the scratch directories.
+    ``shared``, the one of ``sources`` every contract without packaging shares, is copied
+    (or read by a pending dry run) only after :func:`refuse_undeclared_resources`.
 
     In order: a location that already holds resources is used and nothing moves; an answer that
     is not ``env_name`` leaves; then the first old location that was ever written decides
@@ -710,7 +824,11 @@ def reconcile_env_state(
                     raise _owner_taken(found, proven, provider)
                 return replace(found, outcome=SIBLING, holders=tuple(proven))
             if owner is None:
-                raise _owner_unknown(found, provider, [*unchecked, *unread], alike)
+                raise _owner_unknown(
+                    found, provider, [*unchecked, *unread], alike, source == shared
+                )
+            if source == shared:
+                refuse_undeclared_resources(current_dir, found, env)
             if not migrate:
                 return replace(found, outcome=PENDING, owner=owner)
             moved = _move_state(
@@ -917,6 +1035,9 @@ def records_backend(workdir: Path, backend: Mapping[str, Any]) -> bool:
     (kind,) = tuple(backend)
     want = backend[kind] or {}
     have = recorded[kind] or {}
+    # A gcs block without a prefix is the bucket's root, which a recorded prefix is not.
+    if kind == "gcs" and (have.get("prefix") or "") != (want.get("prefix") or ""):
+        return False
     return all(have.get(k) == v for k, v in want.items())
 
 

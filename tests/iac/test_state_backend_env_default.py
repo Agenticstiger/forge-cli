@@ -334,7 +334,8 @@ def test_the_flag_help_says_how_the_two_forms_key_a_bucket() -> None:
     help_text = " ".join((action.help or "").split())
     assert "$FLUID_STATE_BACKEND" in help_text
     assert "$FLUID_STATE_BACKEND (bucket only: keys per contract, fluid/<id>/" in help_text
-    assert "unlike the flag" in help_text
+    # A bucket-only flag gives each environment the contract's own key too.
+    assert "the flag too with --env" in help_text
 
 
 def test_apply_help_still_fits_its_cap_with_debug_logging(monkeypatch: pytest.MonkeyPatch) -> None:

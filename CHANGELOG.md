@@ -280,9 +280,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declare. A run that names an environment (`--env`, else the bundle's, else the one the
   `plan.json` being applied was made for) now has its own workdir
   (`.fluid/iac/<provider>/<id>/<env>/`) and its own default remote key
-  (`fluid/<id>/<provider>/<env>/terraform.tfstate`, the GCS prefix the same). A run without
-  `--env`, the shared `fluid/terraform.tfstate` and a key or prefix you name in `--state-backend`
-  are unchanged. A bundle or a plan that cannot be read for its environment is refused
+  (`fluid/<id>/<provider>/<env>/terraform.tfstate`, the GCS prefix the same). That includes a
+  bucket-only `--state-backend` on a contract without a `packaging` block, which kept every
+  environment (and every such contract) at the one `fluid/terraform.tfstate`: with `--env` it
+  gets the key a bucket-only `FLUID_STATE_BACKEND` gives, by the id as written, and an id outside
+  the identifier grammar is refused there (`apply_state_backend_invalid`). A run without `--env`
+  and a key or prefix you name in `--state-backend` are unchanged. A bundle or a plan that cannot
+  be read for its environment is refused
   (`apply_state_env_unreadable`). A name is held to the
   grammar `fluid publish --env` already enforces (letters, digits, `.`, `_` and `-`, at most 64
   characters), and may not be `default`, `tfplan`, `main.tf.json`, `fluid-drift.tfplan`, `s3-endpoint.json` or start with `terraform.`
@@ -295,18 +299,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **State kept before environments had a location asks which environment owns it, once.** When a
   run with `--env` finds its own location empty and this provider's resources at the old,
-  environment-less location (the key without the environment, the key from before the provider
-  joined it, or the contract's own `terraform.tfstate` in the local workdir), it stops with
+  environment-less location (the key without the environment, the shared
+  `fluid/terraform.tfstate` or a GCS bucket's root, the key from before the provider joined it, or
+  the contract's own `terraform.tfstate` in the local workdir), it stops with
   `state_env_owner_unknown` and changes nothing: the state does not record which environment wrote
   it, and a plan against the empty location would create every resource again. Answer once, from a
-  terminal, with `fluid plan <contract> --tofu --env <env> --state-owner-env <answer>`, which
-  deploys nothing. The run's own environment copies the old state to its location with
+  terminal, with `fluid plan <contract> --tofu --env <env> --state-owner-env <answer>` (and the
+  `--state-backend` you pass, if you pass one), which deploys nothing. The run's own environment copies the old state to its location with
   `tofu init -force-copy` (the old object is left where it is, and the run prints the command that
   removes it). Another environment's name, or `default` for the runs without `--env`, leaves it
   untouched and unread; the answer is kept at the environment's own location, as a state holding
   only an output, so it is asked once. Never put `--state-owner-env` in a pipeline or a script:
   there it answers for whichever environment runs first after the upgrade. `fluid apply` of a saved
   plan refuses it, and an answer that differs from `--env` only in case is refused.
+- **The shared key is checked before it is copied.** `fluid/terraform.tfstate` (or a GCS bucket's
+  root) holds the state of every contract without a `packaging` block, so it may be another
+  contract's. The question says so; for a contract that never wrote there, answer `default`. An
+  answer that claims it for the run's environment first plans this contract against it, reading
+  only (no refresh, no lock, no plan file; data sources the module declares are still looked up). A plan that would delete or replace anything
+  refuses the copy (`state_env_shared_undeclared`, with counts, never a resource), and so does a
+  plan that fails (`state_env_shared_unchecked`). When none of it is yours, answer `default` to
+  leave it and start empty. When it is yours but the contract changed since it was last applied,
+  copy it from the version applied last, then apply the new one. When only part of it is yours,
+  move that part yourself (`tofu state pull`, `tofu state mv`, `tofu state push`). After a copy, remove the old object only if
+  no other contract keeps state there. A new contract on a bucket whose shared key already holds
+  this provider's resources is asked once too.
 - **What counts as a copy.** A local copy keeps its lineage: when another environment's state has
   it, a run without an answer starts empty and says so, and an answer that claims the same state
   for a second environment is refused (`state_env_owner_taken`). A remote copy gets a fresh lineage
@@ -316,10 +333,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same), and the answer you give is taken.
 - **Also:** with `FLUID_STATE_ENCRYPTION` the copy and the kept answer use the run's own encryption
   (an encrypted state is copied encrypted, and a plaintext one is refused before anything is written
-  until the run carries `--migrate-state-encryption`); `fluid diff` and `fluid verify
+  until the run carries `--migrate-state-encryption`; only `fluid apply` takes it, so the question
+  that run asks is answered on the same `fluid apply`, with `--state-owner-env` beside the flag,
+  which then goes on to apply, and not through `fluid plan`, which cannot read the plaintext
+  state); `fluid diff` and `fluid verify
   --state-drift` report an unanswered question as a failed check; on a GCS backend, OpenTofu
   writes an empty state under a prefix just by reading it, so looking for copies leaves empty
-  states under the other environments' prefixes.
+  states under the other environments' prefixes, and at the bucket's root for the shared one.
 - **Upgrade every runner that applies the contract before the first apply with `--env`.** A run
   on an older version keeps using the old location. A saved plan made for an environment before
   the upgrade is refused; make it again with `fluid plan --tofu`. A `TF_WORKSPACE` state

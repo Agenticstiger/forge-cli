@@ -479,6 +479,22 @@ def tofu_plan(workdir: str, *, out_file: str = "tfplan", env: Mapping[str, str])
     )
 
 
+def tofu_plan_check(workdir: str, *, env: Mapping[str, str]) -> TofuResult:
+    """``tofu plan`` to look, never to apply: no refresh, no lock, nothing saved.
+
+    Without ``-out`` there is no plan file, so no copy of the state reaches the disk.
+    ``-refresh=false`` compares the module with the state as recorded, and
+    ``-lock=false`` reads a state another run holds
+    (opentofu.org/docs/cli/commands/plan).
+    """
+    return _run(
+        ["plan", "-input=false", "-no-color", "-json", "-refresh=false", "-lock=false"],
+        workdir=workdir,
+        env=env,
+        command="plan-check",
+    )
+
+
 #: ``tofu plan -detailed-exitcode``: succeeded with a non-empty diff.
 PLAN_HAS_CHANGES = 2
 
@@ -654,6 +670,14 @@ def planned_removals(result: TofuResult) -> List[Tuple[str, str]]:
         for action, resource in _resource_events(result, "planned_change", "change")
         if action in ("delete", "replace")
     ]
+
+
+def planned_removal_counts(result: TofuResult) -> Tuple[int, int]:
+    """``(deletes, replacements)`` a ``tofu plan -json`` run would make, from its
+    ``planned_change`` events. A ``removed`` block that keeps the object (``remove``)
+    is neither."""
+    actions = [action for action, _ in _resource_events(result, "planned_change", "change")]
+    return actions.count("delete"), actions.count("replace")
 
 
 def errored_resources(result: TofuResult) -> List[Tuple[str, str]]:
