@@ -561,7 +561,7 @@ def test_malformed_markers_are_refused_and_the_file_is_untouched(
         "claude_settings_not_valid_json",
         "claude_settings_unexpected_shape",
         "claude_settings_links_outside_project",
-        "scaffold_ide_path_links_outside_project",
+        "scaffold_ide_path_not_in_project",
         "scaffold_ide_file_not_utf8",
         "scaffold_ide_block_markers_malformed",
         "refusing_to_overwrite_existing_file_pass_force_to_override",
@@ -933,13 +933,13 @@ def test_a_linked_folder_below_the_top_is_refused_before_any_write(
         link = link / _first_skill()
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(elsewhere, target_is_directory=True)
-    before, outside = _listing(project), _listing(elsewhere)
+    before, away = _listing(project), _listing(elsewhere)
 
-    with pytest.raises(CLIError, match="scaffold_ide_path_links_outside_project"):
+    with pytest.raises(CLIError, match="scaffold_ide_path_not_in_project"):
         _run(project, target)
 
     assert _listing(project) == before
-    assert _listing(elsewhere) == outside
+    assert _listing(elsewhere) == away
 
 
 @pytest.mark.parametrize("target", ALL_TARGETS)

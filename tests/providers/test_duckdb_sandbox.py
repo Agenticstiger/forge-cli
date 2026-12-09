@@ -179,7 +179,7 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
         # A URL whose filesystem extension the build did not load: autoloading
         # is off under the lock, so the SQL cannot load it either.
         or "requires the extension" in errors
-        # A path the sandbox resolves outside the granted folders before DuckDB sees it.
+        # A path the sandbox resolves beyond the granted folders before DuckDB sees it.
         or "resolves outside the directories it may read and write" in errors
     ), errors
     if (
@@ -193,7 +193,7 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
 def test_a_dot_dot_after_a_link_is_checked_as_written(layout, printed):
     """pyproject.toml holds DuckDB below 2 until a release applies ``allowed_directories`` to
     ``dirlink/../secret.csv`` as written, as 1.5 does (2.0 applies it to the collapsed path,
-    ``outside/secret.csv``, where ``dirlink`` leads into ``outside/child``). Lift the bound
+    ``beyond/secret.csv``, where ``dirlink`` leads into ``beyond/child``). Lift the bound
     only with a release this test passes on."""
     child = layout["outside"] / "child"
     child.mkdir()
@@ -938,11 +938,11 @@ def test_a_declared_glob_cannot_read_through_a_matched_symlink(tmp_path, monkeyp
 @pytest.mark.parametrize("declared", ["data/link/../probe", "data/link/../*.csv"])
 def test_a_declared_path_is_confined_where_it_opens(tmp_path, declared):
     """``..`` after a link goes up from where the link leads, not from the link's name."""
-    root, outside = tmp_path / "ws", tmp_path / "elsewhere"
+    root, away = tmp_path / "ws", tmp_path / "elsewhere"
     (root / "data").mkdir(parents=True)
-    (outside / "child").mkdir(parents=True)
-    (outside / "probe").write_text("branch_id\n1\n", encoding="utf-8")
-    (root / "data" / "link").symlink_to(outside / "child")
+    (away / "child").mkdir(parents=True)
+    (away / "probe").write_text("branch_id\n1\n", encoding="utf-8")
+    (root / "data" / "link").symlink_to(away / "child")
     with pytest.raises(DuckDBSandboxError, match="outside the directories"):
         DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
     with pytest.raises(DuckDBSandboxError, match="outside the directories"):
@@ -1012,10 +1012,10 @@ def test_a_workspace_that_is_a_link_or_sits_below_one_still_reads_its_files(tmp_
     real = tmp_path / "real"
     (real / "ws" / "data").mkdir(parents=True)
     (real / "ws" / "data" / "b.csv").write_text("a\n7\n", encoding="utf-8")
-    outside = tmp_path / "elsewhere"
-    (outside / "child").mkdir(parents=True)
-    (outside / "probe.csv").write_text("a\n99\n", encoding="utf-8")
-    (real / "ws" / "data" / "link").symlink_to(outside / "child", target_is_directory=True)
+    away = tmp_path / "elsewhere"
+    (away / "child").mkdir(parents=True)
+    (away / "probe.csv").write_text("a\n99\n", encoding="utf-8")
+    (real / "ws" / "data" / "link").symlink_to(away / "child", target_is_directory=True)
     (tmp_path / "parent_link").symlink_to(real, target_is_directory=True)
     (tmp_path / "ws_link").symlink_to(real / "ws", target_is_directory=True)
 
@@ -1041,7 +1041,7 @@ def test_a_dot_dot_after_a_wildcard_is_refused(tmp_path):
 
 
 def _refusal_with_a_link_leading_away(top: Path, *, entry_present: bool, declared: str) -> str:
-    """The refusal ``declared`` gets in a workspace whose ``data/link`` leads to ``outside/child``,
+    """The refusal ``declared`` gets in a workspace whose ``data/link`` leads to ``beyond/child``,
     where ``child`` holds a ``[s]`` entry or does not."""
     root = top / "ws"
     (root / "data").mkdir(parents=True)
@@ -1788,7 +1788,7 @@ def test_duckdb_1_5_and_later_1_x_are_still_accepted(version, monkeypatch):
 
 def test_another_application_can_still_open_a_connection_the_way_it_does():
     """``DuckDBAllowlist.none()`` and ``secure_duckdb_connect(":memory:", allow=...)`` are a
-    contract with code outside this repository: the names, the module path and these call
+    contract with code beyond this repository: the names, the module path and these call
     shapes stay as they are."""
     # Imported by name from the module path, as the other application does.
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect

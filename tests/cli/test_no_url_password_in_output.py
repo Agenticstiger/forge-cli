@@ -129,7 +129,7 @@ def _unknown_keys() -> Dict[str, Any]:
 
 
 def _refused_ref() -> Dict[str, Any]:
-    """A ``$ref`` outside the ref root, under a key that is itself the URL."""
+    """A ``$ref`` beyond the ref root, under a key that is itself the URL."""
     doc = _contract()
     doc["metadata"][_url("members")] = {"$ref": "../../elsewhere.yaml"}
     return doc

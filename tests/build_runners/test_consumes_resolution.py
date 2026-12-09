@@ -332,11 +332,11 @@ def test_an_aws_binding_is_read_as_the_prefix_the_acquisition_runner_writes_into
     assert fnmatch.fnmatch(written, r.uri), f"{written} is not read by {r.uri}"
 
 
-def test_an_outside_upstream_directory_is_not_looked_at(tmp_path):
+def test_an_upstream_directory_beyond_the_roots_is_not_looked_at(tmp_path):
     """Only a path the build may read is asked whether it is a directory: see the refusal."""
     root = _workspace(tmp_path / "ws")
-    outside = tmp_path / "elsewhere" / "probe"
-    _bronze(root, {"platform": "local", "format": "parquet", "location": {"path": str(outside)}})
+    away = tmp_path / "elsewhere" / "probe"
+    _bronze(root, {"platform": "local", "format": "parquet", "location": {"path": str(away)}})
     contract = _silver(root)
 
     def uri() -> str:
@@ -344,7 +344,7 @@ def test_an_outside_upstream_directory_is_not_looked_at(tmp_path):
         return r.uri
 
     absent = uri()
-    outside.mkdir(parents=True)
+    away.mkdir(parents=True)
     assert uri() == absent and "*" not in absent
 
 

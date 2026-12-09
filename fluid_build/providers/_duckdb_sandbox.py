@@ -515,7 +515,7 @@ def _refuse_dot_dot_after_wildcard(declared: str) -> None:
 
 
 def _confine_as_opened(written: str, roots: Tuple[str, ...], declared: str) -> None:
-    """Refuse a path that leads outside every root when it is opened as written.
+    """Refuse a path that leads out of every root when it is opened as written.
 
     A ``..`` after a symlink goes up from where the link leads, not from the link's name, so
     the normalised path can name another place than the one opened: both must be inside.
@@ -584,10 +584,10 @@ def _confinement_roots(within: Iterable[Optional[PathLike]]) -> Tuple[str, ...]:
 
 
 def _confine(candidate: str, roots: Tuple[str, ...], declared: str) -> None:
-    """Refuse ``candidate`` (from the declared ``declared``) outside every root.
+    """Refuse ``candidate`` (from the declared ``declared``) beyond every root.
 
     The refusal names what the contract declares, never what it resolves to: the resolved
-    path says where a symlink outside the roots points, and whether one is there at all.
+    path says where a symlink beyond the roots points, and whether one is there at all.
     """
     real = os.path.realpath(candidate)
     if any(_is_within(real, root) for root in roots):
@@ -788,14 +788,14 @@ def _sql_path_candidate(literal: str) -> str:
 def confine_sql_paths(
     sql: str, allow: "DuckDBAllowlist", *, base: Optional[PathLike] = None
 ) -> None:
-    """Refuse ``sql`` that names a local path leading outside what ``allow`` grants whole.
+    """Refuse ``sql`` that names a local path leading beyond what ``allow`` grants whole.
 
     A path named in SQL is confined as the file system resolves it: every link followed,
     whether or not the file is there yet, as a declared path is (:func:`confine_declared`).
     Every string in ``sql`` that names a path lying lexically inside a directory ``allow``
     grants whole (a relative path is taken from ``base``, else the working directory, where
     DuckDB opens it) must resolve inside those directories or a path granted singly. A string
-    that is not inside a granted directory is left to DuckDB, and nothing outside is looked
+    that is not inside a granted directory is left to DuckDB, and nothing beyond is looked
     at. A URL is skipped.
 
     Raises :class:`DuckDBSandboxError`, naming the string and the directories, the same

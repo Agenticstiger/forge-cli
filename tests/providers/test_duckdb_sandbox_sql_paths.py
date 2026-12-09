@@ -34,29 +34,29 @@ from fluid_build.providers.local.local import LocalProvider  # noqa: E402
 
 @pytest.fixture
 def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
-    """``vf/work`` (the contract's folder, the working directory) beside ``vf/outside``."""
+    """``vf/work`` (the contract's folder, the working directory) beside ``vf/beyond``."""
     monkeypatch.delenv("FLUID_DUCKDB_ALLOWED_DIRS", raising=False)
     base = tmp_path / "vf"
     (base / "work" / "data").mkdir(parents=True)
     (base / "work" / "other").mkdir()
-    (base / "outside" / "sub").mkdir(parents=True)
+    (base / "away" / "sub").mkdir(parents=True)
     work = (base / "work").resolve()
-    outside = (base / "outside").resolve()
+    away = (base / "away").resolve()
     # A link in the data folder whose target is not there, and leads out.
-    os.symlink("../../outside/nothere.csv", work / "data" / "dangl.csv")
+    os.symlink("../../away/nothere.csv", work / "data" / "dangl.csv")
     # A name with no extension and no directory, in the working directory.
-    os.symlink("../outside/noext", work / "out")
+    os.symlink("../away/noext", work / "out")
     # The same, leading to a name inside the folder.
     os.symlink("../other/inside.csv", work / "data" / "inlink.csv")
     # A link to an existing file inside the folder.
     (work / "real.csv").write_text("a\n1\n")
     os.symlink("../real.csv", work / "data" / "okfile.csv")
     # A link to an existing folder elsewhere.
-    (outside / "sub" / "f.csv").write_text("a\n9\n")
-    os.symlink("../outside/sub", work / "elsewhere")
-    os.symlink("../../outside/sub", work / "data" / "dirlink")
+    (away / "sub" / "f.csv").write_text("a\n9\n")
+    os.symlink("../away/sub", work / "elsewhere")
+    os.symlink("../../away/sub", work / "data" / "dirlink")
     monkeypatch.chdir(work)
-    return {"work": work, "outside": outside}
+    return {"work": work, "away": away}
 
 
 def _connect(work: Path):
@@ -75,7 +75,7 @@ def test_copy_through_a_dangling_link_is_refused(tree):
             query_relation(con, _copy(f"{tree['work']}/data/dangl.csv"))
     finally:
         con.close()
-    assert not (tree["outside"] / "nothere.csv").exists()
+    assert not (tree["away"] / "nothere.csv").exists()
 
 
 def test_copy_through_a_dangling_link_by_a_relative_path_is_refused(tree):
@@ -87,7 +87,7 @@ def test_copy_through_a_dangling_link_by_a_relative_path_is_refused(tree):
             query_relation(con, _copy("./data/../data/dangl.csv"))
     finally:
         con.close()
-    assert not (tree["outside"] / "nothere.csv").exists()
+    assert not (tree["away"] / "nothere.csv").exists()
 
 
 def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
@@ -99,7 +99,7 @@ def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
             query_relation(con, _copy(f"{tree['work']}/data/dirlink/../planted.csv"))
     finally:
         con.close()
-    assert not (tree["outside"] / "planted.csv").exists()
+    assert not (tree["away"] / "planted.csv").exists()
 
 
 def test_a_dangling_link_that_stays_inside_still_takes_a_write(tree):
@@ -138,24 +138,24 @@ def test_the_refusal_is_the_same_whether_or_not_the_target_exists(tree):
     try:
         with pytest.raises(DuckDBSandboxError) as missing:
             query_relation(con, sql)
-        (tree["outside"] / "nothere.csv").write_text("kept\n")
+        (tree["away"] / "nothere.csv").write_text("kept\n")
         with pytest.raises(DuckDBSandboxError) as present:
             query_relation(con, sql)
     finally:
         con.close()
     assert str(missing.value) == str(present.value)
-    assert (tree["outside"] / "nothere.csv").read_text() == "kept\n"
+    assert (tree["away"] / "nothere.csv").read_text() == "kept\n"
     # The text names the string and the folders, not where the link leads.
-    assert str(tree["outside"]) not in str(missing.value)
+    assert str(tree["away"]) not in str(missing.value)
     assert "nothere" not in str(missing.value).replace("dangl", "")
 
 
-def test_a_path_outside_every_granted_folder_is_left_to_duckdb(tree):
+def test_a_path_beyond_every_granted_folder_is_left_to_duckdb(tree):
     allow = DuckDBAllowlist.none().with_dirs(tree["work"])
     # Neither is looked at: not under a folder this grants, and a URL.
     confine_sql_paths("SELECT * FROM read_csv('/etc/hosts')", allow)
     confine_sql_paths("SELECT * FROM read_csv('s3://garden/beds.csv')", allow)
-    confine_sql_paths(f"SELECT * FROM read_csv('{tree['outside']}/sub/f.csv')", allow)
+    confine_sql_paths(f"SELECT * FROM read_csv('{tree['away']}/sub/f.csv')", allow)
 
 
 def test_a_string_that_cannot_be_a_path_is_not_resolved(tree, monkeypatch):
@@ -229,7 +229,7 @@ def test_a_sql_action_of_the_local_provider_is_confined(tree):
     with pytest.raises(PermissionError, match="resolves outside the directories"):
         provider._run_sql_action(0, action)
     assert time.perf_counter() - started < 5
-    assert not (tree["outside"] / "nothere.csv").exists()
+    assert not (tree["away"] / "nothere.csv").exists()
 
 
 def test_a_quality_rule_query_is_confined(tree, monkeypatch):
@@ -256,7 +256,7 @@ def test_a_quality_rule_query_is_confined(tree, monkeypatch):
     provider = local_validation.LocalValidationProvider({"base_dir": str(tree["work"])})
     provider.run_quality_checks({"binding": {"location": {"path": str(data)}}}, [{"id": "r"}])
     assert len(asked) == 1
-    assert not (tree["outside"] / "nothere.csv").exists()
+    assert not (tree["away"] / "nothere.csv").exists()
 
 
 def test_a_bare_name_that_is_a_dangling_link_is_refused(tree):
@@ -264,7 +264,7 @@ def test_a_bare_name_that_is_a_dangling_link_is_refused(tree):
     action = {"sql": _copy("out"), "preview": False}
     with pytest.raises(PermissionError, match="resolves outside the directories"):
         provider._run_sql_action(0, action)
-    assert not (tree["outside"] / "noext").exists()
+    assert not (tree["away"] / "noext").exists()
 
 
 def test_a_bare_data_string_that_names_nothing_is_not_refused(tree):

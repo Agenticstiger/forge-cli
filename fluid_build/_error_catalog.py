@@ -651,11 +651,11 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
-    "scaffold_ide_path_links_outside_project": (
+    "scaffold_ide_path_not_in_project": (
         [
             (
-                "The named file or folder is, or sits under, a symlink that leads outside this "
-                "project; scaffold-ide would write there, or copy the linked file into the project"
+                "The named file or folder is, or sits under, a symlink that leads out of this "
+                "project; scaffold-ide writes and reads only inside the project"
             ),
             (
                 "Replace the link with a regular file or folder, or delete it, then re-run: "

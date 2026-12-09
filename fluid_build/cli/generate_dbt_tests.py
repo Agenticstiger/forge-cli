@@ -383,7 +383,7 @@ def _macro_path(out_path: Path, macros_dir: str | None, file: str | None = None)
         project = folder / "dbt_project.yml"
         if project.is_file():
             macro = folder / _first_macro_path(project) / target
-            _refuse_a_macro_outside(project, macro)
+            _require_a_macro_inside(project, macro)
             return macro
     raise CLIError(
         1,
@@ -431,8 +431,8 @@ def _first_macro_path(project: Path) -> str:
     return first
 
 
-def _refuse_a_macro_outside(project: Path, macro: Path) -> None:
-    """Refuse a macro file that lands outside the project folder once links are followed.
+def _require_a_macro_inside(project: Path, macro: Path) -> None:
+    """Refuse a macro file that lands beyond the project folder once links are followed.
 
     ``macro-paths`` is a relative name inside the project, but a folder on the way can be
     a link, and the file is written where the link leads: that place, not the name, must be
@@ -447,7 +447,7 @@ def _refuse_a_macro_outside(project: Path, macro: Path) -> None:
         {
             "path": str(project),
             "detail": (
-                f"the macro folder {macro.parent} in {project} leads outside the project, "
+                f"the macro folder {macro.parent} in {project} leads out of the project, "
                 "so fluid does not write the fluid_rule macro there. Pass --macros-dir "
                 "<a folder dbt loads macros from>."
             ),

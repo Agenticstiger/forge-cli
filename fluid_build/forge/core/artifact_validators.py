@@ -131,21 +131,21 @@ def _is_inside(root: str, artifacts_dir: Path, name: str) -> bool:
         return False
 
 
-def _names_outside(artifacts_dir: Path, names: set) -> Tuple[set, List[ValidationIssue]]:
+def _names_not_inside(artifacts_dir: Path, names: set) -> Tuple[set, List[ValidationIssue]]:
     """The declared ``names`` that are not files inside ``artifacts_dir``, and an error for each."""
     root = os.path.realpath(artifacts_dir)
-    outside = {name for name in names if not _is_inside(root, artifacts_dir, name)}
+    away = {name for name in names if not _is_inside(root, artifacts_dir, name)}
     issues = [
         ValidationIssue(
             file=name,
             validator="manifest",
             severity="error",
             message=f"declared in MANIFEST with a path that is not inside {artifacts_dir}",
-            code="MANIFEST-PATH-OUTSIDE",
+            code="MANIFEST-PATH-NOT-INSIDE",
         )
-        for name in sorted(outside)
+        for name in sorted(away)
     ]
-    return outside, issues
+    return away, issues
 
 
 def validate_manifest_dir(
@@ -202,9 +202,9 @@ def validate_manifest_dir(
     # A declared name is a file of this folder. One that leads elsewhere (absolute, a
     # ``..``, or a link) is refused and never opened: only this folder's files are hashed.
     declared_names = set(expected_paths)
-    outside, outside_issues = _names_outside(artifacts_dir, expected_paths)
-    expected_paths -= outside
-    issues.extend(outside_issues)
+    away, not_inside_issues = _names_not_inside(artifacts_dir, expected_paths)
+    expected_paths -= away
+    issues.extend(not_inside_issues)
 
     # Actual files on disk (recursive, relative to artifacts_dir; exclude
     # MANIFEST.json itself). A hidden file (.DS_Store etc.) is never reported
@@ -267,7 +267,7 @@ def validate_manifest_dir(
 
     expected_merkle = manifest.get("digest", "")
     actual_merkle = "sha256:" + hashlib.sha256(merkle_input.encode("utf-8")).hexdigest()
-    if missing or outside:
+    if missing or away:
         # Merkle check is meaningful only when the file set matches. Skip to
         # avoid a second confusing error on top of the missing-file one.
         pass

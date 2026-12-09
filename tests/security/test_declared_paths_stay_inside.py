@@ -331,22 +331,22 @@ def _manifest(folder: Path, files: Dict[str, str]) -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["../outside.txt", "nested/../../outside.txt", "ABSOLUTE"])
-def test_a_manifest_name_outside_the_artifacts_folder_is_refused_and_not_read(
+@pytest.mark.parametrize("name", ["../away.txt", "nested/../../away.txt", "ABSOLUTE"])
+def test_a_manifest_name_beyond_the_artifacts_folder_is_refused_and_not_read(
     tmp_path: Path, name: str
 ) -> None:
     from fluid_build.forge.core.artifact_validators import validate_manifest_dir
 
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    outside = tmp_path / "outside.txt"
-    outside.write_bytes(b"not part of the artifacts\n")
-    named = str(outside) if name == "ABSOLUTE" else name
+    away = tmp_path / "away.txt"
+    away.write_bytes(b"not part of the artifacts\n")
+    named = str(away) if name == "ABSOLUTE" else name
     _manifest(artifacts, {named: "sha256:" + "1" * 64})
 
     issues = validate_manifest_dir(artifacts)
 
-    refusals = [i for i in issues if i.code == "MANIFEST-PATH-OUTSIDE"]
+    refusals = [i for i in issues if i.code == "MANIFEST-PATH-NOT-INSIDE"]
     assert [i.severity for i in refusals] == ["error"]
     # Nothing was hashed: no issue reports a digest of that file.
     assert not any("MANIFEST-SHA-MISMATCH" == i.code for i in issues)
@@ -358,15 +358,15 @@ def test_a_manifest_name_that_is_a_link_to_another_folder_is_refused(tmp_path: P
 
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    outside = tmp_path / "outside.txt"
-    outside.write_bytes(b"not part of the artifacts\n")
-    _link(artifacts / "dag.py", outside)
+    away = tmp_path / "away.txt"
+    away.write_bytes(b"not part of the artifacts\n")
+    _link(artifacts / "dag.py", away)
     _manifest(artifacts, {"dag.py": "sha256:" + "1" * 64})
 
     issues = validate_manifest_dir(artifacts)
 
-    assert [i.code for i in issues if i.code == "MANIFEST-PATH-OUTSIDE"] == [
-        "MANIFEST-PATH-OUTSIDE"
+    assert [i.code for i in issues if i.code == "MANIFEST-PATH-NOT-INSIDE"] == [
+        "MANIFEST-PATH-NOT-INSIDE"
     ]
     assert not any(i.code == "MANIFEST-SHA-MISMATCH" for i in issues)
 
@@ -402,7 +402,7 @@ def _provider(project: Path) -> Any:
     return LocalProvider(project="t", region="local", anchor_dir=project)
 
 
-def test_a_copy_does_not_write_outside_the_folders_the_run_may_use(tmp_path: Path) -> None:
+def test_a_copy_writes_only_inside_the_folders_the_run_may_use(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     (project / "visits.csv").write_text("visits\n7\n")
@@ -423,7 +423,7 @@ def test_a_copy_does_not_write_outside_the_folders_the_run_may_use(tmp_path: Pat
     assert _tree(elsewhere) == []
 
 
-def test_a_copy_does_not_read_outside_the_folders_the_run_may_use(tmp_path: Path) -> None:
+def test_a_copy_reads_only_inside_the_folders_the_run_may_use(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     elsewhere = tmp_path / "elsewhere"
@@ -508,9 +508,7 @@ def test_verify_reads_an_output_beside_the_contract(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("how", ["absolute", "dot_dot", "link"])
-def test_verify_does_not_read_a_file_outside_the_folders_a_contract_may_use(
-    tmp_path: Path, how: str
-) -> None:
+def test_verify_reads_only_inside_the_folders_a_contract_may_use(tmp_path: Path, how: str) -> None:
     pytest.importorskip("duckdb")
     from fluid_build.cli.verify import _verify_local_file
 
@@ -535,7 +533,7 @@ def test_verify_does_not_read_a_file_outside_the_folders_a_contract_may_use(
     assert "card_number" not in repr(result)
 
 
-def test_verify_says_the_same_of_an_outside_file_that_exists_and_one_that_does_not(
+def test_verify_says_the_same_of_a_file_beyond_the_roots_that_exists_and_one_that_does_not(
     tmp_path: Path,
 ) -> None:
     pytest.importorskip("duckdb")

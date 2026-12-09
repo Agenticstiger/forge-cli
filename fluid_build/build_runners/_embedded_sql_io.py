@@ -619,7 +619,7 @@ def _is_listable_directory(path: str, contract_dir: Path) -> bool:
     A binding that names a directory is read as its files, which takes a question to the file
     system. It is asked only inside the places a declared location is confined to (the
     contract's directory unless it is a broad one, the workspace, the upstream roots and the
-    operator's directories). Outside them a present, an absent and an unreadable path read
+    operator's directories). Beyond them a present, an absent and an unreadable path read
     alike, so the later refusal says nothing about the host. Both questions are about the
     path the links lead to: ``link/../x`` is not the ``x`` its text suggests.
     """

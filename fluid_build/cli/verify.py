@@ -1285,10 +1285,10 @@ def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
     return declaration_roots(anchor_dir if anchor_dir is not None else Path.cwd())
 
 
-def _declared_outside(location: str, within: Sequence[Any]) -> Optional[str]:
+def _declared_not_inside(location: str, within: Sequence[Any]) -> Optional[str]:
     """Why ``location`` may not be read, or ``None`` when it resolves inside ``within``.
 
-    Says what the contract declares and nothing about what is there: a file outside the
+    Says what the contract declares and nothing about what is there: a file beyond the
     roots reads alike whether it exists or not.
     """
     from fluid_build.providers._duckdb_sandbox import (
@@ -1323,7 +1323,7 @@ def _output_problem(
     The roots are asked first, before anything asks the file system about the file: one the
     contract may not declare is neither opened nor reported as present or absent.
     """
-    refused = _declared_outside(declared, within)
+    refused = _declared_not_inside(declared, within)
     if refused is not None:
         return {"status": "error", "error": refused}
     return _output_file_problem(file_path, shown)
