@@ -40,6 +40,7 @@ from fluid_build.iac.backend import (
     STATE_BACKEND_ENV,
     backend_location,
     envless_default_backend,
+    is_shared_default,
     legacy_default_backend,
     parse_backend,
     resolve_state_backend_spec,
@@ -501,7 +502,7 @@ def _guard_before_plan(eng: _Engine, args, logger: logging.Logger) -> None:
     """The read-only checks against the state that run before every ``tofu plan``."""
     # One state, two clouds: a key that does not name the provider (the
     # shared ``fluid/terraform.tfstate`` a bucket-only --state-backend gives a
-    # contract without packaging, or an explicit key used for both) can hold
+    # contract without packaging and no --env, or an explicit key used for both) can hold
     # the other cloud's resources, which this plan would destroy.
     guard_state_shared_with_another_cloud(eng.target, eng.provider, eng.env)
 
@@ -1778,10 +1779,13 @@ class StateTarget:
     #: and keeps the workdir and the key it always had.
     env: Optional[str] = None
     #: The environment-less default keys state may still be at (the same key without the
-    #: environment, then the key from before the provider joined it), in the order they are
-    #: looked at. Empty for local state (its old location is the parent directory), for an
-    #: explicit key and for the shared legacy key, none of which an environment changes.
+    #: environment, or the shared legacy key, then the key from before the provider joined
+    #: it), in the order they are looked at. Empty for local state (its old location is the
+    #: parent directory) and for an explicit key, which an environment never changes.
     old_backends: Tuple[Dict[str, Any], ...] = ()
+    #: The one of ``old_backends`` that every contract without a packaging block shares, or
+    #: ``None``: it is copied only when a plan of this module against it destroys nothing.
+    shared_backend: Optional[Dict[str, Any]] = None
     #: ``(environment, backend block)`` of the other environments the workspace declares,
     #: where a copy of the old state may already be (remote default keys only; local
     #: siblings are the directories beside this one).
@@ -1815,7 +1819,8 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     """
     # ``contract`` selects the default state key: packaging-bearing contracts
     # get a per-contract key so two products sharing one state bucket cannot
-    # clobber each other; legacy contracts keep the shared key (RFC file 7).
+    # clobber each other; legacy contracts keep the shared key (RFC file 7), except
+    # for a run with an environment, which takes the contract's own.
     #
     # ``--state-backend`` defaults from ``FLUID_STATE_BACKEND`` (flag wins;
     # an empty flag forces local state), so a CI job can keep state in a
@@ -1877,6 +1882,7 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
         migrate_encryption=migrate,
         env=env,
         old_backends=old_backends,
+        shared_backend=next((block for block in old_backends if is_shared_default(block)), None),
         siblings=siblings,
         owner_env=owner,
         siblings_unlisted=unlisted,
@@ -2233,9 +2239,9 @@ def _reconcile_env_state(
 ) -> Optional[StateReconciliation]:
     """An environment's location and the state kept before it had one (``iac.state_migration``).
 
-    ``None`` when no old location can hold state (an explicit key, the shared legacy key,
-    no environment-less file locally): nothing to ask. Otherwise the outcome, printed as the
-    provider's move is; a refusal is a typed error carrying the fix.
+    ``None`` when no old location can hold state (an explicit key, no environment-less file
+    locally): nothing to ask. Otherwise the outcome, printed as the provider's move is; a
+    refusal is a typed error carrying the fix.
     """
     parked = _parked_workspace_state(target, env)
     if parked is not None:
@@ -2262,6 +2268,7 @@ def _reconcile_env_state(
             migrate=migrate,
             unchecked=unchecked,
             encryption=_encryption_args(target) or None,
+            shared=target.shared_backend,
             logger=logger,
         )
     except StateMigrationError as exc:
@@ -2287,48 +2294,135 @@ def _env_state_error(exc: StateMigrationError, target: StateTarget, ask: str) ->
     """The typed error of an environment's state move, with the command that answers it."""
     encrypted = _encryption_failure(str(exc))
     if encrypted is not None:
+        # Another contract's state at the shared key must not block this environment.
+        if target.shared_backend and target.owner_env is None:
+            encrypted.suggestions = [*encrypted.suggestions, _leave_shared_fix(target)]
         return encrypted
-    seen = {key: exc.data[key] for key in ("old", "alike") if exc.data.get(key)}
+    keys = ("old", "alike", "undeclared", "replaced")
+    seen = {key: exc.data[key] for key in keys if exc.data.get(key)}
     err = CLIError(
         1, exc.code, {"error": str(exc), "state": target.location, "env": target.env, **seen}
     )
+    fixes = _env_state_fixes(exc, target)
+    if fixes:
+        err.suggestions = fixes
+    if ask == "read" and exc.code == "state_env_owner_unknown":
+        err.suggestions.append("Then run this command again.")
+    return err
+
+
+def _owner_command(target: StateTarget) -> str:
+    """The command that answers whose the old state is, short of the answer itself.
+    ``plan --tofu`` copies or records the answer and deploys nothing; without the flag the
+    run had, it would meet local state instead. A run that carries
+    ``--migrate-state-encryption`` answers on ``fluid apply``, the one command that takes it:
+    a plan could not read the plaintext state a copy starts from."""
+    flag = " --state-backend <the same>" if target.origin == "--state-backend" else ""
+    if target.migrate_encryption:
+        return (
+            f"fluid apply <contract> --env {target.env}{flag} --migrate-state-encryption "
+            "--state-owner-env"
+        )
+    return f"fluid plan <contract> --tofu --env {target.env}{flag} --state-owner-env"
+
+
+def _answer_once(target: StateTarget) -> str:
+    """How an owner question is answered, and what the run that answers it goes on to do."""
+    lead = (
+        "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there "
+        "it answers for whichever environment runs first after the upgrade. "
+    )
+    if target.migrate_encryption:
+        return lead + (
+            "This run carries --migrate-state-encryption, which `fluid plan` does not take, so "
+            "the answer goes on `fluid apply`, and that run goes on to apply."
+        )
+    return lead + "This command deploys nothing."
+
+
+def _leave_shared_fix(target: StateTarget) -> str:
+    """The way past a shared state that cannot be read or attributed: leave it."""
+    return (
+        f"If {backend_location(target.shared_backend or {})}, which every contract without a "
+        f"packaging block shares, is not this contract's, run: {_owner_command(target)} "
+        f"default (leaves it untouched and starts {target.env} empty)."
+    )
+
+
+def _env_state_fixes(exc: StateMigrationError, target: StateTarget) -> List[str]:
+    """What the operator does about each refusal of an environment's state move."""
     env = target.env
+    command = _owner_command(target)
+    leaves = f"(leaves it untouched and starts {env} empty)"
     if exc.code == "state_env_owner_unknown":
-        # `plan --tofu` copies or records the answer and deploys nothing.
-        command = f"fluid plan <contract> --tofu --env {env} --state-owner-env"
-        err.suggestions = [
-            "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there "
-            + "it answers for whichever environment runs first after the upgrade. This command "
-            + "deploys nothing.",
-            f"If it is {env}'s, run: {command} {env} (copies it to {target.location}; the old "
-            + "one stays where it is).",
-            f"If it belongs to another environment, run: {command} <that environment> (leaves "
-            + f"it untouched and starts {env} empty).",
-            f"If it belongs to runs without --env, run: {command} default (leaves it untouched "
-            + f"and starts {env} empty).",
-            "If this state was already copied to another environment, answer with that "
-            + "environment's name.",
-        ]
-        for name in exc.data.get("alike") or ():
-            err.suggestions += [
-                f"If it was copied to {name}, run: {command} {name} ({env} starts empty).",
-                f"If {name} is a separate workspace or account with objects of the same names, "
-                + f"run: {command} {env} (copies it).",
-            ]
-        if ask == "read":
-            err.suggestions.append("Then run this command again.")
-    elif exc.code == "state_env_answer_unrecorded":
-        err.suggestions = [
+        answers = _owner_question_fixes(exc.data, str(env), target.location, command, leaves)
+        return [_answer_once(target), *answers]
+    if exc.code == "state_env_shared_undeclared":
+        return _shared_ways_out(target, command, leaves)
+    if exc.code == "state_env_shared_unchecked":
+        # Read-only, as the check is: `fluid plan` would lock and may write that state.
+        look = (
+            f"To see what tofu says, copy {target.workdir / 'main.tf.json'} into an empty "
+            f"directory, point its backend at {exc.data.get('old')}, and run `tofu init` and "
+            "`tofu plan -refresh=false -lock=false` there."
+        )
+        return [look, *_shared_ways_out(target, command, leaves)]
+    if exc.code in ("state_migration_ambiguous", "state_migration_probe_failed"):
+        return [_leave_shared_fix(target)] if target.shared_backend else []
+    if exc.code == "state_env_answer_unrecorded":
+        return [
             f"Check that no other run is applying {env}, and that this run may write its state, "
             + "then run it again."
         ]
-    elif exc.code == "state_env_owner_taken":
+    if exc.code == "state_env_owner_taken":
         holder = (list(exc.data.get("holders") or []) or ["that environment"])[0]
-        err.suggestions = [
+        return [
             f"Answer with the environment that holds it: --state-owner-env {holder} (leaves the "
             + f"old state untouched and starts {env} empty).",
         ]
-    return err
+    return []
+
+
+def _shared_ways_out(target: StateTarget, command: str, leaves: str) -> List[str]:
+    """What to do when the shared state is not safe to copy as it is."""
+    env = target.env
+    return [
+        f"If none of it is {env}'s, run: {command} default {leaves}.",
+        f"If it is {env}'s but the contract changed since it was last applied, check out the "
+        + f"version applied last, run: {command} {env} (copies it), then apply the new version.",
+        f"If it belongs to another environment, run: {command} <another environment> {leaves}.",
+        f"If only part of it is {env}'s, move that part to "
+        + f"{backend_location(target.backend or {})} yourself (`tofu state pull`, `tofu state "
+        + "mv -state-out`, `tofu state push`), then run this again.",
+    ]
+
+
+def _owner_question_fixes(
+    data: Mapping[str, Any], env: str, location: str, command: str, leaves: str
+) -> List[str]:
+    """The answers to "whose state is it", with what the question knows about it."""
+    fixes = [
+        f"If it is {env}'s, run: {command} {env} (copies it to {location}; the old "
+        + "one stays where it is).",
+        f"If it belongs to another environment, run: {command} <that environment> {leaves}.",
+        f"If it belongs to runs without --env, run: {command} default {leaves}.",
+        "If this state was already copied to another environment, answer with that "
+        + "environment's name.",
+    ]
+    for name in data.get("alike") or ():
+        fixes += [
+            f"If it was copied to {name}, run: {command} {name} ({env} starts empty).",
+            f"If {name} is a separate workspace or account with objects of the same names, "
+            + f"run: {command} {env} (copies it).",
+        ]
+    if data.get("shared"):
+        fixes.insert(
+            0,
+            f"If this contract never wrote there, the usual answer is default: {command} default "
+            + f"{leaves}. A copy is refused unless a plan of this contract against it destroys "
+            + "nothing.",
+        )
+    return fixes
 
 
 def _key_names_provider(backend: Mapping[str, Any], provider: str) -> bool:

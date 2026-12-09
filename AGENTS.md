@@ -85,7 +85,7 @@ Generated pipelines therefore compute ONE effective mode for stages 6 and 7: `AP
 - A relative `exposes[].binding.location.path` resolves against the SOURCE contract's directory in every writer and reader (build runners, the local provider, `fluid verify`), whatever directory the command runs from. For a bundle or a bundle-made plan that is the contract the MANIFEST records (`plan.json` carries it as `contract_metadata.source_contract`).
 - A local Iceberg expose (`platform: local` or unset, `format: iceberg`) is landed as Parquet and then published into `<location.database>.<location.table>` through an Iceberg REST catalogue (`catalog` rest, lakekeeper, polaris or unity; the `[iceberg]` extra), one snapshot per run: `providers/local/iceberg_publish.py` decides, `iceberg_writer()` is the one writer seam, and `local_refusal` is the one text every place that refuses says (`local_iceberg_unsupported`). Each catalogue is asked before any action runs. No catalogue credential is sent, only storage settings are taken from the catalogue server, and a Spark or streaming-sink build keeps writing its own table.
 - `--env` naming no overlay logs a WARNING (`overlay_not_found`, listing the overlays that exist); `dev` with none is the base contract (INFO).
-- `fluid apply --state-backend` defaults from `FLUID_STATE_BACKEND`; an explicit empty `--state-backend ""` forces local state. A `FLUID_STATE_BACKEND` that names only a bucket (`s3://bucket`, `gcs://bucket`) keys every contract's state apart (S3 key `fluid/<id>/terraform.tfstate`, GCS prefix `fluid/<id>`, the id exactly as written), packaging block or not, because one CI job applies every product with it. Not `safe_ident(id)`: it folds `.` and `-` into `_`, so distinct valid ids would share a state; an id outside the FLUID identifier grammar is refused (`apply_state_backend_invalid`). The flag keeps its old default: `fluid/<safe_ident(id)>/terraform.tfstate` for a contract with a `packaging` block, the shared `fluid/terraform.tfstate` otherwise. A key or prefix in either one is used as given. The apply output's `state:` line prints the resolved object (`remote: s3://bucket/key (from FLUID_STATE_BACKEND)`), and given back as `--state-backend` that value selects the same state. A bucket name outside `[A-Za-z0-9._-]` is refused without being echoed. Generated pipelines never pass `--state-backend` (a test holds them to it), so the variable's per-contract keys apply. State on an S3-compatible store (MinIO, Ceph, SeaweedFS) works with the store named in the operator's `AWS_ENDPOINT_URL_S3` (else `AWS_ENDPOINT_URL`; any other `AWS_ENDPOINT_URL_<SERVICE>` is not read, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` turns it off, an AWS host is no custom store): `runner.tofu_init` then adds `-backend-config` flags for `use_path_style`, the three `skip_*` checks OpenTofu has no environment variable for, and a default region when nothing names one (every custom endpoint is addressed by path), so the emitted module and the `parse_backend` block do not change (`iac/s3_endpoint.py`). A URL with credentials, a query or a fragment, or a scheme other than http(s), is refused without being shown, and `http` to a host that is not loopback warns. The workdir records the endpoint its state was initialised at (`s3-endpoint.json`): the same endpoint with a changed switch set reconfigures, never together with `-force-copy`; another endpoint under the same bucket and key is refused (tofu would read an empty state and plan everything as new); a workdir with no record adopts what is set. The AWS provider reads the same variable, so resources on real AWS S3 beside state on such a store need another route.
+- `fluid apply --state-backend` defaults from `FLUID_STATE_BACKEND`; an explicit empty `--state-backend ""` forces local state. A `FLUID_STATE_BACKEND` that names only a bucket (`s3://bucket`, `gcs://bucket`) keys every contract's state apart (S3 key `fluid/<id>/terraform.tfstate`, GCS prefix `fluid/<id>`, the id exactly as written), packaging block or not, because one CI job applies every product with it. Not `safe_ident(id)`: it folds `.` and `-` into `_`, so distinct valid ids would share a state; an id outside the FLUID identifier grammar is refused (`apply_state_backend_invalid`). Without `--env` the flag keeps its old default: `fluid/<safe_ident(id)>/terraform.tfstate` for a contract with a `packaging` block, the shared `fluid/terraform.tfstate` otherwise (with `--env` the latter takes the variable's key; see "OpenTofu state per environment"). A key or prefix in either one is used as given. The apply output's `state:` line prints the resolved object (`remote: s3://bucket/key (from FLUID_STATE_BACKEND)`), and given back as `--state-backend` that value selects the same state. A bucket name outside `[A-Za-z0-9._-]` is refused without being echoed. Generated pipelines never pass `--state-backend` (a test holds them to it), so the variable's per-contract keys apply. State on an S3-compatible store (MinIO, Ceph, SeaweedFS) works with the store named in the operator's `AWS_ENDPOINT_URL_S3` (else `AWS_ENDPOINT_URL`; any other `AWS_ENDPOINT_URL_<SERVICE>` is not read, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` turns it off, an AWS host is no custom store): `runner.tofu_init` then adds `-backend-config` flags for `use_path_style`, the three `skip_*` checks OpenTofu has no environment variable for, and a default region when nothing names one (every custom endpoint is addressed by path), so the emitted module and the `parse_backend` block do not change (`iac/s3_endpoint.py`). A URL with credentials, a query or a fragment, or a scheme other than http(s), is refused without being shown, and `http` to a host that is not loopback warns. The workdir records the endpoint its state was initialised at (`s3-endpoint.json`): the same endpoint with a changed switch set reconfigures, never together with `-force-copy`; another endpoint under the same bucket and key is refused (tofu would read an empty state and plan everything as new); a workdir with no record adopts what is set. The AWS provider reads the same variable, so resources on real AWS S3 beside state on such a store need another route.
 
 ### Install-Mode (Generated Jenkinsfiles)
 
@@ -893,7 +893,16 @@ the workdir is `.fluid/iac/<provider>/<id>/<env>/` and the default remote key
 files to learn:
 
 - **No env, no segment.** A run without `--env` keeps today's workdir and key byte for byte, and the
-  environment never joins an explicit key or the shared legacy key (as the provider never does).
+  environment never joins an explicit key (as the provider never does).
+- **An environment never uses the shared legacy key.** A bucket-only `--state-backend` on a contract
+  without `packaging` gives `fluid/terraform.tfstate`, shared by every such contract, so with `--env`
+  it takes the key `FLUID_STATE_BACKEND` gives (`default_state_key`, id as written; an id outside the
+  identifier grammar is refused). The shared key is then an old location
+  (`StateTarget.shared_backend`, `backend.is_shared_default`), and a copy of it, or a dry run's
+  pending read of it, first needs `state_migration.refuse_undeclared_resources`: this run's module
+  planned against it with `-refresh=false -lock=false` and no `-out` (no state written to disk);
+  any delete or replace refuses (`state_env_shared_undeclared`), a plan that fails refuses
+  (`state_env_shared_unchecked`). Messages carry counts, never an address or `tofu` output.
   `_applied_env` stays tolerant (it feeds the run report and the credential scope); `_state_env`
   is the strict twin (`--env`, else the bundle's, else the applied `plan.json`'s own
   `contract_metadata.env`), and what it cannot read refuses.
@@ -909,7 +918,9 @@ files to learn:
   state just by reading a prefix, so an empty one there never ends the search.
 - **The scratch directories of the move carry the run's `terraform.encryption` block**, so an
   encrypted state is copied encrypted and a plaintext one is never copied under an encryption
-  setting. The older provider-key move does not (a follow-up).
+  setting. A run that carries `--migrate-state-encryption` is an apply, and `fluid plan` has no
+  such flag, so its owner question names `fluid apply` for every answer (`_owner_command`).
+  The older provider-key move does not (a follow-up).
 - **Lineage is proof, object ids are evidence.** A local copy keeps the lineage, so a sibling
   with it means the environment starts empty and a second claim is refused (`same_lineage`). A
   remote copy gets a fresh lineage (OpenTofu writes it into an empty key), and many ids are
@@ -917,8 +928,9 @@ files to learn:
   the question: the operator decides, never the code. Messages name environments, locations and
   counts, never ids or attribute values.
 - Pins: `tests/iac/test_state_env_key.py`, `test_state_env_owner.py`, `test_state_env_owner_encrypted.py`,
-  `test_state_env_owner_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and Databricks
-  lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
+  `test_state_env_owner_moto.py`, `test_state_shared_key_guard.py`,
+  `test_state_shared_key_per_env_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and
+  Databricks lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
 
 ## Links
 
