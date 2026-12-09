@@ -573,7 +573,7 @@ class ContractValidator:
                     "binding",
                     "duckdb package is required for local validation",
                     "binding.platform",
-                    suggestion="Install it with: pip install duckdb",
+                    suggestion="Install it with: pip install 'duckdb>=1.5,<2'",
                 )
                 return
             base_dir = str(self.contract_path.parent) if self.contract_path else "."

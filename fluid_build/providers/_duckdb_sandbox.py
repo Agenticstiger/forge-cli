@@ -45,10 +45,8 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   refused on 1.5.0; see ``tests/providers/test_duckdb_sandbox.py``).
   :data:`MIN_DUCKDB_VERSION` is therefore 1.5.0, and a connection refuses to
   open on anything older.
-* DuckDB 2.0 applies ``allowed_directories`` to a path with ``..`` collapsed
-  (``<dir>/link/../x`` as ``<dir>/x``), where 1.5 applies it to the path as
-  written (probed on 2.0.1 and 1.5.6). The checks and tests here are written for
-  the latter, so pyproject.toml takes ``duckdb>=1.5.0,<2``, and
+* DuckDB 2.x is not supported yet: pyproject.toml takes ``duckdb>=1.5.0,<2``, and a
+  connection refuses to open on 2.x (:data:`UNSUPPORTED_FROM_DUCKDB_VERSION`).
   ``test_a_dot_dot_after_a_link_is_checked_as_written`` is the test a release
   passes before that bound is lifted. A path a contract declares is confined
   here as it is opened too (:func:`_confine_as_opened`).
@@ -231,6 +229,12 @@ PathLike = Union[str, "os.PathLike[str]"]
 
 #: Oldest DuckDB whose ``allowed_directories`` resolves ``./..`` and symlinks.
 MIN_DUCKDB_VERSION: Tuple[int, int, int] = (1, 5, 0)
+
+#: The first DuckDB major that is not supported yet.
+UNSUPPORTED_FROM_DUCKDB_VERSION: Tuple[int, int, int] = (2, 0, 0)
+
+#: The install spec for the supported range, as every install hint names it.
+SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<2"
 
 #: Operator-only widening: directories (``os.pathsep``-separated) where a
 #: contract may also declare inputs and outputs. An environment variable, not a
@@ -949,13 +953,13 @@ def duckdb_version(module: Any) -> Tuple[int, int, int]:
         raise _sandbox_error(
             what="Cannot tell which DuckDB is installed",
             why=f"duckdb.__version__ is {raw!r}; the sandbox needs a known version.",
-            fix="Reinstall DuckDB: pip install 'duckdb>=1.5.0'.",
+            fix=f"Reinstall DuckDB: pip install '{SUPPORTED_DUCKDB_SPEC}'.",
         )
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def _require_supported(module: Any) -> Tuple[int, int, int]:
-    """``module``'s version, once it is one the sandbox can confine."""
+    """``module``'s version, once it is one the sandbox supports (1.5 up to, not including, 2.0)."""
     version = duckdb_version(module)
     if version < MIN_DUCKDB_VERSION:
         want = ".".join(str(n) for n in MIN_DUCKDB_VERSION)
@@ -967,7 +971,13 @@ def _require_supported(module: Any) -> Tuple[int, int, int]:
                 "'<dir>/./../' or a symlink, so contract SQL could read any file on "
                 "this host."
             ),
-            fix=f"pip install 'duckdb>={want}'",
+            fix=f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
+        )
+    if version >= UNSUPPORTED_FROM_DUCKDB_VERSION:
+        raise _sandbox_error(
+            what=f"DuckDB 2.x is not supported yet: install {SUPPORTED_DUCKDB_SPEC}",
+            why="This release of forge-cli works with DuckDB 1.5 and later 1.x releases.",
+            fix=f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
         )
     return version
 
@@ -1574,6 +1584,8 @@ __all__ = [
     "BROAD_ROOT_REASONS",
     "CA_DIR_PREFIX",
     "MIN_DUCKDB_VERSION",
+    "SUPPORTED_DUCKDB_SPEC",
+    "UNSUPPORTED_FROM_DUCKDB_VERSION",
     "OPERATOR_DIRS_ENV",
     "SPILL_DIR_PREFIX",
     "DuckDBAllowlist",

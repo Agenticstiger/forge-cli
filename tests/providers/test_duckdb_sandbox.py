@@ -1642,6 +1642,56 @@ def test_a_duckdb_older_than_the_floor_is_refused(version, monkeypatch):
         secure_duckdb_connect(allow=DuckDBAllowlist.none())
 
 
+_NOT_YET = "DuckDB 2.x is not supported yet: install duckdb>=1.5,<2"
+
+
+@pytest.mark.parametrize("version", ["2.0.0", "2.0.1", "2.1.0", "2.0.0rc1", "3.0.0", "10.2.3"])
+def test_duckdb_2_is_not_supported_yet(version, monkeypatch):
+    """A connection refuses to open on DuckDB 2.x, before any SQL can run."""
+    monkeypatch.setattr(duckdb, "__version__", version, raising=False)
+    with pytest.raises(DuckDBSandboxError) as refused:
+        secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    assert _NOT_YET in str(refused.value)
+    assert refused.value.code == "DuckDBSandboxError"
+
+
+def test_the_duckdb_2_refusal_has_the_shape_of_the_old_version_refusal(monkeypatch):
+    """Same error type and fields as the refusal of a version below the floor."""
+    monkeypatch.setattr(duckdb, "__version__", "1.4.4", raising=False)
+    with pytest.raises(DuckDBSandboxError) as old:
+        sandbox._require_supported(duckdb)
+    monkeypatch.setattr(duckdb, "__version__", "2.0.1", raising=False)
+    with pytest.raises(DuckDBSandboxError) as new:
+        sandbox._require_supported(duckdb)
+    assert type(new.value) is type(old.value)
+    assert new.value.what == _NOT_YET
+    assert new.value.why and new.value.fix and new.value.doc == old.value.doc
+    # The text says what is true now; it gives no account of why.
+    public = f"{new.value.what} {new.value.why} {new.value.fix}"
+    assert "2.x" in public and "escape" not in public and "outside" not in public
+
+
+@pytest.mark.parametrize("version", ["1.5.0", "1.5.1", "1.5.6", "1.9.9"])
+def test_duckdb_1_5_and_later_1_x_are_still_accepted(version, monkeypatch):
+    monkeypatch.setattr(duckdb, "__version__", version, raising=False)
+    assert sandbox._require_supported(duckdb) == tuple(int(n) for n in version.split("."))
+
+
+def test_another_application_can_still_open_a_connection_the_way_it_does():
+    """``DuckDBAllowlist.none()`` and ``secure_duckdb_connect(":memory:", allow=...)`` are a
+    contract with code outside this repository: the names, the module path and these call
+    shapes stay as they are."""
+    # Imported by name from the module path, as the other application does.
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    allow = DuckDBAllowlist.none()
+    con = secure_duckdb_connect(":memory:", allow=allow)
+    try:
+        assert con.execute("SELECT 42").fetchone() == (42,)
+    finally:
+        con.close()
+
+
 def test_the_floor_matches_the_declared_dependency():
     """pyproject's duckdb floor and the runtime floor are the same number."""
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")

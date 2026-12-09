@@ -123,6 +123,9 @@ _DLT_SOURCE_EXTRAS: Dict[str, List[str]] = {
     "kafka": [],  # dlt has no first-party Kafka source — operator wires custom
 }
 
+# DuckDB is not supported from 2.x yet, and the sandbox needs 1.5.0 or newer.
+_DUCKDB_SPEC = "duckdb>=1.5.0,<2"
+
 # dlt's destination extras keyed by FLUID-canonical sink platform name.
 _DLT_SINK_EXTRAS: Dict[str, List[str]] = {
     "snowflake": ["snowflake"],
@@ -229,7 +232,7 @@ def resolve_engine_bootstrap(
     - ``debezium`` / ``kafka_connect`` — JVM-based; emit a note
       instead of pip packages so the CI emitter can render an operator-
       visible comment.
-    - ``duckdb`` — ``duckdb>=1.0`` standalone (or via ``dlt[duckdb]``
+    - ``duckdb`` — ``duckdb>=1.5.0,<2`` standalone (or via ``dlt[duckdb]``
       when used as a dlt destination).
     - ``dbt`` — ``dbt-core`` + the warehouse-specific adapter
       (``dbt-snowflake`` / ``dbt-bigquery`` / etc.) keyed off the
@@ -253,7 +256,7 @@ def resolve_engine_bootstrap(
     if e == "meltano":
         return _resolve_meltano(src, snk)
     if e == "duckdb":
-        return EngineBootstrap(packages=["duckdb>=1.0"])
+        return EngineBootstrap(packages=[_DUCKDB_SPEC])
     if e == "dbt":
         return _resolve_dbt(snk)
     if e in ("debezium", "kafka_connect"):
@@ -292,6 +295,9 @@ def _resolve_dlt(source_kind: Optional[str], sink_platform: Optional[str]) -> En
     else:
         base = "dlt>=1.0"
     packages = [base]
+    if "duckdb" in extras:
+        # ``dlt[duckdb]`` asks for any duckdb; name the range the engine supports.
+        packages.append(_DUCKDB_SPEC)
     if source_kind and source_kind in _DLT_SOURCE_EXTRA_PACKAGES:
         packages.extend(_DLT_SOURCE_EXTRA_PACKAGES[source_kind])
     return EngineBootstrap(packages=packages)

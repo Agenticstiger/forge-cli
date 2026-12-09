@@ -45,6 +45,15 @@ class TestResolveEngineBootstrap:
         b = resolve_engine_bootstrap("dlt", source_kind="s3", sink_platform="redshift")
         assert "dlt[filesystem,redshift]>=1.0" in b.packages
 
+    def test_dlt_with_a_duckdb_sink_carries_the_duckdb_bound(self):
+        b = resolve_engine_bootstrap("dlt", source_kind="postgres", sink_platform="duckdb")
+        assert "dlt[duckdb,sql_database]>=1.0" in b.packages
+        assert "duckdb>=1.5.0,<2" in b.packages
+
+    def test_dlt_with_another_sink_names_no_duckdb(self):
+        b = resolve_engine_bootstrap("dlt", source_kind="postgres", sink_platform="snowflake")
+        assert not any(p.startswith("duckdb") for p in b.packages)
+
     def test_dlt_no_source_no_sink(self):
         b = resolve_engine_bootstrap("dlt")
         assert b.packages == ["dlt>=1.0"]
@@ -100,7 +109,7 @@ class TestResolveEngineBootstrap:
 
     def test_duckdb_standalone(self):
         b = resolve_engine_bootstrap("duckdb")
-        assert b.packages == ["duckdb>=1.0"]
+        assert b.packages == ["duckdb>=1.5.0,<2"]
 
     def test_debezium_jvm_no_pip(self):
         b = resolve_engine_bootstrap("debezium")

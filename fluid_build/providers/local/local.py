@@ -12,7 +12,7 @@
 # - Clear logs for the fallback decision and model lookup.
 #
 # Requirements:
-#   pip install duckdb pandas pyarrow  (pyarrow optional, improves parquet)
+#   pip install 'duckdb>=1.5,<2' pandas pyarrow  (pyarrow optional, improves parquet)
 #
 from __future__ import annotations
 
@@ -240,7 +240,7 @@ class _Duck:
                 import duckdb  # type: ignore
             except Exception as e:
                 raise RuntimeError(
-                    "duckdb not installed. Install it with: pip install duckdb"
+                    "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<2'"
                 ) from e
             cls._duck = duckdb
         return cls._duck
