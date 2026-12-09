@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every SQL dialect renders it as `CAST(x AS DATE)`; the CEL renderer refuses it. forge's
     Databricks types write `timestamp` as `TIMESTAMP`, which Databricks reads in the session time
     zone, so a column that holds instants can give another date there than in the simulator, which
-    reads the wall clock; declare the column `timestamp_ntz` for a wall-clock reading. BigQuery
-    reads a `TIMESTAMP` in UTC unless a session sets another zone.
+    reads the wall clock; declare the column `timestamp_ntz` for a wall-clock reading. `fluid
+    validate` prints a note, never a failure, when a rule takes `DATE()` of such a column on a
+    Databricks expose. BigQuery reads a `TIMESTAMP` in UTC unless a session sets another zone.
   - Conformance vectors are 1.4.0: nine functions, the `date_of` node, 23 new vectors, each run
     through DuckDB. The vector `sql-date-function` (`DATE(issue_date) = issue_date`) is now refused
     as `type-mismatch`, not `syntax`, because `DATE(` is a call.

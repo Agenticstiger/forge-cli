@@ -741,6 +741,54 @@ def test_a_quality_rule_with_the_date_of_a_timestamp_is_noted_as_fluid_sql():
     assert _errors(contract) == []
 
 
+def _date_of_on(platform, declared="timestamp"):
+    contract = _with_timestamps(_contract())
+    _expose_of(contract, "invoices")["binding"]["platform"] = platform
+    _column(contract, "invoices", "issued_at")["type"] = declared
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date = DATE(issued_at)"
+    return contract
+
+
+def test_the_date_of_a_local_zone_timestamp_is_noted_with_the_fix():
+    contract = _date_of_on("databricks")
+    assert _errors(contract) == []
+    finding = _pick(_lint(contract), "session time zone", "note")
+    assert finding.pointer == "/exposes/0/contract/invariants/1/check"
+    assert finding.label.endswith("invariants[due_after_issue].check")
+    assert "session time zone" in finding.text and "issued_at" in finding.text
+    assert "timestamp_ntz" in finding.fix and "UTC" in finding.fix
+
+
+def test_the_note_is_given_once_per_column_however_often_the_date_is_taken():
+    contract = _date_of_on("databricks")
+    _invariant(contract, "invoices", "due_after_issue")[
+        "check"
+    ] = "issue_date = DATE(issued_at) AND DATE(issued_at) <= due_date"
+    assert len([f for f in _lint(contract) if "session time zone" in f.text]) == 1
+
+
+@pytest.mark.parametrize(
+    "platform,declared",
+    [
+        ("databricks", "timestamp_ntz"),  # a wall clock in every zone
+        ("snowflake", "timestamp"),  # forge writes TIMESTAMP_NTZ
+        ("local", "timestamp"),
+        ("postgres", "timestamp"),
+        ("gcp", "timestamp"),  # BigQuery reads a TIMESTAMP in UTC unless a session says otherwise
+    ],
+)
+def test_no_zone_note_where_the_column_reads_as_a_wall_clock(platform, declared):
+    contract = _date_of_on(platform, declared)
+    assert not [f for f in _lint(contract) if "session time zone" in f.text]
+    assert _errors(contract) == []
+
+
+def test_no_zone_note_for_a_rule_that_does_not_take_the_date_of_a_timestamp():
+    contract = _date_of_on("databricks")
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date <= due_date"
+    assert not [f for f in _lint(contract) if "session time zone" in f.text]
+
+
 def test_aggregate_derive_scale_does_not_fit():
     contract = _contract()
     _column(contract, "invoices", "billed_base_fee")["type"] = "decimal(12,1)"
