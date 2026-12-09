@@ -55,10 +55,10 @@ def test_a_condition_over_declared_columns_with_builtins_is_accepted(
 def test_the_sql_that_runs_is_printed_from_the_tree_not_the_raw_text() -> None:
     raw = "  height_cm    >   0   AND   label   =   'x'  "
     guarded = _guard(raw)
-    assert guarded.sql == "height_cm > 0 AND label = 'x'"
+    assert guarded.sql == '"height_cm" > 0 AND "label" = \'x\''
     assert raw.strip() not in qe.counts_sql("t", guarded)
     assert qe.counts_sql("t", guarded) == (
-        "SELECT COUNT(*), SUM(CASE WHEN (height_cm > 0 AND label = 'x') IS NOT TRUE "
+        'SELECT COUNT(*), SUM(CASE WHEN ("height_cm" > 0 AND "label" = \'x\') IS NOT TRUE '
         "THEN 1 ELSE 0 END) FROM t"
     )
 
@@ -100,6 +100,11 @@ def test_a_function_spelled_one_way_runs_as_the_engine_reads_it() -> None:
         ("bigquery", "ML.PREDICT(label) = 1", "does not parse"),
         ("databricks", "SYSTEM$CANCEL_ALL_QUERIES(1) = 1", "does not parse"),
         ("databricks", "ai_query('m', label) = 'x'", "not a built-in function"),
+        ("databricks", "substring('${spark:spark.x}', 1, 1) = 'a'", "${"),
+        ("databricks", "`${env:HOME}` = 'a'", "${"),
+        ("ansi", "label ~ '[0-9]+'", "pattern operator"),
+        ("ansi", "label !~ '[0-9]+'", "pattern operator"),
+        ("ansi", "label SIMILAR TO 'a%'", "pattern operator"),
         ("ansi", "height_cm > ?", "placeholder"),
         ("ansi", "", "no expression"),
         ("ansi", "   ", "no expression"),
@@ -297,3 +302,80 @@ def test_a_statement_past_its_deadline_is_interrupted_and_reported_as_a_timeout(
     with pytest.raises(qe.QueryTimeout):
         timed("SELECT count(*) FROM range(10000000000) a, range(1000) b")
     assert timed("SELECT 1") == [(1,)]  # the connection is still usable
+
+
+# -- the printed SQL means what the author's text meant -----------------------------------
+
+#: One sample per allowlisted function family. Each is run twice on DuckDB: as the author wrote
+#: it, and as printed from the parsed tree. A round trip must not change a count.
+ROUND_TRIP = [
+    ("connectors", "a > 1 AND (b < 5 OR b IS NULL)"),
+    ("in-between-like", "label IN ('x', 'y') AND a BETWEEN 0 AND 10 AND label LIKE 'x%'"),
+    ("case", "CASE WHEN a > 1 THEN label = 'x' ELSE true END"),
+    ("coalesce", "COALESCE(a, 0) >= 0"),
+    ("nullif", "NULLIF(a, 0) IS NOT NULL"),
+    ("if", "IF(a > 1, true, false)"),
+    ("greatest-least", "GREATEST(a, b) > 0 AND LEAST(a, b) < 100"),
+    ("cast", "CAST(a AS VARCHAR) <> ''"),
+    ("try-cast", "TRY_CAST(label AS INTEGER) IS NULL"),
+    ("abs-round", "ABS(a) >= 0 AND ROUND(b / 3.0, 1) > 0.1"),
+    ("floor-ceil", "FLOOR(b) = b OR CEIL(b) > b"),
+    ("sqrt-power", "SQRT(ABS(a)) < 10 AND POWER(a, 2) > 0"),
+    ("modulo-sign", "a % 2 = 0 OR SIGN(a) >= 0"),
+    ("length", "LENGTH(label) = 1"),
+    ("lower-upper", "LOWER(label) = label AND UPPER(label) <> label"),
+    ("trim", "TRIM(label) = label"),
+    ("substring", "SUBSTRING(label, 1, 1) = 'x'"),
+    ("concat", "CONCAT(label, 'z') LIKE 'x%'"),
+    ("replace", "REPLACE(label, 'x', 'y') = 'y'"),
+    ("starts-ends-with", "starts_with(label, 'x') OR ends_with(label, 'y')"),
+    ("regexp", "regexp_matches(label, '^[xy]$')"),
+    ("cast-date", "bloom_date = CAST(planted_at AS DATE)"),
+    ("extract-parts", "EXTRACT(YEAR FROM planted_at) = 2026 AND MONTH(planted_at) >= 1"),
+    ("date-trunc", "DATE_TRUNC('month', planted_at) <= planted_at"),
+    ("date-diff", "DATEDIFF('day', bloom_date, DATE '2030-01-01') >= 0"),
+    ("date-add", "bloom_date + INTERVAL 1 DAY > bloom_date"),
+    ("clock", "planted_at < CURRENT_TIMESTAMP AND bloom_date <= CURRENT_DATE"),
+]
+
+
+@pytest.fixture(scope="module")
+def sample() -> Any:
+    duckdb = pytest.importorskip("duckdb")
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE s (a INTEGER, b DOUBLE, label VARCHAR, planted_at TIMESTAMP, bloom_date DATE)"
+    )
+    con.execute(
+        "INSERT INTO s VALUES "
+        "(1, 2.5, 'x', TIMESTAMP '2026-03-01 08:00:00', DATE '2026-03-01'), "
+        "(2, 0.0, 'y', TIMESTAMP '2026-03-02 09:30:00', DATE '2026-03-03'), "
+        "(-3, 9.0, 'xy', TIMESTAMP '2025-12-31 23:59:59', DATE '2025-12-31'), "
+        "(0, NULL, ' x', NULL, NULL), "
+        "(NULL, 4.0, NULL, TIMESTAMP '2026-06-01 00:00:00', DATE '2026-06-02'), "
+        "(10, -1.5, 'Y', TIMESTAMP '2027-01-01 00:00:00', DATE '2027-01-01')"
+    )
+    return con
+
+
+@pytest.mark.parametrize(("family", "text"), ROUND_TRIP, ids=[f for f, _ in ROUND_TRIP])
+def test_the_printed_sql_counts_what_the_authors_text_counts(
+    sample: Any, family: str, text: str
+) -> None:
+    columns = ["a", "b", "label", "planted_at", "bloom_date"]
+    guarded = qe.guard_expression(text, dialect="ansi", declared=columns)
+    printed = sample.execute(qe.counts_sql("s", guarded)).fetchall()
+    own = sample.execute(
+        f"SELECT COUNT(*), SUM(CASE WHEN ({text}) IS NOT TRUE THEN 1 ELSE 0 END) FROM s"
+    ).fetchall()
+    assert printed == own, (family, guarded.sql)
+
+
+@pytest.mark.parametrize("dialect", ["ansi", "bigquery", "databricks"])
+def test_a_column_named_like_a_function_is_printed_quoted_or_refused(dialect: str) -> None:
+    for name in ("user", "current_schema", "current_catalog"):
+        try:
+            guarded = qe.guard_expression(f"{name} = 'x'", dialect=dialect, declared=[name])
+        except qe.ExpressionRefused:
+            continue  # read as the function, which is not on the list
+        assert guarded.sql[0] in '"`', guarded.sql  # a quoted identifier, never a bare keyword

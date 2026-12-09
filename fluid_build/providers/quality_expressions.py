@@ -54,7 +54,7 @@ MAX_EXPRESSION_CHARS = 2000
 
 #: A statement a warehouse treats as a query: never run (the ODCS export passes such text through
 #: as a whole query, which is not a condition over the rows).
-_QUERY_FORM = re.compile(r"^\s*\(*\s*(select|with|from|values|table)\b", re.IGNORECASE)
+_QUERY_FORM = re.compile(r"^\s*\(*\s*(select|with)\b", re.IGNORECASE)
 
 #: Seconds an expression query may run: DuckDB is interrupted, BigQuery's job and Databricks'
 #: statement are stopped. Fixed here and not read from the environment: a setting beside the
@@ -66,6 +66,9 @@ DUCKDB_TIMEOUT_SECONDS = 60.0
 MAX_BYTES_BILLED = 100 * 2**30
 #: DuckDB's memory ceiling for a run that holds an expression; it spills to its own directory.
 DUCKDB_MEMORY_LIMIT = "2GB"
+
+
+_PATTERN_OPERATORS = frozenset({"~", "!~", "~*", "!~*", "~~", "!~~", "~~*", "!~~*", "SIMILAR"})
 
 
 class ExpressionRefused(ValueError):
@@ -248,6 +251,12 @@ def guard_expression(
             f"{MAX_EXPRESSION_CHARS})",
             "Split it into several rules, or move the logic into a derived column",
         )
+    if "${" in text and read == "databricks":
+        raise _refuse(
+            "the expression holds ${...}, which Databricks replaces with a session setting or "
+            "an environment value before it parses the text",
+            "Remove the ${...} from the expression",
+        )
     if _QUERY_FORM.match(text):
         raise _refuse(
             "the expression is a whole query, and a query is never run",
@@ -267,6 +276,17 @@ def guard_expression(
         tokens = []
     if any(token.comments for token in tokens):
         raise _refuse("the expression holds a comment", "Remove the comment from the expression")
+    # The pattern operators mean a full match on some engines and a partial one on others, and
+    # the tree prints them as one function: refuse them so what runs is what the author meant.
+    if any(
+        token.text.upper() in _PATTERN_OPERATORS or token.text.upper().startswith("SIMILAR")
+        for token in tokens
+    ):
+        raise _refuse(
+            "the expression uses a pattern operator (~, !~ or SIMILAR TO), which the engines "
+            "read differently",
+            "Write the test as regexp_matches(...), REGEXP_CONTAINS(...) or RLIKE",
+        )
 
     at = "the expression"
     try:
@@ -322,8 +342,16 @@ def guard_expression(
             )
         if not isinstance(func, exp.Connector):
             functions.append(type(func).sql_names()[0])
+    printed = predicate.sql(dialect=read, identify=True)
+    if "${" in printed and read == "databricks":
+        raise _refuse(
+            "the expression holds ${...} in a name, which Databricks substitutes before parsing",
+            "Rename the column, or remove the ${...}",
+        )
     return GuardedExpression(
-        sql=predicate.sql(dialect=read),
+        # Every identifier is quoted, so a column named like a function that takes no
+        # parentheses (user, current_schema) is read as the column, never as the call.
+        sql=printed,
         columns=tuple(dict.fromkeys(columns)),
         functions=tuple(dict.fromkeys(functions)),
     )

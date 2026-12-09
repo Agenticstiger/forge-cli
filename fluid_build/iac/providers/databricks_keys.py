@@ -336,7 +336,9 @@ def foreign_keys(
                 said.append(
                     f"foreign key ({children}) to {product}: no table tagged {PRODUCT_TAG} = "
                     f"{product!r} is visible to this identity. Apply {product} first, then "
-                    "run fluid apply here again."
+                    "run fluid apply here again. A three-part label "
+                    "(<product id>.<expose id>.<column>) is not read for Unity Catalog keys: "
+                    "write <product id>.<column>."
                 )
             continue
         left = _composites(keys, product, refs, found, out, said)

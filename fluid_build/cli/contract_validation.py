@@ -772,6 +772,7 @@ class ContractValidator:
         # ``contract.quality[]`` expressions run through the same provider call as the dq rules
         # (rules of ``type: expression``), so counts, ``checks[]`` and junit stay one path.
         expression_rules = self._expression_rules(expose, expose_id, path_prefix)
+        dq_rules = list(dq_rules) if isinstance(dq_rules, list) else []
         if (dq_rules or expression_rules) and self.validation_provider and self.check_data:
             self._run_expose_quality_checks(expose, dq_rules + expression_rules, path_prefix)
 
@@ -872,6 +873,19 @@ class ContractValidator:
         from fluid_build.data_rules._judge import rule_keys
 
         by_key = dict(zip(rule_keys(rules), rules, strict=True))
+        # A provider that answers for fewer rules than the contract declares must not make the
+        # rest vanish: each one it left out is listed as not executed.
+        answered = {r.rule_id for r in results}
+        if any(key not in answered for key in by_key):
+            results = list(results) + [
+                r
+                for r in qi.not_executed_results(
+                    self.contract,
+                    "the provider returned no result for it",
+                    "Run fluid test again, or report this",
+                )
+                if r.rule_id not in answered
+            ]
         for result in results:
             rule = by_key.get(result.rule_id)
             expose_id = rule.expose if rule is not None else None
@@ -1034,7 +1048,7 @@ class ContractValidator:
                 documentation_url=issue.documentation_url,
             )
 
-        self._record_quality_outcomes(expose_id, rules, issues, results)
+        self._record_quality_outcomes(expose_id, rules, issues, results, path_prefix)
 
     def _decide_schema_rules(
         self,
@@ -1110,6 +1124,7 @@ class ContractValidator:
         rules: List[Dict[str, Any]],
         issues: List[Any],
         results: Optional[List[Any]] = None,
+        path_prefix: str = "",
     ) -> None:
         """Record one :class:`CheckOutcome` per DQ rule that actually ran.
 
@@ -1138,7 +1153,17 @@ class ContractValidator:
             if rule_id in declared:
                 by_rule[rule_id] = issue
             else:
-                # Un-attributable issue → the batch did not run per-rule.
+                # Un-attributable issue → the batch did not run per-rule. A rule of
+                # ``contract.quality[]`` is still listed, as not executed at its own severity.
+                for rule in rules:
+                    if isinstance(rule, dict) and rule.get("type") == "expression":
+                        self._record_not_executed(
+                            expose_id,
+                            rule,
+                            f"Rule '{rule['id']}' was not executed: the check could not read "
+                            "this expose's data (see the issue above). Fix that first.",
+                            path_prefix,
+                        )
                 return
 
         for rule in rules:
@@ -1716,6 +1741,9 @@ class ContractValidator:
                 rules = dq.get("rules", []) if isinstance(dq, dict) else []
             if isinstance(rules, list):
                 total += len(rules)
+            from fluid_build.providers.quality_expressions import quality_rules_of
+
+            total += len(quality_rules_of(expose))
         return total
 
     def _validate_metadata(self) -> None:

@@ -139,3 +139,16 @@ def test_the_skipped_entry_never_carries_the_engines_text(db: Any) -> None:
         skip_on_error=True,
     )
     assert "tulip" not in repr(out)
+
+
+def test_a_rule_with_no_exact_sql_is_skipped_only_when_asked(db: Any) -> None:
+    contract = garden()
+    contract["exposes"][1]["contract"]["invariants"].append(
+        {"id": "bad_band", "check": "plot_id IS NOT NULL", "mustBeBetween": [1]}
+    )
+    table_of = {"beds": '"garden_beds"', "plots": '"plots"'}
+    with pytest.raises(ValueError):
+        judge.judge_rules(db, contract, dialect="duckdb", table_of=table_of)
+    out = judge.judge_rules(db, contract, dialect="duckdb", table_of=table_of, skip_on_error=True)
+    assert out["bad_band"]["skipped"] == judge.UNSUPPORTED
+    assert out["plot_named"]["holds"] is True

@@ -387,3 +387,29 @@ def test_databricks_gives_an_unsafe_table_name_no_table() -> None:
     by_id = {r.rule_id: r for r in _databricks(api).run_invariants(contract)}
     assert by_id["bed_is_tall"].actual == "not executed"
     assert all("drop" not in s for s in api.statements)
+
+
+def test_a_file_outside_the_declaration_roots_gets_no_view(tmp_path: Path) -> None:
+    _write_files(tmp_path / "..")  # beside the contract's directory, outside it
+    inner = tmp_path / "product"
+    inner.mkdir()
+    contract = garden()
+    contract["exposes"][0]["binding"]["location"]["path"] = str(tmp_path.parent / "beds.parquet")
+    results = LocalValidationProvider({"base_dir": str(inner)}).run_invariants(contract)
+    by_id = {r.rule_id: r for r in results}
+    assert by_id["bed_is_tall"].actual == "not executed"
+
+
+def test_a_provider_that_answers_for_fewer_rules_does_not_hide_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_files(tmp_path)
+    original = LocalValidationProvider.run_invariants
+
+    def partial(self: Any, contract: Any) -> Any:
+        return [r for r in original(self, contract) if r.rule_id == "plot_named"]
+
+    monkeypatch.setattr(LocalValidationProvider, "run_invariants", partial)
+    checks = _invariants(_validate(tmp_path, garden()))
+    assert set(checks) == {"bed_is_tall", "plot_named"}
+    assert checks["bed_is_tall"].passed is False and checks["bed_is_tall"].actual == "not executed"

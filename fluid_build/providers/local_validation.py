@@ -24,6 +24,7 @@ from fluid_build.providers._duckdb_sandbox import (
 )
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.quality_engine import (
+    QualityCheckResult,
     execute_quality_checks,
     expose_columns,
     quality_results_to_issues,
@@ -504,12 +505,35 @@ class LocalValidationProvider(ValidationProvider):
 
         return allow, resolve
 
+    def run_quality_results(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> Optional[List[Any]]:
+        """Every rule's result, passes included, so a report pairs each result with its own
+        rule (ids that repeat, or hold a dot, stay apart). ``None`` when the file could not be
+        read at all: the generic issue of :meth:`run_quality_checks` then says so."""
+        out = self._quality(resource_spec, rules)
+        return out if out and all(isinstance(r, QualityCheckResult) for r in out) else None
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
         rules: List[Dict[str, Any]],
     ) -> List[ValidationIssue]:
         """Execute DQ rules against a local file via DuckDB."""
+        out = self._quality(resource_spec, rules)
+        if out and all(isinstance(r, QualityCheckResult) for r in out):
+            return quality_results_to_issues(out)
+        return out
+
+    def _quality(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> List[Any]:
+        """Execute DQ rules against a local file via DuckDB: every rule's ``QualityCheckResult``,
+        or, when the file cannot be read at all, the generic ``ValidationIssue`` for it."""
         file_path = self._resolve_path(resource_spec)
         if not file_path:
             return [
@@ -586,7 +610,7 @@ class LocalValidationProvider(ValidationProvider):
                     resolve_reference=resolver,
                     expression_execute_fn=_timed(conn, _exec, rules),
                 )
-                return quality_results_to_issues(results)
+                return results
             finally:
                 conn.close()
 
@@ -626,7 +650,7 @@ class LocalValidationProvider(ValidationProvider):
                 resolve_reference=resolver,
                 expression_execute_fn=_timed(conn, _exec, rules),
             )
-            return quality_results_to_issues(results)
+            return results
         finally:
             conn.close()
 
@@ -662,7 +686,18 @@ class LocalValidationProvider(ValidationProvider):
             reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
             if reader and Path(path).is_file():
                 files[expose["exposeId"]] = (str(Path(path).resolve()), reader)
-        allow = DuckDBAllowlist.none().with_paths(*(p for p, _ in files.values()))
+        # Each file is granted only inside the roots a contract may declare files in (the
+        # contract's directory or the workspace), as a reference check grants its upstream's file;
+        # a path outside them has no view, so a rule that reads it is not executed.
+        from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declaration_roots
+
+        within = declaration_roots(Path(self.base_dir).resolve())
+        allow = DuckDBAllowlist.none()
+        for expose_id, (path, reader) in list(files.items()):
+            try:
+                allow = allow.with_declared(path, within=within)
+            except (DuckDBSandboxError, OSError, ValueError):
+                del files[expose_id]
         conn = self._connect(
             ":memory:", allow=allow, config=_expression_config([{"type": "expression"}])
         )

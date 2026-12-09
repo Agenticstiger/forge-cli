@@ -107,7 +107,7 @@ def test_bigquery_runs_an_expression_with_a_byte_cap_and_a_timeout(
     assert expression_queries[0]["job"].result_timeout == qe.STATEMENT_TIMEOUT_SECONDS
     (issue,) = issues
     assert issue.path.endswith("positive") and "2 of 7" in issue.message
-    assert "height_cm > 0" in expression_queries[0]["sql"]
+    assert "`height_cm` > 0" in expression_queries[0]["sql"]
 
 
 def test_bigquery_dq_queries_keep_today_s_job_settings(bigquery_stub: None) -> None:

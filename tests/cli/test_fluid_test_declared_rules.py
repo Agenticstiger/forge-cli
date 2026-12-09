@@ -193,3 +193,122 @@ def test_the_checks_listing_keeps_one_entry_per_rule_id(tmp_path: Path) -> None:
     ids = [c.rule_id for c in report.checks if c.category == "quality"]
     assert ids.count("bloom_is_date_of_planting") == 1
     assert ids.count("bed_key_unique") == 1
+
+
+def _run_cli(tmp_path: Path, contract: Dict[str, Any], rows: List[tuple]):
+    import json
+    import subprocess
+    import sys
+
+    _write_beds(tmp_path / "beds.parquet", rows)
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from fluid_build.cli import main; sys.exit(main())",
+            "test",
+            str(path),
+            "--output",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        timeout=300,
+    )
+    body = run.stdout[run.stdout.index("{") :]
+    return run.returncode, json.loads(body)
+
+
+def test_a_failing_warning_expression_exits_zero_and_counts_as_failed_like_a_dq_warn(
+    tmp_path: Path,
+) -> None:
+    contract = _contract(quality=[dict(DATE_OF_TS, severity="warning")])
+    contract["exposes"][0]["contract"]["dq"]["rules"].append(
+        {
+            "id": "bed_height_known",
+            "type": "completeness",
+            "selector": "bloom_date",
+            "threshold": 2.0,
+            "operator": ">=",
+            "severity": "warn",
+        }
+    )
+    code, doc = _run_cli(tmp_path, contract, ROWS_SHIFTED)
+    checks = {c["rule_id"]: c for c in doc["checks"]}
+    assert code == 0 and doc["is_valid"] is True
+    assert checks["bloom_is_date_of_planting"]["passed"] is False
+    assert checks["bed_height_known"]["passed"] is False  # the dq warn rule reads the same way
+    assert doc["summary"]["checks_failed"] == 2 and doc["summary"]["errors"] == 0
+
+
+def test_a_failing_error_expression_exits_one(tmp_path: Path) -> None:
+    code, doc = _run_cli(tmp_path, _contract(quality=[DATE_OF_TS]), ROWS_SHIFTED)
+    assert code == 1 and doc["is_valid"] is False
+    assert doc["summary"]["errors"] == 1
+
+
+def test_a_rule_id_holding_a_dot_keeps_its_own_outcome(tmp_path: Path) -> None:
+    contract = _contract(
+        quality=[
+            {
+                "rule": "bed.height",
+                "expression": "bloom_date = CAST(planted_at AS DATE)",
+                "severity": "error",
+            },
+            {"rule": "ok", "expression": "bed_id IS NOT NULL", "severity": "error"},
+        ]
+    )
+    report = _validate(tmp_path, contract, ROWS_SHIFTED)
+    checks = _checks(report)
+    assert checks["bed.height"].passed is False and checks["ok"].passed is True
+    assert (
+        report.checks_passed == 2 and report.checks_failed == 1
+    )  # key unique, ok; the dotted rule
+
+
+def test_two_rules_sharing_an_id_are_not_merged_and_a_dq_id_is_not_borrowed(
+    tmp_path: Path,
+) -> None:
+    contract = _contract(
+        quality=[
+            {
+                "rule": "x",
+                "expression": "bloom_date = CAST(planted_at AS DATE)",
+                "severity": "error",
+            },
+            {"rule": "x", "expression": "bed_id IS NOT NULL", "severity": "error"},
+            {
+                "rule": "bed_key_unique",
+                "expression": "bloom_date = CAST(planted_at AS DATE)",
+                "severity": "warning",
+            },
+        ]
+    )
+    report = _validate(tmp_path, contract, ROWS_SHIFTED)
+    outcomes = [(c.rule_id, c.passed) for c in report.checks if c.category == "quality"]
+    assert sorted(outcomes) == sorted(
+        [("bed_key_unique", True), ("x", False), ("x", True), ("bed_key_unique", False)]
+    )
+    assert report.checks_failed == 2
+
+
+def test_an_expose_the_provider_cannot_read_still_lists_each_quality_rule(
+    tmp_path: Path,
+) -> None:
+    contract = _contract(quality=[DATE_OF_TS])
+    contract["exposes"][0]["binding"]["location"]["path"] = "missing.avro"
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+    report = ContractValidator(path, use_cache=False, track_history=False).validate()
+    check = _checks(report)["bloom_is_date_of_planting"]
+    assert check.passed is False and check.actual == "not executed" and check.severity == "error"
+
+
+def test_a_dq_block_that_is_not_a_list_does_not_crash_a_quality_run(tmp_path: Path) -> None:
+    contract = _contract(quality=[DATE_OF_TS])
+    contract["exposes"][0]["contract"]["dq"] = {"rules": {"oops": 1}}
+    report = _validate(tmp_path, contract, ROWS_OK)
+    assert _checks(report)["bloom_is_date_of_planting"].passed is True

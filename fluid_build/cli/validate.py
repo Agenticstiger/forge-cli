@@ -1813,7 +1813,7 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
     that accepts one condition over the expose's columns with built-in functions only. On any
     other platform it reports the rule as not executed at its severity, so a rule that can never
     run there is a warning when its severity is error and a note otherwise, as for every rule that
-    cannot run. Never fails the contract.
+    cannot run. A warning fails only under --strict.
     """
     from fluid_build._validation_issues import json_pointer
 
@@ -1867,7 +1867,8 @@ def _reference_check(
     it can open reads "not executed" in ``fluid test``. This reads the workspace as ``fluid test``
     does (``fluid.workspace.yaml`` and ``FLUID_UPSTREAM_CONTRACTS``) and looks at no data and no
     file. Quiet without a workspace: validating one contract alone is legitimate, and a
-    reference to a product in another repository is not an error. Never fails the contract.
+    reference to a product in another repository is not an error. A warning fails only under
+    --strict.
     """
     try:
         from fluid_build._validation_issues import json_pointer
@@ -1884,6 +1885,10 @@ def _reference_check(
         for i, expose in enumerate(contract["exposes"]):
             if not isinstance(expose, Mapping):
                 continue
+            binding = expose.get("binding")
+            platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
+            if platform not in ("", "local"):
+                continue  # only the local check reads upstream files through the workspace
             contract_block = expose.get("contract")
             rules = (
                 contract_block.get("dq", {}).get("rules")

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.quality_engine import (
+    QualityCheckResult,
     execute_quality_checks,
     expose_columns,
     quality_results_to_issues,
@@ -374,12 +375,35 @@ class BigQueryValidationProvider(ValidationProvider):
 
         return fields
 
+    def run_quality_results(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> Optional[List[Any]]:
+        """Every rule's result, passes included, so a report pairs each result with its own rule.
+        ``None`` when the table could not be named: the generic issue of
+        :meth:`run_quality_checks` then says so."""
+        out = self._quality(resource_spec, rules)
+        return out if out and all(isinstance(r, QualityCheckResult) for r in out) else None
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
         rules: List[Dict[str, Any]],
     ) -> List[ValidationIssue]:
         """Execute DQ rules against BigQuery via SQL."""
+        out = self._quality(resource_spec, rules)
+        if out and all(isinstance(r, QualityCheckResult) for r in out):
+            return quality_results_to_issues(out)
+        return out
+
+    def _quality(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> List[Any]:
+        """Execute DQ rules against BigQuery via SQL: every rule's ``QualityCheckResult``, or, when
+        the table cannot be named, the generic ``ValidationIssue`` for it."""
         fqn = self._extract_table_fqn(resource_spec)
         if not fqn:
             return [
@@ -420,7 +444,7 @@ class BigQueryValidationProvider(ValidationProvider):
             columns=expose_columns(resource_spec),
             expression_execute_fn=self._run_capped,
         )
-        return quality_results_to_issues(results)
+        return results
 
     def _run_capped(self, sql: str) -> List[Any]:
         """Run ``sql`` for a rule's contract-supplied expression or invariant: the job may bill

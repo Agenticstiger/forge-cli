@@ -49,6 +49,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Unity Catalog foreign keys still find the parent by the product's id, so the three-part form is
   not read there.
 
+- A `quality[]` expression that uses `~`, `!~` or `SIMILAR TO` is refused: the engines read those
+  as a full or a partial match and the printed SQL could not keep the author's meaning. On
+  Databricks an expression holding `${...}` is refused too (the warehouse replaces it before
+  parsing), and every column name is printed quoted, so a column called `user` is never read as a
+  function. Invariants on local DuckDB read only files inside the contract's directory or its
+  workspace; a file outside has no view and its rules read "not executed".
+- `data_rules.judge_rules` takes two opt-in keywords, `table_of` (maps an expose to a table reference
+  the caller has already quoted) and `skip_on_error` (an engine error on one rule skips it and the
+  next rule runs). Without them it behaves as before. Two skip codes appear only when a caller opts
+  in: `no-table` (with `table_of`, a rule reads an expose it does not list) and `engine-error` (with
+  `skip_on_error`; the entry's `error` holds the exception's class name, never its text).
+
 ### Changed
 
 - `fluid validate` adds one note per `contract.quality[]` rule saying where `fluid test` runs it,

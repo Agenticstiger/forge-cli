@@ -239,7 +239,9 @@ def _plan(rule: Rule, table_of: Optional[Mapping[str, str]] = None) -> str:
 
 
 def _triage(
-    rules: List[Rule], table_of: Optional[Mapping[str, str]] = None
+    rules: List[Rule],
+    table_of: Optional[Mapping[str, str]] = None,
+    skip_on_error: bool = False,
 ) -> Tuple[Dict[str, Optional[Dict[str, Any]]], List[Tuple[str, str]]]:
     """Every rule's entry in compile order, ``None`` for one to judge, and the queries for
     those: each written before any runs, so a band with no exact SQL refuses up front."""
@@ -260,6 +262,11 @@ def _triage(
             sql = _plan(rule, table_of)
         except _NoTable:
             verdicts[key] = _skipped(NO_TABLE)
+            continue
+        except ValueError:
+            if not skip_on_error:
+                raise
+            verdicts[key] = _skipped(UNSUPPORTED)  # one rule with no exact SQL, not the run
             continue
         verdicts[key] = None  # judged below, in this place
         planned.append((key, sql))
@@ -327,7 +334,7 @@ def judge_rules(
     """
     if not isinstance(dialect, str) or dialect not in fs.DIALECTS:
         raise ValueError("judge_rules needs a dialect that is one of fluid_sql.DIALECTS")
-    verdicts, planned = _triage(compile_rules(contract, dialect=dialect), table_of)
+    verdicts, planned = _triage(compile_rules(contract, dialect=dialect), table_of, skip_on_error)
     if not planned:
         return {k: v for k, v in verdicts.items() if v is not None}
     make = getattr(connection, "cursor", None)

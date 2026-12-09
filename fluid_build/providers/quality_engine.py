@@ -39,7 +39,7 @@ _SAFE_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 def _validate_ident(name: str) -> str:
     if not _SAFE_IDENT.match(name):
-        raise ValueError(f"Invalid SQL identifier: {name!r}")
+        raise RuleNotRunnable(f"Invalid SQL identifier: {name!r}")
     return name
 
 
@@ -1051,7 +1051,8 @@ def quality_results_to_issues(
                     severity=r.severity,
                     category="quality",
                     message=r.message,
-                    path=f"{path_prefix}.{r.rule_id}",
+                    path=f"{'contract.quality' if r.rule_type == 'expression' else path_prefix}"
+                    f".{r.rule_id}",
                     expected=r.expected,
                     actual=r.actual,
                 )
