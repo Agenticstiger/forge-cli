@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import inspect
 import os
 import re
 import subprocess
@@ -196,6 +197,10 @@ _REPORTS: List[Case] = [
         "odps-export", "rejected", "odps", "export", C, "--out", "odps.json", copies=["odps.json"]
     ),
     _case("verify", "ids", "verify", C),
+    _case("status", "contract", "status"),
+    _case("status-ids", "ids", "status"),
+    _case("market", "ids", "market"),
+    _case("workspace-info", "ids", "workspace", "info"),
     _case("mcp-list", "unknown-keys", "mcp", "output-port", "list", C),
     _case("mcp-list-json", "unknown-keys", "mcp", "output-port", "list", C, "--json"),
     _case("mcp-doctor", "unknown-keys", "mcp", "output-port", "doctor", C),
@@ -391,6 +396,22 @@ _NOT_DRIVEN = {
     "runs receipt record": "takes a release and a verification report, not a contract",
     "scaffold-ide": "writes editor files",
     "stats": "reads forge's own run records; a contract it cannot parse is skipped",
+    # Name ./contract.fluid.yaml in their module and print nothing of it.
+    "init": "writes a new project; names the file only as the one it creates",
+    "demo": "writes a demo project; names the file only as the one it creates",
+    "provider-init": "writes provider files; names the file only in its next steps",
+    "odps info": "prints the ODPS standard's own facts",
+    "datamesh-manager list": "lists what the service holds",
+    "datamesh-manager get": "reads one product from the service",
+    "datamesh-manager delete": "acts on the service",
+    "datamesh-manager teams": "lists the service's teams",
+    "datamesh-manager wipe": "acts on the service",
+    "datamesh-manager list-contracts": "lists what the service holds",
+    "datamesh-manager get-contract": "reads one contract from the service",
+    "datamesh-manager delete-contract": "acts on the service",
+    "secrets login": "stores a credential for a store; reads no contract",
+    "secrets verify": "checks a store's credential; reads no contract",
+    "secrets rotate": "rotates a stored credential; reads no contract",
 }
 
 #: Argument names under which a command takes a contract, or a directory or file that may be one.
@@ -431,6 +452,22 @@ def _reads_a_contract(parser: argparse.ArgumentParser) -> bool:
     )
 
 
+def _reads_the_working_contract(parser: argparse.ArgumentParser) -> bool:
+    """A command with no contract argument whose module names ``contract.fluid.yaml``.
+
+    Such a command reads the contract in the working directory without being given it, which
+    :func:`_reads_a_contract` cannot see from the arguments.
+    """
+    func = parser.get_default("func")
+    module = inspect.getmodule(func) if func is not None else None
+    if module is None or _reads_a_contract(parser):
+        return False
+    try:
+        return C in inspect.getsource(module)
+    except (OSError, TypeError):
+        return False
+
+
 def _driven() -> Iterator[str]:
     names = [name for name, _ in _leaves(build_parser(), ())]
     for _case_name, _variant, argv, _copies in CASES + [c for c, _why in _OPEN]:
@@ -443,11 +480,17 @@ def _driven() -> Iterator[str]:
 def test_every_command_that_reads_a_contract_is_driven_or_listed() -> None:
     """A new command that reads a contract fails here until it is driven above or listed."""
     driven = set(_driven())
+    working_directory = sorted(
+        name for name, parser in _leaves(build_parser(), ()) if _reads_the_working_contract(parser)
+    )
     unlisted = sorted(
         name
         for name, parser in _leaves(build_parser(), ())
-        if _reads_a_contract(parser) and name not in driven and name not in _NOT_DRIVEN
+        if (_reads_a_contract(parser) or _reads_the_working_contract(parser))
+        and name not in driven
+        and name not in _NOT_DRIVEN
     )
+    print("commands that read the contract in the working directory:", working_directory)
     assert not unlisted, f"add a case, or a reason in _NOT_DRIVEN, for: {unlisted}"
     names = {name for name, _ in _leaves(build_parser(), ())}
     assert sorted(set(_NOT_DRIVEN) - names) == [], "_NOT_DRIVEN names no such command"
