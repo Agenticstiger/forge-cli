@@ -7,6 +7,167 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `fluid profile --tier full|coarse` writes a `confidentiality` block (profile format 1-7-0, PROFILE-SPEC
+  §5c): the classification (the highest of the tables', from `policy.classification` or
+  `metadata.classification`, else `internal`), each column's declared sensitivity, the tier, and
+  `sensitiveStatistics`, every statistic and column metric anywhere in the document (the tables'
+  columns, pairs, cliques, calendars and date pairs, the relationships' dates and exposure) that involves a sensitive column (a column
+  whose sensitivity or table classification is confidential or restricted) as an RFC 6901 pointer,
+  sorted by pointer, with the columns it involves (its own, the other column of a pair, and the
+  column it groups by). Without `--tier` the profile holds no block and its bytes are unchanged; the
+  format is 1-7-0 only when the block is present. `--tier` with the private release's flags is
+  refused by name before any record is read.
+- `--tier coarse` holds the sensitive columns to at most 5 bins, 10 levels and `other` (the most
+  frequent levels stay, ties by code point; a declared level named `other` is refused before
+  reading), histogram cells (a bin's or a level's count) in multiples of
+  `max(roundingBase, ceil(0.05 * k))`, `k` being the group's published count, no `quantile/1`,
+  `quantiles` or `distinctCount` of them, and no statistic over two sensitive columns, applied before the
+  disclosure checks so they run on the released cells. A calendar of a sensitive column, a date
+  pair that names one, and the dates and exposure of a relationship over one are not formed, and
+  are named among what the profile does not measure, so the published counts never include them.
+  The share step is applied to histogram cells and to the three counts of a `quantile/2` of a
+  sensitive column (`k`, `binBelow` and `binThrough`), which are differences of such cells; a
+  `quantile/2` group whose coarser counts no longer place the order statistic in its bin is
+  withheld. Every other count stays at the rounding base: a group's own `k` and `sampleSize` and
+  the counts of a mean's or a support's groups. A rank correlation states its
+  group's `k` exactly, as its `S` and `A4` are formed from it.
+  The monthly means over a sensitive date column are left out and named too. A table with no date
+  span, or whose date column declares a range, is held to the limits too. What the contract's `privacy` block withholds stays withheld,
+  and the limits are written in the block's `coarsening`. A coarse profile with `--bundle`
+  is refused before reading; a finished document that breaks a limit is refused rather
+  than written. A sensitive foreign key into a table of more keys than the level limit lists the
+  most frequent keys and `other`, as a category's levels are, and a column derived from a
+  sensitive one that states no sensitivity of its own is refused before reading, as the distorted
+  tier refuses it. What is read as derived is a FLUID SQL `derive` expression or summary; a `check`
+  equality is not read. Unlike the distorted tier, any sensitivity FLUID knows is accepted as the
+  label (`internal` or `cleartext` to say it is not sensitive), and the refusal names them. When the
+  contract's model cannot be built, a coarse profile with a sensitive column is refused before
+  reading, since it cannot tell what is derived.
+- `fluid profile --tier distorted` (and `--tier coarse,distorted`) releases a profile of records the
+  contract's `scale`, `shift` and `permute` masking rules have moved: the records are read as for any
+  profile, moved in memory by the keyed distortion (the secret is read from the environment, never
+  written), and measured. The block lists `distorted` in its tier, the `transforms` (`table`,
+  `column`, `kind`, `family`, sorted), and a `distortion` band (`under2`, `2to5`, `5andOver`) on
+  each statistic of a scaled column: the largest relative distance of the statistic's quantities
+  to the same statistics measured on the unmoved records, computed exactly, over every quantity
+  the statistic releases in the column's units (a sum, a mean, a minimum, a maximum, quantiles, a
+  witness, a bin edge). Counts and histogram cells are not among those quantities: a distance
+  of `0.000000` beside moved cells does not mean that nothing moved. Every statistic of one
+  scaled column carries the same band, the column's largest, so a figure that rounded back to its
+  measured value does not show it. A column
+  recomputed from a scaled one (a derived total) is listed as a `scale` of the same family and
+  banded; one that is not a plain multiple of one moved column is refused before reading. A
+  column recomputed only where a `when` holds is moved in some rows only, and its sums beside a
+  scaled column would let the factor be estimated, so the profile leaves it out and names it as
+  not profiled, with the reason, and a column derived from it is refused; the run record lists
+  such a column as `derived_when` instead of `derived`. Two
+  dates the rules moved apart (one shifted and one not, or two shift families) are not paired in a
+  relationship's dates or exposure, and are named among what the profile does not measure (and
+  refused with `--strict` before any record is read, as any ask the contract rules out). A
+  profile with no masking rule for its tables, no secret, a family column that is not sensitive, a
+  family label that is not an id, or an expose a summary reads that has no `--source`, is refused
+  by name before any record is read, as is a shift of a timestamp with a time zone and a profile
+  whose every distorted column the privacy block withholds. A bundle beside the tier is refused
+  before reading. A scale that takes a figure past its column's declared precision, or a shift
+  past the date range, is refused after reading by naming the table and the column, with nothing
+  written and no value quoted.
+- A distorted profile also writes an inside-only review file beside it
+  (`<profile name>.inside-review.json`, or `--review-out`): owner-only, created atomically, never
+  through a link, holding `"insideOnly": true`, the profile's digest and, for each statistic of a
+  scaled column, how far it lies from the measured one, rounded to six places. It is refused as
+  the profile's own file whatever the case of its name on a file system that ignores case. It is
+  never part of the profile, and a bundle, a sealed release archive and a release's copied files refuse a file
+  whose name contains `.inside-review.json` (a pending or temporary copy of a review included,
+  whatever its case) or that holds `"insideOnly": true` (read in any regular file up
+  to 8 MiB whose content is a JSON object, whatever its name or extension). The review file is
+  written to a temporary file beside its path, as is the profile, and only then are the two
+  renamed into place, one right after the other. A failure before the first rename, an interrupt
+  included, removes both temporary files and leaves a previous profile and review as they were,
+  and says that nothing was written. Two renames are not one step: a failure or an interrupt
+  between them leaves the new profile beside the previous review (or none), and the refusal says
+  so, naming the file that was written and the one that was not. A `--review-out` must end
+  with `.inside-review.json`, is checked in full (the path checks `--out` gets, the profile's own
+  file under any case or Unicode form of its name) before any record is read, and is refused beside
+  the private release's flags, which write no review file.
+- **A profile request of format 1-5-0 asks a tier, limits and transforms, and the profile answers
+  it.** A request that names `tier: coarse` makes the release coarse, and one that names
+  `transforms` makes it distorted: the profile states each transform the request names, and every
+  other rule of the contract as well, never fewer. `--tier` and the request are read together and
+  the profile is released at the stricter of the two; a `--tier` weaker than the request (for
+  example `--tier full` beside a coarse request) is refused before any record is read. A request
+  that names the `tier` key at all, even as `full`, writes the confidentiality block; a request
+  that names none of `tier`, `coarsening` and `transforms` writes none and keeps its bytes. The
+  limits are the stricter of the profiler's (5 bins, 10 levels, a share step of 0.05) and the
+  request's `coarsening`: a limit the request leaves out is the profiler's, and a looser one is
+  ignored. Each transform must be covered by a masking rule of the contract of the same kind on
+  that column, and not withheld by the privacy block, or the profile is refused before reading,
+  naming the table and the column. A coarse or distorted profile no longer refuses a request.
+  A private release refuses a request that names a tier, limits or transforms.
+- **What a coarse profile leaves out of a request is named under Not measured, with a reason.**
+  The quantiles, the number of distinct values and a quantile without bins of a sensitive column,
+  a rank correlation or a two-way statistic over two sensitive columns, a calendar, a date pair, a
+  relationship's dates and exposure over one, a fact or a consumer query that reads one, and the
+  history of a table that holds one are each named. A listed histogram with more bins than the
+  limit gets the merged bins, as a default one does. With `--strict` such an ask is refused before
+  any record is read, with the same reason, as any other ask the contract rules out.
+- **`fluid profile` checks the review file's path again just before it writes the profile and the
+  review file**, so a path that has come to name the profile's own file in between is refused and
+  the profile is never written over.
+- **A coarse profile forms no consumer query over a sensitive column.** A query that reads, filters
+  on or groups by a sensitive column is named under Not measured with the coarse reason, and is
+  refused with `--strict` before any record is read, so a threshold or an equality in its text can
+  no longer count a column finer than the limits allow. A finished coarse document that holds such
+  a query is refused, and so is one whose queries' reads are not known.
+- **A coarse profile groups no statistic by a sensitive column.** A two-way statistic of
+  `cliqueColumns`, a relationship's `groupBy` or `linked` column, and a grouping the contract's
+  dimensions give are no longer formed over a sensitive column, whether the request or the
+  contract asks them: the size of each group is a count of that column at the rounding base,
+  finer than the share step. Each is named under Not measured with its reason (refused with
+  `--strict` before any record is read), and a finished coarse document that holds one, a
+  grouping through a link by a sensitive column of the parent table included, is refused. A
+  request that groups by a sensitive category that is folded into `other` is
+  answered the same way instead of failing after the records are read.
+- **A column the privacy block withholds keeps the privacy block's reason in a coarse profile.**
+  An ask of a column the contract's privacy block withholds that is also sensitive is named, and
+  refused by `--strict`, with the privacy block's reason rather than the coarse one.
+- **The confidentiality block lists a consumer query under the sensitive columns it reads, filters
+  on or groups by, and under no other.** A query used to be matched by any string or key of its
+  entry that equalled a column name, so a full profile left out a query that filtered on a
+  sensitive column, and a sensitive column named like an entry key (`status`, `k`, `group`) listed
+  every query and got the profile refused after the records were read. A query whose reads are not
+  known is listed with every sensitive column the profile holds.
+- **The confidentiality block lists a fact, a calendar, a date pair and a history under the
+  columns they name, and under no other, in a full and in a coarse profile.** A fact is listed
+  under the sensitive columns its rule reads (a fact whose columns are not known, under every
+  sensitive column of its table the profile holds), a calendar entry under its column, a date pair
+  under its start and end and the column its statistics group by, a history under its entity,
+  start, end and tracked columns. These used to be matched by any string or key of the entry that
+  equalled a column name, so a full profile left out a fact over a sensitive column, and a
+  sensitive column named like an entry key (`status`, `name`) that the profile does not hold got
+  the profile refused after the records were read. A coarse profile also refuses a date pair
+  statistic grouped by a sensitive column.
+- **A query grouped by a column the privacy block withholds is named with the privacy block's
+  reason, rather than saying the column is not a column of the table**, in a coarse profile and
+  without a tier too. Only the console reason changes; the document's bytes do not.
+- **A column named `definition` no longer stops a release tier.** A profile with `--tier full` or
+  `--tier coarse` of a table that holds a column called `definition` (a glossary table, say)
+  failed with an internal error after the records were read. The confidentiality block now finds
+  a statistic by its `definition` field, never by a key of that name.
+- **A finished coarse profile that holds a fact over a sensitive column is refused.** The check
+  that refuses a consumer query reading a sensitive column now also covers each fact (invariant):
+  a fact that reads one, or whose reads are not known, is refused by name before anything is
+  written. A coarse profile already leaves such a fact out, so this is a backstop.
+
+### Changed
+
+- `fluid mask` writes `"kind": "derived_when"` in `masking.json`, where it wrote `"derived"`, for a
+  derived column that is recomputed only where a `when` holds. A reader that branches on `derived`
+  must read `derived_when` too.
+- A non-writable output directory for `fluid profile` now reports `profile_write_failed` (it was
+  `directory_not_writable`), for every profile run, with the same message that nothing was written.
+
 ### Fixed
 
 - **`fluid verify` names every masking rule it cannot check.** With a `permute` rule next to a `scale`
@@ -388,6 +549,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     suffix, where the file rule gave CSV for any format other than Parquet. A build that reads
     such an expose through `consumes[]` reads that Parquet file, and `fluid publish` reports that
     `.parquet` path as the expose's location.
+
+### Upgrade notes
+
+- **Install `flux-stats` 0.16 or later with forge.** The `[profile]` extra now asks for
+  `flux-stats[yaml]>=0.16,<1` (it was `>=0.15,<1`): `fluid profile --tier` writes profile format
+  1-7-0, which flux-stats 0.16 holds. Upgrade both together with
+  `pip install --upgrade 'data-product-forge[profile]'`.
 
 ### Fixed
 

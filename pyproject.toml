@@ -450,6 +450,8 @@ lineage = [
 # pairs and the cover a privacy block states), the profile request format 1-4-0, whose
 # weights split a private release's budget by class (flux_stats.request), and the canonical
 # form that writes a contract's decimals as numbers for its digest (flux_stats.canonical).
+# 0.16.0 is the first release that holds profile format 1-7-0, the ``confidentiality`` block
+# a release tier writes, and the profile request format 1-5-0 (tier, coarsening, transforms).
 # highspy (MIT) is the Python interface of the HiGHS solver; it solves the integer programs of
 # the cell-level audit, which bounds what a reader can work out of a history's withheld cells
 # (fluid_build/profiler/cell_suppression.py). The audit builds each model as a HiGHS program once
@@ -459,9 +461,9 @@ lineage = [
 # answers with numpy, which highspy also needs; the floor is the one the other extras hold.
 # Both are imported only when an audit runs, so they stay off the CLI's cold path.
 profile = [
-  # Below 2 for the reason the local extra gives.
+  # DuckDB 2.x is not supported yet.
   "duckdb>=1.5.0,<2",
-  "flux-stats[yaml]>=0.15,<1",
+  "flux-stats[yaml]>=0.16,<1",
   "highspy>=1.13",
   "numpy>=1.22.4",
   # DuckDB 1.5 reads a TIMESTAMPTZ through pytz, which pandas 3 does not install.
@@ -1025,6 +1027,7 @@ module = [
     # silent unchecked file.
     "fluid_build.forge.core.custom_scaffold_artifacts",
     "fluid_build.util.atomic_write",
+    "fluid_build.util.inside_only",
     "fluid_build.util.change_request",
     "fluid_build.observability.secret_redactor",
     # How the redactors read text with terminal control sequences, and map a mask back.
@@ -1076,6 +1079,7 @@ module = [
     "fluid_build.profiler.bundle",
     "fluid_build.profiler.calendars",
     "fluid_build.profiler.cell_suppression",
+    "fluid_build.profiler.confidentiality",
     "fluid_build.profiler.consumer_queries.__init__",
     "fluid_build.profiler.consumer_queries._allow",
     "fluid_build.profiler.consumer_queries._bounds",
@@ -1087,6 +1091,7 @@ module = [
     "fluid_build.profiler.dates",
     "fluid_build.profiler.defaults",
     "fluid_build.profiler.disclosure",
+    "fluid_build.profiler.distorted",
     "fluid_build.profiler.document",
     "fluid_build.profiler.facts",
     "fluid_build.profiler.grouped",

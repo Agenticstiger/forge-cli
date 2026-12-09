@@ -546,8 +546,26 @@ def _named_withheld(
         for kind, text in (("query", query.sql), ("view", query.unit_sql)):
             if text is not None and (plan.reason or "").startswith(_CHECK_REFUSES[kind]):
                 reason = _withheld_read(kind, text, declared, withheld)
+        if reason is None:
+            reason = _withheld_group_by(plan, query, withheld)
         named.append(plan if reason is None else replace(plan, reason=reason))
     return tuple(named)
+
+
+def _withheld_group_by(
+    plan: "QueryPlan", query: RequestQuery, withheld: Mapping[Tuple[str, str], str]
+) -> Optional[str]:
+    """The block's reason, when the check refused a query for grouping by a withheld column.
+
+    The planned schema holds no such column, so the check names none: the column is named with
+    the privacy block's reason instead.
+    """
+    if query.group_by is None or not (plan.reason or "").startswith("its groupBy "):
+        return None
+    pair = (query.table or "", query.group_by)
+    if pair not in withheld:
+        return None
+    return f"its groupBy {pair[1]} is {pair[0]}.{pair[1]}: {withheld[pair]}"
 
 
 def _withheld_read(

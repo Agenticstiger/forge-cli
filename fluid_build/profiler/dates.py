@@ -162,6 +162,11 @@ _TIMESTAMP_PAIR = (
     "its order is on the millisecond and its days are whole, which one check cannot hold together"
 )
 _KEY_COLUMN = "a key of a counted relationship, which its children per parent describe"
+_COARSE_COLUMN = "a sensitive column of a coarse profile, whose dates it does not release"
+_SHIFTED_APART = (
+    "the masking rules moved its two dates apart (a different shift family, or only one of "
+    "them is shifted), so their days would show the offset"
+)
 _EXPOSURE_DATE = "an exposure is formed over DATE columns, whose days are whole"
 _NO_DAY_HISTOGRAM = "its first or last day bin holds fewer than the least cell, so its days have no outer edge to publish"
 
@@ -877,6 +882,11 @@ class DateStage:
     shared: Dict[str, TableDates] = field(default_factory=dict)
     #: The one lifetime of each parent table whose exposure is counted (:func:`choose_lifetimes`).
     lifetimes: Dict[str, Lifetime] = field(default_factory=dict)
+    #: A coarse profile's sensitive columns by table: a date pair that names one is not formed.
+    coarse_kept: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    #: A distorted profile's shifted columns, ``(table, column)`` to the shift family: a pair of
+    #: dates that are not moved together is not formed.
+    shifted: Mapping[Tuple[str, str], str] = field(default_factory=dict)
 
     def pair_context(self, table: str) -> PairContext:
         """What a pair of *table* is counted and written with."""
@@ -891,6 +901,12 @@ class DateStage:
     def held_of(self, table: str) -> FrozenSet[str]:
         """The columns of *table* a pair, date or exposure leaves to another statistic."""
         return self.held.get(table, frozenset())
+
+    def apart(self, first: Tuple[str, str], second: Tuple[str, str]) -> bool:
+        """Whether two ``(table, column)`` dates were moved by different offsets: one shifted
+        and the other not, or the two in different shift families."""
+        moved = (self.shifted.get(first), self.shifted.get(second))
+        return moved[0] != moved[1]
 
 
 def _bounded(items: Sequence[Any], what: str) -> Tuple[List[Any], List[Tuple[str, str]]]:
@@ -951,6 +967,17 @@ def table_date_pairs(
     held = stage.held_of(table)
     dates = table_dates(stage.shared, plan, read, stage.backend)
     pairs, notes = _candidate_pairs(plan, held, asked)
+    kept = stage.coarse_kept.get(table, frozenset())
+    if kept:
+        notes.extend(
+            (f"date pair {start} to {end} of {table}", _COARSE_COLUMN)
+            for start, end in pairs
+            if start in kept or end in kept
+        )
+        pairs = [(start, end) for start, end in pairs if start not in kept and end not in kept]
+    apart = [(start, end) for start, end in pairs if stage.apart((table, start), (table, end))]
+    notes.extend((f"date pair {start} to {end} of {table}", _SHIFTED_APART) for start, end in apart)
+    pairs = [each for each in pairs if each not in apart]
     window = _window_pair(stage.raw_exposes[table]) if asked is None else None
     checks = _check_texts(stage.raw_exposes[table])
     context = stage.pair_context(table)
@@ -1206,7 +1233,30 @@ def _relationship_pairs(
         pairs = [(parent, child) for parent in parents for child in children]
     else:
         pairs = list(asked)
-    return _bounded(pairs, f"dates of {sides.link}")
+    kept_parent = stage.coarse_kept.get(sides.parent, frozenset())
+    kept_child = stage.coarse_kept.get(sides.child, frozenset())
+    left_out = [
+        (f"dates {sides.parent}.{parent} to {sides.child}.{child} of {sides.link}", _COARSE_COLUMN)
+        for parent, child in pairs
+        if parent in kept_parent or child in kept_child
+    ]
+    pairs = [
+        (parent, child)
+        for parent, child in pairs
+        if parent not in kept_parent and child not in kept_child
+    ]
+    apart = [
+        (parent, child)
+        for parent, child in pairs
+        if stage.apart((sides.parent, parent), (sides.child, child))
+    ]
+    left_out.extend(
+        (f"dates {sides.parent}.{parent} to {sides.child}.{child} of {sides.link}", _SHIFTED_APART)
+        for parent, child in apart
+    )
+    pairs = [each for each in pairs if each not in apart]
+    kept, notes = _bounded(pairs, f"dates of {sides.link}")
+    return kept, [*left_out, *notes]
 
 
 def _dates_reason(
@@ -1422,6 +1472,11 @@ def _exposure_reason(
 ) -> Tuple[Optional[str], Optional[Tuple[int, int]]]:
     """Why a lifetime of *table* forms no exposure (or its window when it does): ``(reason, window)``."""
     held = stage.held_of(table)
+    kept = stage.coarse_kept.get(table, frozenset())
+    if start in kept or (end is not None and end in kept):
+        return _COARSE_COLUMN, None
+    if end is not None and stage.apart((table, start), (table, end)):
+        return _SHIFTED_APART, None
     reason = first_reason(
         [(dates, start, held, table)] + ([] if end is None else [(dates, end, held, table)]),
         _EXPOSURE_DATE,
@@ -1566,63 +1621,127 @@ def _days_metric(
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class TierDates:
+    """What a coarse or a distorted profile rules out of a date ask before any record is read.
+
+    *coarse_kept* are a coarse profile's sensitive columns by table: an ask that names one is
+    named as such (:data:`_COARSE_COLUMN`). *shifted* are a distorted profile's shifted columns,
+    ``(table, column)`` to the shift family: an ask of two dates the masking rules move apart is
+    named as such (:data:`_SHIFTED_APART`).
+    """
+
+    coarse_kept: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    shifted: Mapping[Tuple[str, str], str] = field(default_factory=dict)
+
+    def reason(self, base: Optional[str], columns: Sequence[Tuple[str, str]]) -> Optional[str]:
+        """Why the ask of the ``(table, column)`` dates *columns* is not formed: *base*, the
+        reason the contract alone gives, unless the tier rules it out first."""
+        if any(column in self.coarse_kept.get(table, frozenset()) for table, column in columns):
+            return _COARSE_COLUMN
+        if (
+            base is None
+            and len(columns) == 2
+            and (self.shifted.get(columns[0]) != self.shifted.get(columns[1]))
+        ):
+            return _SHIFTED_APART
+        return base
+
+
+_NO_TIER = TierDates()
+
+
+def _pairs_unformed(
+    table: RequestTable,
+    plan: "ExposePlan",
+    held: Mapping[str, FrozenSet[str]],
+    tier: TierDates,
+) -> List[Tuple[str, str]]:
+    """Each date pair asked of *table* that the contract rules out: ``(what, reason)``."""
+    kept, found = _bounded(
+        [(each.start, each.end) for each in table.date_pairs],
+        f"date pairs of {table.expose_id}",
+    )
+    held_here = held.get(table.expose_id, frozenset())
+    for start, end in kept:
+        reason = tier.reason(
+            plan_reasons(
+                [
+                    (plan, start, held_here, table.expose_id),
+                    (plan, end, held_here, table.expose_id),
+                ]
+            ),
+            [(table.expose_id, start), (table.expose_id, end)],
+        )
+        if reason is not None:
+            found.append((f"date pair {start} to {end} of {table.expose_id}", reason))
+    return found
+
+
+def _relationship_unformed(
+    request: Request,
+    relationship: "Relationship",
+    plans: Mapping[str, "ExposePlan"],
+    held: Mapping[str, FrozenSet[str]],
+    tier: TierDates,
+) -> List[Tuple[str, str]]:
+    """Each date and exposure asked of *relationship* that the contract rules out."""
+    from fluid_build.profiler import request as asked_for
+
+    asked_dates, asked_exposure = asked_for.relationship_dates_asks(request, relationship)
+    parent, child = relationship.parent, relationship.child
+    link = f"{child}({', '.join(relationship.child_columns)}) to {parent}"
+    pairs, found = _bounded(asked_dates, f"dates of {link}")
+    for parent_column, child_column in pairs:
+        reason = tier.reason(
+            plan_reasons(
+                [
+                    (plans[parent], parent_column, held.get(parent, frozenset()), parent),
+                    (plans[child], child_column, held.get(child, frozenset()), child),
+                ]
+            ),
+            [(parent, parent_column), (child, child_column)],
+        )
+        if reason is not None:
+            found.append(
+                (f"dates {parent}.{parent_column} to {child}.{child_column} of {link}", reason)
+            )
+    lifetimes, cut = _bounded(asked_exposure, f"exposure of {link}")
+    found.extend(cut)
+    for start, end in lifetimes:
+        columns = [start] if end is None else [start, end]
+        reason = tier.reason(
+            plan_reasons(
+                [(plans[parent], name, held.get(parent, frozenset()), parent) for name in columns],
+                _EXPOSURE_DATE,
+            ),
+            [(parent, name) for name in columns],
+        )
+        if reason is not None:
+            span = start if end is None else f"{start} to {end}"
+            found.append((f"exposure {parent}.{span} of {link}", reason))
+    return found
+
+
 def contract_unformed(
     request: Request,
     plans: Mapping[str, "ExposePlan"],
     held: Mapping[str, FrozenSet[str]],
     relationships: Sequence["Relationship"],
+    tier: TierDates = _NO_TIER,
 ) -> List[Tuple[str, str]]:
     """Each date pair, relationship date and exposure the contract rules out: ``(what, reason)``.
 
     The same asks, in the same words, as :func:`table_date_pairs`, :func:`_date_entries` and
     :func:`_exposure` name once the records are read, for the reasons that need none: a column
     the profile does not read, a key of a counted relationship, a column that is not a DATE, and
-    the most entries a profile holds. *relationships* are the declared relationships the profile
-    reads, which a request's dates and exposure are asked of. Never a value.
+    the most entries a profile holds, and what the *tier* rules out (:class:`TierDates`).
+    *relationships* are the declared relationships the profile reads, which a request's dates
+    and exposure are asked of. Never a value.
     """
     found: List[Tuple[str, str]] = []
     for table in request.tables:
-        plan = plans[table.expose_id]
-        kept, cut = _bounded(
-            [(each.start, each.end) for each in table.date_pairs],
-            f"date pairs of {table.expose_id}",
-        )
-        found.extend(cut)
-        for start, end in kept:
-            held_here = held.get(table.expose_id, frozenset())
-            reason = plan_reasons(
-                [(plan, start, held_here, table.expose_id), (plan, end, held_here, table.expose_id)]
-            )
-            if reason is not None:
-                found.append((f"date pair {start} to {end} of {table.expose_id}", reason))
-    from fluid_build.profiler import request as asked_for
-
+        found.extend(_pairs_unformed(table, plans[table.expose_id], held, tier))
     for relationship in relationships:
-        asked_dates, asked_exposure = asked_for.relationship_dates_asks(request, relationship)
-        parent, child = relationship.parent, relationship.child
-        link = f"{child}({', '.join(relationship.child_columns)}) to {parent}"
-        pairs, cut = _bounded(asked_dates, f"dates of {link}")
-        found.extend(cut)
-        for parent_column, child_column in pairs:
-            reason = plan_reasons(
-                [
-                    (plans[parent], parent_column, held.get(parent, frozenset()), parent),
-                    (plans[child], child_column, held.get(child, frozenset()), child),
-                ]
-            )
-            if reason is not None:
-                found.append(
-                    (f"dates {parent}.{parent_column} to {child}.{child_column} of {link}", reason)
-                )
-        lifetimes, cut = _bounded(asked_exposure, f"exposure of {link}")
-        found.extend(cut)
-        for start, end in lifetimes:
-            columns = [start] if end is None else [start, end]
-            reason = plan_reasons(
-                [(plans[parent], name, held.get(parent, frozenset()), parent) for name in columns],
-                _EXPOSURE_DATE,
-            )
-            if reason is not None:
-                span = start if end is None else f"{start} to {end}"
-                found.append((f"exposure {parent}.{span} of {link}", reason))
+        found.extend(_relationship_unformed(request, relationship, plans, held, tier))
     return found

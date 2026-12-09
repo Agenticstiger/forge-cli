@@ -45,6 +45,8 @@ MOST_ROW_FLOOR = disclosure.MAX_COUNT
 _ORDER = ("kendallTau/1", "spearmanRho/1")
 
 _KEY = "a key of a counted relationship, which its children per parent describe"
+#: Why a pair of two sensitive columns has no rank correlation in a coarse profile.
+COARSE_JOINT = "a coarse profile states no statistic over two sensitive columns"
 
 
 def column_pairs(
@@ -59,6 +61,7 @@ def column_pairs(
     row_floor: Optional[int] = None,
     held: FrozenSet[str] = frozenset(),
     withheld: Optional[Mapping[str, str]] = None,
+    sensitive: FrozenSet[str] = frozenset(),
 ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, str]]]:
     """The ``columnPairs`` of *table*, and each pair asked that the profile does not hold.
 
@@ -83,7 +86,7 @@ def column_pairs(
     for ask in table.rank_correlations:
         for position, first in enumerate(ask.columns):
             for second in ask.columns[position + 1 :]:
-                reason = _unavailable(first, second, domains, held, withheld)
+                reason = _unavailable(first, second, domains, held, withheld, sensitive)
                 if reason is not None:
                     left_out.append((_what(ask.definition, table.expose_id, first, second), reason))
                     continue
@@ -114,13 +117,14 @@ def contract_unformed(
     domains: Mapping[str, str],
     held: FrozenSet[str],
     withheld: Optional[Mapping[str, str]] = None,
+    sensitive: FrozenSet[str] = frozenset(),
 ) -> List[Tuple[str, str]]:
     """Each rank correlation of *table* the contract rules out, as :func:`column_pairs` names it."""
     found: List[Tuple[str, str]] = []
     for ask in table.rank_correlations:
         for position, first in enumerate(ask.columns):
             for second in ask.columns[position + 1 :]:
-                reason = _unavailable(first, second, domains, held, withheld)
+                reason = _unavailable(first, second, domains, held, withheld, sensitive)
                 if reason is not None:
                     found.append((_what(ask.definition, table.expose_id, first, second), reason))
     return found
@@ -132,10 +136,12 @@ def _unavailable(
     domains: Mapping[str, str],
     held: FrozenSet[str],
     withheld: Optional[Mapping[str, str]] = None,
+    sensitive: FrozenSet[str] = frozenset(),
 ) -> Optional[str]:
     """Why a pair has no rank correlation here, or ``None``.
 
-    *withheld* names the columns the contract's privacy block withholds, each with why.
+    *withheld* names the columns the contract's privacy block withholds, each with why, and
+    *sensitive* a coarse profile's sensitive columns, no two of which a statistic involves.
     """
     for name in (first, second):
         if withheld and name in withheld:
@@ -146,6 +152,8 @@ def _unavailable(
             return f"{name} is not a number or timestamp column"
         if name in held:
             return _KEY
+    if first in sensitive and second in sensitive:
+        return COARSE_JOINT
     return None
 
 
