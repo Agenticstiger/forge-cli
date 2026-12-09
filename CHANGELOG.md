@@ -15384,3 +15384,7 @@ via the Trusted-Publishing release pipeline.
 [0.7.6]: https://github.com/Agenticstiger/forge-cli/compare/v0.7.1...v0.7.6
 [0.7.1]: https://github.com/Agenticstiger/forge-cli/compare/v0.5.7...v0.7.1
 [0.5.7]: https://github.com/Agenticstiger/forge-cli/releases/tag/v0.5.7
+- A `scale`, `shift` or `permute` secret that is unset, empty, too short or not valid UTF-8 text now
+  gets one refusal text (`distortion_secret_missing`), where it had three. A contract names the
+  variable and may be someone else's, so the text no longer tells its author whether the variable
+  is set or how long it is. It still names where the run looked and never the value.

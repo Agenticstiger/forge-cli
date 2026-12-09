@@ -136,6 +136,32 @@ class TestReadSecret:
         assert str(k.MIN_SECRET_BYTES) in str(err.value)
         assert "secrets.token_urlsafe(32)" in str(err.value)
 
+    def test_an_unset_an_empty_and_a_short_secret_are_refused_with_one_text(self):
+        # a contract names the variable, so the refusal must not say which of the three it met
+        name = "FLUID_DISTORTION_GYM"
+        undecodable = "gym-secret-" + "\udcff" * 30
+        texts = set()
+        for environ in ({}, {name: ""}, {name: "tiny"}, {name: "a" * 31}, {name: undecodable}):
+            with pytest.raises(k.DistortionSecretMissing) as err:
+                k.read_key(k.SecretSource(env=name), environ=environ)
+            texts.add(str(err.value))
+        assert len(texts) == 1
+        (text,) = texts
+        assert name in text and str(k.MIN_SECRET_BYTES) in text
+        assert "secrets.token_urlsafe(32)" in text
+
+    def test_a_missing_an_empty_and_a_short_keyring_entry_are_refused_with_one_text(self):
+        texts = set()
+        for held in (None, "", "tiny", "a" * 31):
+            with pytest.raises(k.DistortionSecretMissing) as err:
+                k.read_key(
+                    k.SecretSource(keyring="distortion.gym"),
+                    environ={},
+                    keyring_get=lambda _entry, held=held: held,
+                )
+            texts.add(str(err.value))
+        assert len(texts) == 1
+
     def test_keyring_entry_is_read_through_the_store(self):
         calls = []
 
