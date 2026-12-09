@@ -702,7 +702,7 @@ jobs:
           # absence is legitimate: a contributor's `.[dev]` install has none.
           FLUID_REQUIRE_DUCKDB: "1"
         run: |
-          python -m pytest -v -m "integration and not slow" tests/test_e2e_local.py tests/test_e2e_local_apply.py tests/test_e2e_local_negative.py tests/providers/test_local_live_happy_path.py tests/test_quickstart_templates_execute.py tests/test_examples_execute.py
+          python -m pytest -v -m "integration and not slow" tests/providers/test_duckdb_sandbox_junction.py tests/test_e2e_local.py tests/test_e2e_local_apply.py tests/test_e2e_local_negative.py tests/providers/test_local_live_happy_path.py tests/test_quickstart_templates_execute.py tests/test_examples_execute.py
       - name: Cleanup local artifacts (defensive)
         if: always()
         run: python scripts/cleanup_local_test_artifacts.py
@@ -887,7 +887,8 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────
   # DuckDB versions. pyproject.toml takes duckdb>=1.5.0,<3, so every other job
-  # gets the newest 2.x, never the floor and never 1.5.
+  # gets the newest 2.x, never the floor and never 1.5 (DuckDB 2 needs Python 3.11
+  # or newer: the Python 3.10 jobs get 1.5.x).
   # Three legs, each on a supported Python: the floor the sandbox enforces
   # (MIN_DUCKDB_VERSION, read from the code, so the two cannot drift), the
   # newest 1.5.x, and the newest 2.x. Each runs what differs between DuckDB
@@ -911,7 +912,7 @@ jobs:
             spec: ""
             want: ""
           - label: 1.5.x
-            spec: "duckdb>=1.5,<2"
+            spec: "duckdb>=1.5,<1.6"
             want: "1.5."
           - label: 2.x
             spec: "duckdb>=2,<3"
@@ -965,6 +966,8 @@ jobs:
             tests/providers/test_duckdb_compat.py \
             tests/providers/test_duckdb_sandbox.py \
             tests/providers/test_duckdb_sandbox_links.py \
+            tests/providers/test_duckdb_sandbox_junction.py \
+            tests/providers/test_duckdb_sandbox_statements.py \
             tests/providers/test_duckdb_sandbox_sql_paths.py \
             tests/providers/test_duckdb_sandbox_spill.py \
             tests/providers/test_duckdb_sandbox_remote_prefix.py \

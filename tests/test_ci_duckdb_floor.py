@@ -193,8 +193,8 @@ def test_the_floor_job_runs_on_the_floor_the_newest_1_5_and_the_newest_2():
     assert not legs["floor"]["spec"]  # the floor is read from MIN_DUCKDB_VERSION
     one_five = Requirement(legs["1.5.x"]["spec"])
     two = Requirement(legs["2.x"]["spec"])
-    assert _admits(one_five, ("1.5.6", "1.9.9")) == ["1.5.6", "1.9.9"]
-    assert not _admits(one_five, ("2.0.0", "2.0.1"))
+    assert _admits(one_five, ("1.5.0", "1.5.6")) == ["1.5.0", "1.5.6"]
+    assert not _admits(one_five, ("1.6.0", "2.0.0", "2.0.1"))
     assert _admits(two, ("2.0.1", "2.9.9")) == ["2.0.1", "2.9.9"]
     assert not _admits(two, ("1.5.6", "3.0.0"))
 

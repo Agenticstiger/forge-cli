@@ -232,7 +232,7 @@ def resolve_engine_bootstrap(
     - ``debezium`` / ``kafka_connect`` — JVM-based; emit a note
       instead of pip packages so the CI emitter can render an operator-
       visible comment.
-    - ``duckdb``: ``duckdb>=1.5.0,<2`` standalone (or via ``dlt[duckdb]``
+    - ``duckdb``: ``duckdb>=1.5.0,<3`` standalone (or via ``dlt[duckdb]``
       when used as a dlt destination).
     - ``dbt`` — ``dbt-core`` + the warehouse-specific adapter
       (``dbt-snowflake`` / ``dbt-bigquery`` / etc.) keyed off the
