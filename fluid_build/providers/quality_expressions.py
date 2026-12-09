@@ -213,6 +213,79 @@ def _refused_nodes() -> Tuple[Tuple[type, str], ...]:
     )
 
 
+#: The type names a CAST may name, as sqlglot spells them. Closed: a quoted or user-defined type
+#: name prints without its quotes, so it is never allowed.
+_CAST_TYPES = frozenset(
+    {
+        "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT", "FLOAT", "DOUBLE", "DECIMAL",
+        "CHAR", "VARCHAR", "TEXT", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "TIMESTAMPLTZ",
+        "DATETIME",
+    }
+)  # fmt: skip
+
+#: The units EXTRACT, DATE_TRUNC, DATE_PART, DATEDIFF and INTERVAL may name. Closed, for the
+#: same reason: a unit is printed as bare text.
+_UNITS = frozenset(
+    {
+        "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MILLISECOND",
+        "MICROSECOND", "DOW", "DOY", "EPOCH", "DAYOFWEEK", "DAYOFYEAR", "ISOWEEK", "ISOYEAR",
+        "YEARS", "QUARTERS", "MONTHS", "WEEKS", "DAYS", "HOURS", "MINUTES", "SECONDS",
+    }
+)  # fmt: skip
+
+
+def _check_types_and_units(predicate: Any) -> None:
+    """Refuse a type or a unit outside the closed lists, and a type with anything but whole-number
+    precision and scale."""
+    from sqlglot import exp
+
+    for cast in predicate.find_all(exp.Cast, exp.TryCast):
+        target = cast.args.get("to")
+        if not isinstance(target, exp.DataType) or target.this.name not in _CAST_TYPES:
+            raise _refuse(
+                "the expression casts to a type this check does not allow",
+                "Cast to a plain type: INT, BIGINT, DECIMAL(p, s), DOUBLE, VARCHAR, BOOLEAN, "
+                "DATE, TIMESTAMP",
+            )
+        if target.args.get("nested") or target.args.get("kind"):
+            raise _refuse("the expression casts to a nested type", "Cast to a plain type")
+        for param in target.expressions:
+            number = param.this if isinstance(param, exp.DataTypeParam) else None
+            if not (
+                isinstance(number, exp.Literal)
+                and not number.is_string
+                and str(number.this).isdigit()
+            ):
+                raise _refuse(
+                    "the expression casts to a type whose size is not a whole number",
+                    "Write precision and scale as whole numbers, for example DECIMAL(12, 2)",
+                )
+    for unit in predicate.find_all(exp.Var):
+        if str(unit.this).upper() not in _UNITS:
+            raise _refuse(
+                f"the expression names {_shown(str(unit.this))} where a time unit is expected",
+                "Use one of YEAR, QUARTER, MONTH, WEEK, DAY, HOUR, MINUTE, SECOND",
+            )
+
+
+def _shape(node: Any) -> List[Tuple[str, str]]:
+    """What a tree says in text: its identifiers, literals, units and unknown function names, in
+    order (type names are held to the closed list instead: engines print them differently). Two trees with the same shape say the same things; a printer that adds,
+    drops or re-quotes any of them changes it. (An equivalent rewrite that carries no text of its
+    own, such as ``IF`` printed as ``CASE``, does not.)"""
+    from sqlglot import exp
+
+    carriers = (exp.Identifier, exp.Literal, exp.RawString, exp.Var, exp.Anonymous)
+    shape: List[Tuple[str, str]] = []
+    for n in node.walk():
+        if isinstance(n, carriers) and n.find_ancestor(exp.DataType) is None:
+            text = n.this
+            # a raw string (BigQuery r'...') prints as the plain literal with the same text
+            kind = "Literal" if isinstance(n, (exp.Literal, exp.RawString)) else type(n).__name__
+            shape.append((kind, str(text)))
+    return shape
+
+
 def _shown(text: str) -> str:
     """Contract text as one short, printable token for a message."""
     return ascii(text[:64])
@@ -287,6 +360,16 @@ def guard_expression(
             "Write the test as regexp_matches(...), REGEXP_CONTAINS(...) or RLIKE",
         )
 
+    # A type name written as a quoted identifier (CAST(a AS "x y")) is never a plain type.
+    for before, after in zip(tokens, tokens[1:], strict=False):
+        if before.token_type.name == "ALIAS" or before.text.upper() == "AS":
+            if after.token_type.name == "IDENTIFIER":
+                raise _refuse(
+                    "the expression casts to a quoted type name",
+                    "Cast to a plain type: INT, BIGINT, DECIMAL(p, s), DOUBLE, VARCHAR, BOOLEAN, "
+                    "DATE, TIMESTAMP",
+                )
+
     at = "the expression"
     try:
         tree = parse_predicate(text, at, dialect=read)
@@ -307,6 +390,8 @@ def guard_expression(
         for node_type, what in _refused_nodes():
             if predicate.find(node_type) is not None:
                 raise _refuse(f"the expression holds {what}", _FIX_CONDITION)
+
+        _check_types_and_units(predicate)
 
         columns: List[str] = []
         for column in predicate.find_all(exp.Column):
@@ -369,8 +454,10 @@ def guard_expression(
             ) from None
         reread = again.args["where"].this
         walk(reread)
-        if reread.sql(dialect=read, identify=True) != printed or any(
-            token.comments for token in Dialect.get_or_raise(read).tokenize(printed)
+        if (
+            reread.sql(dialect=read, identify=True) != printed
+            or _shape(reread) != _shape(predicate)
+            or any(token.comments for token in Dialect.get_or_raise(read).tokenize(printed))
         ):
             raise _refuse(
                 "the expression does not read the same once printed for the engine",

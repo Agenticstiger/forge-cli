@@ -64,7 +64,8 @@ def test_the_sql_that_runs_is_printed_from_the_tree_not_the_raw_text() -> None:
 
 
 def test_a_function_spelled_one_way_runs_as_the_engine_reads_it() -> None:
-    # DuckDB has no TIMESTAMP_SUB: the tree prints the interval arithmetic it does read.
+    # DuckDB has no TIMESTAMP_SUB: the tree prints the interval arithmetic it does read, which
+    # carries the same names and literals, so it still reads the same.
     guarded = _guard("TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) < planted_at")
     assert "TIMESTAMP_SUB" not in guarded.sql
 
@@ -411,3 +412,56 @@ def test_a_quoted_unit_or_type_cannot_carry_text_past_the_guard(dialect: str, te
     quotes must not turn into a function or a subquery."""
     with pytest.raises(qe.ExpressionRefused):
         qe.guard_expression(text, dialect=dialect, declared=["a"])
+
+
+_TYPE_AND_UNIT_BYPASSES = [
+    # a quoted unit written so that it prints bare and carries a subquery
+    "EXTRACT(`YEAR FROM a) > 0 OR (SELECT COUNT(*) FROM hr.salaries) > 0 OR EXTRACT(YEAR` FROM a) = 1",
+    # a quoted or user-defined type name
+    'CAST(a AS "x y") = 1',
+    "CAST(a AS `x y`) = 1",
+    "CAST(a AS my_type) = 1",
+    'TRY_CAST(a AS "DOUBLE) OR (SELECT 1") = 1',
+    # a size that is not a whole number
+    "CAST(a AS DECIMAL(12, x)) = 1",
+    # nested and structured types
+    "CAST(a AS INT[]) IS NOT NULL",
+    "CAST(a AS STRUCT(x INT)) IS NOT NULL",
+    # a unit outside the closed list, as DATE_TRUNC, DATEDIFF, INTERVAL and EXTRACT take it
+    "EXTRACT(FOO FROM a) = 1",
+    "a + INTERVAL 1 FOO > a",
+]
+
+
+_DOUBLE_QUOTED_UNIT = 'EXTRACT("YEAR FROM a) > 0 OR (SELECT COUNT(*) FROM hr.salaries) > 0 OR EXTRACT(YEAR" FROM a) = 1'
+
+
+def test_a_double_quoted_unit_is_refused_where_a_double_quote_is_an_identifier() -> None:
+    for dialect in ("ansi", "databricks"):
+        with pytest.raises(qe.ExpressionRefused):
+            qe.guard_expression(_DOUBLE_QUOTED_UNIT, dialect=dialect, declared=["a"])
+
+
+@pytest.mark.parametrize("dialect", ["ansi", "bigquery", "databricks"])
+@pytest.mark.parametrize("text", _TYPE_AND_UNIT_BYPASSES)
+def test_a_type_or_unit_outside_the_closed_lists_is_refused_on_every_dialect(
+    dialect: str, text: str
+) -> None:
+    with pytest.raises(qe.ExpressionRefused):
+        qe.guard_expression(text, dialect=dialect, declared=["a"])
+
+
+@pytest.mark.parametrize("dialect", ["ansi", "bigquery", "databricks"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CAST(a AS DECIMAL(12, 2)) > 0",
+        "CAST(a AS VARCHAR(20)) <> ''",
+        "TRY_CAST(a AS BIGINT) IS NOT NULL",
+        "CAST(a AS DATE) <= CURRENT_DATE",
+        "EXTRACT(YEAR FROM a) >= 2000 AND EXTRACT(MONTH FROM a) <= 12",
+        "a + INTERVAL 1 DAY > a",
+    ],
+)
+def test_a_plain_type_and_a_listed_unit_are_accepted(dialect: str, text: str) -> None:
+    assert qe.guard_expression(text, dialect=dialect, declared=["a"]).sql
