@@ -190,18 +190,16 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
         assert "contract SQL may only read and write" in errors
 
 
-def test_a_dot_dot_after_a_link_is_checked_as_written(layout, printed):
-    """pyproject.toml holds DuckDB below 2 until a release applies ``allowed_directories`` to
-    ``dirlink/../secret.csv`` as written, as 1.5 does (2.0 applies it to the collapsed path,
-    ``beyond/secret.csv``, where ``dirlink`` leads into ``beyond/child``). Lift the bound
-    only with a release this test passes on."""
+def test_a_read_through_a_link_and_dot_dot_is_refused(layout, printed):
+    """A read of ``dirlink/../secret.csv`` is refused, where ``dirlink`` leads into
+    ``beyond/child``."""
     child = layout["outside"] / "child"
     child.mkdir()
     (layout["contract_dir"] / "dirlink").symlink_to(child)
 
     rc = _build(f"SELECT * FROM read_csv('{layout['contract_dir']}/dirlink/../secret.csv')", layout)
 
-    assert rc == 1, "the path was not refused as written"
+    assert rc == 1, "the read was not refused"
     assert SECRET not in "\n".join(printed)
     assert SECRET not in _written_text(layout["contract_dir"])
 

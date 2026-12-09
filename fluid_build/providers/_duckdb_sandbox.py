@@ -46,10 +46,8 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   :data:`MIN_DUCKDB_VERSION` is therefore 1.5.0, and a connection refuses to
   open on anything older.
 * DuckDB 2.x is not supported yet: pyproject.toml takes ``duckdb>=1.5.0,<2``, and a
-  connection refuses to open on 2.x (:data:`UNSUPPORTED_FROM_DUCKDB_VERSION`).
-  ``test_a_dot_dot_after_a_link_is_checked_as_written`` is the test a release
-  passes before that bound is lifted. A path a contract declares is confined
-  here as it is opened too (:func:`_confine_as_opened`).
+  connection refuses to open on 2.x (:data:`UNSUPPORTED_FROM_DUCKDB_VERSION`). A path
+  a contract declares is confined here as it is opened too (:func:`_confine_as_opened`).
 * A remote read needs the host's CA bundle, and from DuckDB 2.0 that read goes
   through the sandbox. duckdb/duckdb-httpfs#474 moved it inside DuckDB's file
   system (``CURLOPT_CAINFO_BLOB``, an in-memory store for httplib) where curl

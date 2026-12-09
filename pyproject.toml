@@ -179,8 +179,7 @@ local = [
   # (fluid_build/providers/_duckdb_sandbox.py). allowed_directories arrived in
   # 1.2; up to 1.4.3 '<dir>/./../' escaped it, and through 1.4.x a symlink in
   # an allowed directory did. 1.5.0 resolves both; the helper refuses older.
-  # Below 2: DuckDB 2.x is not supported yet. Lift the bound with a release that passes
-  # tests/providers/test_duckdb_sandbox.py::test_a_dot_dot_after_a_link_is_checked_as_written.
+  # DuckDB 2.x is not supported yet.
   "duckdb>=1.5.0,<2",
   "pandas>=2.2",
   # DuckDB 1.5 hands back a timezone-aware value (now(), a TIMESTAMPTZ column)

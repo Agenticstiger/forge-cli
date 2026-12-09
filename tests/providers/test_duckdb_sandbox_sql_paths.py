@@ -91,8 +91,7 @@ def test_copy_through_a_dangling_link_by_a_relative_path_is_refused(tree):
 
 
 def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
-    # DuckDB 1.5 refuses this itself; 2.x checks it with the ``..`` collapsed, so the
-    # check here is what holds there.
+    # A name after a link and ``..`` is refused.
     con = _connect(tree["work"])
     try:
         with pytest.raises((DuckDBSandboxError, duckdb.Error)):

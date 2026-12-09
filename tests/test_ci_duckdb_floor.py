@@ -134,8 +134,7 @@ def test_the_scan_accepts_the_supported_range(spec):
 
 def test_every_duckdb_requirement_stays_below_2():
     """DuckDB 2.x is not supported yet, so no requirement may admit it, whichever way it is
-    bounded (a ``<2`` cap, not a ``!=2.0.*`` that leaves 2.1 and 3.0 open). Lift the bound
-    with a release that passes ``test_a_dot_dot_after_a_link_is_checked_as_written``."""
+    bounded (a ``<2`` cap, not a ``!=2.0.*`` that leaves 2.1 and 3.0 open)."""
     found = _duckdb_requirements()
     assert found, "found no duckdb requirement; the scan is broken"
     assert {where for where, _ in found} >= {"extra local", "requirements/verify-image.in"}
