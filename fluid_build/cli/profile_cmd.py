@@ -17,12 +17,14 @@ imported at module scope, so neither ``fluid --help`` nor ``fluid profile
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
+import os
 import re
 import time
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 COMMAND = "profile"
 
@@ -392,6 +394,7 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
             "with a private release, whose output must not follow the row count"
         ),
     )
+    _add_tier_options(p)
     p.add_argument("--env", help="environment overlay to apply to the contract first")
     p.add_argument(
         "--allow-non-dp-release",
@@ -416,6 +419,47 @@ _DEFAULT_FRACTIONAL_BITS = 16
 _MAX_FRACTIONAL_BITS = 128
 
 
+def _add_tier_options(p: argparse.ArgumentParser) -> None:
+    """The options that release the profile at a tier: ``--tier`` and ``--review-out``."""
+    p.add_argument(
+        "--tier",
+        type=_tier,
+        default=None,
+        metavar="TIER",
+        help=(
+            "write the profile's confidentiality block (format 1-7-0) at this tier: full "
+            "(no limit and no transform: the block states the classification and the "
+            "sensitivities), or coarse (the sensitive columns, those whose sensitivity or "
+            "table classification is confidential or restricted, are held to at most 5 bins, "
+            "10 levels and other, counts in steps of 5 percent of their group, and no "
+            "unbinned statistic and no statistic over two sensitive columns), or distorted "
+            "(the records are read and moved by the contract's scale, shift and permute masking "
+            "rules, whose secret is read from the environment, and the profile measures the "
+            "moved records; each statistic of a scaled column states how far it lies from the "
+            "measured one, in a band), or coarse,distorted (both: the limits hold the "
+            "distorted values). A distorted profile also writes an inside-only review file "
+            "beside it, which is never to be shared (--review-out). A --request of format 1-5-0 "
+            "may name a tier, limits and transforms: the profile is then released at the "
+            "stricter of the request and --tier (a --tier weaker than the request is refused "
+            "before any record is read). Without --tier, and with a request that names none, "
+            "the profile holds no block and its bytes are what they were. Not with the private "
+            "release's flags"
+        ),
+    )
+    p.add_argument(
+        "--review-out",
+        metavar="PATH",
+        help=(
+            "where a distorted profile writes its inside-only review file (default: "
+            "<the profile's name without .json>.inside-review.json beside it): how far each "
+            "figure of a scaled column lies from the measured one, for the owner alone. The name "
+            "must end with .inside-review.json, which anything that packs or ships files refuses. "
+            "Owner-only file mode. Needs a --tier that names distorted (or a request that asks "
+            "for a transform), and not the private release's flags"
+        ),
+    )
+
+
 def _fractional_bits(text: str) -> int:
     """``--fractional-bits``: a whole number from 0 to 128, as PROFILE-SPEC §2 allows."""
     try:
@@ -425,6 +469,26 @@ def _fractional_bits(text: str) -> int:
     if not 0 <= bits <= _MAX_FRACTIONAL_BITS:
         raise argparse.ArgumentTypeError(f"{bits} is outside 0 to {_MAX_FRACTIONAL_BITS}")
     return bits
+
+
+#: The tiers ``--tier`` accepts, repeated from ``profiler/confidentiality.py`` so that
+#: registering the command imports nothing but the standard library.
+_TIERS = {
+    "full": ("full",),
+    "coarse": ("coarse",),
+    "distorted": ("distorted",),
+    "coarse,distorted": ("coarse", "distorted"),
+}
+
+
+def _tier(text: str) -> Tuple[str, ...]:
+    """``--tier``: ``full``, ``coarse``, ``distorted`` or ``coarse,distorted``."""
+    key = ",".join(part.strip() for part in text.split(","))
+    if key not in _TIERS:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a tier: full, coarse, distorted or coarse,distorted"
+        )
+    return _TIERS[key]
 
 
 def _row_floor(text: str) -> int:
@@ -459,8 +523,59 @@ def _refuse_before_reading(args: argparse.Namespace) -> None:
                 "next": "give --request, or leave --strict out",
             },
         )
+    _refuse_tier(args)
     _refuse_timings_with_release(args)
     _refuse_without_formal_privacy(args)
+
+
+def _refuse_tier(args: argparse.Namespace) -> None:
+    """Refuse a review file without a distorted tier, and a tier beside a private release."""
+    from fluid_build.cli import _profile_release
+
+    tier = getattr(args, "tier", None)
+    if getattr(args, "review_out", None) is not None and _profile_release.wanted(args):
+        raise _refusal(
+            "profile_review_with_release",
+            "--review-out is where a distorted profile writes its inside-only review file, and "
+            "the private release's flags write no such file",
+            {
+                "read": "nothing: no record was read",
+                "next": "leave out --review-out, or the private release's flags",
+            },
+        )
+    if (
+        getattr(args, "review_out", None) is not None
+        and getattr(args, "request", None) is None  # a request may ask for transforms
+        and (tier is None or "distorted" not in tier)
+    ):
+        raise _refuse_review_without_distorted()
+    if tier is None:
+        return
+    if _profile_release.wanted(args):
+        raise _refusal(
+            "profile_tier_with_release",
+            "--tier states what the output-checked profile's owner did before the release, and "
+            "the private release's flags ask for a release under differential privacy, which "
+            "does not write the confidentiality block yet",
+            {
+                "read": "nothing: no record was read",
+                "next": "leave out --tier, or the private release's flags",
+            },
+        )
+
+
+def _refuse_review_without_distorted() -> Any:
+    return _refusal(
+        "profile_review_needs_distorted",
+        "--review-out is where a distorted profile writes its inside-only review file, "
+        "and the profile is not distorted: --tier does not name distorted"
+        " and a request asks for no transform",
+        {
+            "read": "nothing: no record was read",
+            "next": "give --tier distorted or --tier coarse,distorted, name transforms in the "
+            "request, or leave --review-out out",
+        },
+    )
 
 
 def _refuse_without_formal_privacy(args: argparse.Namespace) -> None:
@@ -599,9 +714,11 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             exposes = _request_sources(contract, asked, args.source, args.table)
         else:
             exposes = _expose_sources(contract, args.expose_id, args.source, args.table)
+        release = _release(getattr(args, "tier", None), asked)
         out = _out_path(
             args.out, _document_name(contract, exposes), [each.source for each in exposes]
         )
+        review_out = _review_path(args, out, [each.source for each in exposes], release)
         blocks = (
             {
                 each.expose_id: bundle.read_bundle_block(bundle_dir, each.expose_id, backend)
@@ -623,9 +740,10 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             row_floor=getattr(args, "row_floor", None),
             timings=timings,
             strict=getattr(args, "strict", False),
+            release=release,
         )
         write_started = time.perf_counter()
-        _write(out, result.canonical)
+        _write_profile(out, review_out, result)
         _stamp_timings(timings, started, write_started)
     except (
         runner.ProfileError,
@@ -646,8 +764,254 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
+    _report_review(cprint_literal, review_out)
     _report_timings(cprint_literal, result, timings)
     return 0
+
+
+def _write_profile(out: Path, review_out: Optional[Path], result: Any) -> None:
+    """Write a distorted profile and its review file, as one unit as far as a rename allows.
+
+    Both files are written to temporary siblings first, and every check of their paths is made
+    before the first rename. Only then are the two renamed into place, back to back. A failure
+    before the first rename (an interrupt included) removes both temporary files and leaves a
+    previous profile and review exactly as they were. Two renames are not one atomic step, so a
+    failure between them is not hidden: the profile has been replaced and the review has not,
+    and the refusal says so, naming each file. The review file is refused again, before the
+    first rename, when it names the profile's own.
+    """
+    if review_out is None:
+        _write(out, result.canonical)
+        return
+    _refuse_review_is_the_profile(review_out, out)
+    pending_review = _pending_name(review_out)
+    pending_profile = _pending_name(out)
+    staged = False
+    try:
+        _write_review(pending_review, result)
+        _write(pending_profile, result.canonical)
+        staged = True
+        _check_review_target(review_out)
+        _refuse_review_is_the_profile(pending_review, out)
+        _refuse_review_is_the_profile(review_out, out)
+        _check_pending_pair(out, review_out)
+        _rename_pair(pending_profile, out, pending_review, review_out)
+    except BaseException as exc:
+        # a file that was staged and is no longer there has been renamed into place
+        profile_moved = staged and not pending_profile.exists()
+        review_moved = staged and not pending_review.exists()
+        _remove_pending(pending_profile)
+        _remove_pending(pending_review)
+        if profile_moved and not review_moved:
+            raise _half_written(out, review_out, exc) from None
+        raise
+
+
+def _pending_name(path: Path) -> Path:
+    """The temporary sibling a file is written to before it is renamed into place."""
+    return path.with_name(f".{path.name}.{os.getpid()}.pending")
+
+
+def _check_pending_pair(out: Path, review_out: Path) -> None:
+    """Refuse, before the first rename, a target that a rename could not take."""
+    with _write_refusals(out):
+        _check_target(out)
+        _check_target(review_out)
+
+
+def _rename_pair(pending_profile: Path, out: Path, pending_review: Path, review_out: Path) -> None:
+    """Rename the profile, then the review, into place: nothing else runs between the two."""
+    with _write_refusals(out):
+        os.replace(pending_profile, out)
+    os.replace(pending_review, review_out)
+
+
+def _half_written(out: Path, review_out: Path, cause: BaseException) -> Any:
+    """The refusal for a failure between the two renames: which file was written, which not."""
+    from fluid_build.profiler.runner import ProfileError
+
+    why = (
+        "interrupted"
+        if isinstance(cause, KeyboardInterrupt)
+        else (getattr(cause, "strerror", None) or type(cause).__name__)
+    )
+    return ProfileError(
+        "profile_write_incomplete",
+        f"{out} was written but {review_out} was not ({why}): the profile has no matching review",
+        {
+            "written": f"{out} only; {review_out} was not, so a review there is from an earlier run",
+            "next": "run the profile again",
+        },
+    )
+
+
+def _remove_pending(pending: Path) -> None:
+    """Take back the temporary review file; the final one is never touched."""
+    try:
+        pending.unlink(missing_ok=True)
+    except OSError:
+        pass  # best effort: the error being raised is the one the caller needs
+
+
+def _check_review_target(review_out: Path) -> None:
+    """Refuse, before the profile is written, a review path the rename could not take."""
+    with _write_refusals(review_out):
+        _check_target(review_out)
+        if review_out.is_dir():
+            raise IsADirectoryError(21, "Is a directory")
+
+
+def _report_review(cprint_literal: Any, review_out: Optional[Path]) -> None:
+    """Say where the inside-only review file is, and that it is not to be shared."""
+    if review_out is not None:
+        cprint_literal(
+            f"Inside-only review: {review_out}. It holds how far the released figures lie from "
+            "the measured ones, for you alone: never share or ship it.",
+            soft_wrap=True,
+        )
+
+
+def _refuse_review_is_the_profile(review: Path, out: Path) -> None:
+    """Refuse again, just before a file is written, a review file that names the profile's own."""
+    try:
+        same = _one_file(review, out)
+    except OSError:
+        same = False
+    if same:
+        raise _review_is_the_profile()
+
+
+def _review_is_the_profile() -> Any:
+    from fluid_build.profiler.runner import ProfileError
+
+    return ProfileError(
+        "profile_review_is_the_profile",
+        "the review file and the profile are one file",
+        {"next": "name another file with --review-out"},
+    )
+
+
+def _review_path(
+    args: argparse.Namespace,
+    out: Path,
+    given_sources: Sequence[str],
+    release: Any = None,
+) -> Optional[Path]:
+    """Where the inside-only review file of a distorted profile goes, or ``None``.
+
+    ``--review-out``, else beside the profile as ``<its name without .json>.inside-review.json``.
+    Checked as ``--out`` is, before any record is read, and never the profile's own file.
+    """
+    from fluid_build.profiler.runner import ProfileError
+    from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX
+
+    given = getattr(args, "review_out", None)
+    if release is None or not release.distorted:
+        if given is not None:
+            raise _refuse_review_without_distorted()
+        return None
+    name = out.name[: -len(".json")] if out.name.endswith(".json") else out.name
+    target = Path(given) if given else out.with_name(f"{name}{INSIDE_ONLY_SUFFIX}")
+    unresolved = target if target.is_absolute() else Path.cwd() / target
+    try:
+        if unresolved.is_symlink():
+            raise ProfileError(
+                "profile_review_is_a_link",
+                f"{unresolved} is a symbolic link",
+                {"next": "remove the link, or name another file with --review-out"},
+            )
+        if _one_file(unresolved, out):
+            raise _review_is_the_profile()
+        _refuse_a_source(unresolved, given_sources)
+        _check_path_as_written(target, unresolved)
+    except OSError as exc:
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{unresolved} cannot be used: {exc.strerror or type(exc).__name__}",
+        ) from None
+    if not unresolved.name.lower().endswith(INSIDE_ONLY_SUFFIX):
+        raise ProfileError(
+            "profile_review_name",
+            f"the review file's name must end with {INSIDE_ONLY_SUFFIX}, which is what anything "
+            f"that packs or ships files refuses: {unresolved.name!r} does not",
+            {"next": f"name it <something>{INSIDE_ONLY_SUFFIX} with --review-out"},
+        )
+    return unresolved
+
+
+def _check_path_as_written(target: Path, unresolved: Path) -> None:
+    """The path checks a file written by ``--out`` gets, run on a review path before reading.
+
+    The same traversal and system-directory checks as :func:`_write` runs, as a check only:
+    no directory is made and nothing is written.
+    """
+    from fluid_build.cli.core import FluidCLIError
+    from fluid_build.cli.security import SecurePathValidator, get_security_context
+    from fluid_build.profiler.runner import ProfileError
+
+    validator = SecurePathValidator(get_security_context())
+    try:
+        validator._reject_raw_traversal(target, "write")
+        validator._validate_path_security(Path(target).resolve(), "write")
+    except FluidCLIError as exc:
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{unresolved} cannot be used: {exc.message}",
+            {"next": "name another file with --review-out"},
+        ) from None
+
+
+def _one_file(first: Path, second: Path) -> bool:
+    """Whether two paths name one file: the same path once resolved, the same path under the
+    case folding of a file system that ignores case (the macOS default), or the same file."""
+    import os
+
+    resolved = [os.path.realpath(each) for each in (first, second)]
+    if os.path.normcase(resolved[0]) == os.path.normcase(resolved[1]):
+        return True
+    if _folded(resolved[0]) == _folded(resolved[1]):
+        return True
+    return first.exists() and second.exists() and first.samefile(second)
+
+
+def _folded(path: str) -> str:
+    """*path* as a file system that ignores case and Unicode form (the macOS default) reads it."""
+    import unicodedata
+
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def _write_review(path: Path, result: Any) -> None:
+    """Write the owner-only review file: owner-only mode, atomically, never through a link."""
+    from fluid_build.profiler import distorted
+
+    assert result.distances is not None
+    _write(path, distorted.review(result.digest, result.distances))
+
+
+def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:
+    """The release ``--tier`` asks for, held at least to what the request *asked* names.
+
+    ``None`` without either (no block, bytes as before). A ``--tier`` weaker than the request is
+    refused before any record is read.
+    """
+    from fluid_build.profiler import confidentiality
+    from fluid_build.profiler.runner import ProfileError
+
+    release = (
+        None
+        if tier is None
+        else confidentiality.Release(
+            tiers=tier,
+            coarsening=confidentiality.DEFAULT_COARSENING if "coarse" in tier else None,
+        )
+    )
+    if asked is None:
+        return release
+    try:
+        return confidentiality.effective_release(release, asked)
+    except confidentiality.ConfidentialityError as exc:
+        raise ProfileError(exc.event, str(exc), {"read": "nothing: no record was read"}) from None
 
 
 def _request_sources(
@@ -969,6 +1333,47 @@ def _refuse_a_source(target: Path, given_sources: Sequence[str]) -> None:
             )
 
 
+def _check_target(out: Path) -> None:
+    """Refuse a target the way every ``--out`` is: a ``..`` segment, a system directory, a link.
+
+    ``validate_cli_path`` also makes the parent directory.
+    """
+    from fluid_build.cli.security import validate_cli_path
+    from fluid_build.profiler.runner import ProfileError
+
+    validate_cli_path(out, mode="write", must_exist=False, file_type="profile")
+    if out.is_symlink():
+        raise ProfileError(
+            "profile_out_is_a_link",
+            f"{out} is a symbolic link",
+            {"next": "remove the link, or name another file with --out"},
+        )
+
+
+@contextlib.contextmanager
+def _write_refusals(out: Path) -> Iterator[None]:
+    """Say a write that failed as a named refusal that nothing was written."""
+    from fluid_build.cli.core import FluidCLIError
+    from fluid_build.profiler.runner import ProfileError
+
+    try:
+        yield
+    except OSError as exc:
+        raise ProfileError(
+            "profile_write_failed",
+            f"{out} could not be written: {exc.strerror or type(exc).__name__}",
+            {"written": "nothing"},
+        ) from None
+    except FluidCLIError as exc:
+        if exc.event != "directory_not_writable":
+            raise
+        raise ProfileError(
+            "profile_write_failed",
+            f"{out} could not be written: its directory is not writable",
+            {"written": "nothing"},
+        ) from None
+
+
 def _write(out: Path, data: bytes) -> None:
     """Check the target as every ``--out`` is, then write the document owner-only and atomically.
 
@@ -976,24 +1381,11 @@ def _write(out: Path, data: bytes) -> None:
     directories, and makes the parent directory; it runs here, once the profile is
     formed, so a refused profile leaves nothing behind.
     """
-    from fluid_build.cli.security import validate_cli_path
-    from fluid_build.profiler.runner import ProfileError
     from fluid_build.util.atomic_write import atomic_write_bytes
 
-    try:
-        validate_cli_path(out, mode="write", must_exist=False, file_type="profile")
-        if out.is_symlink():
-            raise ProfileError(
-                "profile_out_is_a_link",
-                f"{out} is a symbolic link",
-                {"next": "remove the link, or name another file with --out"},
-            )
+    with _write_refusals(out):
+        _check_target(out)
         atomic_write_bytes(out, data)
-    except OSError as exc:
-        raise ProfileError(
-            "profile_write_failed",
-            f"{out} could not be written: {exc.strerror or type(exc).__name__}",
-        ) from None
 
 
 #: What each withheld code means in the summary (PROFILE-SPEC §3's paraphrase).

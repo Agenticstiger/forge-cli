@@ -71,6 +71,7 @@ __all__ = [
     "MetricDefinition",
     "ReadRefused",
     "Request",
+    "RequestCoarsening",
     "RequestColumn",
     "RequestDateLink",
     "RequestDatePair",
@@ -83,6 +84,7 @@ __all__ = [
     "RequestRefused",
     "RequestRelationship",
     "RequestTable",
+    "RequestTransform",
     "RequestWorkload",
     "StatisticDefinition",
     "StatisticsBackend",
@@ -330,6 +332,24 @@ class RequestQuery:
 
 
 @dataclass(frozen=True)
+class RequestCoarsening:
+    """The limits a request asks a coarse release to keep (format 1-5-0); a left-out limit is ``None``."""
+
+    max_bins: Optional[int] = None
+    max_levels: Optional[int] = None
+    share_step: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RequestTransform:
+    """A column a request asks to be transformed, by kind and never by parameter (format 1-5-0)."""
+
+    table: str
+    column: str
+    kind: str
+
+
+@dataclass(frozen=True)
 class Request:
     """A profile request as the registry reads it: what a profile may measure and publish.
 
@@ -338,7 +358,9 @@ class Request:
     relative weights a request of format 1-4-0 gives the classes of statistics, as
     ``(class, weight)`` in class name order, and ``asked_classes`` the classes it asks something
     of, in name order: both as flux-stats reads them (PROFILE-REQUEST-SPEC section 9), never
-    parsed here.
+    parsed here. ``tier``, ``coarsening`` and ``transforms`` are the confidentiality asks of
+    format 1-5-0 (``full``, no limit and no transform when the request names none);
+    ``names_tier`` says whether the document names the ``tier`` key at all, even as ``full``.
     """
 
     contract_digest: Optional[str]
@@ -349,9 +371,18 @@ class Request:
     queries: Tuple[RequestQuery, ...] = ()
     weights: Tuple[Tuple[str, int], ...] = ()
     asked_classes: Tuple[str, ...] = ()
+    tier: str = "full"
+    coarsening: Optional[RequestCoarsening] = None
+    transforms: Tuple[RequestTransform, ...] = ()
+    names_tier: bool = False
 
     def table(self, expose_id: str) -> Optional[RequestTable]:
         return next((each for each in self.tables if each.expose_id == expose_id), None)
+
+    @property
+    def names_confidentiality(self) -> bool:
+        """Whether the request names a ``tier``, ``coarsening`` or ``transforms`` at all."""
+        return self.names_tier or self.coarsening is not None or bool(self.transforms)
 
 
 class MeasureRefused(ValueError):
@@ -460,6 +491,30 @@ class DeclaredBlock:
     def columns(self) -> Tuple[str, ...]:
         """Every column any declared statistic reads, sorted."""
         return tuple(sorted({name for each in self.statistics for name in each.columns}))
+
+
+def quantile_bin_shown(
+    level: Fraction, bins: int, bin_index: int, k: int, below: int, through: int
+) -> bool:
+    """Whether counts *k*, *below* and *through* still place a ``quantile/2`` group in its bin.
+
+    The test a reader of the document makes of the published counts, kept apart from the rounding
+    that made them: ``0 <= below <= through <= k``, no record under the first bin or over the last,
+    and the order statistic of the *level* inside the bin (``flux_stats``' own rank rule).
+    """
+    from flux_stats.fixedpoint import quantile_rank_ok
+
+    if not 0 <= below <= through <= k:
+        return False
+    if bin_index == 0 and below != 0:
+        return False
+    if bin_index == bins - 1 and through != k:
+        return False
+    return bool(
+        quantile_rank_ok(
+            count=k, level=level, count_strictly_below=below, count_at_or_below=through
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -1044,7 +1099,27 @@ class _FluxStatsBackend:
             ),
             weights=tuple((str(name), int(weight)) for name, weight in _asked(asked, "weights")),
             asked_classes=_asked_classes(asked),
+            tier=getattr(asked, "tier", "full"),
+            coarsening=_coarsening_asked(getattr(asked, "coarsening", None)),
+            transforms=tuple(
+                RequestTransform(each.table, each.column, each.kind)
+                for each in _asked(asked, "transforms")
+            ),
+            names_tier=self._names_tier(text, name),
         )
+
+    def _names_tier(self, text: str, name: str) -> bool:
+        """Whether the request document names the ``tier`` key (read from its text, not from
+        the default a request that leaves it out is given)."""
+        try:
+            from flux_stats.request import REQUEST_LIMITS
+
+            documents = self._exact_yaml.load_documents(
+                text, name=name, budget=self._exact_yaml.ReadBudget(REQUEST_LIMITS)
+            )
+        except (ImportError, self._refused):
+            return False
+        return any(isinstance(each, Mapping) and "tier" in each for each in documents)
 
     def contract_digest(self, text: str, *, name: str) -> str:
         import hashlib
@@ -1630,8 +1705,10 @@ def load_backend() -> StatisticsBackend:
 #: the follows reach of a release and profile format 1-4-0; 0.13.0 the first that holds request
 #: format 1-3-0 and profile format 1-5-0 (noisy history members, ``nullCount/2``, noisy query
 #: rates with a unit); 0.15.0 the first that holds profile format 1-6-0 (a tracked column's
-#: structural moves), request format 1-4-0 (class weights) and decimal contract digests.
-FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.15,<1"
+#: structural moves), request format 1-4-0 (class weights) and decimal contract digests; 0.16.0
+#: the first that holds profile format 1-7-0 (the ``confidentiality`` block) and request format
+#: 1-5-0 (tier, coarsening, transforms).
+FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.16,<1"
 #: The extra carries the range, and pip replaces a copy outside it (the 0.0.1
 #: placeholder, or a release newer than this module knows).
 FLUX_STATS_INSTALL_COMMAND = "pip install 'data-product-forge[profile]'"
@@ -1672,6 +1749,15 @@ def _asked_classes(request: Any) -> Tuple[str, ...]:
     except ImportError:
         return ()
     return tuple(asked_classes(request))
+
+
+def _coarsening_asked(held: Any) -> Optional[RequestCoarsening]:
+    """The limits a request reader holds, or ``None`` when it holds none (an earlier reader)."""
+    if held is None:
+        return None
+    return RequestCoarsening(
+        max_bins=held.max_bins, max_levels=held.max_levels, share_step=held.share_step
+    )
 
 
 def _asked(owner: Any, name: str) -> Tuple[Any, ...]:

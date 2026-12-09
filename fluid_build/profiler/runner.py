@@ -63,9 +63,11 @@ from typing import (
 from fluid_build.policy._common import iter_exposes
 from fluid_build.profiler import (
     calendars,
+    confidentiality,
     dates,
     defaults,
     disclosure,
+    distorted,
     document,
     facts,
     grouped,
@@ -93,6 +95,7 @@ from fluid_build.profiler._stats import (
     RequestTable,
     StatisticDefinition,
     StatisticsBackend,
+    quantile_bin_shown,
 )
 from fluid_build.profiler.bundle import BundleBlock
 from fluid_build.profiler.document import DEFAULT_FRACTIONAL_BITS
@@ -410,6 +413,9 @@ class ProfileResult:
     facts: Tuple[FactResult, ...] = ()
     #: Answering a request: each consumer query measured, and what became of it.
     queries: Tuple[QueryResult, ...] = ()
+    #: A distorted profile: how far each figure of a scaled column lies from the measured one, in
+    #: memory. It is the owner's, for the review file, and never part of the document.
+    distances: Optional[distorted.Distances] = None
 
 
 def _base_type(type_name: Any) -> str:
@@ -601,8 +607,11 @@ def _column(
     withhold: FrozenSet[str] = frozenset(),
     asked: Optional[RequestColumn] = None,
     rounded: Optional[List[Tuple[str, str, str]]] = None,
+    drop: FrozenSet[str] = frozenset(),
 ) -> Dict[str, Any]:
     """One column of the table: its domain, then its checked metrics and statistics.
+
+    The metrics *drop* names are not formed at all (a coarse profile's sensitive columns).
 
     *rounded* collects each end of the column published rounded to a calendar unit, as
     ``(column, "min" or "max", unit)`` (:func:`_check_described`).
@@ -629,6 +638,7 @@ def _column(
             withhold,
             None if asked is None else frozenset(asked.metrics),
             rounded,
+            drop,
         ),
     }
     statistics = (
@@ -651,6 +661,7 @@ def _column_metrics(
     withhold: FrozenSet[str] = frozenset(),
     listed: Optional[FrozenSet[str]] = None,
     rounded: Optional[List[Tuple[str, str, str]]] = None,
+    drop: FrozenSet[str] = frozenset(),
 ) -> Dict[str, Any]:
     """The checked ``metrics`` object of one column, from its values as read.
 
@@ -668,7 +679,7 @@ def _column_metrics(
     metrics: Dict[str, Any] = {}
     for name in _METRICS:
         metric = available.get(name)
-        if metric is None or (listed is not None and name not in listed):
+        if metric is None or (listed is not None and name not in listed) or name in drop:
             continue
         levels = DEFAULT_QUANTILE_LEVELS if name == "quantiles" else ()
         value = metric.measure(read, levels)
@@ -920,6 +931,79 @@ def _plan_history_asks(
     return asks, plans, blocks
 
 
+@dataclass(frozen=True)
+class _TierAsks:
+    """What a coarse or a distorted profile holds a request to, known before any record is read.
+
+    *joint* are a coarse profile's sensitive columns by table, *notes* what it cannot hold of the
+    request (named, not read) and *shifted* a distorted profile's shifted ``(table, column)`` to
+    the shift family.
+    """
+
+    joint: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    notes: Sequence[Tuple[str, str]] = ()
+    shifted: Mapping[Tuple[str, str], str] = field(default_factory=dict)
+
+
+_NO_TIER_ASKS = _TierAsks()
+
+
+def _plan_asks(
+    contract: Mapping[str, Any],
+    declared_contract: Mapping[str, Any],
+    request: Request,
+    backend: StatisticsBackend,
+    withheld: Mapping[str, FrozenSet[str]],
+    why: Optional[Mapping[Tuple[str, str], str]],
+    joint: Optional[Mapping[str, FrozenSet[str]]],
+) -> Tuple[List[facts.FactPlan], "query_rates.QueryPlans"]:
+    """What each fact and each query of *request* needs, planned before any record is read.
+
+    A coarse profile forms no fact and no query over a sensitive column: each is named as one the
+    privacy block's own withholding is, with the coarse reason. The queries are planned over the
+    schema without those columns, so a query that reads, filters on or groups by one is refused
+    by the check and then named.
+    """
+    held_back, held_why = _with_coarse_reasons(withheld, why, joint)
+    fact_plans = _withheld_facts(_plan_facts(declared_contract, request), held_back, held_why)
+    if joint:
+        from fluid_build.profiler import policy as privacy
+
+        queried = privacy.without_columns(contract, held_back)
+    else:
+        queried = contract
+    query_plans = query_rates.plan_queries(
+        queried,
+        request,
+        backend.enum_levels,
+        declared=declared_contract,
+        withheld=_withheld_pairs(held_back, held_why),
+    )
+    return fact_plans, query_plans
+
+
+def _check_reads_from(
+    reads_from: "_ReadsFrom",
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    withheld: Mapping[str, FrozenSet[str]],
+) -> None:
+    """:meth:`_ReadsFrom.check`, a refusal of it as the profile's own, before any record is read."""
+    try:
+        reads_from.check(contract, [each.expose_id for each in exposes], withheld)
+    except distorted.DistortedRefused as exc:
+        raise ProfileError(exc.event, str(exc), _NO_READ) from None
+
+
+def _shifted_by(reads_from: "_ReadsFrom") -> Dict[Tuple[str, str], str]:
+    """The ``(table, column)`` the records are shifted in, to the shift family."""
+    return {
+        (each["table"], each["column"]): each["family"]
+        for each in reads_from.shifts()
+        if each["kind"] == "shift"
+    }
+
+
 def _plan_profile(
     contract: Mapping[str, Any],
     exposes: Sequence[ExposeSource],
@@ -933,6 +1017,7 @@ def _plan_profile(
     declared_contract: Optional[Mapping[str, Any]] = None,
     withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
     why: Optional[Mapping[Tuple[str, str], str]] = None,
+    tier: "_TierAsks" = _NO_TIER_ASKS,
 ) -> _Planned:
     """Check the call and plan every table, relationship and request ask before a record is read.
 
@@ -981,13 +1066,8 @@ def _plan_profile(
         fractional_bits = request.fractional_bits
         asked_for.check_tables(request, declared_contract)
         asked_for.check_sources(request, [each.expose_id for each in exposes])
-        fact_plans = _withheld_facts(_plan_facts(declared_contract, request), withheld, why)
-        query_plans = query_rates.plan_queries(
-            contract,
-            request,
-            backend.enum_levels,
-            declared=declared_contract,
-            withheld=_withheld_pairs(withheld, why),
+        fact_plans, query_plans = _plan_asks(
+            contract, declared_contract, request, backend, withheld, why, tier.joint
         )
     if fractional_bits is not None:
         document.check_fractional_bits(fractional_bits)
@@ -1065,6 +1145,7 @@ def _plan_profile(
             query_plans,
             backend,
             fractional_bits,
+            tier,
         )
     history_asks: Dict[str, Optional[Tuple[str, ...]]] = {}
     history_plans: Dict[str, ExposePlan] = {}
@@ -1147,8 +1228,75 @@ def profile_exposes(
     row_floor: Optional[int] = None,
     timings: Optional[StageTimings] = None,
     strict: bool = False,
+    release: Optional[confidentiality.Release] = None,
 ) -> ProfileResult:
     """Profile each of *exposes* of *contract*, each from its own source, into one document.
+
+    With a *release* the document holds a ``confidentiality`` block (format 1-7-0), a coarse
+    release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`)
+    and a distorted release measures records the contract's masking rules have moved
+    (:mod:`fluid_build.profiler.distorted`). :func:`_profile_once` says the rest.
+    """
+    try:
+        release = confidentiality.effective_release(release, request)
+    except confidentiality.ConfidentialityError as exc:
+        raise _refused_confidentiality(exc) from None
+    if release is not None and (release.coarse or release.distorted):
+        _refuse_tier_asks(bundles, release)
+    if release is None or not release.distorted:
+        return _profile_once(
+            contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
+            fractional_bits=fractional_bits, bundles=bundles, request=request,
+            row_floor=row_floor, timings=timings, strict=strict, release=release,
+        )  # fmt: skip
+    # Records first, then measure: the profile of the distorted records is the one released. The
+    # same profile of the records as they were, kept in memory, gives each figure of a scaled
+    # column its band; the second run reads nothing again.
+    exact = _ExactReads(
+        () if request is None else tuple((t.table, t.column, t.kind) for t in request.transforms)
+    )
+    undistorted = _profile_once(
+        contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
+        fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
+        timings=timings, strict=strict,
+        release=(
+            confidentiality.Release(("coarse",), release.coarsening)
+            if release.coarse
+            else confidentiality.Release(("full",))
+        ),
+        reads_from=exact,
+    )  # fmt: skip
+    exact.document = undistorted.document
+    moved = _MovedReads(exact)
+    result = _profile_once(
+        contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
+        fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
+        timings=timings, strict=strict, release=release, reads_from=moved,
+    )  # fmt: skip
+    return replace(result, distances=moved.distances)
+
+
+def _profile_once(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    *,
+    backend: StatisticsBackend,
+    cwd: Optional[Path] = None,
+    rule: disclosure.DisclosureRule = disclosure.ACRO_DEFAULT,
+    producer: Optional[str] = None,
+    fractional_bits: Optional[int] = None,
+    bundles: Optional[Mapping[str, BundleBlock]] = None,
+    request: Optional[Request] = None,
+    row_floor: Optional[int] = None,
+    timings: Optional[StageTimings] = None,
+    strict: bool = False,
+    release: Optional[confidentiality.Release] = None,
+    reads_from: Optional["_ReadsFrom"] = None,
+) -> ProfileResult:
+    """One profile of *exposes*, its records read from the sources, or from *reads_from*.
+
+    With a *release* the document holds a ``confidentiality`` block (format 1-7-0), and a coarse
+    release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`).
 
     *fractional_bits* is the grid ``mean/1`` is formed on (16 unless given),
     checked before any record is read; the fidelity block must declare the same
@@ -1186,6 +1334,40 @@ def profile_exposes(
     why = privacy.withheld_reasons(rules, contract)
     privacy.refuse_every_column_withheld(contract, withheld, [each.expose_id for each in exposes])
     declared_contract, contract = contract, privacy.without_columns(contract, withheld)
+    prepared_early = reads_from is not None
+    if reads_from is not None:
+        # the plan is prepared here: the columns it moves in some rows only are withheld as well
+        _check_reads_from(reads_from, declared_contract, exposes, withheld)
+        for table, name in reads_from.partial():
+            withheld = {**withheld, table: withheld.get(table, frozenset()) | {name}}
+            why = {**why, (table, name): distorted.PARTIAL_REASON}
+        contract = privacy.without_columns(declared_contract, withheld)
+    sensitive: Dict[str, FrozenSet[str]] = {}
+    joint: Dict[str, FrozenSet[str]] = {}
+    coarse_notes: List[Tuple[str, str]] = []
+    if release is not None:
+        try:
+            sensitive = confidentiality.sensitive_columns(
+                declared_contract, [each.expose_id for each in exposes]
+            )
+        except confidentiality.ConfidentialityError as exc:
+            raise _refused_confidentiality(exc) from None
+        if release.coarse:
+            try:
+                confidentiality.refuse_unlabelled_derived(
+                    declared_contract, [each.expose_id for each in exposes], sensitive
+                )
+            except confidentiality.ConfidentialityError as exc:
+                raise _refused_confidentiality(exc) from None
+            joint = sensitive
+            if request is not None:
+                # what a coarse profile cannot hold of what the request asks is named, not read
+                request, coarse_notes = asked_for.coarse_request(request, sensitive)
+    checked = False
+    if strict and request is not None and reads_from is not None:
+        # the dates a distortion moves apart are known from the contract: the plan is prepared,
+        # so that --strict can refuse an ask for them before anything is read
+        checked = True
     planned = _plan_profile(
         contract,
         exposes,
@@ -1198,6 +1380,11 @@ def profile_exposes(
         declared_contract=declared_contract,
         withheld=withheld,
         why=why,
+        tier=_TierAsks(
+            joint,
+            coarse_notes,
+            _shifted_by(reads_from) if checked and reads_from is not None else {},
+        ),
     )
     fact_plans, plans, asked, blocks = (
         planned.fact_plans,
@@ -1213,11 +1400,58 @@ def profile_exposes(
     _refuse_without_audit_solver(
         contract, plans, blocks, None if request is None else planned.history_asks
     )
+    declared_levels: Dict[str, Dict[str, Tuple[str, ...]]] = {}
+    if release is not None:
+        try:
+            if release.coarse:
+                for plan in plans:
+                    declared_levels[plan.expose_id] = _declared_levels(
+                        contract, plan, backend, sensitive.get(plan.expose_id, frozenset())
+                    )
+                    confidentiality.refuse_declared_other(declared_levels[plan.expose_id])
+        except confidentiality.ConfidentialityError as exc:
+            raise _refused_confidentiality(exc) from None
+    limits = release.coarsening if release is not None and release.coarse else None
     reads: List[sources.SourceColumns] = []
-    for exposed, plan in zip(exposes, plans, strict=True):
-        with _timed(timings, "read", plan.expose_id):
+    if reads_from is None:
+        for exposed, plan in zip(exposes, plans, strict=True):
+            with _timed(timings, "read", plan.expose_id):
+                history_plan = planned.history_plans.get(plan.expose_id)
+                names = _read_names(plan, fact_plans, query_plans, history_plan)
+                reads.append(
+                    _dates_read(
+                        (
+                            plan
+                            if history_plan is None
+                            else replace(plan, columns=_joined(plan, history_plan))
+                        ),
+                        sources.read_columns(
+                            exposed.source,
+                            names,
+                            table=exposed.table,
+                            cwd=cwd,
+                            scales=column_scales(contract, exposed.expose_id),
+                        ),
+                    )
+                )
+    else:
+        try:
+            if not prepared_early:
+                reads_from.check(declared_contract, [each.expose_id for each in exposes], withheld)
+            names_of = [
+                _read_names(
+                    plan, fact_plans, query_plans, planned.history_plans.get(plan.expose_id)
+                )
+                for plan in plans
+            ]
+            with _shared(timings, "read", lambda: [plan.expose_id for plan in plans]):
+                got = reads_from.read(exposes, names_of, cwd)
+        except distorted.DistortedRefused as exc:
+            raise ProfileError(
+                exc.event, str(exc), _NO_READ if exc.before_reading else {"written": "nothing"}
+            ) from None
+        for plan, read in zip(plans, got, strict=True):
             history_plan = planned.history_plans.get(plan.expose_id)
-            names = _read_names(plan, fact_plans, query_plans, history_plan)
             reads.append(
                 _dates_read(
                     (
@@ -1225,21 +1459,35 @@ def profile_exposes(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    sources.read_columns(
-                        exposed.source,
-                        names,
-                        table=exposed.table,
-                        cwd=cwd,
-                        scales=column_scales(contract, exposed.expose_id),
-                    ),
+                    read,
                 )
             )
     spans, no_span = _date_spans(
         contract, plans, reads, blocks, held, _grouping_columns(request, relationships),
         asked, backend, rule, timings,
     )  # fmt: skip
+    coarse: Dict[str, _Coarse] = {}
+    table_reads = list(reads)
+    if limits is not None:
+        for position, plan in enumerate(plans):
+            held_here = sensitive.get(plan.expose_id, frozenset())
+            levels, table_reads[position] = _coarsen_levels(
+                plan, reads[position], declared_levels[plan.expose_id], backend, limits
+            )
+            coarse[plan.expose_id] = _Coarse(held_here, limits, levels)
+            if plan.expose_id in spans:
+                spans[plan.expose_id] = {
+                    name: (
+                        tuple(confidentiality.merge_edges(edges, limits.max_bins))
+                        if name in held_here
+                        else edges
+                    )
+                    for name, edges in spans[plan.expose_id].items()
+                }
     for position, plan in enumerate(plans):
-        if plan.expose_id not in spans:
+        # A coarse profile's block is formed again for every table: the levels a sensitive column
+        # lists are the ones its records were relabelled to, with or without a date span.
+        if plan.expose_id not in spans and plan.expose_id not in coarse:
             continue
         declared[position], uncovered[position] = _default_block(
             contract,
@@ -1247,7 +1495,9 @@ def profile_exposes(
             backend,
             fractional_bits,
             held.get(plan.expose_id, frozenset()),
-            spans[plan.expose_id],
+            spans.get(plan.expose_id),
+            None,
+            coarse.get(plan.expose_id),
         )
         if request is not None:
             unfiltered[plan.expose_id] = declared[position]
@@ -1272,6 +1522,7 @@ def profile_exposes(
                 held,
                 backend,
                 fractional_bits,
+                joint,
             )
         declared = list(answered.declared)
     tallies: Tuple["Counter[str]", "Counter[str]"] = (Counter(), Counter())
@@ -1310,11 +1561,15 @@ def profile_exposes(
         followed_as_text = history.read_as_text(plans, withheld_keys)
         # The stage's own blocks stay as they were: a history reads those, and follows none of
         # these keys.
+        if limits is not None:
+            _fold_key_levels(plans, reads, table_reads, keyed, backend, coarse)
         _declare_key_histograms(
             contract, plans, reads, keyed, backend, fractional_bits, held, spans,
-            measured, measured_uncovered,
+            measured, measured_uncovered, coarse,
         )  # fmt: skip
-    for plan, read, found, missing in zip(plans, reads, measured, measured_uncovered, strict=True):
+    for plan, read, found, missing in zip(
+        plans, table_reads, measured, measured_uncovered, strict=True
+    ):
         with _timed(timings, "measure", plan.expose_id):
             table_doc, result = _profile_table(
                 plan,
@@ -1330,6 +1585,7 @@ def profile_exposes(
                 timings,
                 followed_as_text.get(plan.expose_id, frozenset()),
                 _query_group_columns(query_plans, plan.expose_id),
+                coarse=coarse.get(plan.expose_id),
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.
@@ -1339,15 +1595,18 @@ def profile_exposes(
             if request is not None
             else replace(result, uncovered=missing, no_span=spanless)
         )
+    kept_out = {each: found.sensitive for each, found in coarse.items()}
+    shifted = {} if reads_from is None else _shifted_by(reads_from)
     dated = dates.DateStage(
-        raw_exposes, by_expose, tables_doc, backend, rule, tallies, fractional_bits, held, timings
-    )
+        raw_exposes, by_expose, tables_doc, backend, rule, tallies, fractional_bits, held, timings,
+        coarse_kept=kept_out, shifted=shifted,
+    )  # fmt: skip
     date_notes = _date_pair_tables(dated, plans, reads, blocks, asked)
     date_notes.extend(
         calendars.form_structure(
             calendars.Structure(
                 raw_exposes, plans, reads, declared, blocks, tables_doc, backend, rule, tallies,
-                fractional_bits, held, asked, timings,
+                fractional_bits, held, asked, timings, kept_out,
             )  # fmt: skip
         )
     )
@@ -1398,6 +1657,7 @@ def profile_exposes(
         unanswered = tuple(
             asked_for.not_measured(
                 request,
+                coarse=joint,
                 tables=tables_doc,
                 defaults=unfiltered,
                 uncovered={
@@ -1436,9 +1696,10 @@ def profile_exposes(
             row_floor=row_floor,
             held=held,
             timings=timings,
+            joint=joint,
         )
         unanswered = (*unanswered, *more)
-    unanswered = (*unanswered, *date_notes)
+    unanswered = (*unanswered, *date_notes, *coarse_notes)
     if request is not None:
         unanswered = (*unanswered, *_unread_date_asks(request, relationships, matched))
     if producer is None:
@@ -1446,6 +1707,8 @@ def profile_exposes(
 
         producer = document.producer_uri(__version__)
     with _shared(timings, "write"):
+        if limits is not None:
+            confidentiality.drop_uncoarsenable(tables_doc, sensitive)
         built = document.build_document(
             producer=producer,
             rule=rule,
@@ -1456,6 +1719,50 @@ def profile_exposes(
             queries=queries,
             references=released.tables,
         )
+        if release is not None:
+            # what each answered query reads, filters on or groups by
+            query_reads = {
+                plan.name: (
+                    *plan.reads,
+                    *(((plan.table or "", plan.group_by),) if plan.group_by is not None else ()),
+                )
+                for plan in query_plans.plans
+                if plan.reason is None
+            }
+            # the columns each answered fact reads
+            fact_reads = {
+                plan.name: tuple((plan.table, column) for column in plan.columns)
+                for plan in fact_plans
+                if plan.reason is None
+            }
+            try:
+                if limits is not None:
+                    confidentiality.check_coarse(built, sensitive, limits, query_reads, fact_reads)
+                block = confidentiality.build_block(
+                    document=built,
+                    contract=declared_contract,
+                    expose_ids=[each.expose_id for each in exposes],
+                    sensitive=sensitive,
+                    release=release,
+                    transforms=() if reads_from is None else reads_from.transforms(),
+                    reads=query_reads,
+                    facts_read=fact_reads,
+                )
+            except confidentiality.ConfidentialityError as exc:
+                raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None
+            built = document.build_document(
+                producer=producer,
+                rule=rule,
+                tables=tables_doc,
+                fractional_bits=fractional_bits,
+                relationships=relationship_docs,
+                invariants=invariants,
+                queries=queries,
+                references=released.tables,
+                confidentiality=block,
+            )
+            if reads_from is not None:
+                reads_from.finish(built)
         canonical = document.canonical_bytes(built)
         backend.check_document(canonical.decode("utf-8"))
     tally, cell_tally = tallies
@@ -1475,6 +1782,181 @@ def profile_exposes(
         facts=fact_results,
         queries=query_results,
     )
+
+
+def _refuse_tier_asks(
+    bundles: Optional[Mapping[str, Any]],
+    release: confidentiality.Release,
+) -> None:
+    """Refuse, before any record is read, a coarse or distorted profile beside a bundle: the
+    statistics a bundle's block declares are not held to the tier."""
+    tier = "coarse" if release.coarse and not release.distorted else "distorted"
+    shown = "a coarse" if tier == "coarse" else "a distorted"
+    if bundles:
+        raise ProfileError(
+            f"profile_{tier}_with_bundle_not_in_build",
+            f"{shown} profile does not answer a --bundle in this build",
+            {"read": "nothing: no record was read", "next": f"leave out --bundle or --tier {tier}"},
+        )
+
+
+_NO_READ = {"read": "nothing: no record was read"}
+
+
+class _ReadsFrom:
+    """Where a profile's records come from when they are not simply read from the sources."""
+
+    def check(
+        self,
+        contract: Mapping[str, Any],
+        expose_ids: Sequence[str],
+        withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
+    ) -> None:
+        """Refuse, before any record is read, what cannot be profiled. *withheld* are the columns
+        the contract's privacy block takes out of the profile, by table."""
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        raise NotImplementedError
+
+    def transforms(self) -> Sequence[Mapping[str, str]]:
+        """The columns the records had moved, for the block."""
+        return ()
+
+    def partial(self) -> Sequence[Tuple[str, str]]:
+        """The ``(table, column)`` the profile withholds for being moved in some rows only."""
+        return ()
+
+    def shifts(self) -> Sequence[Mapping[str, str]]:
+        """The columns the records are moved in, which a statistic pairing two dates reads."""
+        return self.transforms()
+
+    def finish(self, built: Dict[str, Any]) -> None:
+        """Last say on the built document, before its bytes are formed."""
+
+
+def _only(read: sources.SourceColumns, names: Sequence[str]) -> sources.SourceColumns:
+    return replace(read, values={name: read.values[name] for name in names}, decoded={})
+
+
+class _ExactReads(_ReadsFrom):
+    """Reads each source whole, exactly as a profile does, and keeps what it read in memory.
+
+    A column the distortion plan reads is read too. The profile of these reads is the one the
+    bands compare the released figures to; its document is :attr:`document`.
+    """
+
+    def __init__(self, asked: Sequence[Tuple[str, str, str]] = ()) -> None:
+        #: The ``(table, column, kind)`` a request asks to be transformed.
+        self.asked = tuple(asked)
+        self.contract: Mapping[str, Any] = {}
+        self.prepared: Optional[distorted.Prepared] = None
+        self.records: Dict[str, sources.SourceColumns] = {}
+        self.names: Dict[str, Sequence[str]] = {}
+        self.document: Dict[str, Any] = {}
+
+    def check(
+        self,
+        contract: Mapping[str, Any],
+        expose_ids: Sequence[str],
+        withheld: Optional[Mapping[str, FrozenSet[str]]] = None,
+    ) -> None:
+        self.contract = contract
+        for table, column, _ in self.asked:
+            if column in (withheld or {}).get(table, frozenset()):
+                raise distorted.DistortedRefused(
+                    "profile_request_transform_withheld",
+                    f"the request asks column {column!r} of {table!r} to be transformed, and "
+                    "the contract's privacy block withholds it, so the profile could not state "
+                    "the transform",
+                )
+        self.prepared = distorted.prepare(contract, expose_ids, asked=self.asked)
+        if all(
+            each["column"] in (withheld or {}).get(each["table"], frozenset())
+            for each in self.prepared.transforms
+        ):
+            raise distorted.DistortedRefused(
+                "profile_distorted_no_transform",
+                "every column a rule distorts is one the privacy block withholds, so the "
+                "profile has nothing to state as distorted",
+            )
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        assert self.prepared is not None
+        distorted.check_loadable(
+            self.contract,
+            {exposed.expose_id: asked for exposed, asked in zip(exposes, names, strict=True)},
+            self.prepared,
+        )
+        found: List[sources.SourceColumns] = []
+        for exposed, asked in zip(exposes, names, strict=True):
+            extra = sorted(self.prepared.reads.get(exposed.expose_id, frozenset()) - set(asked))
+            self.records[exposed.expose_id] = sources.read_columns(
+                exposed.source,
+                [*asked, *extra],
+                table=exposed.table,
+                cwd=cwd,
+                scales=column_scales(self.contract, exposed.expose_id),
+            )
+            self.names[exposed.expose_id] = list(asked)
+            found.append(_only(self.records[exposed.expose_id], asked))
+        return found
+
+    def shifts(self) -> Sequence[Mapping[str, str]]:
+        return () if self.prepared is None else self.prepared.transforms
+
+    def partial(self) -> Sequence[Tuple[str, str]]:
+        return () if self.prepared is None else self.prepared.partial
+
+
+class _MovedReads(_ReadsFrom):
+    """The records :class:`_ExactReads` read, moved by the contract's distortion plan."""
+
+    def __init__(self, exact: _ExactReads) -> None:
+        self.exact = exact
+        self.distances: Optional[distorted.Distances] = None
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        prepared = self.exact.prepared
+        assert prepared is not None
+        moved = distorted.Distorter(self.exact.contract, prepared).distort(
+            {each: self.exact.records[each] for each in prepared.order},
+            {each: self.exact.names[each] for each in prepared.order},
+        )
+        return [
+            (
+                moved[exposed.expose_id]
+                if exposed.expose_id in moved
+                else _only(self.exact.records[exposed.expose_id], asked)
+            )
+            for exposed, asked in zip(exposes, names, strict=True)
+        ]
+
+    def transforms(self) -> Sequence[Mapping[str, str]]:
+        assert self.exact.prepared is not None
+        return self.exact.prepared.transforms
+
+    def partial(self) -> Sequence[Tuple[str, str]]:
+        return self.exact.partial()
+
+    def finish(self, built: Dict[str, Any]) -> None:
+        assert self.exact.prepared is not None
+        self.distances = distorted.bands(built, self.exact.document, self.exact.prepared)
+        distorted.place(built, self.distances)
 
 
 def _query_group_columns(query_plans: "query_rates.QueryPlans", expose_id: str) -> FrozenSet[str]:
@@ -1506,6 +1988,61 @@ def _withheld_children_notes(
     ]
 
 
+def _fold_key_levels(
+    plans: Sequence[ExposePlan],
+    reads: Sequence[sources.SourceColumns],
+    table_reads: List[sources.SourceColumns],
+    keyed: Mapping[Tuple[str, str], Tuple[str, ...]],
+    backend: StatisticsBackend,
+    coarse: Mapping[str, "_Coarse"],
+) -> None:
+    """Fold, in place, the keys of a sensitive foreign key past ``maxLevels`` into ``other``.
+
+    The same rule as the levels of a category column (:func:`confidentiality.coarse_levels`): the
+    most frequent keys stay, ties by code point, and the records at the others are relabelled.
+    A record whose key is none of the published keys is left as it is, and is counted outside.
+    """
+    for position, (plan, read) in enumerate(zip(plans, reads, strict=True)):
+        here = coarse[plan.expose_id]
+        values = dict(table_reads[position].values)
+        for column in plan.columns:
+            levels = keyed.get((plan.expose_id, column.name))
+            if levels is None or column.name not in here.sensitive:
+                continue
+            spelled = [
+                _key_spelling(column, raw, row, backend)
+                for row, raw in enumerate(read.values[column.name])
+            ]
+            counts = Counter({level: 0 for level in levels})
+            counts.update(text for text in spelled if text is not None and text in counts)
+            merged = confidentiality.coarse_levels(counts, here.limits.max_levels)
+            if merged is None:
+                continue
+            names, where = merged
+            here.levels[column.name] = tuple(names)
+            folded = _FOLDED_KEY if column.domain == NUMBER else confidentiality.OTHER
+            values[column.name] = [
+                folded if text is not None and where.get(text) == confidentiality.OTHER else raw
+                for text, raw in zip(spelled, values[column.name], strict=True)
+            ]
+        table_reads[position] = replace(table_reads[position], values=values, decoded={})
+
+
+#: A whole-number key folded into ``other``: no number reads as it, so it is spelled as the level.
+_FOLDED_KEY = object()
+
+
+def _key_spelling(
+    column: ColumnPlan, raw: Any, row: int, backend: StatisticsBackend
+) -> Optional[str]:
+    """The key *raw* of *column* as the referenced table spells it, or ``None`` when unreadable."""
+    try:
+        value = backend.read_value(column.domain, raw, column=column.name, row_index=row)
+    except (ReadRefused, ValueError):
+        return None
+    return None if value is None else references.spell(value, domain=column.domain)
+
+
 def _declare_key_histograms(
     contract: Mapping[str, Any],
     plans: Sequence[ExposePlan],
@@ -1517,6 +2054,7 @@ def _declare_key_histograms(
     spans: Mapping[str, Mapping[str, Sequence[str]]],
     measured: List[Optional[DeclaredBlock]],
     measured_uncovered: List[Tuple[Tuple[str, str], ...]],
+    coarse: Optional[Mapping[str, "_Coarse"]] = None,
 ) -> None:
     """Replace, in place, the block of each table that holds a key histogram.
 
@@ -1534,6 +2072,7 @@ def _declare_key_histograms(
                 held.get(plan.expose_id, frozenset()),
                 spans.get(plan.expose_id),
                 key_histograms[plan.expose_id],
+                (coarse or {}).get(plan.expose_id),
             )
             if block is not None:
                 block = replace(
@@ -1597,6 +2136,7 @@ def _measured_for_request(
     row_floor: Optional[int],
     held: Mapping[str, FrozenSet[str]],
     timings: Optional[StageTimings],
+    joint: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> Tuple[
     List[Dict[str, Any]],
     Tuple[FactResult, ...],
@@ -1649,6 +2189,7 @@ def _measured_for_request(
                 row_floor=row_floor,
                 held=held.get(plan.expose_id, frozenset()),
                 withheld=dict(plan.withheld),
+                sensitive=(joint or {}).get(plan.expose_id, frozenset()),
             )
         if pairs:
             tables_doc[plan.expose_id]["columnPairs"] = pairs
@@ -1735,6 +2276,7 @@ def _refuse_unformable(
     query_plans: "query_rates.QueryPlans",
     backend: StatisticsBackend,
     fractional_bits: int,
+    tier: _TierAsks = _NO_TIER_ASKS,
 ) -> None:
     """``--strict``: refuse the request when the contract shows an ask of it cannot be formed.
 
@@ -1752,8 +2294,9 @@ def _refuse_unformable(
         sources.SourceColumns("", 0, {column.name: [] for column in plan.columns}) for plan in plans
     ]
     answered = _answer_groupings(
-        request, plans, empty, declared, unfiltered, relationships, held, backend, fractional_bits
-    )
+        request, plans, empty, declared, unfiltered, relationships, held, backend, fractional_bits,
+        tier.joint,
+    )  # fmt: skip
     no_mean = {
         plan.expose_id: _no_fixed_mean(
             plan,
@@ -1781,18 +2324,12 @@ def _refuse_unformable(
             ),
             metric_domains=_metric_domains(backend),
             queries=query_plans,
+            coarse=tier.joint,
         )
     )
+    found.extend(tier.notes)
     found.extend(answered.not_measured)
-    found.extend(
-        dates.contract_unformed(
-            request, by_plan, held, [each for each in relationships if not each.entity]
-        )
-    )
-    for each in relationships:
-        if each.entity:
-            found.extend(_entity_date_notes(each, asked_for.relationship_dates_asks(request, each)))
-    found.extend(calendars.contract_unformed(request, by_plan, held))
+    found.extend(_unformed_dates(request, by_plan, held, relationships, tier))
     for table in request.tables:
         domains = {column.name: column.domain for column in by_plan[table.expose_id].columns}
         found.extend(
@@ -1801,6 +2338,7 @@ def _refuse_unformable(
                 domains,
                 held.get(table.expose_id, frozenset()),
                 dict(by_plan[table.expose_id].withheld),
+                tier.joint.get(table.expose_id, frozenset()),
             )
         )
     found.extend((f"fact {each.name}", each.reason) for each in fact_plans if each.reason)
@@ -1809,6 +2347,30 @@ def _refuse_unformable(
     refused = [item for item in dict.fromkeys(found) if not asked_for.decided_by_records(item[1])]
     if refused:
         raise asked_for.refuse_asks(refused)
+
+
+def _unformed_dates(
+    request: Request,
+    by_plan: Mapping[str, ExposePlan],
+    held: Mapping[str, FrozenSet[str]],
+    relationships: Sequence[Relationship],
+    tier: _TierAsks,
+) -> List[Tuple[str, str]]:
+    """Each date and calendar ask the contract rules out: ``(what, reason)``."""
+    from fluid_build.profiler import request as asked_for
+
+    found = dates.contract_unformed(
+        request,
+        by_plan,
+        held,
+        [each for each in relationships if not each.entity],
+        dates.TierDates(tier.joint, tier.shifted),
+    )
+    for each in relationships:
+        if each.entity:
+            found.extend(_entity_date_notes(each, asked_for.relationship_dates_asks(request, each)))
+    found.extend(calendars.contract_unformed(request, by_plan, held, tier.joint))
+    return found
 
 
 def _unread_history_asks(request: Request, full: Mapping[str, ExposePlan]) -> List[Tuple[str, str]]:
@@ -2027,6 +2589,7 @@ def _answer_groupings(
     held: Mapping[str, FrozenSet[str]],
     backend: StatisticsBackend,
     fractional_bits: int,
+    sensitive: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> _Groupings:
     """Form the groupings a request asks for, from the one read of each table.
 
@@ -2035,6 +2598,7 @@ def _answer_groupings(
     which group each row is in. A grouping a column's structure does not allow is named in
     ``not_measured`` with the reason.
     """
+    sensitive = sensitive or {}
     by_expose = {plan.expose_id: (plan, read) for plan, read in zip(plans, reads, strict=True)}
     domains = {
         plan.expose_id: {column.name: column.domain for column in plan.columns} for plan in plans
@@ -2055,13 +2619,19 @@ def _answer_groupings(
             fractional_bits=fractional_bits,
             held=held.get(plan.expose_id, frozenset()),
             withheld=dict(plan.withheld),
+            sensitive=sensitive.get(plan.expose_id, frozenset()),
         )
         added.setdefault(plan.expose_id, []).extend(found)
         result.not_measured.extend(missing)
     for position, each in enumerate(relationships):
         spelled = f"{each.child}({', '.join(each.child_columns)}) to {each.parent}"
         if each.counted and each.group_by:
-            wanted_by, unstable = _stable_names(each, each.group_by)
+            wanted_by, unstable = _without_sensitive(
+                each,
+                *_stable_names(each, each.group_by),
+                sensitive.get(each.parent, frozenset()),
+                domains[each.parent],
+            )
             chosen, missing = grouped.parent_groupings(
                 wanted_by,
                 parent=each.parent,
@@ -2088,6 +2658,7 @@ def _answer_groupings(
                 structures,
                 backend,
                 fractional_bits,
+                sensitive,
             )
             what = f"{column} of {each.child} grouped by {each.parent}.{parent_column}"
             if isinstance(made, str):
@@ -2133,6 +2704,57 @@ def _stable_names(
     ]
 
 
+def _without_sensitive(
+    relationship: Relationship,
+    names: List[str],
+    unstable: List[Tuple[str, str]],
+    sensitive: FrozenSet[str],
+    domains: Mapping[str, str],
+) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """The parent columns in *names* a coarse profile may group by, and each one it may not.
+
+    A parent column the profile holds that is sensitive is no grouping: the size of each group is
+    a count of that column. It is added, with why, to the *unstable* columns already left out.
+    """
+    coarse = [name for name in names if name in sensitive and name in domains]
+    return (
+        [name for name in names if name not in coarse],
+        [
+            *unstable,
+            *(
+                (f"grouped by {relationship.parent}.{name}", grouped.COARSE_GROUPED)
+                for name in coarse
+            ),
+        ],
+    )
+
+
+def _coarse_link(
+    relationship: Relationship,
+    column: str,
+    parent_column: str,
+    by_expose: Mapping[str, Tuple[ExposePlan, sources.SourceColumns]],
+    domains: Mapping[str, Mapping[str, str]],
+    sensitive: Mapping[str, FrozenSet[str]],
+) -> Optional[str]:
+    """Why a coarse profile forms no histogram of *column* grouped by a sensitive *parent_column*.
+
+    ``None`` when the parent column is not sensitive. The privacy block's reason for a column it
+    withholds is the one named.
+    """
+    child, parent = relationship.child, relationship.parent
+    if parent_column not in sensitive.get(parent, frozenset()):
+        return None
+    for name, table in ((column, child), (parent_column, parent)):
+        if name not in domains[table]:
+            return f"{name}: {grouped.not_read(name, dict(by_expose[table][0].withheld))}"
+    return (
+        grouped.COARSE_JOINT
+        if column in sensitive.get(child, frozenset())
+        else grouped.COARSE_GROUPED
+    )
+
+
 def _linked_statistic(
     relationship: Relationship,
     column: str,
@@ -2142,6 +2764,7 @@ def _linked_statistic(
     structures: Mapping[str, Optional[DeclaredBlock]],
     backend: StatisticsBackend,
     fractional_bits: int,
+    sensitive: Mapping[str, FrozenSet[str]],
 ) -> Union[DeclaredStatistic, str]:
     """The histogram of a child column grouped by a parent column through *relationship*.
 
@@ -2151,6 +2774,9 @@ def _linked_statistic(
     none (:func:`grouped.link_assignment`).
     """
     child, parent = relationship.child, relationship.parent
+    coarse = _coarse_link(relationship, column, parent_column, by_expose, domains, sensitive)
+    if coarse is not None:
+        return coarse
     if relationship.entity and parent_column not in relationship.stable:
         return f"{parent_column}: {_UNSTABLE}"
     base = grouped.histogram_of(structures.get(child), column)
@@ -3119,6 +3745,126 @@ def _key_histograms(
     return found, outside
 
 
+@dataclass(frozen=True)
+class _Coarse:
+    """What a coarse profile holds one expose's sensitive columns to."""
+
+    sensitive: FrozenSet[str]
+    limits: confidentiality.Coarsening
+    #: Each sensitive level column whose levels pass the limit: the levels it lists, ``other`` too.
+    levels: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+
+
+def _refused_confidentiality(exc: confidentiality.ConfidentialityError) -> ProfileError:
+    context = {"read": "nothing: no record was read"}
+    if exc.next_step is not None:
+        context["next"] = exc.next_step
+    return ProfileError(exc.event, str(exc), context)
+
+
+def _declared_levels(
+    contract: Mapping[str, Any],
+    plan: ExposePlan,
+    backend: StatisticsBackend,
+    sensitive: FrozenSet[str],
+) -> Dict[str, Tuple[str, ...]]:
+    """The levels the contract declares for each sensitive category column of *plan*."""
+    expose = next(
+        item for item in iter_exposes(dict(contract)) if item.get("exposeId") == plan.expose_id
+    )
+    declared = expose.get("contract")
+    schema = declared.get("schema") if isinstance(declared, Mapping) else None
+    types = {
+        entry["name"]: entry.get("type")
+        for entry in (schema if isinstance(schema, list) else ())
+        if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+    }
+    found: Dict[str, Tuple[str, ...]] = {}
+    for column in plan.columns:
+        if column.domain != CATEGORY or column.name not in sensitive:
+            continue
+        type_name = types.get(column.name)
+        if defaults._is_boolean(type_name):
+            found[column.name] = defaults.BOOLEAN_LEVELS
+        elif re.match(r"\s*enum\s*\(", str(type_name or ""), re.IGNORECASE):
+            try:
+                found[column.name] = tuple(backend.enum_levels(str(type_name)))
+            except ValueError:
+                continue
+    return found
+
+
+def _level_text(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _coarsen_levels(
+    plan: ExposePlan,
+    read: sources.SourceColumns,
+    declared: Mapping[str, Tuple[str, ...]],
+    backend: StatisticsBackend,
+    limits: confidentiality.Coarsening,
+) -> Tuple[Dict[str, Tuple[str, ...]], sources.SourceColumns]:
+    """The levels each sensitive column lists, and the read with the rest named ``other``.
+
+    A column whose declared levels pass ``maxLevels`` keeps the most frequent ones (ties by code
+    point); a record at a level the contract does not declare is left as it is, so that the
+    profile is refused for it as it is without a tier.
+    """
+    listed: Dict[str, Tuple[str, ...]] = {}
+    values = dict(read.values)
+    for name, levels in declared.items():
+        if name not in values:
+            continue
+        texts = [
+            _level_text(backend.read_value(CATEGORY, value, column=name, row_index=index))
+            for index, value in enumerate(values[name])
+        ]
+        counts = Counter({level: 0 for level in levels})
+        counts.update(text for text in texts if text is not None and text in counts)
+        merged = confidentiality.coarse_levels(counts, limits.max_levels)
+        if merged is None:
+            continue
+        names, where = merged
+        listed[name] = tuple(names)
+        values[name] = [
+            (
+                confidentiality.OTHER
+                if text is not None and where.get(text) == confidentiality.OTHER
+                else value
+            )
+            for text, value in zip(texts, values[name], strict=True)
+        ]
+    return listed, replace(read, values=values, decoded={})
+
+
+def _coarsened_plan(
+    planned: defaults.DefaultPlan, coarse: "_Coarse"
+) -> Tuple[defaults.DefaultPlan, Tuple[Tuple[str, str], ...], FrozenSet[str]]:
+    """*planned* with a coarse profile's limits applied to the block's sensitive columns.
+
+    Also the histograms the block drops for being grouped by a sensitive column, with why, and
+    the columns whose levels the records were relabelled to.
+    """
+    block = planned.block
+    assert block is not None  # the caller returned for a plan that declares nothing
+    refused = tuple(
+        (
+            each["column"],
+            f"its level histogram per level of {each['groupBy']!r}: {grouped.COARSE_GROUPED}",
+        )
+        for each in block["properties"]
+        if each.get("groupBy") in coarse.sensitive
+    )
+    levels_of = {name: each for name, each in coarse.levels.items() if name in block["columns"]}
+    coarsened = confidentiality.coarsen_block(block, coarse.sensitive, coarse.limits, levels_of)
+    return replace(planned, block=coarsened), refused, frozenset(levels_of)
+
+
 def _default_block(
     contract: Mapping[str, Any],
     plan: ExposePlan,
@@ -3127,6 +3873,7 @@ def _default_block(
     keys: FrozenSet[str] = frozenset(),
     spans: Optional[Mapping[str, Sequence[str]]] = None,
     key_levels: Optional[Mapping[str, Sequence[str]]] = None,
+    coarse: Optional["_Coarse"] = None,
 ) -> Tuple[Optional[DeclaredBlock], Tuple[Tuple[str, str], ...]]:
     """The block the profiler declares for *plan* from the contract alone, read by the registry.
 
@@ -3136,7 +3883,9 @@ def _default_block(
     *key_levels* names: each is a foreign key into a table released whole, and its level
     histogram counts the keys that table publishes (:func:`defaults.with_key_histograms`).
     *spans* are the bins of the date spans the records gave (:func:`_date_spans`), which the
-    block holds only once they have been read.
+    block holds only once they have been read. With *coarse* the limits of a coarse profile are
+    applied to the sensitive columns before the registry reads the block, so the output checks
+    run on the cells that are released.
     """
     levelled = key_levels or {}
     expose = next(
@@ -3152,15 +3901,20 @@ def _default_block(
     planned = defaults.with_key_histograms(planned, levelled, fractional_bits)
     if planned.block is None:
         return None, planned.uncovered + held
+    retyped = frozenset(levelled)
+    refused_grouping: Tuple[Tuple[str, str], ...] = ()
+    if coarse is not None:
+        planned, refused_grouping, relabelled = _coarsened_plan(planned, coarse)
+        retyped |= relabelled
     extended = defaults.with_timestamp_histograms(planned)
-    if levelled:
+    if retyped:
         # A key is counted by the keys of the table it references, which are text: the registry
         # reads its column as the category those levels are, whatever type the contract gives it.
-        contract = _keys_typed_as_text(contract, plan.expose_id, frozenset(levelled))
+        contract = _keys_typed_as_text(contract, plan.expose_id, retyped)
         plan = replace(
             plan,
             columns=tuple(
-                replace(column, domain=CATEGORY) if column.name in levelled else column
+                replace(column, domain=CATEGORY) if column.name in retyped else column
                 for column in plan.columns
             ),
         )
@@ -3192,7 +3946,7 @@ def _default_block(
         every_declared_group=True,
         declared_ranges=planned.ranges,
     )
-    return block, planned.uncovered + held
+    return block, planned.uncovered + held + refused_grouping
 
 
 def _grouping_columns(
@@ -3308,6 +4062,26 @@ def _refuse_repeated(exposes: Sequence[ExposeSource]) -> None:
                 {"read": "nothing: no record was read", "next": "name each expose once"},
             )
         seen.add(each.expose_id)
+
+
+def _with_coarse_reasons(
+    withheld: Mapping[str, FrozenSet[str]],
+    why: Optional[Mapping[Tuple[str, str], str]],
+    sensitive: Optional[Mapping[str, FrozenSet[str]]],
+) -> Tuple[Dict[str, FrozenSet[str]], Dict[Tuple[str, str], str]]:
+    """The withheld columns, and why, with a coarse profile's sensitive columns added.
+
+    The privacy block's own reason for a column it withholds is kept.
+    """
+    from fluid_build.profiler import request as asked_for
+
+    columns = {expose: frozenset(names) for expose, names in withheld.items()}
+    reasons: Dict[Tuple[str, str], str] = {}
+    for expose, names in (sensitive or {}).items():
+        columns[expose] = columns.get(expose, frozenset()) | names
+        reasons.update({(expose, name): asked_for.COARSE_FACT for name in names})
+    reasons.update(why or {})
+    return columns, reasons
 
 
 def _withheld_pairs(
@@ -3446,6 +4220,7 @@ def _profile_table(
     timings: Optional[StageTimings] = None,
     as_text: FrozenSet[str] = frozenset(),
     queried: FrozenSet[str] = frozenset(),
+    coarse: Optional["_Coarse"] = None,
 ) -> Tuple[Dict[str, Any], TableResult]:
     """One table of the document, from one read of its records, and its summary.
 
@@ -3462,6 +4237,7 @@ def _profile_table(
     """
     tally, cell_tally = tallies
     domains = {column.name: column.domain for column in plan.columns}
+    sensitive = frozenset() if coarse is None else coarse.sensitive
     # A foreign key's own values are each parent's children, key by key: its sum, extremes
     # and quantiles describe them as a binned number's do its bins, so it withholds them too.
     binned = (
@@ -3495,6 +4271,7 @@ def _profile_table(
             | (_BINNED_WITHHELD if column.name in binned else frozenset()),
             None if asked is None else asked.column(column.name),
             rounded,
+            confidentiality.COARSE_UNBINNED_METRICS if column.name in sensitive else frozenset(),
         )
         for column in plan.columns
     }
@@ -3511,6 +4288,7 @@ def _profile_table(
                 fractional_bits,
                 (timings, plan.expose_id),
                 queried,
+                coarse,
             )
         )
     table_doc: Dict[str, Any] = {"columns": columns_doc}
@@ -3536,6 +4314,9 @@ def _decimal_texts(
     """A number column's values as the decimal text a reference table spells its keys in."""
     found: List[Optional[str]] = []
     for index, value in enumerate(raw):
+        if value is _FOLDED_KEY:
+            found.append(confidentiality.OTHER)
+            continue
         read = backend.read_value(column.domain, value, column=column.name, row_index=index)
         found.append(None if read is None else references.spell(read, domain=column.domain))
     return found
@@ -3689,6 +4470,18 @@ def _check_declared_columns(declared: DeclaredBlock, plan: ExposePlan) -> None:
                 )
 
 
+def _share_step(coarse: Optional["_Coarse"], statistic: DeclaredStatistic) -> Optional[Fraction]:
+    """The step a coarse profile rounds each cell of *statistic* to a share of its group in.
+
+    ``None`` unless the statistic reads, or is grouped by, a sensitive column.
+    """
+    if coarse is None:
+        return None
+    if statistic.column in coarse.sensitive or statistic.group_by in coarse.sensitive:
+        return coarse.limits.step
+    return None
+
+
 def _declare_statistics(
     declared: DeclaredBlock,
     read: sources.SourceColumns,
@@ -3699,6 +4492,7 @@ def _declare_statistics(
     fractional_bits: int,
     timed: Tuple[Optional[StageTimings], str] = (None, ""),
     queried: FrozenSet[str] = frozenset(),
+    coarse: Optional["_Coarse"] = None,
 ) -> List[Tuple[str, str]]:
     """Form every declared statistic and add it to its column; return those left out.
 
@@ -3751,6 +4545,7 @@ def _declare_statistics(
             decided.get(position),
             records=_records_grouped(statistic, read),
             cells=_group_cells_shown(statistic, level_cells, queried),
+            share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
     return left_out
@@ -4047,6 +4842,7 @@ def _declared_entry(
     decision: Optional[EdgeDecision],
     records: Optional[int] = None,
     cells: Optional[_LevelCells] = None,
+    share_step: Optional[Fraction] = None,
 ) -> Dict[str, Any]:
     """One declared statistic as the document writes it: every group checked, none guessed at.
 
@@ -4062,7 +4858,7 @@ def _declared_entry(
     """
     groups = measured.groups
     if decision is not None:
-        written = _edge_checked_groups(statistic, measured, rule, tallies, decision)
+        written = _edge_checked_groups(statistic, measured, rule, tallies, decision, share_step)
     else:
         written = _own_checked_groups(statistic, measured, rule, tallies[0], fractional_bits, cells)
     held = sum(group.k for group in groups) if records is None else records
@@ -4087,6 +4883,7 @@ def _edge_checked_groups(
     rule: disclosure.DisclosureRule,
     tallies: Tuple["Counter[str]", "Counter[str]"],
     decision: EdgeDecision,
+    share_step: Optional[Fraction] = None,
 ) -> List[Dict[str, Any]]:
     """A histogram's or a quantile's groups, as the output check on its column decided them."""
     tally, cell_tally = tallies
@@ -4095,13 +4892,56 @@ def _edge_checked_groups(
         if decision.group_status[group.key] == disclosure.FREE and not _every_cell_withheld(
             statistic, decision, group.key
         ):
+            published = _published_edge_group(
+                statistic, group, decision, rule, cell_tally, share_step
+            )
+            if published is None:
+                tally[_code(WITHHELD_ROUNDING)] += 1
+                written.append({"group": group.key, "status": disclosure.WITHHELD})
+                continue
             tally[disclosure.FREE] += 1
-            published = _published_edge_group(statistic, group, decision, rule, cell_tally)
             written.append({**published, "status": disclosure.FREE})
         else:
             tally[_withheld_code(statistic, decision, group.key)] += 1
             written.append({"group": group.key, "status": disclosure.WITHHELD})
     return written
+
+
+def _quantile_at_share_step(
+    statistic: DeclaredStatistic,
+    group: MeasuredGroup,
+    decision: EdgeDecision,
+    rule: disclosure.DisclosureRule,
+    share_step: Optional[Fraction],
+) -> Optional[Dict[str, Any]]:
+    """A published ``quantile/2`` group, its three counts at the share step when one is held.
+
+    A coarse profile of a sensitive column rounds a histogram's cells to a multiple of
+    ``max(roundingBase, ceil(step * k))``, ``k`` being the group's published count. The counts of
+    a ``quantile/2`` group (``k``, ``binBelow`` and ``binThrough``) are differences of such
+    cells, so they are rounded to the same base, from the exact counts. The group is withheld
+    (``None``) when a positive count would round to zero or the rounded counts no longer place the
+    order statistic in its bin, as the output check withholds a group its rounding spoils.
+    """
+    published = dict(decision.rounded[group.key])
+    if share_step is None:
+        return published
+    base = confidentiality.share_base(rule.rounding_base, share_step, published["k"])
+    if base <= rule.rounding_base:
+        return published
+    held = replace(rule, rounding_base=base)
+    exact = group.statistic
+    counts = (exact.k, exact.bin_below, exact.bin_through)
+    k, below, through = (disclosure.round_count(count, held) for count in counts)
+    shown = (k, below, through)
+    if any(count > 0 and now == 0 for count, now in zip(counts, shown, strict=True)):
+        return None
+    shape = statistic.shape
+    if not quantile_bin_shown(
+        Fraction(shape["level"]), len(statistic.edges) - 1, exact.quantile_bin, k, below, through
+    ):
+        return None
+    return {**published, "k": k, "binBelow": below, "binThrough": through}
 
 
 def _every_cell_withheld(statistic: DeclaredStatistic, decision: EdgeDecision, key: str) -> bool:
@@ -4161,22 +5001,49 @@ def _published_edge_group(
     decision: EdgeDecision,
     rule: disclosure.DisclosureRule,
     cell_tally: "Counter[str]",
-) -> Dict[str, Any]:
+    share_step: Optional[Fraction] = None,
+) -> Optional[Dict[str, Any]]:
     """A published group of a histogram or a quantile, its counts rounded.
 
-    A quantile's group is spelled by the registry with its counts already rounded. A
+    With a *share_step* (a coarse profile's sensitive column) each cell is rounded to a multiple
+    of ``max(roundingBase, ceil(step * k))``, ``k`` the group's published count; a positive cell
+    that rounds to zero at that base is withheld.
+
+    A quantile's group is spelled by the registry with its counts already rounded, and with a
+    *share_step* those counts are rounded again to the same base (:func:`_quantile_at_share_step`),
+    ``None`` when they can no longer place the order statistic in its bin. A
     histogram's cells are rounded here, and a cell the check withholds is ``null`` with
     status ``C`` in ``cellStatus``, which is written only when some cell is withheld.
     """
     if statistic.kind == "quantile":
-        return dict(decision.rounded[group.key])
+        return _quantile_at_share_step(statistic, group, decision, rule, share_step)
     published = dict(group.document)
     published["k"] = disclosure.round_count(group.k + (statistic.outside_count or 0), rule)
     statuses = decision.cell_status[group.key]
     reasons = decision.cell_reason[group.key]
     field_name = "binCounts" if statistic.kind == "marginalHistogram" else "levelCounts"
+    cell_rule = rule
+    if share_step is not None:
+        base = confidentiality.share_base(rule.rounding_base, share_step, published["k"])
+        cell_rule = replace(rule, rounding_base=base)
+        if base > rule.rounding_base:
+            statuses = tuple(
+                (
+                    disclosure.WITHHELD
+                    if status == disclosure.FREE
+                    and not disclosure.check_rounding(count, cell_rule).published
+                    else status
+                )
+                for count, status in zip(group.cells, statuses, strict=True)
+            )
+            reasons = tuple(
+                "small" if status != old else reason
+                for reason, status, old in zip(
+                    reasons, statuses, decision.cell_status[group.key], strict=True
+                )
+            )
     published[field_name] = [
-        disclosure.round_count(count, rule) if status == disclosure.FREE else None
+        disclosure.round_count(count, cell_rule) if status == disclosure.FREE else None
         for count, status in zip(group.cells, statuses, strict=True)
     ]
     if any(status != disclosure.FREE for status in statuses):

@@ -35,7 +35,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
-from fluid_build.profiler import dates, query_rates, runner
+from fluid_build.profiler import confidentiality, dates, query_rates, runner
 from fluid_build.profiler._stats import (
     DeclaredBlock,
     Request,
@@ -50,7 +50,12 @@ __all__ = [
     "MOST_CONTRACT_BYTES",
     "MOST_REQUEST_BYTES",
     "check_contract_file",
+    "COARSE_FACT",
+    "COARSE_HISTORY",
+    "COARSE_UNBINNED",
     "check_flags",
+    "coarse_request",
+    "coarse_stops",
     "check_sources",
     "check_tables",
     "contract_unformed",
@@ -59,6 +64,7 @@ __all__ = [
     "not_measured",
     "read_request_file",
     "refuse_asks",
+    "refuse_confidentiality_asks",
     "refuse_bundle_contract",
     "refuse_unformed",
     "relationship_asks",
@@ -105,6 +111,19 @@ NO_WORKLOAD = (
 )
 NO_DATES = "a private release forms no relationship dates"
 NO_EXPOSURE = "a private release forms no exposure"
+
+
+#: Why a coarse profile leaves out what it does of a sensitive column in an exact one: a figure
+#: of its values finer than the limits allow, a history, and a fact or a query that reads one.
+COARSE_UNBINNED = (
+    "a coarse profile states no unbinned figure of a sensitive column: no quantiles, no "
+    "number of distinct values and no quantile without bins"
+)
+COARSE_HISTORY = "a coarse profile forms no history of a table that holds a sensitive column"
+COARSE_FACT = (
+    "a coarse profile forms no fact and no query over a sensitive column, which its limits do "
+    "not hold"
+)
 
 
 #: The reasons only the records can give, which ``--strict`` therefore never refuses on.
@@ -538,6 +557,61 @@ def refuse_unformed(request: Request, *, private: bool = False) -> None:
         raise refuse_asks(found)
 
 
+def refuse_confidentiality_asks(request: Request) -> None:
+    """Refuse, before any record is read, a request that names a ``tier``, ``coarsening`` or
+    ``transforms`` of a private release: the release is formal privacy and writes no
+    confidentiality block, so it cannot release the tier."""
+    if request.names_confidentiality:
+        raise _refuse(
+            "profile_request_tier_with_release",
+            "the request names a tier, limits or transforms, and a private release (differential "
+            "privacy) does not write the confidentiality block that answers them",
+            "leave the private release's flags out, or write the request without tier, "
+            "coarsening and transforms",
+        )
+
+
+def coarse_stops(
+    request: Request, sensitive: Optional[Mapping[str, FrozenSet[str]]]
+) -> Dict[str, str]:
+    """Each column ask of *request* a coarse profile never forms, ``{what: reason}``.
+
+    The metrics ``quantiles`` and ``distinctCount`` and the statistic ``quantile/1`` of a
+    sensitive column, named as the profile names every listed item. Decided from the request
+    and the contract alone.
+    """
+    found: Dict[str, str] = {}
+    for table in request.tables:
+        held = (sensitive or {}).get(table.expose_id, frozenset())
+        for column in table.columns:
+            if column.name not in held:
+                continue
+            for name in column.metrics:
+                if name in confidentiality.COARSE_UNBINNED_METRICS:
+                    found[f"{name} of {table.expose_id}.{column.name}"] = COARSE_UNBINNED
+            if "quantile/1" in column.statistics:
+                found[f"quantile/1 of {table.expose_id}.{column.name}"] = COARSE_UNBINNED
+    return found
+
+
+def coarse_request(
+    request: Request, sensitive: Mapping[str, FrozenSet[str]]
+) -> Tuple[Request, List[Tuple[str, str]]]:
+    """*request* without the asks a coarse profile cannot hold, and each one named: ``(what, reason)``.
+
+    A history of a table that holds a sensitive column is not formed: a history follows its
+    columns through time, which the limits do not coarsen.
+    """
+    tables: List[RequestTable] = []
+    notes: List[Tuple[str, str]] = []
+    for table in request.tables:
+        if table.history is not None and sensitive.get(table.expose_id):
+            notes.append((f"history of {table.expose_id}", COARSE_HISTORY))
+            table = replace(table, history=None)
+        tables.append(table)
+    return replace(request, tables=tuple(tables)), notes
+
+
 def refuse_asks(found: Sequence[Tuple[str, str]]) -> ProfileError:
     """The ``--strict`` refusal naming each ask of *found*, ``(what, reason)``, by reason."""
     by_reason: Dict[str, List[str]] = {}
@@ -567,8 +641,12 @@ def not_measured(
     keys: Mapping[str, FrozenSet[str]],
     matched: Set[int],
     metric_domains: Mapping[str, FrozenSet[str]],
+    coarse: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> List[Tuple[str, str]]:
     """Each listed item the profile does not hold, with the reason: ``(what, reason)``.
+
+    A coarse profile's *coarse* sensitive columns, by table, give an unbinned figure of one the
+    reason :data:`COARSE_UNBINNED` (:func:`coarse_stops`).
 
     *tables* are the profile's table documents, *defaults* each table's default
     block before the request's filter, *uncovered* the columns the defaults leave
@@ -582,7 +660,8 @@ def not_measured(
     for position, link in enumerate(request.relationships):
         found.extend(_link_not_measured(link, declared=position in matched))
     found.extend(unformed(request))
-    return found
+    stops = coarse_stops(request, coarse)
+    return [(what, stops.get(what, reason)) for what, reason in found]
 
 
 def _table_not_measured(
@@ -745,6 +824,7 @@ def contract_unformed(
     unread: Mapping[int, str],
     metric_domains: Mapping[str, FrozenSet[str]],
     queries: Optional["query_rates.QueryPlans"] = None,
+    coarse: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> List[Tuple[str, str]]:
     """Each ask of a table, relationship or query the contract rules out, before any record is read.
 
@@ -761,6 +841,11 @@ def contract_unformed(
     request and the contract alone.
     """
     found: List[Tuple[str, str]] = []
+    # the privacy block's reason for a column it withholds stands before a coarse profile's
+    coarse = {
+        expose: names - frozenset(dict(plans[expose].withheld)) if expose in plans else names
+        for expose, names in (coarse or {}).items()
+    }
     if queries is not None:
         found.extend(queries.unanswered())
     for table in request.tables:
@@ -782,6 +867,10 @@ def contract_unformed(
         found.extend(_link_not_measured(link, declared=True))
         if position in unread and ("marginalHistogram/1" in link.statistics or link.linked):
             found.append((f"children per parent of {_spelled(link)}", unread[position]))
+    # a coarse profile's own reasons stand for the generic ones the same ask would be given
+    stops = coarse_stops(request, coarse)
+    found = [(what, stops.pop(what, reason)) for what, reason in found]
+    found.extend(stops.items())
     return found
 
 

@@ -66,6 +66,11 @@ _NO_STRUCTURE = (
 )
 _NOT_READ = "it is a column fluid profile does not read"
 _KEY = "a key of a counted relationship, which its children per parent describe"
+#: Why a grouping by one sensitive column of another is not formed in a coarse profile.
+COARSE_JOINT = "a coarse profile states no statistic over two sensitive columns"
+#: Why a statistic grouped by a sensitive column is not formed in a coarse profile: the size of
+#: each group is a count of that column, finer than the limits allow.
+COARSE_GROUPED = "a coarse profile forms no statistic grouped by a sensitive column"
 
 
 def histogram_of(declared: Optional[DeclaredBlock], column: str) -> Optional[DeclaredStatistic]:
@@ -171,6 +176,7 @@ def pair_statistics(
     fractional_bits: int,
     held: FrozenSet[str] = frozenset(),
     withheld: Optional[Mapping[str, str]] = None,
+    sensitive: FrozenSet[str] = frozenset(),
 ) -> Tuple[List[DeclaredStatistic], List[Tuple[str, str]]]:
     """The two-way statistics answering a table's ``cliqueColumns``, and what is left out.
 
@@ -194,7 +200,9 @@ def pair_statistics(
     for position, first in enumerate(used):
         for second in used[position + 1 :]:
             what = f"{first} grouped by {second} of {table.expose_id}"
-            reason = _pair_unavailable(first, second, domains, held, structures, withheld)
+            reason = _pair_unavailable(
+                first, second, domains, held, structures, withheld
+            ) or _coarse_pair(first, second, sensitive)
             if reason is not None:
                 left_out.append((what, reason))
                 continue
@@ -234,6 +242,16 @@ def not_read(name: str, withheld: Optional[Mapping[str, str]] = None) -> str:
     if withheld and name in withheld:
         return withheld[name]
     return _NOT_READ
+
+
+def _coarse_pair(first: str, second: str, sensitive: FrozenSet[str]) -> Optional[str]:
+    """Why a coarse profile forms no histogram of *first* grouped by *second*, or ``None``.
+
+    A grouping by a sensitive column is no grouping: each group's size counts that column.
+    """
+    if second not in sensitive:
+        return None
+    return COARSE_JOINT if first in sensitive else COARSE_GROUPED
 
 
 def _pair_unavailable(

@@ -496,7 +496,19 @@ def source_identity(env: Mapping[str, str]) -> Optional[Dict[str, Any]]:
     return source
 
 
+def _refuse_inside_only(src: Path) -> None:
+    """A file that stays inside the environment (a distorted profile's review) is never copied
+    into a release."""
+    from fluid_build.util import inside_only
+
+    try:
+        inside_only.check_file(src)
+    except inside_only.InsideOnlyRefused as exc:
+        raise ReleaseError(str(exc)) from None
+
+
 def _copy(src: Path, dest: Path) -> None:
+    _refuse_inside_only(src)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(_regular_file(src), dest)
 
@@ -544,6 +556,7 @@ def _copy_hashed(src: Path, dest: Path) -> str:
     copied. On any error ``dest`` is removed."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
+    _refuse_inside_only(src)
     try:
         fd = os.open(src, flags)
     except OSError as exc:

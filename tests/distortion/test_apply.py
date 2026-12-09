@@ -142,6 +142,18 @@ class TestRecordsPath:
         )
         assert all(set(r) == {"column", "kind", "family"} for r in records)
 
+    def test_a_column_recomputed_only_where_a_condition_holds_is_listed_as_such(self):
+        doc = _world.contract()
+        invariants = _gym.expose(doc, "dues")["contract"]["invariants"]
+        derive = next(each for each in invariants if each.get("derive") == "total")
+        derive["when"] = "months > 1"
+        records = _plan(doc).records("dues")
+        assert {
+            "column": "dues.total",
+            "kind": "derived_when",
+            "family": "dues.amount",
+        } in records
+
 
 class TestNoParameterEscapes:
     def test_records_and_sql_hold_no_factor_offset_or_secret(self, con):
