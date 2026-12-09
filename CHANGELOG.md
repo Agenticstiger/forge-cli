@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
   these rules. This closes the 0.47.0 known issue of the same name.
 
+- **A dbt-duckdb database path is no longer refused for holding a common word that is also a
+  credential's value.** The check that keeps a credential out of the path (it is printed in dbt's
+  errors and recorded in the apply log) also looked for the value of every credential-named
+  variable of 6 or more characters, so `postgres_mirror.duckdb` failed with `POSTGRES_PASSWORD=postgres`
+  set. A plan leaves a placeholder for a name the redactor flags as written, and the runner refuses
+  that placeholder by name, so such a value cannot arrive in a path as text; the value look-up now
+  covers only the names a plan can fill in (the suffix rule's, such as `*_PAT`), and the length
+  bound and the name check are unchanged. A literal path that equals the value of a variable such
+  as `X_PAT` is still refused; rename the file.
+
 ### Security
 
 - **The distortion secret can no longer come from a project `.env`.** `FLUID_DISTORTION_SECRET` and
