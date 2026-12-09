@@ -579,6 +579,19 @@ def test_date_addition_spelling_per_dialect() -> None:
     assert "ADD_MONTHS" not in render("ADD_MONTHS(a, k)", cols, "snowflake")
 
 
+@pytest.mark.parametrize("dialect", fs.DIALECTS)
+def test_the_date_of_a_timestamp_is_a_cast_in_every_dialect(dialect: str) -> None:
+    q = fs.column_reader(dialect, "t")
+    ts = q(None, "ts")
+    sql = render("DATE(ts)", {"ts": "timestamp"}, dialect)
+    assert sql == f"CAST({ts} AS DATE)"
+    parses(sql, dialect)
+    # The argument is rendered whole, so a nested value is cast as one operand.
+    nested = render("DATE(COALESCE(ts, ntz))", {"ts": "timestamp", "ntz": "timestamp_ntz"}, dialect)
+    assert nested == f"CAST(COALESCE({ts}, {q(None, 'ntz')}) AS DATE)"
+    parses(nested, dialect)
+
+
 def test_a_deeply_nested_date_addition_hits_the_cap_not_a_hang() -> None:
     text = "a"
     for _ in range(30):

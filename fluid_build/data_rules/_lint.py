@@ -47,6 +47,7 @@ from decimal import Decimal
 from typing import Any, DefaultDict, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from fluid_build import fluid_sql as fs
+from fluid_build.fluid_sql import _nodes as n
 from fluid_build.fluid_sql._types import NUMBER, ORDERABLE, STRING, decimal_hint
 from fluid_build.forge_datamodel.semantics_builder import nfc
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
@@ -79,9 +80,13 @@ _FIXES = {
     "derive-type": "derive a value of the column's own type",
     "derive-scale": "wrap the value in ROUND(x, s) with the column's scale",
 }
+#: The engines whose type for a FLUID ``timestamp`` has a local time zone and so takes the
+#: date of a timestamp in the session's zone (``util/type_table.py``). BigQuery's TIMESTAMP is
+#: read in UTC unless a session sets another zone, so it is not listed.
+_SESSION_ZONE_DIALECTS = frozenset({"databricks"})
 _GRAMMAR_FIX = (
     "write the rule in FLUID SQL/1 (RFC-data-rules.md section 2), or keep it in "
-    "contract.quality[], where SQL outside the subset belongs"
+    "contract.quality[], where SQL outside the subset can go (the simulator reads FLUID SQL/1 only)"
 )
 
 Node = Tuple[str, str]  # (exposeId, column)
@@ -322,7 +327,8 @@ class _Lint:
             return None  # the schema reports it
         where, at = f"{label}.{key}", path + (key,)
         try:
-            checked = fs.check(fs.parse(text), model, site, derive)
+            tree = fs.parse(text)
+            checked = fs.check(tree, model, site, derive)
         except fs.FluidSqlError as refused:
             at_char = "" if refused.position is None else f" at character {refused.position + 1}"
             if refused.reason in _GRAMMAR_REASONS:
@@ -358,7 +364,39 @@ class _Lint:
                 "arithmetic on a float column is exact in FLUID SQL/1 (it reads the shortest "
                 "decimal of each double) and binary in SQL engines",
             )
+        self.zone_note(expose, tree, where, at)
         return checked
+
+    def zone_note(self, expose: Expose, tree: n.Node, where: str, at: Tuple[Any, ...]) -> None:
+        """A note when ``DATE(x)`` reads a ``timestamp`` column that the expose's engine stores
+        in the type with local time zone, so the engine takes the date in its session zone."""
+        from ._compile import platform_dialect
+
+        dialect = platform_dialect(expose.raw)[0]
+        if dialect not in _SESSION_ZONE_DIALECTS:
+            return
+        from fluid_build.util import type_table  # light, and loaded only for these engines
+
+        named: Set[str] = set()
+        for node in n.walk(tree):
+            if not isinstance(node, n.DateOf):
+                continue
+            for part in n.walk(node.arg):
+                column = expose.model.columns.get(part.name) if isinstance(part, n.Column) else None
+                if column is None or part.relationship is not None or part.name in named:
+                    continue
+                if type_table.sql_type(column.declared, dialect) != "timestamp":
+                    continue
+                named.add(part.name)
+                self.note(
+                    where,
+                    at,
+                    f"DATE() reads {part.name!r} in the {dialect.capitalize()} session time zone: "
+                    f"forge writes a `{column.declared}` column as {dialect.capitalize()} "
+                    "TIMESTAMP, the type with local time zone, so a column that holds instants "
+                    "can give another date than the simulator, which reads the wall clock",
+                    "pin the session time zone to UTC, or declare the column timestamp_ntz",
+                )
 
     def reads_of(self, expose: Expose, checked: Optional[fs.Checked]) -> Set[Node]:
         nodes: Set[Node] = set()
@@ -1202,8 +1240,8 @@ class _Lint:
                 self.note(
                     f"{expose.label}.contract.quality[{name if isinstance(name, str) else k}]",
                     ("exposes", expose.index, "contract", "quality", k, "expression"),
-                    "this expression is FLUID SQL/1: as an invariant (contract.invariants[], with "
-                    "check) FLUX and every consumer would read it alike",
+                    "this rule is FLUID SQL/1: as a contract.invariants[] entry the simulator, the "
+                    "ODCS export and the generated dbt tests read it too",
                     "move it to contract.invariants[] as a check if FLUX should read it",
                 )
 

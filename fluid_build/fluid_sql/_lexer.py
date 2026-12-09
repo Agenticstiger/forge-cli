@@ -66,7 +66,9 @@ KEYWORDS = frozenset(
     }
 )
 
-#: The functions of FLUID SQL/1. Not keywords: a column may be called ``round``.
+#: The functions of FLUID SQL/1. Not keywords: a column may be called ``round``. (``DATE`` is
+#: both: it is a keyword, so a column named date is double-quoted, and it is the call
+#: ``DATE(ts)`` when a ``(`` follows.)
 FUNCTIONS = (
     "ROUND",
     "COALESCE",
@@ -76,6 +78,7 @@ FUNCTIONS = (
     "ADD_DAYS",
     "ADD_MONTHS",
     "ADD_YEARS",
+    "DATE",
 )
 
 _WHITESPACE = frozenset(" \t\n")

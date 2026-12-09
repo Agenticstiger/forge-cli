@@ -703,6 +703,92 @@ def test_derive_with_a_type_that_differs_from_the_value():
     assert finding.pointer.startswith("/exposes/0/contract/invariants/0/")
 
 
+def _with_timestamps(contract):
+    schema = _expose_of(contract, "invoices")["contract"]["schema"]
+    schema.append({"name": "issued_at", "type": "timestamp"})
+    schema.append({"name": "booked_at", "type": "timestamptz"})
+    return contract
+
+
+def test_a_date_derives_from_the_date_of_a_timestamp():
+    contract = _with_timestamps(_contract())
+    _invariant(contract, "invoices", "gross_from_net")["derive"] = "issue_date"
+    _invariant(contract, "invoices", "gross_from_net")["expr"] = "DATE(issued_at)"
+    assert _errors(contract) == []
+
+
+def test_a_check_may_state_that_the_date_follows_the_timestamp():
+    contract = _with_timestamps(_contract())
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date = DATE(issued_at)"
+    assert _errors(contract) == []
+
+
+def test_the_date_of_a_timestamp_with_a_time_zone_is_refused_with_the_fix():
+    contract = _with_timestamps(_contract())
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date = DATE(booked_at)"
+    finding = _only(_lint(contract))
+    assert finding.pointer == "/exposes/0/contract/invariants/1/check"
+    assert "without a time zone" in finding.text and "FLUID SQL/2" in finding.text
+
+
+def test_a_quality_rule_with_the_date_of_a_timestamp_is_noted_as_fluid_sql():
+    contract = _with_timestamps(_contract())
+    _expose_of(contract, "invoices")["contract"]["quality"] = [
+        {"rule": "date_of_ts", "type": "custom", "expression": "issue_date = DATE(issued_at)"}
+    ]
+    finding = [n for n in _notes(contract) if "quality" in n.label][0]
+    assert "this rule is FLUID SQL/1" in finding.text
+    assert _errors(contract) == []
+
+
+def _date_of_on(platform, declared="timestamp"):
+    contract = _with_timestamps(_contract())
+    _expose_of(contract, "invoices")["binding"]["platform"] = platform
+    _column(contract, "invoices", "issued_at")["type"] = declared
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date = DATE(issued_at)"
+    return contract
+
+
+def test_the_date_of_a_local_zone_timestamp_is_noted_with_the_fix():
+    contract = _date_of_on("databricks")
+    assert _errors(contract) == []
+    finding = _pick(_lint(contract), "session time zone", "note")
+    assert finding.pointer == "/exposes/0/contract/invariants/1/check"
+    assert finding.label.endswith("invariants[due_after_issue].check")
+    assert "session time zone" in finding.text and "issued_at" in finding.text
+    assert "timestamp_ntz" in finding.fix and "UTC" in finding.fix
+
+
+def test_the_note_is_given_once_per_column_however_often_the_date_is_taken():
+    contract = _date_of_on("databricks")
+    _invariant(contract, "invoices", "due_after_issue")[
+        "check"
+    ] = "issue_date = DATE(issued_at) AND DATE(issued_at) <= due_date"
+    assert len([f for f in _lint(contract) if "session time zone" in f.text]) == 1
+
+
+@pytest.mark.parametrize(
+    "platform,declared",
+    [
+        ("databricks", "timestamp_ntz"),  # a wall clock in every zone
+        ("snowflake", "timestamp"),  # forge writes TIMESTAMP_NTZ
+        ("local", "timestamp"),
+        ("postgres", "timestamp"),
+        ("gcp", "timestamp"),  # BigQuery reads a TIMESTAMP in UTC unless a session says otherwise
+    ],
+)
+def test_no_zone_note_where_the_column_reads_as_a_wall_clock(platform, declared):
+    contract = _date_of_on(platform, declared)
+    assert not [f for f in _lint(contract) if "session time zone" in f.text]
+    assert _errors(contract) == []
+
+
+def test_no_zone_note_for_a_rule_that_does_not_take_the_date_of_a_timestamp():
+    contract = _date_of_on("databricks")
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date <= due_date"
+    assert not [f for f in _lint(contract) if "session time zone" in f.text]
+
+
 def test_aggregate_derive_scale_does_not_fit():
     contract = _contract()
     _column(contract, "invoices", "billed_base_fee")["type"] = "decimal(12,1)"
@@ -1413,7 +1499,8 @@ def test_note_quality_expression_that_is_fluid_sql():
         finding,
         "note",
         "/exposes/0/contract/quality/0/expression",
-        "this expression is FLUID SQL/1",
+        "this rule is FLUID SQL/1: as a contract.invariants[] entry the simulator, the ODCS "
+        "export and the generated dbt tests read it too",
     )
     assert finding.label == "exposes[invoices].contract.quality[net_not_negative]"
     assert _errors(contract) == []

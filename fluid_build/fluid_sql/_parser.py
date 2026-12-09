@@ -52,11 +52,15 @@ from ._lexer import (
 _CMP_OPS = frozenset({"=", "<>", "<", "<=", ">", ">="})
 _DATE_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 
+_NO_CAST = "FLUID SQL/1 has no CAST (write DATE(x) for the date of a timestamp)"
+
 #: What to write instead of SQL a reader reaches for, by the word that starts it.
 _HINTS = {
-    "CAST": "FLUID SQL/1 has no CAST",
-    "TRY_CAST": "FLUID SQL/1 has no CAST",
-    "CONVERT": "FLUID SQL/1 has no CAST",
+    "CAST": _NO_CAST,
+    "TRY_CAST": _NO_CAST,
+    "CONVERT": _NO_CAST,
+    "DATE_TRUNC": "engines differ in its result type and in the first day of a week, so it waits "
+    "for FLUID SQL/2 (write DATE(x) for the date of a timestamp)",
     "NVL": "write COALESCE(a, b)",
     "IFNULL": "write COALESCE(a, b)",
     "ISNULL": "write COALESCE(a, b), or x IS NULL",
@@ -108,7 +112,9 @@ _NUMERIC_FUNCTIONS = frozenset(
 _WINDOW_FUNCTIONS = frozenset(
     {"ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE"}
 )
-_OUTSIDE = "; SQL outside FLUID SQL/1 belongs in contract.quality[]"
+_OUTSIDE = (
+    "; SQL outside FLUID SQL/1 can go in contract.quality[]; the simulator reads FLUID SQL/1 only"
+)
 
 
 def parse(text: str) -> n.Node:
@@ -181,8 +187,8 @@ class _Parser:
         token = self.peek(ahead)
         return token.kind == "keyword" and token.value in words
 
-    def at_op(self, *ops: str) -> bool:
-        token = self.peek()
+    def at_op(self, *ops: str, ahead: int = 0) -> bool:
+        token = self.peek(ahead)
         return token.kind == "op" and token.value in ops
 
     def expect_op(self, op: str, what: str) -> Token:
@@ -332,7 +338,7 @@ class _Parser:
         if self.at_keyword("TRUE", "FALSE"):
             self.take()
             return n.Bool(token.value == "TRUE", pos=token.pos)
-        if self.at_keyword("DATE"):
+        if self.at_keyword("DATE") and not self.at_op("(", ahead=1):
             return self.date_literal()
         if self.at_keyword("NULL"):
             raise FluidSqlError(
@@ -341,10 +347,9 @@ class _Parser:
                 "(write x IS NULL OR x IN (...))",
                 token.pos,
             )
+        found = "the call DATE(...)" if self.at_keyword("DATE") else _describe(token)
         raise FluidSqlError(
-            "syntax",
-            f"an IN list holds literals only, not {_describe(token)}{_OUTSIDE}",
-            token.pos,
+            "syntax", f"an IN list holds literals only, not {found}{_OUTSIDE}", token.pos
         )
 
     def value(self) -> n.Node:
@@ -389,7 +394,7 @@ class _Parser:
             self.take()
             return n.Null(pos=token.pos)
         if self.at_keyword("DATE"):
-            return self.date_literal()
+            return self.date_call() if self.at_op("(", ahead=1) else self.date_literal()
         if self.at_keyword("CASE"):
             return self.case_expr()
         if token.kind == "op" and token.value == "(":
@@ -421,13 +426,25 @@ class _Parser:
         if text.kind != "string":
             raise FluidSqlError(
                 "syntax",
-                "DATE starts a date literal (DATE '2026-11-16'); double-quote a column named "
-                'date ("date")',
+                "DATE starts a date literal (DATE '2026-11-16') or the date of a timestamp "
+                'DATE(ts); double-quote a column named date ("date")',
                 token.pos,
             )
         self.take()
         _check_date(text.value, text.pos)
         return n.Date(text.value, pos=token.pos)
+
+    def date_call(self) -> n.Node:
+        """``DATE(x)``: the calendar date of a timestamp (the checker types the argument)."""
+        token = self.take()  # DATE
+        self.take()  # "("
+        self.enter(token.pos)
+        arg = self.value()
+        zone = " (a zone argument is FLUID SQL/2)" if self.at_op(",") else ""
+        self.expect_op(")", f"')': DATE takes one timestamp{zone}")
+        node = self.make(n.DateOf(arg, pos=token.pos))
+        self.leave()
+        return node
 
     def column_ref(self) -> n.Node:
         first = self.take()
