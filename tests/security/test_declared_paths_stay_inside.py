@@ -353,6 +353,23 @@ def test_a_manifest_name_beyond_the_artifacts_folder_is_refused_and_not_read(
     assert not any("sha256:" in i.message and "got" in i.message for i in issues)
 
 
+@pytest.mark.parametrize("name", ["dags", "x" * 300])
+def test_a_manifest_name_that_is_a_folder_or_too_long_is_refused_not_a_crash(
+    tmp_path: Path, name: str
+) -> None:
+    from fluid_build.forge.core.artifact_validators import validate_manifest_dir
+
+    artifacts = tmp_path / "artifacts"
+    (artifacts / "dags").mkdir(parents=True)
+    _manifest(artifacts, {name: "sha256:" + "1" * 64})
+
+    issues = validate_manifest_dir(artifacts)
+
+    assert [i.code for i in issues if i.code == "MANIFEST-PATH-NOT-INSIDE"] == [
+        "MANIFEST-PATH-NOT-INSIDE"
+    ]
+
+
 def test_a_manifest_name_that_is_a_link_to_another_folder_is_refused(tmp_path: Path) -> None:
     from fluid_build.forge.core.artifact_validators import validate_manifest_dir
 

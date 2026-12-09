@@ -120,14 +120,18 @@ def _dbt_available() -> bool:
 
 
 def _is_inside(root: str, artifacts_dir: Path, name: str) -> bool:
-    """Whether the declared ``name`` is, with every link followed, a path inside ``root``.
+    """Whether the declared ``name`` is, with every link followed, a file path inside ``root``.
 
-    ``root`` itself is not: a name is a file of the folder, never the folder.
+    ``root`` itself and a folder are not: a name is a file of the folder.
     """
     try:
         real = os.path.realpath(os.path.join(artifacts_dir, name))
-        return real != root and os.path.commonpath([root, real]) == root
-    except (OSError, ValueError):  # a NUL, another drive, a loop
+        try:
+            os.lstat(real)  # realpath swallows a name too long for the file system
+        except FileNotFoundError:
+            pass
+        return real != root and os.path.commonpath([root, real]) == root and not os.path.isdir(real)
+    except (OSError, ValueError):  # a NUL, another drive, a loop, a name too long
         return False
 
 
@@ -140,7 +144,7 @@ def _names_not_inside(artifacts_dir: Path, names: set) -> Tuple[set, List[Valida
             file=name,
             validator="manifest",
             severity="error",
-            message=f"declared in MANIFEST with a path that is not inside {artifacts_dir}",
+            message=f"declared in MANIFEST with a path that is not a file inside {artifacts_dir}",
             code="MANIFEST-PATH-NOT-INSIDE",
         )
         for name in sorted(away)
