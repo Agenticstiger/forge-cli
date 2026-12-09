@@ -432,6 +432,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
   so a first object that came back without a lock no longer reads "nothing was written", and when
   `release.json` is up the refusal says a reader can take the release as published.
+- **Files a command reads or writes are checked where they open, with every link followed.**
+  `fluid scaffold-composer` (the DAG under `--out-dir`), `fluid scaffold-ide` (a project's config
+  folders and instruction files: checked before anything is written, refused with
+  `scaffold_ide_path_links_outside_project`), `fluid generate dbt-tests` (the macro folder
+  `dbt_project.yml` names; a `--macros-dir` is used as given), `fluid validate-artifacts` (a MANIFEST
+  name that is absolute, holds `..` or links out of the folder is reported as
+  `MANIFEST-PATH-OUTSIDE` and is not opened), the local provider's `copy` action (its source and
+  destination are confined as any declared location is, before anything is made) and `fluid verify`
+  (a declared local output is read only inside the contract's directory, its workspace and
+  `FLUID_DUCKDB_ALLOWED_DIRS`, and a file outside them reads the same whether it exists or not)
+  compared a path as built and then opened it, and an open follows a link.
+  - **Upgrade note.** A project that keeps a config folder (`.claude`, `.kiro`, `.cursor`,
+    `.clinerules`, `.agents`) as a link to a folder outside it needs the real folder, and a contract
+    whose local output is outside its directory and workspace needs that directory in
+    `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that wrote the file did.
 
 ## [0.46.0] — 2026-12-08
 
