@@ -44,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owner's review file marks these entries: `columnDistanceFrom` is `family` with the family's
   `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
   their two keys.
+- **A failed AIM selection in `fluid profile --privacy-unit` names the method and the way out.**
+  On some wide tables with many levels, OpenDP's AIM stops while it chooses the cliques, and the
+  release was refused as `profile_release_selection_failed (OpenDPException)` with no way
+  forward. The refusal now says which method failed (`choosing the cliques with aim failed`) and,
+  for AIM, that `--clique-method mst` runs on the same budget (it scores lower than AIM on the
+  NIST CRC benchmark). OpenDP's own text is still never printed. The cause of the AIM stop is not
+  yet identified, so AIM itself is unchanged. No privacy parameter changes.
 
 ### Added
 

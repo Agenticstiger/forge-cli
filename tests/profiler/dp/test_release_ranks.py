@@ -418,7 +418,7 @@ def test_a_selection_step_that_never_fits_refuses_the_release_cleanly(monkeypatc
     with pytest.raises(ReleaseRefused) as info:
         _wide_draw(monkeypatch, backend, plan)
     assert info.value.event == "profile_release_selection_failed"
-    assert str(info.value) == "choosing the cliques failed (OpenDPException)"
+    assert str(info.value) == "choosing the cliques with mst failed (OpenDPException)"
 
 
 def test_only_the_columns_cliqueColumns_names_join_a_selection():
