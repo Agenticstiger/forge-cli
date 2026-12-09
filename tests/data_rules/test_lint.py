@@ -703,6 +703,34 @@ def test_derive_with_a_type_that_differs_from_the_value():
     assert finding.pointer.startswith("/exposes/0/contract/invariants/0/")
 
 
+def _with_timestamps(contract):
+    schema = _expose_of(contract, "invoices")["contract"]["schema"]
+    schema.append({"name": "issued_at", "type": "timestamp"})
+    schema.append({"name": "booked_at", "type": "timestamptz"})
+    return contract
+
+
+def test_a_date_derives_from_the_date_of_a_timestamp():
+    contract = _with_timestamps(_contract())
+    _invariant(contract, "invoices", "gross_from_net")["derive"] = "issue_date"
+    _invariant(contract, "invoices", "gross_from_net")["expr"] = "DATE(issued_at)"
+    assert _errors(contract) == []
+
+
+def test_a_check_may_state_that_the_date_follows_the_timestamp():
+    contract = _with_timestamps(_contract())
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date = DATE(issued_at)"
+    assert _errors(contract) == []
+
+
+def test_the_date_of_a_timestamp_with_a_time_zone_is_refused_with_the_fix():
+    contract = _with_timestamps(_contract())
+    _invariant(contract, "invoices", "due_after_issue")["check"] = "issue_date = DATE(booked_at)"
+    finding = _only(_lint(contract))
+    assert finding.pointer == "/exposes/0/contract/invariants/1/check"
+    assert "without a time zone" in finding.text and "FLUID SQL/2" in finding.text
+
+
 def test_aggregate_derive_scale_does_not_fit():
     contract = _contract()
     _column(contract, "invoices", "billed_base_fee")["type"] = "decimal(12,1)"

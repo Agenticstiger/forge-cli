@@ -198,7 +198,7 @@ def test_the_date_addition_names_and_hints() -> None:
         "month": "ADD_MONTHS",
         "year": "ADD_YEARS",
     }
-    assert fs.FUNCTIONS[-3:] == ("ADD_DAYS", "ADD_MONTHS", "ADD_YEARS")
+    assert fs.FUNCTIONS[-4:] == ("ADD_DAYS", "ADD_MONTHS", "ADD_YEARS", "DATE")
     for text in ("INTERVAL(1)", "DATEADD(day, 1, d)", "DATE_ADD(d, 1)", "TIMESTAMPADD(d, 1)"):
         with pytest.raises(fs.FluidSqlError) as caught:
             fs.parse(text)

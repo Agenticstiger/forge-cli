@@ -237,7 +237,7 @@ FLUX will refuse, with an FLX code, an invariant it cannot generate as declared:
 
 ## 2. FLUID SQL/1, the expression subset
 
-FLUID SQL/1 is the language of `check`, `expr`, `when` and `aggregate.filter`. It is a closed subset of SQL: a text the grammar does not derive is a validation error, never an extension point. Growth goes to FLUID SQL/2 in a later schema version. One addition was made in place while 0.7.7 is a preview: the three date moves of §2.6 (2026-11-19, decision 14 as amended). It is additive, and it fails closed: a reader that predates it refuses a text that uses one as an unknown function, so it never computes another value. Conformance vectors 1.1.0 hold them, and 1.0.0 did not. There is no per-expression language key, because the contract's `fluidVersion` names the version: 0.7.7 carries FLUID SQL/1.
+FLUID SQL/1 is the language of `check`, `expr`, `when` and `aggregate.filter`. It is a closed subset of SQL: a text the grammar does not derive is a validation error, never an extension point. Growth goes to FLUID SQL/2 in a later schema version. One addition was made in place while 0.7.7 is a preview: the three date moves of §2.6 (2026-11-19, decision 14 as amended). It is additive, and it fails closed: a reader that predates it refuses a text that uses one as an unknown function, so it never computes another value. Conformance vectors 1.1.0 hold them, and 1.0.0 did not. A second addition was made in place, also while 0.7.7 is a preview: `DATE(x)`, the calendar date of a timestamp without a time zone (§2.6). It is additive and fails closed in the same way, and conformance vectors 1.4.0 hold it. There is no per-expression language key, because the contract's `fluidVersion` names the version: 0.7.7 carries FLUID SQL/1.
 
 ### 2.1 Grammar
 
@@ -259,7 +259,8 @@ primary     = literal | column_ref | call | case_expr | "(" , expr , ")" ;
 call        = "ROUND" , "(" , value , "," , integer , [ "," , round_mode ] , ")"
             | "COALESCE" , "(" , expr , "," , expr , { "," , expr } , ")"
             | date_diff , "(" , value , "," , value , ")"
-            | date_add , "(" , value , "," , value , ")" ;
+            | date_add , "(" , value , "," , value , ")"
+            | "DATE" , "(" , value , ")" ;
 date_diff   = "DAYS_BETWEEN" | "MONTHS_BETWEEN" | "YEARS_BETWEEN" ;
 date_add    = "ADD_DAYS" | "ADD_MONTHS" | "ADD_YEARS" ;
 round_mode  = "'HALF_AWAY_FROM_ZERO'" | "'HALF_TO_EVEN'" ;
@@ -272,7 +273,7 @@ integer     = digit , { digit } ;
 (* name, number and string are lexical: see below *)
 ```
 
-- Keywords and function names are case-insensitive. A name is case-sensitive and names a column exactly as `contract.schema[].name` spells it. A name that is a keyword, or that does not match `[A-Za-z_][A-Za-z0-9_]*`, is double-quoted (`"end"`, `"Net Amount"`), with `""` for a quote inside it. The keywords are the grammar's own words: `AND`, `BETWEEN`, `CASE`, `DATE`, `DISTINCT`, `ELSE`, `END`, `FALSE`, `FROM`, `IN`, `IS`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `WHEN`. Function names are not keywords (a column may be called `round`), and neither are SQL's other reserved words (`order` may stand bare), though any name may be quoted.
+- Keywords and function names are case-insensitive. A name is case-sensitive and names a column exactly as `contract.schema[].name` spells it. A name that is a keyword, or that does not match `[A-Za-z_][A-Za-z0-9_]*`, is double-quoted (`"end"`, `"Net Amount"`), with `""` for a quote inside it. The keywords are the grammar's own words: `AND`, `BETWEEN`, `CASE`, `DATE`, `DISTINCT`, `ELSE`, `END`, `FALSE`, `FROM`, `IN`, `IS`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `WHEN`. `DATE` is a keyword and also a function name: followed by a string it starts a date literal, and followed by `(` it is the call `DATE(x)` (§2.6); a column named `date` is double-quoted. Other function names are not keywords (a column may be called `round`), and neither are SQL's other reserved words (`order` may stand bare), though any name may be quoted.
 - Strings are single-quoted, with `''` for a quote inside. A number is digits with an optional fraction (`3`, `1.50`); there is no exponent, and a leading `-` is negation. The digits after the point are the literal's scale.
 - An `IN` list holds literals of one type. The `NULL` literal is never an `IN` item, nor an operand of `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=` or `BETWEEN`: such a comparison would always be FALSE (§2.5), so the validator refuses it and points to `IS NULL`. `a IS [NOT] DISTINCT FROM NULL` is allowed and means `a IS [NOT] NULL`.
 - Whitespace is space, tab and newline. The text holds no `;`, and `--` and `/*` are refused wherever they stand outside a string literal or a quoted name, before parsing: SQL reads them as comments (sqlglot reads `net--1 > 0` as `net`). A double negation is written `net - -1`.
@@ -310,10 +311,10 @@ A `decimal`-family column without `(p,s)` has no declared scale. An expression c
 Type rules:
 
 - `=`, `<>`, `!=`, `IS [NOT] DISTINCT FROM` and `IN` take operands of one type. Numbers of different scales compare by value.
-- `<`, `<=`, `>`, `>=` and `BETWEEN` take numbers, strings, dates or timestamps, one type throughout. Strings compare by the code points of the text as stored; only the contract's own texts (names, literals, placeholder values and prefixes) are NFC-normalized. A date never meets a timestamp, and a timestamp never meets a timestamp with time zone, because FLUID SQL/1 has no `CAST` and the two readings of a zoneless value differ by engine.
+- `<`, `<=`, `>`, `>=` and `BETWEEN` take numbers, strings, dates or timestamps, one type throughout. Strings compare by the code points of the text as stored; only the contract's own texts (names, literals, placeholder values and prefixes) are NFC-normalized. A date never meets a timestamp, and a timestamp never meets a timestamp with time zone, because FLUID SQL/1 has no `CAST` and the two readings of a zoneless value differ by engine; `DATE(x)` (§2.6) is the one way to take the date of a timestamp.
 - `+`, `-`, `*`, `/` and unary `-` take numbers. There is no date or string arithmetic beyond the date differences and the date moves. A date move takes a date and a count, a number of static scale 0 (§2.4): a count such as `1.5`, a `decimal(12,2)` column, a float column or a quotient is refused, and `ROUND(x, 0)` is accepted.
 - The value branches of `CASE` and `COALESCE` share one type. The `NULL` literal may stand for any of them, but not for all of them.
-- More generally, the `NULL` literal takes its type from a typed operand beside it: an arithmetic operand, a date difference's argument, an `IS [NOT] DISTINCT FROM` operand, a `CASE` or `COALESCE` branch. Anywhere else (an `IN` item, an operand of a comparison or `BETWEEN`, `IS [NOT] NULL`, unary minus, `ROUND`'s argument, either argument of a date move, a predicate position, a whole value) it is refused, and so is a construct whose operands are all `NULL` literals.
+- More generally, the `NULL` literal takes its type from a typed operand beside it: an arithmetic operand, a date difference's argument, an `IS [NOT] DISTINCT FROM` operand, a `CASE` or `COALESCE` branch. Anywhere else (an `IN` item, an operand of a comparison or `BETWEEN`, `IS [NOT] NULL`, unary minus, `ROUND`'s argument, either argument of a date move, `DATE`'s argument, a predicate position, a whole value) it is refused, and so is a construct whose operands are all `NULL` literals.
 - A predicate position takes a bool: `check`, `when`, `aggregate.filter`, `CASE WHEN` and the operands of `AND`, `OR` and `NOT`.
 - A string literal compared with a column that lists levels must be one of them. A column lists the levels of its `enum(...)` type and the values of a `validationRules` enum, and a literal is refused only when neither lists it. This is flux-expr/1's closed-set rule, and it turns a typo such as `kind = 'base_fe'` into a validation error.
 
@@ -361,10 +362,13 @@ Why two-valued: a row whose predicate is not TRUE does not satisfy it. Deequ's `
 | `ADD_DAYS(d, n)` | date d moved n days forward, or back when n is negative |
 | `ADD_MONTHS(d, n)`, `ADD_YEARS(d, n)` | date d moved n months or years, the day of the month kept, or clamped to the last day of a shorter month |
 | `DATE 'YYYY-MM-DD'` | a date literal: a valid calendar date from 0001-01-01 to 9999-12-31 |
+| `DATE(x)` | the calendar date of timestamp x, a timestamp without a time zone; NULL gives NULL |
 
 The date differences use EXPR-SPEC-2 §6's definition (decision 14). For b on or after a, the result is the largest k such that a moved forward by k units is not after b. Moving forward by months or years keeps the day of the month, or lands on the month's last day when that month is shorter: 31 January 2026 plus one month is 28 February 2026, and 29 February 2000 plus 26 years is 28 February 2026. For b before a, the result is minus the result from b to a. Both arguments are dates, and a NULL argument gives NULL. Age is `YEARS_BETWEEN(birth_date, snapshot_date)`.
 
 The date moves are flux-expr/3's (flux-engine ADR 0013, EXPR-SPEC-3 §4), so FLUX reads them with the same meaning. `n` is a whole number. A move by months keeps the day of the month, or lands on the last day of the target month when that month is shorter: 31 January 2001 plus one month is 28 February 2001, and 31 January 2004 plus one month is 29 February 2004. The month end is not kept: 28 February 2001 plus one month is 28 March 2001. `ADD_YEARS(d, n)` is `ADD_MONTHS(d, 12 * n)`, so 29 February 2000 minus one year is 28 February 1999, and plus four years is 29 February 2004. A NULL argument gives NULL, and a result outside 0001-01-01 to 9999-12-31 is NULL, never an error, however large `n` is. The moves invert the differences: `MONTHS_BETWEEN(d, ADD_MONTHS(d, n))` is `n` whenever the result is in range, and so for days and years.
+
+`DATE(x)` takes the date of the value as stored: the wall-clock date, with no zone involved, rounded down, so 23:59:59.999999 on 1 March is 1 March and 00:00:00 on 2 March is 2 March, and 1969-12-31 23:59:59.5 is 1969-12-31. It is total over the type: every timestamp from 0001-01-01 to 9999-12-31 has a date in range, and a NULL gives NULL. It is monotone, so range reasoning over a timestamp carries over to its date. The argument is a timestamp without a time zone (`timestamp`, `timestamp_ntz`, `datetime`) and nothing else. A timestamp with a time zone is an instant, and an instant has a calendar date only in a zone: engines read it in the session zone (Snowflake, Spark, PostgreSQL) or in UTC (BigQuery), and one value gives two dates under two zones. The validator refuses it under `type-mismatch` and says a zone must be named, which FLUID SQL/2 will let a text do; no new reason code is added. A date, a string, a number and the NULL literal are refused as for any other function, and a second argument (a zone) is a syntax error. `DATE_TRUNC` stays out (§2.7): engines differ in its result type and in the first day of a week.
 
 Three warnings for SQL readers:
 
@@ -374,7 +378,7 @@ Three warnings for SQL readers:
 
 ### 2.7 Not in FLUID SQL/1
 
-- String functions and `LIKE`, regular expressions, `CAST`, timestamp literals and functions over timestamps;
+- String functions and `LIKE`, regular expressions, `CAST`, timestamp literals and functions over timestamps other than `DATE(x)` (§2.6), and the date of a timestamp with a time zone;
 - date arithmetic other than the differences and the moves by whole days, months and years (no interval type, `DATE_TRUNC` or `LAST_DAY`), `ABS`, `LEAST`, `GREATEST`, `NULLIF`, parameters, user functions and the clock;
 - aggregates and windows inside expressions, subqueries, paths over several links, and the previous version of an entity.
 
@@ -400,6 +404,7 @@ Consumers render SQL from the parsed expression, never from the raw text (see Se
 | `ADD_DAYS(d, n)` | DuckDB and PostgreSQL `d + CAST(k AS INTEGER)`, Snowflake `DATEADD(day, k, d)`, BigQuery `DATE_ADD(d, INTERVAL CAST(k AS INT64) DAY)`, Databricks `date_add(d, CAST(k AS INT))`, Athena (Trino) `date_add('day', k, d)`; `k` is the guarded count below | every engine adds whole days to a date |
 | `ADD_MONTHS(d, n)` | DuckDB `CAST(d + to_months(CAST(k AS INTEGER)) AS DATE)` (`d + INTERVAL n MONTH`, back to a date), PostgreSQL `CAST(d + CAST(k AS INTEGER) * INTERVAL '1 month' AS DATE)`, Snowflake `DATEADD(month, k, d)`, BigQuery `DATE_ADD(d, INTERVAL CAST(k AS INT64) MONTH)`, Databricks `add_months(d, CAST(k AS INT))`, Athena `d + k * INTERVAL '1' MONTH` | these clamp the day as §2.6 does; never Snowflake's `ADD_MONTHS` (it keeps the month end) |
 | `ADD_YEARS(d, n)` | as `ADD_MONTHS`, with `to_years`, `INTERVAL '1 year'`, `DATEADD(year, ...)`, `INTERVAL ... YEAR`, `add_months(d, CAST(k AS INT) * 12)` and `INTERVAL '1' YEAR` | 29 February clamps to 28 February |
+| `DATE(x)` | `CAST(x AS DATE)` in all six engines | every engine drops the time of a timestamp without a zone and keeps its stored date. The cast reads the stored wall clock only when the column holds a timestamp without a zone. forge's Databricks types write `timestamp` as `TIMESTAMP`, the type with local time zone, which is read in the session zone; every comparison of such a column shares that reading, so it is not new with `DATE`, and a column declared `timestamp_ntz` has none. A BigQuery `TIMESTAMP` is read in UTC |
 | a string compared with `<`, `<=`, `>` or `>=` | as written | PostgreSQL adds `COLLATE "C"`, so text orders by code point, as in Snowflake, BigQuery and DuckDB |
 | `rel.col` | `LEFT JOIN <target> AS rel ON <fromColumns = toColumns>` | a left join whatever the relationship's `joinType`, so a missing row reads as NULL |
 | `DATE 'YYYY-MM-DD'` | as written | SQL's typed literal |
@@ -445,6 +450,7 @@ flux-expr/2 is spelled in SQL (maintainers' decision, 2026-11-16, in Agenticstig
 | `ROUND(x, s)` | rounding to s places with ties away from zero (change 2) |
 | `DAYS_BETWEEN`, `MONTHS_BETWEEN`, `YEARS_BETWEEN` | `days_between`, `months_between`, `years_between` |
 | `ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS` | flux-expr/3's `ADD_DAYS`, `ADD_MONTHS` and `ADD_YEARS` (EXPR-SPEC-3 §4), the same three calls; ADR 0013 makes them core once FLUID SQL has them |
+| `DATE(x)` | a core call `DATE(x)` of the same meaning, which a FLUX reader takes from conformance vectors 1.4.0; until it does, it refuses the text as an unknown function, so it never computes another value |
 | `DATE '2026-11-16'` | `date('2026-11-16')` |
 | a column name `c` | the explicit path `row.c`, so a column named `row`, `link`, `previous` or `children`, or one that shares a relationship's name, needs no rule of its own; a quoted name that flux-expr/2's identifiers cannot spell is a FLUX refusal until flux-expr/2 can quote it |
 | `rel.col` | `link.<rel>.col`, always through the `link` root (EXPR-SPEC-2 §5), so a relationship named `row`, `link`, `previous` or `children`, or one that shares a column's name, still reads the linked row |
@@ -665,7 +671,7 @@ Notes, reported and never failing:
 ## Out of scope (deliberately)
 
 - **FLUX-only syntax:** windows, aggregates inside expressions, the previous version of an entity and paths over several links.
-- **FLUID SQL/2 candidates:** string functions, regular expressions, `CAST`, timestamps, `ABS`, `LEAST` and `GREATEST`, a parameter for the as-of date, `avg` summaries (they need a rounding rule) and summaries compared with anything but equality.
+- **FLUID SQL/2 candidates:** string functions, regular expressions, `CAST`, timestamp literals and the other functions over timestamps (`DATE_TRUNC`, the date of a timestamp with a time zone), `ABS`, `LEAST` and `GREATEST`, a parameter for the as-of date, `avg` summaries (they need a rounding rule) and summaries compared with anything but equality.
 - **Cross-contract** relationships and shared attributes.
 - **Point-in-time joins** through a relationship whose target declares a validity window.
 - **Generation choices:** distributions, prefix weights, violation draws and the target inside a band. These live in FLUX documents.

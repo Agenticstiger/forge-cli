@@ -111,6 +111,13 @@ def test_refusals(text: str, reason: str) -> None:
     assert reason in caught.value.reason
 
 
+def test_the_date_of_a_timestamp_is_refused_with_the_reason() -> None:
+    m = model({"ts": ("timestamp", True)})
+    with pytest.raises(fs.CelUntranslatable) as caught:
+        fs.render_cel(fs.parse("DATE(ts) IS NULL"), m)
+    assert "DATE(x)" in caught.value.reason and "no date of a timestamp" in caught.value.reason
+
+
 def test_a_relationship_is_refused() -> None:
     parent = model({"k": ("long", True)})
     child = model()
