@@ -651,6 +651,19 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "scaffold_ide_path_links_outside_project": (
+        [
+            (
+                "The named file or folder is, or sits under, a symlink that leads outside this "
+                "project; scaffold-ide would write there, or copy the linked file into the project"
+            ),
+            (
+                "Replace the link with a regular file or folder, or delete it, then re-run: "
+                "fluid scaffold-ide --target <target>"
+            ),
+        ],
+        None,
+    ),
     "scaffold_ide_file_not_utf8": (
         [
             "Re-save the named CLAUDE.md or AGENTS.md as UTF-8",

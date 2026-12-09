@@ -561,6 +561,7 @@ def test_malformed_markers_are_refused_and_the_file_is_untouched(
         "claude_settings_not_valid_json",
         "claude_settings_unexpected_shape",
         "claude_settings_links_outside_project",
+        "scaffold_ide_path_links_outside_project",
         "scaffold_ide_file_not_utf8",
         "scaffold_ide_block_markers_malformed",
         "refusing_to_overwrite_existing_file_pass_force_to_override",

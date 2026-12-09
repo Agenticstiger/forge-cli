@@ -294,8 +294,36 @@ def _frontmatter(kvs: Dict[str, str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: What each target puts at the top of a project. They are checked before anything is written.
+_PROJECT_ENTRIES: Dict[str, tuple] = {
+    "kiro": (".kiro",),
+    "cursor": (".cursor", ".agents"),
+    "claude-code": (".mcp.json", "CLAUDE.md", ".claude"),
+    "cline": (".cline", ".clinerules", ".agents"),
+    "generic": ("mcp.json", "AGENTS.md", ".agents"),
+}
+
+
+def _is_inside(root: Path, path: Path) -> bool:
+    """Whether ``path`` is, with every link on the way followed, a path inside ``root``."""
+    try:
+        real_root = os.path.realpath(root)
+        return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
+    except (OSError, ValueError):  # a NUL, another drive, a loop
+        return False
+
+
+def _refuse_outside(root: Path, path: Path) -> None:
+    """Refuse a ``path`` that leads outside ``root``: a link on the way (a cloned repository
+    can ship ``.claude`` or ``CLAUDE.md`` as one) sends a write there and a read copies what
+    it leads to into the project."""
+    if not _is_inside(root, path):
+        raise CLIError(2, "scaffold_ide_path_links_outside_project", {"path": str(path)})
+
+
 def _write(root: Path, rel: str, body: str, force: bool) -> Path:
     target = root / rel
+    _refuse_outside(root, target)
     if target.exists() and not force:
         raise CLIError(
             2,
@@ -349,6 +377,7 @@ def _block_span(existing: str, path: Path) -> Optional[tuple[int, int]]:
 
 def _check_instructions(path: Path) -> None:
     """Raise what an existing CLAUDE.md / AGENTS.md would make ``_upsert_block`` raise."""
+    _refuse_outside(path.parent, path)
     if path.exists():
         _block_span(_read_instructions(path), path)
 
@@ -361,6 +390,7 @@ def _upsert_block(path: Path, body: str, force: bool) -> Optional[Path]:
     replaced. A file with malformed markers is refused and left untouched.
     """
     block = f"{_BLOCK_BEGIN}\n\n{body.rstrip()}\n\n{_BLOCK_END}"
+    _refuse_outside(path.parent, path)
     if not path.exists():
         atomic_write(str(path), block + "\n")
         return path
@@ -401,6 +431,7 @@ def _read_settings(path: Path, root: Path) -> Dict:
     """
     if path.is_symlink() and not path.resolve().is_relative_to(root.resolve()):
         raise CLIError(2, "claude_settings_links_outside_project", {"path": str(path)})
+    _refuse_outside(root, path)
     if not path.exists():
         return {}
     try:
@@ -666,6 +697,8 @@ def _emit_generic(root: Path, python_bin: str, force: bool) -> list[Path]:
 
 def _preflight(root: Path, target: str) -> None:
     """Raise every error an existing file's content or type can cause, before any write."""
+    for name in _PROJECT_ENTRIES[target]:
+        _refuse_outside(root, root / name)
     if target == "claude-code":
         _read_settings(root / ".claude" / "settings.json", root)
         _read_settings(root / ".claude" / "settings.local.json", root)
@@ -724,7 +757,7 @@ def _legacy_steering(root: Path, target: str) -> list[Path]:
     found = []
     for stem in _LEGACY_STEERING_STEMS:
         path = root / directory / f"{stem}{suffix}"
-        if path.is_file() and _first_h1(path) in _LEGACY_STEERING_TITLES:
+        if _is_inside(root, path) and path.is_file() and _first_h1(path) in _LEGACY_STEERING_TITLES:
             found.append(path)
     return found
 
