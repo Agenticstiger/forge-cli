@@ -362,7 +362,9 @@ class TestValidateContractFile:
         }
         p = tmp_path / "contract.yaml"
         p.write_text(yaml.dump(contract))
-        r = validate_contract_file(str(p))
+        # 0.5.7 is not bundled: offline_only keeps the lookup off the network, which would
+        # otherwise download it into the schema cache.
+        r = validate_contract_file(str(p), offline_only=True)
         assert isinstance(r, ValidationResult)
 
     def test_valid_json_file(self, tmp_path):
@@ -377,7 +379,7 @@ class TestValidateContractFile:
         }
         p = tmp_path / "contract.json"
         p.write_text(json.dumps(contract))
-        r = validate_contract_file(str(p))
+        r = validate_contract_file(str(p), offline_only=True)
         assert isinstance(r, ValidationResult)
 
     def test_invalid_yaml_returns_error_result(self, tmp_path):

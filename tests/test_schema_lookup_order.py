@@ -16,7 +16,12 @@ from unittest.mock import patch
 
 import pytest
 
-from fluid_build.schema_manager import FluidSchemaManager, SchemaCache, SchemaVersion
+from fluid_build.schema_manager import (
+    FluidSchemaManager,
+    SchemaCache,
+    SchemaVersion,
+    validate_contract_file,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -117,3 +122,36 @@ def test_a_bundled_version_is_never_written_to_the_cache(tmp_path):
     with patch.object(FluidSchemaManager, "_fetch_schema", _refuse_network):
         manager.get_schema(BUNDLED, force_refresh=True)
     assert not cache_dir.exists()
+
+
+def test_a_manager_built_without_a_folder_writes_nothing_into_the_home(tmp_path, monkeypatch):
+    """The suite's default cache is a per-test folder, so a test that downloads a schema into the
+    default cache (the version here is not bundled, and the fetch is stubbed) leaves the home alone.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert Path.home() == home
+
+    manager = FluidSchemaManager()
+    with patch.object(FluidSchemaManager, "_fetch_schema", return_value=UPSTREAM_COPY):
+        assert manager.get_schema(NOT_BUNDLED) == UPSTREAM_COPY
+
+    assert list(manager.cache.cache_dir.glob("*.schema.json"))
+    assert not (home / ".fluid").exists()
+
+
+def test_validating_a_file_of_a_version_that_is_not_bundled_offline_never_fetches(tmp_path):
+    contract = tmp_path / "contract.yaml"
+    contract.write_text(f"fluidVersion: '{NOT_BUNDLED}'\nkind: DataProduct\nid: x\n")
+    fetched: list = []
+
+    def record(self, version):  # noqa: ARG001
+        fetched.append(str(version))
+
+    with patch.object(FluidSchemaManager, "_fetch_schema", record):
+        result = validate_contract_file(str(contract), offline_only=True)
+
+    assert not result.is_valid
+    assert fetched == []

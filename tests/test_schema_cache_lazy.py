@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from fluid_build.schema_manager import SchemaCache, SchemaVersion
+import fluid_build.schema_manager as schema_manager
+from fluid_build.schema_manager import SchemaCache, SchemaVersion, default_cache_dir
 
 pytestmark = pytest.mark.unit
 
@@ -49,6 +50,8 @@ def test_an_import_checks_its_proposal_without_creating_the_cache_folder(tmp_pat
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     assert Path.home() == home
+    # The suite points the default cache at a per-test folder; this test is about the real default.
+    monkeypatch.setattr(schema_manager, "default_cache_dir", default_cache_dir)
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     (jobs / "job.py").write_text(JOB, encoding="utf-8")

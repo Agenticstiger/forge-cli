@@ -313,6 +313,26 @@ def _hermetic_saved_ai_config(monkeypatch, _empty_fluid_home):
         monkeypatch.setenv("FLUID_CONFIG", str(home / "config.yaml"))
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_schema_cache(monkeypatch, _empty_fluid_home):
+    """No test reads or writes the developer's ``~/.fluid/schema_cache``.
+
+    A schema manager built without a cache folder uses ``default_cache_dir()``, the
+    machine-wide folder of schema downloads. A test that asked for a version forge does not
+    bundle fetched it into the real home, and the next run served that download to every
+    other tool. The default points into a per-test folder (made only when a schema is
+    written), so nothing one test downloads reaches another test or the home. A test that
+    needs the real default imports ``default_cache_dir`` at module scope, which binds the
+    function before this fixture runs, and patches it back.
+    """
+    import uuid
+
+    import fluid_build.schema_manager as schema_manager
+
+    folder = _empty_fluid_home / uuid.uuid4().hex / "schema_cache"
+    monkeypatch.setattr(schema_manager, "default_cache_dir", lambda: folder)
+
+
 # What interactive setup writes straight into ``os.environ``: ``set_session_env``
 # exports the provider key it found (``PROVIDER_ENV_VARS``), and a saved Ollama
 # choice sets ``OLLAMA_HOST``. Monkeypatch cannot undo a direct assignment.

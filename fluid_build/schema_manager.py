@@ -709,6 +709,16 @@ class ValidationResult:
         return summary
 
 
+def default_cache_dir() -> Path:
+    """The folder cached schema downloads live in when no folder is given.
+
+    Shared by every install and tool on the machine, which is why the lookup never lets it
+    stand in for a version forge bundles (:meth:`FluidSchemaManager.get_schema`). The one place
+    the default is named: the test suite points it at a per-test folder.
+    """
+    return Path.home() / ".fluid" / "schema_cache"
+
+
 class SchemaCache:
     """Manages local caching of FLUID schemas."""
 
@@ -717,7 +727,7 @@ class SchemaCache:
         # command that only validates against the bundled schemas (``fluid import --dry-run``)
         # creates no cache folder. ``~/.fluid`` itself is still made by the CLI on every run
         # (``cli/__init__.py::_ensure_fluid_home``).
-        self.cache_dir = cache_dir or Path.home() / ".fluid" / "schema_cache"
+        self.cache_dir = cache_dir or default_cache_dir()
         self.cache_index_file = self.cache_dir / "index.json"
         self._cache_index: Dict[str, Dict[str, Any]] = {}
         self._load_cache_index()
