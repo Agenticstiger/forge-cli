@@ -1013,7 +1013,7 @@ class LocalProvider(BaseProvider):
         """Refuse a masking rule on an expose this provider is about to write that no check of
         the written file can show (``planner.local_masking``): a rule with a value shape is
         checked as the file is written (:meth:`_write_checked`)."""
-        from .planner import LocalMasking, local_masking, local_masking_plan_error
+        from .planner import local_masking, local_masking_plan_error
 
         found = [local_masking(expose, build, position) for position, expose in enumerate(exposes)]
         refused = [item for item in found if item is not None and item.is_refused]

@@ -76,7 +76,7 @@ def _random_rows(rng: random.Random) -> List[Dict[str, Any]]:
     rows = []
     for region in ("north", "south", "west", "east"):
         clubs = rng.randint(1, 8)
-        for n in range(rng.randint(2, 40)):
+        for _ in range(rng.randint(2, 40)):
             rows.append(
                 {
                     "amount": str(rng.choice([1, 2, 3, 5, 8, 13, 40, 200])),

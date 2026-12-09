@@ -157,11 +157,6 @@ def merge_totals(cells: Iterable[Mapping[Key, Exact]]) -> Dict[Key, Exact]:
     return _sorted(merged)
 
 
-def has_negative_total(owners: Sequence[Key], values: Sequence[Exact]) -> bool:
-    """Whether any contributor's total of *values* is below zero."""
-    return any(total < 0 for total in totals_by_contributor(owners, values).values())
-
-
 @dataclass
 class Owners:
     """One table's records' contributors, and what the checks of them found worth naming.

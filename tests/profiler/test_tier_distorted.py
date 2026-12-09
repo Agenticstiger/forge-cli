@@ -948,14 +948,17 @@ def test_the_review_file_goes_where_review_out_says(workspace):
 
 
 def test_no_review_file_is_written_for_a_full_tier_without_review_out(workspace):
-    assert _run("--tier", "full", "--out", "p.json") == 0
+    code = _run("--tier", "full", "--out", "p.json")
+    assert code == 0
     assert not list(workspace.glob("*.inside-review.json"))
 
 
 def test_a_review_out_without_a_tier_is_refused_before_reading(workspace, capsys):
     (workspace / "dues.ndjson").unlink()
-    assert _run("--out", "p.json", "--review-out", "r.inside-review.json") == 1
-    assert "profile_review_needs_tier" in " ".join(capsys.readouterr().out.split())
+    code = _run("--out", "p.json", "--review-out", "r.inside-review.json")
+    assert code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert "profile_review_needs_tier" in said
 
 
 def test_a_review_file_that_is_a_link_is_refused_before_reading(workspace, capsys):

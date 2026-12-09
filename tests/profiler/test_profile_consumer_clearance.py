@@ -87,7 +87,8 @@ def _said(capsys) -> str:
 
 
 def _refused(workspace, capsys, event: str, *args: str) -> str:
-    assert _run(*args) == 1
+    code = _run(*args)
+    assert code == 1
     out = _said(capsys)
     assert event in out
     assert "nothing: no record was read" in out
@@ -147,7 +148,8 @@ def moved_workspace(workspace):
 
 
 def test_a_distorted_tier_that_moves_every_sensitive_column_is_served(moved_workspace):
-    assert _run("dues", "--consumer", "partner_portal", "--tier", "distorted") == 0
+    code = _run("dues", "--consumer", "partner_portal", "--tier", "distorted")
+    assert code == 0
     served = json.loads((moved_workspace / "dues.profile.json").read_text())
     assert served["confidentiality"]["tier"] == ["distorted"]
 
@@ -169,7 +171,8 @@ def _invoices_workspace(workspace, total_from):
 
 def test_a_derived_column_is_served_when_the_column_it_comes_from_is_moved(workspace):
     _invoices_workspace(workspace, "amount")
-    assert _run("invoices", "--consumer", "partner_portal", "--tier", "distorted") == 0
+    code = _run("invoices", "--consumer", "partner_portal", "--tier", "distorted")
+    assert code == 0
 
 
 def test_a_derived_column_is_refused_when_the_column_it_comes_from_is_not_moved(
@@ -191,15 +194,18 @@ def test_a_derived_column_is_refused_when_the_column_it_comes_from_is_not_moved(
 
 @pytest.mark.parametrize("tier", ["coarse", "coarse,distorted"])
 def test_a_coarse_tier_still_lowers_a_table_whatever_the_rules_move(workspace, tier):
-    assert _run("dues", "--consumer", "partner_portal", "--tier", tier) == 0
+    code = _run("dues", "--consumer", "partner_portal", "--tier", tier)
+    assert code == 0
 
 
 def test_the_same_consumer_is_served_the_distorted_profile(moved_workspace):
     workspace = moved_workspace
-    assert _run("dues", "--consumer", "partner_portal", "--tier", "distorted") == 0
+    code = _run("dues", "--consumer", "partner_portal", "--tier", "distorted")
+    assert code == 0
     served = json.loads((workspace / "dues.profile.json").read_text())
     assert served["confidentiality"]["tier"] == ["distorted"]
-    assert _run("dues", "--consumer", "front_desk", "--tier", "full", "--out", "full.json") == 0
+    code = _run("dues", "--consumer", "front_desk", "--tier", "full", "--out", "full.json")
+    assert code == 0
     measured = json.loads((workspace / "full.json").read_text())
     pairs = [
         (each, other)
@@ -221,7 +227,8 @@ def test_the_moved_amounts_the_consumer_is_served_from_are_not_the_measured_ones
 
 
 def test_the_same_consumer_is_served_the_coarse_profile(workspace):
-    assert _run("dues", "--consumer", "partner_portal", "--tier", "coarse") == 0
+    code = _run("dues", "--consumer", "partner_portal", "--tier", "coarse")
+    assert code == 0
     served = json.loads((workspace / "dues.profile.json").read_text())
     assert served["confidentiality"]["tier"] == ["coarse"]
 
@@ -234,8 +241,10 @@ def test_a_consumer_with_no_tier_is_refused_when_full_is_not_allowed(workspace, 
 
 
 def test_a_public_table_with_no_tier_is_served_as_a_run_without_the_flag(workspace):
-    assert _run("clubs", "--consumer", "newsletter", "--out", "with.json") == 0
-    assert _run("clubs", "--out", "without.json") == 0
+    code = _run("clubs", "--consumer", "newsletter", "--out", "with.json")
+    assert code == 0
+    code = _run("clubs", "--out", "without.json")
+    assert code == 0
     assert (workspace / "with.json").read_bytes() == (workspace / "without.json").read_bytes()
 
 
@@ -259,7 +268,8 @@ def test_a_restricted_table_never_goes_to_an_external_consumer(workspace, capsys
 
 
 def test_an_internal_table_without_a_sensitive_column_goes_to_an_external_consumer(workspace):
-    assert _run("rooms", "--consumer", "partner_portal", "--tier", "full") == 0
+    code = _run("rooms", "--consumer", "partner_portal", "--tier", "full")
+    assert code == 0
 
 
 def test_an_internal_table_with_a_confidential_column_is_refused_at_full(
@@ -278,8 +288,10 @@ def test_an_internal_table_with_a_confidential_column_is_refused_at_full(
 
 
 def test_a_consumer_cleared_for_the_table_is_served_at_full(workspace):
-    assert _run("dues", "--consumer", "front_desk", "--tier", "full") == 0
-    assert _run("members", "--consumer", "audit_team", "--tier", "full", "--out", "m.json") == 0
+    code = _run("dues", "--consumer", "front_desk", "--tier", "full")
+    assert code == 0
+    code = _run("members", "--consumer", "audit_team", "--tier", "full", "--out", "m.json")
+    assert code == 0
 
 
 def test_an_unknown_consumer_is_refused_by_name_before_reading(workspace, capsys, no_reading):
@@ -288,7 +300,8 @@ def test_an_unknown_consumer_is_refused_by_name_before_reading(workspace, capsys
 
 @pytest.mark.parametrize("name", ["", "Partner_Portal", "partner_portal​", "café"])
 def test_an_odd_consumer_name_is_a_refusal_and_not_a_traceback(workspace, capsys, no_reading, name):
-    assert _run("dues", "--consumer", name) == 1
+    code = _run("dues", "--consumer", name)
+    assert code == 1
     out = _said(capsys)
     assert "consumer_unknown" in out and "Traceback" not in out
 
@@ -370,14 +383,17 @@ def test_the_same_consumer_without_the_request_is_refused_at_full(workspace, cap
 
 
 def test_the_report_names_the_consumer_and_its_audience(workspace, capsys):
-    assert _run("clubs", "--consumer", "newsletter") == 0
+    code = _run("clubs", "--consumer", "newsletter")
+    assert code == 0
     out = _said(capsys)
     assert "newsletter" in out and "external" in out
 
 
 def test_a_consumer_that_states_neither_field_is_served_as_without_the_flag(workspace):
-    assert _run("dues", "--consumer", "legacy_board", "--out", "with.json") == 0
-    assert _run("dues", "--out", "without.json") == 0
+    code = _run("dues", "--consumer", "legacy_board", "--out", "with.json")
+    assert code == 0
+    code = _run("dues", "--out", "without.json")
+    assert code == 0
     assert (workspace / "with.json").read_bytes() == (workspace / "without.json").read_bytes()
 
 
@@ -488,7 +504,8 @@ def test_a_run_without_the_flag_writes_the_bytes_it_wrote_before_the_flag_existe
         monkeypatch.setattr(fluid_build, "__version__", version)
     name = f"{tier or 'plain'}.profile.json"
     more = ["--tier", tier] if tier else []
-    assert _run("dues", *more, "--out", name) == 0
+    code = _run("dues", *more, "--out", name)
+    assert code == 0
     written = (workspace / name).read_bytes()
     if version is not None:
         assert version.encode() in written
@@ -543,7 +560,8 @@ def test_a_derived_column_with_an_arm_that_has_no_when_is_served_at_a_distorted_
         for n in range(60)
     ]
     _gym.write(workspace, found, "invoices.ndjson")
-    assert _run("invoices", "--consumer", "partner_portal", "--tier", "distorted") == 0
+    code = _run("invoices", "--consumer", "partner_portal", "--tier", "distorted")
+    assert code == 0
 
 
 # -- a summary over a column a when limits, whatever else is profiled --------------------------
@@ -583,7 +601,8 @@ def test_a_sum_over_a_column_a_when_limits_is_refused_whether_or_not_its_source_
     for each in sources:
         args += ["--source", f"{each}={each}.ndjson"]
     args += ["--consumer", "partner_portal", "--tier", "distorted"]
-    assert main(args) == 1
+    code = main(args)
+    assert code == 1
     out = _said(capsys)
     assert "profile_consumer_above_clearance" in out
     assert ("dues_total" in out) == (sources == ("club",))
@@ -597,7 +616,8 @@ def test_a_sum_over_a_column_with_no_when_is_served_at_a_distorted_tier(workspac
     for each in ("club", "dues"):
         args += ["--source", f"{each}={each}.ndjson"]
     args += ["--consumer", "partner_portal", "--tier", "distorted"]
-    assert main(args) == 0
+    code = main(args)
+    assert code == 0
 
 
 # -- a malformed entry for another consumer ----------------------------------------------------
@@ -607,8 +627,10 @@ def test_a_consumer_that_states_neither_field_is_served_beside_a_malformed_other
     built = _consumers.contract()
     built["consumers"].append({"name": "other", "type": "ml", "audience": "sideways"})
     _rewrite_contract(workspace, built)
-    assert _run("dues", "--consumer", "legacy_board", "--out", "with.json") == 0
-    assert _run("dues", "--out", "without.json") == 0
+    code = _run("dues", "--consumer", "legacy_board", "--out", "with.json")
+    assert code == 0
+    code = _run("dues", "--out", "without.json")
+    assert code == 0
     assert (workspace / "with.json").read_bytes() == (workspace / "without.json").read_bytes()
 
 
@@ -627,7 +649,8 @@ def test_a_badly_stated_expose_that_is_not_profiled_is_no_unhandled_error(worksp
     _rewrite_contract(workspace, built)
     args = ["profile", "--allow-non-dp-release", "contract.fluid.yaml"]
     args += ["--source", "dues=dues.ndjson", "--consumer", "partner_portal", "--tier", "coarse"]
-    assert main(args) == 0
+    code = main(args)
+    assert code == 0
     out = _said(capsys)
     assert "Unexpected error" not in out and "Traceback" not in out
     assert (workspace / "dues.profile.json").exists()

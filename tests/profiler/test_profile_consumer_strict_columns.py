@@ -117,7 +117,8 @@ _REFUSED = [cell for cell in _PROFILE_CELLS if not COLUMN_CELLS[cell]]
 def test_a_consumer_is_served_what_the_higher_of_class_and_column_allows(
     workspace, reader, table, tier
 ):
-    assert _run(table, "--consumer", reader, *TIER_FLAGS[tier]) == 0
+    code = _run(table, "--consumer", reader, *TIER_FLAGS[tier])
+    assert code == 0
     assert (workspace / f"{table}.profile.json").exists()
 
 
@@ -125,7 +126,8 @@ def test_a_consumer_is_served_what_the_higher_of_class_and_column_allows(
 def test_a_consumer_is_refused_what_the_higher_of_class_and_column_is_above(
     workspace, capsys, no_reading, reader, table, tier
 ):
-    assert _run(table, "--consumer", reader, *TIER_FLAGS[tier]) == 1
+    code = _run(table, "--consumer", reader, *TIER_FLAGS[tier])
+    assert code == 1
     out = _said(capsys)
     assert _consumers.expected_event(reader, table) in out and reader in out and table in out
     assert "nothing: no record was read" in out
@@ -135,18 +137,22 @@ def test_a_consumer_is_refused_what_the_higher_of_class_and_column_is_above(
 def test_an_external_consumer_cleared_enough_is_still_refused_a_sensitive_column_at_full(
     workspace, capsys, no_reading
 ):
-    assert _run("lessons", "--consumer", "auditor", "--tier", "full") == 1
+    code = _run("lessons", "--consumer", "auditor", "--tier", "full")
+    assert code == 1
     out = _said(capsys)
     assert "consumer_external_sensitive_full" in out and "nothing: no record was read" in out
 
 
 def test_the_same_external_consumer_is_served_the_coarse_tier(workspace):
-    assert _run("lessons", "--consumer", "auditor", "--tier", "coarse") == 0
+    code = _run("lessons", "--consumer", "auditor", "--tier", "coarse")
+    assert code == 0
 
 
 def test_a_run_without_a_tier_is_full(workspace, capsys, no_reading):
-    assert _run("lessons", "--consumer", "desk") == 1
-    assert "consumer_above_clearance" in _said(capsys)
+    code = _run("lessons", "--consumer", "desk")
+    assert code == 1
+    said = _said(capsys)
+    assert "consumer_above_clearance" in said
 
 
 # -- a consumer entry is read strictly ---------------------------------------------------------
@@ -154,7 +160,8 @@ def test_a_run_without_a_tier_is_full(workspace, capsys, no_reading):
 
 def _refused_for(workspace, capsys, entries: Any, event: str = "consumer_declaration_invalid"):
     _write(workspace, _consumers.with_listed(entries))
-    assert _run("dues", "--consumer", "c") == 1
+    code = _run("dues", "--consumer", "c")
+    assert code == 1
     out = _said(capsys)
     assert event in out and "consumer_unknown" not in out
     assert "nothing: no record was read" in out
@@ -187,18 +194,23 @@ def test_the_misspelt_clearance_no_longer_serves_a_confidential_table_at_full(
 
 def test_a_consumer_that_states_neither_field_is_served_as_before(workspace):
     _write(workspace, _consumers.with_listed([{"name": "c", "type": "application"}]))
-    assert _run("clubs", "--consumer", "c", "--out", "with.json") == 0
-    assert _run("clubs", "--out", "without.json") == 0
+    code = _run("clubs", "--consumer", "c", "--out", "with.json")
+    assert code == 0
+    code = _run("clubs", "--out", "without.json")
+    assert code == 0
     assert (workspace / "with.json").read_bytes() == (workspace / "without.json").read_bytes()
 
 
 def test_a_restricted_column_of_a_public_table_does_not_reach_a_public_reader_at_coarse(
     workspace, capsys, no_reading
 ):
-    assert _run("pub", "--consumer", "outsider", "--tier", "coarse") == 1
-    assert "consumer_restricted_never_leaves" in _said(capsys)
+    code = _run("pub", "--consumer", "outsider", "--tier", "coarse")
+    assert code == 1
+    said = _said(capsys)
+    assert "consumer_restricted_never_leaves" in said
     assert not list(workspace.glob("*.profile.json"))
-    assert _run("pub", "--consumer", "reader", "--tier", "coarse") == 1
+    code = _run("pub", "--consumer", "reader", "--tier", "coarse")
+    assert code == 1
     assert not list(workspace.glob("*.profile.json"))
 
 
@@ -208,7 +220,8 @@ def test_a_summary_with_no_label_is_refused_to_a_reader_below_what_it_sums(
     monkeypatch.chdir(tmp_path)
     _write(tmp_path, _consumers.with_unlabelled_summary())
     for tier in ("full", "coarse"):
-        assert _run("club", "--consumer", "desk", "--tier", tier) == 1
+        code = _run("club", "--consumer", "desk", "--tier", tier)
+        assert code == 1
         out = _said(capsys)
         assert "consumer_above_clearance" in out and "dues_total" in out
     assert not list(tmp_path.glob("*.profile.json"))

@@ -222,12 +222,14 @@ def test_the_text_names_the_columns_and_gives_the_hint_only_where_one_exists(pla
 def test_validate_notes_it_and_strict_still_passes(tmp_path, capsys, platform, writer):
     path = _write(tmp_path, _contract(platform, writer))
 
-    assert main(["validate", path]) == 0
+    code = main(["validate", path])
+    assert code == 0
     out = _flat(capsys)
     assert "Valid FLUID contract" in out and "Validation Notes:" in out and _warns(platform, out)
     assert "warning(s)" not in out
 
-    assert main(["validate", path, "--strict"]) == 0
+    code = main(["validate", path, "--strict"])
+    assert code == 0
     out = _flat(capsys)
     assert _warns(platform, out) and "treated as errors" not in out
 
@@ -235,7 +237,8 @@ def test_validate_notes_it_and_strict_still_passes(tmp_path, capsys, platform, w
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_validate_json_reports_it_under_notes_and_not_under_warnings(tmp_path, capsys, platform):
     path = _write(tmp_path, _contract(platform, "dbt"))
-    assert main(["validate", path, "--strict", "--format", "json"]) == 0
+    code = main(["validate", path, "--strict", "--format", "json"])
+    assert code == 0
     report = json.loads(capsys.readouterr().out)
     assert report["valid"] is True and report["errors"] == [] and report["warnings"] == []
     assert [n for n in report["notes"] if "policy.privacy.masking" in n] == [_expected(platform)]
@@ -255,9 +258,11 @@ def test_the_validate_stage_of_ship_does_not_fail_on_it(tmp_path, capsys, platfo
 
     path = _write(tmp_path, _contract(platform, "sql"))
     bundle = tmp_path / "bundle.tgz"
-    assert main(["bundle", path, "--format", "tgz", "--out", str(bundle)]) == 0
+    code = main(["bundle", path, "--format", "tgz", "--out", str(bundle)])
+    assert code == 0
     capsys.readouterr()
-    assert main(["validate", str(bundle), "--strict"]) == 0
+    code = main(["validate", str(bundle), "--strict"])
+    assert code == 0
     out = _flat(capsys)
     assert "[info]" in out and _warns(platform, out)
     assert "treated as errors" not in out
@@ -266,30 +271,38 @@ def test_the_validate_stage_of_ship_does_not_fail_on_it(tmp_path, capsys, platfo
 @pytest.mark.parametrize("platform", ["aws", "gcp"])
 def test_a_duckdb_acquisition_writer_is_not_noted_on_aws_and_gcp(tmp_path, capsys, platform):
     path = _write(tmp_path, _contract(platform, "acq"))
-    assert main(["validate", path, "--strict"]) == 0
-    assert "policy.privacy.masking" not in _flat(capsys)
+    code = main(["validate", path, "--strict"])
+    assert code == 0
+    output = _flat(capsys)
+    assert "policy.privacy.masking" not in output
 
 
 def test_a_duckdb_acquisition_writer_is_still_noted_on_snowflake(tmp_path, capsys):
     """No acquisition loader writes a Snowflake table: nothing lands masked rows there."""
     path = _write(tmp_path, _contract("snowflake", "acq"))
-    assert main(["validate", path]) == 0
-    assert _warns("snowflake", _flat(capsys))
+    code = main(["validate", path])
+    assert code == 0
+    output = _flat(capsys)
+    assert _warns("snowflake", output)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_a_dbt_build_beside_an_acquisition_build_is_noted(tmp_path, capsys, platform):
     path = _write(tmp_path, _contract(platform, "acq", "dbt"))
-    assert main(["validate", path]) == 0
-    assert _warns(platform, _flat(capsys))
+    code = main(["validate", path])
+    assert code == 0
+    output = _flat(capsys)
+    assert _warns(platform, output)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("masking", [None, [], {}])
 def test_no_masking_no_note(tmp_path, capsys, platform, masking):
     path = _write(tmp_path, _contract(platform, "dbt", masking=masking))
-    assert main(["validate", path, "--strict"]) == 0
-    assert "policy.privacy.masking" not in _flat(capsys)
+    code = main(["validate", path, "--strict"])
+    assert code == 0
+    output = _flat(capsys)
+    assert "policy.privacy.masking" not in output
 
 
 @pytest.mark.parametrize("platform", ["aws", "gcp"])
@@ -299,8 +312,10 @@ def test_a_build_that_outputs_another_expose_is_not_a_writer(tmp_path, capsys, p
         _build(platform, "acq", outputs=["members"], bid="ingest"),
     ]
     path = _write(tmp_path, _contract(platform, builds=builds))
-    assert main(["validate", path, "--strict"]) == 0
-    assert "policy.privacy.masking" not in _flat(capsys)
+    code = main(["validate", path, "--strict"])
+    assert code == 0
+    output = _flat(capsys)
+    assert "policy.privacy.masking" not in output
 
 
 def test_on_snowflake_a_build_that_outputs_another_expose_is_not_a_writer_either():
@@ -349,8 +364,10 @@ def test_an_expose_that_names_no_cloud_and_no_gcp_target_is_left_alone():
 def test_no_writing_build_is_noted_on_every_cloud(tmp_path, capsys, platform):
     path = _write(tmp_path, _contract(platform))
     assert masking_notes(_contract(platform)) == [_expected(platform, writer=False)]
-    assert main(["validate", path, "--strict"]) == 0
-    assert _warns(platform, _flat(capsys), writer=False)
+    code = main(["validate", path, "--strict"])
+    assert code == 0
+    output = _flat(capsys)
+    assert _warns(platform, output, writer=False)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -390,8 +407,10 @@ def test_no_writing_build_and_no_masking_is_not_noted(platform):
 def test_plan_prints_the_note_and_still_writes_the_plan(tmp_path, capsys, platform, writer):
     path = _write(tmp_path, _contract(platform, writer))
     out = tmp_path / "plan.json"
-    assert main(["plan", path, "--out", str(out)]) == 0
-    assert f"Note: {_expected(platform)}" in _flat(capsys)
+    code = main(["plan", path, "--out", str(out)])
+    assert code == 0
+    output = _flat(capsys)
+    assert f"Note: {_expected(platform)}" in output
     assert json.loads(out.read_text(encoding="utf-8"))["actions"]
 
 
@@ -401,13 +420,17 @@ def test_the_note_does_not_change_the_plan_bytes(tmp_path, capsys, monkeypatch, 
 
     path = _write(tmp_path, _contract(platform, "dbt"))
     with_warning = tmp_path / "with.json"
-    assert main(["plan", path, "--out", str(with_warning)]) == 0
-    assert _warns(platform, _flat(capsys))
+    code = main(["plan", path, "--out", str(with_warning)])
+    assert code == 0
+    output = _flat(capsys)
+    assert _warns(platform, output)
 
     monkeypatch.setattr(plan_cmd, "_warn_unapplied_masking", lambda contract: None)
     without_warning = tmp_path / "without.json"
-    assert main(["plan", path, "--out", str(without_warning)]) == 0
-    assert not _warns(platform, _flat(capsys))
+    code = main(["plan", path, "--out", str(without_warning)])
+    assert code == 0
+    output = _flat(capsys)
+    assert not _warns(platform, output)
 
     # ``generated_at`` is the plan's clock; the digests do not cover it.
     plans = [json.loads(p.read_text(encoding="utf-8")) for p in (with_warning, without_warning)]
@@ -421,8 +444,10 @@ def test_the_note_does_not_change_the_plan_bytes(tmp_path, capsys, monkeypatch, 
 @pytest.mark.parametrize("platform", ["aws", "gcp"])
 def test_plan_is_quiet_for_an_acquisition_writer(tmp_path, capsys, platform):
     path = _write(tmp_path, _contract(platform, "acq"))
-    assert main(["plan", path, "--out", str(tmp_path / "plan.json")]) == 0
-    assert "policy.privacy.masking" not in _flat(capsys)
+    code = main(["plan", path, "--out", str(tmp_path / "plan.json")])
+    assert code == 0
+    output = _flat(capsys)
+    assert "policy.privacy.masking" not in output
 
 
 # ── generate iac: the module is not changed by the warning ────────────────

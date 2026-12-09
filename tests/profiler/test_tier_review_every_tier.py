@@ -18,8 +18,7 @@ from fractions import Fraction
 import pytest
 import yaml
 
-from fluid_build.cli import main
-from fluid_build.profiler import document, review, sources
+from fluid_build.profiler import document, review
 from tests.profiler import _gym
 from tests.profiler.test_tier_distorted import contract, resolve, rows, secret  # noqa: F401
 
@@ -46,7 +45,8 @@ def _distances(path):
 
 
 def test_a_coarse_profile_writes_a_review_file_beside_it(workspace):
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 0
     path = workspace / "p.inside-review.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     body, found = _distances(path)
@@ -58,7 +58,8 @@ def test_a_coarse_profile_writes_a_review_file_beside_it(workspace):
 
 
 def test_coarse_counts_rounded_and_bins_merged_have_a_distance(workspace):
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 0
     _, found = _distances(workspace / "p.inside-review.json")
     profile = json.loads((workspace / "p.json").read_text())
     columns = profile["tables"]["dues"]["columns"]
@@ -71,7 +72,8 @@ def test_coarse_counts_rounded_and_bins_merged_have_a_distance(workspace):
 
 
 def test_a_statistic_the_coarse_profile_withholds_is_not_in_the_review_file(workspace):
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 0
     _, found = _distances(workspace / "p.inside-review.json")
     profile = json.loads((workspace / "p.json").read_text())
     withheld = [
@@ -85,9 +87,11 @@ def test_a_statistic_the_coarse_profile_withholds_is_not_in_the_review_file(work
 
 
 def test_a_full_profile_writes_no_review_file_unless_review_out_is_given(workspace):
-    assert _run("--tier", "full", "--out", "p.json") == 0
+    code = _run("--tier", "full", "--out", "p.json")
+    assert code == 0
     assert not list(workspace.glob("*.inside-review.json"))
-    assert _run("--tier", "full", "--out", "q.json", "--review-out", "mine.inside-review.json") == 0
+    code = _run("--tier", "full", "--out", "q.json", "--review-out", "mine.inside-review.json")
+    assert code == 0
     body, found = _distances(workspace / "mine.inside-review.json")
     assert body["insideOnly"] is True
     assert body["profileDigest"] == document.digest_of((workspace / "q.json").read_bytes())
@@ -99,26 +103,32 @@ def test_a_full_profile_writes_no_review_file_unless_review_out_is_given(workspa
 
 @pytest.mark.parametrize("tier", ["coarse", "distorted", "coarse,distorted"])
 def test_review_out_goes_where_it_says_on_every_tier(workspace, tier):
-    assert _run("--tier", tier, "--out", "p.json", "--review-out", "mine.inside-review.json") == 0
+    code = _run("--tier", tier, "--out", "p.json", "--review-out", "mine.inside-review.json")
+    assert code == 0
     assert (workspace / "mine.inside-review.json").is_file()
     assert not (workspace / "p.inside-review.json").exists()
 
 
 def test_a_review_out_without_a_tier_is_refused_before_reading_by_name(workspace, reads, capsys):
-    assert _run("--out", "p.json", "--review-out", "r.inside-review.json") == 1
-    assert "profile_review_needs_tier" in " ".join(capsys.readouterr().out.split())
+    code = _run("--out", "p.json", "--review-out", "r.inside-review.json")
+    assert code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert "profile_review_needs_tier" in said
     assert reads == []
     assert not (workspace / "p.json").exists()
 
 
 def test_no_tier_and_no_review_out_writes_no_review_file(workspace):
-    assert _run("--out", "p.json") == 0
+    code = _run("--out", "p.json")
+    assert code == 0
     assert not list(workspace.glob("*.inside-review.json"))
 
 
 def test_a_coarse_review_path_is_checked_before_reading(workspace, reads, capsys):
-    assert _run("--tier", "coarse", "--out", "p.json", "--review-out", "r.txt") == 1
-    assert "profile_review_name" in " ".join(capsys.readouterr().out.split())
+    code = _run("--tier", "coarse", "--out", "p.json", "--review-out", "r.txt")
+    assert code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert "profile_review_name" in said
     assert reads == []
 
 
@@ -126,13 +136,15 @@ def test_a_coarse_refusal_is_still_before_any_read(workspace, reads, capsys):
     built = contract()
     built["exposes"][0]["contract"]["schema"][2]["type"] = "enum('other', 'a')"
     (workspace / "contract.fluid.yaml").write_text(yaml.safe_dump(built), encoding="utf-8")
-    assert _run("--tier", "coarse", "--out", "p.json") == 1
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 1
     assert reads == []
     assert not list(workspace.glob("*.inside-review.json"))
 
 
 def test_a_distorted_review_keeps_its_content(workspace):
-    assert _run("--tier", "distorted", "--out", "p.json") == 0
+    code = _run("--tier", "distorted", "--out", "p.json")
+    assert code == 0
     body, found = _distances(workspace / "p.inside-review.json")
     assert found
     assert any(at.startswith("/tables/dues/columns/amount/") for at in found)
@@ -140,7 +152,8 @@ def test_a_distorted_review_keeps_its_content(workspace):
 
 
 def test_both_tiers_list_the_counts_of_a_column_and_the_distortion_of_a_scaled_one(workspace):
-    assert _run("--tier", "coarse,distorted", "--out", "p.json") == 0
+    code = _run("--tier", "coarse,distorted", "--out", "p.json")
+    assert code == 0
     _, found = _distances(workspace / "p.inside-review.json")
     assert CLUB in found
     assert any(at.startswith("/tables/dues/columns/amount/") for at in found)
@@ -151,7 +164,8 @@ def test_both_tiers_list_the_counts_of_a_column_and_the_distortion_of_a_scaled_o
 
 @pytest.mark.parametrize("tier", ["coarse", "distorted", "coarse,distorted"])
 def test_no_released_byte_holds_a_distance_or_the_reviews_digest(workspace, tier):
-    assert _run("--tier", tier, "--out", "p.json") == 0
+    code = _run("--tier", tier, "--out", "p.json")
+    assert code == 0
     profile = (workspace / "p.json").read_text()
     review_text = (workspace / "p.inside-review.json").read_text()
     body, found = _distances(workspace / "p.inside-review.json")
@@ -167,7 +181,8 @@ def test_a_bundle_of_the_profiles_directory_leaves_the_review_file_out_or_refuse
     from fluid_build.forge.core.bundle import write_tgz
     from fluid_build.util.inside_only import InsideOnlyRefused
 
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 0
     path = workspace / "p.inside-review.json"
     with pytest.raises(InsideOnlyRefused):
         write_tgz(workspace / "a.tgz", {"x/p.inside-review.json": path.read_bytes()})
@@ -179,7 +194,8 @@ def test_a_bundle_of_the_profiles_directory_leaves_the_review_file_out_or_refuse
 def test_a_sealed_archive_and_a_release_copy_refuse_a_written_review_file(workspace):
     from fluid_build.cli import _release_archive, _ship_release
 
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 0
     written = workspace / "p.inside-review.json"
     release = workspace / "release"
     release.mkdir()
@@ -273,7 +289,8 @@ def test_a_distorted_profile_measures_its_counts_exactly_as_every_other_tier_doe
     count = "/tables/dues/columns/amount/metrics/count"
     found = {}
     for tier in ("coarse", "distorted", "coarse,distorted"):
-        assert _run("--tier", tier, "--out", f"{tier[:3]}.json") == 0
+        code = _run("--tier", tier, "--out", f"{tier[:3]}.json")
+        assert code == 0
         _, found[tier] = _distances(workspace / f"{tier[:3]}.inside-review.json")
     assert Fraction(found["coarse"][count]) > 0
     assert Fraction(found["distorted"][count]) > 0
@@ -283,7 +300,8 @@ def test_a_distorted_profile_measures_its_counts_exactly_as_every_other_tier_doe
 @pytest.mark.parametrize("tier", ["coarse", "distorted", "coarse,distorted"])
 def test_every_tier_lists_each_released_sensitive_statistic(workspace, tier):
     _gym.write(workspace, rows(1203))
-    assert _run("--tier", tier, "--out", "p.json") == 0
+    code = _run("--tier", tier, "--out", "p.json")
+    assert code == 0
     _, found = _distances(workspace / "p.inside-review.json")
     released = json.loads((workspace / "p.json").read_text())
     listed = []

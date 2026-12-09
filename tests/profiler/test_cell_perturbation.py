@@ -2441,7 +2441,8 @@ def test_a_twin_whose_schema_is_not_a_list_crashes_nothing(tmp_path):
     assert _twin_errors(_validated(built)) == []
     assert any("schema" in each for each in _validated(built))
     path = write(tmp_path, dues())
-    assert _profile_alone(built, EXPOSE, path, tmp_path).document
+    profiled = _profile_alone(built, EXPOSE, path, tmp_path)
+    assert profiled.document
     # the treatment of such an expose is one no other expose shares
     one = perturbed._treatment_of(built, built["exposes"][1], RULE)
     again = perturbed._treatment_of(built, built["exposes"][1], RULE)
@@ -2956,7 +2957,8 @@ def test_a_run_is_refused_only_for_the_groups_of_sources_it_profiles(tmp_path):
         perturbed.check_contract(built)
     path = write(tmp_path, dues())
     # the group the contract holds unalike is not one this run profiles: it reads the other
-    assert _profile_alone(built, EXPOSE, path, tmp_path).document
+    profiled = _profile_alone(built, EXPOSE, path, tmp_path)
+    assert profiled.document
     with pytest.raises(ProfileError) as caught:
         _profile_alone(built, "b_one", path, tmp_path)
     assert caught.value.event == "profile_perturbation_invalid"
@@ -3033,7 +3035,8 @@ def test_an_expose_without_a_usable_id_is_not_part_of_any_group(tmp_path):
     perturbed.check_contract(built)
     assert _twin_errors(_validated(built)) == []
     path = write(tmp_path, dues())
-    assert _profile_alone(built, EXPOSE, path, tmp_path).document
+    profiled = _profile_alone(built, EXPOSE, path, tmp_path)
+    assert profiled.document
 
 
 def test_an_expose_whose_sensitive_columns_cannot_be_read_is_held_unreadable(monkeypatch):
@@ -3518,7 +3521,8 @@ def test_a_contributor_that_cannot_be_encoded_falls_back_with_a_reason_and_no_va
 def test_a_group_that_cannot_be_encoded_does_not_stop_the_profile(tmp_path):
     rows = dues()
     rows[3] = {**rows[3], "region": "ha\udc00rbor"}
-    assert profile(tmp_path, rows, bundle=False).document
+    profiled = profile(tmp_path, rows, bundle=False)
+    assert profiled.document
 
 
 # -- the type of a sensitive column is read by the parser the contract's expressions use ------------
