@@ -698,13 +698,13 @@ def test_means_are_written_from_the_released_sum_and_no_measured_figure_appears(
     for region in DOMINATED:
         figures = {str(measured_sx(rows, region)), str(measured_sum(rows, region).__float__())}
         assert not figures & seen
-        assert f"{measured_sum(rows, region):.2f}" not in seen
+        assert f"{float(measured_sum(rows, region)):.2f}" not in seen
         assert str(plain_text(measured_sum(rows, region))) not in seen
     assert str(plain_text(measured_sum(rows))) not in seen
 
 
 def plain_text(value: Fraction) -> str:
-    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    text = f"{float(value):.2f}".rstrip("0").rstrip(".")
     return text
 
 
