@@ -1206,6 +1206,10 @@ def _run_contract_rules(
         # data is a note (the contract is right as written when its SQL treats the column).
         try:
             from fluid_build.iac.iceberg_validation import local_masking_findings
+            from fluid_build.providers.local.planner import (
+                LOCAL_MASKING_ERROR_FIX,
+                LOCAL_MASKING_NOTE_FIX,
+            )
 
             mask_errors, mask_notes = local_masking_findings(contract)
             _add_findings(
@@ -1213,9 +1217,16 @@ def _run_contract_rules(
                 contract,
                 "contract_privacy",
                 mask_errors,
-                (),
-                mask_notes,
                 anchor="exposes",
+                fix=LOCAL_MASKING_ERROR_FIX,
+            )
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_privacy",
+                notes=mask_notes,
+                anchor="exposes",
+                fix=LOCAL_MASKING_NOTE_FIX,
             )
         except Exception as exc:  # noqa: BLE001 (reported, never swallowed)
             validation_result.add_error(
@@ -1537,6 +1548,8 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
             warnings,
             [],
             anchor="exposes",
+            fix="Name the family in params.family, so the rule keeps its parameters when the "
+            "contract is edited.",
         )
 
 
@@ -1567,7 +1580,15 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
             )
     if notes:
         _add_findings(
-            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            [],
+            [],
+            notes,
+            anchor="exposes",
+            fix="Set a contributorKey and a wider band on scale and shift rules, or use another "
+            "strategy for a column that analysis of the released data could expose.",
         )
 
 
@@ -1609,7 +1630,14 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
                 )
     if notes:
         _add_findings(
-            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            [],
+            [],
+            notes,
+            anchor="exposes",
+            fix="Declare at least three levels for the column, or use another strategy for it.",
         )
 
 
@@ -1650,7 +1678,15 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
                 errors.append(str(exc))
     if errors:
         _add_findings(
-            validation_result, contract, "contract_privacy", errors, [], [], anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            errors,
+            [],
+            [],
+            anchor="exposes",
+            fix="Change the rule's params to what the message names (the band, a bound, the "
+            "family or the secret source).",
         )
 
 
@@ -1691,6 +1727,9 @@ def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict
             [],
             [],
             anchor="exposes",
+            fix="Change the setting the message names (contributorKey, groupBy, basePercent, "
+            "the secret source, or the column's type and scale), or give every expose over the "
+            "same binding that declares the column the same treatment.",
         )
 
 
@@ -2533,8 +2572,12 @@ def _add_findings(
     notes: Sequence[str] = (),
     *,
     anchor: str = "",
+    fix: str = "",
 ) -> None:
     """Record a check's messages, each tagged with the check (``event``) and its pointer.
+
+    ``fix`` is the advice for every message of the call; without it an issue takes the
+    catalog's fix for its ``event``.
 
     The pointer is the place the message names (``exposes[orders] ...`` is
     ``/exposes/0``), else ``anchor``, the top-level block the check reads, when the
@@ -2546,15 +2589,24 @@ def _add_findings(
     default = _anchor(contract, anchor) if anchor else ""
     for msg in errors:
         validation_result.add_error(
-            msg, event=event, pointer=message_pointer(msg, contract, default)
+            msg,
+            event=event,
+            pointer=message_pointer(msg, contract, default),
+            fix=fix or None,
         )
     for msg in warnings:
         validation_result.add_warning(
-            msg, event=event, pointer=message_pointer(msg, contract, default)
+            msg,
+            event=event,
+            pointer=message_pointer(msg, contract, default),
+            fix=fix or None,
         )
     for msg in notes:
         validation_result.add_note(
-            msg, event=event, pointer=message_pointer(msg, contract, default)
+            msg,
+            event=event,
+            pointer=message_pointer(msg, contract, default),
+            fix=fix or None,
         )
 
 

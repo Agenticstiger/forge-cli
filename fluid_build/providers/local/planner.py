@@ -1350,6 +1350,13 @@ _MASKING_FIX_LAND = (
     "land the expose with an acquisition build on DuckDB, which masks at landing "
     "(fluid apply --mode amend-and-build)"
 )
+#: The fix of the refusal of a rule the local apply cannot check, and of the same finding in
+#: ``fluid validate``.
+LOCAL_MASKING_ERROR_FIX = (
+    f"{_MASKING_FIX_LAND[0].upper()}{_MASKING_FIX_LAND[1:]}, or remove the rule."
+)
+#: The fix of the note ``fluid validate`` gives for a rule the apply checks against the data.
+LOCAL_MASKING_NOTE_FIX = f"Treat the column in the build's SQL, or {_MASKING_FIX_LAND}."
 
 
 @dataclass(frozen=True)
@@ -1525,7 +1532,7 @@ def local_masking_plan_error(found: Sequence[LocalMasking]) -> LocalPlanError:
             "scale, shift, permute or k_anonymity rule leaves no value shape, so the default "
             "local apply does not apply that masking and cannot show it was applied."
         ),
-        fix=f"{_MASKING_FIX_LAND[0].upper()}{_MASKING_FIX_LAND[1:]}, or remove the rule.",
+        fix=LOCAL_MASKING_ERROR_FIX,
         doc=doc_url(),
         extras={"exposeIds": [item.expose_id for item in found], "columns": columns},
     )

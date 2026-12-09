@@ -387,6 +387,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expose; any other strategy is a note in `fluid validate` (which `--strict` does not count) and
   `fluid plan` that says what the apply will check. An acquisition build on DuckDB, which masks at
   landing, `--mode amend-and-build` and exposes on another platform are unchanged.
+- **`fluid validate --format json` gives masking and perturbation findings their own `fix`.** The
+  local masking findings, the checks of `scale`, `shift` and `permute` rules, and the perturbation
+  refusals each carried the privacy block's advice about `maxRho` and the columns the block lists.
+  Each now says what to change for that finding; the privacy block's own check keeps its advice.
 
 - **The masking refusals of the SQL landing paths are worded as one.** `MaskingNotAppliedError`
   keeps its code and its meaning, and its fix names what works for that path: an acquisition build
