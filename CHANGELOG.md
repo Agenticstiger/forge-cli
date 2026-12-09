@@ -391,6 +391,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `local` and `profile` extras name `pytz`.** DuckDB 1.5 returns a timezone-aware value
+  (`now()`, a `TIMESTAMPTZ` column) through it, and pandas 3 no longer installs it.
 - **A refused local Iceberg binding says what the publish lacks.** Each refusal opens with what is
   missing for the publish, a catalogue that asks for credentials gets a fix line, and the
   unknown-commit refusal reads as two sentences. `fluid verify` names the table of a local Iceberg
@@ -412,7 +414,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `validate --format json` and `--format sarif`, `doctor --contract` and the bundle validation
     report (`runtime/validate-report.json`, which `fluid ship` writes). `fluid verify` names an
     output path as declared (`://` stays `://`). `fluid mcp output-port` masks the platform, table
-    reference and expose id that `list`, `doctor` and `serve` print.
+    reference and expose id that `list`, `doctor` and `serve` print. A `$ref` refusal names its
+    pointer with the keys masked, and `fluid status` masks the product id and name.
+    `fluid verify --out` and `fluid odcs validate --report` write their reports masked, and the MCP
+    output port records the expose id masked in its audit events and span attributes. `fluid docs`
+    masks only the password of a URL in the published catalog and keeps descriptions as written. An
+    id or a name reads the same in every field of a report, while a credential shape under an id or
+    name field is still masked.
   - **Upgrade note.** These reports mask as the console does. That includes its `key: value` rule,
     so a message such as `Field token: type mismatch` shows `***REDACTED***` after the colon. Ids,
     versions and rule ids that are plain identifiers stay as written.
@@ -427,8 +435,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Run `realpath` on it to see where a symlink points.
 - **A path a contract declares is confined as the file system resolves it.** A `consumes[]` input,
   an output, a landing or an acquisition source must resolve inside the allowed directories both
-  with `..` collapsed in its text and as it is written. A path with `..` after a wildcard is
-  refused.
+  with `..` collapsed in its text and as it is written, and the grant DuckDB receives is the real
+  path of the path as written. A path with `..` after a wildcard is refused from the declared text
+  alone, and a declared text that cannot be read as a path (an unknown `~user`, a NUL character, a
+  name too long for the file system) is refused with the same sandbox error.
+- **A path named in contract SQL is confined as the file system resolves it.** A string in the SQL
+  of the local provider's SQL action, of contract tests and of quality rules that names a file in a
+  granted folder is checked with every link followed, whether or not the file exists yet. The
+  refusal names the string and the allowed folders, and reads the same whether or not a link's
+  target exists.
 - **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
   extras and the verify image take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
   `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
