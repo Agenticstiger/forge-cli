@@ -1209,10 +1209,10 @@ def test_a_wildcard_directory_grants_nothing_beside_it(tmp_path, monkeypatch):
         con.close()
     # A wildcard-named directory read literally is still resolved before it is confined.
     (project / "[l]").symlink_to(tmp_path)
-    escapes = ("../secret.csv", "../*.csv", "../p x/f.csv", "[l]/secret.csv")
-    for escape in escapes:
+    refused_paths = ("../secret.csv", "../*.csv", "../p x/f.csv", "[l]/secret.csv")
+    for declared in refused_paths:
         with pytest.raises(DuckDBSandboxError, match="outside the directories"):
-            DuckDBAllowlist.none().with_declared(escape, within=[project], base=project)
+            DuckDBAllowlist.none().with_declared(declared, within=[project], base=project)
     with pytest.raises(DuckDBSandboxError, match=r"'\.\.' after a wildcard"):
         DuckDBAllowlist.none().with_declared("*/../../secret.csv", within=[project], base=project)
 

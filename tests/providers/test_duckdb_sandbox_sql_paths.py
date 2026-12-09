@@ -65,7 +65,7 @@ def _connect(work: Path):
 
 
 def _copy(target: str) -> str:
-    return f"COPY (SELECT 'planted' AS a) TO '{target}' (HEADER false)"
+    return f"COPY (SELECT 'payload' AS a) TO '{target}' (HEADER false)"
 
 
 def test_copy_through_a_dangling_link_is_refused(tree):
@@ -96,10 +96,10 @@ def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
     con = _connect(tree["work"])
     try:
         with pytest.raises((DuckDBSandboxError, duckdb.Error)):
-            query_relation(con, _copy(f"{tree['work']}/data/dirlink/../planted.csv"))
+            query_relation(con, _copy(f"{tree['work']}/data/dirlink/../written.csv"))
     finally:
         con.close()
-    assert not (tree["away"] / "planted.csv").exists()
+    assert not (tree["away"] / "written.csv").exists()
 
 
 def test_a_dangling_link_that_stays_inside_still_takes_a_write(tree):
@@ -108,7 +108,7 @@ def test_a_dangling_link_that_stays_inside_still_takes_a_write(tree):
         query_relation(con, _copy(f"{tree['work']}/data/inlink.csv"))
     finally:
         con.close()
-    assert (tree["work"] / "other" / "inside.csv").read_text().strip() == "planted"
+    assert (tree["work"] / "other" / "inside.csv").read_text().strip() == "payload"
 
 
 def test_a_link_to_a_file_inside_still_reads_and_writes(tree):
@@ -119,7 +119,7 @@ def test_a_link_to_a_file_inside_still_reads_and_writes(tree):
         query_relation(con, _copy(f"{tree['work']}/data/okfile.csv"))
     finally:
         con.close()
-    assert (tree["work"] / "data" / "okfile.csv").read_text().strip() == "planted"
+    assert (tree["work"] / "data" / "okfile.csv").read_text().strip() == "payload"
 
 
 def test_a_folder_link_to_an_existing_folder_elsewhere_is_refused(tree):
@@ -286,7 +286,7 @@ def test_an_existing_file_with_a_bare_name_inside_the_roots_still_reads_and_writ
         query_relation(con, _copy("out"))
     finally:
         con.close()
-    assert (tree["work"] / "out").read_text().strip() == "planted"
+    assert (tree["work"] / "out").read_text().strip() == "payload"
 
 
 def test_100000_bare_names_are_cheap(tree):
