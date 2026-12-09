@@ -373,7 +373,11 @@ class DuckDBAllowlist:
         its first wildcard, which must resolve inside those roots: everything
         in it is declarable already, and DuckDB refuses a matched symlink that
         leads out of it. A relative path is resolved against ``base``, else
-        the working directory, which is where DuckDB opens it.
+        the working directory, which is where DuckDB opens it. The grant is the
+        ``realpath`` of the path as written (a glob: of the directory above its
+        first wildcard), which is where DuckDB opens it. Text that cannot be
+        read as a path (an unknown ``~user``, a NUL character, a name too long
+        for the file system) raises :class:`DuckDBSandboxError`.
         A URL is granted as :meth:`with_locations` grants it.
         """
         roots = _confinement_roots(within)
@@ -385,9 +389,15 @@ class DuckDBAllowlist:
             if is_remote_location(raw):
                 out = out.with_locations(raw)
                 continue
-            _refuse_dot_dot_after_wildcard(raw)
-            out = out._with_local(_absolute(raw, base), roots=roots, declared=raw)
-            _confine_as_opened(_as_written(raw, base), roots, raw)
+            with _readable_as_a_path(raw):
+                _refuse_dot_dot_after_wildcard(raw)
+                written = _as_written(raw, base)
+                # Both the lexical path and the one the file system opens must be inside.
+                _confine(_local_glob_prefix(os.path.normpath(written))[0], roots, raw)
+                _confine_as_opened(written, roots, raw)
+                # The grant is where the path opens as written: a link followed by ``..``
+                # goes up from where the link leads, not from the link's name.
+                out = out._with_local(written, roots=roots, declared=raw)
         return out
 
     def _with_local(
@@ -397,6 +407,7 @@ class DuckDBAllowlist:
         prefix, globbed = _local_glob_prefix(path)
         if roots is not None:
             _confine(prefix, roots, declared)
+            prefix = os.path.realpath(prefix)
         if globbed or Path(prefix).is_dir():
             # A glob grants the directory above its first wildcard, not the
             # files a listing finds now: DuckDB's own expansion includes
@@ -446,6 +457,27 @@ def _as_written(raw: str, base: Optional[PathLike]) -> str:
     if not path.is_absolute():
         path = Path(base if base is not None else os.getcwd()) / path
     return str(path)
+
+
+def _unreadable_declaration(declared: str) -> DuckDBSandboxError:
+    shown = declared if len(declared) <= 200 else declared[:200] + "..."
+    return _sandbox_error(
+        what=f"The contract declares {shown!r}, which cannot be read as a path",
+        why="The text names no file the engine can open (an unknown user after '~', a NUL "
+        "character, or a name too long for the file system).",
+        fix="Declare a path the file system can open.",
+    )
+
+
+@contextlib.contextmanager
+def _readable_as_a_path(declared: str) -> Iterator[None]:
+    """Turn what the file system or ``~`` expansion raises for ``declared`` into one refusal."""
+    try:
+        yield
+    except DuckDBSandboxError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        raise _unreadable_declaration(declared) from None
 
 
 def _absolute(raw: str, base: Optional[PathLike]) -> str:
@@ -624,15 +656,23 @@ def confine_declared(
     :meth:`DuckDBAllowlist.with_declared` confines (``within`` plus
     ``FLUID_DUCKDB_ALLOWED_DIRS``); a relative ``location`` is resolved against
     ``base``, else the working directory. Open the returned path, the one that
-    was checked.
+    was checked: the ``realpath`` of the path as written, which is where the file system
+    opens it.
     """
     raw = os.fspath(location)
-    _refuse_dot_dot_after_wildcard(raw)
-    absolute = _absolute(raw, base)
+    with _readable_as_a_path(raw):
+        _refuse_dot_dot_after_wildcard(raw)
+        written = _as_written(raw, base)
     roots = _confinement_roots(within)
-    _confine(absolute, roots, raw)
-    _confine_as_opened(_as_written(raw, base), roots, raw)
-    return os.path.realpath(absolute)
+    with _readable_as_a_path(raw):
+        _confine(os.path.normpath(written), roots, raw)
+        _confine_as_opened(written, roots, raw)
+        real = os.path.realpath(written)
+        try:
+            os.lstat(real)
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # a path that is not there yet is a path
+        return real
 
 
 #: The longest string taken for a path (``PATH_MAX``); a longer one is text.

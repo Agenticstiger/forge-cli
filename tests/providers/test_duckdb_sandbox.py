@@ -950,12 +950,40 @@ def test_a_declared_path_is_confined_where_it_opens(tmp_path, declared):
 
 
 def test_a_dot_dot_that_stays_inside_is_still_declared(tmp_path):
+    """The grant and the returned path are where the path opens as written: a link followed
+    by ``..`` goes up from where the link leads, so ``alias/../b.csv`` is ``data/b.csv``."""
     root = tmp_path / "ws"
     (root / "data" / "sub").mkdir(parents=True)
     (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
     (root / "alias").symlink_to(root / "data" / "sub")
     for declared in ("data/sub/../b.csv", "alias/../b.csv", "data/./sub/../*.csv"):
+        allow = DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+        con = secure_duckdb_connect(allow=allow)
+        try:
+            rows = con.execute(f"SELECT * FROM read_csv('{root}/{declared}')").fetchall()
+        finally:
+            con.close()
+        assert rows == [(1,)], declared
+    returned = sandbox.confine_declared("alias/../x.db", within=[root], base=root)
+    assert returned == os.path.realpath(root / "alias" / ".." / "x.db")
+    assert returned == str(root.resolve() / "data" / "x.db")
+
+
+@pytest.mark.parametrize(
+    "declared",
+    ["~fluid_no_such_user/x.csv", "a\x00b.csv", ("n" * 300) + "/x.csv"],
+    ids=["unknown_user", "nul_byte", "long_component"],
+)
+def test_a_declared_text_that_cannot_be_read_as_a_path_is_one_refusal(tmp_path, declared):
+    root = tmp_path / "ws"
+    root.mkdir()
+    with pytest.raises(DuckDBSandboxError, match="cannot be read as a path") as refused:
         DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+    with pytest.raises(DuckDBSandboxError, match="cannot be read as a path"):
+        sandbox.confine_declared(declared, within=[root], base=root)
+    assert repr(declared[:200])[1:-1] in refused.value.what
+    if len(declared) > 200:
+        assert repr(declared[:201])[1:-1] not in refused.value.what
 
 
 def test_a_workspace_reached_through_a_linked_parent_is_not_refused(tmp_path):
@@ -975,6 +1003,33 @@ def test_a_workspace_reached_through_a_linked_parent_is_not_refused(tmp_path):
         ):
             DuckDBAllowlist.none().with_declared(str(declared), within=[root], base=root)
             sandbox.confine_declared(str(declared), within=[root], base=root)
+
+
+def test_a_workspace_that_is_a_link_or_sits_below_one_still_reads_its_files(tmp_path):
+    """A parent folder that is a link (``/tmp`` on macOS) or the workspace folder itself being
+    a link both read their own files through a sandboxed connection; a link followed by
+    ``..`` that leads elsewhere stays refused."""
+    real = tmp_path / "real"
+    (real / "ws" / "data").mkdir(parents=True)
+    (real / "ws" / "data" / "b.csv").write_text("a\n7\n", encoding="utf-8")
+    outside = tmp_path / "elsewhere"
+    (outside / "child").mkdir(parents=True)
+    (outside / "probe.csv").write_text("a\n99\n", encoding="utf-8")
+    (real / "ws" / "data" / "link").symlink_to(outside / "child", target_is_directory=True)
+    (tmp_path / "parent_link").symlink_to(real, target_is_directory=True)
+    (tmp_path / "ws_link").symlink_to(real / "ws", target_is_directory=True)
+
+    for root in (tmp_path / "parent_link" / "ws", tmp_path / "ws_link"):
+        allow = DuckDBAllowlist.none().with_declared("data/b.csv", within=[root], base=root)
+        con = secure_duckdb_connect(allow=allow)
+        try:
+            assert con.execute(f"SELECT * FROM read_csv('{root}/data/b.csv')").fetchall() == [(7,)]
+            with pytest.raises(duckdb.PermissionException):
+                con.execute(f"SELECT * FROM read_csv('{root}/data/link/../probe.csv')").fetchall()
+        finally:
+            con.close()
+        with pytest.raises(DuckDBSandboxError, match="outside the directories"):
+            DuckDBAllowlist.none().with_declared("data/link/../probe.csv", within=[root], base=root)
 
 
 def test_a_dot_dot_after_a_wildcard_is_refused(tmp_path):

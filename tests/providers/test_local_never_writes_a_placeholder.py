@@ -229,3 +229,19 @@ def test_a_plan_of_ops_the_provider_does_not_run_skips_a_build_with_no_sql(proje
     assert (result["applied"], result["failed"]) == (0, 0)
     assert all(r.get("skipped") for r in result["results"])
     assert _files(project) == []
+
+
+def test_a_declared_output_that_cannot_be_read_as_a_path_fails_with_the_refusal(
+    project: Path,
+) -> None:
+    provider = LocalProvider(project="t", region="local", anchor_dir=project)
+    result = provider.apply(
+        actions=[
+            {"op": "execute_sql", "sql": "SELECT 1 AS a", "output_table": "t1"},
+            {"op": "materialize", "path": "out/a\x00b.csv", "source_table": "t1"},
+        ]
+    )
+    assert result["failed"] >= 1
+    assert "cannot be read as a path" in result["results"][-1]["error"]
+    assert "Traceback" not in result["results"][-1]["error"]
+    assert _files(project) == []
