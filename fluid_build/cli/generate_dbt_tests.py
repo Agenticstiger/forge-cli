@@ -436,7 +436,7 @@ def _require_a_macro_inside(project: Path, macro: Path) -> None:
 
     ``macro-paths`` is a relative name inside the project, but a folder on the way can be
     a link, and the file is written where the link leads: that place, not the name, must be
-    inside the project. A ``--macros-dir`` the user passes is theirs and is not checked.
+    inside the project. A ``--macros-dir`` the user passes is used as given.
     """
     root = os.path.realpath(project.parent)
     if os.path.commonpath([root, os.path.realpath(macro)]) == root:

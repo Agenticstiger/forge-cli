@@ -150,9 +150,9 @@ def test_the_refusal_is_the_same_whether_or_not_the_target_exists(tree):
     assert "nothere" not in str(missing.value).replace("dangl", "")
 
 
-def test_a_path_beyond_every_granted_folder_is_left_to_duckdb(tree):
+def test_a_url_and_a_path_beyond_the_granted_folders_pass_the_check(tree):
     allow = DuckDBAllowlist.none().with_dirs(tree["work"])
-    # Neither is looked at: not under a folder this grants, and a URL.
+    # None of these raises: a path not under a folder this grants, and a URL.
     confine_sql_paths("SELECT * FROM read_csv('/etc/hosts')", allow)
     confine_sql_paths("SELECT * FROM read_csv('s3://garden/beds.csv')", allow)
     confine_sql_paths(f"SELECT * FROM read_csv('{tree['away']}/sub/f.csv')", allow)

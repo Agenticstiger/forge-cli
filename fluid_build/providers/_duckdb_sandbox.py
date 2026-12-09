@@ -795,8 +795,7 @@ def confine_sql_paths(
     Every string in ``sql`` that names a path lying lexically inside a directory ``allow``
     grants whole (a relative path is taken from ``base``, else the working directory, where
     DuckDB opens it) must resolve inside those directories or a path granted singly. A string
-    that is not inside a granted directory is left to DuckDB, and nothing beyond is looked
-    at. A URL is skipped.
+    that is not inside a granted directory, and a URL, raises nothing here.
 
     Raises :class:`DuckDBSandboxError`, naming the string and the directories, the same
     whether or not the link's target exists. The strings read are the single-quoted
