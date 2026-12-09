@@ -1191,7 +1191,8 @@ def _verify_local_file(
     # As declared, for an object and for any other URL: ``Path`` folds ``://`` into ``:/``,
     # which no mask reads as a URL, so a password in it would print.
     shown = file_path_str if remote or "://" in file_path_str else str(file_path)
-    problem = None if remote else _output_file_problem(file_path, shown)
+    within = [] if remote else _declaration_roots(anchor_dir)
+    problem = None if remote else _output_problem(file_path_str, file_path, shown, within)
     if problem is not None:
         return {**problem, "path": shown}
 
@@ -1210,6 +1211,7 @@ def _verify_local_file(
             actual_fmt=actual_fmt,
             region=loc.get("region"),
             expose_config=expose_config,
+            within=within,
         )
     except Exception as exc:
         return {
@@ -1255,6 +1257,48 @@ def _verify_local_file(
     }
 
 
+def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
+    """Where the contract may declare a local output: where the local provider writes it.
+
+    The contract's directory and workspace (:func:`declaration_roots`), the working
+    directory standing in for the directory when the contract has none.
+    """
+    from fluid_build.providers._duckdb_sandbox import declaration_roots
+
+    return declaration_roots(anchor_dir if anchor_dir is not None else Path.cwd())
+
+
+def _declared_outside(location: str, within: Sequence[Any]) -> Optional[str]:
+    """Why ``location`` may not be read, or ``None`` when it resolves inside ``within``.
+
+    Says what the contract declares and nothing about what is there: a file outside the
+    roots reads alike whether it exists or not.
+    """
+    from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, confine_declared
+
+    try:
+        confine_declared(location, within=within)
+    except DuckDBSandboxError as refusal:
+        return str(refusal.what)
+    except (OSError, ValueError):
+        return f"The contract declares {location!r}, which cannot be read as a path."
+    return None
+
+
+def _output_problem(
+    declared: str, file_path: Path, shown: str, within: Sequence[Any]
+) -> Optional[Dict[str, Any]]:
+    """The error result for an output that may not be read or is not a file, else ``None``.
+
+    The roots are asked first, before anything asks the file system about the file: one the
+    contract may not declare is neither opened nor reported as present or absent.
+    """
+    refused = _declared_outside(declared, within)
+    if refused is not None:
+        return {"status": "error", "error": refused}
+    return _output_file_problem(file_path, shown)
+
+
 def _output_file_problem(file_path: Path, shown: str) -> Optional[Dict[str, Any]]:
     """The error result for an output that is not a readable regular file, else ``None``.
 
@@ -1281,10 +1325,12 @@ def _read_output(
     actual_fmt: str,
     region: Any,
     expose_config: Dict[str, Any],
+    within: Sequence[Any] = (),
 ) -> Tuple[int, List[str], Optional[Dict[str, Any]]]:
     """``(row count, column names, masking dimension)`` of the output, read with DuckDB.
 
-    ``target`` is the ``s3://`` URI as written when ``remote``, else the file's path.
+    ``target`` is the ``s3://`` URI as written when ``remote``, else the file's path, which
+    is granted only inside ``within`` (:func:`_declaration_roots`) and the operator's directories.
     """
     from fluid_build.providers._duckdb_compat import one_row
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
@@ -1294,7 +1340,9 @@ def _read_output(
     if remote:
         con = _connect_object(target, region)
     else:
-        con = secure_duckdb_connect(allow=DuckDBAllowlist.none().with_paths(target))
+        con = secure_duckdb_connect(
+            allow=DuckDBAllowlist.none().with_declared(str(target), within=within)
+        )
     try:
         # A SQL string literal, not Python ``repr``: the path now carries the
         # contract's directory, and ``repr`` switches to double quotes (a

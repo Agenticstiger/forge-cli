@@ -561,6 +561,22 @@ def declared_within(location: PathLike, *, within: Iterable[Optional[PathLike]])
     return True
 
 
+def declaration_roots(contract_dir: PathLike) -> list:
+    """Where a contract in ``contract_dir`` may declare local files, for ``within=``.
+
+    The folders ``with_declared`` confines a declaration to, bar the operator's
+    ``FLUID_DUCKDB_ALLOWED_DIRS``, which it adds: the contract's own directory unless it
+    is a broad one (``$HOME``, a temp directory), the FLUID workspace it sits in
+    (:func:`workspace_grant`) and that workspace's upstream search roots.
+    """
+    from fluid_build.util.upstream_discovery import collect_search_roots
+
+    directory = Path(contract_dir).resolve()
+    granted = workspace_grant(directory).granted
+    anchor = None if broad_root_reason(directory) else directory
+    return [anchor, granted, *collect_search_roots(granted)]
+
+
 def confine_declared(
     location: PathLike,
     *,
@@ -1567,6 +1583,7 @@ __all__ = [
     "confine_declared",
     "copy_tmp_path",
     "copy_tmp_paths",
+    "declaration_roots",
     "duckdb_version",
     "is_remote_location",
     "is_sandbox_refusal",

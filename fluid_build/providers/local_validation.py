@@ -423,13 +423,8 @@ class LocalValidationProvider(ValidationProvider):
         or whose file is outside them or does not exist yet, leaves its rule "not executed"
         with the reason, never passed.
         """
-        from fluid_build.providers._duckdb_sandbox import (
-            DuckDBSandboxError,
-            broad_root_reason,
-            workspace_grant,
-        )
+        from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declaration_roots
         from fluid_build.providers.quality_engine import rule_references
-        from fluid_build.util.upstream_discovery import collect_search_roots
 
         wanted = rule_references(rules, expose_columns(resource_spec))
         if not wanted:
@@ -441,11 +436,9 @@ class LocalValidationProvider(ValidationProvider):
         )
 
         contract_dir = Path(self.base_dir).resolve()
-        grant = workspace_grant(contract_dir)
         # As the local provider confines its own declarations: the contract's directory unless
         # it is a broad one ($HOME, a temp directory), and the vetted workspace with its roots.
-        anchor = None if broad_root_reason(contract_dir) else contract_dir
-        within = [anchor, grant.granted, *collect_search_roots(grant.granted)]
+        within = declaration_roots(contract_dir)
         workspace = open_workspace(contract_dir)
         found: Dict[Any, Any] = {}
         refused: Dict[Any, str] = {}

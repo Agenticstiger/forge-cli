@@ -623,22 +623,13 @@ def _is_listable_directory(path: str, contract_dir: Path) -> bool:
     alike, so the later refusal says nothing about the host. Both questions are about the
     path the links lead to: ``link/../x`` is not the ``x`` its text suggests.
     """
-    from fluid_build.providers._duckdb_sandbox import (
-        broad_root_reason,
-        declared_within,
-        workspace_grant,
-    )
-    from fluid_build.util.upstream_discovery import collect_search_roots
+    from fluid_build.providers._duckdb_sandbox import declaration_roots, declared_within
 
-    contract_dir = Path(contract_dir).resolve()
-    granted = workspace_grant(contract_dir).granted
-    anchor = None if broad_root_reason(contract_dir) else contract_dir
     try:
         real = os.path.realpath(path)
     except (OSError, ValueError):
         return False
-    within = [anchor, granted, *collect_search_roots(granted)]
-    return declared_within(real, within=within) and Path(real).is_dir()
+    return declared_within(real, within=declaration_roots(contract_dir)) and Path(real).is_dir()
 
 
 def _read_local(

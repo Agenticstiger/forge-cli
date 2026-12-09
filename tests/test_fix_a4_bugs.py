@@ -162,7 +162,7 @@ class TestVerifyLocalFile:
                 "location": {"path": str(csv_path)},
             },
         }
-        result = _verify_local_file("my_expose", expose_config, "csv")
+        result = _verify_local_file("my_expose", expose_config, "csv", anchor_dir=tmp_path)
         assert result["status"] == "match"
         assert result["exists"] is True
         assert result["row_count"] == 3
@@ -190,7 +190,9 @@ class TestVerifyLocalFile:
                 "location": {"path": str(parquet_path)},
             },
         }
-        result = _verify_local_file("my_parquet_expose", expose_config, "parquet")
+        result = _verify_local_file(
+            "my_parquet_expose", expose_config, "parquet", anchor_dir=tmp_path
+        )
         assert result["status"] == "match"
         assert result["row_count"] == 1
         assert "id" in result["actual_columns"]
@@ -204,7 +206,7 @@ class TestVerifyLocalFile:
                 "location": {"path": str(tmp_path / "missing.csv")},
             }
         }
-        result = _verify_local_file("x", expose_config, "csv")
+        result = _verify_local_file("x", expose_config, "csv", anchor_dir=tmp_path)
         assert result["status"] == "error"
         assert result["exists"] is False
 
@@ -232,7 +234,7 @@ class TestVerifyLocalFile:
                 ]
             },
         }
-        result = _verify_local_file("x", expose_config, "csv")
+        result = _verify_local_file("x", expose_config, "csv", anchor_dir=tmp_path)
         assert result["status"] == "mismatch"
         dim = result["dimensions"]["schema_structure"]
         assert "c" in dim["missing_fields"]
