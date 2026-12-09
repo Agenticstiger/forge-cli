@@ -60,6 +60,9 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
     os.symlink("../../away/nothere.csv", work / "data" / "dangl.csv")
     # A name with no extension and no directory, in the working directory.
     os.symlink("../away/noext", work / "out")
+    # A folder whose name holds a colon.
+    (work / "x:").mkdir()
+    os.symlink("../../away/T_x_plain", work / "x:" / "plain.csv")
     # The same, leading to a name inside the folder.
     os.symlink("../other/inside.csv", work / "data" / "inlink.csv")
     # A link to an existing file inside the folder.
@@ -379,3 +382,11 @@ def test_strings_separated_by_a_newline_are_one_string(tree):
 def test_a_name_with_a_newline_is_confined(tree):
     sql = _copy(f"{tree['work']}/data/a\nb.csv")
     _refused_and_absent(tree, sql, "a\nb.csv")
+
+
+def test_a_colon_and_slashes_inside_a_name_do_not_make_it_a_url(tree):
+    sql = _copy("./x://plain.csv")
+    _refused_and_absent(tree, sql, "x_plain")
+    allow = DuckDBAllowlist.none().with_dirs(tree["work"])
+    confine_sql_paths(_copy("s3://garden/beds.csv"), allow)
+    confine_sql_paths(_copy("https://library.example/books.csv"), allow)

@@ -836,7 +836,7 @@ def _sql_path_candidate(literal: str) -> str:
     if not literal or len(literal) > _SQL_LITERAL_MAX or "\0" in literal:
         return ""
     path = _file_uri_path(literal)
-    if "://" in path or is_remote_location(path):
+    if is_remote_location(path):
         return ""
     return path
 
