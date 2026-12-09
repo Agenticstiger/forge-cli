@@ -2045,7 +2045,7 @@ def _unmoved_what(
     if lowers:
         head = (
             f"holds sensitive columns no distortion rule moves ({', '.join(unmoved)}), "
-            "so a distorted tier of it does not lower its class"
+            "so a distorted tier of it does not lower its peak"
         )
     else:
         head = (

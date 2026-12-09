@@ -289,7 +289,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a column such a rule moves, and a sensitive column the rules do not all move in every row, draws
   a warning naming the expose and the unmoved columns (and why, when a derivation is only partly
   moved or cannot be stated; for a confidential or restricted expose, a distorted tier of it does
-  not lower its class; for any other, the unmoved columns keep the distorted tier from serving an
+  not lower its peak; for any other, the unmoved columns keep the distorted tier from serving an
   external consumer), and
   a warning naming the consumer for each external consumer the expose is in scope of (`exposeIds`
   absent or listing it), saying a distorted tier is refused for that consumer and, when the

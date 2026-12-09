@@ -692,3 +692,13 @@ def test_a_sensitivity_that_cannot_be_read_does_not_stop_the_check_when_peaks_ca
     built = _outside_notes()
     built["exposes"][0]["contract"]["schema"][0]["sensitivity"] = "bogus"
     consumer_findings(built)
+
+
+def test_the_warning_for_a_table_a_distorted_tier_does_not_lower_speaks_of_its_peak():
+    found = [
+        each for each in _unmoved([], _invoices_with_when()) if each.label == "exposes[invoices]"
+    ]
+    assert [each.severity for each in found] == ["warning"]
+    message = found[0].message
+    assert "so a distorted tier of it does not lower its peak" in message
+    assert "its class" not in message
