@@ -9,7 +9,7 @@ A link inside the folder leads somewhere else, and ``open`` follows it. The
 check that a path stays inside its folder therefore asks about what the path
 resolves to (every link followed), and the command opens the path it checked.
 
-The tests plant a link inside the folder and read back both places: the command
+The tests place a link inside the folder and read back both places: the command
 refuses, and the file the link leads to is as it was. A control beside each one
 shows the same command still works when nothing leads away.
 """
