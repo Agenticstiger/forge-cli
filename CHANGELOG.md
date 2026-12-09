@@ -11,29 +11,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The DuckDB sandbox refuses a folder whose links lead outside it or to nothing.** Before a
   sandboxed connection opens, each folder it may read or write is listed, without following links
-  and without opening a file. The connection is refused, with the link named as it sits below its
-  folder and the fix, when a link inside leads to a directory outside every allowed folder, leads
-  to a folder higher up than the link itself (a link to a directory must lead at least as many
-  names down as it sits below its folder), or leads to nothing it can name. The directory of a
-  single granted file is listed the same way, and the folders above an allowed folder are listed
-  for a link that leads outside to a place holding a path like the allowed folder's own. A folder
-  that can be entered but not listed is refused. A link to a file, and a link that leads to a place
-  inside that does not exist yet, are not refused.
+  and without opening a file (a Windows junction counts as a link). The connection is refused, with
+  the link named as it sits below its folder and the fix, when a link inside leads to a directory
+  outside every allowed folder, leads to a folder higher up than the link itself (a link to a
+  directory must lead at least as many names down as it sits below its folder, so a link to the
+  root of another allowed folder is refused and one to a folder inside it is not), or leads to
+  nothing it can name. A link to a file, a link to a place inside that does not exist yet and is
+  deep enough, and a link into a place this process may not enter are not refused. The folders above
+  an allowed folder are listed too (their own entries only), and a link among them that leads
+  outside to a place holding a path like the allowed folder's own is refused. A folder that can be
+  entered but not listed is refused. When the contract's own SQL is about to run, the directory of
+  each single granted file is checked the same way. A broad folder (the file-system root, a home
+  directory or one that holds it, a system temp folder or one that holds it, another account's
+  home) is never walked: where it holds a granted file, only its direct entries are looked at.
   - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
-    or a granted input folder now fails to open a DuckDB connection with `DuckDBSandboxError`. Remove
-    the link or replace it with a copy of what it leads to. A listing stops at 250,000 entries; the
-    operator can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env`
-    cannot set. A link another process creates after the connection opened is not looked for.
+    or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
+    `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
+    `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
+    with a copy of what it leads to, or run the contract from a narrower folder. A listing stops at
+    250,000 entries; the operator can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a
+    project's `.env` cannot set. A clean check stands for 15 seconds for the same folders. A link
+    another process creates after the check is not looked for.
 
-- **A build's SQL writes no file of its own.** The SQL of a local build, of a contract test and of
-  a quality rule is read as statements before any runs, and a statement that writes a file or a
-  database (`COPY ... TO`, `EXPORT DATABASE`, `COPY FROM DATABASE`, an `ATTACH` that is not
-  read-only or of memory) is refused with the fix, whether or not the build writes a masked
-  expose. Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the
-  unmasked rows next to the masked expose.
-  - **Upgrade note.** A build that wrote a file with `COPY ... TO` now fails: let the expose's
-    binding say where the rows land. `COPY ... FROM` a file, an `ATTACH` with `READ_ONLY` and plain
-    queries run as before.
+- **A build's SQL holds only the statements it needs.** The SQL of a local build, of a contract test
+  and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
+  `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
+  either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
+  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN` and every other kind are refused with the fix,
+  as is a call to `query()` or `enable_logging()`, whether or not the build writes a masked expose.
+  Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
+  to the masked expose.
+  - **Upgrade note.** SQL that used `COPY` or `ATTACH` now gets a refusal that names the fix: read
+    files with `read_csv` or `read_parquet` in a `SELECT`, or `INSERT INTO t SELECT * FROM
+    read_csv(...)`, and declare an extra output as another expose.
+
+- **A declared path that goes up from a link is refused.** A contract path such as
+  `alias/../b.csv`, where `alias` is a link, names one place from the folder the link sits in and
+  another from where it leads. It is now refused with the fix, on every DuckDB version, before any
+  connection opens.
+  - **Upgrade note.** Declare the place the link leads to (`data/b.csv`).
 
 ### Changed
 

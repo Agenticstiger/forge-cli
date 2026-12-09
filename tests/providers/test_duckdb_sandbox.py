@@ -28,6 +28,7 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.providers import _duckdb_sandbox as sandbox  # noqa: E402
+from fluid_build.providers._duckdb_compat import query_relation  # noqa: E402
 from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     MIN_DUCKDB_VERSION,
     DuckDBAllowlist,
@@ -183,6 +184,7 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
         or "resolves outside the directories it may read and write" in errors
         # A statement that writes a file of its own is refused before it runs.
         or "writes a file or database of its own" in errors
+        or "which a build's SQL may not hold" in errors
     ), errors
     # The sandbox's own refusal of a path carries its own advice; DuckDB's gets the hint.
     if "requires the extension" in errors or "Permission Error" in errors:
@@ -946,28 +948,38 @@ def test_a_declared_path_is_confined_where_it_opens(tmp_path, declared):
         sandbox.confine_declared(declared, within=[root], base=root)
 
 
-def test_a_dot_dot_that_stays_inside_is_still_declared(tmp_path):
-    """The grant and the returned path are where the path opens as written: a link followed
-    by ``..`` goes up from where the link leads, so ``alias/../b.csv`` is ``data/b.csv``."""
+@pytest.mark.parametrize("declared", ["alias/../b.csv", "alias/sub/../../b.csv", "alias/../*.csv"])
+def test_a_declared_path_that_goes_up_from_a_link_is_refused_with_the_fix(tmp_path, declared):
+    """One rule on every DuckDB version: a ``..`` after a link names one place from the
+    folder the link sits in and another from where it leads, so it is refused."""
     root = tmp_path / "ws"
     (root / "data" / "sub").mkdir(parents=True)
     (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
-    (root / "alias").symlink_to(root / "data" / "sub")
-    for declared in ("data/sub/../b.csv", "alias/../b.csv", "data/./sub/../*.csv"):
+    (root / "alias").symlink_to(root / "data", target_is_directory=True)
+    for refuse in (
+        lambda: DuckDBAllowlist.none().with_declared(declared, within=[root], base=root),
+        lambda: sandbox.confine_declared(declared, within=[root], base=root),
+    ):
+        with pytest.raises(DuckDBSandboxError) as refused:
+            refuse()
+        assert declared in refused.value.what
+        assert "Declare the place the link leads to" in refused.value.fix
+
+
+def test_a_dot_dot_after_a_folder_that_is_not_a_link_is_still_declared(tmp_path):
+    """The grant and the returned path are where the path opens as written."""
+    root = tmp_path / "ws"
+    (root / "data" / "sub").mkdir(parents=True)
+    (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
+    for declared in ("data/sub/../b.csv", "data/./sub/../*.csv"):
         allow = DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
         con = secure_duckdb_connect(allow=allow)
         try:
-            if _DUCKDB_2 and declared.startswith("alias/"):
-                # This declared form is refused on DuckDB 2, and never read.
-                with pytest.raises(duckdb.PermissionException):
-                    con.execute(f"SELECT * FROM read_csv('{root}/{declared}')").fetchall()
-                continue
             rows = con.execute(f"SELECT * FROM read_csv('{root}/{declared}')").fetchall()
         finally:
             con.close()
         assert rows == [(1,)], declared
-    returned = sandbox.confine_declared("alias/../x.db", within=[root], base=root)
-    assert returned == os.path.realpath(root / "alias" / ".." / "x.db")
+    returned = sandbox.confine_declared("data/sub/../x.db", within=[root], base=root)
     assert returned == str(root.resolve() / "data" / "x.db")
 
 
@@ -1056,8 +1068,12 @@ def test_a_workspace_that_is_a_link_or_sits_below_one_still_reads_its_files(tmp_
     sandbox._CLEAN_CHECKS.clear()  # the folder was clean a moment ago
     for root in roots:
         allow = DuckDBAllowlist.none().with_declared("data/b.csv", within=[root], base=root)
-        with pytest.raises(DuckDBSandboxError, match="holds the link"):
-            secure_duckdb_connect(allow=allow)
+        con = secure_duckdb_connect(allow=allow)
+        try:
+            with pytest.raises(DuckDBSandboxError, match="holds the link"):
+                query_relation(con, "SELECT 1")
+        finally:
+            con.close()
         with pytest.raises(DuckDBSandboxError, match="outside the directories"):
             DuckDBAllowlist.none().with_declared("data/link/../probe.csv", within=[root], base=root)
 
@@ -1294,7 +1310,7 @@ def test_a_symlinked_runtime_does_not_grant_where_it_points(target, tmp_path, mo
     """``./runtime`` is in the working directory, the contract's own in the
     usual ``cd product && fluid apply``, so the contract's repository could
     ship ``runtime -> ../..`` and have DuckDB grant $HOME (it realpaths each
-    allowlist entry)."""
+    allowlist entry). The connection is refused for the link, and says so."""
     from fluid_build.build_runners.base import _execute_embedded_sql_build
 
     home = tmp_path / "home"
@@ -1313,6 +1329,7 @@ def test_a_symlinked_runtime_does_not_grant_where_it_points(target, tmp_path, mo
     assert _execute_embedded_sql_build(contract["builds"][0], contract, contract_dir) == 1
     assert not out.exists() or SECRET not in out.read_text(encoding="utf-8")
     assert SECRET not in "\n".join(printed)
+    assert "holds the link 'runtime'" in "\n".join(printed)
 
     # The same build without the symlink still writes its own output.
     (contract_dir / "runtime").unlink()

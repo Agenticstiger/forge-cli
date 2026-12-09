@@ -4,9 +4,11 @@
 """A build's own SQL writes no file of its own.
 
 The files a local run writes are the ones the provider writes and checks. SQL in a
-build is read as statements before any runs, and a statement that writes a file or
-a database of its own (``COPY ... TO``, ``EXPORT DATABASE``, ``COPY FROM DATABASE``,
-an ``ATTACH`` that is not read-only) is refused with the fix. Reading stays as it was.
+build is read as statements before any runs, and only the kinds a build's SQL needs are
+allowed (queries, and the statements that change tables in memory). A statement that
+writes a file or a database of its own (``COPY`` in either direction, ``EXPORT DATABASE``,
+``COPY FROM DATABASE``, ``ATTACH``) is refused with the fix, as is every other kind. Reading
+stays as it was.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from fluid_build.providers._duckdb_compat import query_relation  # noqa: E402
 from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     DuckDBAllowlist,
     DuckDBSandboxError,
+    duckdb_version,
     secure_duckdb_connect,
 )
 from fluid_build.providers.local.local import LocalProvider  # noqa: E402
@@ -66,6 +69,7 @@ def _runs(work: Dict[str, Path], sql: str):
 
 
 SIDE = "runtime/out/side.csv"
+COPY_TEXT = f"COPY (SELECT 1 AS n) TO ''{SIDE}''"  # as it reads inside a quoted string
 
 
 @pytest.mark.parametrize(
@@ -78,13 +82,35 @@ SIDE = "runtime/out/side.csv"
         f"COPY (SELECT 1 AS n) TO '{SIDE}'; SELECT 2 AS n",
         f"SELECT 2 AS n; COPY (SELECT 1 AS n) TO '{SIDE}'",
         f"-- a comment\nCOPY (SELECT 1 AS n) TO '{SIDE}';",
+        f"/* a comment */ COPY (SELECT 1 AS n) TO '{SIDE}'",
+        "CREATE TABLE m (n INTEGER); COPY m FROM 'members.csv' (HEADER)",
+        "CREATE TABLE m (n INTEGER); COPY m FROM 'members.csv' (SAMPLE_SIZE -1)",
         "EXPORT DATABASE 'runtime/out/dump'",
         "ATTACH 'runtime/out/side.duckdb' AS side",
+        "ATTACH 'runtime/out/side.duckdb' AS side (READ_ONLY)",
         "ATTACH 'runtime/out/side.duckdb' AS side (READ_ONLY false)",
+        "ATTACH 'runtime/out/side.duckdb' AS side (ACCESS_MODE READ_ONLY)",
         "ATTACH IF NOT EXISTS 'runtime/out/side.duckdb' AS side",
+        "ATTACH ':memory:' AS m",
+        f"PREPARE p AS COPY (SELECT 1 AS n) TO '{SIDE}'; EXECUTE p",
+        f"EXPLAIN ANALYZE COPY (SELECT 1 AS n) TO '{SIDE}'",
+        f"FROM query('{COPY_TEXT}')",
+        f"SELECT * FROM query('{COPY_TEXT}')",
+        "CALL enable_logging(storage = 'file')",
+        "FROM enable_logging(storage = 'file')",
+        "SET threads = 1",
+        "PRAGMA threads = 1",
+        "INSTALL httpfs",
+        "LOAD httpfs",
+        "COPY FROM DATABASE a TO b",
+        "-- a comment\nCOPY FROM DATABASE a TO b",
+        "/* a comment */ COPY FROM DATABASE a TO b",
+        "COPY FROM DATABASE a TO b (SCHEMA)",
+        "BEGIN",
+        "BEGIN; SELECT 1 AS n; COMMIT",
     ],
 )
-def test_a_statement_that_writes_a_file_is_refused_before_any_statement_runs(work, sql):
+def test_a_statement_a_build_may_not_hold_is_refused_before_any_statement_runs(work, sql):
     refused = _refused(work, sql)
     assert refused.fix and refused.code == "DuckDBSandboxError"
     assert not (work["folder"] / "runtime" / "out" / "side.csv").exists()
@@ -92,22 +118,29 @@ def test_a_statement_that_writes_a_file_is_refused_before_any_statement_runs(wor
     assert not (work["folder"] / "runtime" / "out" / "side.duckdb").exists()
 
 
-def test_the_refusal_names_the_statement_and_not_the_sql(work):
-    refused = _refused(work, f"COPY (SELECT 'ada@library.example' AS email) TO '{SIDE}'")
+@pytest.mark.parametrize(
+    "sql, said",
+    [
+        (f"COPY (SELECT 1 AS n) TO '{SIDE}'", "COPY"),
+        ("COPY t FROM 'members.csv'", "COPY"),
+        ("EXPORT DATABASE 'dump'", "EXPORT"),
+        ("ATTACH 'x.duckdb' AS side", "ATTACH"),
+        ("SET threads = 1", "kind SET"),
+    ],
+)
+def test_the_refusal_names_the_kind_and_not_the_sql(work, sql, said):
+    refused = _refused(work, sql)
     text = f"{refused.what} {refused.why} {refused.fix}"
-    assert "COPY" in refused.what
-    assert "ada@library.example" not in text and SIDE not in text
+    assert said in refused.what
+    assert "members.csv" not in text and SIDE not in text and "x.duckdb" not in text
+    assert "read_csv" in refused.fix
 
 
-def test_copy_from_database_is_refused(work):
-    con = _connect(work)
-    try:
-        con.execute("ATTACH ':memory:' AS other")
-    except duckdb.Error:  # the lock refuses an ATTACH after it: the check does not need one
-        pass
-    finally:
-        con.close()
-    assert _refused(work, "COPY FROM DATABASE a TO b").fix
+@pytest.mark.skipif(
+    duckdb_version(duckdb) < (2, 0, 0), reason="a statement kind the Python enum lacks is 2.x's"
+)
+def test_a_statement_kind_the_enum_does_not_know_is_refused(work):
+    assert _refused(work, "UPDATE EXTENSIONS").fix
 
 
 def test_a_statement_that_does_not_parse_is_left_to_the_parser(work):
@@ -129,30 +162,43 @@ def test_a_statement_that_does_not_parse_is_left_to_the_parser(work):
             [(1, "Ada", "ada@library.example"), (2, "Bo", "bo@library.example")],
         ),
         ("CREATE TABLE t AS SELECT 5 AS n; SELECT * FROM t", [(5,)]),
+        (
+            "CREATE TABLE m (member_id INTEGER, name VARCHAR, email VARCHAR); "
+            "INSERT INTO m SELECT * FROM read_csv('members.csv'); SELECT count(*) FROM m",
+            [(2,)],
+        ),
+        ("CREATE TABLE t AS SELECT 1 AS n; UPDATE t SET n = 2; SELECT * FROM t", [(2,)]),
+        ("CREATE TABLE t AS SELECT 1 AS n; DELETE FROM t; SELECT count(*) FROM t", [(0,)]),
+        ("CREATE TABLE t AS SELECT 1 AS n; DROP TABLE t; SELECT 3 AS n", [(3,)]),
+        ("CREATE VIEW v AS SELECT 4 AS n; SELECT * FROM v", [(4,)]),
+        ("WITH a AS (SELECT 6 AS n) SELECT * FROM a", [(6,)]),
+        ("VALUES (1, 'a'), (2, 'b')", [(1, "a"), (2, "b")]),
         ("SELECT 'COPY x TO y' AS s", [("COPY x TO y",)]),
         ("-- COPY (SELECT 1) TO 'x.csv'\nSELECT 7 AS n", [(7,)]),
+        ("/* ATTACH 'x' AS y */ SELECT 8 AS n", [(8,)]),
     ],
 )
 def test_reading_statements_run_as_before(work, sql, rows):
     assert _runs(work, sql) == rows
 
 
-def test_copy_from_a_file_runs_as_before(work):
+def test_a_pivot_without_an_in_list_runs(work):
+    """DuckDB reads it as several statements (on 2.x, one of kind MULTI)."""
     rows = _runs(
         work,
-        "CREATE TABLE m (member_id INTEGER, name VARCHAR, email VARCHAR); "
-        "COPY m FROM 'members.csv' (HEADER); SELECT count(*) FROM m",
+        "CREATE TABLE sales AS SELECT * FROM (VALUES ('a', 1), ('b', 2)) v(k, n); "
+        "PIVOT sales ON k USING sum(n)",
     )
-    assert rows == [(2,)]
+    assert rows == [(1, 2)]
 
 
-def test_a_read_only_attach_of_a_database_file_is_not_refused_by_the_statement_check(work):
-    from fluid_build.providers import _duckdb_sandbox as sandbox
-
-    sandbox._refuse_file_writing_statements(
-        _connect(work), "ATTACH 'members.duckdb' AS m (READ_ONLY)"
+def test_a_pivot_that_creates_a_table_runs(work):
+    rows = _runs(
+        work,
+        "CREATE TABLE sales AS SELECT * FROM (VALUES ('a', 1), ('b', 2)) v(k, n); "
+        "CREATE TABLE wide AS PIVOT sales ON k USING sum(n); SELECT * FROM wide",
     )
-    sandbox._refuse_file_writing_statements(_connect(work), "ATTACH ':memory:' AS m")
+    assert rows == [(1, 2)]
 
 
 def test_a_connection_this_module_did_not_open_is_not_checked():
@@ -169,7 +215,7 @@ def test_a_connection_this_module_did_not_open_is_not_checked():
 
 
 def test_the_local_sql_action_refuses_the_side_copy_of_a_masked_build(work):
-    """The card's contract: a build copies its raw rows beside the masked expose."""
+    """A build copies its raw rows beside the masked expose."""
     provider = LocalProvider(anchor_dir=work["folder"])
     action = {
         "op": "sql",

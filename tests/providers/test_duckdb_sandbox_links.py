@@ -283,8 +283,7 @@ def test_a_bad_walk_limit_is_refused_by_name(shelf, monkeypatch, value):
 def test_the_walk_limit_is_an_operator_only_setting():
     from fluid_build.credentials import protected_env
 
-    text = Path(protected_env.__file__).read_text(encoding="utf-8")
-    assert sandbox.LINK_WALK_MAX_ENTRIES_ENV in text
+    assert sandbox.LINK_WALK_MAX_ENTRIES_ENV in protected_env.PROTECTED_ENV_KEYS
 
 
 @pytest.mark.parametrize("text", [".", "./", "loans/..", "../stacks", "../stacks/"])
@@ -305,31 +304,76 @@ def _open_file(path: Path):
     return secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(path))
 
 
-def test_a_link_beside_a_granted_file_is_refused(shelf):
+def _run(con, sql: str = "SELECT 1 AS n"):
+    from fluid_build.providers._duckdb_compat import query_relation
+
+    return query_relation(con, sql)
+
+
+def test_a_link_beside_a_granted_file_is_refused_when_the_contracts_sql_runs(shelf):
     os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
-    with pytest.raises(DuckDBSandboxError) as refused:
-        _open_file(shelf["stacks"] / "ok.csv").close()
+    con = _open_file(shelf["stacks"] / "ok.csv")  # opening alone looks at no file's folder
+    try:
+        with pytest.raises(DuckDBSandboxError) as refused:
+            _run(con)
+    finally:
+        con.close()
     assert "annex" in refused.value.what
 
 
 def test_a_link_below_the_folder_of_a_granted_file_is_refused(shelf):
     os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "loans" / "annex")
-    with pytest.raises(DuckDBSandboxError):
-        _open_file(shelf["stacks"] / "ok.csv").close()
-
-
-def test_a_granted_file_in_a_folder_without_links_opens(shelf):
     con = _open_file(shelf["stacks"] / "ok.csv")
     try:
-        assert con.execute(f"SELECT * FROM read_csv('{shelf['stacks']}/ok.csv')").fetchall()
+        with pytest.raises(DuckDBSandboxError):
+            _run(con)
     finally:
         con.close()
 
 
-def test_the_folder_of_a_granted_file_is_not_walked_when_it_is_a_broad_one(shelf, monkeypatch):
+def test_a_granted_file_in_a_folder_without_links_reads(shelf):
+    con = _open_file(shelf["stacks"] / "ok.csv")
+    try:
+        rows = _run(con, f"SELECT * FROM read_csv('{shelf['stacks']}/ok.csv')").fetchall()
+        assert rows == [(3,)]
+    finally:
+        con.close()
+
+
+def test_the_folder_of_a_granted_file_is_not_walked_by_a_connection_that_runs_no_contract_sql(
+    shelf,
+):
     os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
-    monkeypatch.setattr(sandbox, "broad_root_reason", lambda path: "temp_root")
     _open_file(shelf["stacks"] / "ok.csv").close()
+
+
+def test_a_broad_folder_holding_a_granted_file_is_not_walked_but_its_entries_are(
+    shelf, monkeypatch
+):
+    """A broad folder (a home directory, a temp folder) is not walked whole; a link among its
+    direct entries to a place holding a file of the granted file's name is refused."""
+    monkeypatch.setattr(sandbox, "broad_root_reason", lambda path: "temp_root")
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")  # no ok.csv beside inner
+    con = _open_file(shelf["stacks"] / "ok.csv")
+    try:
+        _run(con)  # nothing like the granted file lies beside the link's target
+    finally:
+        con.close()
+    sandbox._CLEAN_CHECKS.clear()
+    (shelf["vault"] / "ok.csv").write_text("n\n9\n", encoding="utf-8")
+    con = _open_file(shelf["stacks"] / "ok.csv")
+    try:
+        with pytest.raises(DuckDBSandboxError) as refused:
+            _run(con)
+    finally:
+        con.close()
+    assert "annex" in refused.value.what
+
+
+def test_a_broad_folder_granted_whole_is_not_walked(shelf, monkeypatch):
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
+    monkeypatch.setattr(sandbox, "broad_root_reason", lambda path: "home")
+    _open(shelf["stacks"]).close()
 
 
 # ── the folders above an allowed folder ──────────────────────────────────
@@ -457,8 +501,10 @@ def test_a_second_connection_on_the_same_folders_lists_nothing(shelf, monkeypatc
 
 
 def test_a_clean_check_stands_for_a_short_while_only(shelf, monkeypatch):
+    from types import SimpleNamespace
+
     clock = [1000.0]
-    monkeypatch.setattr(sandbox.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     _open(shelf["stacks"]).close()
     os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
     clock[0] += sandbox.LINK_CHECK_MEMO_SECONDS - 1
@@ -479,3 +525,75 @@ def test_the_check_stands_only_for_the_same_folders(shelf):
     _open(shelf["stacks"]).close()
     os.symlink(shelf["stacks"] / "loans", shelf["vault"] / "annex")
     assert "annex" in _refused(shelf["vault"]).what
+
+
+# ── layouts that must keep working, and the limits of the check ─────────
+
+
+def test_a_link_to_the_root_of_another_allowed_folder_is_refused_like_one_higher_up(shelf):
+    os.symlink(shelf["vault"], shelf["stacks"] / "ref")
+    assert "ref" in _refused(shelf["stacks"], shelf["vault"]).what
+    os.unlink(shelf["stacks"] / "ref")
+    sandbox._CLEAN_CHECKS.clear()
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "ref")  # a child of it: fine
+    _open(shelf["stacks"], shelf["vault"]).close()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a non-root user")
+def test_a_link_to_a_place_this_process_may_not_enter_is_not_refused(shelf):
+    locked = shelf["stacks"] / "locked"
+    (locked / "sub").mkdir(parents=True)
+    os.symlink(locked / "sub", shelf["stacks"] / "l")
+    locked.chmod(0o000)
+    try:
+        _open(shelf["stacks"]).close()
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a non-root user")
+def test_a_folder_above_that_cannot_be_listed_is_skipped(tmp_path):
+    above = tmp_path / "above"
+    folder = above / "proj"
+    folder.mkdir(parents=True)
+    above.chmod(0o111)
+    try:
+        _open(folder).close()
+    finally:
+        above.chmod(0o755)
+
+
+def test_a_folder_above_is_listed_once_for_many_roots(shelf, monkeypatch):
+    for n in range(5):
+        (shelf["stacks"] / f"d{n}").mkdir()
+    seen = _count_listings(monkeypatch)
+    _open(*[shelf["stacks"] / f"d{n}" for n in range(5)]).close()
+    assert seen.count(os.fspath(shelf["stacks"])) == 1
+
+
+def test_a_big_folder_above_is_named_in_the_refusal_not_the_allowed_folder(shelf, monkeypatch):
+    for n in range(30):
+        (shelf["stacks"] / f"f{n}.csv").write_text("n\n1\n", encoding="utf-8")
+    inner = shelf["stacks"] / "loans" / "2024"
+    monkeypatch.setenv(sandbox.LINK_WALK_MAX_ENTRIES_ENV, "10")
+    sandbox._CLEAN_CHECKS.clear()
+    refused = _refused(inner)
+    assert os.fspath(shelf["stacks"]) in refused.what or os.fspath(inner.parent) in refused.what
+
+
+def test_a_name_the_file_system_cannot_hold_is_not_an_error_of_another_kind(shelf):
+    allow = DuckDBAllowlist.none().with_dirs(shelf["stacks"])
+    object.__setattr__(allow, "dirs", (*allow.dirs, "/x/a\x00b"))
+    sandbox._refuse_escaping_links(allow)  # the check skips it; it raises nothing of its own
+
+
+def test_grants_that_differ_only_in_files_inside_a_walked_folder_share_one_check(
+    shelf, monkeypatch
+):
+    def with_file(name: str):
+        return DuckDBAllowlist.none().with_dirs(shelf["stacks"]).with_paths(shelf["stacks"] / name)
+
+    secure_duckdb_connect(":memory:", allow=with_file("ok.csv")).close()
+    seen = _count_listings(monkeypatch)
+    secure_duckdb_connect(":memory:", allow=with_file("other.csv")).close()
+    assert seen == []

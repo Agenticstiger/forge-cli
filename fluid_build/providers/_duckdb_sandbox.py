@@ -233,7 +233,11 @@ from typing import (
 from fluid_build._errors import FluidUserError, doc_url
 
 from ._duckdb_compat import storage_compat_config
-from ._sql_safety import quote_ansi_string_literal, validate_ident
+from ._sql_safety import (
+    names_refused_duckdb_function,
+    quote_ansi_string_literal,
+    validate_ident,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -564,6 +568,37 @@ def _confine_as_opened(written: str, roots: Tuple[str, ...], declared: str) -> N
         # A wildcard in the directory the declaration is made from, not in the declaration.
         raise _dot_dot_refusal(declared)
     _confine(prefix, roots, declared)
+    _refuse_dot_dot_after_link(written, declared)
+
+
+def _refuse_dot_dot_after_link(written: str, declared: str) -> None:
+    """Raise when ``written`` goes up with ``..`` from a link.
+
+    Read name by name, the way the text is written: a ``..`` that follows a name that is a
+    link (or a junction) names one place from the link's own folder and another from where the
+    link leads, on every DuckDB version. The refusal names the path as declared.
+    """
+    here = ""
+    for part in Path(written).parts:
+        if part == "..":
+            if os.path.islink(here) or _is_junction_path(here):
+                raise _sandbox_error(
+                    what=f"The contract declares {declared!r}, which goes up with '..' from a link",
+                    why="A path that goes up from a link names one place from the folder the "
+                    "link sits in and another from the place it leads to.",
+                    fix="Declare the place the link leads to, without '..' after it.",
+                )
+            here = os.path.dirname(here)
+        elif here == "":
+            here = part
+        else:
+            here = os.path.join(here, part)
+
+
+def _is_junction_path(path: str) -> bool:
+    """Whether ``path`` is a Windows junction (Python 3.12 and later; else never)."""
+    reads = getattr(os.path, "isjunction", None)
+    return bool(reads(path)) if reads is not None else False
 
 
 def _is_within(real: str, root: str) -> bool:
@@ -1005,85 +1040,78 @@ _CONNECTION_ALLOWLISTS: "weakref.WeakKeyDictionary[Any, DuckDBAllowlist]" = (
 )
 
 
-def _writing_statement_refusal(what: str) -> DuckDBSandboxError:
+#: The kinds of statement a build's SQL may hold, as the connection's own parser names them
+#: (``StatementType``): queries and the statements that change tables in memory. Read from the
+#: SQL shipped with forge (templates, examples, fixtures, test contracts). Everything else is
+#: refused, so a kind added to DuckDB later is refused until it is listed here: ``COPY`` (both
+#: directions), ``EXPORT``, ``ATTACH``, ``PRAGMA``, ``SET``, ``CALL``, ``LOAD``, ``PREPARE``,
+#: ``EXECUTE``, ``EXPLAIN`` (``EXPLAIN ANALYZE`` runs its statement) and the rest. ``MULTI`` is
+#: how a ``PIVOT`` without an ``IN`` list reads on DuckDB 2.
+_ALLOWED_STATEMENT_KINDS = frozenset(
+    {"SELECT", "CREATE", "INSERT", "UPDATE", "DELETE", "DROP", "MULTI"}
+)
+
+#: What the refusal says about a kind that writes a file or database of its own.
+_FILE_WRITING_KINDS = {
+    "COPY": "a COPY statement",
+    "EXPORT": "an EXPORT DATABASE statement",
+    "COPY_DATABASE": "a COPY FROM DATABASE statement",
+    "ATTACH": "an ATTACH statement",
+}
+
+
+def _statement_refusal(kind: str) -> DuckDBSandboxError:
+    writes = _FILE_WRITING_KINDS.get(kind)
+    what = (
+        f"The SQL holds {writes}, which writes a file or database of its own"
+        if writes
+        else f"The SQL holds a statement of kind {kind}, which a build's SQL may not hold"
+    )
     return _sandbox_error(
-        what=f"The SQL holds {what}, which writes a file or database of its own",
+        what=what,
         why="A build writes only the files the provider writes and checks.",
         fix=(
-            "Remove the statement: read files with read_csv or read_parquet in a SELECT, and "
-            "let the expose's binding say where the rows land."
+            "Keep to SELECT, CREATE, INSERT, UPDATE, DELETE and DROP. Read files with "
+            "read_csv or read_parquet in a SELECT, or INSERT INTO t SELECT * FROM "
+            "read_csv(...), and declare an extra output as another expose."
         ),
     )
 
 
-def _attach_is_harmless(query: str) -> bool:
-    """Whether the ``ATTACH`` in ``query`` is of memory or opens a database read-only.
-
-    False when it cannot be read as one: a statement that cannot be understood is refused.
-    """
-    from sqlglot import exp, parse_one  # lazy: nothing else here needs the parser
-
-    try:
-        tree = parse_one(query, read="duckdb")
-    except Exception:  # noqa: BLE001 - sqlglot raises its own errors for text it cannot read
-        return False
-    if not isinstance(tree, exp.Attach):
-        return False
-    target = tree.this.this if isinstance(tree.this, exp.Alias) else tree.this
-    if isinstance(target, exp.Literal) and target.name == ":memory:":
-        return True
-    for option in tree.args.get("expressions") or []:
-        if str(option.name).upper() != "READ_ONLY":
-            continue
-        value = option.args.get("expression")
-        return value is None or value.sql().upper() in ("TRUE", "1")
-    return False
-
-
-def _copy_only_reads(query: str) -> bool:
-    """Whether the ``COPY`` in ``query`` reads a file into a table (``COPY t FROM 'f'``).
-
-    False for ``COPY ... TO`` and for anything that cannot be read as a ``COPY`` here.
-    """
-    from sqlglot import exp, parse_one  # lazy: nothing else here needs the parser
-
-    try:
-        tree = parse_one(query, read="duckdb")
-    except Exception:  # noqa: BLE001 - sqlglot raises its own errors for text it cannot read
-        return False
-    return isinstance(tree, exp.Copy) and tree.args.get("kind") is True
-
-
 def _refuse_file_writing_statements(con: Any, sql: str) -> None:
-    """Raise for ``sql`` that holds a statement that writes a file or a database of its own.
+    """Raise for ``sql`` that holds a statement kind a build's SQL may not hold.
 
-    Every statement is read before any runs, by the connection's own parser: ``COPY ... TO``,
-    ``EXPORT DATABASE``, ``COPY FROM DATABASE`` and an ``ATTACH`` that is neither of memory
-    nor read-only are refused, so a build writes only what the provider writes and checks.
-    Reading statements, ``COPY ... FROM`` and a read-only ``ATTACH`` run as before. SQL that
-    does not parse is left to the run, which refuses it before any statement runs.
+    Every statement is read before any runs, by the connection's own parser, and its kind
+    must be one of :data:`_ALLOWED_STATEMENT_KINDS`: ``COPY`` is refused in both directions,
+    ``ATTACH`` outright, so no file is written or opened by a statement of its own. A call to a
+    function that runs text as SQL or switches on logging is refused too (the names of
+    :data:`fluid_build.providers._sql_safety.DUCKDB_REFUSED_FUNCTIONS`). SQL that does not
+    parse is left to the run, which refuses it before any statement runs.
     """
     try:
         statements = con.extract_statements(sql)
     except Exception:  # noqa: BLE001 - the run raises DuckDB's own parser error for it
         return
     for statement in statements:
-        kind = statement.type.name
-        if kind == "EXPORT":
-            raise _writing_statement_refusal("an EXPORT DATABASE statement")
-        if kind == "COPY_DATABASE" or (
-            kind == "PRAGMA" and statement.query.lstrip()[:4].upper() == "COPY"
-        ):
-            raise _writing_statement_refusal("a COPY FROM DATABASE statement")
-        if kind == "COPY" and not _copy_only_reads(statement.query):
-            raise _writing_statement_refusal("a COPY ... TO statement")
-        if kind == "ATTACH" and not _attach_is_harmless(statement.query):
-            raise _writing_statement_refusal("an ATTACH statement that is not read-only")
+        try:
+            kind = statement.type.name
+        except ValueError:  # a kind this DuckDB has that its Python enum lacks
+            kind = "UNKNOWN"
+        if kind == "TRANSACTION" and not statement.query.strip():
+            continue  # DuckDB 1.5 brackets what a PIVOT is rewritten to; the text has none
+        if kind not in _ALLOWED_STATEMENT_KINDS:
+            raise _statement_refusal(kind)
+    if names_refused_duckdb_function(sql):
+        raise _sandbox_error(
+            what="The SQL calls a function that runs text as SQL or changes logging",
+            why="A build's SQL runs as it is written: no statement is put together at run time.",
+            fix="Write the query out as a SELECT, without query(), enable_logging() and the like.",
+        )
 
 
 def confine_connection_sql(con: Any, sql: str) -> None:
-    """:func:`confine_sql_paths` and the check for statements that write, for ``sql`` about to
-    run on ``con``, a connection from here.
+    """:func:`confine_sql_paths`, the check of the folders for links and the check of the
+    statements, for ``sql`` about to run on ``con``, a connection from here.
 
     The one call every place that runs contract SQL makes first. A connection this module did
     not open (a test double, say) has no allowlist to check against and is let through.
@@ -1093,6 +1121,9 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     except TypeError:
         return
     if allow is not None:
+        # The directory of a single granted file is looked at now, not when the connection
+        # opened: only the contract's SQL names paths of its own.
+        _refuse_escaping_links(allow, files=True)
         confine_sql_paths(sql, allow)
         _refuse_file_writing_statements(con, sql)
 
@@ -1821,32 +1852,63 @@ def _link_walk_limit() -> int:
     )
 
 
-def _link_walk_roots(allow: "DuckDBAllowlist") -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
-    """``(roots, folders)``: the folders to walk, and every folder the connection may use.
+class _WalkPlan(NamedTuple):
+    """What one check for links covers.
 
-    A folder ``allow`` grants whole is walked and counts as a folder. So is the directory
-    that holds a single file ``allow`` grants, unless it is a broad one (a home directory, a
-    system temp directory): a contract's own files never sit directly in one of those.
-    All are ``realpath``-ed, which is how the sandbox reads a grant. A folder inside another
-    is walked as part of it, and a grant that is not a directory is not walked.
+    ``roots`` are the folders walked whole (the outermost of the granted ones). ``folders`` are
+    every folder the connection may use, a broad one included: where a link may lead.
+    ``shallow`` maps a broad folder that holds granted files to those files' names: only its
+    direct entries are looked at.
+    """
+
+    roots: Tuple[str, ...]
+    folders: Tuple[str, ...]
+    shallow: Tuple[Tuple[str, Tuple[str, ...]], ...]
+
+
+def _link_walk_plan(allow: "DuckDBAllowlist", *, files: bool) -> _WalkPlan:
+    """Which folders a check for links covers for ``allow``.
+
+    A folder ``allow`` grants whole is walked. With ``files`` (the SQL about to run is the
+    contract's), so is the directory of each single file ``allow`` grants. A broad folder (one
+    :func:`broad_root_reason` names: the file-system root, a home directory or one that holds
+    it, a system temp folder or one that holds it, another account's home) is never walked: a
+    contract's own files do not sit directly in one, and an operator who grants one chose it.
+    For a broad folder that holds a granted file, its direct entries are looked at. All are
+    ``realpath``-ed, which is how the sandbox reads a grant. A folder inside another is walked
+    as part of it, and a grant that is not a directory is not walked.
     """
     folders: List[str] = []
-    candidates = [(d, True) for d in allow.dirs] + [
-        (os.path.dirname(os.path.realpath(p)), False) for p in allow.paths
-    ]
-    for directory, whole in candidates:
-        real = os.path.realpath(directory)
-        if real in folders or not os.path.isdir(real):
+    walked: List[str] = []
+    shallow: Dict[str, List[str]] = {}
+    candidates = [(d, None) for d in allow.dirs]
+    if files:
+        candidates += [(os.path.dirname(p), os.path.basename(p)) for p in allow.paths]
+    for directory, name in candidates:
+        try:
+            real = os.path.realpath(directory)
+            if not os.path.isdir(real):
+                continue
+            broad = broad_root_reason(real) is not None
+        except (OSError, ValueError):  # a name the file system cannot hold: no folder to walk
             continue
-        if not whole and broad_root_reason(real) is not None:
-            continue
-        folders.append(real)
-    ordered = sorted(folders, key=lambda f: len(_fold(f)))
+        if real not in folders:
+            folders.append(real)
+        if not broad:
+            if real not in walked:
+                walked.append(real)
+        elif name is not None:
+            shallow.setdefault(real, []).append(name)
+    ordered = sorted(walked, key=lambda f: len(_fold(f)))
     roots: List[str] = []
     for folder in ordered:
         if not any(_is_within(_fold(folder), _fold(root)) for root in roots):
             roots.append(folder)
-    return tuple(roots), tuple(folders)
+    return _WalkPlan(
+        tuple(roots),
+        tuple(folders),
+        tuple((d, tuple(names)) for d, names in sorted(shallow.items())),
+    )
 
 
 _LINK_PROBLEMS = {
@@ -1894,14 +1956,13 @@ def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSa
     problem, why = _LINK_PROBLEMS[kind]
     if kind == "unlistable":
         fix = f"Make {link!r} listable (read permission), or remove it."
+        holder = "holds the directory"
     else:
         fix = (
             f"Remove the link {link!r}, or replace it with a copy of what it leads to, or move "
             "the contract to a folder that holds what it needs."
         )
-    holder = "sits below the link" if kind == "above" else "holds the link"
-    if kind == "unlistable":
-        holder = "holds the directory"
+        holder = "sits below the link" if kind == "above" else "holds the link"
     return _sandbox_error(
         what=f"The folder {folder!r} {holder} {link!r}, which {problem}",
         why=why,
@@ -1933,7 +1994,8 @@ def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]
     link to a directory must lead inside a folder, at least ``depth`` names down. A link
     that leads to nothing yet is held to the same rule for the place it names, because a
     directory can be made there; one that leads to nothing it can name (a loop, a name too
-    long) is refused.
+    long) is refused. A link whose target this process may not enter is fine: nothing can go
+    through it.
     """
     try:
         is_dir = stat.S_ISDIR(os.stat(path).st_mode)
@@ -1941,6 +2003,8 @@ def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]
     except (FileNotFoundError, NotADirectoryError):
         is_dir = True  # the place it names may become a directory
         target = os.path.realpath(path)
+    except PermissionError:
+        return None
     except (OSError, ValueError):
         return "dangling"
     if not is_dir:
@@ -1954,11 +2018,24 @@ def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]
 class _WalkBudget:
     """The directory entries one connection's check may still read."""
 
-    __slots__ = ("limit", "left")
+    __slots__ = ("limit", "left", "listed")
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
         self.left = limit
+        # Each directory is listed once per check, whoever asks: folders above several roots.
+        self.listed: Dict[str, Optional[List["os.DirEntry[str]"]]] = {}
+
+
+#: ``IO_REPARSE_TAG_MOUNT_POINT`` (a junction) and ``IO_REPARSE_TAG_SYMLINK``. Other reparse
+#: points (OneDrive placeholders, deduplicated files) are files and folders like any other.
+_LINK_REPARSE_TAGS = frozenset({0xA0000003, 0xA000000C})
+
+_ON_WINDOWS = os.name == "nt"
+
+
+def _reparse_tag_is_link(tag: int) -> bool:
+    return tag in _LINK_REPARSE_TAGS
 
 
 def _is_junction(entry: "os.DirEntry[str]") -> bool:
@@ -1966,38 +2043,43 @@ def _is_junction(entry: "os.DirEntry[str]") -> bool:
     reads = getattr(entry, "is_junction", None)  # Python 3.12 and later
     if reads is not None:
         return bool(reads())
-    if os.name != "nt":
+    if not _ON_WINDOWS:
         return False
     try:
-        tag = entry.stat(follow_symlinks=False).st_reparse_tag  # type: ignore[attr-defined]
+        return _reparse_tag_is_link(entry.stat(follow_symlinks=False).st_reparse_tag)  # type: ignore[attr-defined]
     except (OSError, AttributeError):
         return False
-    return bool(tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None))
 
 
 def _is_link(entry: "os.DirEntry[str]") -> bool:
     return entry.is_symlink() or _is_junction(entry)
 
 
-def _entries(directory: str, folder: str, budget: _WalkBudget) -> List["os.DirEntry[str]"]:
+def _entries(
+    directory: str, folder: str, budget: _WalkBudget, *, strict: bool = True
+) -> List["os.DirEntry[str]"]:
     """The entries of ``directory`` (inside ``folder``), each counted against ``budget``.
 
     A directory this process cannot enter is skipped: its SQL cannot enter it either. One it
-    can enter but not list is refused, because its links cannot be looked at and a name inside
-    it can still be reached.
+    can enter but not list is refused when ``strict`` (its links cannot be looked at and a
+    name inside it can still be reached), else skipped.
     """
+    if directory in budget.listed:
+        return budget.listed[directory] or []
     found: List["os.DirEntry[str]"] = []
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
                 budget.left -= 1
                 if budget.left < 0:
-                    raise _link_refusal("entries", folder, "", budget.limit)
+                    raise _link_refusal("entries", directory, "", budget.limit)
                 found.append(entry)
     except OSError:
-        if not os.access(directory, os.X_OK):
-            return []
-        raise _link_refusal("unlistable", folder, os.path.relpath(directory, folder)) from None
+        budget.listed[directory] = None
+        if strict and os.access(directory, os.X_OK):
+            raise _link_refusal("unlistable", folder, os.path.relpath(directory, folder)) from None
+        return []
+    budget.listed[directory] = found
     return found
 
 
@@ -2027,8 +2109,9 @@ def _folders_above(folder: str) -> List[str]:
         here = parent
 
 
-def _is_one_of(path: str, folders: Tuple[str, ...]) -> bool:
-    """Whether ``path`` is one of ``folders`` or inside one, by where it is on disk.
+def _is_one_of(path: str, folders: Tuple[str, ...], own: Tuple[str, ...] = ()) -> bool:
+    """Whether ``path`` is one of ``folders`` or ``own`` or inside a folder, by where it is on
+    disk.
 
     Compared by the file system's own identity as well as by name, because one place can have
     two names (a firmlink on macOS, a bind mount).
@@ -2036,27 +2119,34 @@ def _is_one_of(path: str, folders: Tuple[str, ...]) -> bool:
     if _depth_in(os.path.realpath(path), folders) >= 0:
         return True
     try:
-        return any(os.path.samefile(path, folder) for folder in folders)
+        return any(os.path.samefile(path, place) for place in (*folders, *own))
     except OSError:
         return False
 
 
 def _reaches_a_like_path(
-    target: str, level: int, folder: str, above: List[str], folders: Tuple[str, ...]
+    target: str,
+    level: int,
+    folder: str,
+    above: List[str],
+    folders: Tuple[str, ...],
+    leaves: Tuple[str, ...] = ("",),
 ) -> bool:
     """Whether a link ``level`` folders above ``folder``, leading to ``target``, can bring a
     path back to a place outside ``folders``.
 
     Going up from ``target`` and down again by the relative path from the folder at
-    ``level`` (and each one above it) to ``folder`` names a place that may exist; one that
-    exists outside ``folders`` is what such a link would reach.
+    ``level`` (and each one above it) to ``folder`` (and then one of ``leaves``) names a place
+    that may exist; one that exists outside ``folders`` is what such a link would reach.
     """
     ups = os.path.dirname(target)
     for index in range(level - 1, len(above)):
         relative = os.path.relpath(folder, above[index])
-        candidate = os.path.join(ups, relative)
-        if os.path.lexists(candidate) and not _is_one_of(candidate, folders):
-            return True
+        for leaf in leaves:
+            candidate = os.path.join(ups, relative, leaf)
+            own = (os.path.join(folder, leaf),)
+            if os.path.lexists(candidate) and not _is_one_of(candidate, folders, own):
+                return True
         parent = os.path.dirname(ups)
         if parent == ups:
             break
@@ -2064,64 +2154,112 @@ def _reaches_a_like_path(
     return False
 
 
-def _walk_above(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> None:
+def _link_target_dir(entry: "os.DirEntry[str]") -> Optional[str]:
+    """Where the link ``entry`` leads, when that is a directory this process can enter."""
+    if not _is_link(entry):
+        return None
+    try:
+        if not stat.S_ISDIR(os.stat(entry.path).st_mode):
+            return None
+    except (OSError, ValueError):
+        return None  # leads to no place a path can pass through
+    return os.path.realpath(entry.path)
+
+
+def _walk_above(
+    folder: str,
+    folders: Tuple[str, ...],
+    budget: _WalkBudget,
+    leaves: Tuple[str, ...] = ("",),
+) -> None:
     """Refuse a link, among the entries of the folders above ``folder``, that leads outside
     ``folders`` to a place holding a path like ``folder``'s own.
 
     Only the entries of those folders are listed, not what lies below them: a link in a
-    sibling folder is not looked for.
+    sibling folder is not looked for. A folder above that cannot be listed is skipped: its
+    owner is not the contract's author. ``leaves`` are the names of the granted files that
+    sit directly in ``folder`` when it is a broad one.
     """
     above = _folders_above(folder)
     for level, ancestor in enumerate(above, start=1):
-        for entry in _entries(ancestor, folder, budget):
-            if not _is_link(entry):
-                continue
-            try:
-                if not stat.S_ISDIR(os.stat(entry.path).st_mode):
-                    continue
-            except OSError:
-                continue  # leads to no place a path can pass through
-            target = os.path.realpath(entry.path)
-            if _reaches_a_like_path(target, level, folder, above, folders):
+        for entry in _entries(ancestor, ancestor, budget, strict=False):
+            target = _link_target_dir(entry)
+            if target is not None and _reaches_a_like_path(
+                target, level, folder, above, folders, leaves
+            ):
                 raise _link_refusal("above", folder, entry.path)
 
 
+def _walk_broad(
+    folder: str, names: Tuple[str, ...], folders: Tuple[str, ...], budget: _WalkBudget
+) -> None:
+    """For a broad ``folder`` that holds the granted files ``names``: refuse a link among its
+    direct entries that leads outside ``folders`` to a place holding a file of the same name."""
+    for entry in _entries(folder, folder, budget, strict=False):
+        target = _link_target_dir(entry)
+        if target is None:
+            continue
+        for name in names:
+            candidate = os.path.join(os.path.dirname(target), name)
+            own = (os.path.join(folder, name),)
+            if os.path.lexists(candidate) and not _is_one_of(candidate, folders, own):
+                raise _link_refusal("above", folder, os.path.relpath(entry.path, folder))
+
+
 #: When each allowed set last passed :func:`_refuse_escaping_links` (a refusal is never kept),
-#: so the connections one run opens on that set check it once.
-_CLEAN_CHECKS: Dict[Tuple[Tuple[str, ...], Tuple[str, ...], int], float] = {}
+#: so the connections one run opens on that set check it once. Keyed twice: by the grants as
+#: given (cheap to look up), and by the folders they cover (so grants that differ only in the
+#: files they name inside a walked folder share one check).
+_CLEAN_CHECKS: Dict[Tuple[Any, ...], float] = {}
 _CLEAN_CHECKS_MAX = 64
 
 
-def _refuse_escaping_links(allow: "DuckDBAllowlist") -> None:
+def _remember_clean(*keys: Tuple[Any, ...]) -> None:
+    now = time.monotonic()
+    if len(_CLEAN_CHECKS) + len(keys) > _CLEAN_CHECKS_MAX:
+        _CLEAN_CHECKS.clear()
+    for key in keys:
+        _CLEAN_CHECKS[key] = now
+
+
+def _is_clean(key: Tuple[Any, ...]) -> bool:
+    checked = _CLEAN_CHECKS.get(key)
+    return checked is not None and time.monotonic() - checked < LINK_CHECK_MEMO_SECONDS
+
+
+def _refuse_escaping_links(allow: "DuckDBAllowlist", *, files: bool = False) -> None:
     """Refuse a connection whose folders hold a link that leads out of them, or to nothing.
 
-    Walks each folder ``allow`` grants whole (and the directory of each single file it
-    grants), never following a link and never opening a file: one listing per directory, and a
-    ``realpath`` for each link found. The folders above each one are listed too (their own
-    entries only), for the links that lead somewhere holding a path like the folder's own.
-    Contract SQL cannot create a link, so a folder that is clean now stays clean for this
-    connection; a link that another process creates afterwards is not looked for.
+    Walks each folder ``allow`` grants whole, never following a link and never opening a
+    file: one listing per directory, and a ``realpath`` for each link found. The folders above
+    each one are listed too (their own entries only), for the links that lead somewhere
+    holding a path like the folder's own. With ``files``, the directory of each single file
+    ``allow`` grants is covered the same way: the check made when the contract's own SQL is
+    about to run, because only that SQL names paths of its own. Contract SQL cannot create a
+    link, so a folder that is clean now stays clean for this connection; a link that another
+    process creates afterwards is not looked for.
 
     Raises :class:`DuckDBSandboxError` naming the first link, as it sits below its folder
     (never where it leads), or the folder when it holds more entries than
     :data:`LINK_WALK_MAX_ENTRIES_ENV` allows.
     """
-    roots, folders = _link_walk_roots(allow)
-    if not roots:
-        return
     limit = _link_walk_limit()
-    key = (allow.dirs, allow.paths, limit)
-    now = time.monotonic()
-    checked = _CLEAN_CHECKS.get(key)
-    if checked is not None and now - checked < LINK_CHECK_MEMO_SECONDS:
+    raw_key = ("grants", allow.dirs, allow.paths if files else (), files, limit)
+    if _is_clean(raw_key):
+        return
+    plan = _link_walk_plan(allow, files=files)
+    key = ("folders", plan, limit)
+    if _is_clean(key):
+        _remember_clean(raw_key)
         return
     budget = _WalkBudget(limit)
-    for root in roots:
-        _walk_folder(root, folders, budget)
-        _walk_above(root, folders, budget)
-    if len(_CLEAN_CHECKS) >= _CLEAN_CHECKS_MAX:
-        _CLEAN_CHECKS.clear()
-    _CLEAN_CHECKS[key] = now
+    for root in plan.roots:
+        _walk_folder(root, plan.folders, budget)
+        _walk_above(root, plan.folders, budget)
+    for folder, names in plan.shallow:
+        _walk_broad(folder, names, plan.folders, budget)
+        _walk_above(folder, plan.folders, budget, names)
+    _remember_clean(raw_key, key)
 
 
 def secure_duckdb_connect(
