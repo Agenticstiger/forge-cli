@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``fluid doctor`` names the DuckDB range the sandbox supports."""
+"""``fluid doctor`` names the DuckDB range forge supports."""
 
 from __future__ import annotations
 
@@ -27,12 +27,10 @@ def test_a_supported_duckdb_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.severity is Severity.OK
 
 
-def test_duckdb_2_is_reported_as_not_supported_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_duckdb_2_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     result = _check(monkeypatch, types.SimpleNamespace(__version__="2.0.1"))
 
-    assert result.severity is Severity.WARN
-    assert result.detail == "DuckDB 2.x is not supported yet"
-    assert "duckdb>=1.5,<2" in result.fix
+    assert result.severity is Severity.OK
 
 
 def test_a_missing_duckdb_is_told_the_supported_range(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,4 +41,4 @@ def test_a_missing_duckdb_is_told_the_supported_range(monkeypatch: pytest.Monkey
 
     result = doctor._check_python_module("duckdb", DoctorScope.INGESTION)
 
-    assert "duckdb>=1.5,<2" in result.fix
+    assert "duckdb>=1.5,<3" in result.fix

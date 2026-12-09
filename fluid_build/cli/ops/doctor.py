@@ -21,7 +21,7 @@ import importlib
 import shutil
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, List, Optional
+from typing import Callable, List, Optional
 
 _DOC_BASE = "https://agenticstiger.github.io/forge_docs/cli/doctor.html"
 
@@ -82,16 +82,7 @@ def _check_python_module(
     module: str, scope: DoctorScope, *, severity_if_missing: Severity = Severity.WARN
 ) -> DoctorCheckResult:
     try:
-        imported = importlib.import_module(module)
-        if module == "duckdb" and _duckdb_not_supported(imported):
-            from fluid_build.providers._duckdb_sandbox import SUPPORTED_DUCKDB_SPEC
-
-            return DoctorCheckResult(
-                name=f"python:{module}",
-                severity=severity_if_missing,
-                detail="DuckDB 2.x is not supported yet",
-                fix=f"`pip install '{SUPPORTED_DUCKDB_SPEC}'`",
-            )
+        importlib.import_module(module)
         return DoctorCheckResult(
             name=f"python:{module}",
             severity=Severity.OK,
@@ -99,21 +90,13 @@ def _check_python_module(
         )
     except Exception as exc:  # noqa: BLE001
         package = module.split(".")[0]
-        install = "'duckdb>=1.5,<2'" if package == "duckdb" else package
+        install = "'duckdb>=1.5,<3'" if package == "duckdb" else package
         return DoctorCheckResult(
             name=f"python:{module}",
             severity=severity_if_missing,
             detail=f"module '{module}' import failed: {exc}",
             fix=f"`pip install {install}` or the matching extra",
         )
-
-
-def _duckdb_not_supported(module: Any) -> bool:
-    """Whether the imported ``duckdb`` is 2.0 or later, which the sandbox refuses."""
-    try:
-        return int(str(getattr(module, "__version__", "0")).split(".")[0]) >= 2
-    except ValueError:
-        return False
 
 
 def _check_binary(

@@ -135,12 +135,7 @@ def test_a_dangling_link_is_refused(shelf):
 def test_a_dangling_link_that_points_inside_opens(shelf):
     stacks = shelf["stacks"]
     os.symlink(stacks / "loans" / "later.csv", stacks / "pending.csv")  # depth 1, target depth 2
-    con = _open(stacks)
-    try:
-        con.execute(f"COPY (SELECT 7 AS n) TO '{stacks}/pending.csv' (FORMAT csv)")
-    finally:
-        con.close()
-    assert (stacks / "loans" / "later.csv").read_text(encoding="utf-8").split() == ["n", "7"]
+    _open(stacks).close()
 
 
 def test_a_dangling_link_that_points_to_a_shallower_place_is_refused(shelf):

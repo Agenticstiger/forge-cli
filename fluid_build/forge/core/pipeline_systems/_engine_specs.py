@@ -123,8 +123,8 @@ _DLT_SOURCE_EXTRAS: Dict[str, List[str]] = {
     "kafka": [],  # dlt has no first-party Kafka source — operator wires custom
 }
 
-# DuckDB is not supported from 2.x yet, and the sandbox needs 1.5.0 or newer.
-_DUCKDB_SPEC = "duckdb>=1.5.0,<2"
+# The sandbox needs DuckDB 1.5.0 or newer; 1.5 and 2.x are supported.
+_DUCKDB_SPEC = "duckdb>=1.5.0,<3"
 
 # dlt's destination extras keyed by FLUID-canonical sink platform name.
 _DLT_SINK_EXTRAS: Dict[str, List[str]] = {

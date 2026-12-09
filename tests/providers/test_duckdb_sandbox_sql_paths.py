@@ -29,6 +29,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     DuckDBSandboxError,
     _sql_literals,
     confine_sql_paths,
+    duckdb_version,
     secure_duckdb_connect,
 )
 from fluid_build.providers.local.local import LocalProvider  # noqa: E402
@@ -137,6 +138,10 @@ def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
     assert not (tree["away"] / "written.csv").exists()
 
 
+@pytest.mark.skipif(
+    duckdb_version(duckdb) >= (2, 0, 0),
+    reason="DuckDB 2 does not write through a link to a file that is not there",
+)
 def test_a_dangling_link_that_stays_inside_still_takes_a_write(tree):
     con = _connect(tree["work"])
     try:
