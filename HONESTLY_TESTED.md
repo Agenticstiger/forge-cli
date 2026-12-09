@@ -138,6 +138,16 @@ Stage 3, the nightly minilake run and `integration-emulated-heavy.yml` run
 | Manual live, Free Edition (founder-approved), 2026-11-12: `fluid test` results | the real `fluid` CLI, no test file: `fluid test <contract> --env databricks --output junit --results-table fluid_iactest_dqr.dq.fluid_test_results --results-dashboard '/Workspace/Shared/fluid_iactest_dqr/Data quality'` on the 19 tower-management products in `northwind_towers` (read only: `SELECT` and metadata reads), contracts derived from industry-models main | ✅ 19 runs, 17-34 s each, 18 exit 0; `dp019_site_360` exits 1 because its table is not deployed in the demo workspace (`missing_resource`; its rules are reported as not run, and no statement is sent). 168 rule cases: the 155 on deployed tables all ran (146 pass, 9 freshness rules fail at `warn`: the bronze data is hours old against a 15-minute window), every rule kind the pack uses among them: enum, regex and range values (#4's range rule over five columns included), 23 references (3 of them bronze references outside `consumes[]`, resolved by the `fluid_product_id` tag), `schema` rules and comma-listed completeness rules. 396 rows appended, one per JUnit case; the dashboard was created by the first run, found unchanged by every later one, and updated (PATCH, re-publish) once when its definition changed; in a browser it shows the counters (88.1% of rules passing, 19 products, 20 failing rules at that point), the per-product bars by layer, the trend and the failing-checks table. Afterwards the catalog `fluid_iactest_dqr` was dropped CASCADE and the dashboard deleted. | Lakeview validates widget specs only when the dashboard renders, so a widget shape Databricks changes would show as "Invalid widget definition" without failing the command (the table widget did, until it carried every column key). |
 | Stage 3 live | — | ❌ not automated: manual maintainer runs only, never CI. Two have run: the manual rows above (2026-11-01 and 2026-11-03). | Everything the rows above leave to the live tier. |
 
+### Local provider: Iceberg publish through a REST catalogue
+
+Not an OpenTofu path; listed here because it writes real tables.
+
+| Stage | Tests | What is covered |
+|---|---|---|
+| Stage 1 (no network) | `tests/providers/test_local_iceberg_{publish,guard,apply,refusal}.py` | publish semantics on PyIceberg's SQLite catalogue, server settings and storage rules against a fake REST server, `fluid` end to end |
+| Stage 2 (CI, containers) | `tests/integration/test_local_iceberg_lakekeeper_live.py` | Lakekeeper on an S3-compatible store: vended keys and loopback machine keys, two applies, DuckDB reads the table back |
+| Cloud catalogues | none | not run against a hosted REST catalogue (no catalogue credential is sent yet) |
+
 ## What's NOT tested (deliberately deferred)
 
 These are real gaps. Each has a one-line rationale and a tentative

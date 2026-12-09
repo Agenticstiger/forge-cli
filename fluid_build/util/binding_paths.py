@@ -135,6 +135,8 @@ def local_provider_landing(path: str, declared_format: Any) -> Tuple[str, str]:
 
     * ``parquet`` (or ``pq``) is written as parquet, and a path without a
       ``.parquet`` / ``.pq`` suffix gets ``.parquet`` in place of its suffix.
+    * An Iceberg format is written the same way: that file is what the writer
+      publishes into the table, and what a downstream build reads.
     * Anything else, an unset format included, is written as CSV at the path
       as declared, whatever its suffix.
 
@@ -143,7 +145,11 @@ def local_provider_landing(path: str, declared_format: Any) -> Tuple[str, str]:
     """
     fmt = str(declared_format or "").strip().lower()
     if fmt not in _PARQUET_ALIASES:
-        return path, "csv"
+        # Function-local: this module is stdlib-only at import.
+        from fluid_build.providers._iceberg_catalog import is_iceberg_format
+
+        if not is_iceberg_format(declared_format):
+            return path, "csv"
     if Path(path).suffix.lower() in _PARQUET_SUFFIXES:
         return path, "parquet"
     return str(Path(path).with_suffix(".parquet")), "parquet"
@@ -152,10 +158,11 @@ def local_provider_landing(path: str, declared_format: Any) -> Tuple[str, str]:
 def asks_local_provider_for_iceberg(binding: Any) -> bool:
     """Whether ``binding`` is a local binding (platform unset or ``local``) of an Iceberg format.
 
-    The local provider writes files: parquet, or CSV for any other format
-    (:func:`local_provider_landing`). An Iceberg table lives in a catalog, so a
-    binding that asks for one cannot be landed by it, and the file it would
-    write instead is not the table the contract names. The format is read as
+    The local engine writes files (:func:`local_provider_landing`). An Iceberg table
+    lives in a catalog, so such a binding needs the writer that publishes the landed
+    file into it (``providers.local.iceberg_publish``); one that writer cannot
+    publish is refused (``iceberg_publish.local_refusal``), because the file alone
+    is not the table the contract names. The format is read as
     every Iceberg consumer reads it (``_iceberg_catalog.is_iceberg_format``: any
     case, ``iceberg`` or ``iceberg-table``).
 
@@ -176,12 +183,15 @@ def asks_local_provider_for_iceberg(binding: Any) -> bool:
 
 
 def local_iceberg_why_and_fix(binding: Mapping[str, Any]) -> Tuple[str, str]:
-    """``(why, fix)`` for a binding :func:`asks_local_provider_for_iceberg` is true of.
+    """``(why, fix)`` for a binding :func:`asks_local_provider_for_iceberg` is true of
+    and the writer cannot publish.
 
-    One text for every place that refuses it (validate, plan, the planner, both
-    apply writers), so the contract author reads the same two sentences wherever
-    it stops. They name the binding and the two ways out.
+    The start of the one text every refusing place says
+    (``iceberg_publish.local_refusal`` adds what the writer is missing). They name
+    the binding, the table the writer would write, and the two ways out.
     """
+    from fluid_build.providers._iceberg_catalog import iceberg_namespace
+
     loc = binding.get("location") if isinstance(binding.get("location"), Mapping) else {}
     detail = [
         f"platform {str(binding.get('platform') or '').strip() or 'unset'}",
@@ -190,9 +200,12 @@ def local_iceberg_why_and_fix(binding: Mapping[str, Any]) -> Tuple[str, str]:
     catalog = str(loc.get("catalog") or "").strip()
     if catalog:
         detail.append(f"catalog {catalog}")
-    table = ".".join(str(loc[k]).strip() for k in ("schema", "table") if loc.get(k))
+    # The table as the writer names it: the shared resolver's namespace
+    # (location.database), never location.schema.
+    table = str(loc.get("table") or binding.get("table") or "").strip()
     if table:
-        detail.append(f"table {table}")
+        namespace = iceberg_namespace({**binding, "location": loc})
+        detail.append(f"table {f'{namespace}.{table}' if namespace else table}")
     why = (
         f"The binding ({', '.join(detail)}) asks for an Iceberg table, which lives in a "
         "catalog. The local provider writes a plain file at location.path (parquet, or CSV "

@@ -89,23 +89,25 @@ def validate_iceberg_bindings(
 
 
 def _check_local(contract: Mapping[str, Any], errors: List[str]) -> None:
-    """An Iceberg expose the local provider would write as a plain file.
+    """An Iceberg expose the local provider writes and cannot publish.
 
-    ``fluid apply`` on platform local writes parquet (CSV for any other format)
-    at ``location.path`` and creates no table, yet reports success: the
-    emitters stay quiet about it, so the validator says it, as for the cloud
-    kinds below. Only an expose a build the local planner runs writes is
-    refused: a Spark build on ``runtime: local`` writes its Iceberg table
-    through a REST catalog on platform local, and a streaming sink's runner
-    lands its own, so both stay valid (``planner.local_iceberg_exposes``).
+    ``fluid apply`` on platform local lands a file and publishes it into the table
+    through an Iceberg REST catalogue (``providers.local.iceberg_publish``). Where
+    the writer cannot, a file would stand in for the table: the emitters stay quiet
+    about it, so the validator says it, as for the cloud kinds below. Only an
+    expose a build the local planner runs writes is refused: a Spark build on
+    ``runtime: local`` writes its Iceberg table through its catalogue, and a
+    streaming sink's runner lands its own, so both stay valid
+    (``planner.local_iceberg_exposes``).
     """
+    from fluid_build.providers.local.iceberg_publish import local_refusals
     from fluid_build.providers.local.planner import local_iceberg_exposes
-    from fluid_build.util.binding_paths import local_iceberg_why_and_fix
     from fluid_build.util.contract import get_expose_id
 
-    for position, expose in local_iceberg_exposes(contract):
+    writes = local_iceberg_exposes(contract)
+    for index, (why, fix) in local_refusals([expose for _, expose in writes]):
+        position, expose = writes[index]
         binding = expose.get("binding") or {}
-        why, fix = local_iceberg_why_and_fix(binding)
         errors.append(
             f"exposes[{position}].binding.format: the local provider cannot write format "
             f"{str(binding.get('format') or '').strip()} (expose {str(get_expose_id(expose))!r}). "
