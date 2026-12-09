@@ -16,12 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FLUID_DISTORTION_` in 0.47.0 for the same reason). The 0.7.7 schema, `fluid validate` and the
   build now accept `^FLUID_PII_[A-Z0-9_]{1,118}$` and refuse any other name at the field, without
   repeating it. The defaults (`FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`,
-  `FLUID_PII_ENCRYPTION_SECRET_KEY`) and any `FLUID_PII_*` name still work, and a project `.env`
-  may set them. Upgrade: if a contract names another variable, rename it in the contract and in the
+  `FLUID_PII_ENCRYPTION_SECRET_KEY`) and any `FLUID_PII_*` name still work. Upgrade: if a contract names another variable, rename it in the contract and in the
   environment that runs the build (`FLUID_PII_MEMBERS_SALT` for `MEMBERS_SALT`). The name is not
   part of the derivation (only the secret's bytes), so the output stays the same. The contract
   digest changes, so a saved `plan.json` must be made again with `fluid plan`. Contracts on 0.7.6
   and earlier are held to the same name rule by the build; their schemas are as published.
+- **Breaking: a project `.env` can no longer set a masking salt or key.** The `FLUID_PII_` prefix
+  is protected like `FLUID_ACTOR_`: `fluid apply`, `fluid verify` and `fluid publish` skip
+  `FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`, `FLUID_PII_ENCRYPTION_SECRET_KEY` and any
+  `FLUID_PII_*` found in a project `.env`, with the existing one-time warning that names the file
+  and says to export the variable. A key from the project's own file is known to whoever writes the
+  project. Upgrade: set them in the shell or CI environment, or in the secrets file named by
+  `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too.
 - An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
   text, which says what the strategy needs and not which condition failed, so a contract cannot
   learn from the message whether an unrelated variable is set.

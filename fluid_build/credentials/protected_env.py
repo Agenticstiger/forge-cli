@@ -684,6 +684,12 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # file must not make for them. Neither command reads a project .env today, so this is
     # defence in depth (cli/ops/_cli.py)
     "FLUID_ACTOR_",
+    # the salts and keys a ``hash``, ``tokenize`` or ``encrypt`` masking rule reads (the three
+    # defaults FLUID_PII_HASH_SECRET, FLUID_PII_TOKENIZATION_KEY and
+    # FLUID_PII_ENCRYPTION_SECRET_KEY, and any FLUID_PII_* a rule's ``saltEnv`` or ``keyEnv``
+    # names): a key from the project's own file is known to whoever writes the project, which
+    # is not the position of a key the operator holds (build_runners/_masking.py)
+    "FLUID_PII_",
     # the credential references, token endpoint and scope ``fluid policy apply``
     # signs in to Lakekeeper with to change its grants (policy/lakekeeper_apply.py):
     # a project file must not choose which credential is sent, or where
@@ -819,12 +825,6 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_MCP_AUDIT_WEBHOOK_HEADER_AUTH",
         "FLUID_MCP_AUTH_TOKEN",
         "FLUID_OPENLINEAGE_API_KEY",
-        # the masking salts and keys: the three defaults, and any variable a hash, tokenize or
-        # encrypt rule names (``saltEnv`` and ``keyEnv`` take FLUID_PII_* only)
-        "FLUID_PII_",
-        "FLUID_PII_ENCRYPTION_SECRET_KEY",
-        "FLUID_PII_HASH_SECRET",
-        "FLUID_PII_TOKENIZATION_KEY",
         # targets the contract or the operator's credentials already decide
         # (FLUID_SOURCE_*: env_var() defaults in generated dbt sources.yml)
         "FLUID_SOURCE_DATABASE",

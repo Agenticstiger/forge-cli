@@ -131,7 +131,25 @@ def test_the_schema_accepts_a_name_inside_the_namespace(manager, strategy, field
     assert result.is_valid, result.errors
 
 
-def test_a_project_dotenv_may_set_a_pii_namespace_variable():
-    assert "FLUID_PII_" in DOTENV_LOADABLE
-    assert not is_protected_env_key("FLUID_PII_LIBRARY_SALT")
-    assert not is_protected_env_key("FLUID_PII_HASH_SECRET")
+@pytest.mark.parametrize(
+    "name", ["FLUID_PII_HASH_SECRET", "FLUID_PII_TOKENIZATION_KEY", "FLUID_PII_LIBRARY_SALT"]
+)
+def test_a_project_dotenv_cannot_set_a_masking_salt_or_key(name, tmp_path, monkeypatch):
+    """The salt or key is the operator's: a project file would let whoever writes the project
+    choose the secret a hash, a token or a ciphertext is keyed on."""
+    import os
+
+    from fluid_build.cli._common import hydrate_dotenv
+    from fluid_build.credentials import dotenv_store
+
+    assert is_protected_env_key(name)
+    assert name not in DOTENV_LOADABLE and "FLUID_PII_" not in DOTENV_LOADABLE
+    monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("FLUID_SECRETS_FILE", raising=False)
+    dotenv_store._WARNED_PROTECTED_KEYS.clear()
+    (tmp_path / ".env").write_text(f"{name}={SALT}\n", encoding="utf-8")
+    (tmp_path / ".env").chmod(0o600)
+
+    hydrate_dotenv(tmp_path, environment=None)
+
+    assert name not in os.environ
