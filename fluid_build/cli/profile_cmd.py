@@ -815,7 +815,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             str(exc),
             {
                 "read": "nothing: no record was read",
-                "next": _stats.FLUX_STATS_INSTALL_COMMAND,
+                "next": exc.command or _stats.FLUX_STATS_INSTALL_COMMAND,
             },
         ) from None
 
@@ -1385,7 +1385,10 @@ def _as_refusal(exc: Exception, given_sources: Sequence[str]) -> Any:
         return _refusal(
             "profile_statistics_unavailable",
             str(exc),
-            {"read": "nothing: no record was read", "next": _stats.FLUX_STATS_INSTALL_COMMAND},
+            {
+                "read": "nothing: no record was read",
+                "next": exc.command or _stats.FLUX_STATS_INSTALL_COMMAND,
+            },
         )
     if isinstance(exc, _stats.MeasureRefused):
         return _refusal(

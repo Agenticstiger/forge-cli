@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fluid profile` refuses an older flux-stats before it reads a record.** The version check the
+  0.47.0 known issue asked for: `fluid profile` (and `fluid profile --rederive`) compares the
+  installed flux-stats with the floor the `[profile]` extra names (0.16) and, below it, stops with
+  `profile_statistics_unavailable`, the installed version, the floor and
+  `pip install -U 'data-product-forge[profile]'`. Nothing is read or written. A missing or
+  unreadable version passes, as before.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

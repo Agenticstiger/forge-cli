@@ -54,6 +54,8 @@ from typing import (
 from fluid_build.profiler.holding import ROW_KEY
 
 if TYPE_CHECKING:
+    from packaging.version import Version
+
     from fluid_build.profiler.defaults import DeclaredRange
 
 __all__ = [
@@ -99,7 +101,12 @@ __all__ = [
 
 
 class StatisticsUnavailable(Exception):
-    """The statistic registry cannot be loaded, so nothing is read."""
+    """The statistic registry cannot be loaded, so nothing is read.
+
+    ``command`` is the line that fixes it, which a refusal prints as its next step.
+    """
+
+    command: str = ""
 
 
 class ReadRefused(ValueError):
@@ -1704,9 +1711,11 @@ def load_backend() -> StatisticsBackend:
     is not installed or cannot be imported.
     """
     try:
-        return _FluxStatsBackend()
+        backend = _FluxStatsBackend()
     except ImportError as error:
         raise _unavailable(error) from None
+    _require_floor()
+    return backend
 
 
 #: The flux-stats range ``[profile]`` names in ``pyproject.toml``. The CLI cannot read
@@ -1724,6 +1733,46 @@ FLUX_STATS_REQUIREMENT = "flux-stats[yaml]>=0.16,<1"
 #: The extra carries the range, and pip replaces a copy outside it (the 0.0.1
 #: placeholder, or a release newer than this module knows).
 FLUX_STATS_INSTALL_COMMAND = "pip install 'data-product-forge[profile]'"
+#: The same, for a copy that is installed and older than the floor: ``-U`` replaces it.
+FLUX_STATS_UPGRADE_COMMAND = "pip install -U 'data-product-forge[profile]'"
+
+
+def flux_stats_floor() -> "Version":
+    """The lowest flux-stats release :data:`FLUX_STATS_REQUIREMENT` accepts, as the one place it is written."""
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    for spec in Requirement(FLUX_STATS_REQUIREMENT).specifier:
+        if spec.operator == ">=":
+            return Version(spec.version)
+    raise ValueError("the flux-stats requirement names no floor")
+
+
+def _require_floor() -> None:
+    """Refuse a flux-stats older than the floor, before any record is read.
+
+    A copy left in place by an upgrade of forge without the extra imports fine and fails late,
+    after the records are read, with a refusal that does not name the upgrade. A version that
+    is missing or cannot be parsed passes through: the import has already succeeded.
+    """
+    from importlib import metadata
+
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        installed = Version(metadata.version("flux-stats"))
+    except (metadata.PackageNotFoundError, InvalidVersion):
+        return
+    floor = flux_stats_floor()
+    if Version(installed.base_version) >= floor:  # a pre-release of the floor's line is on it
+        return
+    error = StatisticsUnavailable(
+        "fluid profile forms every statistic with flux-stats, the statistic registry "
+        f"FLUX shares with its fidelity check, and flux-stats {installed} is installed; "
+        f"it needs >={floor}. Upgrade it with: {FLUX_STATS_UPGRADE_COMMAND}"
+    )
+    error.command = FLUX_STATS_UPGRADE_COMMAND
+    raise error
 
 
 def _unavailable(error: ImportError) -> StatisticsUnavailable:
