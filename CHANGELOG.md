@@ -404,8 +404,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`fluid test` and `fluid contract-validation` mask the password of a URL, as `validate` does.**
   Their table, `--output json`, JUnit report, report files, `--publish`, `--results-table` and the
-  Soda engine's output show a URL that a rejected contract field holds with its password masked,
-  which makes the 0.46.0 statement that every printed line is masked hold. The other records that
+  Soda engine's output show a URL that a rejected contract field holds with its password masked.
+  The other records that
   quote a contract do the same: the validation history (`runtime/validation-history.jsonl`), the
   `fluid diff` drift report, `validate-artifacts --report`, the policy check report, the Data Mesh
   dry-run preview, the `fluid docs` catalog and the warnings a provider logs. A file that is the
@@ -429,8 +429,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PyYAML's message.
 - **A refused location reads the same whatever is at the path.** A reference rule or a
   `consumes[]` input that names a directory that is not inside the allowed directories is refused
-  with one message, whether the path exists, is unreadable or is a symlink, which makes the 0.46.0
-  statement hold.
+  with one message, whether the path exists, is unreadable or is a symlink.
   - **Upgrade note.** The refusal names the path the contract declares, not the one it resolves to.
     Run `realpath` on it to see where a symlink points.
 - **A path a contract declares is confined as the file system resolves it.** A `consumes[]` input,
