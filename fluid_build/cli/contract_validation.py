@@ -765,8 +765,11 @@ class ContractValidator:
         if isinstance(dq_rules, list):
             schema_rules = [r for r in dq_rules if _rule_kind(r) == "schema"]
             dq_rules = [r for r in dq_rules if _rule_kind(r) != "schema"]
-        if dq_rules and self.validation_provider and self.check_data:
-            self._run_expose_quality_checks(expose, dq_rules, path_prefix)
+        # ``contract.quality[]`` expressions run through the same provider call as the dq rules
+        # (rules of ``type: expression``), so counts, ``checks[]`` and junit stay one path.
+        expression_rules = self._expression_rules(expose, expose_id, path_prefix)
+        if (dq_rules or expression_rules) and self.validation_provider and self.check_data:
+            self._run_expose_quality_checks(expose, dq_rules + expression_rules, path_prefix)
 
         # Validate against actual resource (if provider available)
         if self.check_data and self.provider_name:
@@ -776,6 +779,74 @@ class ContractValidator:
                 self._decide_schema_rules(
                     expose_id, schema_rules, self.report.issues[first:], compared, path_prefix
                 )
+
+    #: Why ``contract.quality[]`` expressions are not run on a platform whose own provider
+    #: does not run them (the others report each rule themselves).
+    _EXPRESSIONS_HELD = {
+        "snowflake": (
+            "Snowflake checks are on hold, so no expression is run there",
+            "Run this contract on local DuckDB, BigQuery or Databricks until Snowflake "
+            "checks are enabled",
+        ),
+    }
+
+    def _expression_rules(
+        self, expose: Dict[str, Any], expose_id: str, path_prefix: str
+    ) -> List[Dict[str, Any]]:
+        """``exposes[].contract.quality[]`` as rules for the provider, or ``[]`` when the
+        expose has none or this run cannot hand them to a provider: those are recorded as not
+        executed, at each rule's severity, so a declared rule never reads green unrun."""
+        if not self.check_data:
+            return []
+        from fluid_build.providers.quality_expressions import quality_rules_of
+
+        rules = quality_rules_of(expose)
+        if not rules:
+            return []
+        held = self._EXPRESSIONS_HELD.get(self.provider_name or "")
+        if held is None and self.validation_provider is not None:
+            return rules
+        reason, fix = held or (
+            f"there is no live check for the {self.provider_name or 'unknown'} platform",
+            "Run this contract where `fluid test` can reach the data",
+        )
+        for rule in rules:
+            self._record_not_executed(
+                expose_id,
+                rule,
+                f"Rule '{rule['id']}' was not executed: {reason}. {fix}.",
+                path_prefix,
+            )
+        return []
+
+    def _record_not_executed(
+        self, expose_id: str, rule: Dict[str, Any], message: str, path_prefix: str
+    ) -> None:
+        """One failed, not-executed check for ``rule`` at its own severity."""
+        severity = rule.get("severity", "error")
+        expected = "a condition over this expose's columns that every row satisfies"
+        self.report.add_issue(
+            severity,
+            "quality",
+            message,
+            f"{path_prefix}.contract.quality.{rule['id']}",
+            expected=expected,
+            actual="not executed",
+        )
+        self.report.record_check(
+            CheckOutcome(
+                name=f"{expose_id}.{rule['id']}",
+                category="quality",
+                passed=False,
+                severity=severity,
+                message=message,
+                expected=expected,
+                actual="not executed",
+                rule_id=str(rule["id"]),
+                rule_type="expression",
+                expose_id=expose_id,
+            )
+        )
 
     def _validate_binding(self, binding: Dict[str, Any], path: str, expose_id: str) -> None:
         """Validate binding configuration."""
@@ -1003,7 +1074,9 @@ class ContractValidator:
                     passed=True,
                     severity=rule.get("severity", "error"),
                     message=(
-                        f"{rule.get('type', 'rule')} check passed for "
+                        f"Rule '{rule_id}' holds on every row"
+                        if _rule_kind(rule) == "expression"
+                        else f"{rule.get('type', 'rule')} check passed for "
                         f"'{rule.get('selector', '')}'"
                     ),
                     rule_id=str(rule_id),

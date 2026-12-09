@@ -112,6 +112,7 @@ class DatabricksValidationProvider(ValidationProvider):
         self._warehouse_id: Optional[str] = config.get("warehouse_id")
         self._client: Any = None
         self._runner: Any = None
+        self._expression_runner: Any = None
         self._references: Dict[Tuple[str, str, str], Any] = {}
         self._tables: Dict[str, Optional[Dict[str, Any]]] = {}
 
@@ -138,6 +139,23 @@ class DatabricksValidationProvider(ValidationProvider):
             warehouse = self._warehouse_id or warehouse_id_from_env(os.environ)
             self._runner = StatementRunner(self._get_client(), warehouse)
         return self._runner
+
+    def _expression_sql(self):
+        """The statement runner for a rule's contract-supplied expression: the warehouse's own
+        runner with a statement timeout (a statement still running at the deadline is cancelled
+        on the warehouse)."""
+        if self._expression_runner is None:
+            from fluid_build.providers.databricks.statements import (
+                StatementRunner,
+                warehouse_id_from_env,
+            )
+            from fluid_build.providers.quality_expressions import STATEMENT_TIMEOUT_SECONDS
+
+            warehouse = self._warehouse_id or warehouse_id_from_env(os.environ)
+            self._expression_runner = StatementRunner(
+                self._get_client(), warehouse, timeout_seconds=STATEMENT_TIMEOUT_SECONDS
+            )
+        return self._expression_runner
 
     def _table(self, parts: Tuple[str, str, str]) -> Optional[Dict[str, Any]]:
         """The table's Unity Catalog metadata, read once per run; ``None`` when it
@@ -338,6 +356,7 @@ class DatabricksValidationProvider(ValidationProvider):
             resolve_reference=lambda product, column: self._reference_table(
                 product, column, prefer_catalog=parts[0]
             ),
+            expression_execute_fn=self._expression_sql().run,
         )
 
     def _reference_table(

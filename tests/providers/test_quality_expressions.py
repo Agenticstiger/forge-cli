@@ -1,0 +1,299 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The guard and the count behind ``contract.quality[]`` expressions."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+import pytest
+
+from fluid_build.providers import quality_expressions as qe
+from fluid_build.providers.quality_engine import execute_quality_checks
+
+COLUMNS = [
+    {"name": "bed_id"},
+    {"name": "planted_at"},
+    {"name": "bloom_date"},
+    {"name": "height_cm"},
+    {"name": "label"},
+]
+DECLARED = [c["name"] for c in COLUMNS]
+
+
+def _guard(text: Any, dialect: str = "ansi") -> qe.GuardedExpression:
+    return qe.guard_expression(text, dialect=dialect, declared=DECLARED)
+
+
+# -- accepted -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("dialect", "text"),
+    [
+        ("ansi", "bloom_date = CAST(planted_at AS DATE)"),
+        ("ansi", "height_cm IS NOT NULL AND (height_cm > 0 OR label = 'seedling')"),
+        ("ansi", "CASE WHEN height_cm > 100 THEN label = 'tall' ELSE true END"),
+        ("ansi", "COALESCE(height_cm, 0) BETWEEN 0 AND 400"),
+        ("ansi", "regexp_matches(label, '^[a-z]+$')"),
+        ("bigquery", "LENGTH(label) = 3"),
+        ("bigquery", "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) < planted_at"),
+        ("bigquery", "REGEXP_CONTAINS(label, r'^[a-z]+$')"),
+        ("databricks", "label RLIKE '^[a-z]+$' AND bed_id IN ('a', 'b')"),
+        ("databricks", "datediff(bloom_date, CAST(planted_at AS DATE)) >= 0"),
+    ],
+)
+def test_a_condition_over_declared_columns_with_builtins_is_accepted(
+    dialect: str, text: str
+) -> None:
+    guarded = _guard(text, dialect)
+    assert guarded.sql
+    assert set(guarded.columns) <= set(DECLARED)
+
+
+def test_the_sql_that_runs_is_printed_from_the_tree_not_the_raw_text() -> None:
+    raw = "  height_cm    >   0   AND   label   =   'x'  "
+    guarded = _guard(raw)
+    assert guarded.sql == "height_cm > 0 AND label = 'x'"
+    assert raw.strip() not in qe.counts_sql("t", guarded)
+    assert qe.counts_sql("t", guarded) == (
+        "SELECT COUNT(*), SUM(CASE WHEN (height_cm > 0 AND label = 'x') IS NOT TRUE "
+        "THEN 1 ELSE 0 END) FROM t"
+    )
+
+
+def test_a_function_spelled_one_way_runs_as_the_engine_reads_it() -> None:
+    # DuckDB has no TIMESTAMP_SUB: the tree prints the interval arithmetic it does read.
+    guarded = _guard("TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) < planted_at")
+    assert "TIMESTAMP_SUB" not in guarded.sql
+
+
+# -- refused ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("dialect", "text", "why"),
+    [
+        ("ansi", "height_cm > 0; DROP TABLE beds", "statement separator"),
+        ("ansi", "height_cm > 0 -- tail", "comment"),
+        ("ansi", "/* x */ height_cm > 0", "comment"),
+        ("bigquery", "height_cm > 0 # tail", "comment"),
+        ("ansi", "(SELECT count(*) FROM read_csv('/etc/passwd')) > 0", "whole query"),
+        ("ansi", "1 = 1 AND (SELECT count(*) FROM read_csv('/etc/passwd')) > 0", "subquery"),
+        ("ansi", "EXISTS (SELECT 1)", "subquery"),
+        ("ansi", "height_cm > 0) UNION SELECT 1 WHERE (1=1", "boolean expression"),
+        ("ansi", "SELECT * FROM beds WHERE height_cm > 0", "whole query"),
+        ("ansi", "WITH c AS (SELECT 1) SELECT * FROM c", "whole query"),
+        ("ansi", "count(*) > 0", "aggregate"),
+        ("ansi", "max(height_cm) > 0", "aggregate"),
+        ("ansi", "row_number() OVER (ORDER BY height_cm) = 1", "window"),
+        ("ansi", "colour = 'red'", "does not declare"),
+        ("ansi", "beds.height_cm > 0", "qualified column"),
+        ("ansi", "my_udf(height_cm) > 0", "not a built-in function"),
+        ("ansi", "read_csv('/etc/passwd') IS NOT NULL", "not a built-in function"),
+        ("ansi", "getenv('HOME') = 'x'", "not a built-in function"),
+        ("ansi", "random() < 0.5", "not a built-in function"),
+        ("ansi", "current_user() = 'x'", "not a built-in function"),
+        ("ansi", "repeat('x', 1000000000) = label", "not a built-in function"),
+        ("bigquery", "proj.ds.remote_fn(label) = 'x'", "qualified name"),
+        ("bigquery", "ML.PREDICT(label) = 1", "does not parse"),
+        ("databricks", "SYSTEM$CANCEL_ALL_QUERIES(1) = 1", "does not parse"),
+        ("databricks", "ai_query('m', label) = 'x'", "not a built-in function"),
+        ("ansi", "height_cm > ?", "placeholder"),
+        ("ansi", "", "no expression"),
+        ("ansi", "   ", "no expression"),
+        ("ansi", 42, "no expression"),
+        ("ansi", None, "no expression"),
+        ("ansi", "height_cm > 0 " + "AND height_cm > 0 " * 200, "characters long"),
+    ],
+)
+def test_an_expression_the_guard_refuses_says_why_and_names_a_fix(
+    dialect: str, text: Any, why: str
+) -> None:
+    with pytest.raises(qe.ExpressionRefused) as caught:
+        _guard(text, dialect)
+    assert why in caught.value.reason
+    assert caught.value.fix
+
+
+def test_a_dialect_with_no_runner_is_refused() -> None:
+    with pytest.raises(qe.ExpressionRefused) as caught:
+        qe.guard_expression("height_cm > 0", dialect="snowflake", declared=DECLARED)
+    assert "snowflake" in caught.value.reason
+
+
+# -- the count ----------------------------------------------------------------------------
+
+
+def _duckdb_runner(rows: List[tuple]):
+    duckdb = pytest.importorskip("duckdb")
+    con = duckdb.connect()
+    con.execute("CREATE TABLE beds (bed_id VARCHAR, height_cm INTEGER, label VARCHAR)")
+    if rows:
+        con.executemany("INSERT INTO beds VALUES (?, ?, ?)", rows)
+    return lambda sql: con.execute(sql).fetchall()
+
+
+def test_a_null_row_counts_as_failing_where_not_would_miss_it() -> None:
+    run = _duckdb_runner([("a", 1, "x"), ("b", None, "x"), ("c", 5, "x")])
+    guarded = _guard("height_cm > 0")
+    assert run(qe.counts_sql("beds", guarded)) == [(3, 1)]
+    # The issue's NOT (expr) form reads 0 failures here: a NULL is neither true nor false.
+    assert run("SELECT COUNT(*) FROM beds WHERE NOT (height_cm > 0)") == [(0,)]
+
+
+def test_no_rows_means_no_failures() -> None:
+    run = _duckdb_runner([])
+    result = qe.check_expression(
+        {"id": "positive", "severity": "error", "expression": "height_cm > 0"},
+        "beds",
+        run,
+        "ansi",
+        COLUMNS,
+    )
+    assert result.passed is True and "0 row" in result.message
+
+
+def test_execute_quality_checks_runs_an_expression_rule_beside_a_dq_rule() -> None:
+    run = _duckdb_runner([("a", 1, "x"), ("b", 0, "x")])
+    rules: List[Dict[str, Any]] = [
+        {
+            "id": "positive",
+            "type": "expression",
+            "selector": "",
+            "expression": "height_cm > 0",
+            "severity": "warning",
+        },
+        {
+            "id": "bed_known",
+            "type": "completeness",
+            "selector": "bed_id",
+            "threshold": 1.0,
+            "operator": ">=",
+            "severity": "error",
+        },
+    ]
+    results = execute_quality_checks(rules, "beds", run, dialect="ansi", columns=COLUMNS)
+    by_id = {r.rule_id: r for r in results}
+    assert by_id["positive"].passed is False
+    assert by_id["positive"].severity == "warning"
+    assert by_id["positive"].actual == "1 of 2 row(s) fail"
+    assert by_id["bed_known"].passed is True
+
+
+def test_an_expression_runs_on_the_function_the_caller_provides() -> None:
+    seen: List[str] = []
+
+    def plain(sql: str) -> Any:  # pragma: no cover - must not be used
+        raise AssertionError("an expression ran on the plain runner")
+
+    def guarded(sql: str) -> Any:
+        seen.append(sql)
+        return [(10, 0)]
+
+    rules = [{"id": "r", "type": "expression", "expression": "height_cm > 0", "severity": "error"}]
+    results = execute_quality_checks(
+        rules, "t", plain, dialect="bigquery", columns=COLUMNS, expression_execute_fn=guarded
+    )
+    assert results[0].passed is True
+    assert len(seen) == 1 and "IS NOT TRUE" in seen[0]
+
+
+# -- engine errors never carry the engine's text ------------------------------------------
+
+
+class _Boom(Exception):
+    pass
+
+
+def test_an_engine_error_names_rule_engine_class_and_hint_never_the_data_value() -> None:
+    def run(sql: str) -> Any:
+        raise _Boom("Conversion Error: could not convert string 'tulip-0042' to INT32")
+
+    result = qe.check_expression(
+        {"id": "numeric_label", "severity": "error", "expression": "CAST(label AS INTEGER) = 1"},
+        "beds",
+        run,
+        "ansi",
+        COLUMNS,
+    )
+    assert result.passed is False and result.actual == "not executed"
+    assert result.severity == "error"
+    text = result.message
+    assert "numeric_label" in text and "duckdb" in text and "_Boom" in text
+    assert "CAST" in text and "label" in text  # the hint: functions and columns it uses
+    assert "tulip-0042" not in text and "Conversion Error" not in text
+
+
+def test_the_generic_rule_error_does_not_print_the_engine_text_either() -> None:
+    def run(sql: str) -> Any:
+        raise _Boom("Binder Error: value 'tulip-0042' is not a column")
+
+    rules = [
+        {
+            "id": "c",
+            "type": "completeness",
+            "selector": "bed_id",
+            "threshold": 1.0,
+            "severity": "error",
+        }
+    ]
+    (result,) = execute_quality_checks(rules, "beds", run, dialect="bigquery", columns=COLUMNS)
+    assert result.passed is False and result.actual == "not executed"
+    assert "tulip-0042" not in result.message and "_Boom" in result.message
+    assert "bigquery" in result.message
+
+
+def test_an_unreadable_count_is_not_executed_not_passed() -> None:
+    result = qe.check_expression(
+        {"id": "r", "severity": "error", "expression": "height_cm > 0"},
+        "beds",
+        lambda sql: [],
+        "ansi",
+        COLUMNS,
+    )
+    assert result.passed is False and result.actual == "not executed"
+
+
+# -- gathering ----------------------------------------------------------------------------
+
+
+def test_quality_entries_become_expression_rules_in_declared_order() -> None:
+    expose = {
+        "exposeId": "beds",
+        "contract": {
+            "quality": [
+                {"rule": "positive", "expression": "height_cm > 0", "severity": "error"},
+                {"expression": "label IS NOT NULL", "severity": "warning"},
+                "not a mapping",
+            ]
+        },
+    }
+    rules = qe.quality_rules_of(expose)
+    assert [r["id"] for r in rules] == ["positive", "quality[1]", "quality[2]"]
+    assert [r["severity"] for r in rules] == ["error", "warning", "error"]
+    assert all(r["type"] == "expression" for r in rules)
+    assert rules[2]["expression"] is None  # reported as not executed, never skipped
+
+
+def test_an_expose_with_no_quality_block_gathers_nothing() -> None:
+    assert qe.quality_rules_of({"exposeId": "beds", "contract": {}}) == []
+    assert qe.quality_rules_of({"exposeId": "beds"}) == []
+    assert qe.quality_rules_of({"contract": {"quality": "oops"}}) == []
+
+
+# -- the duckdb stop ----------------------------------------------------------------------
+
+
+def test_a_statement_past_its_deadline_is_interrupted_and_reported_as_a_timeout() -> None:
+    duckdb = pytest.importorskip("duckdb")
+    con = duckdb.connect()
+
+    def run(sql: str) -> Any:
+        return con.execute(sql).fetchall()
+
+    timed = qe.with_duckdb_timeout(con, run, seconds=0.2)
+    with pytest.raises(qe.QueryTimeout):
+        timed("SELECT count(*) FROM range(10000000000) a, range(1000) b")
+    assert timed("SELECT 1") == [(1,)]  # the connection is still usable

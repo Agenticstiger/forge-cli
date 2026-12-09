@@ -412,11 +412,28 @@ class BigQueryValidationProvider(ValidationProvider):
             rows = self.client.query(sql).result()
             return [tuple(row.values()) for row in rows]
 
+        def _exec_expression(sql):
+            # A rule's expression is contract text run under this identity: the job may bill
+            # at most MAX_BYTES_BILLED (a larger job fails, nothing is charged) and runs at most
+            # STATEMENT_TIMEOUT_SECONDS, both as BigQuery's own job settings.
+            from fluid_build.providers.quality_expressions import (
+                MAX_BYTES_BILLED,
+                STATEMENT_TIMEOUT_SECONDS,
+            )
+
+            job_config = _self.bigquery.QueryJobConfig(
+                maximum_bytes_billed=MAX_BYTES_BILLED,
+                job_timeout_ms=int(STATEMENT_TIMEOUT_SECONDS * 1000),
+            )
+            job = self.client.query(sql, job_config=job_config)
+            return [tuple(row.values()) for row in job.result(timeout=STATEMENT_TIMEOUT_SECONDS)]
+
         results = execute_quality_checks(
             rules=rules,
             table_ref=table_ref,
             execute_fn=_exec,
             dialect="bigquery",
             columns=expose_columns(resource_spec),
+            expression_execute_fn=_exec_expression,
         )
         return quality_results_to_issues(results)

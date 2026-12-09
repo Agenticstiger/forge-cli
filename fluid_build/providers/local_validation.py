@@ -45,6 +45,27 @@ from fluid_build.util.binding_paths import (
 LOG = logging.getLogger("fluid.providers.local_validation")
 
 
+def _has_expressions(rules: List[Dict[str, Any]]) -> bool:
+    return any(isinstance(r, dict) and r.get("type") == "expression" for r in rules)
+
+
+def _expression_config(rules: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The DuckDB start-up options of a run that holds contract-supplied expressions: a memory
+    ceiling (set before the sandbox locks the configuration). Other runs keep today's."""
+    from fluid_build.providers.quality_expressions import DUCKDB_MEMORY_LIMIT
+
+    return {"memory_limit": DUCKDB_MEMORY_LIMIT} if _has_expressions(rules) else None
+
+
+def _timed(conn: Any, run: Any, rules: List[Dict[str, Any]]) -> Any:
+    """``run`` with a stop for the expression queries of ``rules``; ``None`` when it has none."""
+    if not _has_expressions(rules):
+        return None
+    from fluid_build.providers.quality_expressions import with_duckdb_timeout
+
+    return with_duckdb_timeout(conn, run)
+
+
 def _why(exc: BaseException) -> str:
     """Why a path cannot be read, in words: the system's text for an OS error."""
     if isinstance(exc, OSError) and exc.errno:
@@ -122,7 +143,12 @@ class LocalValidationProvider(ValidationProvider):
         return self._duckdb
 
     def _connect(
-        self, database: str = ":memory:", *, allow: DuckDBAllowlist, read_only: bool = False
+        self,
+        database: str = ":memory:",
+        *,
+        allow: DuckDBAllowlist,
+        read_only: bool = False,
+        config: Optional[Dict[str, Any]] = None,
     ):
         """A sandboxed DuckDB confined to ``allow`` (see ``_duckdb_sandbox``).
 
@@ -131,7 +157,7 @@ class LocalValidationProvider(ValidationProvider):
         checks and nothing else.
         """
         self._get_duckdb()
-        return secure_duckdb_connect(database, allow=allow, read_only=read_only)
+        return secure_duckdb_connect(database, allow=allow, read_only=read_only, config=config)
 
     @property
     def provider_name(self) -> str:
@@ -542,7 +568,9 @@ class LocalValidationProvider(ValidationProvider):
                     )
                 ]
             allow, resolver = self._with_references(DuckDBAllowlist.none(), resource_spec, rules)
-            conn = self._connect(abs_path, allow=allow, read_only=True)
+            conn = self._connect(
+                abs_path, allow=allow, read_only=True, config=_expression_config(rules)
+            )
             try:
 
                 def _exec(sql):
@@ -556,6 +584,7 @@ class LocalValidationProvider(ValidationProvider):
                     dialect="ansi",
                     columns=expose_columns(resource_spec),
                     resolve_reference=resolver,
+                    expression_execute_fn=_timed(conn, _exec, rules),
                 )
                 return quality_results_to_issues(results)
             finally:
@@ -581,7 +610,7 @@ class LocalValidationProvider(ValidationProvider):
         allow, resolver = self._with_references(
             DuckDBAllowlist.none().with_paths(abs_path), resource_spec, rules
         )
-        conn = self._connect(allow=allow)
+        conn = self._connect(allow=allow, config=_expression_config(rules))
         try:
 
             def _exec(sql):
@@ -595,6 +624,7 @@ class LocalValidationProvider(ValidationProvider):
                 dialect="ansi",
                 columns=expose_columns(resource_spec),
                 resolve_reference=resolver,
+                expression_execute_fn=_timed(conn, _exec, rules),
             )
             return quality_results_to_issues(results)
         finally:

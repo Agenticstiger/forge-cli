@@ -912,6 +912,7 @@ def execute_quality_checks(
     dialect: str = "ansi",
     columns: Any = None,
     resolve_reference: Optional[ReferenceResolver] = None,
+    expression_execute_fn=None,
 ) -> List[QualityCheckResult]:
     """
     Execute a list of DQ rules against a live table.
@@ -935,13 +936,19 @@ def execute_quality_checks(
     resolve_reference : callable, optional
         ``(product id, column) -> table reference`` of a referenced product;
         without it a reference rule is reported as not executed.
+    expression_execute_fn : callable, optional
+        ``execute_fn`` for the rules of ``type: expression`` (``contract.quality[]``), which are
+        contract-supplied SQL and run behind the guard of
+        :mod:`fluid_build.providers.quality_expressions`; a provider passes one that carries its
+        statement timeout and cost cap. Defaults to ``execute_fn``.
 
     Returns
     -------
     list[QualityCheckResult]
     """
     results: List[QualityCheckResult] = []
-    execute_fn = _engine_call(execute_fn)
+    plain_execute_fn = execute_fn
+    execute_fn = _engine_call(plain_execute_fn)
 
     for rule in rules:
         rule_id = rule.get("id", "unnamed")
@@ -951,6 +958,16 @@ def execute_quality_checks(
         description = rule.get("description", "")
         threshold = rule.get("threshold")
         operator = rule.get("operator", ">=")
+
+        if rule_type == "expression":
+            from .quality_expressions import check_expression
+
+            results.append(
+                check_expression(
+                    rule, table_ref, expression_execute_fn or plain_execute_fn, dialect, columns
+                )
+            )
+            continue
 
         if not selector:
             results.append(
