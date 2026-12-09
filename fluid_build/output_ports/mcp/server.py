@@ -497,7 +497,7 @@ class OutputPortMcpServer:
                     {
                         "fluid.run_id": self.state.run_id,
                         "fluid.tool": name,
-                        "fluid.expose_id": self.state.expose.get("exposeId"),
+                        "fluid.expose_id": self._recorded_expose_id(),
                         "fluid.model_id": model_id or "<unbound>",
                         "fluid.use_case": use_case or "<unset>",
                         "fluid.policy_source": self.state.policy.policy_source,
@@ -511,7 +511,7 @@ class OutputPortMcpServer:
                 if not rl_ok:
                     decision_payload = {
                         "tool": name,
-                        "exposeId": self.state.expose.get("exposeId"),
+                        "exposeId": self._recorded_expose_id(),
                         "modelId": model_id,
                         "useCase": use_case,
                         "decision": "deny",
@@ -570,7 +570,7 @@ class OutputPortMcpServer:
                     self._write_audit(
                         {
                             "tool": name,
-                            "exposeId": self.state.expose.get("exposeId"),
+                            "exposeId": self._recorded_expose_id(),
                             "modelId": model_id,
                             "useCase": use_case,
                             "decision": "deny",
@@ -604,7 +604,7 @@ class OutputPortMcpServer:
                     self._write_audit(
                         {
                             "tool": name,
-                            "exposeId": self.state.expose.get("exposeId"),
+                            "exposeId": self._recorded_expose_id(),
                             "modelId": model_id,
                             "useCase": use_case,
                             "decision": "deny",
@@ -687,7 +687,7 @@ class OutputPortMcpServer:
                         self._write_audit(
                             {
                                 "tool": name,
-                                "exposeId": self.state.expose.get("exposeId"),
+                                "exposeId": self._recorded_expose_id(),
                                 "modelId": model_id,
                                 "useCase": use_case,
                                 "decision": "deny",
@@ -981,7 +981,7 @@ class OutputPortMcpServer:
         )
         payload = {
             "tool": tool_name,
-            "exposeId": self.state.expose.get("exposeId"),
+            "exposeId": self._recorded_expose_id(),
             "contractPath": (
                 str(self.state.policy.contract_path)
                 if self.state.policy.contract_path is not None
@@ -1015,6 +1015,16 @@ class OutputPortMcpServer:
             "runId": self.state.run_id,
         }
         return payload, allowed, reason
+
+    def _recorded_expose_id(self) -> Any:
+        """The expose id as an audit event, a span attribute or a log record holds it.
+
+        A plain identifier stays as written; a URL password in the id is masked. The protocol
+        surface (resource name, describe payload) keeps the id the contract declares.
+        """
+        from fluid_build.util.masked_values import mask_stored
+
+        return mask_stored({"exposeId": self.state.expose.get("exposeId")})["exposeId"]
 
     def _write_audit(
         self, payload: Mapping[str, Any], *, identity: Optional[Mapping[str, Any]] = None
@@ -1134,14 +1144,14 @@ class OutputPortMcpServer:
                     "tool": name,
                     "exception_type": type(exc).__name__,
                     "annotated_message": full_message,
-                    "expose_id": self.state.expose.get("exposeId"),
+                    "expose_id": self._recorded_expose_id(),
                 },
             )
             try:
                 self._write_audit(
                     {
                         "tool": name,
-                        "exposeId": self.state.expose.get("exposeId"),
+                        "exposeId": self._recorded_expose_id(),
                         "modelId": caller_attributes.get("model"),
                         "useCase": caller_attributes.get("use_case"),
                         "decision": "tool_error",
