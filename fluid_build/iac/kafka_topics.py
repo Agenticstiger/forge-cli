@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
+from .naming import safe_ident
+
 #: A topic name as Kafka allows it: at most 249 characters of letters, digits, ``.``, ``_``
 #: and ``-``, and neither ``.`` nor ``..``.
 _NAME = re.compile(r"^[A-Za-z0-9._-]{1,249}$")
@@ -76,6 +78,13 @@ def topic_specs(contract: Mapping[str, Any]) -> Iterator[TopicSpec]:
             block if isinstance(block, Mapping) else None,
             expose,
         )
+
+
+def declares_topic_block(contract: Mapping[str, Any]) -> bool:
+    """Whether any Kafka topic expose declares ``binding.properties.topic``: the contract's
+    own word that forge-cli is to create its topics. An existing product that names topics
+    only to describe them has none, and nothing about its apply changes."""
+    return any(spec.block is not None for spec in topic_specs(contract))
 
 
 def retention_ms(expose: Mapping[str, Any]) -> Optional[int]:
@@ -193,7 +202,7 @@ def _name_findings(
     seen[spec.name] = spec.where
     # Names that differ only in '.' versus '_' collide in a Kafka broker's metrics and are
     # warned about by Kafka itself; here they would also share one OpenTofu resource name.
-    key = re.sub(r"[^A-Za-z0-9]", "_", spec.name)
+    key = safe_ident(spec.name)
     if key in folded and folded[key] != spec.name:
         errors.append(
             f"{where}.location.topic: {spec.name!r} and {folded[key]!r} differ only in "

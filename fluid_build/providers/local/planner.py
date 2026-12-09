@@ -752,7 +752,11 @@ def plan_actions(
     for _ei in _expose_iter:
         expose_id = _ei["_id"]
         out_path = _ei["_path"]
-        if declares_external_producer(_ei["_raw"]):
+        # Read from the contract too: an SDK-built ``_raw`` is not always the expose's own dict.
+        if declares_external_producer(_ei["_raw"]) or any(
+            declares_external_producer(e) and get_expose_id(e) == expose_id
+            for e in get_exposes(contract)
+        ):
             # Something outside forge-cli writes its records: no file, no placeholder path.
             log.info(
                 "local planner: expose '%s' declares an external producer; nothing to land",

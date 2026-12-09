@@ -190,7 +190,10 @@ class TestCloudFamilies:
     @pytest.mark.parametrize("name", sorted(IAC_PLUGINS))
     def test_every_in_tree_plugin_declares_a_family_that_covers_its_names(self, name: str):
         plugin = IAC_PLUGINS[name]
-        assert getattr(plugin, "credential_env_prefixes", ())
+        # A family keeps every way a provider authenticates working; a provider whose
+        # variables are a short closed list (kafka) names them exactly instead, so nothing
+        # else of its prefix reaches ``tofu``.
+        assert getattr(plugin, "credential_env_prefixes", ()) or plugin.credential_env_vars
         for var in plugin.credential_env_vars:
             assert allowed_env_name(var, plugin), var
 

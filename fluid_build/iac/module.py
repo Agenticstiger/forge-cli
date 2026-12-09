@@ -124,6 +124,21 @@ def provider_config(plugin: IacProviderPlugin, contract: Mapping[str, Any]) -> D
     return plugin.provider_block()
 
 
+def required_providers_for(
+    plugin: IacProviderPlugin, contract: Mapping[str, Any]
+) -> Dict[str, Dict[str, str]]:
+    """The ``required_providers`` of ``plugin`` for ``contract``.
+
+    ``required_providers`` is static; a plugin whose providers depend on the contract (the
+    ``kafka`` plugin needs the Confluent provider only for a registered subject) defines
+    ``required_providers_for(contract)``, so a module downloads only what it uses.
+    """
+    for_contract = getattr(plugin, "required_providers_for", None)
+    if callable(for_contract):
+        return for_contract(contract)
+    return plugin.required_providers
+
+
 def build_module(
     plugin: IacProviderPlugin,
     contract: Mapping[str, Any],
@@ -144,7 +159,7 @@ def build_module(
     """
     provider_cfg = provider_config(plugin, contract)
     document = assemble_tofu_document(
-        required_providers=plugin.required_providers,
+        required_providers=required_providers_for(plugin, contract),
         resources=plugin.emit(contract, actions),
         data=plugin.emit_data(contract, actions),
         backend=backend,

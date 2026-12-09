@@ -2125,6 +2125,33 @@ def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List
     return lands, runs
 
 
+def _note_unprovisioned_topics(contract: Dict[str, Any], args: Any) -> None:
+    """Say which declared Kafka topics this run leaves, and the command that provisions them.
+
+    ``kafka`` is a companion cloud (``iac.provider_match.COMPANION_CLOUDS``): beside another
+    cloud's tables the run applies those, and the topics are a second pass with their own
+    state (``--provider kafka``). Only a contract that opted in (a ``binding.properties.topic``
+    block) is told; one that names topics to describe them hears nothing new.
+    """
+    from fluid_build.iac.kafka_topics import declares_topic_block, topic_specs
+
+    if not declares_topic_block(contract):
+        return
+    from fluid_build.cli.generate_iac import _resolve_provider
+
+    try:
+        if _resolve_provider(contract, getattr(args, "provider", None) or "auto") == "kafka":
+            return
+    except Exception:  # noqa: BLE001 - a note must never fail an apply
+        return
+    names = ", ".join(f"{s.expose_id} ({s.name})" for s in topic_specs(contract) if s.block)
+    cprint(
+        f"\n  note: this run does not create the Kafka topics {names}. "
+        f"Run: fluid apply {getattr(args, 'contract', '<contract>')} --provider kafka",
+        markup=False,
+    )
+
+
 def _simple_apply_provider(contract: Dict[str, Any], logger: logging.Logger) -> str:
     """The provider simple-mode apply uses when ``--provider`` names none.
 
@@ -2891,6 +2918,7 @@ def run(args, logger: logging.Logger) -> int:
             )
         return 0
     apply_engine = resolve_apply_engine(args, logger, contract=source_contract)
+    _note_unprovisioned_topics(source_contract, args)
 
     gate = check_data_loss_gate(
         resolved_mode,

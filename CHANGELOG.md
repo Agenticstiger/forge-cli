@@ -22,6 +22,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a contract that uses the field. `apply_platform_unsupported` now names `producer` as the first
   fix.
 
+- `fluid apply --provider kafka` creates the topics of a contract on a Kafka-API broker (OpenTofu, the
+  `Mongey/kafka` provider, Apache Kafka proven; Redpanda and Karapace are not claimed). A topic
+  expose (`platform: kafka`, `format: kafka_topic`) declares its settings in
+  `binding.properties.topic` (schema 0.7.7): `partitions` (required, no default), `replicationFactor`,
+  `cleanupPolicy`, `key` columns and a string `config` map; `lifecycle.retention` becomes `retention.ms`
+  only with `lifecycle.expire: true`. A topic whose `binding.properties.registry` is `kind: confluent`
+  gets its value subject registered too, with `schemaEvolution.compatibility` as the mode when the
+  registry block names none (`backward_compatible` is `BACKWARD_TRANSITIVE`, `forward_compatible`
+  `FORWARD_TRANSITIVE`, `full_compatible` `FULL_TRANSITIVE`, `breaking` `NONE`); `platform: confluent`
+  and Glue keep their own defaults. The brokers come from the operator's `KAFKA_BOOTSTRAP_SERVERS`,
+  never from the contract, and a contract's `location.host` must be one of them; credentials
+  (`KAFKA_SASL_*`, `KAFKA_ENABLE_TLS`, the certificates) are read by the provider and never written
+  into the module. A topic removed from the contract goes through the `--allow-data-loss` gate.
+  `kafka` is a companion cloud: automatic resolution leaves it out beside any other cloud, so no
+  contract that applies today changes, and a contract with no `binding.properties.topic` block is not
+  routed to it. A run that leaves the topics of a contract that has the block says so and names the
+  command. `fluid validate` checks the block offline and notes labels (`partitions`, `retention`, ...)
+  that nothing reads.
+
 ### Changed
 
 - `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because

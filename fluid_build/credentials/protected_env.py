@@ -386,6 +386,15 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # move it.
         "SCHEMA_REGISTRY_REST_ENDPOINT",
         "SCHEMA_REGISTRY_ID",
+        # The kafka OpenTofu plugin's brokers and how it trusts them (iac/providers/kafka.py):
+        # tofu sends the operator's KAFKA_SASL_USERNAME/PASSWORD to the brokers named here, so
+        # a project's .env may not move them, turn TLS off, skip its verification or swap the
+        # authority that vouches for them.
+        "KAFKA_BOOTSTRAP_SERVERS",
+        "KAFKA_ENABLE_TLS",
+        "KAFKA_SKIP_VERIFY",
+        "KAFKA_CA_CERT",
+        "KAFKA_CLIENT_CERT",
         "OPENLINEAGE_URL",
         "OPENLINEAGE_ENDPOINT",
         "OTEL_EXPORTER_OTLP_ENDPOINT",

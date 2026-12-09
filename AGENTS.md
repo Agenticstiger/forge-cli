@@ -950,6 +950,27 @@ files to learn:
   it skipped and diff not checked, never passing.
 - Pin: `tests/cli/test_producer_marker.py`.
 
+## Kafka topics through OpenTofu (2026-12-09)
+
+- **`kafka` is a companion cloud.** `provider_match.COMPANION_CLOUDS`: `detect_clouds` (automatic
+  resolution) drops it beside another cloud and keeps it alone only for a contract with a
+  `binding.properties.topic` block; `detect_cloud_declarations` (what `--provider` is checked against)
+  always keeps it, and a companion never contradicts another provider. Adding a plain alias would make
+  an MSK contract (aws table plus a `platform: kafka` stream) ambiguous and stop it applying through
+  OpenTofu. `--provider kafka` is a second pass with its own state (the provider is a state-key
+  segment); `fluid ship` has no provider flag, so `apply` prints the command for a mixed contract.
+- **The brokers are the operator's.** `iac/providers/kafka.py` reads `KAFKA_BOOTSTRAP_SERVERS` into the
+  provider block (the Mongey provider has no environment default for it), refuses a contract
+  `location.host` that is not listed, a metadata or link-local address, `KAFKA_SKIP_VERIFY`, a SASL
+  credential without TLS (loopback with `FLUID_KAFKA_ALLOW_PLAINTEXT_LOOPBACK=1` excepted) and any
+  mechanism but plain and SCRAM. Exact credential names, no `KAFKA_` prefix (the one plugin whose
+  `credential_env_prefixes` is empty); the names that decide where a credential goes are in
+  `credentials/protected_env.py`.
+- **One place knows the block.** `iac/kafka_topics.py` is read by validate (`schema_manager`), the plugin
+  and `provider_match`. The Confluent subject emitter is shared as `emit_confluent_subjects`; the kafka
+  plugin registers subjects only when no `platform: confluent` expose lets the confluent plugin do it.
+- Pins: `tests/iac/test_iac_kafka.py`, `tests/iac/test_kafka_topic_block.py`.
+
 ## Links
 
 - **Documentation**: [https://agenticstiger.github.io/forge_docs/](https://agenticstiger.github.io/forge_docs/)

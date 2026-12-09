@@ -58,6 +58,11 @@ PROVIDER_PINS: Dict[str, Dict[str, str]] = {
     # ``resource_sql_table.go`` diff rules: only the type change is exercised
     # against the real provider in CI.
     "databricks": {"source": "databricks/databricks", "version": "~> 1.140.0"},
+    # Kafka topics (the ``kafka`` plugin): Mongey/terraform-provider-kafka, MIT, on the OpenTofu
+    # registry. Held to ``~> 0.13``: the provider is 0.x and has changed attribute names between
+    # minors. Its checksums are in the committed lock file
+    # (``iac/providers/locks/kafka.terraform.lock.hcl``); a bump moves both.
+    "kafka": {"source": "Mongey/kafka", "version": "~> 0.13.0"},
 }
 
 

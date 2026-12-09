@@ -65,6 +65,7 @@ register_builtin_iac_plugin("aws", f"{__name__}.providers.aws", "AwsIacPlugin")
 register_builtin_iac_plugin("confluent", f"{__name__}.providers.confluent", "ConfluentIacPlugin")
 register_builtin_iac_plugin("databricks", f"{__name__}.providers.databricks", "DatabricksIacPlugin")
 register_builtin_iac_plugin("gcp", f"{__name__}.providers.gcp", "GcpIacPlugin")
+register_builtin_iac_plugin("kafka", f"{__name__}.providers.kafka", "KafkaIacPlugin")
 register_builtin_iac_plugin("snowflake", f"{__name__}.providers.snowflake", "SnowflakeIacPlugin")
 
 # External clouds (pip-installed, entry-point group ``fluid_build.iac_providers``)

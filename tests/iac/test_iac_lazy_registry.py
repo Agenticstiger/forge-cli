@@ -27,7 +27,7 @@ from fluid_build.iac import registry as iac_registry
 
 pytestmark = [pytest.mark.unit]
 
-CLOUDS = ["aws", "confluent", "databricks", "gcp", "snowflake"]
+CLOUDS = ["aws", "confluent", "databricks", "gcp", "kafka", "snowflake"]
 CLOUD_MODULES = [f"fluid_build.iac.providers.{cloud}" for cloud in CLOUDS]
 
 

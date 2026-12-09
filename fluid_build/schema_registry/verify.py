@@ -214,9 +214,9 @@ def _for_provider(produced: List[Subject], provider: Optional[str]) -> List[Subj
     # The flag as the provider gate reads it (aliases, case, spaces): an unreadable
     # spelling filters nothing out, so it can never skip a check.
     cloud = canonical_cloud(str(provider).strip().lower())
-    if cloud not in {k.registering_cloud for k in all_kinds()}:
+    if cloud not in {c for k in all_kinds() for c in k.registering_clouds}:
         return produced
-    return [s for s in produced if get_kind(s.ref.kind).registering_cloud == cloud]
+    return [s for s in produced if cloud in get_kind(s.ref.kind).registering_clouds]
 
 
 def _produced_checks(
