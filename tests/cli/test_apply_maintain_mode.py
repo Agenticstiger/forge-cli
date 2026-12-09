@@ -80,6 +80,14 @@ def glue_contract():
     return data
 
 
+def assert_nothing_started(tmp_path):
+    """The contract's folder is the project, so a refused run may leave the workspace's run id
+    there, but no product state and no run."""
+    state = tmp_path / ".fluid"
+    left = sorted(p.name for p in state.iterdir()) if state.is_dir() else []
+    assert left in ([], ["run-id.txt"]), left
+
+
 def write(tmp_path, data, name="contract.fluid.yaml"):
     path = tmp_path / name
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
@@ -152,7 +160,7 @@ def test_expose_id_with_another_mode_is_refused(tmp_path, mode):
         run(args, LOG)
     assert raised.value.event == "apply_expose_id_requires_maintain_mode"
     assert raised.value.context["expose_id"] == EXPOSE
-    assert not (tmp_path / ".fluid").exists()
+    assert_nothing_started(tmp_path)
 
 
 def test_expose_id_without_a_mode_is_refused(tmp_path):
@@ -173,7 +181,7 @@ def test_an_expose_that_declares_no_maintenance_is_refused(tmp_path):
         run(args, LOG)
     assert raised.value.event == "apply_maintain_not_declared"
     assert "nothing" in raised.value.context["error"]
-    assert not (tmp_path / ".fluid").exists()
+    assert_nothing_started(tmp_path)
 
 
 def test_a_contract_without_maintenance_has_nothing_to_run(tmp_path, capsys):
@@ -181,7 +189,7 @@ def test_a_contract_without_maintenance_has_nothing_to_run(tmp_path, capsys):
     path = write(tmp_path, data)
     assert maintain(path) == 0
     assert "nothing to run" in said(capsys)
-    assert not (tmp_path / ".fluid").exists()
+    assert_nothing_started(tmp_path)
 
 
 def test_an_invalid_maintenance_block_starts_nothing(tmp_path):
@@ -206,7 +214,7 @@ def test_a_glue_table_prints_the_nothing_to_start_line(tmp_path, capsys):
     out = said(capsys)
     assert "Iceberg events" in out and "table optimizers maintain it" in out
     assert "nothing to start" in out
-    assert not (tmp_path / ".fluid").exists()
+    assert_nothing_started(tmp_path)
 
 
 def test_a_glue_table_by_expose_id_is_the_same(tmp_path, capsys):
@@ -223,7 +231,7 @@ def test_dry_run_says_what_it_would_start_and_starts_nothing(tmp_path, capsys):
     assert maintain(path, "--dry-run") == 0
     out = said(capsys)
     assert f"Iceberg {EXPOSE} maintenance (build {BUILD}, local): would start one run" in out
-    assert not (tmp_path / ".fluid").exists()
+    assert_nothing_started(tmp_path)
 
 
 def test_a_run_starts_through_the_stub_on_the_deployed_config(tmp_path, capsys, monkeypatch):

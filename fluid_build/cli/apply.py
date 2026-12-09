@@ -24,14 +24,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shlex
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from fluid_build._console import literal_error_text
 from fluid_build._errors import FluidUserError
@@ -2654,11 +2656,160 @@ def _applied_env_of(args: argparse.Namespace) -> Optional[str]:
     return _applied_env(args)
 
 
+#: ``--report``'s default: kept relative, so it lands in the project directory the run is in.
+_DEFAULT_REPORT = "runtime/apply_report.html"
+
+#: Environment variables that name a file or directory the operator set. A relative one means the
+#: folder it was typed in, so it is made absolute before the run moves to the contract's folder.
+_PATH_ENV_VARS = (
+    "FLUID_SECRETS_FILE",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+    "DBT_PROFILES_DIR",
+    "TF_CLI_CONFIG_FILE",
+    "TOFU_CLI_CONFIG_FILE",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "SNOWFLAKE_PRIVATE_KEY_PATH",
+    "DATABRICKS_CONFIG_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "FLUID_WORKSPACE_ROOT",
+    "FLUID_HOME",
+    "FLUID_STORE_ROOT",
+    "FLUID_CONFIG",
+    "FLUID_REF_ROOT",
+    "FLUID_USER_HOME",
+    "FLUID_VAULT_JWT_FILE",
+    "FLUID_RUN_SECRETS_FILE",
+    "FLUID_AUDIT_ROOT",
+)
+#: The same, a list separated by ``os.pathsep``.
+_PATH_LIST_ENV_VARS = ("FLUID_DUCKDB_ALLOWED_DIRS",)
+#: The namespace field that holds the folder ``fluid apply`` was started in (set by
+#: ``_project_directory``, not an option: read by name so a stage-field scan skips it).
+_INVOCATION_DIR = "_invocation_dir"
+
+
+def _typed_path(previous: str, value: str) -> str:
+    """``value`` as an absolute path from the folder it was typed in (``~`` is the operator's home,
+    as every reader of these variables expands it)."""
+    return os.path.abspath(os.path.join(previous, os.path.expanduser(value)))
+
+
+def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> None:
+    """Make what the operator typed absolute from ``previous``, the folder it was typed in."""
+    # Absolute from the folder the operator typed them in (``previous``).
+    for flag in ("bundle", "provider_config", "state_file"):
+        given = kept.get(flag)
+        if given:
+            setattr(args, flag, type(given)(os.path.abspath(os.path.join(previous, given))))
+    report = kept.get("report")
+    if report and report != _DEFAULT_REPORT:
+        args.report = os.path.abspath(os.path.join(previous, report))
+    workspace = kept.get("workspace_dir")
+    if workspace is not None and str(workspace) != ".":
+        args.workspace_dir = type(workspace)(os.path.abspath(os.path.join(previous, workspace)))
+    for var in _PATH_ENV_VARS:
+        if os.environ.get(var):
+            os.environ[var] = _typed_path(previous, os.environ[var])
+    for var in _PATH_LIST_ENV_VARS:
+        if os.environ.get(var):
+            os.environ[var] = os.pathsep.join(
+                _typed_path(previous, part) if part else part
+                for part in os.environ[var].split(os.pathsep)
+            )
+
+
+def _restore_state(
+    args: Any, kept: Dict[str, Any], saved_env: Dict[str, str], previous: str
+) -> None:
+    """Put the environment, the working directory and the arguments back as they were."""
+    # The environment first: it cannot fail, and a restore that raises further down must not
+    # leave the absolute paths in the process.
+    for var in (*_PATH_ENV_VARS, *_PATH_LIST_ENV_VARS):
+        if var in saved_env:
+            os.environ[var] = saved_env[var]
+        else:
+            os.environ.pop(var, None)
+    with contextlib.suppress(OSError):
+        os.chdir(previous)
+    for key in list(vars(args)):
+        if key not in kept:
+            delattr(args, key)
+    for key, value in kept.items():
+        setattr(args, key, value)
+
+
+@contextlib.contextmanager
+def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
+    """Run in the contract's directory when that is not the working directory or below it.
+
+    ``runtime/``, ``.fluid/`` and the contract's relative files (``data/customers.csv`` in its
+    SQL) all resolve from the working directory, so ``fluid apply /abs/contract.fluid.yaml`` from
+    anywhere else wrote into the wrong folder, or failed with "file system operations are
+    disabled". As ``fluid ship`` does (``util.project_location``), a contract below the
+    working directory keeps it as the project root; any other contract is the project.
+
+    What the operator typed keeps its meaning: the path flags and the path-valued environment
+    variables are made absolute from where they were typed first, the operator's own ``.env`` is
+    still the one read (the invocation directory), and everything this changes is put back
+    afterwards. Only a contract file moves the run, and only on the main thread: ``os.chdir`` is
+    process-wide, so a library caller on a worker thread (``fluid_build.engine``) keeps its cwd.
+    """
+    contract = str(getattr(args, "contract", None) or "")
+    if (
+        not contract.lower().endswith((".yaml", ".yml"))
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+    from fluid_build.util.project_location import project_location
+
+    directory, name = project_location(contract)
+    here = os.path.realpath(os.getcwd())
+    if os.path.realpath(directory) == here and not os.access(here, os.W_OK):
+        # Every contract is "below" a working directory such as ``/``, and nothing can be written
+        # there: the project is the contract's own folder.
+        given = os.path.join(here, contract)
+        directory, name = os.path.realpath(os.path.dirname(given)), os.path.basename(given)
+    if not os.path.isdir(directory) or os.path.realpath(directory) == here:
+        yield
+        return
+    kept = dict(vars(args))
+    saved_env = {
+        var: os.environ[var] for var in (*_PATH_ENV_VARS, *_PATH_LIST_ENV_VARS) if var in os.environ
+    }
+    previous = os.getcwd()
+    try:
+        os.chdir(directory)
+    except OSError as exc:
+        logger.warning(
+            "apply: could not enter %s (%s); running where it was started", directory, exc
+        )
+        yield
+        return
+    try:
+        _absolutise_typed_paths(args, kept, previous)
+        args.contract = name
+        setattr(args, _INVOCATION_DIR, previous)
+        logger.info("apply: running in %s (the contract's directory)", directory)
+        yield
+    finally:
+        _restore_state(args, kept, saved_env, previous)
+
+
 @_traced_stage("apply")
 @reports_apply_run
 @_scopes_dbt_binding
 @environment_scoped(_applied_env_of)
 def run(args, logger: logging.Logger) -> int:
+    """Apply a contract (or a built plan): the project is the contract's directory."""
+    with _project_directory(args, logger):
+        return _run_in_project(args, logger)
+
+
+def _run_in_project(args, logger: logging.Logger) -> int:
     """
     Main execution function for the apply command
 
@@ -2721,7 +2872,11 @@ def run(args, logger: logging.Logger) -> int:
     # FLUID_SECRETS_FILE before anything that reads SNOWFLAKE_*, DMM_*, etc.
     # Must happen before the --build branch delegates to execute.run, since
     # the dbt subprocess launched there reads os.environ for its profile.
-    hydrate_dotenv(Path.cwd(), environment=getattr(args, "env", None))
+    # The operator's own ``.env`` is the one read, wherever the run is anchored.
+    hydrate_dotenv(
+        Path(getattr(args, _INVOCATION_DIR, None) or Path.cwd()),
+        environment=getattr(args, "env", None),
+    )
 
     # --- Resolve apply mode (11-stage pipeline stage 7) ---
     # ``--mode`` is canonical (amend / amend-and-build / replace /
