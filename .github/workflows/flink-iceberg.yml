@@ -24,6 +24,7 @@ on:
       - "examples/flink-iceberg/**"
       - "tests/streaming/**"
       - "tests/integration/test_flink_iceberg_live.py"
+      - "tests/integration/test_flink_session_live.py"
       - "pyproject.toml"
   workflow_dispatch:
     inputs:
@@ -77,3 +78,7 @@ jobs:
         env:
           FLUID_TEST_FLINK_ICEBERG: "1"
         run: pytest -q tests/integration/test_flink_iceberg_live.py
+      - name: Verify a session build through the SQL Gateway, a savepoint upgrade and a gateway restart
+        env:
+          FLUID_TEST_FLINK_SESSION: "1"
+        run: pytest -q tests/integration/test_flink_session_live.py
