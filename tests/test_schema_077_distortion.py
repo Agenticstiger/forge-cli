@@ -179,8 +179,8 @@ def test_cell_perturbation_shapes_are_accepted(manager, members):
             "sensitiveSums": "perturb",
             "perturbation": {
                 "groupBy": ["r"],
-                "secretEnv": "FLUID_DISTORTION_K",
-                "secretKeyring": "distortion.e",
+                "secretEnv": "FLUID_DISTORTION_K",  # pragma: allowlist secret
+                "secretKeyring": "distortion.e",  # pragma: allowlist secret
             },
         },
         {

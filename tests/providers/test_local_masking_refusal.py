@@ -468,7 +468,7 @@ def _cli_env() -> Dict[str, str]:
         for k, v in os.environ.items()
         if not k.endswith("_API_KEY") and k not in _NOT_INHERITED
     }
-    env["FLUID_PII_HASH_SECRET"] = "placeholder-secret-for-the-fixture"
+    env["FLUID_PII_HASH_SECRET"] = "placeholder-secret-for-the-fixture"  # pragma: allowlist secret
     return env
 
 

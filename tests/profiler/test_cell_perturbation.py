@@ -48,9 +48,9 @@ pytestmark = pytest.mark.unit
 
 EXPOSE = "dues"
 TWO_SOURCES = {
-    "secretEnv": "FLUID_DISTORTION_A_KEY",
-    "secretKeyring": "distortion.an-entry",
-}  # pragma: allowlist secret
+    "secretEnv": "FLUID_DISTORTION_A_KEY",  # pragma: allowlist secret
+    "secretKeyring": "distortion.an-entry",  # pragma: allowlist secret
+}
 LOWER_ENV = {"secretEnv": "lower"}  # pragma: allowlist secret
 OTHER_ENV = "FLUID_DISTORTION_OTHER_SUMS"  # pragma: allowlist secret
 SECRET_ENV = "FLUID_DISTORTION_SECRET"  # pragma: allowlist secret (a variable name)
