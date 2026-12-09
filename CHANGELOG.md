@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- FLUID SQL/1 reads `DATE(x)`, the calendar date of a timestamp without a time zone (`timestamp`,
+  `timestamp_ntz`, `datetime`): `check: "reading_date = DATE(reading_ts)"` states that a date
+  column follows its timestamp, and `derive: reading_date` with `expr: "DATE(reading_ts)"` lets a
+  simulated table compute it. It is the second in-place addition while 0.7.7 is a preview, after
+  the date moves of 0.36.0, and it fails closed: a reader that predates it refuses the text as an
+  unknown function, so it never computes another value. The value is the stored wall-clock date,
+  rounded down, with no zone involved; NULL gives NULL.
+  - A timestamp with a time zone is refused under `type-mismatch`, saying a zone must be named (a
+    zone is FLUID SQL/2). A date, a string, a number and the NULL literal are refused too, and a second
+    argument is a syntax error. No reason code is added. `DATE_TRUNC` stays refused, and its message
+    names FLUID SQL/2.
+  - Every SQL dialect renders it as `CAST(x AS DATE)`; the CEL renderer refuses it. forge's
+    Databricks types write `timestamp` as `TIMESTAMP`, which Databricks reads in the session time
+    zone, as it does in every other use of the column; declare it `timestamp_ntz` for a wall-clock
+    reading.
+  - Conformance vectors are 1.4.0: nine functions, the `date_of` node, 23 new vectors, each run
+    through DuckDB. The vector `sql-date-function` (`DATE(issue_date) = issue_date`) is now refused
+    as `type-mismatch`, not `syntax`, because `DATE(` is a call.
+  - `fluid profile` with a distorted column: a shifted timestamp keeps its date column's
+    distortion statement, because a shift moves whole days.
+  - Upgrade note: the simulator reads `DATE(x)` from the simulator release that takes vectors
+    1.4.0, and the simulator releases after this one re-vendor them. Until then a contract that uses
+    it validates here and is refused by the simulator. `RFC-data-rules.md` sections 2.1, 2.3 and
+    2.6 to 2.9 are amended.
+
+### Changed
+
+- A refusal of SQL outside FLUID SQL/1 now ends "SQL outside FLUID SQL/1 can go in
+  contract.quality[]; the simulator reads FLUID SQL/1 only", and the lint note for a
+  `contract.quality[]` rule that is already FLUID SQL/1 says which consumers would also read it as an
+  invariant: the simulator, the ODCS export and the generated dbt tests.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
