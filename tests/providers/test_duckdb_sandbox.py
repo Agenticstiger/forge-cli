@@ -951,6 +951,25 @@ def test_a_dot_dot_that_stays_inside_is_still_declared(tmp_path):
         DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
 
 
+def test_a_workspace_reached_through_a_linked_parent_is_not_refused(tmp_path):
+    """The roots and the declared path name one folder through different parents (a link to
+    the folder that holds it, as ``/tmp`` is on some systems): both are judged as they open."""
+    real = tmp_path / "real"
+    (real / "ws" / "data" / "sub").mkdir(parents=True)
+    (real / "ws" / "data" / "b.csv").write_text("a\n7\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    for root in (real / "ws", alias / "ws"):
+        for declared in (
+            real / "ws" / "data" / "b.csv",
+            alias / "ws" / "data" / "b.csv",
+            "data/b.csv",
+            "data/sub/../b.csv",
+        ):
+            DuckDBAllowlist.none().with_declared(str(declared), within=[root], base=root)
+            sandbox.confine_declared(str(declared), within=[root], base=root)
+
+
 def test_a_dot_dot_after_a_wildcard_is_refused(tmp_path):
     """What a wildcard matches decides where the ``..`` after it goes, so it names no place."""
     root = tmp_path / "ws"
