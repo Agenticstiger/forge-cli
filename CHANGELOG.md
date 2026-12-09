@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] — 2026-12-09
+
 ### Added
 
 - `fluid profile --tier full|coarse` writes a `confidentiality` block (profile format 1-7-0, PROFILE-SPEC
@@ -270,8 +272,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the column; give the column a level (`none`, `internal`, `confidential` or `restricted`) and
   that level is read as stated, while a label that names no level (`pii`, `phi`, `cleartext` and
   the like) leaves the column counted at the level it derives from. A consumer that states neither
-  field is served as before. A 0.7.6 or older
-  contract that sets either field is refused and told to declare 0.7.7.
+  field is served as before. `fluid validate` and `fluid plan` refuse a 0.7.6 or older contract
+  that sets either field and say to declare 0.7.7; `fluid profile --consumer` and
+  `fluid mcp output-port serve --consumer` still apply the clearance it states.
 - **`fluid profile --consumer NAME` serves a consumer only what its clearance allows.** The
   check is made at the stricter of `--tier` and the profile request's tier (full when neither names
   one; a private release counts as full), before any record is read and before anything is
@@ -343,6 +346,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid validate --strict` and `fluid ship` still pass; `fluid plan` writes the plan unchanged,
   and Databricks keeps refusing the declaration.
 
+- **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and
+  `object-lock:N`.** `fluid runs receipt check` and `fluid runs deploy` take
+  `--require-locked-days N`, and `fluid ship` takes `--release-to-require object-lock:N`. Each
+  refuses a lock that ends sooner than N whole days (1 to 36500). Until now `--require-locked` and
+  `object-lock` accepted any lock in force, a one-day retention included.
+  - **What is judged.** Each object's own retain-until, because a bucket's default retention
+    guarantees nothing (an explicit upload can override it). `receipt check` counts N days from now,
+    with no slack, so a lock set to exactly N days at write time fails every check run after the
+    write: with a 30-day default, `--require-locked-days 30` exits 1 right after the receipt is
+    recorded.
+    At publish the bucket's default is checked first, before anything is written (a default in
+    years counts 365 days a year there), then each object just written must reach `LastModified`
+    plus N days within 60 seconds (S3 may floor the date to the second), and an object already there
+    must hold N days from now; so with a bucket default of exactly N days, the same publish run
+    again once its objects exist is refused: set the default above N for a pipeline that may
+    retry. `object-lock` without a number keeps its meaning.
+  - **Output.** `receipt check --json` gains `require_locked_days`, `earliest_lock_end` and, for each
+    object, `mode` and `locked_until`. A lapsed lock shows its end in `locked_until` and still counts
+    as no lock, so plain `--require-locked` fails it as before.
+  - **Exit codes.** A lock that ends too soon exits 1, as a lock that ran out does; one that cannot
+    be read stays exit 2. `--require-locked-days` implies `--require-locked`, and on `fluid runs
+    deploy` it needs `--require-receipt`. A number that is not whole days (`30d`, `2y`, `0`, `7.5`),
+    two different numbers, or `object-lock` beside `object-lock:N` exits 2 with the fix named.
+  - **Upgrade note.** Nothing changes unless a minimum is asked for: add `--require-locked-days N`
+    to the gate's call, or `object-lock:N` to `--release-to-require`, to enforce one.
+- **A receipt can say who acted: an optional `actor`.** `fluid runs receipt record` and
+  `fluid runs deploy` take `--actor-kind` (person, service or agent), `--actor-id`, and optionally
+  `--actor-sponsor` (who it acted for) and `--actor-model` (for an agent), or the variables
+  `FLUID_ACTOR_KIND`, `FLUID_ACTOR_ID`, `FLUID_ACTOR_SPONSOR` and `FLUID_ACTOR_MODEL`. The receipt
+  stays `fluid-receipt/1` with one more optional key, so older readers read newer receipts.
+  - **A claim, never a gate.** The actor never changes whether a receipt passes, and a signature
+    proves who signed, not who acted. The signed Statement repeats the actor, and
+    `--require-signed` fails when the Statement and the receipt disagree (a receipt and a
+    Statement that both name none still pass).
+  - **What is accepted.** `kind` and `id` go together, each value is 1 to 128 printable characters
+    with no space at either end and no `user:password@host` shape, and `model` is for an agent.
+    Anything else exits 2 with the fix named and writes nothing. Give a handle, not an email or a
+    full name: everyone who can read the bucket reads the receipt, and receipts can sit in shared
+    or public stores. When any `--actor-*` option is
+    given the variables are ignored as a whole, and an empty variable counts as unset. Nothing is
+    taken from CI variables such as `GITHUB_ACTOR`: pass
+    `--actor-kind service --actor-id "$GITHUB_ACTOR"` (or set `FLUID_ACTOR_KIND` and
+    `FLUID_ACTOR_ID`) to record it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot
+    set it.
+  - **Where it shows.** `fluid runs receipt check` prints it and `--json` carries `actor`, cleaned
+    and cut like any text read from a receipt (a malformed actor is left out, with a note under
+    `ignored`). `fluid runs status` shows it beside each receipt and deploy.
+  - **Upgrade note.** Nothing changes unless an actor is given.
+
+- **`fluid apply` publishes a local Iceberg expose to an Iceberg REST catalogue.** An expose with
+  `platform: local` and `format: iceberg` whose `location.catalog` is `rest`, `lakekeeper`,
+  `polaris` or `unity`, with `location.uri`, `warehouse`, `database` and `table`, was refused. It
+  is now written: the engine lands the rows as a Parquet file and then replaces the table's rows
+  with it. Install the `[iceberg]` extra: `pip install "data-product-forge[iceberg]"`.
+  - **The table is `<location.database>.<location.table>`.** `location.schema` is no part of the
+    name: a binding with `database: iceberg`, `schema: library` and `table: loans` writes
+    `iceberg.loans`.
+  - **Rows land by column name** with the declared types and nullability. A conversion that would
+    change a value (an integer read as a timestamp or a boolean, bytes read as text, a double
+    beyond a float's range) is refused, naming the column.
+  - **One snapshot per run.** The first run creates the namespace and the table from
+    `contract.schema`; each later run records one `overwrite` snapshot. The table properties, the
+    snapshot summary and a run record under `.fluid/runs/` name the product, the build, the
+    contract digest and the run. `fluid apply --mode create-only` refuses an existing table.
+  - **An interim write path.** A publish prints, once: `Iceberg: interim write path through
+    PyIceberg. fluid moves to DuckDB's native Iceberg writer once a released DuckDB can replace a
+    table in one commit.`
+  - **Still refused, by `validate`, `plan` and `apply`, or before anything is written:** a
+    catalogue that needs credentials (none is sent, and a variable named like one is not
+    rendered into the binding), remote request signing, storage other than S3 or S3-compatible,
+    partitioning, a change to an existing table's schema, `policy.privacy.masking`, a
+    `location.path` that is a URI, a catalogue host that is not allowed (a name other than
+    `localhost` is listed in `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST`), and a missing extra.
+    forge takes only storage settings from the catalogue server.
+  - **A variable that leaves this machine needs your pairing.** When the catalogue is not on
+    loopback, each `{{ env.NAME }}` in the binding or in any build of the contract needs a
+    `NAME@host` entry in `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST`, unless the catalogue's host
+    itself comes from a variable you set (not a project `.env`).
+  - **`fluid verify` and `fluid test` read the landed Parquet file**, not the table, and `verify`
+    says so in its result. Each fails when the last publish of that table failed or sent another
+    file; `verify` also fails when no publish is recorded beside the contract.
+  - **Upgrade note.** The local engine now lands an Iceberg expose as Parquet, with a `.parquet`
+    suffix, where the file rule gave CSV for any format other than Parquet. A build that reads
+    such an expose through `consumes[]` reads that Parquet file, and `fluid publish` reports that
+    `.parquet` path as the expose's location.
+
 ### Changed
 
 - `fluid mask` writes `"kind": "derived_when"` in `masking.json`, where it wrote `"derived"`, for a
@@ -358,12 +447,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule the plan cannot apply) before it reads a secret, so those refusals read the same whether
   the secret is unset, empty, short or usable.
 
+- **State is kept per environment when you pass `--env`.** One contract applied with `--env dev`
+  and `--env prod` kept one OpenTofu state, so the second apply planned against the first one's
+  resources: it updated the first one's job in place and removed what its own module did not
+  declare. A run that names an environment (`--env`, else the bundle's, else the one the
+  `plan.json` being applied was made for) now has its own workdir
+  (`.fluid/iac/<provider>/<id>/<env>/`) and its own default remote key
+  (`fluid/<id>/<provider>/<env>/terraform.tfstate`, the GCS prefix the same). That includes a
+  bucket-only `--state-backend` on a contract without a `packaging` block, which kept every
+  environment (and every such contract) at the one `fluid/terraform.tfstate`: with `--env` it
+  gets the key a bucket-only `FLUID_STATE_BACKEND` gives, by the id as written, and an id outside
+  the identifier grammar is refused there (`apply_state_backend_invalid`). A run without `--env`
+  and a key or prefix you name in `--state-backend` are unchanged. A bundle or a plan that cannot
+  be read for its environment is refused
+  (`apply_state_env_unreadable`). A name is held to the
+  grammar `fluid publish --env` already enforces (letters, digits, `.`, `_` and `-`, at most 64
+  characters), and may not be `default`, `tfplan`, `main.tf.json`, `fluid-drift.tfplan`, `s3-endpoint.json` or start with `terraform.`
+  (`apply_state_env_invalid`): the loader accepts more, so a name such as `prod+eu` that loaded
+  before is refused here. `fluid diff` and `fluid verify --state-drift` read the environment's
+  state and say where the state is when they find none, and the run journal lists an
+  environment's state too.
+
 ### Fixed
 
-- **`fluid mcp output-port serve` masks the expose id and any URL password or credential in every
-  refusal it prints.** The row-filter, tool, jurisdiction and certificate refusals, and the HTTP
-  start-up refusal, printed an expose id as the contract writes it; they now print it masked, as
-  the consumer-clearance refusal already did.
+- **`fluid mcp output-port serve` masks a URL password or a credential in every refusal it
+  prints.** The row-filter refusal printed the expose id as the contract writes it, and the tool,
+  jurisdiction and certificate refusals and the HTTP start-up refusal printed the values they name
+  the same way; each now masks a URL password or a credential, as the consumer-clearance refusal
+  already did. A plain identifier prints as the contract writes it.
 - **A schema version forge bundles is always validated against the bundled copy.** A copy of the
   same version downloaded earlier, by an older install, another tool or a test, sits in
   `~/.fluid/schema_cache` for a day and was served instead of the bundled one, so a rule the
@@ -486,11 +597,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was printed as `***REDACTED***/contract.fluid.yaml`, and code scanning could not map the result
   to its file. The same 6-character rule holds on these surfaces only: console lines, a printed
   error with its details and suggestions, a printed traceback, the events of `fluid forge`, and
-  the JSON strings and the SARIF messages of `fluid validate`. Other printed text, such as the
-  output of `fluid diff` and the build runners' own printed lines, still masks a short value at
-  any length, as do log records and the files `fluid` stores (run records,
-  receipts). The `key=value` patterns still mask what follows a credential-shaped name on every
-  path.
+  the JSON strings and the SARIF messages of `fluid validate` on a contract file. Other printed
+  text, such as the output of `fluid diff`, the JSON of `fluid validate` on a bundle and the build
+  runners' own printed lines, still masks a short value at any length, as do log records and the
+  files `fluid` stores (run records, receipts and reports). The `key=value` patterns still mask
+  what follows a credential-shaped name on every path.
 
 - **Help and hint examples no longer put a value after a credential variable, and `fluid mcp serve`
   refuses the redaction marker as a token.** Printed text masks the value after a credential
@@ -561,57 +672,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can hold the digits `10000`. It now reads the error and value fields of the record only, and
   still fails when a refused value is echoed there.
 
-### Added
-
-- **A minimum for how long a release's Object Lock holds: `--require-locked-days N` and
-  `object-lock:N`.** `fluid runs receipt check` and `fluid runs deploy` take
-  `--require-locked-days N`, and `fluid ship` takes `--release-to-require object-lock:N`. Each
-  refuses a lock that ends sooner than N whole days (1 to 36500). Until now `--require-locked` and
-  `object-lock` accepted any lock in force, a one-day retention included.
-  - **What is judged.** Each object's own retain-until, because a bucket's default retention
-    guarantees nothing (an explicit upload can override it). `receipt check` counts N days from now,
-    with no slack, so a lock set to exactly N days at write time fails every check run after the
-    write: with a 30-day default, `--require-locked-days 30` exits 1 right after the receipt is
-    recorded.
-    At publish the bucket's default is checked first, before anything is written (a default in
-    years counts 365 days a year there), then each object just written must reach `LastModified`
-    plus N days within 60 seconds (S3 may floor the date to the second), and an object already there
-    must hold N days from now. `object-lock` without a number keeps its meaning.
-  - **Output.** `receipt check --json` gains `require_locked_days`, `earliest_lock_end` and, for each
-    object, `mode` and `locked_until`. A lapsed lock shows its end in `locked_until` and still counts
-    as no lock, so plain `--require-locked` fails it as before.
-  - **Exit codes.** A lock that ends too soon exits 1, as a lock that ran out does; one that cannot
-    be read stays exit 2. `--require-locked-days` implies `--require-locked`, and on `fluid runs
-    deploy` it needs `--require-receipt`. A number that is not whole days (`30d`, `2y`, `0`, `7.5`),
-    two different numbers, or `object-lock` beside `object-lock:N` exits 2 with the fix named.
-  - **Upgrade note.** Nothing changes unless a minimum is asked for: add `--require-locked-days N`
-    to the gate's call, or `object-lock:N` to `--release-to-require`, to enforce one.
-- **A receipt can say who acted: an optional `actor`.** `fluid runs receipt record` and
-  `fluid runs deploy` take `--actor-kind` (person, service or agent), `--actor-id`, and optionally
-  `--actor-sponsor` (who it acted for) and `--actor-model` (for an agent), or the variables
-  `FLUID_ACTOR_KIND`, `FLUID_ACTOR_ID`, `FLUID_ACTOR_SPONSOR` and `FLUID_ACTOR_MODEL`. The receipt
-  stays `fluid-receipt/1` with one more optional key, so older readers read newer receipts.
-  - **A claim, never a gate.** The actor never changes whether a receipt passes, and a signature
-    proves who signed, not who acted. The signed Statement repeats the actor, and
-    `--require-signed` fails when the Statement and the receipt disagree (a receipt and a
-    Statement that both name none still pass).
-  - **What is accepted.** `kind` and `id` go together, each value is 1 to 128 printable characters
-    with no space at either end and no `user:password@host` shape, and `model` is for an agent.
-    Anything else exits 2 with the fix named and writes nothing. Give a handle, not an email or a
-    full name: everyone who can read the bucket reads the receipt, and receipts can sit in shared
-    or public stores. When any `--actor-*` option is
-    given the variables are ignored as a whole, and an empty variable counts as unset. Nothing is
-    taken from CI variables such as `GITHUB_ACTOR`: pass
-    `--actor-kind service --actor-id "$GITHUB_ACTOR"` (or set `FLUID_ACTOR_KIND` and
-    `FLUID_ACTOR_ID`) to record it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot
-    set it.
-  - **Where it shows.** `fluid runs receipt check` prints it and `--json` carries `actor`, cleaned
-    and cut like any text read from a receipt (a malformed actor is left out, with a note under
-    `ignored`). `fluid runs status` shows it beside each receipt and deploy.
-  - **Upgrade note.** Nothing changes unless an actor is given.
-
-### Fixed
-
 - **A bundle, and so `fluid ship`, is validated with every check the contract file is validated
   with.** `fluid validate <bundle>.tgz`, which pipeline stage 2 and `fluid ship` run with
   `--strict`, checked the bundle's JSON Schema and the contract rules, but not the rest of what
@@ -668,28 +728,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recursion limit as a parse error, so a `policy.authz.rowFilters` value too deep to check was
   still refused, but as one that does not parse, with the wrong hint.
 
-### Changed
+- **The `local` and `profile` extras name `pytz`.** DuckDB 1.5 returns a timezone-aware value
+  (`now()`, a `TIMESTAMPTZ` column) through it, and pandas 3 no longer installs it.
+- **A refused local Iceberg binding says what the publish lacks.** Each refusal names what is
+  missing for the publish, a catalogue that asks for credentials gets a fix line, and the
+  unknown-commit refusal reads as two sentences. `fluid verify` names the table of a local Iceberg
+  expose as `namespace.table`, or says `no table`, and says what it checks on an object-store
+  output (column names, row count and masked-value shapes) instead of "not checked for local
+  files".
 
-- **State is kept per environment when you pass `--env`.** One contract applied with `--env dev`
-  and `--env prod` kept one OpenTofu state, so the second apply planned against the first one's
-  resources: it updated the first one's job in place and removed what its own module did not
-  declare. A run that names an environment (`--env`, else the bundle's, else the one the
-  `plan.json` being applied was made for) now has its own workdir
-  (`.fluid/iac/<provider>/<id>/<env>/`) and its own default remote key
-  (`fluid/<id>/<provider>/<env>/terraform.tfstate`, the GCS prefix the same). That includes a
-  bucket-only `--state-backend` on a contract without a `packaging` block, which kept every
-  environment (and every such contract) at the one `fluid/terraform.tfstate`: with `--env` it
-  gets the key a bucket-only `FLUID_STATE_BACKEND` gives, by the id as written, and an id outside
-  the identifier grammar is refused there (`apply_state_backend_invalid`). A run without `--env`
-  and a key or prefix you name in `--state-backend` are unchanged. A bundle or a plan that cannot
-  be read for its environment is refused
-  (`apply_state_env_unreadable`). A name is held to the
-  grammar `fluid publish --env` already enforces (letters, digits, `.`, `_` and `-`, at most 64
-  characters), and may not be `default`, `tfplan`, `main.tf.json`, `fluid-drift.tfplan`, `s3-endpoint.json` or start with `terraform.`
-  (`apply_state_env_invalid`): the loader accepts more, so a name such as `prod+eu` that loaded
-  before is refused here. `fluid diff` and `fluid verify --state-drift` read the environment's
-  state and say where the state is when they find none, and the run journal lists an
-  environment's state too.
+### Security
+
+- **`fluid test` and `fluid contract-validation` mask the password of a URL, as `validate` does.**
+  Their table, `--output json`, JUnit report, report files, `--publish`, `--results-table` and the
+  Soda engine's output show a URL that a rejected contract field holds with its password masked.
+  The other records that
+  quote a contract do the same: the validation history (`runtime/validation-history.jsonl`), the
+  `fluid diff` drift report, `validate-artifacts --report`, the policy check report, the Data Mesh
+  dry-run preview, the `fluid docs` catalog and the warnings a provider logs. A file that is the
+  contract (a bundle, an export, generated code) keeps it as written.
+  - **Also masked.** A key that is a URL, in a JSON pointer (where its `/` is written `~1`):
+    `validate --format json` and `--format sarif`, `doctor --contract` and the bundle validation
+    report (`runtime/validate-report.json`, which `fluid ship` writes). `fluid verify` names an
+    output path as declared (`://` stays `://`). `fluid mcp output-port` masks the platform, table
+    reference and expose id that `list`, `doctor` and `serve` print. A `$ref` refusal names its
+    pointer with the keys masked, and `fluid status` masks the product id and name.
+    `fluid verify --out` and `fluid odcs validate --report` write their reports masked, and the MCP
+    output port records the expose id masked in its audit events and span attributes. `fluid docs`
+    masks only the password of a URL in the published catalog and keeps descriptions as written. An
+    id or a name reads the same in every field of a report, while a credential shape under an id or
+    name field is still masked.
+  - **Upgrade note.** The `fluid test` and `fluid contract-validation` reports, the policy check
+    report, the Data Mesh dry-run preview, `fluid status` and what `fluid mcp output-port` prints
+    mask as the console does. The validation history, the `fluid diff` drift report,
+    `validate-artifacts --report`, the bundle validation report and the JSON `fluid validate`
+    prints for a bundle, `fluid verify --out`, `fluid odcs validate --report`, the rows
+    `--results-table` writes on Databricks and the output port's audit events mask as a log record
+    does, which masks a credential value at any length. Both include the `key: value` rule, so a
+    message such as `Field token: type mismatch` shows `***REDACTED***` after the colon. Ids,
+    versions and rule ids that are plain identifiers stay as written.
+- **A YAML parse error quotes the masked line.** When the document holds a credential, the error
+  shows the line with it masked, or only the line and column. A document with no credential keeps
+  PyYAML's message.
+- **A refused location reads the same whatever is at the path.** A reference rule or a
+  `consumes[]` input that names a directory that is not inside the allowed directories is refused
+  with one message, whether the path exists, is unreadable or is a symlink.
+  - **Upgrade note.** The refusal names the path the contract declares, not the one it resolves to.
+    Run `realpath` on it to see where a symlink points.
+- **A path a contract declares is confined as the file system resolves it.** A `consumes[]` input,
+  an output, a landing or an acquisition source must resolve inside the allowed directories both
+  with `..` collapsed in its text and as it is written, and the grant DuckDB receives is the real
+  path of the path as written. A path with `..` after a wildcard is refused from the declared text
+  alone, and a declared text that cannot be read as a path (an unknown `~user`, a NUL character, a
+  name too long for the file system) is refused with the same sandbox error.
+- **A path named in contract SQL is confined as the file system resolves it.** A string in the SQL
+  of the local provider's SQL action, of contract tests and of quality rules that names a file in a
+  granted folder is checked with every link followed, whether or not the file exists yet. The
+  refusal names the string and the allowed folders, and reads the same whether or not a link's
+  target exists.
+- **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
+  extras, the verify image and the install line of a generated pipeline (for `dlt[duckdb]` too)
+  take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
+  `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
+  - **Upgrade note.** An install that holds DuckDB 2.x moves back to 1.5.x. A database file that
+    forge's own sandbox wrote on 2.x opens on 1.5; one that 2.x wrote with its default storage
+    version (a dbt-duckdb database created under 2.x, for instance) does not. A package that needs
+    DuckDB 2.x in the same environment, such
+    as `flux-sim-engine` with its `sql` or `calibrate` extra, conflicts with it: install each CLI in
+    its own environment (`uv tool install` or `pipx`).
+- **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
+  so a first object that came back without a lock no longer reads "nothing was written", and when
+  `release.json` is up the refusal says a reader can take the release as published.
+- **Paths built under a folder are confined as the file system resolves them.** Each command checks
+  the path with every link followed and opens the path it checked: `fluid scaffold-composer` (the
+  DAG under `--out-dir`), `fluid scaffold-ide` (a project's config folders, instruction files and
+  skills: every path a target writes is checked before the first write, and a refusal leaves the
+  project as it was; the catalog event is `scaffold_ide_path_not_in_project`),
+  `fluid generate dbt-tests` (the macro folder `dbt_project.yml` names; a `--macros-dir` is used as
+  given), `fluid validate-artifacts` (a MANIFEST name that is not a file inside the folder, because
+  it leads out through `..` or a link or is a folder, is reported as `MANIFEST-PATH-NOT-INSIDE` and
+  is not opened), the local provider's `copy` action (its source and destination are confined as
+  any declared location is, before anything is made) and `fluid verify` (a declared local output
+  is read only where the local provider may write it: the contract's directory unless it is a home
+  or temp directory or `/`, its workspace with the roots `FLUID_UPSTREAM_CONTRACTS` names, and
+  `FLUID_DUCKDB_ALLOWED_DIRS`; a path that is not inside them reads the same whether it exists or
+  not).
+  - **Upgrade note.** A project that keeps one of the config entries `fluid scaffold-ide` writes
+    (`.claude`, `.kiro`, `.cursor`, `.cline`, `.clinerules`, `.agents`, `.mcp.json`, `mcp.json`,
+    `CLAUDE.md`, `AGENTS.md`) or the `macro-paths` folder of a dbt project as a link to something
+    elsewhere needs the real folder or file, and a contract whose local output is not inside its
+    directory or workspace needs that directory in `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that
+    wrote the file did.
 
 ### Upgrade notes
 
@@ -751,47 +880,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`terraform.tfstate.d/`) is not moved: a run that would start an environment empty over one
   stops with `state_env_workspace_unmoved`.
 
-### Added
-
-- **`fluid apply` publishes a local Iceberg expose to an Iceberg REST catalogue.** An expose with
-  `platform: local` and `format: iceberg` whose `location.catalog` is `rest`, `lakekeeper`,
-  `polaris` or `unity`, with `location.uri`, `warehouse`, `database` and `table`, was refused. It
-  is now written: the engine lands the rows as a Parquet file and then replaces the table's rows
-  with it. Install the `[iceberg]` extra: `pip install "data-product-forge[iceberg]"`.
-  - **The table is `<location.database>.<location.table>`.** `location.schema` is no part of the
-    name: a binding with `database: iceberg`, `schema: library` and `table: loans` writes
-    `iceberg.loans`.
-  - **Rows land by column name** with the declared types and nullability. A conversion that would
-    change a value (an integer read as a timestamp or a boolean, bytes read as text, a double
-    beyond a float's range) is refused, naming the column.
-  - **One snapshot per run.** The first run creates the namespace and the table from
-    `contract.schema`; each later run records one `overwrite` snapshot. The table properties, the
-    snapshot summary and a run record under `.fluid/runs/` name the product, the build, the
-    contract digest and the run. `fluid apply --mode create-only` refuses an existing table.
-  - **An interim write path.** A publish prints, once: `Iceberg: interim write path through
-    PyIceberg. fluid moves to DuckDB's native Iceberg writer once a released DuckDB can replace a
-    table in one commit.`
-  - **Still refused, by `validate`, `plan` and `apply`, or before anything is written:** a
-    catalogue that needs credentials (none is sent, and a variable named like one is not
-    rendered into the binding), remote request signing, storage other than S3 or S3-compatible,
-    partitioning, a change to an existing table's schema, `policy.privacy.masking`, a
-    `location.path` that is a URI, a catalogue host that is not allowed (a name other than
-    `localhost` is listed in `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST`), and a missing extra.
-    forge takes only storage settings from the catalogue server.
-  - **A variable that leaves this machine needs your pairing.** When the catalogue is not on
-    loopback, each `{{ env.NAME }}` in the binding or in any build of the contract needs a
-    `NAME@host` entry in `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST`, unless the catalogue's host
-    itself comes from a variable you set (not a project `.env`).
-  - **`fluid verify` and `fluid test` read the landed Parquet file**, not the table, and `verify`
-    says so in its result. Each fails when the last publish of that table failed or sent another
-    file; `verify` also fails when no publish is recorded beside the contract.
-  - **Upgrade note.** The local engine now lands an Iceberg expose as Parquet, with a `.parquet`
-    suffix, where the file rule gave CSV for any format other than Parquet. A build that reads
-    such an expose through `consumes[]` reads that Parquet file, and `fluid publish` reports that
-    `.parquet` path as the expose's location.
-
-### Upgrade notes
-
 - **`fluid validate --strict` can newly fail for a 0.7.7 contract that offers a distorted tier.**
   A contract with a `scale`, `shift` or `permute` masking rule on an expose that holds a sensitive
   column no rule moves in every row now draws a warning naming the expose and the unmoved columns,
@@ -804,95 +892,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1-7-0, which flux-stats 0.16 holds. Upgrade both together with
   `pip install --upgrade 'data-product-forge[profile]'`.
 
-### Fixed
+### Known issues
 
-- **The `local` and `profile` extras name `pytz`.** DuckDB 1.5 returns a timezone-aware value
-  (`now()`, a `TIMESTAMPTZ` column) through it, and pandas 3 no longer installs it.
-- **A refused local Iceberg binding says what the publish lacks.** Each refusal names what is
-  missing for the publish, a catalogue that asks for credentials gets a fix line, and the
-  unknown-commit refusal reads as two sentences. `fluid verify` names the table of a local Iceberg
-  expose as `namespace.table`, or says `no table`, and says what it checks on an object-store
-  output (column names, row count and masked-value shapes) instead of "not checked for local
-  files".
-
-### Security
-
-- **`fluid test` and `fluid contract-validation` mask the password of a URL, as `validate` does.**
-  Their table, `--output json`, JUnit report, report files, `--publish`, `--results-table` and the
-  Soda engine's output show a URL that a rejected contract field holds with its password masked.
-  The other records that
-  quote a contract do the same: the validation history (`runtime/validation-history.jsonl`), the
-  `fluid diff` drift report, `validate-artifacts --report`, the policy check report, the Data Mesh
-  dry-run preview, the `fluid docs` catalog and the warnings a provider logs. A file that is the
-  contract (a bundle, an export, generated code) keeps it as written.
-  - **Also masked.** A key that is a URL, in a JSON pointer (where its `/` is written `~1`):
-    `validate --format json` and `--format sarif`, `doctor --contract` and the bundle validation
-    report (`runtime/validate-report.json`, which `fluid ship` writes). `fluid verify` names an
-    output path as declared (`://` stays `://`). `fluid mcp output-port` masks the platform, table
-    reference and expose id that `list`, `doctor` and `serve` print. A `$ref` refusal names its
-    pointer with the keys masked, and `fluid status` masks the product id and name.
-    `fluid verify --out` and `fluid odcs validate --report` write their reports masked, and the MCP
-    output port records the expose id masked in its audit events and span attributes. `fluid docs`
-    masks only the password of a URL in the published catalog and keeps descriptions as written. An
-    id or a name reads the same in every field of a report, while a credential shape under an id or
-    name field is still masked.
-  - **Upgrade note.** These reports mask as the console does. That includes its `key: value` rule,
-    so a message such as `Field token: type mismatch` shows `***REDACTED***` after the colon. Ids,
-    versions and rule ids that are plain identifiers stay as written.
-- **A YAML parse error quotes the masked line.** When the document holds a credential, the error
-  shows the line with it masked, or only the line and column. A document with no credential keeps
-  PyYAML's message.
-- **A refused location reads the same whatever is at the path.** A reference rule or a
-  `consumes[]` input that names a directory that is not inside the allowed directories is refused
-  with one message, whether the path exists, is unreadable or is a symlink.
-  - **Upgrade note.** The refusal names the path the contract declares, not the one it resolves to.
-    Run `realpath` on it to see where a symlink points.
-- **A path a contract declares is confined as the file system resolves it.** A `consumes[]` input,
-  an output, a landing or an acquisition source must resolve inside the allowed directories both
-  with `..` collapsed in its text and as it is written, and the grant DuckDB receives is the real
-  path of the path as written. A path with `..` after a wildcard is refused from the declared text
-  alone, and a declared text that cannot be read as a path (an unknown `~user`, a NUL character, a
-  name too long for the file system) is refused with the same sandbox error.
-- **A path named in contract SQL is confined as the file system resolves it.** A string in the SQL
-  of the local provider's SQL action, of contract tests and of quality rules that names a file in a
-  granted folder is checked with every link followed, whether or not the file exists yet. The
-  refusal names the string and the allowed folders, and reads the same whether or not a link's
-  target exists. The strings read are the single-quoted (`E'...'` included), dollar-quoted and
-  double-quoted literals of the SQL, with the escapes of an `E` string read as PostgreSQL reads
-  them and strings separated by a newline read as one string; a path written with two leading
-  slashes or as `file://localhost/...` is confined like the same path written plainly.
-- **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
-  extras and the verify image take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
-  `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
-  - **Upgrade note.** An install that holds DuckDB 2.x moves back to 1.5.x. A database file that
-    forge's own sandbox wrote on 2.x opens on 1.5; one that 2.x wrote with its default storage
-    version (a dbt-duckdb database created under 2.x, for instance) does not. A package that needs
-    DuckDB 2.x in the same environment, such
-    as `flux-sim-engine` with its `sql` or `calibrate` extra, conflicts with it: install each CLI in
-    its own environment (`uv tool install` or `pipx`).
-- **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
-  so a first object that came back without a lock no longer reads "nothing was written", and when
-  `release.json` is up the refusal says a reader can take the release as published.
-- **Paths built under a folder are confined as the file system resolves them.** Each command checks
-  the path with every link followed and opens the path it checked: `fluid scaffold-composer` (the
-  DAG under `--out-dir`), `fluid scaffold-ide` (a project's config folders, instruction files and
-  skills: every path a target writes is checked before the first write, and a refusal leaves the
-  project as it was; the catalog event is `scaffold_ide_path_not_in_project`),
-  `fluid generate dbt-tests` (the macro folder `dbt_project.yml` names; a `--macros-dir` is used as
-  given), `fluid validate-artifacts` (a MANIFEST name that is not a file inside the folder, because
-  it leads out through `..` or a link or is a folder, is reported as `MANIFEST-PATH-NOT-INSIDE` and
-  is not opened), the local provider's `copy` action (its source and destination are confined as
-  any declared location is, before anything is made) and `fluid verify` (a declared local output
-  is read only where the local provider may write it: the contract's directory unless it is a home
-  or temp directory or `/`, its workspace with the roots `FLUID_UPSTREAM_CONTRACTS` names, and
-  `FLUID_DUCKDB_ALLOWED_DIRS`; a path that is not inside them reads the same whether it exists or
-  not).
-  - **Upgrade note.** A project that keeps one of the config entries `fluid scaffold-ide` writes
-    (`.claude`, `.kiro`, `.cursor`, `.cline`, `.clinerules`, `.agents`, `.mcp.json`, `mcp.json`,
-    `CLAUDE.md`, `AGENTS.md`) or the `macro-paths` folder of a dbt project as a link to something
-    elsewhere needs the real folder or file, and a contract whose local output is not inside its
-    directory or workspace needs that directory in `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that
-    wrote the file did.
+- **`fluid verify --strict` cannot pass an expose that carries a `scale`, `shift` or `permute` rule,
+  and neither can `--fail-on-warning`.** The data alone cannot show the rule was applied, so the
+  gate fails every run that covers such an expose, in `fluid ship` stage 9 and in a generated
+  pipeline too. To get past it set `VERIFY_STRICT=false` in a pipeline, or pass `--warn-only` to a
+  direct call; each also relaxes other checks (see Upgrade notes). A way to bind the run record to
+  the digest of the output file, which would let the gate pass a masked file, is not built yet.
+- **An older flux-stats left in place is not caught by its version.** forge checks that
+  flux-stats imports, not that it is 0.16 or later, so an upgrade without the `[profile]` extra
+  can leave an older copy in use. With 0.13 or 0.14, a request that names a contract digest stops
+  with a `TypeError` instead of the install message, and nothing is written. Upgrade flux-stats
+  with `pip install -U 'data-product-forge[profile]'`.
+- **A withheld history of a foreign key still tells that a row is null or outside the published
+  keys.** A key a history follows reads a value that is none of the referenced table's keys as a
+  NULL, and a key that holds a NULL has both members of its history withheld whole, so a withheld
+  status there shows that at least one row was null or outside the keys: one bit, which the
+  profile's per-key counts no longer give. A later release removes it.
+- **An owner alert in the workspace trash is dropped from the state only where forge can read it.**
+  Without `databricks-sdk`, or when the read fails, `fluid apply` and `fluid plan --tofu` leave the
+  alert in the state with a note, and `fluid apply` then fails as in 0.44.0
+  (`failed to delete alert_v2`: `Alert <id> is already trashed`, or `failed to update alert_v2`).
+  Install `databricks-sdk` and run again, or delete the alert permanently with
+  `DELETE /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`, which
+  recreates it. A saved plan made before the alert was trashed meets the trashed alert at apply and
+  says to run the apply again.
+- **A private release counts a foreign key per key only where a history follows it.** The per-key
+  counts of a key into a table published whole belong to the profile without `--privacy-unit`; a
+  plain per-key count in a private release needs a change to which public tables it writes.
+- **The complements of a grouped statistic follow the complement rule, not an interval audit of the
+  whole table.** A reader who holds a declared range and the published bins can still narrow the sum
+  of the groups withheld together. The tests audit each of their worlds with the profile's
+  integer-program audit.
+- **On a case-insensitive disk, two environment names that differ only in case share one local
+  OpenTofu state.** `--env Dev` and `--env dev` name one folder under `.fluid/iac/` on macOS and
+  Windows, so their local state is one; S3 and GCS state keys keep them apart. Give environments
+  names that differ in more than case.
+- **`fluxsim init` of flux-sim-engine 0.16.0 refuses a 0.7.7 contract with fields its bundled schema
+  does not have.** A consumer that states `audience` or `clearance`, a `scale`, `shift` or `permute`
+  masking rule, `contributorKey` or `sensitiveSums` fails its 0.7.7 schema with `FLX-3105`, so a
+  profile cannot go to the engine together with such a contract. The engine reads a profile of every
+  tier and does not read its `confidentiality` block.
 
 ## [0.46.0] — 2026-12-08
 
