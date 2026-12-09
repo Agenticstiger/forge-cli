@@ -42,6 +42,7 @@ from fluid_build.contract_refs import (
     resolve_file_refs,
     resolve_pointer,
     resolve_pointer_refs,
+    shown_pointer,
 )
 from fluid_build.util.ref_confinement import (
     REF_ROOT_ENV,
@@ -376,8 +377,8 @@ def _pointer_merged(
     """The refusal of the overlay pointer ``node`` over the base's object (or list
     of objects, ``what``) at ``at``, named where it was written when ``trace`` knows it."""
     site = trace.pointer_site(node) if trace is not None else None
-    written = ref_location(format_pointer(site[1]), site[0]) if site else "in the overlay"
-    into = f"{what} the base contract has at '{format_pointer(at)}'" if at else "the base"
+    written = ref_location(shown_pointer(site[1]), site[0]) if site else "in the overlay"
+    into = f"{what} the base contract has at '{shown_pointer(at)}'" if at else "the base"
     return pointer_merge_error(node, written, into)
 
 
@@ -389,7 +390,7 @@ def _merge_over_pointer(pointer: Dict[str, Any], at: _Place, what: str) -> RefRe
     a list over it would replace what it names whole.
     """
     return RefResolutionError(
-        f"the overlay {what} at '{format_pointer(at)}', where the base contract has the "
+        f"the overlay {what} at '{shown_pointer(at)}', where the base contract has the "
         f"'#/' pointer '{pointer.get('$ref')}'; a pointer names a place in the composed "
         f"contract and is resolved only after the overlay is merged, so the overlay cannot "
         f"see what it names. Write that part of the base out, or name a file "

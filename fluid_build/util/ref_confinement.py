@@ -174,6 +174,7 @@ def confine_ref(
     source: Optional[Path] = None,
     root_hint: str = "",
     ignored_ref_root_env: Optional[str] = None,
+    shown_pointer: Optional[str] = None,
 ) -> Path:
     """Return the resolved target of an external ``$ref``, or refuse it.
 
@@ -189,12 +190,15 @@ def confine_ref(
         root_hint: Appended to the escape message (how to widen the root).
         ignored_ref_root_env: Recorded on the error unchanged: the
             ``FLUID_REF_ROOT`` value the caller ignored for this document.
+        shown_pointer: The pointer as the message writes it, when that is not
+            *pointer* itself (a caller that masks the keys of a contract). The
+            error's ``pointer`` stays *pointer*.
 
     Raises:
         RefConfinementError: the ref is a URL, an absolute path, escapes
             *root* (after symlinks are resolved), or *root* is ``None``.
     """
-    where = ref_location(pointer, source)
+    where = ref_location(pointer if shown_pointer is None else shown_pointer, source)
 
     def _refuse(reason: str) -> RefConfinementError:
         return RefConfinementError(

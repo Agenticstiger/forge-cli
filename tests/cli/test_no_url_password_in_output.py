@@ -126,11 +126,19 @@ def _unknown_keys() -> Dict[str, Any]:
     return doc
 
 
+def _refused_ref() -> Dict[str, Any]:
+    """A ``$ref`` outside the ref root, under a key that is itself the URL."""
+    doc = _contract()
+    doc["metadata"][_url("members")] = {"$ref": "../../elsewhere.yaml"}
+    return doc
+
+
 VARIANTS = {
     "contract": _contract,
     "rejected": _rejected,
     "ids": _ids,
     "unknown-keys": _unknown_keys,
+    "refused-ref": _refused_ref,
     "unparsable": _unparsable,
     "unparsable-meta": _unparsable_meta,
 }
@@ -241,11 +249,29 @@ _YAML_ERRORS: List[Case] = [
     ),
 ]
 
+#: The commands that load a contract, on one whose ``$ref`` is refused: the refusal names the
+#: JSON pointer of the ``$ref``, and a key of the contract is part of it.
+_REFUSED_REFS: List[Case] = [
+    _case("ref-validate", "refused-ref", "validate", C),
+    _case("ref-validate-json", "refused-ref", "validate", C, "--format", "json"),
+    _case("ref-validate-sarif", "refused-ref", "validate", C, "--format", "sarif"),
+    _case("ref-plan", "refused-ref", "plan", C),
+    _case("ref-apply", "refused-ref", "apply", C, "--mode", "dry-run", "--yes"),
+    _case("ref-bundle", "refused-ref", "bundle", C),
+    _case("ref-test", "refused-ref", "test", C),
+    _case("ref-policy-check", "refused-ref", "policy", "check", C),
+    _case("ref-verify", "refused-ref", "verify", C),
+    _case("ref-diff", "refused-ref", "diff", C),
+    _case("ref-doctor", "refused-ref", "doctor", "--contract", C),
+    _case("ref-ship", "refused-ref", "ship", C, "--yes", "--until", "validate"),
+    _case("ref-generate-iac", "refused-ref", "generate", "iac", C),
+]
+
 #: Output that still carries the password, each with where it comes from. Strict: a case
 #: that is fixed fails here until it moves to the list above. None is open.
 _OPEN: List[Tuple[Case, str]] = []
 
-CASES = _REPORTS + _YAML_ERRORS
+CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS
 
 
 def _run(tmp_path: Path, argv: Sequence[str], text: str) -> Tuple[str, Dict[str, str]]:
