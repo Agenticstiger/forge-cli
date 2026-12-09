@@ -335,6 +335,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the MCP HTTP transport's token or to any identity: a client that authenticates as another
   principal is read at the clearance of the consumer the operator named. The help of
   `fluid profile` and `fluid mcp output-port serve` says so.
+- `fluid validate` notes, and `fluid plan` prints, an AWS, GCP or Snowflake expose that declares
+  `policy.privacy.masking` which nothing applies: the note names the columns, says that the build
+  that writes the expose (or, when no build in the contract writes it, whatever lands its rows)
+  must treat them, and that `fluid verify` checks the landed values. On AWS and GCP only a DuckDB
+  acquisition build applies it, at landing; Snowflake has no such build. It is a note, so
+  `fluid validate --strict` and `fluid ship` still pass; `fluid plan` writes the plan unchanged,
+  and Databricks keeps refusing the declaration.
 
 ### Changed
 
