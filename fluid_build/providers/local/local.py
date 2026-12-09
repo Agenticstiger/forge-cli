@@ -55,6 +55,7 @@ from fluid_build.providers._duckdb_sandbox import (
 )
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderMetadata
+from fluid_build.util.location_scheme import lower_scheme, url_scheme
 
 from . import iceberg_publish, masking_check
 from .util.logging import (
@@ -176,7 +177,7 @@ def _has_glob(path: Path) -> bool:
 
 
 def _is_s3_uri(path: str) -> bool:
-    return path[:5].lower() == "s3://"
+    return url_scheme(path) == "s3"
 
 
 def _declared_location(spec: Any) -> Optional[str]:
@@ -1484,7 +1485,7 @@ class LocalProvider(BaseProvider):
 
     def _register_mapping_input(self, con: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         """Register one ``{path, table?, format?, options?, quoted?}`` input spec."""
-        raw = str(item.get("path", ""))
+        raw = lower_scheme(str(item.get("path", "")))
         # An ``s3://`` URI stays a string: ``Path`` folds ``s3://`` into
         # ``s3:/``, which DuckDB cannot read. Only S3, whose access
         # ``_attach_object_stores`` sets up: any other scheme (``http://``,
@@ -1589,6 +1590,7 @@ class LocalProvider(BaseProvider):
         raw = out_spec.get("path") if isinstance(out_spec, dict) else out_spec
         if not isinstance(raw, str) or not _is_s3_uri(raw):
             return None
+        raw = lower_scheme(raw)
         fmt = str((out_spec.get("format") if isinstance(out_spec, dict) else "") or "parquet")
         return raw, fmt.lower()
 

@@ -70,6 +70,7 @@ from fluid_build.providers._sql_safety import (
     validate_ident,
 )
 from fluid_build.secrets.errors import SecretPolicyError, SecretRefError
+from fluid_build.util.location_scheme import lower_scheme, url_scheme
 
 from .._acquisition_common import (
     begin_acquisition_run,
@@ -260,6 +261,13 @@ class ObjectStoreEndpointError(FluidUserError):
     """An ``AWS_ENDPOINT_URL`` override is set, but DuckDB could not be pointed at it."""
 
     code: str = "ObjectStoreEndpointError"
+
+
+@dataclass
+class UnreadableLocationError(FluidUserError):
+    """A ``location.path`` names a URL scheme this runner neither reads nor writes."""
+
+    code: str = "UnreadableLocationError"
 
 
 def create_s3_credential_chain_secret(
@@ -1308,6 +1316,7 @@ def _dedupe(items: List[str]) -> List[str]:
 
 def _required_extensions(kind: str, uri: Optional[str]) -> List[str]:
     base = list(_EXT_BY_KIND.get(kind, []))
+    uri = lower_scheme(uri)
     if uri:
         if uri.startswith("s3://"):
             base.extend(["httpfs", "aws"])
@@ -2877,7 +2886,7 @@ _REMOTE_URI_SCHEMES = ("s3://", "gs://", "gcs://", "azure://", "abfs://", "http:
 
 
 def _is_remote_uri(p: str) -> bool:
-    return p.startswith(_REMOTE_URI_SCHEMES)
+    return lower_scheme(p).startswith(_REMOTE_URI_SCHEMES)
 
 
 def _resolve_destination_path(
@@ -2917,7 +2926,21 @@ def _binding_landing(
 ) -> str:
     """Where ``location.path`` lands the stream: a URI or a local path, and for a
     partitioned table the directory DuckDB writes the Hive layout under."""
-    path = loc["path"]
+    # One spelling of the scheme: ``S3://b/k`` lands as ``s3://b/k`` does, never as a folder.
+    path = lower_scheme(loc["path"])
+    scheme = url_scheme(path)
+    if scheme is not None and not _is_remote_uri(path):
+        # ``Path("ftp://h/x")`` is a folder named ``ftp:``: the run would report success.
+        raise UnreadableLocationError(
+            what=f"location.path {path!r} names the scheme {scheme}://, which a build cannot write",
+            why=(
+                "Only s3://, gs://, gcs://, azure://, abfs://, http:// and https:// locations are "
+                "objects; anything else with a scheme would land in a folder named after it on "
+                "this machine."
+            ),
+            fix="Name an object-store location (s3://bucket/key) or a path on this machine.",
+            doc=doc_url(),
+        )
     partitioned = bool(_partition_columns(ctx))
     uri = path if _is_remote_uri(path) else _object_store_uri(binding, loc, path)
     if uri is not None:

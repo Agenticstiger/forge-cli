@@ -216,6 +216,7 @@ from typing import (
 )
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build.util.location_scheme import lower_scheme
 
 from ._duckdb_compat import storage_compat_config
 from ._sql_safety import quote_ansi_string_literal, validate_ident
@@ -242,7 +243,9 @@ SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<2"
 OPERATOR_DIRS_ENV = "FLUID_DUCKDB_ALLOWED_DIRS"
 
 _GLOB_CHARS = frozenset("*?[")
-_REMOTE_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$")
+_REMOTE_RE = re.compile(
+    r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$", re.IGNORECASE
+)
 _REMOTE_SCHEMES = frozenset(
     {"s3", "s3a", "s3n", "gs", "gcs", "r2", "azure", "az", "abfss", "http", "https", "hf"}
 )
@@ -339,7 +342,8 @@ class DuckDBAllowlist:
                 continue
             raw = os.fspath(location)
             if is_remote_location(raw):
-                prefix, globbed = _static_prefix(raw)
+                # One spelling of the scheme, as the writers hand it on (``lower_scheme``).
+                prefix, globbed = _static_prefix(lower_scheme(raw))
                 match = _REMOTE_RE.match(prefix)
                 if match and not (match.group("path") or "").strip("/"):
                     # a bare bucket or host: the whole of it
@@ -1315,6 +1319,7 @@ def _local(value: PathLike) -> str:
 
 
 def _remote(prefix: str) -> str:
+    prefix = lower_scheme(prefix)
     match = _REMOTE_RE.match(prefix)
     if not match or match.group("scheme").lower() not in _REMOTE_SCHEMES:
         raise _sandbox_error(
