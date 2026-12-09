@@ -169,7 +169,7 @@ def test_scaffold_ide_removes_no_steering_file_through_a_linked_folder(tmp_path:
     steering = elsewhere / "steering"
     steering.mkdir()
     old = steering / "01-forge-cli.md"
-    old.write_text("# forge-cli — agentic guide\n\nkept\n")
+    old.write_text("# forge-cli \u2014 agentic guide\n\nkept\n")
     _link(project / ".kiro", elsewhere)
 
     with pytest.raises(CLIError):
