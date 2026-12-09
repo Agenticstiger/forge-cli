@@ -432,8 +432,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
   extras and the verify image take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
   `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
-  - **Upgrade note.** An install that holds DuckDB 2.x moves back to 1.5.x, and a database file
-    forge wrote on 2.x opens on 1.5. A package that needs DuckDB 2.x in the same environment, such
+  - **Upgrade note.** An install that holds DuckDB 2.x moves back to 1.5.x. A database file that
+    forge's own sandbox wrote on 2.x opens on 1.5; one that 2.x wrote with its default storage
+    version (a dbt-duckdb database created under 2.x, for instance) does not. A package that needs
+    DuckDB 2.x in the same environment, such
     as `flux-sim-engine` with its `sql` or `calibrate` extra, conflicts with it: install each CLI in
     its own environment (`uv tool install` or `pipx`).
 - **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
@@ -454,9 +456,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whether it exists or not).
   - **Upgrade note.** A project that keeps one of the config entries `fluid scaffold-ide` writes
     (`.claude`, `.kiro`, `.cursor`, `.cline`, `.clinerules`, `.agents`, `.mcp.json`, `mcp.json`,
-    `CLAUDE.md`, `AGENTS.md`) as a link to something elsewhere needs the real folder or file, and a
-    contract whose local output is not inside its directory or workspace needs that directory in
-    `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that wrote the file did.
+    `CLAUDE.md`, `AGENTS.md`) or the `macro-paths` folder of a dbt project as a link to something
+    elsewhere needs the real folder or file, and a contract whose local output is not inside its
+    directory or workspace needs that directory in `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that
+    wrote the file did.
 
 ## [0.46.0] — 2026-12-08
 
