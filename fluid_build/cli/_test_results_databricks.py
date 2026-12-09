@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.masked_values import mask_stored
 
 from ._common import CLIError
 from ._test_cases import rule_checks, structural_categories
@@ -220,7 +221,9 @@ def results_rows(
                 "message": _text("; ".join(i.message for i in shown) or "OK"),
             }
         )
-    return rows
+    # A row is kept in a table others read, and takes the layer, versions and table name
+    # from the contract itself.
+    return mask_stored(rows)
 
 
 def _create_table_sql(ref: str) -> str:

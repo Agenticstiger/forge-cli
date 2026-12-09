@@ -276,11 +276,14 @@ def run(args, logger: logging.Logger) -> int:
         out_dir = os.path.abspath(args.out_dir)
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, f"{dag_id}.py")
-        # Defence in depth: confirm the resolved write target stays inside
-        # ``out_dir`` even though ``dag_id`` is already a safe component.
-        if os.path.commonpath([out_dir, os.path.abspath(path)]) != out_dir:
+        # Defence in depth: confirm the write target stays inside ``out_dir`` even
+        # though ``dag_id`` is already a safe component. The file may be a link,
+        # and ``open`` writes where a link leads, so the place checked is the one
+        # opened: the path with every link followed, against ``out_dir`` the same way.
+        target = os.path.realpath(path)
+        if os.path.commonpath([os.path.realpath(out_dir), target]) != os.path.realpath(out_dir):
             raise ValueError(f"refusing to write DAG outside out_dir: {path!r}")
-        with open(path, "w", encoding="utf-8") as f:
+        with open(target, "w", encoding="utf-8") as f:
             f.write(
                 DAG_TMPL.format(
                     dag_id=py_str_literal(dag_id),

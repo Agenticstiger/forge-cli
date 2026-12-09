@@ -34,6 +34,7 @@ from fluid_build.forge_datamodel.from_intent.intent_loader import (
     render_intent_example,
     render_intent_schema_json,
 )
+from fluid_build.util.safe_yaml import quoting_no_secrets
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from fluid_build.cli.forge_copilot_llm_providers import CopilotGenerationError
@@ -345,8 +346,9 @@ def run_learn_command(args: Any, logger: logging.Logger) -> int:
         cprint(f"[red]learn failed:[/red] {edited_path} not found")
         return 1
     try:
-        before = yaml.safe_load(original_path.read_text(encoding="utf-8"))
-        after = yaml.safe_load(edited_path.read_text(encoding="utf-8"))
+        with quoting_no_secrets():
+            before = yaml.safe_load(original_path.read_text(encoding="utf-8"))
+            after = yaml.safe_load(edited_path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         _print_failure("learn failed:", f"could not parse YAML: {exc}")
         return 1
@@ -876,9 +878,11 @@ def run_validate_command(args: Any, logger: logging.Logger) -> int:
             logical = LogicalDraft.model_validate_json(target.read_text(encoding="utf-8"))
             candidate_contract = target.with_name(target.name[: -len(".model.json")])
             if candidate_contract.exists():
-                contract = yaml.safe_load(candidate_contract.read_text(encoding="utf-8"))
+                with quoting_no_secrets():
+                    contract = yaml.safe_load(candidate_contract.read_text(encoding="utf-8"))
         else:
-            contract = yaml.safe_load(target.read_text(encoding="utf-8"))
+            with quoting_no_secrets():
+                contract = yaml.safe_load(target.read_text(encoding="utf-8"))
             model_path = target.with_name(f"{target.name}.model.json")
             if model_path.exists():
                 logical = LogicalDraft.model_validate_json(model_path.read_text(encoding="utf-8"))

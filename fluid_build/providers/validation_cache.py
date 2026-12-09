@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fluid_build.providers.validation_provider import ResourceSchema, ValidationResult
+from fluid_build.util.masked_values import mask_stored
 
 
 class ValidationCache:
@@ -258,10 +259,10 @@ class ValidationResultHistory:
             ],
         }
 
-        # Append to history file
+        # Append to history file. The record stays on disk, and quotes the contract.
         try:
             with self.history_file.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record) + "\n")
+                f.write(json.dumps(mask_stored(record)) + "\n")
         except Exception as e:
             # Log but don't fail validation if history recording fails
             import logging
@@ -306,6 +307,10 @@ class ValidationResultHistory:
         """
         if not self.history_file.exists():
             return {"drift_detected": False, "message": "No historical data"}
+        # The records are masked when written (record_validation), so the keys are masked as
+        # the record's own fields are: under the same names, a plain identifier stays as it is.
+        keys = mask_stored({"contract": contract_path, "resource": resource_name})
+        contract_path, resource_name = keys["contract"], keys["resource"]
 
         # Find relevant validations
         relevant_validations = []

@@ -561,6 +561,7 @@ def test_malformed_markers_are_refused_and_the_file_is_untouched(
         "claude_settings_not_valid_json",
         "claude_settings_unexpected_shape",
         "claude_settings_links_outside_project",
+        "scaffold_ide_path_not_in_project",
         "scaffold_ide_file_not_utf8",
         "scaffold_ide_block_markers_malformed",
         "refusing_to_overwrite_existing_file_pass_force_to_override",
@@ -882,3 +883,69 @@ def test_mcp_handshake_lives(tmp_path: Path, target: str):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+# ---------------------------------------------------------------------------
+# Every path of a target is checked before the first write
+# ---------------------------------------------------------------------------
+
+
+def _listing(root: Path) -> dict[str, bytes | str]:
+    out: dict[str, bytes | str] = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            out[rel] = "-> " + os.readlink(p)
+        elif p.is_file():
+            out[rel] = p.read_bytes()
+        else:
+            out[rel] = "dir"
+    return out
+
+
+def _first_skill() -> str:
+    return skill_dirs()[0].name
+
+
+LINKED_FOLDERS = [
+    ("claude-code", ".claude/skills", False),
+    ("claude-code", ".claude/skills", True),
+    ("kiro", ".kiro/steering", False),
+    ("kiro", ".kiro/skills", False),
+    ("cursor", ".cursor/rules", False),
+    ("cursor", ".agents/skills", False),
+    ("cline", ".clinerules", False),
+    ("cline", ".agents/skills", False),
+    ("generic", ".agents/skills", False),
+]
+
+
+@pytest.mark.parametrize(("target", "folder", "one_skill"), LINKED_FOLDERS)
+def test_a_linked_folder_below_the_top_is_refused_before_any_write(
+    tmp_path: Path, target: str, folder: str, one_skill: bool
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = project / folder
+    if one_skill:
+        link = link / _first_skill()
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(elsewhere, target_is_directory=True)
+    before, away = _listing(project), _listing(elsewhere)
+
+    with pytest.raises(CLIError, match="scaffold_ide_path_not_in_project"):
+        _run(project, target)
+
+    assert _listing(project) == before
+    assert _listing(elsewhere) == away
+
+
+@pytest.mark.parametrize("target", ALL_TARGETS)
+def test_every_path_a_target_writes_is_in_its_planned_paths(tmp_path: Path, target: str):
+    assert _run(tmp_path, target) == 0
+    planned = set(scaffold_ide._planned_paths(target))
+    written = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
+    written.discard(".gitignore")
+    assert written - planned == set()

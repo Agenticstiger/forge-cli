@@ -53,6 +53,8 @@ except ImportError:
             return passed
         lg = logging.getLogger(name)
         if not lg.handlers:
+            from fluid_build.observability.secret_redactor import SecretRedactingFilter
+
             h = logging.StreamHandler()
             h.setFormatter(
                 logging.Formatter(
@@ -60,6 +62,10 @@ except ImportError:
                     '"name": "%(name)s", "message": "%(message)s"}'
                 )
             )
+            # This handler writes to stderr on its own, so the CLI's filter on the root
+            # handlers never sees what it prints. A record from a child logger passes a
+            # handler's filters, not its parent logger's.
+            h.addFilter(SecretRedactingFilter())
             lg.addHandler(h)
             lg.setLevel(logging.INFO)
         return lg

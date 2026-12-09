@@ -172,7 +172,7 @@ SENSITIVE_PATTERNS = [
     # redact_string() masks them with the global layer's redact_jose_tokens, the one
     # implementation both layers share (CLAUDE.md symmetry).
     # Stripe restricted / live / test secret keys
-    re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{16,}"),
+    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
     # GitHub personal access tokens, OAuth tokens, app installation tokens
     re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),

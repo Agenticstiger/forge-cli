@@ -31,7 +31,7 @@ Why not the extension itself (``ATTACH 'project=...' AS bq (TYPE bigquery)``):
 it is a native binary fetched from DuckDB's community repository at run
 time (``INSTALL bigquery FROM community``), outside the pip install and its
 lockfile, built for one DuckDB release line at a time while forge-cli accepts
-``duckdb>=1.0``; its endpoint overrides are per-function parameters rather
+``duckdb>=1.5.0,<2``; its endpoint overrides are per-function parameters rather
 than ``ATTACH`` options, so the attached catalog cannot be pointed at an
 emulator in CI; and it would authenticate through google-cloud-cpp while the
 load that follows (``_bigquery_load``) authenticates through google-auth, two

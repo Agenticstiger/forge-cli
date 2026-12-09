@@ -20,6 +20,7 @@ from .._errors import FluidUserError
 from ..observability.secret_redactor import redact_secret_text
 from ..observability.tracing import traced_span as _traced_span
 from ..observability.tracing import traced_stage as _traced_stage
+from ..util.masked_values import mask_stored
 from ._common import (
     CLIError,
     build_provider,
@@ -305,13 +306,16 @@ def run(args, logger: logging.Logger) -> int:
             has_drift = any(result["has_drift"] for result in results)
             write_json(
                 args.out,
-                {
-                    "contract": args.contract,
-                    "drift_source": "flink-operator",
-                    "summary": {"has_drift": has_drift},
-                    "builds": results,
-                    "scope": "operator specification; use verify for Iceberg schema and commit health",
-                },
+                mask_stored(
+                    {
+                        "contract": args.contract,
+                        "drift_source": "flink-operator",
+                        "summary": {"has_drift": has_drift},
+                        "builds": results,
+                        "scope": "operator specification; use verify for Iceberg schema and "
+                        "commit health",
+                    }
+                ),
             )
             cprint(f"Managed Flink: {'drift detected' if has_drift else 'no deployment drift'}")
             return EXIT_DRIFT if has_drift and args.exit_on_drift else 0
@@ -446,8 +450,8 @@ def run(args, logger: logging.Logger) -> int:
         if state_report is not None:
             drift_report["state_drift"] = state_report.to_dict()
 
-        # Write report
-        write_json(args.out, drift_report)
+        # Write report. It stays on disk and names the contract's resources.
+        write_json(args.out, mask_stored(drift_report))
 
         if live_report is not None:
             return _finish_live(live_report, args, logger, state_report)

@@ -12,7 +12,7 @@
 # - Clear logs for the fallback decision and model lookup.
 #
 # Requirements:
-#   pip install duckdb pandas pyarrow  (pyarrow optional, improves parquet)
+#   pip install 'duckdb>=1.5,<2' pandas pyarrow  (pyarrow optional, improves parquet)
 #
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from fluid_build.providers._duckdb_sandbox import (
     copy_tmp_paths,
     is_sandbox_refusal,
     refuse_broad_root,
-    sandbox_refusal_hint,
+    sandbox_refusal_message,
     secure_duckdb_connect,
     unaliased_dir,
     workspace_grant,
@@ -240,7 +240,7 @@ class _Duck:
                 import duckdb  # type: ignore
             except Exception as e:
                 raise RuntimeError(
-                    "duckdb not installed. Install it with: pip install duckdb"
+                    "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<2'"
                 ) from e
             cls._duck = duckdb
         return cls._duck
@@ -1421,7 +1421,7 @@ class LocalProvider(BaseProvider):
 
     def _sandbox_refusal(self, refused: BaseException) -> PermissionError:
         """``refused`` as a PermissionError that names what the SQL may read instead."""
-        return PermissionError(f"{refused} {sandbox_refusal_hint(self._last_allow, refused)}")
+        return PermissionError(sandbox_refusal_message(self._last_allow, refused))
 
     def _register_inputs(self, con: Any, inputs: Iterable[Any]) -> List[Dict[str, Any]]:
         info: List[Dict[str, Any]] = []
@@ -1566,6 +1566,12 @@ class LocalProvider(BaseProvider):
         dst = action.get("dst") or action.get("out") or action.get("path")
         if not dst:
             raise ValueError("copy/materialize action requires 'dst', 'out', or 'path'")
+
+        # Confined as every declared location is, before anything is read or made: the
+        # destination, and a source file, must resolve inside the folders this run may use
+        # (``_mkdir`` below creates the folders of a destination).
+        file_src = None if action.get("source_table") else action.get("src")
+        self._allowlist([file_src] if file_src else [], outputs=[dst])
 
         dst = Path(str(dst))
         _mkdir(dst.parent)

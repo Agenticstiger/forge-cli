@@ -16,7 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fluid_build.cli.console import cprint, cprint_json, cprint_literal, success
+from fluid_build.cli.console import cprint, cprint_json, cprint_literal, literal_text, success
 from fluid_build.cli.console import error as console_error
 
 try:
@@ -29,6 +29,7 @@ try:
     from rich.console import Console
     from rich.layout import Layout
     from rich.live import Live
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
     from rich.table import Table
@@ -45,6 +46,7 @@ from ..policy.schema_engine import (
     PolicySeverity,
     SchemaBasedPolicyEngine,
 )
+from ..util.masked_values import mask_printed
 from ._common import CLIError, load_contract_with_overlay
 
 logger = logging.getLogger(__name__)
@@ -164,7 +166,8 @@ def run(args: argparse.Namespace, logger_instance: logging.Logger) -> int:
                     )
 
                 contract = load_contract_with_overlay(str(contract_path), args.env, logger)
-                progress.update(task, description=f"✅ Loaded: {contract.get('id', 'unknown')}")
+                loaded = mask_printed(str(contract.get("id", "unknown")))
+                progress.update(task, description=f"✅ Loaded: {escape(loaded)}")
                 time.sleep(0.3)  # Smooth transition
 
                 progress.remove_task(task)
@@ -196,21 +199,25 @@ def run(args: argparse.Namespace, logger_instance: logging.Logger) -> int:
             category = PolicyCategory(args.category)
             result.violations = result.get_by_category(category)
 
-        # Output results
+        # Output results. Every renderer and the report file read masked copies: a violation
+        # quotes the contract.
+        shown = mask_printed(result)
+        # The renderers read the contract's id only.
+        shown_contract = mask_printed({"id": contract.get("id", "unknown")})
         if args.format == "json":
-            output_json(result, args.output)
+            output_json(shown, args.output)
         elif args.format == "rich" and RICH_AVAILABLE:
-            output_rich(result, contract, args.show_passed, args.strict)
+            output_rich(shown, shown_contract, args.show_passed, args.strict)
             # B5: --output is no longer JSON-only. For the rich/text
             # formats the human-readable report goes to the terminal and
             # the machine-readable JSON report is written to --output so
             # `-o report.json` is never silently ignored.
             if args.output:
-                output_json(result, args.output)
+                output_json(shown, args.output)
         else:
-            output_text(result, contract, args.show_passed, args.strict)
+            output_text(shown, shown_contract, args.show_passed, args.strict)
             if args.output:
-                output_json(result, args.output)
+                output_json(shown, args.output)
 
         # Return exit code — derive from the same predicate the verdict
         # banner uses so the printed verdict and the exit code always agree.
@@ -290,7 +297,7 @@ def output_rich(
     failed = _real_failure_count(result)
     advisories = _advisory_count(result)
 
-    header.add_row("🛡️  Contract:", f"[bold]{contract_id}[/bold]")
+    header.add_row("🛡️  Contract:", literal_text(str(contract_id), "bold"))
     header.add_row(
         "📊 Policy Score:",
         f"[{score_color} bold]{score_emoji} {score}/100[/{score_color} bold] [dim]({grade})[/dim]",

@@ -97,6 +97,7 @@ def resolve_reference_file(
             expose,
             upstream_path,
             where,
+            contract_dir=workspace.contract_dir,
             local_provider=_io._landed_by_local_provider(upstream, expose),
         )
     except _io.ConsumesResolutionError as exc:

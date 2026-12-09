@@ -1,0 +1,211 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""A whole report with every string masked, before it is printed, written or sent.
+
+A report quotes the contract: a refused value, an id, a declared path. Masking at each
+renderer left some of them out (``fluid test`` printed a URL password that ``fluid validate``
+masked), so a command masks its report once, here, and every renderer, file and request
+reads the masked copy. Numbers, booleans and dates are left as they are, and so is any value
+with nothing to mask, which keeps a clean report byte for byte as it was.
+
+:func:`mask_printed` masks as the console masks a printed line, :func:`mask_stored` as a log
+record or a stored record is masked.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import re
+from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
+
+_T = TypeVar("_T")
+Mask = Callable[[str], str]
+
+#: Fields that name a thing and are joined on: a results row, a publish request and a docs
+#: page match them against the contract. A plain identifier (no ``:``, ``/``, ``@``, ``=`` or
+#: space) cannot hold a URL password, so one under these names stays as written: a token
+#: pattern would otherwise rewrite a name such as ``BSA_suspicious_activity``.
+_IDENTITY_NAMES = frozenset(
+    {
+        "contract_id",
+        "contract_version",
+        "dataset",
+        "exposeId",
+        "expose",
+        "expose_id",
+        "failed_check_names",
+        "id",
+        "mapped",
+        "name",
+        "product_id",
+        "product_version",
+        "resource",
+        "resource_id",
+        "resource_name",
+        "rule_id",
+        "rule_type",
+        "rules_mapped",
+        "table",
+        "table_name",
+        "tableReference",
+        "version",
+    }
+)
+#: Fields whose entries are ``<kind>:<name>`` (a diff report's ``changes``), read as one name.
+_KIND_NAME_FIELDS = frozenset({"added", "removed", "unchanged"})
+_KIND_PREFIX = re.compile(r"[a-z_]*:")
+_PLAIN_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
+#: The one rule of the redactor that is meant to leave names alone: a Brave Search token is
+#: ``BSA`` and 20 more characters, which a name such as ``BSA_suspicious_activity`` is too. A
+#: test fails if the redactor no longer has exactly this rule.
+_NAME_EXEMPT_RULE = r"\bBSA[A-Za-z0-9_-]{20,}"
+
+
+@functools.lru_cache(maxsize=1)
+def _credential_shapes() -> Tuple["re.Pattern[str]", ...]:
+    """The redactor's own patterns for a credential's shape, less the rule for names.
+
+    Read from :mod:`fluid_build.observability.secret_redactor` rather than copied, so a shape
+    it learns is a shape a name is checked for; patterns that need a URL or a space around
+    them cannot match a plain identifier and do no harm here.
+    """
+    from fluid_build.observability import secret_redactor as redactor
+
+    return (
+        *(p for p in redactor._PROVIDER_KEY_RES if p.pattern != _NAME_EXEMPT_RULE),
+        redactor._STRIPE_KEY_RE,
+        redactor._GITHUB_TOKEN_RE,
+        redactor._FERNET_TOKEN_RE,
+        redactor._JWT_ANCHORED_RE,
+        redactor._JWT_TWO_SEGMENT_RE,
+    )
+
+
+def _is_plain_name(text: str) -> bool:
+    """Whether ``text`` is an identifier that holds neither a URL password nor a credential."""
+    return bool(_PLAIN_IDENTIFIER.fullmatch(text)) and not any(
+        shape.search(text) for shape in _credential_shapes()
+    )
+
+
+def _keeps_as_written(name: Optional[str], text: str) -> bool:
+    """Whether a string under the field ``name`` is a name that reports are joined on."""
+    if name in _KIND_NAME_FIELDS:
+        prefix = _KIND_PREFIX.match(text)
+        return prefix is not None and _is_plain_name(text[prefix.end() :])
+    return name in _IDENTITY_NAMES and _is_plain_name(text)
+
+
+#: Fields that hold an RFC 6901 JSON pointer, where a key that is a URL has its ``/`` written
+#: ``~1``: a mask does not read that as a URL, so it masks the keys one by one.
+_POINTER_NAMES = frozenset({"pointer"})
+
+
+def mask_printed(value: _T) -> _T:
+    """``value`` with every string masked as the console masks a printed line."""
+    from fluid_build._console import _redact_error_str
+
+    return _walk(value, _redact_error_str)  # type: ignore[no-any-return]
+
+
+def mask_stored(value: _T) -> _T:
+    """``value`` with every string masked as a log record is, for a record kept on disk or sent."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    return _walk(value, redact_secret_text)  # type: ignore[no-any-return]
+
+
+def mask_url_passwords(value: _T) -> _T:
+    """``value`` with only the password of a URL masked, in every string and key.
+
+    For text people read as prose (a published catalog): a description that says "the auth
+    token: expires hourly" is not rewritten the way a log record is, and a URL that holds a
+    password is.
+    """
+    from fluid_build.observability.secret_redactor import _redact_url_userinfo
+
+    return _walk(value, _redact_url_userinfo)  # type: ignore[no-any-return]
+
+
+def mask_name(value: str) -> str:
+    """An id or a name for a printed line: as written when it is a plain identifier, else masked."""
+    from fluid_build._console import _redact_error_str
+
+    return _walk(value, _redact_error_str, "name")  # type: ignore[no-any-return]
+
+
+def mask_pointer(pointer: str) -> str:
+    """The RFC 6901 ``pointer`` of a finding, for a printed line, with each key masked.
+
+    A key the contract holds can be a URL with a password; in a pointer its ``/`` is ``~1``,
+    which the console mask does not take for one. A pointer with nothing to mask is returned
+    as it was.
+    """
+    from fluid_build._console import _redact_error_str
+
+    return _mask_pointer(pointer, _redact_error_str)
+
+
+def _mask_pointer(pointer: str, mask: Mask) -> str:
+    keys = []
+    for token in pointer.split("/"):
+        key = token.replace("~1", "/").replace("~0", "~")
+        # A plain identifier holds no URL password, and a token pattern would rewrite a name
+        # such as ``BSA_suspicious_activity`` that reports are joined on.
+        masked = key if _is_plain_name(key) else mask(key)
+        keys.append(token if masked == key else masked.replace("~", "~0").replace("/", "~1"))
+    return "/".join(keys)
+
+
+def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
+    """``value`` masked; ``name`` is the field or key it sits under, when it has one."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        # The characters it holds: ``str()`` of a ``(str, Enum)`` member is its name.
+        text = str.__str__(value)
+        if _keeps_as_written(name, text):
+            return value
+        masked = _mask_pointer(text, mask) if name in _POINTER_NAMES else mask(text)
+        return value if masked == text else masked
+    if isinstance(value, dict):
+        return _walk_mapping(value, mask)
+    if isinstance(value, (list, set, frozenset)):
+        return type(value)(_walk(item, mask, name) for item in value)
+    if isinstance(value, tuple):
+        items = [_walk(item, mask, name) for item in value]
+        return value._make(items) if hasattr(value, "_make") else tuple(items)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.replace(
+            value,
+            **{
+                field.name: _walk(getattr(value, field.name), mask, field.name)
+                for field in dataclasses.fields(value)
+                if field.init
+            },
+        )
+    # Any other object (a date, an enum, a decimal) stays, unless its own text holds a secret.
+    text = str(value)
+    masked = mask(text)
+    return value if masked == text else masked
+
+
+def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
+    out: Dict[Any, Any] = {}
+    # The next suffix to try for each masked key, so many keys that mask alike cost linear
+    # time rather than a search from " (2)" each.
+    next_suffix: Dict[Any, int] = {}
+    for key, item in value.items():
+        # A key that is a plain identifier is a name a reader joins on (a report keyed by
+        # expose id), as a value under an id field is.
+        shown = key if isinstance(key, str) and _is_plain_name(key) else _walk(key, mask)
+        # Two keys that differ only in what is masked stay two entries.
+        if shown in out:
+            base, count = shown, next_suffix.get(shown, 2)
+            while f"{base} ({count})" in out:
+                count += 1
+            shown, next_suffix[base] = f"{base} ({count})", count + 1
+        out[shown] = _walk(item, mask, key if isinstance(key, str) else None)
+    return out

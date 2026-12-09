@@ -48,6 +48,7 @@ from fluid_build.cli.artifact_paths import (
 )
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.cli.workspace_config import find_workspace_root, load_workspace_config
+from fluid_build.util.masked_values import mask_printed
 
 try:
     from rich.console import Console
@@ -424,6 +425,9 @@ def _render_rich(summary: StatusSummary) -> None:
 
 
 def _render(summary: StatusSummary) -> None:
+    # The product's id, name and paths are the contract's: a URL password in one is masked
+    # before either renderer sees it (the rich one prints through a console of its own).
+    summary = mask_printed(summary)
     if RICH_AVAILABLE:
         _render_rich(summary)
     else:

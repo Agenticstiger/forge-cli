@@ -386,6 +386,7 @@ class _Upload:
         self.written = 0
         self.already = 0
         self.index_there = False  # release.json was already published before this run
+        self.index_written = False  # this run wrote release.json
         #: ``--release-to-require object-lock``: the bucket's default retention ("MODE, n days"),
         #: which every object read back must carry.
         self.lock: Optional[str] = None
@@ -402,6 +403,11 @@ class _Upload:
             return "nothing was written"
         if self.index_there:
             return f"{self.written} object(s) were written; the release was already published"
+        if self.index_written:
+            return (
+                f"{self.written} object(s) were written, release.json among them, so a reader "
+                "can take this release as published although this run failed"
+            )
         return (
             f"{self.written} object(s) were written and {self.already} were already there; "
             "release.json is written last, so no reader takes this release as published"
@@ -627,13 +633,15 @@ class _Upload:
             except Exception as exc:  # noqa: BLE001 - botocore's errors, sorted by their code
                 if self._after_refused_write(exc, item, key, attempt=attempt):
                     return  # already there, with our bytes
+        # Counted as soon as S3 took it: a refusal from here on must not say it was not.
+        self.written += 1
+        self.index_written = self.index_written or item.rel == "release.json"
         head = self._head(key)
         if head is None or not self._same(head, item):
             raise self._fail(
                 f"s3://{self.bucket}/{key} does not read back with the sha256 the release names"
             )
         self._locked(head, f"s3://{self.bucket}/{key}", fresh=True)
-        self.written += 1
 
     def _write(self, item: _File, key: str) -> None:
         from fluid_build.util import s3

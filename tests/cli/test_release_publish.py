@@ -431,6 +431,36 @@ def test_an_object_that_reads_back_unlocked_is_refused(tmp_path: Path) -> None:
         publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=("object-lock",))
 
 
+def test_a_refused_read_back_counts_the_object_it_wrote(tmp_path: Path) -> None:
+    """The write happened, so the refusal says so; release.json was not written yet."""
+    index = sealed(tmp_path / "rel")
+    s3 = _locked_bucket()
+    first = f"{_prefix(index)}artifacts/MANIFEST.json"
+    s3.unlocked.add(first)
+    with pytest.raises(publish.PublishError) as raised:
+        publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=("object-lock",))
+    message = str(raised.value)
+    assert s3.writes == [first]
+    assert "1 object(s) were written and 0 were already there" in message
+    assert "nothing was written" not in message
+    assert "release.json is written last" in message
+
+
+@pytest.mark.parametrize("fault", ["unlocked", "misreport"])
+def test_a_refused_release_json_is_not_said_to_be_unwritten(tmp_path: Path, fault: str) -> None:
+    """release.json is up, so a reader can see it: the refusal must not say otherwise."""
+    index = sealed(tmp_path / "rel")
+    s3 = _locked_bucket()
+    getattr(s3, fault).add(f"{_prefix(index)}release.json")
+    with pytest.raises(publish.PublishError) as raised:
+        publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=("object-lock",))
+    message = str(raised.value)
+    assert s3.writes[-1] == f"{_prefix(index)}release.json"
+    assert f"{len(s3.writes)} object(s) were written" in message
+    assert "release.json among them" in message
+    assert "no reader takes this release as published" not in message
+
+
 def _locked_bucket() -> FakeS3:
     s3 = FakeS3()
     s3.object_lock, s3.retention = True, ("GOVERNANCE", 1)

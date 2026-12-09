@@ -156,3 +156,26 @@ def test_doctor_refuses_a_clear_text_store_address_without_a_request(monkeypatch
     rows = dict(_secrets_rows(info))
     assert "Vault / OpenBao" in rows
     assert "s.doctor-token-never-shown" not in json.dumps(info) + json.dumps(rows)
+
+
+def test_a_url_password_in_a_key_above_a_reference_is_not_printed(tmp_path, capsys):
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(
+        textwrap.dedent("""\
+            fluidVersion: "0.7.7"
+            kind: DataProduct
+            id: ci.secret_check
+            name: Secret check
+            extras:
+              "postgresql://gym:Zq7wvNk3pLm9@db.gym.example/members":  # pragma: allowlist secret
+                secretRef: env://GYM_PASSWORD
+            """),
+        encoding="utf-8",
+    )
+    password = "Zq7wvNk3pLm9"  # pragma: allowlist secret
+    _rc, text = _run(capsys, "secrets", "check", str(path))
+    assert "secretRef" in text
+    assert password not in text
+    capsys.readouterr()
+    _rc, _report, raw = _run_json(capsys, "secrets", "check", str(path), "--json")
+    assert password not in raw

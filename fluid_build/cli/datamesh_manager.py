@@ -42,7 +42,9 @@ from typing import TYPE_CHECKING
 from fluid_build._contract_loader import CLIError
 from fluid_build.cli import _odcs_version
 from fluid_build.cli.bootstrap import load_contract_with_overlay
+from fluid_build.observability.secret_redactor import redact_value
 from fluid_build.providers.base import ProviderError
+from fluid_build.util.masked_values import mask_printed
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from fluid_build.providers.datamesh_manager import DataMeshManagerProvider
@@ -550,11 +552,13 @@ def _cmd_publish(args, logger=None):
             cprint_json(json.dumps(result, indent=2, default=str))
             return 0 if args.dry_run else _publish_exit_code(result, args)
 
+        # What is sent is the contract; what is shown about it is masked, as the JSON above
+        # is, credential-named keys included.
         if args.dry_run:
-            _print_dry_run(result)
+            _print_dry_run(redact_value(mask_printed(result)))
             return 0
 
-        _print_publish_result(result)
+        _print_publish_result(mask_printed(result))
         return _publish_exit_code(result, args)
 
     except CLIError as exc:

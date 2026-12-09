@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Tuple
 
 import yaml
 
+from ..util.safe_yaml import quoting_no_secrets
 from ._common import CLIError
 from ._forge_ai_guardrails import (
     GuardrailViolation,
@@ -122,7 +123,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 def _load_contract(path: Path) -> Dict[str, Any]:
     body = path.read_text(encoding="utf-8")
     if path.suffix in (".yaml", ".yml"):
-        return yaml.safe_load(body) or {}
+        with quoting_no_secrets():
+            return yaml.safe_load(body) or {}
     return json.loads(body)
 
 

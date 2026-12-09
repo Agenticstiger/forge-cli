@@ -91,6 +91,20 @@ class TestEscapesRefused:
         # Still the loader's typed error, so existing handlers catch it.
         assert isinstance(err, RefResolutionError)
 
+    def test_a_key_that_is_a_url_with_a_password_is_masked_in_the_message(self, layout):
+        _, proj = layout
+        key = "postgresql://gym:Zq7wvNk3pLm9@db.gym.example/members"  # pragma: allowlist secret
+        contract = _write(
+            proj / "contract.fluid.yaml",
+            {"id": "p", "labels": {key: {"$ref": "../outside/secret.yaml"}}},
+        )
+        with pytest.raises(RefConfinementError) as excinfo:
+            load_contract(contract)
+        assert "Zq7wvNk3pLm9" not in str(excinfo.value)
+        assert "JSON pointer '/labels/" in str(excinfo.value)
+        # The attribute is for callers that read it: the pointer as written.
+        assert excinfo.value.pointer == "/labels/" + key.replace("/", "~1")
+
     def test_absolute_path_refused_even_inside_root(self, layout):
         _, proj = layout
         inside = _write(proj / "frag.yaml", {"a": 1})

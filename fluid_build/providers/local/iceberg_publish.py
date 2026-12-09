@@ -61,7 +61,11 @@ class IcebergPublishError(Exception):
     """A publish that cannot run, as why it cannot and what to change."""
 
     def __init__(self, why: str, fix: str = "") -> None:
-        super().__init__(f"{why} {fix}".strip())
+        # Two sentences: the first ends where it ends, whatever punctuation it carries.
+        stop = (
+            "" if not why.rstrip() or why.rstrip().endswith((".", "!", "?", ":", ";", ",")) else "."
+        )
+        super().__init__(f"{why.rstrip()}{stop} {fix}".strip())
         self.why = why
         self.fix = fix
 
@@ -387,6 +391,18 @@ def _sha256(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
+def published_table_label(expose: Mapping[str, Any]) -> str:
+    """``namespace.table`` as this publish names the expose's table, else ``no table``.
+
+    Rendered where the apply's variables need not be set (``fluid verify`` names a table it
+    finds on disk), so an unset ``{{ env.NAME }}`` stays as written.
+    """
+    names = _rendered(expose, unset="defer")
+    if not names["namespace"] or not names["table"]:
+        return "no table"
+    return f"{names['namespace']}.{names['table']}"
+
+
 def _rendered(expose: Mapping[str, Any], *, unset: str) -> Dict[str, str]:
     """The binding's catalogue URL, warehouse, namespace and table, ``{{ env.NAME }}`` rendered.
 
@@ -534,7 +550,7 @@ def _binding_problem(
 
 
 def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
-    """What the writer would not do to the rows: read them from elsewhere, or mask them."""
+    """What the publish refuses about the rows: a file read from elsewhere, a masking policy."""
     from fluid_build.util.binding_paths import is_remote_uri, resolve_env_placeholders
 
     _binding, location = _binding_parts(expose)
@@ -552,11 +568,11 @@ def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
         columns = sorted(
             {str(r.get("column")) for r in masking if isinstance(r, Mapping) and r.get("column")}
         )
+        named = ", ".join(columns) or "its columns"
         return (
-            "The expose declares policy.privacy.masking, which the local writer does not apply, "
-            f"so {', '.join(columns) or 'the masked columns'} would be published in cleartext.",
-            "Write the masking into the build's SQL and declare the columns as they then land, "
-            "or publish with an engine that enforces the masking.",
+            "An expose with a masking policy is refused by the Iceberg publish. "
+            f"This expose declares policy.privacy.masking on {named}.",
+            "Write the masking into the build's SQL and declare the columns as they then land.",
         )
     return None
 
@@ -722,7 +738,7 @@ def _refusal_text(expose: Mapping[str, Any], problem: Problem) -> Problem:
     binding, _location = _binding_parts(expose)
     why, fix = local_iceberg_why_and_fix(binding)
     return (
-        f"{why} The local writer cannot publish it: {problem[0]}",
+        f"{why} Here the local Iceberg publish lacks what it needs: {problem[0]}",
         f"{problem[1]} Or {fix[:1].lower()}{fix[1:]}",
     )
 

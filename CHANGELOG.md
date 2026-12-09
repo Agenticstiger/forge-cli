@@ -339,7 +339,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `object-lock` accepted any lock in force, a one-day retention included.
   - **What is judged.** Each object's own retain-until, because a bucket's default retention
     guarantees nothing (an explicit upload can override it). `receipt check` counts N days from now,
-    with no slack, so a lock set to exactly N days at write time passes only until the first check.
+    with no slack, so a lock set to exactly N days at write time fails every check run after the
+    write: with a 30-day default, `--require-locked-days 30` exits 1 right after the receipt is
+    recorded.
     At publish the bucket's default is checked first, before anything is written (a default in
     years counts 365 days a year there), then each object just written must reach `LastModified`
     plus N days within 60 seconds (S3 may floor the date to the second), and an object already there
@@ -368,8 +370,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     full name: everyone who can read the bucket reads the receipt, and receipts can sit in shared
     or public stores. When any `--actor-*` option is
     given the variables are ignored as a whole, and an empty variable counts as unset. Nothing is
-    taken from CI variables such as `GITHUB_ACTOR`: pass `--actor-id "$GITHUB_ACTOR"` to record
-    it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot set it.
+    taken from CI variables such as `GITHUB_ACTOR`: pass
+    `--actor-kind service --actor-id "$GITHUB_ACTOR"` (or set `FLUID_ACTOR_KIND` and
+    `FLUID_ACTOR_ID`) to record it. `FLUID_ACTOR_*` is operator-only, so a project `.env` cannot
+    set it.
   - **Where it shows.** `fluid runs receipt check` prints it and `--json` carries `actor`, cleaned
     and cut like any text read from a receipt (a malformed actor is left out, with a note under
     `ignored`). `fluid runs status` shows it beside each receipt and deploy.
@@ -552,6 +556,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `flux-stats[yaml]>=0.16,<1` (it was `>=0.15,<1`): `fluid profile --tier` writes profile format
   1-7-0, which flux-stats 0.16 holds. Upgrade both together with
   `pip install --upgrade 'data-product-forge[profile]'`.
+
+### Fixed
+
+- **The `local` and `profile` extras name `pytz`.** DuckDB 1.5 returns a timezone-aware value
+  (`now()`, a `TIMESTAMPTZ` column) through it, and pandas 3 no longer installs it.
+- **A refused local Iceberg binding says what the publish lacks.** Each refusal names what is
+  missing for the publish, a catalogue that asks for credentials gets a fix line, and the
+  unknown-commit refusal reads as two sentences. `fluid verify` names the table of a local Iceberg
+  expose as `namespace.table`, or says `no table`, and says what it checks on an object-store
+  output (column names, row count and masked-value shapes) instead of "not checked for local
+  files".
+
+### Security
+
+- **`fluid test` and `fluid contract-validation` mask the password of a URL, as `validate` does.**
+  Their table, `--output json`, JUnit report, report files, `--publish`, `--results-table` and the
+  Soda engine's output show a URL that a rejected contract field holds with its password masked.
+  The other records that
+  quote a contract do the same: the validation history (`runtime/validation-history.jsonl`), the
+  `fluid diff` drift report, `validate-artifacts --report`, the policy check report, the Data Mesh
+  dry-run preview, the `fluid docs` catalog and the warnings a provider logs. A file that is the
+  contract (a bundle, an export, generated code) keeps it as written.
+  - **Also masked.** A key that is a URL, in a JSON pointer (where its `/` is written `~1`):
+    `validate --format json` and `--format sarif`, `doctor --contract` and the bundle validation
+    report (`runtime/validate-report.json`, which `fluid ship` writes). `fluid verify` names an
+    output path as declared (`://` stays `://`). `fluid mcp output-port` masks the platform, table
+    reference and expose id that `list`, `doctor` and `serve` print. A `$ref` refusal names its
+    pointer with the keys masked, and `fluid status` masks the product id and name.
+    `fluid verify --out` and `fluid odcs validate --report` write their reports masked, and the MCP
+    output port records the expose id masked in its audit events and span attributes. `fluid docs`
+    masks only the password of a URL in the published catalog and keeps descriptions as written. An
+    id or a name reads the same in every field of a report, while a credential shape under an id or
+    name field is still masked.
+  - **Upgrade note.** These reports mask as the console does. That includes its `key: value` rule,
+    so a message such as `Field token: type mismatch` shows `***REDACTED***` after the colon. Ids,
+    versions and rule ids that are plain identifiers stay as written.
+- **A YAML parse error quotes the masked line.** When the document holds a credential, the error
+  shows the line with it masked, or only the line and column. A document with no credential keeps
+  PyYAML's message.
+- **A refused location reads the same whatever is at the path.** A reference rule or a
+  `consumes[]` input that names a directory that is not inside the allowed directories is refused
+  with one message, whether the path exists, is unreadable or is a symlink.
+  - **Upgrade note.** The refusal names the path the contract declares, not the one it resolves to.
+    Run `realpath` on it to see where a symlink points.
+- **A path a contract declares is confined as the file system resolves it.** A `consumes[]` input,
+  an output, a landing or an acquisition source must resolve inside the allowed directories both
+  with `..` collapsed in its text and as it is written, and the grant DuckDB receives is the real
+  path of the path as written. A path with `..` after a wildcard is refused from the declared text
+  alone, and a declared text that cannot be read as a path (an unknown `~user`, a NUL character, a
+  name too long for the file system) is refused with the same sandbox error.
+- **A path named in contract SQL is confined as the file system resolves it.** A string in the SQL
+  of the local provider's SQL action, of contract tests and of quality rules that names a file in a
+  granted folder is checked with every link followed, whether or not the file exists yet. The
+  refusal names the string and the allowed folders, and reads the same whether or not a link's
+  target exists. The strings read are the single-quoted (`E'...'` included), dollar-quoted and
+  double-quoted literals of the SQL, with the escapes of an `E` string read as PostgreSQL reads
+  them and strings separated by a newline read as one string; a path written with two leading
+  slashes or as `file://localhost/...` is confined like the same path written plainly.
+- **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
+  extras and the verify image take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
+  `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
+  - **Upgrade note.** An install that holds DuckDB 2.x moves back to 1.5.x. A database file that
+    forge's own sandbox wrote on 2.x opens on 1.5; one that 2.x wrote with its default storage
+    version (a dbt-duckdb database created under 2.x, for instance) does not. A package that needs
+    DuckDB 2.x in the same environment, such
+    as `flux-sim-engine` with its `sql` or `calibrate` extra, conflicts with it: install each CLI in
+    its own environment (`uv tool install` or `pipx`).
+- **A publish whose read-back fails says what it wrote.** An object counts as soon as S3 takes it,
+  so a first object that came back without a lock no longer reads "nothing was written", and when
+  `release.json` is up the refusal says a reader can take the release as published.
+- **Paths built under a folder are confined as the file system resolves them.** Each command checks
+  the path with every link followed and opens the path it checked: `fluid scaffold-composer` (the
+  DAG under `--out-dir`), `fluid scaffold-ide` (a project's config folders, instruction files and
+  skills: every path a target writes is checked before the first write, and a refusal leaves the
+  project as it was; the catalog event is `scaffold_ide_path_not_in_project`),
+  `fluid generate dbt-tests` (the macro folder `dbt_project.yml` names; a `--macros-dir` is used as
+  given), `fluid validate-artifacts` (a MANIFEST name that is not a file inside the folder, because
+  it leads out through `..` or a link or is a folder, is reported as `MANIFEST-PATH-NOT-INSIDE` and
+  is not opened), the local provider's `copy` action (its source and destination are confined as
+  any declared location is, before anything is made) and `fluid verify` (a declared local output
+  is read only where the local provider may write it: the contract's directory unless it is a home
+  or temp directory or `/`, its workspace with the roots `FLUID_UPSTREAM_CONTRACTS` names, and
+  `FLUID_DUCKDB_ALLOWED_DIRS`; a path that is not inside them reads the same whether it exists or
+  not).
+  - **Upgrade note.** A project that keeps one of the config entries `fluid scaffold-ide` writes
+    (`.claude`, `.kiro`, `.cursor`, `.cline`, `.clinerules`, `.agents`, `.mcp.json`, `mcp.json`,
+    `CLAUDE.md`, `AGENTS.md`) or the `macro-paths` folder of a dbt project as a link to something
+    elsewhere needs the real folder or file, and a contract whose local output is not inside its
+    directory or workspace needs that directory in `FLUID_DUCKDB_ALLOWED_DIRS`, as the build that
+    wrote the file did.
 
 ## [0.46.0] — 2026-12-08
 
@@ -983,8 +1077,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that carries a credential-shaped `{{ env.* }}`, a credential's value or Jinja is refused (see
   Fixed).
 - **A reference rule reads its file only inside the allowed directories.** The file is read only
-  inside the contract's directory, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`, and whether it
-  exists is checked only after that.
+  inside the contract's directory, its workspace, `FLUID_DUCKDB_ALLOWED_DIRS` and the roots
+  `FLUID_UPSTREAM_CONTRACTS` names, and whether it exists is checked only after that.
 
 ### Upgrade notes
 

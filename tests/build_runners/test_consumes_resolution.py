@@ -332,6 +332,46 @@ def test_an_aws_binding_is_read_as_the_prefix_the_acquisition_runner_writes_into
     assert fnmatch.fnmatch(written, r.uri), f"{written} is not read by {r.uri}"
 
 
+def test_an_upstream_directory_beyond_the_roots_is_not_looked_at(tmp_path):
+    """Only a path the build may read is asked whether it is a directory: see the refusal."""
+    root = _workspace(tmp_path / "ws")
+    away = tmp_path / "elsewhere" / "probe"
+    _bronze(root, {"platform": "local", "format": "parquet", "location": {"path": str(away)}})
+    contract = _silver(root)
+
+    def uri() -> str:
+        [r], _, _ = resolve_consumes(contract, contract["builds"][0], _silver_dir(root))
+        return r.uri
+
+    absent = uri()
+    away.mkdir(parents=True)
+    assert uri() == absent and "*" not in absent
+
+
+def test_a_consumed_path_is_confined_as_the_file_system_resolves_it(tmp_path):
+    """A ``..`` after a link goes up from where the link leads: the refusal is forge's own
+    check of the declared path (its message reaches the printed error), not the engine's."""
+    root = _workspace(tmp_path / "ws")
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "child").mkdir(parents=True)
+    _parquet(elsewhere / "probe.parquet")
+    data = root / "contracts" / "customer_subscriptions" / "data"
+    data.mkdir(parents=True)
+    (data / "link").symlink_to(elsewhere / "child")
+    location = {"path": "data/link/../probe.parquet"}
+    _bronze(root, {"platform": "local", "format": "parquet", "location": location})
+    contract = _silver(root)
+
+    printed: List[str] = []
+    with patch(
+        "fluid_build.build_runners.base.cprint",
+        side_effect=lambda *a, **_k: printed.append(" ".join(str(x) for x in a)),
+    ):
+        assert _run(root, contract) != 0
+    assert any("resolves outside the directories it may read and write" in p for p in printed)
+    assert not (_silver_dir(root) / "out" / "subscription_status_summary.parquet").exists()
+
+
 def test_a_json_upstream_prefix_globs_the_files_the_runner_names_ndjson(tmp_path):
     root = _workspace(tmp_path / "ws")
     _bronze(

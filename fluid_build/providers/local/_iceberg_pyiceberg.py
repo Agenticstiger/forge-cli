@@ -55,6 +55,11 @@ _VENDED_KEYS = ("s3.access-key-id", "s3.secret-access-key", "s3.session-token")
 
 _LOCATION_PROVIDER = "write.py-location-provider.impl"
 _NEEDS_CREDENTIALS = "this catalogue needs credentials, and the local writer sends none yet"
+_NEEDS_CREDENTIALS_FIX = (
+    "The local writer sends no catalogue credentials. Point binding.location.uri at a "
+    "catalogue that accepts requests without credentials from this machine, or land the "
+    "table with a Spark build whose properties.parameters.spark.runtime is local."
+)
 _ANOTHER_WRITER = "another writer changed the table; run apply again"
 
 _S3_SCHEMES = ("s3", "s3a", "s3n")
@@ -378,12 +383,12 @@ def _refusal(target: PublishTarget, exc: Exception) -> IcebergPublishError:
             iceberg.OAuthError,
         ),
     ):
-        return IcebergPublishError(_NEEDS_CREDENTIALS)
+        return IcebergPublishError(_NEEDS_CREDENTIALS, _NEEDS_CREDENTIALS_FIX)
     if isinstance(exc, (iceberg.CommitFailedException, iceberg.TableAlreadyExistsError)):
         return IcebergPublishError(_ANOTHER_WRITER)
     if isinstance(exc, iceberg.CommitStateUnknownException):
         return IcebergPublishError(
-            f"the catalogue at {uri} did not say whether the commit landed",
+            f"the catalogue at {uri} did not say whether the commit landed.",
             "Read the table before running apply again.",
         )
     status = _http_status(exc)

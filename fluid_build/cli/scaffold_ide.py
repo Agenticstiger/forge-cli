@@ -294,8 +294,75 @@ def _frontmatter(kvs: Dict[str, str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: What each target puts at the top of a project. They are checked before anything is written.
+_PROJECT_ENTRIES: Dict[str, tuple] = {
+    "kiro": (".kiro",),
+    "cursor": (".cursor", ".agents"),
+    "claude-code": (".mcp.json", "CLAUDE.md", ".claude"),
+    "cline": (".cline", ".clinerules", ".agents"),
+    "generic": ("mcp.json", "AGENTS.md", ".agents"),
+}
+
+
+#: The fixed files each target writes or reads, besides the skills tree. A test runs every
+#: target into an empty project and fails when an emitter writes a path this table lacks.
+_TARGET_FILES: Dict[str, tuple] = {
+    "kiro": (
+        ".kiro/settings/mcp.json",
+        ".kiro/steering/fluid.md",
+        ".kiro/hooks/on-save-contract.md",
+        ".kiro/hooks/pre-commit-bundle.md",
+        ".kiro/specs/first-data-product.md",
+    ),
+    "cursor": (".cursor/mcp.json", ".cursor/rules/fluid.mdc", ".cursor/HOOKS.md"),
+    "claude-code": (
+        ".mcp.json",
+        "CLAUDE.md",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+    ),
+    "cline": (
+        ".cline/mcp_settings.json",
+        ".clinerules/fluid.md",
+        ".clinerules/MCP_SETUP.md",
+    ),
+    "generic": ("mcp.json", "AGENTS.md"),
+}
+
+
+def _planned_paths(target: str) -> list[str]:
+    """Every path, relative to the project, that ``target`` writes or reads: the fixed files,
+    the skills folder, and each skill folder and file the pack installs."""
+    from fluid_build.agent_skills import skill_dirs, skill_files
+
+    skills_dir = SKILLS_DIRS[target]
+    paths = list(_PROJECT_ENTRIES[target]) + list(_TARGET_FILES[target]) + [skills_dir]
+    for skill in skill_dirs():
+        paths.append(f"{skills_dir}/{skill.name}")
+        paths.extend(f"{skills_dir}/{skill.name}/{rel.as_posix()}" for rel in skill_files(skill))
+    return paths
+
+
+def _is_inside(root: Path, path: Path) -> bool:
+    """Whether ``path`` is, with every link on the way followed, a path inside ``root``."""
+    try:
+        real_root = os.path.realpath(root)
+        return os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
+    except (OSError, ValueError):  # a NUL, another drive, a loop
+        return False
+
+
+def _require_inside(root: Path, path: Path) -> None:
+    """Refuse a ``path`` that leads out of ``root``: a link on the way (a cloned repository
+    can ship ``.claude`` or ``CLAUDE.md`` as one) sends a write there and a read copies what
+    it leads to into the project."""
+    if not _is_inside(root, path):
+        raise CLIError(2, "scaffold_ide_path_not_in_project", {"path": str(path)})
+
+
 def _write(root: Path, rel: str, body: str, force: bool) -> Path:
     target = root / rel
+    _require_inside(root, target)
     if target.exists() and not force:
         raise CLIError(
             2,
@@ -349,6 +416,7 @@ def _block_span(existing: str, path: Path) -> Optional[tuple[int, int]]:
 
 def _check_instructions(path: Path) -> None:
     """Raise what an existing CLAUDE.md / AGENTS.md would make ``_upsert_block`` raise."""
+    _require_inside(path.parent, path)
     if path.exists():
         _block_span(_read_instructions(path), path)
 
@@ -361,6 +429,7 @@ def _upsert_block(path: Path, body: str, force: bool) -> Optional[Path]:
     replaced. A file with malformed markers is refused and left untouched.
     """
     block = f"{_BLOCK_BEGIN}\n\n{body.rstrip()}\n\n{_BLOCK_END}"
+    _require_inside(path.parent, path)
     if not path.exists():
         atomic_write(str(path), block + "\n")
         return path
@@ -401,6 +470,7 @@ def _read_settings(path: Path, root: Path) -> Dict:
     """
     if path.is_symlink() and not path.resolve().is_relative_to(root.resolve()):
         raise CLIError(2, "claude_settings_links_outside_project", {"path": str(path)})
+    _require_inside(root, path)
     if not path.exists():
         return {}
     try:
@@ -672,6 +742,8 @@ def _preflight(root: Path, target: str) -> None:
         _check_instructions(root / "CLAUDE.md")
     elif target == "generic":
         _check_instructions(root / "AGENTS.md")
+    for name in _planned_paths(target):
+        _require_inside(root, root / name)
 
 
 #: The four always-loaded steering files earlier scaffold-ide versions wrote, per target.
@@ -724,7 +796,7 @@ def _legacy_steering(root: Path, target: str) -> list[Path]:
     found = []
     for stem in _LEGACY_STEERING_STEMS:
         path = root / directory / f"{stem}{suffix}"
-        if path.is_file() and _first_h1(path) in _LEGACY_STEERING_TITLES:
+        if _is_inside(root, path) and path.is_file() and _first_h1(path) in _LEGACY_STEERING_TITLES:
             found.append(path)
     return found
 

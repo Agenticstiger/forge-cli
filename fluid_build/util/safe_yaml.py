@@ -60,8 +60,9 @@ from __future__ import annotations
 import json
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import yaml
 
@@ -83,6 +84,74 @@ _ALIAS_RATIO_MIN_NODES = 1_000
 # Scalar characters aliases may add: at most the input cap again, so what a
 # consumer walks or writes out stays within about twice the file it read.
 MAX_YAML_ALIAS_EXPANSION_CHARS = MAX_YAML_BYTES
+
+
+#: The line breaks PyYAML's marks stop at, and the NUL its reader appends.
+_BREAKS = "\0\r\n\x85\u2028\u2029"
+#: The most of a masked line a parse error shows: about the window PyYAML quotes, so a
+#: secret shape the redactor does not know shows no further than before.
+_SHOWN_LINE = 80
+
+
+class _MaskedMark(yaml.Mark):
+    """A mark whose snippet is its line with the credentials masked, or none at all."""
+
+    def __init__(self, mark: Any, shown: Optional[str]) -> None:
+        super().__init__(mark.name, mark.index, mark.line, mark.column, None, None)
+        self.shown = shown
+
+    def get_snippet(self, indent: int = 4, max_length: int = 75) -> Optional[str]:
+        return None if self.shown is None else " " * indent + self.shown
+
+
+def _line_at(buffer: str, at: int) -> str:
+    start = max(buffer.rfind(c, 0, at) for c in _BREAKS) + 1
+    ends = [i for i in (buffer.find(c, at) for c in _BREAKS) if i >= 0]
+    return buffer[start : min(ends, default=len(buffer))]
+
+
+def _without_quoted_secrets(exc: "yaml.MarkedYAMLError") -> None:
+    """Change what a parse error quotes when the document holds a credential.
+
+    PyYAML quotes a 75 column window around the error, which can cut a URL between its scheme
+    and its password, so no redactor downstream can recognize what is left. Whenever the
+    document holds anything the redactor masks, the quoted line is the masked line, or nothing
+    when the line itself has nothing to mask (it may continue a secret from the line above).
+    A document with no credential shape keeps PyYAML's message byte for byte.
+    """
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    holds: Dict[int, bool] = {}  # per document: both marks point into the same one
+    for name in ("context_mark", "problem_mark"):
+        mark = getattr(exc, name, None)
+        buffer = getattr(mark, "buffer", None)
+        if not isinstance(buffer, str):
+            continue
+        if id(buffer) not in holds:
+            holds[id(buffer)] = redact_secret_text(buffer) != buffer
+        if not holds[id(buffer)]:
+            continue
+        line = _line_at(buffer, mark.pointer)
+        masked = redact_secret_text(line)
+        setattr(exc, name, _MaskedMark(mark, masked[:_SHOWN_LINE] if masked != line else None))
+    for name in ("context", "problem", "note"):
+        text = getattr(exc, name, None)
+        if isinstance(text, str):
+            setattr(exc, name, redact_secret_text(text))
+
+
+@contextmanager
+def quoting_no_secrets() -> Iterator[None]:
+    """A YAML error raised inside quotes no credential (see :func:`_without_quoted_secrets`).
+
+    For a reader that calls PyYAML itself on a file a user wrote; :func:`load_yaml_safe`
+    does this already.
+    """
+    try:
+        yield
+    except yaml.MarkedYAMLError as exc:
+        _without_quoted_secrets(exc)
+        raise
 
 
 class UnsafeYamlError(ValueError):
@@ -148,7 +217,12 @@ def _duplicate_key_message(
 ) -> str:
     """What :class:`DuplicateKeyError` says: the place, the key, and the first one."""
     # Imported here: this module is on the path ``fluid --help`` imports.
+    from fluid_build.observability.secret_redactor import redact_secret_text
     from fluid_build.util.excerpt import excerpt
+
+    def quoted(value: Any) -> str:
+        # Masked before it is cut: a cut inside a URL password leaves no "@" to find it by.
+        return excerpt(redact_secret_text(repr(value)))
 
     if name is not None:
         place = f"{name}:{line}: " if line is not None else f"{name}: "
@@ -166,10 +240,10 @@ def _duplicate_key_message(
         why = f"first at line {first[1]}; YAML 1.2 requires unique keys"
     else:
         why = (
-            f"the same key as {excerpt(repr(first[0]))} at line {first[1]}; YAML 1.2 "
+            f"the same key as {quoted(first[0])} at line {first[1]}; YAML 1.2 "
             f"requires unique keys"
         )
-    return f"{place}duplicate key {excerpt(repr(key))} ({why}); remove one of them"
+    return f"{place}duplicate key {quoted(key)} ({why}); remove one of them"
 
 
 def load_yaml_safe(
@@ -210,23 +284,24 @@ def load_yaml_safe(
     if source is None:
         return None
     source = _bounded_text(source, max_bytes)
-    aliases = _count_aliases(source, max_aliases, max_depth)
-    if aliases == 0 and not unique_keys:
-        instance = loader(source)  # what ``yaml.load(source, loader)`` does
-        try:
-            return instance.get_single_data()
-        finally:
-            instance.dispose()
-    return _checked_document(
-        source,
-        bool(aliases),
-        max_alias_expansion,
-        max_alias_expansion_chars,
-        construct=True,
-        loader=loader,
-        unique_keys=unique_keys,
-        name=name,
-    )
+    with quoting_no_secrets():
+        aliases = _count_aliases(source, max_aliases, max_depth)
+        if aliases == 0 and not unique_keys:
+            instance = loader(source)  # what ``yaml.load(source, loader)`` does
+            try:
+                return instance.get_single_data()
+            finally:
+                instance.dispose()
+        return _checked_document(
+            source,
+            bool(aliases),
+            max_alias_expansion,
+            max_alias_expansion_chars,
+            construct=True,
+            loader=loader,
+            unique_keys=unique_keys,
+            name=name,
+        )
 
 
 def load_json_unique(text: str, *, name: Optional[str] = None) -> Any:
@@ -322,10 +397,11 @@ def compose_yaml_safe(source: Any) -> Any:
     if source is None:
         return None
     source = _bounded_text(source, MAX_YAML_BYTES)
-    aliases = _count_aliases(source, MAX_YAML_ALIASES, MAX_YAML_DEPTH)
-    return _checked_document(
-        source, bool(aliases), MAX_YAML_ALIAS_EXPANSION, MAX_YAML_ALIAS_EXPANSION_CHARS
-    )
+    with quoting_no_secrets():
+        aliases = _count_aliases(source, MAX_YAML_ALIASES, MAX_YAML_DEPTH)
+        return _checked_document(
+            source, bool(aliases), MAX_YAML_ALIAS_EXPANSION, MAX_YAML_ALIAS_EXPANSION_CHARS
+        )
 
 
 def _checked_document(

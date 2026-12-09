@@ -17,7 +17,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fluid_build.providers._duckdb_compat import first_row
-from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+from fluid_build.providers._duckdb_sandbox import (
+    DuckDBAllowlist,
+    confine_connection_sql,
+    secure_duckdb_connect,
+)
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.quality_engine import (
     execute_quality_checks,
@@ -113,7 +117,7 @@ class LocalValidationProvider(ValidationProvider):
                 self._duckdb = duckdb
             except ImportError:
                 raise RuntimeError(
-                    "duckdb is required for local validation. Install with: pip install duckdb"
+                    "duckdb is required for local validation. Install with: pip install 'duckdb>=1.5,<2'"
                 )
         return self._duckdb
 
@@ -423,13 +427,8 @@ class LocalValidationProvider(ValidationProvider):
         or whose file is outside them or does not exist yet, leaves its rule "not executed"
         with the reason, never passed.
         """
-        from fluid_build.providers._duckdb_sandbox import (
-            DuckDBSandboxError,
-            broad_root_reason,
-            workspace_grant,
-        )
+        from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declaration_roots
         from fluid_build.providers.quality_engine import rule_references
-        from fluid_build.util.upstream_discovery import collect_search_roots
 
         wanted = rule_references(rules, expose_columns(resource_spec))
         if not wanted:
@@ -441,11 +440,9 @@ class LocalValidationProvider(ValidationProvider):
         )
 
         contract_dir = Path(self.base_dir).resolve()
-        grant = workspace_grant(contract_dir)
         # As the local provider confines its own declarations: the contract's directory unless
         # it is a broad one ($HOME, a temp directory), and the vetted workspace with its roots.
-        anchor = None if broad_root_reason(contract_dir) else contract_dir
-        within = [anchor, grant.granted, *collect_search_roots(grant.granted)]
+        within = declaration_roots(contract_dir)
         workspace = open_workspace(contract_dir)
         found: Dict[Any, Any] = {}
         refused: Dict[Any, str] = {}
@@ -549,6 +546,7 @@ class LocalValidationProvider(ValidationProvider):
             try:
 
                 def _exec(sql):
+                    confine_connection_sql(conn, sql)
                     return conn.execute(sql).fetchall()
 
                 results = execute_quality_checks(
@@ -587,6 +585,7 @@ class LocalValidationProvider(ValidationProvider):
         try:
 
             def _exec(sql):
+                confine_connection_sql(conn, sql)
                 return conn.execute(sql).fetchall()
 
             results = execute_quality_checks(
