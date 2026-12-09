@@ -201,6 +201,7 @@ def validate_manifest_dir(
     expected_paths = set(declared.keys())
     # A declared name is a file of this folder. One that leads elsewhere (absolute, a
     # ``..``, or a link) is refused and never opened: only this folder's files are hashed.
+    declared_names = set(expected_paths)
     outside, outside_issues = _names_outside(artifacts_dir, expected_paths)
     expected_paths -= outside
     issues.extend(outside_issues)
@@ -220,7 +221,7 @@ def validate_manifest_dir(
 
     missing = expected_paths - actual_paths
     extra = {
-        rel for rel in actual_paths - expected_paths if not (rel.startswith(".") or "/." in rel)
+        rel for rel in actual_paths - declared_names if not (rel.startswith(".") or "/." in rel)
     }
     for path in sorted(missing):
         issues.append(
