@@ -1684,6 +1684,7 @@ def _apply_managed_half(
             mode=resolved_mode.value,
             dry_run=dry_run,
             build_id=selected if selected else None,
+            workspace=_spark_workspace(args, verified_plan_data),
         )
     except (ValueError, OSError) as exc:
         raise CLIError(
@@ -2971,7 +2972,10 @@ def run(args, logger: logging.Logger) -> int:
             return hook_rc
         try:
             results = reconcile(
-                source_contract, mode=resolved_mode.value, dry_run=effective_dry_run
+                source_contract,
+                mode=resolved_mode.value,
+                dry_run=effective_dry_run,
+                workspace=_spark_workspace(args, verified_plan_data),
             )
         except (ValueError, OSError) as exc:
             raise CLIError(1, "apply_streaming_failed", {"error": str(exc)}) from exc

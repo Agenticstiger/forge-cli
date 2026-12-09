@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote, urlsplit
 
@@ -179,10 +180,14 @@ def reconcile(
     dry_run: bool = False,
     timeout_seconds: float = 300,
     build_id: str | None = None,
+    workspace: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Reconcile the contract's managed builds, or only the one ``build_id`` names."""
+    """Reconcile the contract's managed builds, or only the one ``build_id`` names.
+
+    ``workspace`` is where a session build keeps its lock and run record (``.fluid``): the
+    source contract's directory, as the build runners anchor theirs.
+    """
     compiled = compile_builds(contract)
-    _refuse_session(compiled)
     if build_id is not None:
         compiled = tuple(pair for pair in compiled if pair[1].build_id == build_id)
         if not compiled:
@@ -196,6 +201,13 @@ def reconcile(
     dry_run = dry_run or mode == "dry-run"
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise StreamingError("Readiness timeout must be positive")
+    sessions = tuple(pair for pair in compiled if pair[1].target == "session")
+    compiled = tuple(pair for pair in compiled if pair[1].target != "session")
+    if sessions:
+        from fluid_build.streaming import session
+
+        # The operator's policy for every session build comes before any change anywhere.
+        session.preflight(contract, sessions)
     # Every build clears the operator's policy before any kubectl call, so a refusal
     # of the last build is not preceded by a read of the first.
     clients: list[Kubectl] = []
@@ -284,6 +296,15 @@ def reconcile(
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         results.append(
             {"build": artifact.build_id, "status": desired_state.lower(), "digest": artifact.digest}
+        )
+    if sessions:
+        results += session.submit(
+            contract,
+            sessions,
+            mode=mode,
+            dry_run=dry_run,
+            workspace=workspace or Path.cwd(),
+            timeout_seconds=timeout_seconds,
         )
     return results
 

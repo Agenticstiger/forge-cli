@@ -180,10 +180,8 @@ def test_the_operator_manifest_keeps_its_keys(contract, tmp_path):
     assert sorted(record) == ["build", "digest", "resources", "sql"]
 
 
-@pytest.mark.parametrize("command", ["apply", "verify", "diff"])
-def test_a_session_build_is_never_reported_applied_verified_or_in_sync_yet(
-    contract, tmp_path, command
-):
+@pytest.mark.parametrize("command", ["verify", "diff"])
+def test_a_session_build_is_never_reported_verified_or_in_sync_yet(contract, tmp_path, command):
     from unittest.mock import patch
 
     to_session(contract)

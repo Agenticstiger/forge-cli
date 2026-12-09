@@ -8,6 +8,7 @@ list of handlers, so a test says what ``SHOW JOBS`` or ``STOP JOB`` returns.
 """
 
 import json
+import re
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +27,13 @@ class FakeGateway:
         self.handlers: list[tuple[Callable[[str], bool], Callable[[str], dict]]] = []
         self.not_ready_polls = 0
         self.fail_statement: Callable[[str], bool] = lambda statement: False
+        #: Jobs the cluster holds: dicts with "id", "name", "status". An INSERT adds one.
+        self.jobs: list[dict[str, str]] = []
+        #: Settings a session was given (``SET 'k' = 'v'``), by session handle.
+        self.settings: dict[str, dict[str, str]] = {}
+        self.insert_status = "RUNNING"
+        #: Extra jobs an INSERT leaves behind, as another apply racing this one would.
+        self.racing_jobs: list[dict[str, str]] = []
         self._operations: dict[str, dict] = {}
         self._server: ThreadingHTTPServer | None = None
 
@@ -81,6 +89,28 @@ class FakeGateway:
         self._server.shutdown()
         self._server.server_close()
 
+    def _default(self, handle: str, statement: str) -> dict:
+        upper = statement.lstrip().upper()
+        if upper.startswith("SET "):
+            key, value = re.findall(r"'((?:[^']|'')*)'", statement)[:2]
+            self.settings.setdefault(handle, {})[key] = value.replace("''", "'")
+            return {}
+        if upper.startswith("INSERT"):
+            job = {
+                "id": uuid.uuid4().hex,
+                "name": self.settings.get(handle, {}).get("pipeline.name", "insert-into"),
+                "status": self.insert_status,
+            }
+            self.jobs.append(job)
+            self.jobs.extend(self.racing_jobs)
+            return {"columns": ["job id"], "rows": [[job["id"]]], "job_id": job["id"]}
+        if upper.startswith("SHOW JOBS"):
+            return {
+                "columns": ["job id", "job name", "status", "start time"],
+                "rows": [[j["id"], j["name"], j["status"], "2026-12-09"] for j in self.jobs],
+            }
+        return {}
+
     # -- the protocol --------------------------------------------------------------
     def answer(self, method, path, body):
         parts = [p for p in path.split("/") if p]
@@ -108,6 +138,8 @@ class FakeGateway:
                 if matches(statement):
                     answer = make(statement)
                     break
+            else:
+                answer = self._default(rest[1], statement)
             self._operations[operation] = {
                 "answer": answer,
                 "error": self.fail_statement(statement),
