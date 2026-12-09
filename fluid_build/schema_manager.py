@@ -1299,7 +1299,11 @@ class FluidSchemaManager:
         --fragment`` also runs on a fragment, and a fragment can be a list or a
         string.
         """
-        from fluid_build.streaming.compiler import validation_errors, validation_warnings
+        from fluid_build.streaming.compiler import (
+            validation_errors,
+            validation_notes,
+            validation_warnings,
+        )
         from fluid_build.streaming.types import parse_type
 
         before = len(result.errors)
@@ -1335,6 +1339,8 @@ class FluidSchemaManager:
                 event="contract_managed_flink",
                 pointer=message_pointer(message.removeprefix("Managed Flink: "), contract),
             )
+        for message in validation_notes(contract):
+            result.add_note(message, event="contract_managed_flink_rule_not_enforced")
         return len(result.errors) == before
 
     def _validate_unique_build_ids(

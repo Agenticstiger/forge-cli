@@ -96,7 +96,7 @@ def test_sql_and_runtime_changes_change_digest(contract):
             ),
             "append-only",
         ),
-        (lambda c, f: c["exposes"][0].update(policy={"privacy": {}}), "policy/quality"),
+        (lambda c, f: c["exposes"][0].update(policy={"privacy": {}}), "is a policy"),
     ],
 )
 def test_fail_closed(contract, mutate, match):
@@ -191,7 +191,7 @@ def test_uncompiled_governance_is_rejected(contract, surface):
         _stream(contract)["schema"][0]["quality"] = ["check"]
     else:
         target["dq"] = {"tests": ["check"]}
-    with pytest.raises(ValueError, match="enforce|policy/quality"):
+    with pytest.raises(ValueError, match="enforce|accessPolicy"):
         compile_contract(contract)
 
 

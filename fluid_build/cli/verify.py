@@ -1912,6 +1912,52 @@ def _nothing_verified_fails(
     return True
 
 
+def _fails_on_warning(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "fail_on_warning", False))
+
+
+def _attach_rule_findings(evidence: List[Dict[str, Any]], contract: Dict[str, Any]) -> int:
+    """Add each build's unenforced rules to its evidence, and count them.
+
+    A rule the job does not enforce is reported as not passed, at the severity it was
+    declared with: it is never left out and never read as satisfied. A build with none
+    keeps its evidence as it was.
+    """
+    from fluid_build.streaming.rules import rule_findings
+
+    findings = rule_findings(contract)
+    for item in evidence:
+        if item.get("build") in findings:
+            item["rules"] = findings[item["build"]]
+    return sum(len(found) for found in findings.values())
+
+
+def _print_streaming_evidence(evidence: List[Dict[str, Any]], unenforced: int) -> None:
+    for item in evidence:
+        cprint(
+            f"Flink {item['build']}: {item['status']}; snapshot {item['snapshotId']}; "
+            f"checkpoint {item['checkpointId']}; row-level read-back not checked",
+            markup=False,
+        )
+        for rule in item.get("rules") or []:
+            cprint(
+                f"Flink {item['build']}: rule {rule['rule']} ({rule['severity']}): "
+                "not executed, the job does not enforce it",
+                markup=False,
+            )
+    if unenforced:
+        cprint(
+            f"{unenforced} rule(s) are not enforced by the job; --fail-on-warning fails on them",
+            markup=False,
+        )
+
+
+def _report_streaming_evidence(evidence: List[Dict[str, Any]], contract: Dict[str, Any]) -> int:
+    unenforced = _attach_rule_findings(evidence, contract)
+    _print_streaming_evidence(evidence, unenforced)
+    return unenforced
+
+
 def _verify_managed_half(
     args: argparse.Namespace, contract: Dict[str, Any], streaming: Any
 ) -> Dict[str, Any]:
@@ -1962,13 +2008,8 @@ def _verify_managed_half(
             ],
             "rc": 1,
         }
-    for item in evidence:
-        cprint(
-            f"Flink {item['build']}: {item['status']}; snapshot {item['snapshotId']}; "
-            f"checkpoint {item['checkpointId']}; row-level read-back not checked",
-            markup=False,
-        )
-    return {"evidence": evidence, "rc": 0}
+    unenforced = _report_streaming_evidence(evidence, contract)
+    return {"evidence": evidence, "rc": 1 if unenforced and _fails_on_warning(args) else 0}
 
 
 @_traced_stage("verify")
@@ -2114,15 +2155,11 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                     "message": "--release takes a verify report; a managed streaming contract's is checkpoint evidence"
                 },
             )
+        unenforced = _attach_rule_findings(evidence, contract)
         if getattr(args, "out", None):
             Path(args.out).write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
-        for item in evidence:
-            cprint(
-                f"Flink {item['build']}: {item['status']}; snapshot {item['snapshotId']}; "
-                f"checkpoint {item['checkpointId']}; row-level read-back not checked",
-                markup=False,
-            )
-        return 0
+        _print_streaming_evidence(evidence, unenforced)
+        return 1 if unenforced and _fails_on_warning(args) else 0
 
     # Get exposes to verify
     exposes = contract.get("exposes", [])

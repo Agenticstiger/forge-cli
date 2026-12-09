@@ -1,5 +1,6 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
+
 """A contract with managed Flink builds beside a batch build and an expose of its own.
 
 Every build lands in exactly one lane: the managed builds are reconciled on the

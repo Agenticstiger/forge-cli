@@ -27,6 +27,12 @@ from fluid_build.providers._iceberg_catalog_auth import FORBIDDEN_TEXT_PATTERN, 
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.schema_manager import describe_schema_errors, schema_validator
 from fluid_build.streaming.mapping import SOURCE_TABLE, bind_by_name, compile_select, parse_stream
+from fluid_build.streaming.rules import (
+    declared_by,
+    refuse_unenforced,
+    refuse_ungranted_access,
+    without_rules,
+)
 from fluid_build.streaming.types import LogicalType, columns_sql, parse_fields
 from fluid_build.util.contract import is_externally_run_build
 
@@ -282,8 +288,6 @@ def _build_neutral(
     source = cfg["source"]
     if not managed_lane_enabled(contract):
         raise ValueError(f"Managed Flink needs schema {_MANAGED_SINCE} or later")
-    if contract.get("accessPolicy") or contract.get("governance"):
-        raise ValueError("Managed Flink cannot yet enforce root accessPolicy/governance")
     bid = build.get("id")
     if not isinstance(bid, str) or not bid:
         raise ValueError("Managed Flink requires a build id")
@@ -300,27 +304,15 @@ def _build_neutral(
     if len(targets) != 1:
         raise ValueError(f"Flink build {bid}: output must identify one expose")
     index, target_expose = targets[0]
-    if (
-        target_expose.get("policy")
-        or target_expose.get("quality")
-        or (target_expose.get("contract") or {}).get("quality")
-        or (target_expose.get("contract") or {}).get("dq")
-    ):
-        raise ValueError(
-            "Managed Flink does not yet compile output policy/quality rules; enforce them explicitly in SQL"
-        )
-
-    def reject_uncompiled_rules(node: Any) -> None:
-        if isinstance(node, Mapping):
-            if any(node.get(key) for key in ("quality", "validationRules", "policy")):
-                raise ValueError("Managed Flink cannot yet enforce nested policy/quality rules")
-            for key in ("fields", "element", "key", "value"):
-                reject_uncompiled_rules(node.get(key))
-        elif isinstance(node, list):
-            for child in node:
-                reject_uncompiled_rules(child)
-
-    reject_uncompiled_rules((target_expose.get("contract") or {}).get("schema"))
+    props_early = build.get("properties")
+    declared = declared_by(
+        target_expose,
+        index,
+        props_early.get("stream") if isinstance(props_early, Mapping) else None,
+        bid,
+    )
+    refuse_unenforced(declared)
+    refuse_ungranted_access(contract, outputs[0], bid)
     binding = target_expose.get("binding") or {}
     if binding.get("format") != "iceberg":
         raise ValueError(f"Flink build {bid}: output format must be iceberg")
@@ -351,11 +343,6 @@ def _build_neutral(
             "(kind, topic, format, schema)"
         )
     stream_spec = props["stream"]
-    if isinstance(stream_spec, Mapping):
-        reject_uncompiled_rules(stream_spec.get("schema"))
-        key = stream_spec.get("key")
-        if isinstance(key, Mapping):
-            reject_uncompiled_rules(key.get("schema"))
     stream = parse_stream(stream_spec, f"Flink build {bid}: properties.stream")
     registry = source.get("schemaRegistryUrl")
     if stream.uses_registry:
@@ -518,7 +505,7 @@ def _build_neutral(
         inserts=(f"INSERT INTO {target_name}\n{query}",),
         fields=fields,
         target_name=target_name,
-        target_schema=(target_expose.get("contract") or {}).get("schema"),
+        target_schema=without_rules((target_expose.get("contract") or {}).get("schema")),
         catalog_options=catalog_options,
     )
 
@@ -918,6 +905,19 @@ def validation_errors(contract: Mapping[str, Any]) -> list[str]:
     except (ValueError, KeyError, TypeError) as exc:
         return [f"Managed Flink: {exc}"]
     return []
+
+
+def validation_notes(contract: Mapping[str, Any]) -> list[str]:
+    """What the managed lane leaves unenforced and the contract declares: shown, never counted
+    by ``--strict`` (the author declared those rules non-blocking)."""
+    from fluid_build.streaming.rules import not_enforced_notes
+
+    if not managed_lane_enabled(contract):
+        return []
+    try:
+        return not_enforced_notes(contract)
+    except (ValueError, KeyError, TypeError):
+        return []  # validation_errors reports it
 
 
 def validation_warnings(contract: Mapping[str, Any]) -> list[str]:
