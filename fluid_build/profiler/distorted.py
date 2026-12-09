@@ -37,6 +37,7 @@ __all__ = [
     "BANDS",
     "DistortedRefused",
     "Distorter",
+    "PARTIAL_REASON",
     "Prepared",
     "bands",
     "format_distance",
@@ -53,7 +54,6 @@ _UNDER_5 = Fraction(5, 100)
 #: order they were read.
 _ROW = "__fluid_row"
 _ROWS_PER_INSERT_PARAMS = 8000
-_NO_READ = {"read": "nothing: no record was read"}
 #: The engine's own text for a shifted date that leaves the years 1 to 9999.
 _SHIFT_RANGE = "the shifted date is out of range"
 _DOES_NOT_FIT = "the distorted value does not fit the column's type"

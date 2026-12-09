@@ -223,17 +223,12 @@ def test_a_sensitive_column_holds_no_unbinned_statistic_or_metric(tmp_path):
         assert not {"quantiles", "distinctCount"} & set(column.get("metrics", {}))
         assert all(each["definition"] != "quantile/1" for each in column.get("statistics", ()))
     # a column that is not sensitive keeps them
-    assert (
-        "distinctCount" in _columns(_gym.profile(built, _gym.write(tmp_path)), "paid_on")["metrics"]
-    )
+    unlabelled = _columns(_gym.profile(built, _gym.write(tmp_path)), "paid_on")
+    assert "distinctCount" in unlabelled["metrics"]
     plain = _gym.profile(_gym.contract(), _gym.write(tmp_path))
     assert "distinctCount" in _columns(plain, "paid_on")["metrics"]
-    assert (
-        "distinctCount"
-        in _columns(_gym.profile(_gym.contract(), _gym.write(tmp_path), release=COARSE), "paid_on")[
-            "metrics"
-        ]
-    )
+    coarse = _gym.profile(_gym.contract(), _gym.write(tmp_path), release=COARSE)
+    assert "distinctCount" in _columns(coarse, "paid_on")["metrics"]
 
 
 def test_no_statistic_involves_two_sensitive_columns(tmp_path):

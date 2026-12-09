@@ -10,9 +10,9 @@ checks the confidentiality block it holds.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
-import os
 import stat
 import tarfile
 from fractions import Fraction
@@ -322,12 +322,9 @@ def _plan_closes(tmp_path, monkeypatch, *, break_a_value):
         real(con)
 
     monkeypatch.setattr(plan, "close", close)
-    try:
+    # the read may refuse or fail; only the plan's close behaviour is checked here
+    with contextlib.suppress(ProfileError, distorted.DistortedRefused):
         _MovedReads(exact).read(exposes, names, tmp_path)
-    except ProfileError:
-        pass
-    except distorted.DistortedRefused:
-        pass
     return held, plan
 
 

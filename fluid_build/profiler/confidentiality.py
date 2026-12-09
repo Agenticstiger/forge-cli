@@ -91,8 +91,6 @@ COARSE_UNBINNED_METRICS = frozenset({"quantiles", "distinctCount"})
 #: or ``-`` (PROFILE-SPEC §5c).
 FAMILY_ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,63}")
 
-#: The tiers, in the order a document lists them.
-_TIERS = ("full", "coarse", "distorted")
 _TIER_FORMS = {
     "full": ("full",),
     "coarse": ("coarse",),
