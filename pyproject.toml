@@ -179,7 +179,11 @@ local = [
   # (fluid_build/providers/_duckdb_sandbox.py). allowed_directories arrived in
   # 1.2; up to 1.4.3 '<dir>/./../' escaped it, and through 1.4.x a symlink in
   # an allowed directory did. 1.5.0 resolves both; the helper refuses older.
-  "duckdb>=1.5.0",
+  # Below 2: DuckDB 2.0 applies allowed_directories to a path with '..' collapsed,
+  # where 1.5 applies it to the path as written, and the sandbox is written and
+  # tested for the latter. Lift the bound with a release that passes
+  # tests/providers/test_duckdb_sandbox.py::test_a_dot_dot_after_a_link_is_checked_as_written.
+  "duckdb>=1.5.0,<2",
   "pandas>=2.2",
   # Named here, not left to arrive through pandas: masking at landing
   # registers DuckDB Python UDFs, DuckDB's create_function needs numpy
@@ -455,7 +459,8 @@ lineage = [
 # answers with numpy, which highspy also needs; the floor is the one the other extras hold.
 # Both are imported only when an audit runs, so they stay off the CLI's cold path.
 profile = [
-  "duckdb>=1.5.0",
+  # Below 2 for the reason the local extra gives.
+  "duckdb>=1.5.0,<2",
   "flux-stats[yaml]>=0.15,<1",
   "highspy>=1.13",
   "numpy>=1.22.4",

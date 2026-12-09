@@ -16,7 +16,8 @@ requests>=2.32.5
 python-dotenv>=1.0
 cryptography>=42.0
 keyring>=24.0
-duckdb>=1.0
+# Below 2 for the reason pyproject.toml's local extra gives.
+duckdb>=1.0,<2
 pandas>=2.2
 psycopg[binary]>=3.1
 pytest

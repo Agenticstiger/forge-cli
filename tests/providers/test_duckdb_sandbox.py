@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -181,6 +182,22 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
     ), errors
     if "requires the extension" in errors or "Permission Error" in errors:
         assert "contract SQL may only read and write" in errors
+
+
+def test_a_dot_dot_after_a_link_is_checked_as_written(layout, printed):
+    """pyproject.toml holds DuckDB below 2 until a release applies ``allowed_directories`` to
+    ``dirlink/../secret.csv`` as written, as 1.5 does (2.0 applies it to the collapsed path,
+    ``outside/secret.csv``, where ``dirlink`` leads into ``outside/child``). Lift the bound
+    only with a release this test passes on."""
+    child = layout["outside"] / "child"
+    child.mkdir()
+    (layout["contract_dir"] / "dirlink").symlink_to(child)
+
+    rc = _build(f"SELECT * FROM read_csv('{layout['contract_dir']}/dirlink/../secret.csv')", layout)
+
+    assert rc == 1, "the path was not refused as written"
+    assert SECRET not in "\n".join(printed)
+    assert SECRET not in _written_text(layout["contract_dir"])
 
 
 def test_refusal_says_what_the_sql_may_read_instead(layout, printed):
@@ -1610,7 +1627,7 @@ def test_the_floor_matches_the_declared_dependency():
     """pyproject's duckdb floor and the runtime floor are the same number."""
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     floor = ".".join(str(n) for n in MIN_DUCKDB_VERSION)
-    assert f'"duckdb>={floor}"' in pyproject
+    assert re.search(rf'"duckdb>={re.escape(floor)}(,<[0-9]+)?"', pyproject)
 
 
 def test_the_installed_duckdb_meets_the_floor():
