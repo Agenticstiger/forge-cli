@@ -652,6 +652,49 @@ def _planner_cases():
         ],
         mapping={"explode": {"path": "items", "as": "item"}},
     )
+
+    def finer_time(kind):
+        def declare(stream):
+            for column in stream["schema"]:
+                if column["name"] == "event_time":
+                    column["type"] = kind
+
+        return declare
+
+    for kind in ("timestamp_ltz", "timestamp"):
+        variant(
+            f"microsecond event time, {kind}",
+            [event_id, _column("event_time", kind)],
+            stream=finer_time(kind),
+        )
+
+    def widenable(stream):
+        stream["schema"].extend(
+            [
+                _column("scores", "array", element={"type": "int"}),
+                _column(
+                    "totals",
+                    "map",
+                    key={"type": "string", "required": True},
+                    value={"type": "int"},
+                ),
+            ]
+        )
+
+    variant(
+        "an array and a map widened whole",
+        [
+            event_id,
+            _column("scores", "array", element={"type": "long"}),
+            _column(
+                "totals",
+                "map",
+                key={"type": "string", "required": True},
+                value={"type": "long"},
+            ),
+        ],
+        stream=widenable,
+    )
     sql = copy.deepcopy(base)
     sql["builds"][0]["properties"]["sql"] = "SELECT * FROM source_events"
     cases["contract SQL, bound by name"] = sql

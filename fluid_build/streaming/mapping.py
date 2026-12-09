@@ -414,7 +414,9 @@ def _difference(src: LogicalType, tgt: LogicalType, path: str) -> str | None:
 
 
 def _widens(src: LogicalType, tgt: LogicalType) -> bool:
-    """A scalar the output can hold without loss: Iceberg's own promotions, and finer time."""
+    """A value the output can hold without loss: Iceberg's own promotions, finer time,
+    and the same inside an array's elements and a map's values (``CAST`` takes the
+    container whole, so one cast widens every element)."""
     if (src.kind, tgt.kind) in _WIDENING:
         return True
     if src.kind == tgt.kind == "decimal":
@@ -423,7 +425,43 @@ def _widens(src: LogicalType, tgt: LogicalType) -> bool:
         return src.scale == tgt.scale and tgt.precision > src.precision
     if src.kind == tgt.kind and src.kind in {"timestamp", "timestamp_ltz"}:
         return _precision(tgt) > _precision(src)
+    if src.kind == tgt.kind == "array" and src.element is not None and tgt.element is not None:
+        return _inner_widens(src.element, tgt.element)
+    if src.kind == tgt.kind == "map" and src.value is not None and tgt.value is not None:
+        # Iceberg map keys are always required, and both sides' keys are strings.
+        return _inner_widens(src.value, tgt.value)
     return False
+
+
+def _inner_widens(src: LogicalType, tgt: LogicalType) -> bool:
+    """An element or value that is already the output's, or widens to it without a new null."""
+    if tgt.required and not src.required:
+        return False
+    return _difference(src, tgt, "") is None or _widens(src, tgt)
+
+
+def _crosses_time_kinds(src: LogicalType, tgt: LogicalType) -> bool:
+    """Whether ``src`` and ``tgt`` differ by a timestamp read as the other kind, at any depth."""
+    if {src.kind, tgt.kind} == {"timestamp", "timestamp_ltz"}:
+        return True
+    if src.kind != tgt.kind:
+        return False
+    if src.kind == "struct" and len(src.fields) == len(tgt.fields):
+        return any(
+            _crosses_time_kinds(a, b) for (_, a), (_, b) in zip(src.fields, tgt.fields, strict=True)
+        )
+    if src.kind == "array" and src.element is not None and tgt.element is not None:
+        return _crosses_time_kinds(src.element, tgt.element)
+    if src.kind == "map" and src.value is not None and tgt.value is not None:
+        return _crosses_time_kinds(src.value, tgt.value)
+    return False
+
+
+_TIME_KIND_FIXES = (
+    "Flink turns an instant into a wall-clock time through the session time zone, so the "
+    "stored value would depend on where the job runs. Declare the stream column as "
+    "timestamp, or the output column as timestamp_ltz"
+)
 
 
 @dataclass(frozen=True)
@@ -629,7 +667,8 @@ class _Compiler:
         if _widens(source, target) and (source.required or not target.required):
             return f"CAST({sql} AS {self._cast_type(target)})"
         source_path = show(override.source) if override else f"the stream's {name}"
-        raise ValueError(f"{where}: {name} cannot be read from {source_path}: {difference}")
+        hint = f". {_TIME_KIND_FIXES}" if _crosses_time_kinds(source, target) else ""
+        raise ValueError(f"{where}: {name} cannot be read from {source_path}: {difference}{hint}")
 
     def _mask(self, ref: _Ref, target: LogicalType, override: _Override, name: str) -> str:
         """``maskAtIngest: hash``: the keyed HMAC-SHA256 of the source, lowercase hex.

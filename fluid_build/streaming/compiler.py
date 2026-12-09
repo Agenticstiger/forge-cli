@@ -54,6 +54,8 @@ _CONFIGMAP_PLACEHOLDER = "<configmap>"
 #: streaming.policy, because validate reaches this module and must not import
 #: build_runners.
 CONTRACT_SQL_ALLOWLIST_ENV = "FLUID_FLINK_CONTRACT_SQL_ALLOWLIST"
+#: The computed millisecond copy of an event-time column finer than milliseconds.
+_ROWTIME_COLUMN = "__rowtime"
 _NAME = r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
 _TEXT = {"type": "string", "minLength": 1}
 _POSITIVE = {"type": "integer", "minimum": 1}
@@ -374,19 +376,28 @@ def _build_neutral(
     flink_target.check(cfg)
     event_time = source.get("eventTime")
     watermark = ""
+    computed = ""
     if event_time:
         name = validate_ident(event_time["column"])
         dtype = stream.columns.get(name)
         if dtype is None or dtype.kind not in {"timestamp", "timestamp_ltz"}:
             raise ValueError("eventTime.column must identify a top-level timestamp")
         # Flink accepts a rowtime of precision 0 to 3 only, and the stream's default is 6.
+        # A finer column keeps its full precision in the table; the watermark reads a
+        # computed copy cut to milliseconds (a floor, so the watermark is never early).
+        watermark_column = name
         if (6 if dtype.precision is None else dtype.precision) > 3:
-            raise ValueError(
-                "eventTime.column must be a timestamp of precision 3 or less, such as "
-                "timestamp_ltz(3): Flink's event time is milliseconds"
-            )
+            if any(existing.lower() == _ROWTIME_COLUMN for existing in stream.columns):
+                raise ValueError(
+                    f"{_ROWTIME_COLUMN} is the name the compiler gives the millisecond copy of "
+                    f"eventTime.column {name}, which is finer than milliseconds: rename the "
+                    f"stream column {_ROWTIME_COLUMN}"
+                )
+            time_type = "TIMESTAMP_LTZ(3)" if dtype.kind == "timestamp_ltz" else "TIMESTAMP(3)"
+            computed = f",\n  `{_ROWTIME_COLUMN}` AS CAST(`{name}` AS {time_type})"
+            watermark_column = _ROWTIME_COLUMN
         watermark = (
-            f",\n  WATERMARK FOR `{name}` AS `{name}`"
+            f"{computed},\n  WATERMARK FOR `{watermark_column}` AS `{watermark_column}`"
             f" - INTERVAL '{event_time['delaySeconds']}' SECOND"
         )
     sql = props.get("sql")

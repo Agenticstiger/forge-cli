@@ -286,17 +286,54 @@ def test_duplicate_writers_and_cross_build_state_prefixes_are_rejected(contract)
         compile_contract(contract)
 
 
-def test_event_time_needs_millisecond_precision(contract):
+def _event_time_contract(contract, kind, precision=None):
+    """The example with its event time column declared as ``kind`` (precision optional)."""
+    type_name = kind if precision is None else f"{kind}({precision})"
+    contract["builds"][0]["properties"]["stream"]["schema"][-1]["type"] = type_name
+    contract["exposes"][0]["contract"]["schema"][-1]["type"] = type_name
+    return managed_config(contract["builds"][0])["source"]["eventTime"]
+
+
+@pytest.mark.parametrize(
+    "kind,time_type", [("timestamp", "TIMESTAMP(3)"), ("timestamp_ltz", "TIMESTAMP_LTZ(3)")]
+)
+def test_event_time_finer_than_milliseconds_reads_a_computed_rowtime(contract, kind, time_type):
     # Flink's rowtime takes precision 0 to 3; a stream timestamp defaults to 6.
+    _event_time_contract(contract, kind)
+    (artifact,) = compile_contract(contract)
+    source = next(s for s in artifact.statements if "CREATE TEMPORARY TABLE" in s)
+    assert f"`__rowtime` AS CAST(`event_time` AS {time_type})" in source
+    assert "WATERMARK FOR `__rowtime` AS `__rowtime` - INTERVAL '5' SECOND" in source
+    # The data column keeps its full precision in the source, the table and the INSERT.
+    full = kind.upper() + "(6)"
+    assert f"`event_time` {full}" in source
+    assert f"`event_time` {full}" in next(s for s in artifact.statements if "CREATE TABLE" in s)
+    assert "__rowtime" not in artifact.statements[-1]
+
+
+def test_event_time_of_three_digits_or_fewer_keeps_its_bytes(contract):
+    _event_time_contract(contract, "timestamp_ltz", 3)
+    (artifact,) = compile_contract(contract)
+    assert "__rowtime" not in artifact.sql
+    assert "WATERMARK FOR `event_time` AS `event_time` - INTERVAL '5' SECOND" in artifact.sql
+
+
+def test_a_stream_column_named_rowtime_is_refused_when_one_would_be_added(contract):
+    _event_time_contract(contract, "timestamp_ltz")
     stream = contract["builds"][0]["properties"]["stream"]
-    stream["schema"][-1]["type"] = "timestamp_ltz"
-    contract["exposes"][0]["contract"]["schema"][-1]["type"] = "timestamp_ltz"
-    with pytest.raises(ValueError, match="precision 3 or less"):
+    stream["schema"].append({"name": "__RowTime", "type": "string"})
+    contract["exposes"][0]["contract"]["schema"].append({"name": "__RowTime", "type": "string"})
+    with pytest.raises(ValueError, match="__rowtime is the name the compiler gives"):
         compile_contract(contract)
+
+
+def test_a_metadata_timestamp_is_a_millisecond_event_time(contract):
+    _event_time_contract(contract, "timestamp_ltz")
+    stream = contract["builds"][0]["properties"]["stream"]
     stream["metadata"] = [{"name": "kafka_ts", "from": "timestamp"}]
     managed_config(contract["builds"][0])["source"]["eventTime"]["column"] = "kafka_ts"
     (artifact,) = compile_contract(contract)
-    assert "WATERMARK FOR `kafka_ts`" in artifact.sql
+    assert "WATERMARK FOR `kafka_ts`" in artifact.sql and "__rowtime" not in artifact.sql
 
 
 def test_a_nested_type_error_names_the_expose_and_column(contract):

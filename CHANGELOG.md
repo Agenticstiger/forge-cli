@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Managed Flink: an event time column finer than milliseconds (for example a plain `timestamp`, which defaults to microseconds, or `timestamp_ltz(6)`) now works. The source declares a computed `__rowtime` column cut to milliseconds, the watermark reads it, and the data column keeps its full precision in the table. A column of 3 digits or fewer compiles exactly as before, so no digest moves. A stream column named `__rowtime` is refused when the compiler needs the name. Upgrade note: `properties.sql` of such a build sees one extra source column, `__rowtime`.
+- Managed Flink: an array's elements and a map's values widen to the output's type (`array<int>` to `array<long>`, `map<string, int>` to `map<string, long>`, finer timestamps inside either) with one `CAST` of the whole column. Narrowing and a new `NOT NULL` stay refused.
+
 ### Changed
 
 - A managed Flink configuration error names the key. A missing key reads `parameters.flink.deployment.image: required property is missing` (each missing key once, in every object), an unknown key lists the known ones and a close match, and an enum lists the values it allows. Up to five lines are shown. The text is built from the schema and the key names only: a value from the contract, such as a credential pasted into the wrong field, is never repeated. Upgrade note: scripts that matched the old `invalid configuration (required)` text must match the new wording.
+- Managed Flink: a `timestamp_ltz` stream column still cannot fill a `timestamp` output column (nor the reverse), because Flink converts through the session time zone and the stored value would depend on where the job runs. The refusal now says so and names both fixes: declare the stream column as `timestamp`, or the output column as `timestamp_ltz`.
 
 ## [0.47.0] — 2026-12-09
 
