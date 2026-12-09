@@ -51,6 +51,11 @@ NO_DIALECT = CODE_NO_DIALECT
 INFORMATIONAL = CODE_INFORMATIONAL
 #: Any other rule with no SQL (a dependency naming no columns, an entry with no form).
 UNSUPPORTED = CODE_UNSUPPORTED
+#: ``table_of`` names no table for an expose the rule reads.
+NO_TABLE = "no-table"
+#: The engine failed the rule's query (only with ``skip_on_error``); the entry's ``"error"`` is
+#: the exception's class name, never its text.
+ENGINE_ERROR = "engine-error"
 SKIP_CODES = (DUPLICATE_ID, REFUSED_BY_VALIDATOR, NO_DIALECT, INFORMATIONAL, UNSUPPORTED)
 
 _OPERATORS = {
@@ -89,6 +94,16 @@ def holds_sql(dialect: str, band: Band) -> str:
     empty = " AND ".join(compare("0", band.value, False))
     shared = " AND ".join(compare(f"100 * {violating}", band.value, True))
     return f"(({covered} = 0 AND {empty}) OR ({covered} > 0 AND {shared}))"
+
+
+class _NoTable(ValueError):
+    """``table_of`` has no table for an expose a rule reads."""
+
+
+def rule_keys(rules: List[Rule]) -> List[str]:
+    """The key :func:`judge_rules` gives each of ``rules`` (see its docstring), in the same
+    order, for a caller that holds the compiled rules and reads the verdicts by key."""
+    return _keys(rules)
 
 
 def _keys(rules: List[Rule]) -> List[str]:
@@ -188,7 +203,7 @@ def _read(key: str, rows: Any) -> Dict[str, Any]:
     }
 
 
-def _plan(rule: Rule) -> str:
+def _plan(rule: Rule, table_of: Optional[Mapping[str, str]] = None) -> str:
     """The query that returns ``covered``, ``violating`` and 1 when they meet the band."""
     dialect, band, counts_of = rule.dialect, rule.band, rule.counts
     assert dialect is not None and band is not None and counts_of is not None
@@ -197,12 +212,23 @@ def _plan(rule: Rule) -> str:
         """A name (a column, a table, an alias) quoted for the rule's engine."""
         return fs.sql_name(dialect, name)
 
+    def table(name: str) -> str:
+        """An expose as the table the caller says holds it: ``table_of`` answers a complete,
+        already quoted table reference, and an expose it does not list has none."""
+        if table_of is None:
+            return q(name)
+        if name not in table_of:
+            raise _NoTable(name)
+        return table_of[name]
+
     try:
         holds = holds_sql(dialect, band)
     except _Refused as why:
         raise ValueError(f"rule {rule.id!r} on {rule.expose!r}: its band {why}") from None
     try:
-        counts = counts_of(q)
+        counts = counts_of(table)
+    except _NoTable:
+        raise
     except ValueError as why:
         raise ValueError(f"rule {rule.id!r} on {rule.expose!r}: {why}") from None
     return (
@@ -213,7 +239,7 @@ def _plan(rule: Rule) -> str:
 
 
 def _triage(
-    rules: List[Rule],
+    rules: List[Rule], table_of: Optional[Mapping[str, str]] = None
 ) -> Tuple[Dict[str, Optional[Dict[str, Any]]], List[Tuple[str, str]]]:
     """Every rule's entry in compile order, ``None`` for one to judge, and the queries for
     those: each written before any runs, so a band with no exact SQL refuses up front."""
@@ -230,13 +256,23 @@ def _triage(
         if code is not None:
             verdicts[key] = _skipped(code)
             continue
+        try:
+            sql = _plan(rule, table_of)
+        except _NoTable:
+            verdicts[key] = _skipped(NO_TABLE)
+            continue
         verdicts[key] = None  # judged below, in this place
-        planned.append((key, _plan(rule)))
+        planned.append((key, sql))
     return verdicts, planned
 
 
 def judge_rules(
-    connection: Any, contract: Mapping[str, Any], *, dialect: str
+    connection: Any,
+    contract: Mapping[str, Any],
+    *,
+    dialect: str,
+    table_of: Optional[Mapping[str, str]] = None,
+    skip_on_error: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
     """Run each rule of ``contract`` that can be judged on ``connection``, and answer for all.
 
@@ -248,6 +284,18 @@ def judge_rules(
     binding says: a rule written in another engine's quoting could carry contract text past
     that engine's string escapes, so no rule is written in any other dialect than this one.
     Pass the dialect of the connection, and treat a contract you did not write as untrusted.
+
+    ``table_of`` maps an ``exposeId`` to the complete table reference that holds it on this
+    connection (a project-qualified BigQuery table, a Unity Catalog table, a view the caller made).
+    The caller quotes each reference with its engine's own identifier rules; nothing in it is
+    quoted here. A rule that reads an expose ``table_of`` does not list is skipped as
+    ``no-table`` and no query runs for it. Without ``table_of``, each expose is the table
+    its ``exposeId`` names.
+
+    With ``skip_on_error`` an engine that fails a rule's query (an unreadable table, a refused
+    statement) gives that rule a skipped entry, ``"skipped": "engine-error"`` with the error's
+    class name under ``"error"`` (never its text), and the next rule runs; by default the
+    exception is raised.
 
     Returns one entry per rule :func:`compile_rules` returns, in compile order. A judged rule
     is ``{"covered": int, "violating": int, "holds": bool}`` (``holds`` is the band's
@@ -279,7 +327,7 @@ def judge_rules(
     """
     if not isinstance(dialect, str) or dialect not in fs.DIALECTS:
         raise ValueError("judge_rules needs a dialect that is one of fluid_sql.DIALECTS")
-    verdicts, planned = _triage(compile_rules(contract, dialect=dialect))
+    verdicts, planned = _triage(compile_rules(contract, dialect=dialect), table_of)
     if not planned:
         return {k: v for k, v in verdicts.items() if v is not None}
     make = getattr(connection, "cursor", None)
@@ -287,10 +335,15 @@ def judge_rules(
     close = getattr(cursor, "close", None) if cursor is not connection else None
     try:
         for key, sql in planned:
-            cursor.execute(sql)
-            # One aggregate row; read whole, so no driver keeps a result open (DuckDB 2.0
-            # holds its connection busy while a result is read partway).
-            verdicts[key] = _read(key, cursor.fetchall())
+            try:
+                cursor.execute(sql)
+                # One aggregate row; read whole, so no driver keeps a result open (DuckDB 2.0
+                # holds its connection busy while a result is read partway).
+                verdicts[key] = _read(key, cursor.fetchall())
+            except Exception as exc:  # noqa: BLE001 - kept by class when asked, else re-raised
+                if not skip_on_error:
+                    raise
+                verdicts[key] = {**_skipped(ENGINE_ERROR), "error": type(exc).__name__}
     except BaseException:
         if callable(close):
             with contextlib.suppress(Exception):

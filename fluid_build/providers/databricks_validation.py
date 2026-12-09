@@ -436,5 +436,33 @@ class DatabricksValidationProvider(ValidationProvider):
     ) -> List[ValidationIssue]:
         return quality_results_to_issues(self.run_quality_results(resource_spec, rules))
 
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """Judge the contract's rules about valid data on Databricks: each expose bound to a
+        Unity Catalog table is that table (validated and quoted part by part); an expose bound
+        elsewhere has none, so a rule that reads it is listed as not executed."""
+        from fluid_build.providers import quality_invariants as qi
+
+        if not qi.declared_rules(contract):
+            return []
+        table_of: Dict[str, str] = {}
+        for expose in contract.get("exposes") or []:
+            if not isinstance(expose, dict) or not isinstance(expose.get("exposeId"), str):
+                continue
+            binding = expose.get("binding")
+            if not isinstance(binding, dict) or binding.get("platform") != "databricks":
+                continue
+            try:
+                parts = table_name(expose)
+            except ValueError:
+                continue
+            if parts is not None:
+                table_of[expose["exposeId"]] = sql_table_ref(parts)
+        return qi.judge(
+            qi.StatementConnection(self._expression_sql().run),
+            contract,
+            dialect="databricks",
+            table_of=table_of,
+        )
+
 
 __all__ = ["DatabricksValidationProvider", "sql_table_ref", "table_name"]

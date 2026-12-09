@@ -367,6 +367,10 @@ class ContractValidator:
         # Step 3: Validate exposed data products
         self._validate_exposes()
 
+        # Step 3b: the contract's rules about valid data (``contract.invariants[]`` and the
+        # column rules written beside them), judged across the exposes they read.
+        self._validate_invariants()
+
         # Step 4: Validate consumed data products (references)
         self._validate_consumes()
 
@@ -784,7 +788,7 @@ class ContractValidator:
     #: does not run them (the others report each rule themselves).
     _EXPRESSIONS_HELD = {
         "snowflake": (
-            "Snowflake checks are on hold, so no expression is run there",
+            "Snowflake checks are on hold, so no declared rule is run there",
             "Run this contract on local DuckDB, BigQuery or Databricks until Snowflake "
             "checks are enabled",
         ),
@@ -818,6 +822,83 @@ class ContractValidator:
                 path_prefix,
             )
         return []
+
+    def _validate_invariants(self) -> None:
+        """Judge every rule about valid data the contract declares, or list each one as not
+        executed at its own severity when this run cannot judge it."""
+        if not self.check_data or not isinstance(self.contract, dict):
+            return
+        from fluid_build.providers import quality_invariants as qi
+
+        try:
+            rules = qi.declared_rules(self.contract)
+        except Exception as exc:  # noqa: BLE001 - reported by class
+            self.report.add_issue(
+                "error",
+                "quality",
+                f"The contract's invariants could not be read ({type(exc).__name__})",
+                "exposes[].contract.invariants",
+                suggestion="Run fluid validate on the contract",
+            )
+            return
+        if not rules:
+            return
+        held = self._EXPRESSIONS_HELD.get(self.provider_name or "")
+        results = None
+        if held is None and self.validation_provider is None:
+            held = (
+                f"there is no live check for the {self.provider_name or 'unknown'} platform",
+                "Run this contract where `fluid test` can reach the data",
+            )
+        if held is None:
+            try:
+                results = self.validation_provider.run_invariants(self.contract)
+            except Exception as exc:  # noqa: BLE001 - reported by class, never by the engine's text
+                LOG.warning("Invariant check failed (%s)", type(exc).__name__)
+                held = (
+                    f"the {self.provider_name} check failed ({type(exc).__name__}); the "
+                    "engine's own error text is not shown because it can quote data values",
+                    "Check provider credentials and the bound tables",
+                )
+            else:
+                if results is None:
+                    held = (
+                        f"fluid test does not judge them on {self.provider_name} yet",
+                        "Run this contract on local DuckDB, BigQuery or Databricks, or check "
+                        "the rule where it can run",
+                    )
+        if results is None:
+            results = qi.not_executed_results(self.contract, *(held or ("", "")))
+        from fluid_build.data_rules._judge import rule_keys
+
+        by_key = dict(zip(rule_keys(rules), rules, strict=True))
+        for result in results:
+            rule = by_key.get(result.rule_id)
+            expose_id = rule.expose if rule is not None else None
+            name = f"{expose_id}.{result.rule_id}" if expose_id else str(result.rule_id)
+            if not result.passed:
+                self.report.add_issue(
+                    result.severity,
+                    "quality",
+                    result.message,
+                    f"contract.invariants.{result.rule_id}",
+                    expected=result.expected,
+                    actual=result.actual,
+                )
+            self.report.record_check(
+                CheckOutcome(
+                    name=name,
+                    category="quality",
+                    passed=bool(result.passed),
+                    severity=result.severity,
+                    message=result.message,
+                    expected=result.expected,
+                    actual=result.actual,
+                    rule_id=str(result.rule_id),
+                    rule_type="invariant",
+                    expose_id=expose_id,
+                )
+            )
 
     def _record_not_executed(
         self, expose_id: str, rule: Dict[str, Any], message: str, path_prefix: str

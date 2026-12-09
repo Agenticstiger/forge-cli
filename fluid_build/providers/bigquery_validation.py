@@ -412,28 +412,57 @@ class BigQueryValidationProvider(ValidationProvider):
             rows = self.client.query(sql).result()
             return [tuple(row.values()) for row in rows]
 
-        def _exec_expression(sql):
-            # A rule's expression is contract text run under this identity: the job may bill
-            # at most MAX_BYTES_BILLED (a larger job fails, nothing is charged) and runs at most
-            # STATEMENT_TIMEOUT_SECONDS, both as BigQuery's own job settings.
-            from fluid_build.providers.quality_expressions import (
-                MAX_BYTES_BILLED,
-                STATEMENT_TIMEOUT_SECONDS,
-            )
-
-            job_config = _self.bigquery.QueryJobConfig(
-                maximum_bytes_billed=MAX_BYTES_BILLED,
-                job_timeout_ms=int(STATEMENT_TIMEOUT_SECONDS * 1000),
-            )
-            job = self.client.query(sql, job_config=job_config)
-            return [tuple(row.values()) for row in job.result(timeout=STATEMENT_TIMEOUT_SECONDS)]
-
         results = execute_quality_checks(
             rules=rules,
             table_ref=table_ref,
             execute_fn=_exec,
             dialect="bigquery",
             columns=expose_columns(resource_spec),
-            expression_execute_fn=_exec_expression,
+            expression_execute_fn=self._run_capped,
         )
         return quality_results_to_issues(results)
+
+    def _run_capped(self, sql: str) -> List[Any]:
+        """Run ``sql`` for a rule's contract-supplied expression or invariant: the job may bill
+        at most MAX_BYTES_BILLED (a larger job fails and nothing is charged) and runs at most
+        STATEMENT_TIMEOUT_SECONDS, both as BigQuery's own job settings."""
+        from fluid_build.providers.quality_expressions import (
+            MAX_BYTES_BILLED,
+            STATEMENT_TIMEOUT_SECONDS,
+        )
+
+        job_config = _self.bigquery.QueryJobConfig(
+            maximum_bytes_billed=MAX_BYTES_BILLED,
+            job_timeout_ms=int(STATEMENT_TIMEOUT_SECONDS * 1000),
+        )
+        job = self.client.query(sql, job_config=job_config)
+        return [tuple(row.values()) for row in job.result(timeout=STATEMENT_TIMEOUT_SECONDS)]
+
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """Judge the contract's rules about valid data in BigQuery: each expose bound to a
+        BigQuery table is that table (validated and quoted part by part); an expose bound
+        elsewhere has none, so a rule that reads it is listed as not executed."""
+        from fluid_build.providers import quality_invariants as qi
+
+        if not qi.declared_rules(contract):
+            return []
+        table_of: Dict[str, str] = {}
+        for expose in contract.get("exposes") or []:
+            if not isinstance(expose, dict) or not isinstance(expose.get("exposeId"), str):
+                continue
+            binding = expose.get("binding")
+            if not isinstance(binding, dict) or binding.get("platform") != "gcp":
+                continue
+            fqn = self._extract_table_fqn(expose)
+            if not fqn:
+                continue
+            try:
+                table_of[expose["exposeId"]] = _build_bq_table_ref(fqn, self.project_id)
+            except ValueError:
+                continue  # an unsafe reference gets no table, so no query is written for it
+        return qi.judge(
+            qi.StatementConnection(self._run_capped),
+            contract,
+            dialect="bigquery",
+            table_of=table_of,
+        )

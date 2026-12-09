@@ -629,3 +629,70 @@ class LocalValidationProvider(ValidationProvider):
             return quality_results_to_issues(results)
         finally:
             conn.close()
+
+    #: The file formats the invariants check reads as one view each.
+    _VIEW_READERS = {
+        ".parquet": "read_parquet",
+        ".pq": "read_parquet",
+        ".csv": "read_csv_auto",
+        ".tsv": "read_csv_auto",
+        ".json": "read_json_auto",
+        ".jsonl": "read_json_auto",
+        ".ndjson": "read_json_auto",
+    }
+
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """Judge the contract's rules about valid data on DuckDB: one view per expose that is a
+        file this run can read, every such file on the sandbox allowlist and no other path.
+        An expose that is not a readable file (a DuckDB database, a missing file) has no view,
+        so a rule that reads it is listed as not executed."""
+        from fluid_build import fluid_sql as fs
+        from fluid_build.providers import quality_invariants as qi
+
+        if not qi.declared_rules(contract):
+            return []
+        files: Dict[str, tuple] = {}
+        for expose in contract.get("exposes") or []:
+            if not isinstance(expose, dict) or not isinstance(expose.get("exposeId"), str):
+                continue
+            binding = expose.get("binding")
+            if not isinstance(binding, dict) or binding.get("platform") != "local":
+                continue
+            path = self._resolve_path(expose)
+            reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
+            if reader and Path(path).is_file():
+                files[expose["exposeId"]] = (str(Path(path).resolve()), reader)
+        allow = DuckDBAllowlist.none().with_paths(*(p for p, _ in files.values()))
+        conn = self._connect(
+            ":memory:", allow=allow, config=_expression_config([{"type": "expression"}])
+        )
+        try:
+            table_of: Dict[str, str] = {}
+            duckdb = self._get_duckdb()
+            for expose_id, (path, reader) in files.items():
+                name = fs.sql_name("duckdb", expose_id)
+                sql = (
+                    f"CREATE VIEW {name} AS "
+                    f"SELECT * FROM {reader}({quote_ansi_string_literal(path)})"
+                )
+                try:
+                    confine_connection_sql(conn, sql)
+                    conn.execute(sql)
+                except (duckdb.Error, ValueError):
+                    continue  # no view: a rule that reads this expose is not executed
+                table_of[expose_id] = name
+
+            def run(statement: str) -> Any:
+                confine_connection_sql(conn, statement)
+                return conn.execute(statement).fetchall()
+
+            from fluid_build.providers.quality_expressions import with_duckdb_timeout
+
+            return qi.judge(
+                qi.StatementConnection(with_duckdb_timeout(conn, run)),
+                contract,
+                dialect="duckdb",
+                table_of=table_of,
+            )
+        finally:
+            conn.close()
