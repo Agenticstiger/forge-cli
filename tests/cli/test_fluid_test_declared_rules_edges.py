@@ -302,3 +302,24 @@ def test_a_rule_the_provider_returned_no_result_for_is_listed_not_executed(
     report = V(path, use_cache=False, track_history=False).validate()
     check = next(c for c in report.checks if c.rule_id == "bloom_is_date_of_planting")
     assert check.passed is False and check.actual == "not executed"
+
+
+def test_a_generic_issue_is_not_read_as_a_rule_named_rules_or_location(tmp_path: Path) -> None:
+    """The provider's generic issue paths end in ``rules`` and ``location``; a rule with such an id
+    must not take the issue and leave its neighbours recorded as passed."""
+    from tests.cli.test_fluid_test_declared_rules import _contract
+
+    contract = _contract(
+        quality=[
+            {"rule": "rules", "expression": "bed_id IS NOT NULL", "severity": "error"},
+            {"rule": "location", "expression": "bed_id IS NOT NULL", "severity": "error"},
+            {"rule": "amount_pos", "expression": "bed_id IS NOT NULL", "severity": "error"},
+        ]
+    )
+    contract["exposes"][0]["binding"]["location"]["path"] = "missing.parquet"
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+    report = ContractValidator(path, use_cache=False, track_history=False).validate()
+    checks = {c.rule_id: c for c in report.checks if c.category == "quality"}
+    for rule in ("rules", "location", "amount_pos"):
+        assert checks[rule].passed is False and checks[rule].actual == "not executed", rule

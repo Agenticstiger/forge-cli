@@ -273,6 +273,23 @@ def _triage(
     return verdicts, planned
 
 
+def _require_methods(cursor: Any, close: Any) -> None:
+    """:class:`TypeError` naming the methods ``cursor`` lacks, before any query; a cursor opened
+    here is closed first."""
+    lacking = [
+        name for name in ("execute", "fetchall") if not callable(getattr(cursor, name, None))
+    ]
+    if not lacking:
+        return
+    if callable(close):
+        with contextlib.suppress(Exception):
+            close()
+    raise TypeError(
+        "judge_rules needs a connection that has cursor(), or that itself has execute() "
+        f"and fetchall(); this one has no {' and no '.join(lacking)}. No query was run."
+    )
+
+
 def judge_rules(
     connection: Any,
     contract: Mapping[str, Any],
@@ -344,17 +361,7 @@ def judge_rules(
     make = getattr(connection, "cursor", None)
     cursor = make() if callable(make) else connection
     close = getattr(cursor, "close", None) if cursor is not connection else None
-    lacking = [
-        name for name in ("execute", "fetchall") if not callable(getattr(cursor, name, None))
-    ]
-    if lacking:
-        if callable(close):
-            with contextlib.suppress(Exception):
-                close()
-        raise TypeError(
-            "judge_rules needs a connection that has cursor(), or that itself has execute() "
-            f"and fetchall(); this one has no {' and no '.join(lacking)}. No query was run."
-        )
+    _require_methods(cursor, close)
     try:
         for key, sql in planned:
             try:

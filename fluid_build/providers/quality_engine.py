@@ -906,6 +906,20 @@ def _engine_call(execute_fn):
 # ------------------------------------------------------------------
 
 
+def _failure_message(error: Exception, rule_id: Any, dialect: str) -> str:
+    """The message for a rule that raised: an engine error is named by class, forge's own refusal
+    keeps its text (it names contract text only), and any other failure over the rows read names
+    its class alone, because its text can quote a data value."""
+    if isinstance(error, _EngineError):
+        return engine_failure(rule_id, ENGINE_NAMES.get(dialect, dialect), error.original)
+    if isinstance(error, RuleNotRunnable):
+        return f"Error executing rule '{rule_id}': {error}"
+    return (
+        f"Error executing rule '{rule_id}' ({type(error).__name__}): the rule could not be "
+        "evaluated, and the exception text is not shown because it can quote data values."
+    )
+
+
 def execute_quality_checks(
     rules: List[Dict[str, Any]],
     table_ref: str,
@@ -1010,18 +1024,7 @@ def execute_quality_checks(
                 )
             results.append(result)
         except Exception as e:  # noqa: BLE001 - reported by class, never by the engine's text
-            if isinstance(e, _EngineError):
-                message = engine_failure(rule_id, ENGINE_NAMES.get(dialect, dialect), e.original)
-            elif isinstance(e, RuleNotRunnable):
-                message = f"Error executing rule '{rule_id}': {e}"
-            else:
-                # Forge's own failure over the rows it read: the exception text can hold a data
-                # value, so only its class is shown.
-                message = (
-                    f"Error executing rule '{rule_id}' ({type(e).__name__}): the rule could "
-                    "not be evaluated, and the exception text is not shown because it can "
-                    "quote data values."
-                )
+            message = _failure_message(e, rule_id, dialect)
             results.append(
                 QualityCheckResult(
                     rule_id=rule_id,

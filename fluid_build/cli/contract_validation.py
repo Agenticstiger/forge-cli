@@ -1158,21 +1158,20 @@ class ContractValidator:
 
         by_rule: Dict[str, Any] = {}
         for issue in issues:
-            rule_id = (getattr(issue, "path", "") or "").rsplit(".", 1)[-1]
-            if rule_id in declared:
+            path = getattr(issue, "path", "") or ""
+            rule_id = path.rsplit(".", 1)[-1]
+            # An issue belongs to a rule only through ``...dq.rules.<id>`` or
+            # ``...quality.<id>``: a generic path such as ``contract.dq.rules`` must not be read
+            # as the rule named ``rules``.
+            owned = any(
+                f".{kind}.{rule_id}" in path or path.startswith(f"{kind}.{rule_id}")
+                for kind in ("dq.rules", "quality")
+            ) and not path.endswith(("contract.dq.rules", "dq.rules", "binding.location"))
+            if rule_id in declared and owned:
                 by_rule[rule_id] = issue
             else:
-                # Un-attributable issue → the batch did not run per-rule. A rule of
-                # ``contract.quality[]`` is still listed, as not executed at its own severity.
-                for rule in rules:
-                    if isinstance(rule, dict) and rule.get("type") == "expression":
-                        self._record_not_executed(
-                            expose_id,
-                            rule,
-                            f"Rule '{rule['id']}' was not executed: the check could not read "
-                            "this expose's data (see the issue above). Fix that first.",
-                            path_prefix,
-                        )
+                # Un-attributable issue → the batch did not run per-rule.
+                self._record_unread_expressions(expose_id, rules, path_prefix)
                 return
 
         for rule in rules:
@@ -1212,6 +1211,21 @@ class ContractValidator:
                     expose_id=expose_id,
                 )
             self.report.record_check(outcome)
+
+    def _record_unread_expressions(
+        self, expose_id: str, rules: List[Dict[str, Any]], path_prefix: str
+    ) -> None:
+        """A rule of ``contract.quality[]`` the batch could not read the data for is still listed,
+        as not executed at its own severity."""
+        for rule in rules:
+            if isinstance(rule, dict) and rule.get("type") == "expression":
+                self._record_not_executed(
+                    expose_id,
+                    rule,
+                    f"Rule '{rule['id']}' was not executed: the check could not read "
+                    "this expose's data (see the issue above). Fix that first.",
+                    path_prefix,
+                )
 
     def _record_result_outcomes(
         self,
