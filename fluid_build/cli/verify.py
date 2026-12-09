@@ -1093,6 +1093,22 @@ def _unpublished_table(
     }
 
 
+def _is_local_iceberg(expose_config: Dict[str, Any]) -> bool:
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    return bool(asks_local_provider_for_iceberg(expose_config.get("binding")))
+
+
+def _local_iceberg_table(expose_config: Dict[str, Any]) -> str:
+    """``namespace.table`` as the local Iceberg publish names it, else ``no table``."""
+    from fluid_build.providers.local.iceberg_publish import _rendered
+
+    names = _rendered(expose_config, unset="defer")
+    if not names["namespace"] or not names["table"]:
+        return "no table"
+    return f"{names['namespace']}.{names['table']}"
+
+
 def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> str:
     """Why a local Iceberg expose this provider writes cannot be published, else ``""``."""
     from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
@@ -1537,8 +1553,13 @@ def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     masking = (result.get("dimensions") or {}).get("masking")
     if masking is not None:
         _render_masking_dimension(masking, "match", "\n   🔍 Dimension 2: Masking")
+    from fluid_build.providers.local.local import _is_s3_uri
+
     cprint(
-        "\n   ⚪ Data types, constraints, location: not checked for local files "
+        "\n   ⚪ Data types, constraints: not checked (column names, row count and "
+        "masked-value shapes of the object read through the store only)"
+        if _is_s3_uri(str(result.get("path") or ""))
+        else "\n   ⚪ Data types, constraints, location: not checked for local files "
         "(column names, row count and masked-value shapes only)"
     )
     cprint(f"\n   💡 Remediation: {severity.get('remediation', 'UNKNOWN')}")
@@ -2389,6 +2410,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     ]
                     if part
                 )
+            elif _is_local_iceberg(expose_config):
+                target = _local_iceberg_table(expose_config)
             else:
                 project = location.get("project", "")
                 dataset = location.get("dataset", "")

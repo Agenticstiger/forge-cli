@@ -188,3 +188,49 @@ class TestTheTargetLineOfAnErrorResult:
         out = capsys.readouterr().out
         assert f"Target: {uri}" in out
         assert "Target: .." not in out
+
+
+def test_a_local_file_keeps_the_local_wording_for_what_is_not_checked(
+    contract: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _land(contract, "SELECT 1 AS id, 'a' AS name")
+    assert _verify(contract) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert (
+        "Data types, constraints, location: not checked for local files "
+        "(column names, row count and masked-value shapes only)"
+    ) in out
+
+
+class TestTheTargetLineOfALocalIcebergExpose:
+    @pytest.fixture
+    def iceberg(self, contract: Path) -> Path:
+        _land(contract, "SELECT 1 AS id, 'a' AS name")
+        return contract
+
+    def _rewrite(self, contract: Path, database: str) -> None:
+        text = contract.read_text(encoding="utf-8").replace(
+            "      format: parquet\n      location:\n        path: ./out/rows.parquet\n",
+            "      format: iceberg\n      location:\n        catalog: rest\n"
+            "        uri: http://localhost:8181/catalog\n        warehouse: demo\n"
+            f"{database}        table: loans\n        path: ./out/rows.parquet\n",
+        )
+        contract.write_text(text, encoding="utf-8")
+
+    def test_the_table_is_named_as_the_publish_names_it(
+        self, iceberg: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._rewrite(iceberg, "        database: iceberg\n")
+        _verify(iceberg)
+        out = capsys.readouterr().out
+        assert "Target: iceberg.loans" in out
+        assert "Target: .." not in out
+
+    def test_no_namespace_says_no_table(
+        self, iceberg: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._rewrite(iceberg, "")
+        _verify(iceberg)
+        out = capsys.readouterr().out
+        assert "Target: no table" in out
+        assert "Target: .." not in out
