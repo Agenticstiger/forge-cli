@@ -254,11 +254,11 @@ def test_a_job_that_never_runs_is_an_error_not_a_pass(session, gateway, tmp_path
 def test_a_lock_held_by_another_apply_refuses_this_one_before_any_change(
     session, gateway, tmp_path
 ):
-    from fluid_build.build_runners._state import FileStateStore
+    from fluid_build.streaming._apply_lock import exclusive
 
-    store = FileStateStore(tmp_path / ".fluid")
-    with store.acquire_lock("flink-session", "commerce.nested-events.ingest-orders", 600):
-        with pytest.raises(Exception, match="lock|held|Lock"):
+    lock = tmp_path / ".fluid/runs/commerce.nested-events/ingest-orders/apply.lock"
+    with exclusive(lock, 600):
+        with pytest.raises(StreamingError, match="Another apply of build .* is running"):
             _apply(session, tmp_path)
     assert not [s for s in gateway.statements if s.startswith("INSERT")]
 

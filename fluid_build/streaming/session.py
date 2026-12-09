@@ -14,11 +14,13 @@ Nothing here dials the gateway before the operator's policy has passed for every
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 
+from fluid_build.streaming._apply_lock import LockBusy, exclusive
 from fluid_build.streaming.compiler import FlinkArtifacts, managed_config
 from fluid_build.streaming.gateway import GatewayClient
 from fluid_build.streaming.policy import (
@@ -32,6 +34,20 @@ from fluid_build.streaming.runtime import StreamingError, _catalog_uri
 #: A job in any of these states is over; every other state is a job that holds the table.
 _OVER = {"FINISHED", "CANCELED", "FAILED"}
 _LOCK_SECONDS = 900
+
+
+@contextlib.contextmanager
+def _build_lock(store: Any, product: str, build_id: str) -> Iterator[None]:
+    """The apply lock of one build: a file under its run directory, made with O_EXCL."""
+    path = store._build_dir(product, build_id) / "apply.lock"
+    try:
+        with exclusive(path, _LOCK_SECONDS):
+            yield
+    except LockBusy as busy:
+        raise StreamingError(
+            f"Another apply of build {product}/{build_id} is running ({busy.holder}); "
+            f"nothing was changed. Wait for it, or remove {path} if that process is gone"
+        ) from None
 
 
 def _quote(value: str) -> str:
@@ -213,9 +229,7 @@ def _submit_one(
     store = FileStateStore(workspace / ".fluid")
     # One apply at a time per build on this machine, across the look at what runs and the
     # submit. Two machines can still race; the check after the submit catches that.
-    with store.acquire_lock(
-        "flink-session", f"{product}.{artifact.build_id}", _LOCK_SECONDS, "abort"
-    ):
+    with _build_lock(store, product, artifact.build_id):
         with GatewayClient(
             artifact.extra["gateway"], token_env=token_env, environ=environ
         ) as client:
