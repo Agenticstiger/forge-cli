@@ -1690,7 +1690,11 @@ class LocalProvider(BaseProvider):
             raise FileNotFoundError(f"copy src not found: {src}")
         masked = self._masked_expose_for(dst)
         if masked is not None:
-            self._copy_checked(src, dst, fmt, masked, None)
+            con = self._connect(outputs=[dst])
+            try:
+                self._write_checked(con, src, dst, fmt, masked)
+            finally:
+                con.close()
         else:
             dst.write_bytes(src.read_bytes())
         self._log_info("local_copy_done", {"i": idx, "dst": str(dst)})
@@ -1913,54 +1917,40 @@ class LocalProvider(BaseProvider):
     def _write_checked(
         self,
         con: Any,
-        rel: Any,
+        source: Any,
         dst: Path,
         fmt: str,
         expose: Dict[str, Any],
         *,
         source_table: Optional[str] = None,
     ) -> List[str]:
-        """Write ``rel`` to ``dst``'s ``tmp_`` sibling, check the masked columns of that file,
+        """Write ``source`` to ``dst``'s ``tmp_`` sibling, check the masked columns of that file,
         and hold it to be put in place with the run's other masked files
         (:meth:`_commit_masked`).
 
+        ``source`` is a relation, written in ``fmt``, or a ``Path`` to a file, copied as it is.
         The sibling is the one path the sandbox grants beside the output (``copy_tmp_path``),
         so the connection reads back what it wrote and nothing more is opened. On a refusal
         the sibling is deleted and ``dst`` is as it was. The previews of the table the rows
         came from are taken from the checked file when it is put in place. Returns their paths.
         """
         tmp = Path(copy_tmp_path(dst))
+        kind = "parquet" if fmt == "parquet" else "csv"
         _mkdir(dst.parent)
         try:
             # A sibling left by an earlier run would make DuckDB write a second one, which
             # the sandbox does not grant.
             tmp.unlink(missing_ok=True)
             inherited = self._take_staged(dst)
-            self._write_relation(rel, tmp, fmt)
-            masking_check.refuse_unshaped(con, tmp, fmt, expose)
-            return self._stage(tmp, dst, fmt, source_table, inherited)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    def _copy_checked(
-        self, src: Path, dst: Path, fmt: str, expose: Dict[str, Any], source_table: Optional[str]
-    ) -> None:
-        """Copy the file ``src`` to ``dst`` as :meth:`_write_checked` writes one."""
-        tmp = Path(copy_tmp_path(dst))
-        con = self._connect(outputs=[dst])
-        try:
-            tmp.unlink(missing_ok=True)
-            inherited = self._take_staged(dst)
-            tmp.write_bytes(src.read_bytes())
-            kind = "parquet" if fmt == "parquet" else "csv"
+            if isinstance(source, Path):
+                tmp.write_bytes(source.read_bytes())
+            else:
+                self._write_relation(source, tmp, fmt)
             masking_check.refuse_unshaped(con, tmp, kind, expose)
-            self._stage(tmp, dst, kind, source_table, inherited)
+            return self._stage(tmp, dst, kind, source_table, inherited)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-        finally:
-            con.close()
 
     def _take_staged(self, dst: Path) -> List[Path]:
         """A second write to ``dst`` in one run replaces the first, as two plain writes would:
