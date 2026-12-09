@@ -178,3 +178,18 @@ def test_the_operator_manifest_keeps_its_keys(contract, tmp_path):
     assert args.func(args, LOG) == 0
     (record,) = json.loads((out / "manifest.json").read_text())
     assert sorted(record) == ["build", "digest", "resources", "sql"]
+
+
+@pytest.mark.parametrize(
+    ("management", "where"),
+    [("operator", "on the Flink Operator"), ("session", "through a Flink SQL Gateway")],
+)
+def test_the_runner_says_where_a_managed_build_is_applied(contract, monkeypatch, management, where):
+    from fluid_build.build_runners import base
+
+    if management == "session":
+        to_session(contract)
+    said = []
+    monkeypatch.setattr(base, "cprint", lambda message, **_: said.append(message))
+    base._report_externally_run_build(contract["builds"][0], "ingest-orders", None, contract)
+    assert said and f"managed by fluid apply {where};" in said[0], said

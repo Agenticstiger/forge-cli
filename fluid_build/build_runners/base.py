@@ -92,7 +92,7 @@ def _report_externally_run_build(
 ) -> None:
     """Say that a build runs on its own platform; it is not run here.
 
-    A Flink job runs on the Flink Kubernetes Operator or AWS Managed Service
+    A Flink job runs on the Flink Kubernetes Operator, a Flink SQL Gateway or AWS Managed Service
     for Apache Flink. forge-cli has no runner for it, and its SQL is not
     DuckDB's or a warehouse's. The summary counts it on its own line, apart
     from skips; the run report, whose statuses are succeeded, failed and
@@ -103,9 +103,15 @@ def _report_externally_run_build(
     """
     from fluid_build.streaming.compiler import managed_config, managed_lane_enabled
 
-    if managed_lane_enabled(contract) and managed_config(build) is not None:
+    cfg = managed_config(build) if managed_lane_enabled(contract) else None
+    if cfg is not None:
+        where = (
+            "through a Flink SQL Gateway"
+            if cfg.get("management") == "session"
+            else "on the Flink Operator"
+        )
         cprint(
-            f"\nBuild '{build_id}' is managed by fluid apply on the Flink Operator; "
+            f"\nBuild '{build_id}' is managed by fluid apply {where}; "
             "no local or batch execution is performed."
         )
         _record_run_elsewhere(build_id, report)
