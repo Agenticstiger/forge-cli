@@ -21,7 +21,7 @@ import importlib
 import shutil
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, List, Optional
 
 _DOC_BASE = "https://agenticstiger.github.io/forge_docs/cli/doctor.html"
 

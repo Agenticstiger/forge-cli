@@ -894,13 +894,11 @@ def confine_sql_paths(
             return False
         count = looked[directory] = looked.get(directory, 0) + 1
         if count == _SQL_LINK_LISTING_AFTER:
-            try:
-                with os.scandir(directory) as entries:
-                    if not any(entry.is_symlink() for entry in entries):
-                        link_free.add(directory)
-                        return False
-            except OSError:
-                pass
+            # A folder that cannot be listed is looked at name by name.
+            with contextlib.suppress(OSError), os.scandir(directory) as entries:
+                if not any(entry.is_symlink() for entry in entries):
+                    link_free.add(directory)
+                    return False
         return os.path.islink(leaf)
 
     def real(path: str) -> str:

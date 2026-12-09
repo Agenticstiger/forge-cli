@@ -27,6 +27,7 @@ dashboard, one mental model across stages 2 and 4.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -126,10 +127,8 @@ def _is_inside(root: str, artifacts_dir: Path, name: str) -> bool:
     """
     try:
         real = os.path.realpath(os.path.join(artifacts_dir, name))
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.lstat(real)  # realpath swallows a name too long for the file system
-        except FileNotFoundError:
-            pass
         return real != root and os.path.commonpath([root, real]) == root and not os.path.isdir(real)
     except (OSError, ValueError):  # a NUL, another drive, a loop, a name too long
         return False
