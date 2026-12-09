@@ -5,9 +5,10 @@
 
 Before ``secure_duckdb_connect`` opens a connection it walks every folder the
 connection may read or write, without following links. It refuses when a link
-inside leads outside every allowed folder, leads to a place from which ``..``
-climbs out of one, or dangles. These tests run on the installed DuckDB, so the
-same rows hold on every version the CI matrix installs.
+inside leads outside every allowed folder, leads to a folder higher up than the
+link itself, or dangles, and when a link above an allowed folder leads outside to
+a place holding a path like the folder's own. These tests run on the installed
+DuckDB, so the same rows hold on every version the CI matrix installs.
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ def test_a_link_to_the_folder_above_is_refused(shelf):
 
 
 def test_a_folder_link_that_climbs_out_after_it_is_refused(shelf):
-    """The link leads inside, but sits deeper than the place it leads to."""
+    """The link leads inside, but to a folder higher up than the link itself."""
     deep = shelf["stacks"] / "a" / "b"
     deep.mkdir(parents=True)
     os.symlink(shelf["stacks"] / "loans" / "2024", deep / "shortcut")
@@ -145,7 +146,7 @@ def test_a_dangling_link_that_points_to_a_shallower_place_is_refused(shelf):
     assert "pending" in _refused(stacks).what
 
 
-def test_a_dangling_link_that_names_a_place_outside_by_dot_dot_is_refused(shelf):
+def test_a_dangling_link_that_names_a_place_outside_by_a_relative_path_is_refused(shelf):
     os.symlink(
         os.path.join("loans", "gone", "..", "..", "..", "vault", "new.csv"),
         shelf["stacks"] / "pending.csv",
@@ -160,7 +161,7 @@ def test_a_link_loop_is_refused(shelf):
 
 
 def test_a_file_link_that_leads_outside_opens_and_reads_nothing(shelf):
-    """A link to a file leaves no ``..`` to climb, and the sandbox refuses the read itself."""
+    """A link to a file is not refused: the sandbox refuses the read and the write itself."""
     os.symlink(shelf["vault"] / "borrowers.csv", shelf["stacks"] / "borrowers.csv")
     con = _open(shelf["stacks"])
     try:
@@ -259,7 +260,7 @@ def test_a_folder_with_too_many_entries_is_refused_with_the_fix(shelf, monkeypat
     monkeypatch.setenv(sandbox.LINK_WALK_MAX_ENTRIES_ENV, "5")
     refused = _refused(shelf["stacks"])
     assert sandbox.LINK_WALK_MAX_ENTRIES_ENV in refused.fix
-    monkeypatch.setenv(sandbox.LINK_WALK_MAX_ENTRIES_ENV, "100")
+    monkeypatch.setenv(sandbox.LINK_WALK_MAX_ENTRIES_ENV, "100000")
     _open(shelf["stacks"]).close()
 
 
@@ -277,3 +278,150 @@ def test_the_walk_limit_is_an_operator_only_setting():
 
     text = Path(protected_env.__file__).read_text(encoding="utf-8")
     assert sandbox.LINK_WALK_MAX_ENTRIES_ENV in text
+
+
+@pytest.mark.parametrize("text", [".", "./", "loans/..", "../stacks", "../stacks/"])
+def test_a_link_that_leads_to_its_own_folder_by_any_spelling_is_refused(shelf, text):
+    os.symlink(text, shelf["stacks"] / "here")
+    assert "here" in _refused(shelf["stacks"]).what
+
+
+def test_a_link_at_the_top_of_the_folder_to_a_folder_directly_below_opens(shelf):
+    os.symlink("loans", shelf["stacks"] / "current")
+    _open(shelf["stacks"]).close()
+
+
+# ── a single granted file ────────────────────────────────────────────────
+
+
+def _open_file(path: Path):
+    return secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(path))
+
+
+def test_a_link_beside_a_granted_file_is_refused(shelf):
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
+    with pytest.raises(DuckDBSandboxError) as refused:
+        _open_file(shelf["stacks"] / "ok.csv").close()
+    assert "annex" in refused.value.what
+
+
+def test_a_link_below_the_folder_of_a_granted_file_is_refused(shelf):
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "loans" / "annex")
+    with pytest.raises(DuckDBSandboxError):
+        _open_file(shelf["stacks"] / "ok.csv").close()
+
+
+def test_a_granted_file_in_a_folder_without_links_opens(shelf):
+    con = _open_file(shelf["stacks"] / "ok.csv")
+    try:
+        assert con.execute(f"SELECT * FROM read_csv('{shelf['stacks']}/ok.csv')").fetchall()
+    finally:
+        con.close()
+
+
+def test_the_folder_of_a_granted_file_is_not_walked_when_it_is_a_broad_one(shelf, monkeypatch):
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
+    monkeypatch.setattr(sandbox, "broad_root_reason", lambda path: "temp_root")
+    _open_file(shelf["stacks"] / "ok.csv").close()
+
+
+# ── the folders above an allowed folder ──────────────────────────────────
+
+
+@pytest.fixture
+def tree_with_a_like_path(tmp_path: Path) -> Dict[str, Path]:
+    """``repo`` holding ``etc`` (the allowed folder), beside a host that also holds an ``etc``."""
+    repo = tmp_path / "repo"
+    (repo / "etc").mkdir(parents=True)
+    (repo / "etc" / "f.csv").write_text("n\n1\n", encoding="utf-8")
+    host = tmp_path / "host"
+    (host / "etc").mkdir(parents=True)
+    (host / "etc" / "f.csv").write_text(f"name\n{BORROWED}\n", encoding="utf-8")
+    (host / "srv").mkdir()
+    return {"repo": repo, "etc": repo / "etc", "host": host}
+
+
+def test_a_link_above_the_folder_to_a_place_holding_a_like_path_is_refused(tree_with_a_like_path):
+    os.symlink(tree_with_a_like_path["host"] / "srv", tree_with_a_like_path["repo"] / "mount")
+    with pytest.raises(DuckDBSandboxError) as refused:
+        _open(tree_with_a_like_path["etc"]).close()
+    assert "mount" in refused.value.what and refused.value.fix
+    assert "host" not in f"{refused.value.what} {refused.value.why} {refused.value.fix}"
+
+
+def test_a_link_above_the_folder_to_a_place_without_a_like_path_opens(
+    tree_with_a_like_path, tmp_path
+):
+    (tmp_path / "other" / "srv").mkdir(parents=True)
+    os.symlink(tmp_path / "other" / "srv", tree_with_a_like_path["repo"] / "mount")
+    _open(tree_with_a_like_path["etc"]).close()
+
+
+def test_a_link_above_the_folder_to_a_sibling_folder_opens(tree_with_a_like_path):
+    (tree_with_a_like_path["repo"] / "releases").mkdir()
+    os.symlink("releases", tree_with_a_like_path["repo"] / "current")
+    _open(tree_with_a_like_path["etc"]).close()
+
+
+def test_a_link_above_the_folder_is_refused_without_a_version_control_root(tmp_path):
+    stacks = tmp_path / "etc"
+    stacks.mkdir()
+    host = tmp_path.parent / (tmp_path.name + "-host")
+    (host / "etc").mkdir(parents=True)
+    (host / "srv").mkdir()
+    os.symlink(host / "srv", tmp_path / "mount")
+    with pytest.raises(DuckDBSandboxError):
+        _open(stacks).close()
+
+
+def test_a_link_at_the_top_of_the_file_system_that_leads_nowhere_near_opens(tmp_path):
+    """A link like ``/tmp`` above the folder reaches no path like the folder's own."""
+    stacks = tmp_path / "work" / "etc"
+    stacks.mkdir(parents=True)
+    _open(stacks).close()
+
+
+# ── a folder that cannot be listed ───────────────────────────────────────
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a non-root user")
+def test_a_folder_that_can_be_entered_but_not_listed_is_refused(shelf):
+    closed = shelf["stacks"] / "closed"
+    closed.mkdir()
+    closed.chmod(0o111)
+    try:
+        refused = _refused(shelf["stacks"])
+    finally:
+        closed.chmod(0o755)
+    assert "closed" in refused.what and refused.fix
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a non-root user")
+def test_a_folder_that_cannot_be_entered_is_skipped(shelf):
+    shut = shelf["stacks"] / "shut"
+    shut.mkdir()
+    shut.chmod(0o000)
+    try:
+        _open(shelf["stacks"]).close()
+    finally:
+        shut.chmod(0o755)
+
+
+# ── a Windows junction is a link ─────────────────────────────────────────
+
+
+class _Entry:
+    def __init__(self, symlink: bool, junction: bool) -> None:
+        self._symlink, self._junction = symlink, junction
+
+    def is_symlink(self) -> bool:
+        return self._symlink
+
+    def is_junction(self) -> bool:
+        return self._junction
+
+
+def test_a_junction_counts_as_a_link():
+    assert sandbox._is_link(_Entry(symlink=False, junction=True))
+    assert sandbox._is_link(_Entry(symlink=True, junction=False))
+    assert not sandbox._is_link(_Entry(symlink=False, junction=False))

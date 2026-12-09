@@ -140,7 +140,7 @@ def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
 
 @pytest.mark.skipif(
     duckdb_version(duckdb) >= (2, 0, 0),
-    reason="DuckDB 2 does not write through a link to a file that is not there",
+    reason="this write differs on DuckDB 2",
 )
 def test_a_dangling_link_that_stays_inside_still_takes_a_write(tree):
     con = _connect(tree["work"])

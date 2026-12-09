@@ -956,8 +956,7 @@ def test_a_dot_dot_that_stays_inside_is_still_declared(tmp_path):
         con = secure_duckdb_connect(allow=allow)
         try:
             if _DUCKDB_2 and declared.startswith("alias/"):
-                # DuckDB 2 checks the path with ``..`` collapsed, so a ``..`` after a link
-                # names a file the grant does not hold there: refused, never read.
+                # This declared form is refused on DuckDB 2, and never read.
                 with pytest.raises(duckdb.PermissionException):
                     con.execute(f"SELECT * FROM read_csv('{root}/{declared}')").fetchall()
                 continue
@@ -1031,27 +1030,31 @@ def test_a_workspace_reached_through_a_linked_parent_is_not_refused(tmp_path):
 
 def test_a_workspace_that_is_a_link_or_sits_below_one_still_reads_its_files(tmp_path):
     """A parent folder that is a link (``/tmp`` on macOS) or the workspace folder itself being
-    a link both read their own files through a sandboxed connection; a link followed by
-    ``..`` that leads elsewhere stays refused."""
+    a link both read their own files through a sandboxed connection; a link inside it that
+    leads elsewhere is refused, as a connection and as a declaration."""
     real = tmp_path / "real"
     (real / "ws" / "data").mkdir(parents=True)
     (real / "ws" / "data" / "b.csv").write_text("a\n7\n", encoding="utf-8")
     away = tmp_path / "elsewhere"
     (away / "child").mkdir(parents=True)
     (away / "probe.csv").write_text("a\n99\n", encoding="utf-8")
-    (real / "ws" / "data" / "link").symlink_to(away / "child", target_is_directory=True)
     (tmp_path / "parent_link").symlink_to(real, target_is_directory=True)
     (tmp_path / "ws_link").symlink_to(real / "ws", target_is_directory=True)
 
-    for root in (tmp_path / "parent_link" / "ws", tmp_path / "ws_link"):
+    roots = (tmp_path / "parent_link" / "ws", tmp_path / "ws_link")
+    for root in roots:
         allow = DuckDBAllowlist.none().with_declared("data/b.csv", within=[root], base=root)
         con = secure_duckdb_connect(allow=allow)
         try:
             assert con.execute(f"SELECT * FROM read_csv('{root}/data/b.csv')").fetchall() == [(7,)]
-            with pytest.raises(duckdb.PermissionException):
-                con.execute(f"SELECT * FROM read_csv('{root}/data/link/../probe.csv')").fetchall()
         finally:
             con.close()
+
+    (real / "ws" / "data" / "link").symlink_to(away / "child", target_is_directory=True)
+    for root in roots:
+        allow = DuckDBAllowlist.none().with_declared("data/b.csv", within=[root], base=root)
+        with pytest.raises(DuckDBSandboxError, match="holds the link"):
+            secure_duckdb_connect(allow=allow)
         with pytest.raises(DuckDBSandboxError, match="outside the directories"):
             DuckDBAllowlist.none().with_declared("data/link/../probe.csv", within=[root], base=root)
 

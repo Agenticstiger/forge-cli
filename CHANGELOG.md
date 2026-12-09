@@ -13,9 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sandboxed connection opens, each folder it may read or write is listed, without following links
   and without opening a file. The connection is refused, with the link named as it sits below its
   folder and the fix, when a link inside leads to a directory outside every allowed folder, leads
-  to a directory from which `..` goes up out of them (a link to a directory must lead at least as
-  many names down as it sits below its folder), or leads to nothing it can name. A link to a file,
-  and a link that leads to a place inside that does not exist yet, are not refused.
+  to a folder higher up than the link itself (a link to a directory must lead at least as many
+  names down as it sits below its folder), or leads to nothing it can name. The directory of a
+  single granted file is listed the same way, and the folders above an allowed folder are listed
+  for a link that leads outside to a place holding a path like the allowed folder's own. A folder
+  that can be entered but not listed is refused. A link to a file, and a link that leads to a place
+  inside that does not exist yet, are not refused.
   - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
     or a granted input folder now fails to open a DuckDB connection with `DuckDBSandboxError`. Remove
     the link or replace it with a copy of what it leads to. A listing stops at 250,000 entries; the

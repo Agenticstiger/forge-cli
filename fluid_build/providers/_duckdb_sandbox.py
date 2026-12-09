@@ -48,14 +48,17 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
 * DuckDB 1.5 and 2.x are supported (``duckdb>=1.5.0,<3``). A path a contract declares is
   confined here as it is opened too (:func:`_confine_as_opened`).
 * A folder the connection may use is checked for links before the connection opens
-  (:func:`_refuse_escaping_links`). Each folder granted whole is listed without following
-  links; the connection is refused when a link inside leads to a directory outside every
-  allowed folder, leads to a directory from which ``..`` goes up out of them (a link must
-  lead at least as many names down as it sits below its folder), or leads to nothing. A
-  link to a file is not refused: nothing lies below it, and a read or write of a file
-  outside the allowed folders is refused whatever links lead to it. The listing reads
-  directory entries only, never a file, and stops at :data:`LINK_WALK_MAX_ENTRIES_ENV`
-  entries (:data:`LINK_WALK_DEFAULT_MAX_ENTRIES` by default). Contract SQL cannot create a
+  (:func:`_refuse_escaping_links`). Each folder granted whole, and the directory of each
+  single file granted, is listed without following links; the connection is refused when a link inside leads to a directory outside every
+  allowed folder, leads to a directory higher up than the link itself (a link must lead at
+  least as many names down as it sits below its folder), or leads to nothing it can name.
+  The folders above each allowed folder are listed too, and a link among their entries that
+  leads outside to a place holding a path like the allowed folder's own is refused. A link
+  to a file is not refused: a read or write of a file outside the allowed folders is
+  refused whatever links lead to it. A folder that can be entered but not listed is
+  refused. The listing reads directory entries only, never a file, and stops at
+  :data:`LINK_WALK_MAX_ENTRIES_ENV` entries (:data:`LINK_WALK_DEFAULT_MAX_ENTRIES` by
+  default). Contract SQL cannot create a
   link; one another process creates after the check is not looked for.
 * A remote read needs the host's CA bundle, and from DuckDB 2.0 that read goes
   through the sandbox. duckdb/duckdb-httpfs#474 moved it inside DuckDB's file
@@ -1734,16 +1737,25 @@ def _link_walk_limit() -> int:
 
 
 def _link_walk_roots(allow: "DuckDBAllowlist") -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
-    """``(roots, folders)``: the folders to walk, and every folder ``allow`` grants whole.
+    """``(roots, folders)``: the folders to walk, and every folder the connection may use.
 
-    Both are ``realpath``-ed, which is how the sandbox reads a grant. A folder inside another
-    granted folder is walked as part of it, and a grant that is not a directory is not walked.
+    A folder ``allow`` grants whole is walked and counts as a folder. So is the directory
+    that holds a single file ``allow`` grants, unless it is a broad one (a home directory, a
+    system temp directory): a contract's own files never sit directly in one of those.
+    All are ``realpath``-ed, which is how the sandbox reads a grant. A folder inside another
+    is walked as part of it, and a grant that is not a directory is not walked.
     """
     folders: List[str] = []
-    for directory in allow.dirs:
+    candidates = [(d, True) for d in allow.dirs] + [
+        (os.path.dirname(os.path.realpath(p)), False) for p in allow.paths
+    ]
+    for directory, whole in candidates:
         real = os.path.realpath(directory)
-        if real not in folders and os.path.isdir(real):
-            folders.append(real)
+        if real in folders or not os.path.isdir(real):
+            continue
+        if not whole and broad_root_reason(real) is not None:
+            continue
+        folders.append(real)
     ordered = sorted(folders, key=lambda f: len(_fold(f)))
     roots: List[str] = []
     for folder in ordered:
@@ -1752,8 +1764,35 @@ def _link_walk_roots(allow: "DuckDBAllowlist") -> Tuple[Tuple[str, ...], Tuple[s
     return tuple(roots), tuple(folders)
 
 
+_LINK_PROBLEMS = {
+    "outside": (
+        "leads outside the folders this connection may use",
+        "A link inside a folder the contract's SQL may use must lead to a place inside the "
+        "folders it may use.",
+    ),
+    "climbs": (
+        "leads to a folder higher up than the link itself",
+        "A link must lead to a folder at least as far down in the allowed folders as the link "
+        "sits below its own folder.",
+    ),
+    "dangling": (
+        "leads to no file",
+        "A link that leads to no file cannot be checked.",
+    ),
+    "above": (
+        "leads outside the folders this connection may use, to a place that holds a path like "
+        "the allowed folder's own",
+        "A link in a folder above an allowed folder must not lead to such a place.",
+    ),
+    "unlistable": (
+        "is a folder this process can enter but cannot list",
+        "The links inside a folder that cannot be listed cannot be checked.",
+    ),
+}
+
+
 def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSandboxError:
-    """The refusal for one link (``kind``: outside, climbs, dangling) or for too many entries."""
+    """The refusal for one link or folder (``kind``: a key of ``_LINK_PROBLEMS``, or entries)."""
     _log.warning("duckdb_sandbox_link_refused: kind=%s folder=%s link=%s", kind, folder, link)
     if kind == "entries":
         return _sandbox_error(
@@ -1767,39 +1806,49 @@ def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSa
                 f"{LINK_WALK_MAX_ENTRIES_ENV} (now {limit})."
             ),
         )
-    what = {
-        "outside": f"The folder {folder!r} holds the link {link!r}, which leads outside the "
-        "folders this connection may read and write",
-        "climbs": f"The folder {folder!r} holds the link {link!r}, which leads to a place "
-        "from which '..' goes up out of the folders this connection may read and write",
-        "dangling": f"The folder {folder!r} holds the link {link!r}, which leads to no file",
-    }[kind]
-    why = {
-        "outside": "A link inside a folder the contract's SQL may use must lead to a place "
-        "inside the folders it may use.",
-        "climbs": "A link must lead to a place at least as deep inside the allowed folders as "
-        "the link sits below its folder, so that '..' after it stays inside them.",
-        "dangling": "A link that leads to no file cannot be checked.",
-    }[kind]
-    return _sandbox_error(
-        what=what,
-        why=why,
-        fix=(
+    problem, why = _LINK_PROBLEMS[kind]
+    if kind == "unlistable":
+        fix = f"Make {link!r} listable (read permission), or remove it."
+    else:
+        fix = (
             f"Remove the link {link!r}, or replace it with a copy of what it leads to, or move "
             "the contract to a folder that holds what it needs."
-        ),
+        )
+    holder = "sits below the link" if kind == "above" else "holds the link"
+    if kind == "unlistable":
+        holder = "holds the directory"
+    return _sandbox_error(
+        what=f"The folder {folder!r} {holder} {link!r}, which {problem}",
+        why=why,
+        fix=fix,
     )
+
+
+def _depth_in(path: str, folders: Tuple[str, ...]) -> int:
+    """How many names ``path`` lies below the folder among ``folders`` that holds it most
+    deeply (0 for the folder itself), or -1 when none holds it."""
+    here = _fold(path)
+    best = -1
+    for folder in folders:
+        root = _fold(folder)
+        if here == root:
+            best = max(best, 0)
+        elif here.startswith(_with_sep(root)):
+            best = max(best, len(here[len(_with_sep(root)) :].split(os.sep)))
+    return best
 
 
 def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]:
     """What is wrong with the link at ``path``, ``depth`` names below its folder; else ``None``.
 
-    A link to a file is fine: there is nothing below it to ``..`` out of, and the sandbox
-    refuses to read or write a file outside the allowed folders whatever links lead to it.
-    A link to a directory must lead inside a folder, at least ``depth`` names down: after it,
-    ``depth`` times ``..`` still names a place inside. A link that leads to nothing yet is
-    held to the same rule for the place it names, because a directory can be made there;
-    one that leads to nothing it can name (a loop, a name too long) is refused.
+    The rule follows the links rule of ``tarfile``'s ``data`` filter (PEP 706) and the
+    resolve-inside-a-root idea of Go's ``os.Root``: a link is judged by where it resolves,
+    never by its text. A link to a file is fine: nothing lies below it, and the sandbox
+    refuses to read or write a file outside the allowed folders whatever links lead to it. A
+    link to a directory must lead inside a folder, at least ``depth`` names down. A link
+    that leads to nothing yet is held to the same rule for the place it names, because a
+    directory can be made there; one that leads to nothing it can name (a loop, a name too
+    long) is refused.
     """
     try:
         is_dir = stat.S_ISDIR(os.stat(path).st_mode)
@@ -1811,26 +1860,156 @@ def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]
         return "dangling"
     if not is_dir:
         return None
-    here = _fold(target)
-    best = -1
-    for folder in folders:
-        root = _fold(folder)
-        if here == root:
-            best = max(best, 0)
-        elif here.startswith(_with_sep(root)):
-            best = max(best, len(here[len(_with_sep(root)) :].split(os.sep)))
+    best = _depth_in(target, folders)
     if best < 0:
         return "outside"
     return None if best >= depth else "climbs"
 
 
+class _WalkBudget:
+    """The directory entries one connection's check may still read."""
+
+    __slots__ = ("limit", "left")
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.left = limit
+
+
+def _is_junction(entry: "os.DirEntry[str]") -> bool:
+    """Whether ``entry`` is a Windows junction, which ``is_symlink`` does not report."""
+    reads = getattr(entry, "is_junction", None)  # Python 3.12 and later
+    if reads is not None:
+        return bool(reads())
+    if os.name != "nt":
+        return False
+    try:
+        tag = entry.stat(follow_symlinks=False).st_reparse_tag  # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        return False
+    return bool(tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None))
+
+
+def _is_link(entry: "os.DirEntry[str]") -> bool:
+    return entry.is_symlink() or _is_junction(entry)
+
+
+def _entries(directory: str, folder: str, budget: _WalkBudget) -> List["os.DirEntry[str]"]:
+    """The entries of ``directory`` (inside ``folder``), each counted against ``budget``.
+
+    A directory this process cannot enter is skipped: its SQL cannot enter it either. One it
+    can enter but not list is refused, because its links cannot be looked at and a name inside
+    it can still be reached.
+    """
+    found: List["os.DirEntry[str]"] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                budget.left -= 1
+                if budget.left < 0:
+                    raise _link_refusal("entries", folder, "", budget.limit)
+                found.append(entry)
+    except OSError:
+        if not os.access(directory, os.X_OK):
+            return []
+        raise _link_refusal("unlistable", folder, os.path.relpath(directory, folder)) from None
+    return found
+
+
+def _walk_folder(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> None:
+    """Refuse the first link under ``folder`` that :func:`_link_kind` objects to."""
+    pending = [(folder, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        for entry in _entries(directory, folder, budget):
+            if _is_link(entry):
+                kind = _link_kind(entry.path, depth + 1, folders)
+                if kind is not None:
+                    raise _link_refusal(kind, folder, os.path.relpath(entry.path, folder))
+            elif entry.is_dir(follow_symlinks=False):
+                pending.append((entry.path, depth + 1))
+
+
+def _folders_above(folder: str) -> List[str]:
+    """The folders above ``folder``, nearest first, up to the filesystem root."""
+    above: List[str] = []
+    here = folder
+    while True:
+        parent = os.path.dirname(here)
+        if parent == here:
+            return above
+        above.append(parent)
+        here = parent
+
+
+def _is_one_of(path: str, folders: Tuple[str, ...]) -> bool:
+    """Whether ``path`` is one of ``folders`` or inside one, by where it is on disk.
+
+    Compared by the file system's own identity as well as by name, because one place can have
+    two names (a firmlink on macOS, a bind mount).
+    """
+    if _depth_in(os.path.realpath(path), folders) >= 0:
+        return True
+    try:
+        return any(os.path.samefile(path, folder) for folder in folders)
+    except OSError:
+        return False
+
+
+def _reaches_a_like_path(
+    target: str, level: int, folder: str, above: List[str], folders: Tuple[str, ...]
+) -> bool:
+    """Whether a link ``level`` folders above ``folder``, leading to ``target``, can bring a
+    path back to a place outside ``folders``.
+
+    Going up from ``target`` and down again by the relative path from the folder at
+    ``level`` (and each one above it) to ``folder`` names a place that may exist; one that
+    exists outside ``folders`` is what such a link would reach.
+    """
+    ups = os.path.dirname(target)
+    for index in range(level - 1, len(above)):
+        relative = os.path.relpath(folder, above[index])
+        candidate = os.path.join(ups, relative)
+        if os.path.lexists(candidate) and not _is_one_of(candidate, folders):
+            return True
+        parent = os.path.dirname(ups)
+        if parent == ups:
+            break
+        ups = parent
+    return False
+
+
+def _walk_above(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> None:
+    """Refuse a link, among the entries of the folders above ``folder``, that leads outside
+    ``folders`` to a place holding a path like ``folder``'s own.
+
+    Only the entries of those folders are listed, not what lies below them: a link in a
+    sibling folder is not looked for.
+    """
+    above = _folders_above(folder)
+    for level, ancestor in enumerate(above, start=1):
+        for entry in _entries(ancestor, folder, budget):
+            if not _is_link(entry):
+                continue
+            try:
+                if not stat.S_ISDIR(os.stat(entry.path).st_mode):
+                    continue
+            except OSError:
+                continue  # leads to no place a path can pass through
+            target = os.path.realpath(entry.path)
+            if _reaches_a_like_path(target, level, folder, above, folders):
+                raise _link_refusal("above", folder, entry.path)
+
+
 def _refuse_escaping_links(allow: "DuckDBAllowlist") -> None:
     """Refuse a connection whose folders hold a link that leads out of them, or to nothing.
 
-    Walks each folder ``allow`` grants whole, never following a link and never opening a file:
-    one listing per directory, and a ``realpath`` for each link found. Contract SQL cannot
-    create a link, so a folder that is clean now stays clean for this connection; a link that
-    another process creates afterwards is not looked for.
+    Walks each folder ``allow`` grants whole (and the directory of each single file it
+    grants), never following a link and never opening a file: one listing per directory, and a
+    ``realpath`` for each link found. The folders above each one are listed too (their own
+    entries only), for the links that lead somewhere holding a path like the folder's own.
+    Contract SQL cannot create a link, so a folder that is clean now stays clean for this
+    connection; a link that another process creates afterwards is not looked for.
 
     Raises :class:`DuckDBSandboxError` naming the first link, as it sits below its folder
     (never where it leads), or the folder when it holds more entries than
@@ -1839,28 +2018,10 @@ def _refuse_escaping_links(allow: "DuckDBAllowlist") -> None:
     roots, folders = _link_walk_roots(allow)
     if not roots:
         return
-    limit = _link_walk_limit()
-    seen = 0
+    budget = _WalkBudget(_link_walk_limit())
     for root in roots:
-        pending = [(root, 0)]
-        while pending:
-            directory, depth = pending.pop()
-            try:
-                with os.scandir(directory) as entries:
-                    for entry in entries:
-                        seen += 1
-                        if seen > limit:
-                            raise _link_refusal("entries", root, "", limit)
-                        if entry.is_symlink():
-                            kind = _link_kind(entry.path, depth + 1, folders)
-                            if kind is not None:
-                                relative = os.path.relpath(entry.path, root)
-                                raise _link_refusal(kind, root, relative)
-                        elif entry.is_dir(follow_symlinks=False):
-                            pending.append((entry.path, depth + 1))
-            except OSError:
-                # A directory this process cannot list is one its SQL cannot list either.
-                _log.debug("duckdb_sandbox_link_walk_skipped: %s", directory)
+        _walk_folder(root, folders, budget)
+        _walk_above(root, folders, budget)
 
 
 def secure_duckdb_connect(
