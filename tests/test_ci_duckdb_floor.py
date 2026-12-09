@@ -150,7 +150,7 @@ def test_every_duckdb_requirement_stays_below_2():
 def test_every_duckdb_requirement_starts_at_the_sandbox_floor():
     from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION
 
-    assert MIN_DUCKDB_VERSION == (1, 5, 0)  # the floor the lock and the lane below name
+    assert MIN_DUCKDB_VERSION == (1, 5, 0)  # the floor the lock and the CI job below name
     below = [
         f"{where}: {requirement} admits {', '.join(admitted)}"
         for where, requirement in _duckdb_requirements()

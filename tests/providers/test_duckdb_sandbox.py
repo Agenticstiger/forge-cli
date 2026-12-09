@@ -1769,10 +1769,11 @@ def test_the_duckdb_2_refusal_has_the_shape_of_the_old_version_refusal(monkeypat
         sandbox._require_supported(duckdb)
     assert type(new.value) is type(old.value)
     assert new.value.what == _NOT_YET
-    assert new.value.why and new.value.fix and new.value.doc == old.value.doc
-    # The text says what is true now; it gives no account of why.
-    public = f"{new.value.what} {new.value.why} {new.value.fix}"
-    assert "2.x" in public and "escape" not in public and "outside" not in public
+    assert new.value.fix and new.value.doc == old.value.doc
+    # The text says what is true now, and nothing more.
+    assert (
+        new.value.why == "This release of forge-cli works with DuckDB 1.5 and later 1.x releases."
+    )
 
 
 @pytest.mark.parametrize("version", ["1.5.0", "1.5.1", "1.5.6", "1.9.9"])

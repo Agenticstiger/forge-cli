@@ -974,7 +974,7 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     """:func:`confine_sql_paths` for ``sql`` about to run on ``con``, a connection from here.
 
     The one call every place that runs contract SQL makes first. A connection this module did
-    not open (a cursor, a test double) has no allowlist to check against and is let through.
+    not open (a test double, say) has no allowlist to check against and is let through.
     """
     try:
         allow = _CONNECTION_ALLOWLISTS.get(con)
