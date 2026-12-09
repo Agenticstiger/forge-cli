@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   32 bits for `p` up to 24 and 64 bits above, as the SQL standard and DuckDB read it, so a `FLOAT`
   copy and a `FLOAT(53)` copy of one fact are refused as two types, and `FLOAT(53)` and `DOUBLE`
   are one. `real`, `float4`, `float8` and `double precision` are unchanged.
+- **`fluid profile` refuses a column type whose scale no database holds.** A type such as
+  `decimal(10, 999)` or `decimal(5, 50)` made every whole number of a JSON-lines source a
+  1000-digit `Decimal` held in memory for the run (about 2.7 GB at 5 million rows). A scale above
+  the precision, or above 76 (the widest any common engine holds; 38 for most), is now refused
+  before any record is read, naming the column (`profile_column_scale_refused`). A type that
+  stated a scale past 1000 used to be read as stating none; it is refused too. Scale 38 reads as
+  before.
 
 ## [0.47.0] — 2026-12-09
 
