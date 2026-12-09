@@ -934,6 +934,40 @@ files to learn:
   `test_state_shared_key_per_env_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and
   Databricks lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
 
+## `fluid test` runs every declared rule (2026-12-09)
+
+- **`quality[]` is contract SQL behind a guard.** `providers/quality_expressions.py`: the expression is
+  parsed with `_row_filters.parse_predicate` in the engine's dialect, refused unless it is one
+  condition over declared columns with allowlisted pure scalar functions (per-dialect class lists, no
+  aggregate, window, subquery, comment, qualified name or UDF), and what runs is `tree.sql(dialect)`,
+  never the raw text. It counts `(<expr>) IS NOT TRUE`, so NULL fails. The caps are constants
+  (`DUCKDB_MEMORY_LIMIT`, `DUCKDB_TIMEOUT_SECONDS`, `MAX_BYTES_BILLED`, `STATEMENT_TIMEOUT_SECONDS`),
+  never environment variables: a setting beside the contract must not lift the guard's cost cap.
+  They apply to expression and invariant queries only; dq queries run as before.
+- **Unrunnable means failed at its severity, never passed.** Snowflake (held), AWS, `--engine soda`
+  and any platform with no live check report each rule by id as `actual: "not executed"`
+  (`contract_validation._expression_rules` and `_validate_invariants` are the shared layer; a new
+  provider answers `run_invariants` or is listed not executed).
+- **An engine's text never reaches output.** `execute_quality_checks` wraps `execute_fn` so an engine
+  error is `_EngineError`; the message (`quality_engine.engine_failure`) is the rule, the engine and the
+  class. `RuleNotRunnable` is forge's own text and may be shown. Any other exception names its class
+  alone, because the rows it read can be in its text.
+- **Invariants.** `providers/quality_invariants.py` reads `judge_rules` back as checks.
+  `judge_rules(..., table_of=, skip_on_error=)`: `table_of` maps an expose to a table the caller already
+  quoted, and an unlisted expose is skipped (`no-table`); `skip_on_error` makes one failing query a
+  skipped entry holding the error's class, never its text.
+- **References.** `util/column_reference.py` splits the label at the last dot; the head is read against
+  the workspace's products (`interpretations`), and two readings are refused. The local resolver
+  (`build_runners/_reference_files.choose_expose`) filters candidates by `unreadable_reason`, which looks
+  at the binding only (no stat, no env). `fluid validate` runs the same `choose_expose` after
+  `open_workspace`, so the two cannot disagree. Unity Catalog foreign keys (`databricks_keys`) read the
+  two-part form only.
+- Pins: `tests/providers/test_quality_expressions*.py`, `tests/providers/test_quality_engine_errors.py`,
+  `tests/cli/test_fluid_test_declared_rules*.py`, `tests/cli/test_fluid_test_invariants.py`,
+  `tests/data_rules/test_judge_table_of.py`, `tests/util/test_column_reference.py`,
+  `tests/providers/test_local_reference_expose_forms.py`, `tests/cli/test_validate_reference_check.py`.
+  Real BigQuery and Databricks runs belong to a release's live validation; CI rows are fake-backed.
+
 ## Links
 
 - **Documentation**: [https://agenticstiger.github.io/forge_docs/](https://agenticstiger.github.io/forge_docs/)

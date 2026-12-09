@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `fluid test` runs every `contract.quality[]` expression. It used to validate the block and never
+  run it, so a rule that every row fails read as passed and was missing from `checks[]`. Each entry
+  is now one rule, counted in `checks[]`, the JUnit file and the data-quality total, and a row fails
+  when `(<expression>) IS NOT TRUE`, so a NULL fails. The expression must be one condition over the
+  expose's own columns that calls only built-in functions: no aggregate, window, subquery, comment,
+  qualified name, or user, system or remote function. It is parsed in the engine's dialect, and the
+  SQL that runs is printed from the parsed tree. Local DuckDB runs it in the existing sandbox with a
+  memory limit and a 60 second stop; BigQuery runs it with a 100 GiB byte cap and a 120 second job
+  timeout; Databricks with a 120 second statement timeout. A rule that cannot run (refused, an
+  engine error, Snowflake while it is on hold, any platform with no live check) is a failed check at
+  its own severity with `actual: "not executed"`, never a pass.
+  **Upgrade note:** a product whose `quality[]` rules fail, or cannot run, now turns `fluid test` red
+  (exit 1 at `error` severity) where it read green. Rewrite a rule that uses a function outside the
+  built-in list, or one written for another engine's dialect, or lower its severity.
+- `fluid test` judges `contract.invariants[]` and the column rules written beside them (identifier
+  formats, shared columns and attributes). Each is one check, reported by its id with the rows it
+  covers and the rows that violate it. On local DuckDB every expose that is a file gets one view; on
+  BigQuery and Databricks each expose is the table its binding names. Snowflake, AWS and any
+  platform with no live check list every rule by id as not executed at its severity, and a rule
+  declared with no band is never counted as passed.
+  **Upgrade note:** a violated invariant now fails `fluid test` at its severity.
+- On AWS, `fluid test` lists every data-quality rule (`dq.rules[]`, `quality[]` and invariants) one
+  by one as not executed at its own severity. It used to print one info line for all of them.
+  **Upgrade note:** an AWS product with error-severity rules now fails `fluid test` until the rules
+  are checked elsewhere or their severity is lowered.
+- A rule's error never prints the engine's own text. A warehouse error quotes the value it choked
+  on, so a data value could reach the report, the JUnit file and the log. The message now names the
+  rule, the engine and the error's class, with a hint made from the rule (the functions and columns
+  it uses). The same holds for the provider-level failure line and the Databricks reference lookup.
+- A column's `labels.references` can name the expose: `<product id>.<expose id>.<column>`. A topic
+  or a warehouse table added beside a table no longer switches off every consumer's reference check:
+  without an expose named, only the exposes a local check can open (judged on the binding alone) are
+  candidates. Two it can open, or none, are refused with every candidate named and the three-part
+  form as the fix, and a head that two products could own is refused instead of guessed.
+  `fluid validate` warns (`contract_reference_unresolved`) about a reference `fluid test` cannot
+  resolve in the workspace, and stays quiet without a workspace.
+  **Upgrade note:** a reference that read "not executed" only because of a stream face now runs.
+  Unity Catalog foreign keys still find the parent by the product's id, so the three-part form is
+  not read there.
+
+### Changed
+
+- `fluid validate` adds one note per `contract.quality[]` rule saying where `fluid test` runs it,
+  and a warning (not a note) when an error-severity rule can never run on its platform.
+- `fluid test --engine soda` lists every `quality[]` expression and every invariant as not checked,
+  and exits non-zero, as it does for a dq rule with no SodaCL form.
+- `fluid test --help` says which engine reads which rules.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
