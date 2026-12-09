@@ -67,7 +67,7 @@ file this path writes. A local binding is unchanged. Any other landing (a
 ``gs://`` or other non-S3 URI, a GCS bucket, another warehouse) is refused
 with :class:`EmbeddedSqlLandingError` rather than written to a local file of
 that name. An expose declaring ``policy.privacy.masking`` is refused: this
-path does not apply masking, and cleartext must not land silently.
+path applies no masking.
 
 Borrowed, not built:
 
@@ -1096,12 +1096,13 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
                 "landing path does not apply yet"
             ),
             why=(
-                "This build writes the query result as the SQL returns it, so "
-                f"{', '.join(columns) or 'the masked columns'} would land in cleartext."
+                "This build writes the query result as the SQL returns it and this path applies "
+                f"no masking, so it cannot apply the rule on {', '.join(columns) or 'the masked columns'}."
             ),
             fix=(
-                "Land this expose through an engine that enforces its masking, or write the "
-                "masking into properties.sql and declare the columns as they then land."
+                "Write the masking into the build's SQL and declare the columns as they then "
+                "land, or land the expose with an acquisition build on DuckDB, which masks at "
+                "landing."
             ),
             doc=doc_url(),
             extras={"exposeId": expose_id, "columns": columns},
