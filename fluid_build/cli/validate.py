@@ -1848,6 +1848,18 @@ def _label_below_source(
             for n, item in enumerate(exposes if isinstance(exposes, list) else ())
             if isinstance(item, Mapping) and item.get("exposeId") == each.expose_id
         )
+        if clearance.states_level(each.label):
+            message = (
+                f"column {each.column!r} states sensitivity {each.label!r}, below {each.level}, "
+                "the level of a sensitive column it derives from: a stated level is taken as "
+                f"written, so it is served as {each.label}"
+            )
+        else:
+            message = (
+                f"column {each.column!r} states sensitivity {each.label!r}, which states no "
+                f"level, and it derives from a sensitive column of level {each.level}: it is "
+                f"served as {each.level}"
+            )
         out.append(
             finding(
                 "warning",
@@ -1859,9 +1871,7 @@ def _label_below_source(
                     "schema",
                     *_column_path(exposes, position, each.column),
                 ),
-                f"column {each.column!r} states sensitivity {each.label!r}, below {each.level}, "
-                "the level of a sensitive column it derives from: a stated label is taken as "
-                f"written, so it is served as {each.label}",
+                message,
                 f"raise its sensitivity to {each.level}, or leave it unstated",
             )
         )

@@ -267,7 +267,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tables only. A column that states no sensitivity but is derived from a sensitive column of
   another table (a `derive` expression or a summary, through any chain) counts at that column's
   level, so the table is refused a consumer cleared below it at every tier, and the refusal names
-  the column; label the column and the label is read as stated. A consumer that states neither
+  the column; give the column a level (`none`, `internal`, `confidential` or `restricted`) and
+  that level is read as stated, while a label that names no level (`pii`, `phi`, `cleartext` and
+  the like) leaves the column counted at the level it derives from. A consumer that states neither
   field is served as before. A 0.7.6 or older
   contract that sets either field is refused and told to declare 0.7.7.
 - **`fluid profile --consumer NAME` serves a consumer only what its clearance allows.** The
@@ -304,8 +306,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names an expose whose unlabelled derived or summary column inherits a restricted level from
   another table is an error, as it is refused when run. When a consumer states an audience or a
   clearance, a column whose stated sensitivity sits below the level of a sensitive column it
-  derives from draws a warning naming the column, its label and that level: clearance takes the
-  label as written.
+  derives from draws a warning naming the column, its label and that level: clearance takes a
+  stated level as written. A column that states a label naming no level draws the same warning.
 - **A consumer and the exposes asked for must be stated well.** A consumer name that more than one
   entry carries is refused, not matched to the first. An asked expose id that the contract does
   not hold, holds twice, or that is absent (an empty ask) is refused by name, and an `exposeIds`

@@ -394,8 +394,10 @@ def _inherited(
     sensitive column of another table, each with the highest level of the columns it comes from.
 
     The reading is the distortion plan's (``derived_from``): a ``derive`` expression, its
-    condition or a summarised column, to a fixpoint. A column that states a label, whatever the
-    label, is the contract's own word and is not read. A model that cannot be built is refused:
+    condition or a summarised column, to a fixpoint. A column that states a level (``none``,
+    ``internal``, ``confidential`` or ``restricted``) is the contract's own word and is not read;
+    a label that states no level (``pii``, ``phi``, ``cleartext`` and the like) is not a level, so
+    the column is read as one that states nothing. A model that cannot be built is refused:
     it cannot be told which columns are derived.
     """
     import unicodedata
@@ -411,7 +413,11 @@ def _inherited(
         ]
         if not elsewhere:
             continue
-        labelled = {unicodedata.normalize("NFC", name) for name in levels[table]}
+        labelled = {
+            unicodedata.normalize("NFC", name)
+            for name, label in levels[table].items()
+            if label in _LABEL_RANK
+        }
         for level in reversed(_SENSITIVE):
             reading = [(o, n) for o, n in elsewhere if sources[o][n] == level]
             if not reading:
@@ -595,12 +601,19 @@ class Understated(NamedTuple):
     level: str
 
 
+def states_level(label: str) -> bool:
+    """Whether *label* states a level (``none``, ``internal``, ``confidential``, ``restricted``)."""
+    return label in _LABEL_RANK
+
+
 def understated(contract: Mapping[str, Any]) -> List[Understated]:
     """The columns of the contract that state a sensitivity below the level of a sensitive column
     they derive from, whichever table that column is in, in the order of the contract's exposes.
 
-    Clearance takes a stated label as the contract's word, so such a column is served at its
-    label: this names where that word is lower than the data it is computed from. The reading of
+    Clearance takes a stated level as the contract's word, so such a column is served at its
+    level: this names where that word is lower than the data it is computed from. A label that
+    states no level (``pii``, ``phi`` and the like) is named too: it counts for no level, and the
+    column is served as the level of what it derives from. The reading of
     what a column derives from is the distortion plan's (``derived_from``). Raises
     :class:`ClearanceError` when the contract states a classification or sensitivity FLUID does
     not know, or its model cannot be built.
@@ -642,8 +655,11 @@ def understated(contract: Mapping[str, Any]) -> List[Understated]:
                 "sensitive column cannot be read",
             ) from None
         for key in derived:
-            name, label = stated.get(key, (key[1], ""))
-            if label in _LABEL_RANK and _LABEL_RANK[label] < _LABEL_RANK[level]:
+            if key not in stated:
+                continue
+            name, label = stated[key]
+            # a label that states no level reads as the lowest one: it is no level to serve at
+            if _LABEL_RANK.get(label, 0) < _LABEL_RANK[level]:
                 found.setdefault(key, Understated(key[0], name, label, level))
     order = {each: position for position, each in enumerate(every)}
     return sorted(found.values(), key=lambda item: (order[item.expose_id], item.column))

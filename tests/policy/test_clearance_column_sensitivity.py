@@ -162,3 +162,38 @@ def test_the_label_is_counted_down_a_chain_of_summaries():
 
 def test_the_table_that_holds_the_sensitive_column_is_unchanged():
     assert _summary("desk", "dues", COARSE).allowed is True
+
+
+def _restricted_sum(stated: Optional[str]):
+    """The totals gym, ``dues.amount`` and ``dues.total`` restricted, ``club.dues_total`` (a sum
+    of them) stating *stated* or nothing, and an external reader cleared internal."""
+    built = _consumers.with_unlabelled_summary()
+    for each in built["exposes"]:
+        for column in each["contract"]["schema"]:
+            if each["exposeId"] == "dues" and column["name"] in ("amount", "total"):
+                column["sensitivity"] = "restricted"
+            if each["exposeId"] == "club" and column["name"] == "dues_total":
+                if stated is None:
+                    column.pop("sensitivity", None)
+                else:
+                    column["sensitivity"] = stated
+    return built
+
+
+@pytest.mark.parametrize("tier", [None, FULL, COARSE, DISTORTED, BOTH])
+@pytest.mark.parametrize(
+    "stated", [None, "pii", "phi", "cleartext", "encrypted", "tokenized", "anonymized"]
+)
+def test_a_label_that_states_no_level_does_not_stand_for_one(stated, tier):
+    built = _restricted_sum(stated)
+    who = clearance.consumer(built, "desk_out")
+    decision = clearance.decide(built, who, ["club"], tier)
+    assert decision.allowed is False
+    assert decision.event == "consumer_restricted_never_leaves"
+
+
+@pytest.mark.parametrize("stated", ["none", "internal"])
+def test_a_label_that_states_a_level_is_still_the_contracts_own_word(stated):
+    built = _restricted_sum(stated)
+    who = clearance.consumer(built, "desk_out")
+    assert clearance.decide(built, who, ["club"], FULL).allowed is True

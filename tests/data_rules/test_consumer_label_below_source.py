@@ -91,3 +91,29 @@ def test_a_contract_below_0_7_7_draws_none():
     built = _gym("restricted", "internal")
     built["fluidVersion"] = "0.7.6"
     assert _below(built) == []
+
+
+@pytest.mark.parametrize("stated", ["pii", "phi", "cleartext", "encrypted"])
+def test_a_label_that_states_no_level_is_taken_as_none_and_draws_the_warning(stated):
+    found = _below(_gym("restricted", stated))
+    assert [each.severity for each in found] == ["warning"]
+    assert "dues_total" in found[0].message and "restricted" in found[0].message
+
+
+def test_a_consumer_cleared_below_the_source_is_refused_for_a_label_that_states_no_level():
+    built = _gym(
+        "restricted",
+        "pii",
+        [
+            {
+                "name": "partner",
+                "type": "application",
+                "audience": "external",
+                "clearance": "internal",
+                "exposeIds": ["club"],
+            }
+        ],
+    )
+    errors = [each for each in _consumer_findings(built) if each.severity == "error"]
+    assert [each.label for each in errors] == ["consumers[partner]"]
+    assert "no tier of it leaves the organisation" in errors[0].message
