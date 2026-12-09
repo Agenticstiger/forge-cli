@@ -981,6 +981,29 @@ def test_a_declared_text_that_cannot_be_read_as_a_path_is_one_refusal(tmp_path, 
         assert repr(declared[:201])[1:-1] not in refused.value.what
 
 
+@pytest.mark.parametrize("answer", ["raises", "false"])
+def test_a_name_the_file_system_cannot_hold_is_refused_whichever_way_pathlib_answers(
+    tmp_path, monkeypatch, answer
+):
+    """``Path.is_dir`` raises for such a name on some Python versions and answers ``False`` on
+    others. The refusal does not depend on which."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    declared = ("n" * 300) + "/x.csv"
+
+    def is_dir(self, *args, **kwargs):
+        if answer == "raises":
+            raise OSError(36, "File name too long")
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "is_dir", is_dir)
+        with pytest.raises(DuckDBSandboxError, match="cannot be read as a path"):
+            DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+        with pytest.raises(DuckDBSandboxError, match="cannot be read as a path"):
+            sandbox.confine_declared(declared, within=[root], base=root)
+
+
 def test_a_workspace_reached_through_a_linked_parent_is_not_refused(tmp_path):
     """The roots and the declared path name one folder through different parents (a link to
     the folder that holds it, as ``/tmp`` is on some systems): both are judged as they open."""

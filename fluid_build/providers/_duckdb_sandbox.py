@@ -393,6 +393,7 @@ class DuckDBAllowlist:
                 # Both the lexical path and the one the file system opens must be inside.
                 _confine(_local_glob_prefix(os.path.normpath(written))[0], roots, raw)
                 _confine_as_opened(written, roots, raw)
+                _look_at(os.path.realpath(written))
                 # The grant is where the path opens as written: a link followed by ``..``
                 # goes up from where the link leads, not from the link's name.
                 out = out._with_local(written, roots=roots, declared=raw)
@@ -465,6 +466,18 @@ def _unreadable_declaration(declared: str) -> DuckDBSandboxError:
         "character, or a name too long for the file system).",
         fix="Declare a path the file system can open.",
     )
+
+
+def _look_at(real: str) -> None:
+    """``os.lstat(real)``, so that a name the file system cannot hold raises ``OSError``.
+
+    ``realpath`` swallows such a name (one too long, a link loop in a parent), and
+    ``Path.is_dir`` raises for it on some Python versions and answers ``False`` on others, so
+    neither tells. :func:`_readable_as_a_path` turns what this raises into the one refusal.
+    A path that is not there yet, or not listable here, is still a path.
+    """
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError, PermissionError):
+        os.lstat(real)
 
 
 @contextlib.contextmanager
@@ -666,9 +679,7 @@ def confine_declared(
         _confine(os.path.normpath(written), roots, raw)
         _confine_as_opened(written, roots, raw)
         real = os.path.realpath(written)
-        # A path that is not there yet, or not listable here, is still a path.
-        with contextlib.suppress(FileNotFoundError, NotADirectoryError, PermissionError):
-            os.lstat(real)
+        _look_at(real)
         return real
 
 
