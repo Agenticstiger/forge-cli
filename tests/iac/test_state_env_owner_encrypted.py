@@ -180,6 +180,31 @@ def test_migrating_the_encryption_writes_the_copy_encrypted(ws):
     assert old.read_bytes() == before
 
 
+def test_the_question_about_a_plaintext_state_is_answered_on_apply_not_plan(ws):
+    old = ws.seed_old()  # written before encryption was switched on
+    before = old.read_bytes()
+    new = ws.parent / "prod" / "terraform.tfstate"
+
+    # The apply that carries the flag reads the plaintext state, so it can ask whose it is.
+    err = _refusal(ws, "prod", migrate_encryption=True)
+
+    assert err.event == "state_env_owner_unknown"
+    answer = "fluid apply <contract> --env prod --migrate-state-encryption --state-owner-env"
+    assert f"If it is prod's, run: {answer} prod (" in " ".join(err.suggestions)
+    assert not [line for line in err.suggestions if "fluid plan <contract>" in line]
+    assert old.read_bytes() == before and not new.exists()
+
+    # The `fluid plan` the question used to name has no flag to read it with: the same answer
+    # there meets the plaintext state and refuses, which is why the question names the apply.
+    assert _refusal(ws, "prod", "prod").event == "opentofu_state_not_encrypted"
+    assert not new.exists()
+
+    # The answer on the apply copies it, encrypted.
+    _, outcome = ws.run("prod", "prod", migrate_encryption=True)
+    assert outcome.outcome == mig.MIGRATED
+    assert _is_encrypted(new) and old.read_bytes() == before
+
+
 def test_a_kept_answer_is_encrypted_too(ws):
     ws.seed_old_encrypted()
     ws.run("prod", "default")

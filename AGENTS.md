@@ -918,7 +918,9 @@ files to learn:
   state just by reading a prefix, so an empty one there never ends the search.
 - **The scratch directories of the move carry the run's `terraform.encryption` block**, so an
   encrypted state is copied encrypted and a plaintext one is never copied under an encryption
-  setting. The older provider-key move does not (a follow-up).
+  setting. A run that carries `--migrate-state-encryption` is an apply, and `fluid plan` has no
+  such flag, so its owner question names `fluid apply` for every answer (`_owner_command`).
+  The older provider-key move does not (a follow-up).
 - **Lineage is proof, object ids are evidence.** A local copy keeps the lineage, so a sibling
   with it means the environment starts empty and a second claim is refused (`same_lineage`). A
   remote copy gets a fresh lineage (OpenTofu writes it into an empty key), and many ids are

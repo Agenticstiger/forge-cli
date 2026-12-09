@@ -262,19 +262,30 @@ def test_parse_backend_keeps_the_call_shape_a_host_asserts(env):
 _SHARED_STATE = {"s3": {"bucket": "ci-state", "key": "fluid/terraform.tfstate"}}
 _DEV_STATE = {"s3": {"bucket": "ci-state", "key": f"fluid/{_CID}/aws/dev/terraform.tfstate"}}
 _ANSWER = "fluid plan <contract> --tofu --env dev --state-backend <the same> --state-owner-env"
-_WAYS_OUT = [
-    f"If none of it is dev's, run: {_ANSWER} default (leaves it untouched and starts dev empty).",
-    "If it is dev's but the contract changed since it was last applied, check out the version "
-    f"applied last, run: {_ANSWER} dev (copies it), then apply the new version.",
-    f"If it belongs to another environment, run: {_ANSWER} <another environment> "
-    "(leaves it untouched and starts dev empty).",
-    f"If only part of it is dev's, move that part to s3://ci-state/fluid/{_CID}/aws/dev/"
-    "terraform.tfstate yourself (`tofu state pull`, `tofu state mv -state-out`, `tofu state "
-    "push`), then run this again.",
-]
+# A run that carries --migrate-state-encryption is an apply: `fluid plan` has no such flag.
+_APPLY_ANSWER = (
+    "fluid apply <contract> --env dev --state-backend <the same> --migrate-state-encryption "
+    "--state-owner-env"
+)
+_DEV_STATE_AT = f"s3://ci-state/fluid/{_CID}/aws/dev/terraform.tfstate"
 
 
-def _dev_refusal(tmp_path: Path, error: mig.StateMigrationError) -> CLIError:
+def _ways_out(answer: str) -> list:
+    return [
+        f"If none of it is dev's, run: {answer} default (leaves it untouched and starts dev empty).",
+        "If it is dev's but the contract changed since it was last applied, check out the version "
+        f"applied last, run: {answer} dev (copies it), then apply the new version.",
+        f"If it belongs to another environment, run: {answer} <another environment> "
+        "(leaves it untouched and starts dev empty).",
+        f"If only part of it is dev's, move that part to {_DEV_STATE_AT} yourself (`tofu state "
+        "pull`, `tofu state mv -state-out`, `tofu state push`), then run this again.",
+    ]
+
+
+_WAYS_OUT = _ways_out(_ANSWER)
+
+
+def _dev_refusal(tmp_path: Path, error: mig.StateMigrationError, **target_fields) -> CLIError:
     target = StateTarget(
         workdir=tmp_path,
         backend=_DEV_STATE,
@@ -282,6 +293,7 @@ def _dev_refusal(tmp_path: Path, error: mig.StateMigrationError) -> CLIError:
         env="dev",
         old_backends=(_SHARED_STATE,),
         shared_backend=_SHARED_STATE,
+        **target_fields,
     )
     return _env_state_error(error, target, "apply")
 
@@ -358,6 +370,56 @@ def test_the_question_about_the_shared_state_offers_default_first(tmp_path):
         "(leaves it untouched and starts dev empty). A copy is refused unless a plan of this "
         "contract against it destroys nothing."
     )
+
+
+# --- a run that migrates the state's encryption is answered on `fluid apply` -----------
+#
+# The flag is an apply's, so `fluid plan` cannot read the plaintext state a copy starts from:
+# an answer given there would meet "unencrypted payload" again.
+
+_MIGRATING = {"migrate_encryption": True}
+
+
+def test_fluid_plan_has_no_flag_to_migrate_the_encryption(capsys):
+    from fluid_build.cli import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["apply", "c.fluid.yaml", "--migrate-state-encryption"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["plan", "c.fluid.yaml", "--tofu", "--migrate-state-encryption"])
+    assert "unrecognized arguments: --migrate-state-encryption" in capsys.readouterr().err
+
+
+def test_the_question_of_a_migrating_run_is_answered_on_apply(tmp_path):
+    found = replace(_found(), resources=3)
+    refused = _dev_refusal(
+        tmp_path, mig._owner_unknown(found, "aws", [], [], shared=False), **_MIGRATING
+    )
+    leaves = "(leaves it untouched and starts dev empty)"
+    assert refused.event == "state_env_owner_unknown"
+    assert refused.suggestions[:4] == [
+        "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there it "
+        "answers for whichever environment runs first after the upgrade. This run carries "
+        "--migrate-state-encryption, which `fluid plan` does not take, so the answer goes on "
+        "`fluid apply`, and that run goes on to apply.",
+        f"If it is dev's, run: {_APPLY_ANSWER} dev (copies it to remote: {_DEV_STATE_AT}; the "
+        "old one stays where it is).",
+        f"If it belongs to another environment, run: {_APPLY_ANSWER} <that environment> {leaves}.",
+        f"If it belongs to runs without --env, run: {_APPLY_ANSWER} default {leaves}.",
+    ]
+    assert not [line for line in refused.suggestions if "fluid plan <contract>" in line]
+
+
+def test_the_shared_refusals_of_a_migrating_run_are_answered_on_apply_too(tmp_path):
+    undeclared = _dev_refusal(tmp_path, mig._shared_undeclared(_found(), 2, 1), **_MIGRATING)
+    assert undeclared.suggestions == _ways_out(_APPLY_ANSWER)
+
+    unread = mig.StateMigrationError("state_migration_ambiguous", "cannot tell")
+    assert _dev_refusal(tmp_path, unread, **_MIGRATING).suggestions == [
+        "If s3://ci-state/fluid/terraform.tfstate, which every contract without a packaging "
+        f"block shares, is not this contract's, run: {_APPLY_ANSWER} default (leaves it "
+        "untouched and starts dev empty)."
+    ]
 
 
 # --- the name -------------------------------------------------------------

@@ -333,7 +333,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same), and the answer you give is taken.
 - **Also:** with `FLUID_STATE_ENCRYPTION` the copy and the kept answer use the run's own encryption
   (an encrypted state is copied encrypted, and a plaintext one is refused before anything is written
-  until the run carries `--migrate-state-encryption`); `fluid diff` and `fluid verify
+  until the run carries `--migrate-state-encryption`; only `fluid apply` takes it, so the question
+  that run asks is answered on the same `fluid apply`, with `--state-owner-env` beside the flag,
+  which then goes on to apply, and not through `fluid plan`, which cannot read the plaintext
+  state); `fluid diff` and `fluid verify
   --state-drift` report an unanswered question as a failed check; on a GCS backend, OpenTofu
   writes an empty state under a prefix just by reading it, so looking for copies leaves empty
   states under the other environments' prefixes, and at the bucket's root for the shared one.

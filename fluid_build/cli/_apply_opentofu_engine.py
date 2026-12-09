@@ -2314,9 +2314,30 @@ def _env_state_error(exc: StateMigrationError, target: StateTarget, ask: str) ->
 def _owner_command(target: StateTarget) -> str:
     """The command that answers whose the old state is, short of the answer itself.
     ``plan --tofu`` copies or records the answer and deploys nothing; without the flag the
-    run had, it would meet local state instead."""
+    run had, it would meet local state instead. A run that carries
+    ``--migrate-state-encryption`` answers on ``fluid apply``, the one command that takes it:
+    a plan could not read the plaintext state a copy starts from."""
     flag = " --state-backend <the same>" if target.origin == "--state-backend" else ""
+    if target.migrate_encryption:
+        return (
+            f"fluid apply <contract> --env {target.env}{flag} --migrate-state-encryption "
+            "--state-owner-env"
+        )
     return f"fluid plan <contract> --tofu --env {target.env}{flag} --state-owner-env"
+
+
+def _answer_once(target: StateTarget) -> str:
+    """How an owner question is answered, and what the run that answers it goes on to do."""
+    lead = (
+        "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there "
+        "it answers for whichever environment runs first after the upgrade. "
+    )
+    if target.migrate_encryption:
+        return lead + (
+            "This run carries --migrate-state-encryption, which `fluid plan` does not take, so "
+            "the answer goes on `fluid apply`, and that run goes on to apply."
+        )
+    return lead + "This command deploys nothing."
 
 
 def _leave_shared_fix(target: StateTarget) -> str:
@@ -2334,7 +2355,8 @@ def _env_state_fixes(exc: StateMigrationError, target: StateTarget) -> List[str]
     command = _owner_command(target)
     leaves = f"(leaves it untouched and starts {env} empty)"
     if exc.code == "state_env_owner_unknown":
-        return _owner_question_fixes(exc.data, str(env), target.location, command, leaves)
+        answers = _owner_question_fixes(exc.data, str(env), target.location, command, leaves)
+        return [_answer_once(target), *answers]
     if exc.code == "state_env_shared_undeclared":
         return _shared_ways_out(target, command, leaves)
     if exc.code == "state_env_shared_unchecked":
@@ -2380,9 +2402,6 @@ def _owner_question_fixes(
 ) -> List[str]:
     """The answers to "whose state is it", with what the question knows about it."""
     fixes = [
-        "Answer once, from a terminal, and never put --state-owner-env in a pipeline: there "
-        + "it answers for whichever environment runs first after the upgrade. This command "
-        + "deploys nothing.",
         f"If it is {env}'s, run: {command} {env} (copies it to {location}; the old "
         + "one stays where it is).",
         f"If it belongs to another environment, run: {command} <that environment> {leaves}.",
@@ -2398,7 +2417,7 @@ def _owner_question_fixes(
         ]
     if data.get("shared"):
         fixes.insert(
-            1,
+            0,
             f"If this contract never wrote there, the usual answer is default: {command} default "
             + f"{leaves}. A copy is refused unless a plan of this contract against it destroys "
             + "nothing.",
