@@ -16,8 +16,9 @@ record or a stored record is masked.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import re
-from typing import Any, Callable, Dict, Optional, TypeVar
+from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 
 _T = TypeVar("_T")
 Mask = Callable[[str], str]
@@ -56,24 +57,37 @@ _IDENTITY_NAMES = frozenset(
 _KIND_NAME_FIELDS = frozenset({"added", "removed", "unchanged"})
 _KIND_PREFIX = re.compile(r"[a-z_]*:")
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
-#: The shapes a provider issues a credential in, specific enough that a name which has one is
-#: a credential: a plain identifier with one of them is still masked.
-_TOKEN_SHAPE = re.compile(
-    r"(?<![A-Za-z0-9])(?:"
-    r"(?:AKIA|ASIA)[0-9A-Z]{16}"
-    r"|gh[pousr]_[A-Za-z0-9]{36,}"
-    r"|sk-(?:[A-Za-z0-9]{20,}|(?:proj|ant|svcacct)-[A-Za-z0-9_\-]{20,})"
-    r"|xox[abprs]-[A-Za-z0-9\-]{10,}"
-    r"|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*"
-    r"|[sr]k_live_[A-Za-z0-9]{16,}"
-    r"|AIza[0-9A-Za-z_\-]{35}"
-    r")"
-)
+#: The one rule of the redactor that is meant to leave names alone: a Brave Search token is
+#: ``BSA`` and 20 more characters, which a name such as ``BSA_suspicious_activity`` is too. A
+#: test fails if the redactor no longer has exactly this rule.
+_NAME_EXEMPT_RULE = r"\bBSA[A-Za-z0-9_-]{20,}"
+
+
+@functools.lru_cache(maxsize=1)
+def _credential_shapes() -> Tuple["re.Pattern[str]", ...]:
+    """The redactor's own patterns for a credential's shape, less the rule for names.
+
+    Read from :mod:`fluid_build.observability.secret_redactor` rather than copied, so a shape
+    it learns is a shape a name is checked for; patterns that need a URL or a space around
+    them cannot match a plain identifier and do no harm here.
+    """
+    from fluid_build.observability import secret_redactor as redactor
+
+    return (
+        *(p for p in redactor._PROVIDER_KEY_RES if p.pattern != _NAME_EXEMPT_RULE),
+        redactor._STRIPE_KEY_RE,
+        redactor._GITHUB_TOKEN_RE,
+        redactor._FERNET_TOKEN_RE,
+        redactor._JWT_ANCHORED_RE,
+        redactor._JWT_TWO_SEGMENT_RE,
+    )
 
 
 def _is_plain_name(text: str) -> bool:
     """Whether ``text`` is an identifier that holds neither a URL password nor a credential."""
-    return bool(_PLAIN_IDENTIFIER.fullmatch(text)) and not _TOKEN_SHAPE.search(text)
+    return bool(_PLAIN_IDENTIFIER.fullmatch(text)) and not any(
+        shape.search(text) for shape in _credential_shapes()
+    )
 
 
 def _keeps_as_written(name: Optional[str], text: str) -> bool:

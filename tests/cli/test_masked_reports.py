@@ -299,7 +299,7 @@ def test_drift_finds_the_history_of_a_resource_a_token_pattern_would_rewrite(
 
 
 #: Names a provider-token pattern reads as a key, which a schema-valid id may well be.
-_TOKEN_LIKE = ("gold.aml.BSA_suspicious_activity_reports", "sk-demand_forecast_v2_weekly_totals")
+_TOKEN_LIKE = ("gold.aml.BSA_suspicious_activity_reports", "demand_forecast_v2_weekly_totals")
 
 
 def test_a_token_shaped_identifier_is_kept_where_it_is_joined_on() -> None:
@@ -385,6 +385,17 @@ _TOKENS = (
     "sk_" + "live_" + "a" * 24,
     "rk_" + "live_" + "a" * 24,
     "AIza" + "S" * 35,
+    "sk-" + "ant-" + "a" * 32,
+    "sk_" + "test_" + "a" * 24,
+    "github_" + "pat_" + "A1" * 15,
+    "gl" + "pat-" + "a" * 24,
+    "hf_" + "a" * 34,
+    "r8_" + "a" * 34,
+    "vc_" + "a" * 24,
+    "tv" + "ly-" + "dev-" + "a" * 20,
+    "dapi" + "0123456789abcdef" * 2,
+    "gAAAAA" + "B" * 40,
+    "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiJneW0ifQ",
 )
 
 
@@ -394,6 +405,54 @@ def test_a_token_shape_is_masked_even_under_an_identity_name(token: str) -> None
         masked = mask({"name": token, "id": token, "version": token, "labels": [token]})
         assert token not in json.dumps(masked), (mask.__name__, masked)
     assert token not in mask_pointer("/exposes/0/" + token)
+
+
+def test_every_credential_pattern_of_the_redactor_is_in_the_name_check() -> None:
+    """The check reads the redactor's own patterns, so a pattern added there is not missed.
+
+    Each pattern the redactor names a credential shape by is either one the check applies or
+    the one rule that is meant to leave names alone.
+    """
+    import re
+
+    from fluid_build.observability import secret_redactor
+    from fluid_build.util.masked_values import _NAME_EXEMPT_RULE, _credential_shapes
+
+    exempt = [p for p in secret_redactor._PROVIDER_KEY_RES if p.pattern == _NAME_EXEMPT_RULE]
+    assert len(exempt) == 1, "the redactor's one rule that leaves names alone has changed"
+    checked = set(_credential_shapes())
+    assert exempt[0] not in checked
+
+    for pattern in secret_redactor._PROVIDER_KEY_RES:
+        assert pattern in checked or pattern is exempt[0], pattern
+
+    #: Patterns named for a key, a token or a JWT that read more than a name: a block of
+    #: lines, an assignment, any run of letters and dots (decoded before it is masked).
+    not_a_shape = {"_JWT_RE", "_PEM_PRIVATE_KEY_RE", "_PRECEDING_SENSITIVE_KEY_RE"}
+    named = {
+        value
+        for name, value in vars(secret_redactor).items()
+        if isinstance(value, re.Pattern)
+        and re.fullmatch(r"_(?:[A-Z]+_)*(?:KEY|TOKEN|JWT[A-Z_]*|ANCHORED|TWO_SEGMENT)_RE", name)
+        and name not in not_a_shape
+    }
+    assert named, "no credential pattern found by name"
+    missing = [p.pattern for p in named if p not in checked]
+    assert not missing, f"the name check does not apply: {missing}"
+
+
+def test_status_masks_an_id_that_is_a_credential_shape(
+    work: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    token = "dapi" + "0123456789abcdef" * 2
+    contract = _contract()
+    contract["id"] = token
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    main(["status"])
+
+    printed = capfd.readouterr()
+    assert token not in printed.out + printed.err
 
 
 def test_a_name_a_token_pattern_would_rewrite_is_kept_under_an_identity_name() -> None:
