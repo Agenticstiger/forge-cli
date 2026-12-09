@@ -13,6 +13,8 @@ and the places that apply it.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Dict
@@ -402,3 +404,49 @@ def test_the_local_sql_action_gives_the_refusal_of_a_path_as_it_is(tree):
     assert message.startswith("The SQL names the path 'lnk', which resolves outside")
     assert "DuckDB refused it" not in message
     assert "Declare the file" not in message
+
+
+#: Runs of comment dashes that no quote follows. Each is read in a child process with a time
+#: limit, so a scan that does not end fails its test and cannot hold the suite.
+_DASH_RUNS = {
+    "dashes right after a string": "SELECT 'a'" + "-" * 64,
+    "comment dashes after a newline": "SELECT 'a'\n" + "--" * 64,
+    "comment dashes after a comment line": "SELECT 'a' -- c\n" + "--" * 64,
+    "two lines of comment dashes": "SELECT 'a'\n" + "--" * 64 + "\n" + "--" * 64,
+}
+_SCAN_LIMIT_SECONDS = 20
+
+_SCAN_CHILD = """
+import sys
+from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, _sql_literals, confine_sql_paths
+sql = sys.stdin.read()
+print(list(_sql_literals(sql)))
+confine_sql_paths(sql, DuckDBAllowlist.none().with_dirs(sys.argv[1]))
+"""
+
+
+@pytest.mark.parametrize("sql", list(_DASH_RUNS.values()), ids=list(_DASH_RUNS))
+def test_a_long_run_of_comment_dashes_is_read_once(sql, tmp_path):
+    try:
+        child = subprocess.run(
+            [sys.executable, "-c", _SCAN_CHILD, str(tmp_path)],
+            input=sql,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            timeout=_SCAN_LIMIT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"reading {len(sql)} characters of SQL took over {_SCAN_LIMIT_SECONDS}s")
+    assert child.returncode == 0, child.stderr
+    assert child.stdout.strip() == "['a']"
+
+
+def test_a_comment_between_two_strings_ends_at_the_end_of_its_line():
+    # A quote inside a comment is part of the comment, not the start of the next string.
+    assert list(_sql_literals("SELECT 'a'\n-- it's x'\nnext 'z'")) == ["a", "z"]
+    assert list(_sql_literals("SELECT 'a' -- it's\n-- and 'this'\n 'b'")) == ["ab"]
+    # Whitespace, comments and either line ending still join strings.
+    assert list(_sql_literals("SELECT 'a' -- c\r\n  -- d\r\n 'b'")) == ["ab"]
+    assert list(_sql_literals("SELECT 'a'--c\n'b'")) == ["ab"]
+    assert list(_sql_literals("SELECT 'a' -- c")) == ["a"]

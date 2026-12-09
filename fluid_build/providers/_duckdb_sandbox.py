@@ -702,8 +702,10 @@ _BARE_NAME_RE = re.compile(r"(?!\.\.?$)[^/\\*?\[~][^/\\*?\[]*\Z")
 #: What can begin the whitespace between two strings that join (a space, a newline, a comment).
 _SQL_JOIN_START = frozenset(" \t\r\n\f\v-")
 
-#: Whitespace that holds a newline, then the quote that opens the next string.
-_SQL_JOIN_RE = re.compile(r"(?:[ \t\r\f\v]|--[^\n]*)*\n(?:\s|--[^\n]*)*'")
+#: Whitespace that holds a newline, then the quote that opens the next string. A ``--``
+#: comment runs to the end of its line, and each part of the match starts with a character no
+#: other part starts with, so a text matches in one way and one that does not match is read once.
+_SQL_JOIN_RE = re.compile(r"[ \t\r\f\v]*(?:--[^\n]*)?\n(?:\s|--[^\n]*\n)*'")
 
 #: The body of a string whose opening quote was just read, up to its closing quote.
 _STRING_BODY_RE = re.compile(r"([^']*(?:''[^']*)*)'")
