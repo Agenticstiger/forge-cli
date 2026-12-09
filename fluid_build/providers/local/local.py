@@ -1567,6 +1567,12 @@ class LocalProvider(BaseProvider):
         if not dst:
             raise ValueError("copy/materialize action requires 'dst', 'out', or 'path'")
 
+        # Confined as every declared location is, before anything is read or made: the
+        # destination, and a source file, must resolve inside the folders this run may use
+        # (``_mkdir`` below creates the folders of a destination).
+        file_src = None if action.get("source_table") else action.get("src")
+        self._allowlist([file_src] if file_src else [], outputs=[dst])
+
         dst = Path(str(dst))
         _mkdir(dst.parent)
 
