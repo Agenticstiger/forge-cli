@@ -442,7 +442,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the local provider's SQL action, of contract tests and of quality rules that names a file in a
   granted folder is checked with every link followed, whether or not the file exists yet. The
   refusal names the string and the allowed folders, and reads the same whether or not a link's
-  target exists.
+  target exists. The strings read are the single-quoted (`E'...'` included), dollar-quoted and
+  double-quoted literals of the SQL, with the escapes of an `E` string read as PostgreSQL reads
+  them and strings separated by a newline read as one string; a path written with two leading
+  slashes or as `file://localhost/...` is confined like the same path written plainly.
 - **DuckDB 2.x is not supported yet.** forge requires DuckDB below 2.0: the `local` and `profile`
   extras and the verify image take `duckdb>=1.5.0,<2`, and the sandbox refuses 2.x at run time with
   `DuckDB 2.x is not supported yet: install duckdb>=1.5,<2`.
