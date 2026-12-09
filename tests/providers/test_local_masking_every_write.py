@@ -140,8 +140,7 @@ def _all_out_text(root: Path) -> str:
 
 def test_an_expose_named_like_an_input_table_is_checked(tmp_path: Path) -> None:
     # The expose id is the name of the build's input table, so the planner copies the raw table
-    # to its file. (That contract's actions form a cycle, whose order is not fixed: the check
-    # does not depend on it, so the assertions here do not either.)
+    # to its file.
     _product(tmp_path, _named_like_input())
 
     run = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
@@ -217,7 +216,11 @@ def test_a_copied_input_with_a_rule_that_has_no_shape_is_refused_everywhere(
 def test_a_materialize_action_carries_the_masking_of_its_expose() -> None:
     actions = plan_actions(_named_like_input())
     by_id = {a["resource_id"]: a for a in actions if a["op"] == "materialize"}
-    assert by_id["members_raw"]["payload"]["masking"] == [{"column": "email", "strategy": "hash"}]
+    # The expose is named like the build's input table: its action has an id of its own.
+    assert by_id["members_raw__expose"]["payload"]["expose_id"] == "members_raw"
+    assert by_id["members_raw__expose"]["payload"]["masking"] == [
+        {"column": "email", "strategy": "hash"}
+    ]
     assert by_id["members"]["payload"]["masking"] == [{"column": "email", "strategy": "hash"}]
 
 

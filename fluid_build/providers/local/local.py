@@ -1858,7 +1858,7 @@ class LocalProvider(BaseProvider):
         is found, and an action whose rules differ from the contract's is refused (returned
         as a :class:`LocalMasking` with a ``problem``).
         """
-        found = by_id.get(str(flat.get("resource_id")))
+        found = by_id.get(str(flat.get("expose_id") or flat.get("resource_id")))
         if found is None:
             key = self._real(dst)
             found = by_path.get(key) if key is not None else None
@@ -1883,7 +1883,9 @@ class LocalProvider(BaseProvider):
             return found
         if carried:
             return {
-                "exposeId": str(flat.get("resource_id") or Path(str(dst)).stem),
+                "exposeId": str(
+                    flat.get("expose_id") or flat.get("resource_id") or Path(str(dst)).stem
+                ),
                 "binding": {"platform": "local"},
                 "policy": {"privacy": {"masking": copy.deepcopy(declared)}},
             }
