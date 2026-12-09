@@ -484,6 +484,12 @@ def _motion_of(node: Any, expose: str, moved: Mapping[Tuple[str, str], Tuple[str
         if count is not None or (date is not None and (date[0] != SHIFT or node.unit != "day")):
             raise _NotPlain
         return date
+    if isinstance(node, n.DateOf):
+        # A shift moves a timestamp by whole days and keeps its time, so its date moves alike.
+        found = motion(node.arg)
+        if found is not None and found[0] != SHIFT:
+            raise _NotPlain
+        return found
     if isinstance(node, n.DateDiff):
         first, second = motion(node.from_), motion(node.to)
         if first != second:
