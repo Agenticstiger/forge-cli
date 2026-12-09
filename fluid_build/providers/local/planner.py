@@ -37,6 +37,15 @@ except ImportError:
     _HAS_SDK_CONTRACT = False
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build.providers.local.iceberg_publish import (
+    PUBLISH_OP,
+    IcebergPublishError,
+    landing_file,
+    local_refusals,
+    publish_target,
+    publish_variables,
+    run_identity,
+)
 from fluid_build.util.binding_paths import (
     asks_local_provider_for_iceberg,
     local_iceberg_why_and_fix,
@@ -65,7 +74,8 @@ class LocalPlanError(FluidUserError):
     SQL). Both used to end in a placeholder file (``id,value / 1,materialized``,
     ``SELECT 1 AS demo_col``) and "Data product deployed successfully".
     ``local_iceberg_unsupported`` is an expose bound to platform local with an
-    Iceberg format: this engine would write a plain file and no table.
+    Iceberg format that cannot be published: the engine would write a plain file
+    and no table.
 
     The stages of a ``pattern: multi-stage`` build add ``build_stage_cycle``,
     ``build_stage_unknown_dependency``, ``build_stage_has_no_sql``,
@@ -358,6 +368,7 @@ def plan_actions(
     logger: Optional[logging.Logger] = None,
     *,
     mode: Optional[str] = None,
+    identity_contract: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Generate local execution plan from FLUID contract.
@@ -367,6 +378,9 @@ def plan_actions(
     2. execute_sql - Run build transformations
     3. materialize - Write exposes[] outputs
     4. validate_schema - Check schemas match expectations
+
+    Then one iceberg_publish per Iceberg expose, which replaces the rows of its
+    table with the Parquet file the materialize action wrote.
 
     The optional ``mode`` argument carries the apply-time mode
     (``replace`` / ``replace-and-build``). When destructive, SQL build
@@ -381,6 +395,8 @@ def plan_actions(
         region: Region (for consistency with cloud providers)
         logger: Optional logger instance
         mode: apply-time mode for destructive-vs-additive routing
+        identity_contract: the contract as written, hashed into a publish's
+            identity (``contract`` may carry anchored paths); default ``contract``
 
     Returns:
         List of action dictionaries ready for apply()
@@ -400,11 +416,12 @@ def plan_actions(
         contract_id = contract.get("id", "unknown")
     log.info(f"Planning local actions for contract: {contract_id}")
 
-    # An Iceberg table lives in a catalog, which this engine does not write: the materialize
-    # below would put a plain file where the contract names a table. Refuse before planning.
-    iceberg = local_iceberg_exposes(contract)
-    if iceberg:
-        raise local_iceberg_plan_error(iceberg)
+    # An Iceberg table lives in a catalog. One the writer cannot publish is refused before
+    # planning: the materialize below would put a plain file where the contract names a table.
+    refused = local_iceberg_refused(contract)
+    if refused:
+        raise local_iceberg_plan_error(refused)
+    publishable = {str(get_expose_id(e)): (e, b) for _, e, b in _local_iceberg_writes(contract)}
 
     # ==================== 1. Load Data Actions ====================
     # Import all consumes[] files into DuckDB tables
@@ -757,6 +774,9 @@ def plan_actions(
 
         # Infer format
         fmt = _infer_format(out_path, _ei["_format"])
+        if str(expose_id) in publishable:  # the file the writer publishes
+            out_path = landing_file(publishable[str(expose_id)][0])
+            fmt = "parquet"
 
         actions.append(
             {
@@ -805,6 +825,24 @@ def plan_actions(
         normalized_deps[res_id] = {table_to_resource.get(d, d) for d in deps}
 
     sorted_actions = _topological_sort(actions, normalized_deps, log)
+
+    # After everything that writes a file: each publish reads one of them.
+    landed_files = {
+        str(a["resource_id"]): a["payload"]["path"]
+        for a in sorted_actions
+        if a.get("op") == "materialize"
+    }
+    for expose_id, (expose, build) in publishable.items():
+        if expose_id in landed_files:
+            sorted_actions.append(
+                publish_action(
+                    expose,
+                    landed_files[expose_id],
+                    contract=identity_contract if identity_contract is not None else contract,
+                    build=build,
+                    create_only=(mode or "").lower() == "create-only",
+                )
+            )
 
     log.info(f"Generated {len(sorted_actions)} actions for contract {contract_id}")
 
@@ -1188,8 +1226,9 @@ def _declares_sql(build: Mapping[str, Any]) -> bool:
 
 
 def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mapping[str, Any]]]:
-    """``(position, expose)`` of each expose this provider would write as a plain file
-    although it asks for Iceberg, in the contract's order.
+    """``(position, expose)`` of each expose this provider writes that asks for Iceberg,
+    in the contract's order: published by the writer, or refused
+    (:func:`local_iceberg_refused`).
 
     An expose is this provider's when a build the local planner runs writes it
     (``builds[].outputs``, or the contract's one expose): not an acquisition
@@ -1199,8 +1238,22 @@ def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mappin
     to land Iceberg on platform local), and one with SQL or stages to run. An
     expose no build writes is nothing this provider writes, so it is not listed.
     """
+    return [(position, expose) for position, expose, _build in _local_iceberg_writes(contract)]
+
+
+def local_iceberg_refused(contract: Mapping[str, Any]) -> List[Tuple[int, Mapping[str, Any]]]:
+    """Those of :func:`local_iceberg_exposes` the local writer refuses (``local_refusals``)."""
+    writes = local_iceberg_exposes(contract)
+    return [writes[index] for index, _problem in local_refusals([e for _, e in writes])]
+
+
+def _local_iceberg_writes(
+    contract: Mapping[str, Any],
+) -> List[Tuple[int, Mapping[str, Any], Mapping[str, Any]]]:
+    """``(position, expose, build)`` for :func:`local_iceberg_exposes`; ``build`` is the
+    last that writes the expose, as for the table it is materialized from."""
     exposes = [e for e in contract.get("exposes") or []]
-    found: List[Tuple[int, Mapping[str, Any]]] = []
+    found: Dict[int, Tuple[int, Mapping[str, Any], Mapping[str, Any]]] = {}
     for build in get_builds(contract):
         if not isinstance(build, Mapping):
             continue
@@ -1220,17 +1273,16 @@ def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mappin
             if not asks_local_provider_for_iceberg(expose.get("binding")):
                 continue
             position = next((i for i, e in enumerate(exposes) if e is expose), -1)
-            if not any(expose is seen for _, seen in found):
-                found.append((position, expose))
-    found.sort(key=lambda item: item[0])
-    return found
+            found[id(expose)] = (position, expose, build)
+    return sorted(found.values(), key=lambda item: item[0])
 
 
 def local_iceberg_plan_error(found: Sequence[Tuple[int, Mapping[str, Any]]]) -> LocalPlanError:
-    """The refusal for what :func:`local_iceberg_exposes` found: names each expose and the binding."""
+    """The refusal for what :func:`local_iceberg_refused` found, naming each expose."""
     names = ", ".join(repr(str(get_expose_id(e))) for _, e in found)
     binding = found[0][1].get("binding") or {}
-    why, fix = local_iceberg_why_and_fix(binding)
+    refused = local_refusals([e for _, e in found])
+    why, fix = refused[0][1] if refused else local_iceberg_why_and_fix(binding)
     fmt = str(binding.get("format") or "").strip()
     return LocalPlanError(
         code="local_iceberg_unsupported",
@@ -1240,6 +1292,52 @@ def local_iceberg_plan_error(found: Sequence[Tuple[int, Mapping[str, Any]]]) -> 
         doc=doc_url(),
         extras={"exposeIds": [str(get_expose_id(e)) for _, e in found]},
     )
+
+
+def publish_action(
+    expose: Mapping[str, Any],
+    source: str,
+    *,
+    contract: Mapping[str, Any],
+    build: Mapping[str, Any],
+    create_only: bool = False,
+) -> Dict[str, Any]:
+    """The action that publishes ``source``, the file landed for ``expose``, into its table.
+
+    It carries no run id, so a plan reads the same on every run: the id is added
+    when the publish runs.
+
+    Raises:
+        LocalPlanError: ``local_iceberg_unsupported``, a ``{{ env.NAME }}`` of the
+            binding has no value, or its value is no name the writer accepts.
+    """
+    expose_id = str(get_expose_id(expose))
+    try:
+        target = publish_target(expose)
+    except IcebergPublishError as exc:
+        raise LocalPlanError(
+            code="local_iceberg_unsupported",
+            what=f"expose {expose_id!r}: its Iceberg table cannot be named",
+            why=exc.why,
+            fix=exc.fix,
+            doc=doc_url(),
+            extras={"exposeIds": [expose_id]},
+        ) from None
+    return {
+        "op": PUBLISH_OP,
+        "resource_type": "iceberg_table",
+        "resource_id": f"{expose_id}__iceberg",
+        "depends_on": [expose_id],
+        "payload": {
+            "source": source,
+            "target": target.to_fields(),
+            "identity": run_identity(contract, build, with_run_id=False),
+            "variables": publish_variables(expose, contract),
+            "create_only": create_only,
+            "product_id": contract.get("id"),
+            "build_id": build.get("id"),
+        },
+    }
 
 
 def _determine_source_table(
@@ -1407,6 +1505,12 @@ def validate_plan(
                 errors.append(f"{res_id}: materialize missing output path")
             if not source and not payload.get("landed_by"):
                 errors.append(f"{res_id}: materialize missing source_table")
+
+        elif op == PUBLISH_OP:
+            if not payload.get("source"):
+                errors.append(f"{res_id}: iceberg_publish missing its source file")
+            if not isinstance(payload.get("target"), Mapping):
+                errors.append(f"{res_id}: iceberg_publish missing its target table")
 
     is_valid = len(errors) == 0
 

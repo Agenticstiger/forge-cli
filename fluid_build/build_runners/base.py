@@ -964,7 +964,12 @@ def _bind_embedded_sql_io(actions: List[Dict[str, Any]], io: Any) -> None:
 
 
 def _local_sql_actions(
-    provider: Any, contract: Dict[str, Any], build: Dict[str, Any], io: Any
+    provider: Any,
+    contract: Dict[str, Any],
+    build: Dict[str, Any],
+    io: Any,
+    *,
+    as_written: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """``(mini_contract, actions)`` the local provider runs for this one build.
 
@@ -974,7 +979,8 @@ def _local_sql_actions(
     input; only the lineage-only entries (the SQL reads no relation of their
     name) reach the provider, which warns about them as it always did
     (``local_consumes_not_bound``). Its SQL action is bound to the resolved
-    views and the landing.
+    views and the landing. A publish action takes its identity from the whole
+    contract ``as_written`` (default ``contract``), as the planner's does.
     """
     consumes = (
         [c.as_consume() for c in io.lineage_only]
@@ -990,7 +996,30 @@ def _local_sql_actions(
     actions = provider._derive_actions_from_contract(mini_contract, prevalidated=True)
     if io is not None:
         _bind_embedded_sql_io(actions, io)
+    _identify_publishes(actions, as_written or contract, build)
     return mini_contract, actions
+
+
+def _identify_publishes(
+    actions: List[Dict[str, Any]], contract: Dict[str, Any], build: Dict[str, Any]
+) -> None:
+    """Stamp each publish from the whole contract as written, not the one-build mini
+    contract: its identity, and the variables that would reach it (the build the mini
+    contract holds is rendered)."""
+    from fluid_build.providers.local.iceberg_publish import (
+        PUBLISH_OP,
+        publish_variables,
+        run_identity,
+    )
+
+    exposes = {e.get("exposeId"): e for e in contract.get("exposes") or []}
+    for action in actions:
+        if action.get("op") == PUBLISH_OP:
+            expose_id = action["payload"]["target"]["expose_id"]
+            action["payload"]["identity"] = run_identity(contract, build, with_run_id=False)
+            action["payload"]["variables"] = publish_variables(
+                exposes.get(expose_id) or {}, contract
+            )
 
 
 def _plan_duckdb_io(
@@ -1073,8 +1102,13 @@ def _execute_embedded_sql_build(
     dry_run: bool = False,
     *,
     env: Optional[str] = None,
+    as_written: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Execute an embedded-SQL build on the runtime platform it declares.
+
+    ``as_written`` is the contract before any ``{{ env.* }}`` resolution, when
+    ``contract`` is a plan's, already preloaded: an Iceberg publish is judged by
+    the variables as they are written.
 
     Embedded-SQL builds (``engine: sql`` / ``pattern: embedded-logic`` +
     ``properties.sql``) carry their transformation inline and do not ship a
@@ -1190,7 +1224,8 @@ def _execute_embedded_sql_build(
             LOG.exception("embedded_sql_build_error build_id=%s", build_id)
             return 1
 
-    return _run_local_sql(build, contract, contract_dir, io)
+    written = unresolved_contract if as_written is None else as_written
+    return _run_local_sql(build, contract, contract_dir, io, as_written=written)
 
 
 def _plan_local_sql(
@@ -1234,7 +1269,12 @@ def _plan_local_sql(
 
 
 def _run_local_sql(
-    build: Dict[str, Any], contract: Dict[str, Any], contract_dir: Path, io: Any
+    build: Dict[str, Any],
+    contract: Dict[str, Any],
+    contract_dir: Path,
+    io: Any,
+    *,
+    as_written: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Run the build on the local provider's DuckDB; 0 on success, 1 on failure.
 
@@ -1263,7 +1303,9 @@ def _run_local_sql(
         # runners write and ``fluid verify`` reads (it used to land under
         # whatever directory ``fluid apply`` was launched from).
         provider = LocalProvider(project="local", region="local", anchor_dir=contract_dir)
-        mini_contract, actions = _local_sql_actions(provider, contract, build, io)
+        mini_contract, actions = _local_sql_actions(
+            provider, contract, build, io, as_written=as_written
+        )
         t0 = time.time()
         result = provider.apply(actions=actions, plan={"contract": mini_contract})
         elapsed = round(time.time() - t0, 2)
@@ -1287,8 +1329,12 @@ def _run_local_sql(
             outcome["error"] = f"{failed} action(s) failed"
             return 1
     except Exception as exc:
-        cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_redacted(exc)}")
-        LOG.exception("embedded_sql_build_error build_id=%s", build_id)
+        if getattr(exc, "code", None) == "local_iceberg_unsupported":
+            _print_typed_error(exc)  # why and how to fix, as the default apply prints it
+            LOG.error("embedded_sql_io_refused build_id=%s code=%s", build_id, exc.code)
+        else:
+            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_redacted(exc)}")
+            LOG.exception("embedded_sql_build_error build_id=%s", build_id)
         outcome["error"] = _redacted(exc)
         return 1
     finally:
@@ -1837,6 +1883,7 @@ def run_builds_from_args(
                 contract_path.parent,
                 dry_run=args.dry_run,
                 env=run_env,
+                as_written=contract_as_written,
             )
         elif is_dbt_build(build):
             project_dir = resolve_dbt_project_path(contract_path, build)

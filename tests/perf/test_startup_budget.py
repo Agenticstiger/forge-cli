@@ -122,6 +122,9 @@ FORBIDDEN_ON_HELP = (
     "litellm",
     "requests",
     "google.protobuf",
+    # The local Iceberg writer: PyIceberg loads only when a publish runs (PyArrow,
+    # which it brings, is in HEAVY_NUMERICAL below).
+    "pyiceberg",
     # Gone with the lazy core commands: the forge data-model registration and
     # the copilot schemas were what pulled it onto the --help path.
     "pydantic",
