@@ -1153,7 +1153,7 @@ class ContractValidator:
             return
 
         if results is not None:
-            self._record_result_outcomes(expose_id, rules, results)
+            self._record_result_outcomes(expose_id, rules, results, path_prefix)
             return
 
         by_rule: Dict[str, Any] = {}
@@ -1214,7 +1214,11 @@ class ContractValidator:
             self.report.record_check(outcome)
 
     def _record_result_outcomes(
-        self, expose_id: str, rules: List[Dict[str, Any]], results: List[Any]
+        self,
+        expose_id: str,
+        rules: List[Dict[str, Any]],
+        results: List[Any],
+        path_prefix: str = "",
     ) -> None:
         """One :class:`CheckOutcome` per rule from the provider's full results, so a
         passing rule carries what was measured too."""
@@ -1229,6 +1233,15 @@ class ContractValidator:
                 continue
             queue = queues.get(rule["id"])
             if not queue:
+                # A provider that answered for fewer rules than it was given: this one is
+                # listed as not executed, never left out.
+                self._record_not_executed(
+                    expose_id,
+                    rule,
+                    f"Rule '{rule['id']}' was not executed: the provider returned no result "
+                    "for it.",
+                    path_prefix,
+                )
                 continue
             result = queue.pop(0)
             self.report.record_check(

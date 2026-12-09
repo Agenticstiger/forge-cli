@@ -274,3 +274,31 @@ def test_each_failing_rule_is_counted_once_in_junit_the_checks_and_the_results_r
     # the one structural roll-up row of the category must not repeat a failure a rule carries
     assert not any(r["rule_type"] == "structure" and r["rule_id"] == "quality" for r in rows)
     assert sum(1 for c in report.checks if not c.passed) == len(failed)
+
+
+def test_a_rule_the_provider_returned_no_result_for_is_listed_not_executed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.cli.contract_validation import ContractValidator as V
+    from fluid_build.providers.local_validation import LocalValidationProvider as P
+
+    original = P.run_quality_results
+
+    def fewer(self: Any, spec: Any, rules: Any) -> Any:
+        got = original(self, spec, rules)
+        return [r for r in got if r.rule_id != "bloom_is_date_of_planting"]
+
+    monkeypatch.setattr(P, "run_quality_results", fewer)
+    from tests.cli.test_fluid_test_declared_rules import (
+        DATE_OF_TS,
+        ROWS_OK,
+        _contract,
+        _write_beds,
+    )
+
+    _write_beds(tmp_path / "beds.parquet", ROWS_OK)
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(_contract(quality=[DATE_OF_TS])), encoding="utf-8")
+    report = V(path, use_cache=False, track_history=False).validate()
+    check = next(c for c in report.checks if c.rule_id == "bloom_is_date_of_planting")
+    assert check.passed is False and check.actual == "not executed"

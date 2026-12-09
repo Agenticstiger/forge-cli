@@ -71,6 +71,7 @@ DUCKDB_MEMORY_LIMIT = "2GB"
 #: sqlglot token types of ``~``, ``~*`` and ``SIMILAR TO`` (an identifier or a string that merely
 #: spells one is not an operator).
 _PATTERN_TOKENS = frozenset({"TILDE", "IRLIKE", "SIMILAR_TO"})
+_INTERVAL_TEXT = re.compile(r"^\s*\d+(\.\d+)?(\s+[A-Za-z]+)?\s*$")
 
 
 class ExpressionRefused(ValueError):
@@ -190,9 +191,9 @@ def _extra_classes(dialect: str) -> Tuple[type, ...]:
 
 #: Calls sqlglot leaves unparsed on an engine that are still pure built-ins there.
 _ANONYMOUS_BUILTINS: Dict[str, frozenset] = {
-    "duckdb": frozenset({"strlen", "regexp_matches", "len"}),
+    "duckdb": frozenset({"regexp_matches", "len"}),
     "bigquery": frozenset({"char_length", "character_length"}),
-    "databricks": frozenset({"char_length", "character_length", "isnull", "isnotnull"}),
+    "databricks": frozenset({"char_length", "character_length"}),
 }
 
 
@@ -206,6 +207,8 @@ def _refused_nodes() -> Tuple[Tuple[type, str], ...]:
         (exp.Subquery, "a subquery"),
         (exp.Select, "a query"),
         (exp.Star, "a star"),
+        (exp.PositionalColumn, "a positional column"),
+        (exp.Pseudocolumn, "a pseudo column"),
         (exp.Dot, "a qualified name"),
         (exp.Lambda, "a lambda"),
         (exp.Command, "a command"),
@@ -369,6 +372,19 @@ def guard_expression(
                     "Cast to a plain type: INT, BIGINT, DECIMAL(p, s), DOUBLE, VARCHAR, BOOLEAN, "
                     "DATE, TIMESTAMP",
                 )
+
+    # An INTERVAL literal is a whole number with an optional unit: sqlglot reads a longer text
+    # into a plain interval, which would run something the author did not write.
+    for before, after in zip(tokens, tokens[1:], strict=False):
+        if (
+            before.token_type.name == "INTERVAL"
+            and after.token_type.name == "STRING"
+            and not _INTERVAL_TEXT.match(after.text)
+        ):
+            raise _refuse(
+                "the expression holds an INTERVAL literal that is not a number with a unit",
+                "Write the interval as INTERVAL 30 DAY or INTERVAL '30' DAY",
+            )
 
     at = "the expression"
     try:

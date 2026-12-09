@@ -48,13 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Upgrade note:** a reference that read "not executed" only because of a stream face now runs.
   Unity Catalog foreign keys still find the parent by the product's id, so the three-part form is
   not read there.
-
 - A `quality[]` expression that uses `~`, `!~` or `SIMILAR TO` is refused: the engines read those
   as a full or a partial match and the printed SQL could not keep the author's meaning. On
   Databricks an expression holding `${...}` is refused too (the warehouse replaces it before
   parsing), and every column name is printed quoted, so a column called `user` is never read as a
   function. Invariants on local DuckDB read only files inside the contract's directory or its
-  workspace; a file outside has no view and its rules read "not executed".
+  workspace; a file outside has no view and its rules read "not executed". Casts name only plain
+  types (whole-number sizes), units come from a closed list, an interval is a number with a unit,
+  and DuckDB's positional `#n` column is refused.
+  **Upgrade note:** an expression that used `~` or `SIMILAR TO` (write `regexp_matches(...)`,
+  `REGEXP_CONTAINS(...)` or `RLIKE`), a cast to a quoted or unusual type, or a file outside the
+  contract's directory now reads "not executed" at its severity until it is rewritten.
 - `data_rules.judge_rules` takes two opt-in keywords, `table_of` (maps an expose to a table reference
   the caller has already quoted) and `skip_on_error` (an engine error on one rule skips it and the
   next rule runs). Without them it behaves as before. Two skip codes appear only when a caller opts
@@ -63,8 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `fluid validate` adds one note per `contract.quality[]` rule saying where `fluid test` runs it,
+- `fluid validate` adds one note per `contract.quality[]` rule (event `contract_quality_expression`) saying where `fluid test` runs it,
   and a warning (not a note) when an error-severity rule can never run on its platform.
+  **Upgrade note:** `fluid validate --strict` now fails for a Snowflake, AWS or other contract with an
+  error-severity `quality[]` rule, and for a reference `fluid test` cannot resolve in the workspace.
+  The `fluid test` quality row reads "N rule(s) not passed or not executed" instead of "passed"
+  when a rule did not run.
 - `fluid test --engine soda` lists every `quality[]` expression and every invariant as not checked,
   and exits non-zero, as it does for a dq rule with no SodaCL form.
 - `fluid test --help` says which engine reads which rules.
