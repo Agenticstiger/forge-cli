@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     operator can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env`
     cannot set. A link another process creates after the connection opened is not looked for.
 
+- **A build's SQL writes no file of its own.** The SQL of a local build, of a contract test and of
+  a quality rule is read as statements before any runs, and a statement that writes a file or a
+  database (`COPY ... TO`, `EXPORT DATABASE`, `COPY FROM DATABASE`, an `ATTACH` that is not
+  read-only or of memory) is refused with the fix, whether or not the build writes a masked
+  expose. Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the
+  unmasked rows next to the masked expose.
+  - **Upgrade note.** A build that wrote a file with `COPY ... TO` now fails: let the expose's
+    binding say where the rows land. `COPY ... FROM` a file, an `ATTACH` with `READ_ONLY` and plain
+    queries run as before.
+
 ### Changed
 
 - **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the

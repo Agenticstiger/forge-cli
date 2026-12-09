@@ -1005,8 +1005,85 @@ _CONNECTION_ALLOWLISTS: "weakref.WeakKeyDictionary[Any, DuckDBAllowlist]" = (
 )
 
 
+def _writing_statement_refusal(what: str) -> DuckDBSandboxError:
+    return _sandbox_error(
+        what=f"The SQL holds {what}, which writes a file or database of its own",
+        why="A build writes only the files the provider writes and checks.",
+        fix=(
+            "Remove the statement: read files with read_csv or read_parquet in a SELECT, and "
+            "let the expose's binding say where the rows land."
+        ),
+    )
+
+
+def _attach_is_harmless(query: str) -> bool:
+    """Whether the ``ATTACH`` in ``query`` is of memory or opens a database read-only.
+
+    False when it cannot be read as one: a statement that cannot be understood is refused.
+    """
+    from sqlglot import exp, parse_one  # lazy: nothing else here needs the parser
+
+    try:
+        tree = parse_one(query, read="duckdb")
+    except Exception:  # noqa: BLE001 - sqlglot raises its own errors for text it cannot read
+        return False
+    if not isinstance(tree, exp.Attach):
+        return False
+    target = tree.this.this if isinstance(tree.this, exp.Alias) else tree.this
+    if isinstance(target, exp.Literal) and target.name == ":memory:":
+        return True
+    for option in tree.args.get("expressions") or []:
+        if str(option.name).upper() != "READ_ONLY":
+            continue
+        value = option.args.get("expression")
+        return value is None or value.sql().upper() in ("TRUE", "1")
+    return False
+
+
+def _copy_only_reads(query: str) -> bool:
+    """Whether the ``COPY`` in ``query`` reads a file into a table (``COPY t FROM 'f'``).
+
+    False for ``COPY ... TO`` and for anything that cannot be read as a ``COPY`` here.
+    """
+    from sqlglot import exp, parse_one  # lazy: nothing else here needs the parser
+
+    try:
+        tree = parse_one(query, read="duckdb")
+    except Exception:  # noqa: BLE001 - sqlglot raises its own errors for text it cannot read
+        return False
+    return isinstance(tree, exp.Copy) and tree.args.get("kind") is True
+
+
+def _refuse_file_writing_statements(con: Any, sql: str) -> None:
+    """Raise for ``sql`` that holds a statement that writes a file or a database of its own.
+
+    Every statement is read before any runs, by the connection's own parser: ``COPY ... TO``,
+    ``EXPORT DATABASE``, ``COPY FROM DATABASE`` and an ``ATTACH`` that is neither of memory
+    nor read-only are refused, so a build writes only what the provider writes and checks.
+    Reading statements, ``COPY ... FROM`` and a read-only ``ATTACH`` run as before. SQL that
+    does not parse is left to the run, which refuses it before any statement runs.
+    """
+    try:
+        statements = con.extract_statements(sql)
+    except Exception:  # noqa: BLE001 - the run raises DuckDB's own parser error for it
+        return
+    for statement in statements:
+        kind = statement.type.name
+        if kind == "EXPORT":
+            raise _writing_statement_refusal("an EXPORT DATABASE statement")
+        if kind == "COPY_DATABASE" or (
+            kind == "PRAGMA" and statement.query.lstrip()[:4].upper() == "COPY"
+        ):
+            raise _writing_statement_refusal("a COPY FROM DATABASE statement")
+        if kind == "COPY" and not _copy_only_reads(statement.query):
+            raise _writing_statement_refusal("a COPY ... TO statement")
+        if kind == "ATTACH" and not _attach_is_harmless(statement.query):
+            raise _writing_statement_refusal("an ATTACH statement that is not read-only")
+
+
 def confine_connection_sql(con: Any, sql: str) -> None:
-    """:func:`confine_sql_paths` for ``sql`` about to run on ``con``, a connection from here.
+    """:func:`confine_sql_paths` and the check for statements that write, for ``sql`` about to
+    run on ``con``, a connection from here.
 
     The one call every place that runs contract SQL makes first. A connection this module did
     not open (a test double, say) has no allowlist to check against and is let through.
@@ -1017,6 +1094,7 @@ def confine_connection_sql(con: Any, sql: str) -> None:
         return
     if allow is not None:
         confine_sql_paths(sql, allow)
+        _refuse_file_writing_statements(con, sql)
 
 
 def copy_tmp_path(path: PathLike) -> str:

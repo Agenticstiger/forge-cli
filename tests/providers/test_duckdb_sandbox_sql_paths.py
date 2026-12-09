@@ -56,6 +56,9 @@ def _links_made_after_the_connection_opened(monkeypatch: pytest.MonkeyPatch) -> 
     from fluid_build.providers import _duckdb_sandbox
 
     monkeypatch.setattr(_duckdb_sandbox, "_refuse_escaping_links", lambda allow: None)
+    # They write with COPY to see where a path leads; the check for statements that write
+    # has its own file, ``test_duckdb_sandbox_statements.py``.
+    monkeypatch.setattr(_duckdb_sandbox, "_refuse_file_writing_statements", lambda con, sql: None)
 
 
 def _slug(name: str) -> str:
