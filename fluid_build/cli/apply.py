@@ -283,7 +283,11 @@ def _run_apply_hooks_for_source(
 
 
 def _gate_contract_for_apply(
-    contract: Dict[str, Any], logger: logging.Logger, *, local_iceberg: bool = True
+    contract: Dict[str, Any],
+    logger: logging.Logger,
+    *,
+    local_iceberg: bool = True,
+    local_masking: bool = True,
 ) -> None:
     """Reject pre-0.7 + schema-invalid contracts before any DDL.
 
@@ -300,7 +304,13 @@ def _gate_contract_for_apply(
     """
     from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
 
-    _gate_contract_for_plan_or_apply(contract, logger, command="apply", local_iceberg=local_iceberg)
+    _gate_contract_for_plan_or_apply(
+        contract,
+        logger,
+        command="apply",
+        local_iceberg=local_iceberg,
+        local_masking=local_masking,
+    )
 
 
 def _gate_build_ids_for_apply(contract: Dict[str, Any]) -> None:
@@ -2907,7 +2917,11 @@ def run(args, logger: logging.Logger) -> int:
     # the runner's order: on the OpenTofu engine the runner would only refuse
     # either after ``tofu apply``.
     try:
-        _gate_contract_for_apply(source_contract, logger)
+        # A build mode's runner refuses a masked SQL build in its own words, so the check of
+        # the files the default apply writes is left to the modes that write them.
+        _gate_contract_for_apply(
+            source_contract, logger, local_masking=not needs_build(resolved_mode)
+        )
         if needs_build(resolved_mode):
             _gate_build_ids_for_apply(source_contract)
             _gate_selected_build_for_apply(source_contract, resolved_build_id)

@@ -421,6 +421,7 @@ def run(args, logger: logging.Logger) -> int:
         # non-zero exit, no plan.json written.
         _gate_contract_for_plan_or_apply(contract, logger, command="plan")
         _warn_unusable_build_ids(contract)
+        _warn_local_masking(contract)
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
@@ -1057,13 +1058,16 @@ def _gate_contract_for_plan_or_apply(
     *,
     command: str,
     local_iceberg: bool = True,
+    local_masking: bool = True,
 ) -> None:
     """Reject pre-0.7 + schema-invalid contracts before plan/apply.
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
     or DDL (a third, for ``plan`` and ``apply``, refuses an Iceberg table the
     local provider cannot publish; ``local_iceberg=False`` skips
-    it for an apply mode that writes nothing, ``reconcile`` and ``maintain``):
+    it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
+    ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
+    check, for a build mode, whose runner refuses a masked SQL build in its own words):
 
     1. **Pre-0.7 rejection.** Shares ``validate.py::_reject_pre_07_contract``
        so a 0.4.x / 0.5.x / 0.6.x contract is rejected here exactly as
@@ -1144,6 +1148,8 @@ def _gate_contract_for_plan_or_apply(
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
     if local_iceberg and command in ("plan", "apply"):
         _refuse_local_iceberg(contract)
+        if local_masking:
+            _refuse_local_masking(contract)
 
 
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
@@ -1159,6 +1165,38 @@ def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
             "local_iceberg_unsupported",
             {"error": f"{exc.what}. {exc.why}", "hint": exc.fix},
         )
+
+
+def _refuse_local_masking(contract: Dict[str, Any]) -> None:
+    """Refuse a masking rule on an expose the local provider writes and cannot check.
+
+    A rule with a value shape is checked when the apply writes the file, so it is no
+    refusal here (:func:`_warn_local_masking` says so); one with none (a distortion,
+    ``k_anonymity``) is refused, as the apply always refuses it.
+    """
+    # Function-local: the local planner is off the ``fluid --help`` cold path.
+    from fluid_build.providers.local.planner import local_masking_plan_error, local_masking_refused
+
+    found = local_masking_refused(contract)
+    if found:
+        exc = local_masking_plan_error(found)
+        raise CLIError(
+            1,
+            "local_masking_unapplied",
+            {"error": f"{exc.what}. {exc.why}", "hint": exc.fix},
+        )
+
+
+def _warn_local_masking(contract: Dict[str, Any]) -> None:
+    """Print what the local apply will check of each masked column a SQL build writes.
+
+    Printed as :func:`_warn_unusable_build_ids` is, not logged: a ``warn()`` event would
+    print the same text again as a JSON line.
+    """
+    from fluid_build.providers.local.planner import local_masking_warnings
+
+    for message in local_masking_warnings(contract):
+        cprint_literal(f"\n⚠️  {message}", highlight=False, soft_wrap=True)
 
 
 def _alert_route_errors(contract: Dict[str, Any], result: Any) -> List[str]:

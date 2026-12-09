@@ -85,6 +85,7 @@ def validate_iceberg_bindings(
     _check_volume_collisions(contract, errors)
     _check_gcp(contract, errors, warnings)
     _check_local(contract, errors)
+    _check_local_masking(contract, errors, warnings)
     return errors, warnings
 
 
@@ -113,6 +114,24 @@ def _check_local(contract: Mapping[str, Any], errors: List[str]) -> None:
             f"{str(binding.get('format') or '').strip()} (expose {str(get_expose_id(expose))!r}). "
             f"{why} {fix}"
         )
+
+
+def _check_local_masking(
+    contract: Mapping[str, Any], errors: List[str], warnings: List[str]
+) -> None:
+    """``policy.privacy.masking`` on an expose a SQL build writes on the local provider.
+
+    The default ``fluid apply`` writes such a build's output as the SQL returns it and
+    checks each masked column against the shape its strategy produces
+    (``planner.local_masking``). A strategy with no value shape (a distortion,
+    ``k_anonymity``) cannot be checked, so it is an error; any other is a warning that
+    says what the apply will check, because only the data can show whether the SQL
+    treats the column. An acquisition build on DuckDB masks at landing and is not listed.
+    """
+    from fluid_build.providers.local.planner import local_masking_errors, local_masking_warnings
+
+    errors.extend(local_masking_errors(contract))
+    warnings.extend(local_masking_warnings(contract))
 
 
 def _check_catalog_kinds(contract: Mapping[str, Any], errors: List[str]) -> None:

@@ -230,8 +230,8 @@ def _swap_after_gate(src: str, replacement: Dict[str, Any], form: str) -> Any:
 
     real = apply_cli._gate_contract_for_apply
 
-    def _gate_then_swap(contract: Dict[str, Any], logger: logging.Logger) -> None:
-        real(contract, logger)
+    def _gate_then_swap(contract: Dict[str, Any], logger: logging.Logger, **options: Any) -> None:
+        real(contract, logger, **options)
         _source(form, replacement)
 
     return mock.patch("fluid_build.cli.apply._gate_contract_for_apply", new=_gate_then_swap)
