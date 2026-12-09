@@ -81,7 +81,7 @@ _FIXES = {
 }
 _GRAMMAR_FIX = (
     "write the rule in FLUID SQL/1 (RFC-data-rules.md section 2), or keep it in "
-    "contract.quality[], where SQL outside the subset belongs"
+    "contract.quality[], where SQL outside the subset can go (the simulator reads FLUID SQL/1 only)"
 )
 
 Node = Tuple[str, str]  # (exposeId, column)

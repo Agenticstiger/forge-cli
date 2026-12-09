@@ -116,6 +116,12 @@ def test_only_one_argument_is_taken(text: str) -> None:
     assert _refusal(text).reason == "syntax"
 
 
+@pytest.mark.parametrize("text", ["DATE(ts ts)", "DATE(ts = ntz)", "DATE(ts"])
+def test_the_zone_hint_belongs_to_a_second_argument_only(text: str) -> None:
+    assert "zone" not in _refusal(text).detail
+    assert "a zone argument is FLUID SQL/2" in _refusal("DATE(ts, ntz)").detail
+
+
 def test_an_in_list_still_holds_literals_only() -> None:
     error = _refusal("day IN (DATE(ts))", fs.PREDICATE)
     assert error.reason == "syntax" and "IN list holds literals only" in error.detail

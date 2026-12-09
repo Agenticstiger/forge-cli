@@ -440,7 +440,8 @@ class _Parser:
         self.take()  # "("
         self.enter(token.pos)
         arg = self.value()
-        self.expect_op(")", "')': DATE takes one timestamp (a zone is FLUID SQL/2)")
+        zone = " (a zone argument is FLUID SQL/2)" if self.at_op(",") else ""
+        self.expect_op(")", f"')': DATE takes one timestamp{zone}")
         node = self.make(n.DateOf(arg, pos=token.pos))
         self.leave()
         return node

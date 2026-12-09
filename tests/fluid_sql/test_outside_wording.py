@@ -41,3 +41,11 @@ def test_every_outside_refusal_says_where_the_rule_can_go_and_who_reads_it(text:
     with pytest.raises(fs.FluidSqlError) as caught:
         fs.check(fs.parse(text), _model(), fs.PREDICATE)
     assert caught.value.detail.endswith(WORDING), caught.value.detail
+
+
+def test_the_lint_fix_for_a_refused_text_says_the_same() -> None:
+    from fluid_build.data_rules._lint import _GRAMMAR_FIX
+
+    assert "belongs" not in _GRAMMAR_FIX
+    assert "contract.quality[]" in _GRAMMAR_FIX
+    assert "the simulator reads FLUID SQL/1 only" in _GRAMMAR_FIX
