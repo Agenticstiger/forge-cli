@@ -1051,6 +1051,7 @@ def test_a_workspace_that_is_a_link_or_sits_below_one_still_reads_its_files(tmp_
             con.close()
 
     (real / "ws" / "data" / "link").symlink_to(away / "child", target_is_directory=True)
+    sandbox._CLEAN_CHECKS.clear()  # the folder was clean a moment ago
     for root in roots:
         allow = DuckDBAllowlist.none().with_declared("data/b.csv", within=[root], base=root)
         with pytest.raises(DuckDBSandboxError, match="holds the link"):

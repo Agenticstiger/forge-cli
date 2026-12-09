@@ -59,7 +59,8 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   refused. The listing reads directory entries only, never a file, and stops at
   :data:`LINK_WALK_MAX_ENTRIES_ENV` entries (:data:`LINK_WALK_DEFAULT_MAX_ENTRIES` by
   default). Contract SQL cannot create a
-  link; one another process creates after the check is not looked for.
+  link; one another process creates after the check is not looked for. A clean check
+  stands for :data:`LINK_CHECK_MEMO_SECONDS` for the same allowed folders and files.
 * A remote read needs the host's CA bundle, and from DuckDB 2.0 that read goes
   through the sandbox. duckdb/duckdb-httpfs#474 moved it inside DuckDB's file
   system (``CURLOPT_CAINFO_BLOB``, an in-memory store for httplib) where curl
@@ -209,6 +210,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -257,6 +259,11 @@ LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
 
 #: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: about two seconds of listing.
 LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
+
+#: How long a clean check for links stands for the next connection on the same allowed
+#: folders and files, in seconds. A run opens several connections on one set (``fluid apply``
+#: opens seven), and a long-lived process must not trust a folder for long.
+LINK_CHECK_MEMO_SECONDS = 15.0
 
 _GLOB_CHARS = frozenset("*?[")
 _REMOTE_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$")
@@ -2001,6 +2008,12 @@ def _walk_above(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> N
                 raise _link_refusal("above", folder, entry.path)
 
 
+#: When each allowed set last passed :func:`_refuse_escaping_links` (a refusal is never kept),
+#: so the connections one run opens on that set check it once.
+_CLEAN_CHECKS: Dict[Tuple[Tuple[str, ...], Tuple[str, ...], int], float] = {}
+_CLEAN_CHECKS_MAX = 64
+
+
 def _refuse_escaping_links(allow: "DuckDBAllowlist") -> None:
     """Refuse a connection whose folders hold a link that leads out of them, or to nothing.
 
@@ -2018,10 +2031,19 @@ def _refuse_escaping_links(allow: "DuckDBAllowlist") -> None:
     roots, folders = _link_walk_roots(allow)
     if not roots:
         return
-    budget = _WalkBudget(_link_walk_limit())
+    limit = _link_walk_limit()
+    key = (allow.dirs, allow.paths, limit)
+    now = time.monotonic()
+    checked = _CLEAN_CHECKS.get(key)
+    if checked is not None and now - checked < LINK_CHECK_MEMO_SECONDS:
+        return
+    budget = _WalkBudget(limit)
     for root in roots:
         _walk_folder(root, folders, budget)
         _walk_above(root, folders, budget)
+    if len(_CLEAN_CHECKS) >= _CLEAN_CHECKS_MAX:
+        _CLEAN_CHECKS.clear()
+    _CLEAN_CHECKS[key] = now
 
 
 def secure_duckdb_connect(
@@ -2306,6 +2328,7 @@ def sandbox_refusal_hint(allow: DuckDBAllowlist, refusal: Optional[BaseException
 __all__ = [
     "BROAD_ROOT_REASONS",
     "CA_DIR_PREFIX",
+    "LINK_CHECK_MEMO_SECONDS",
     "LINK_WALK_DEFAULT_MAX_ENTRIES",
     "LINK_WALK_MAX_ENTRIES_ENV",
     "MIN_DUCKDB_VERSION",

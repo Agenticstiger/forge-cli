@@ -33,6 +33,13 @@ pytestmark = pytest.mark.skipif(
     not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symbolic links"
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_earlier_check_stands() -> None:
+    """Every test starts without a clean check remembered from another."""
+    sandbox._CLEAN_CHECKS.clear()
+
+
 BORROWED = "BORROWED-ROW-4711"  # pragma: allowlist secret
 
 
@@ -425,3 +432,50 @@ def test_a_junction_counts_as_a_link():
     assert sandbox._is_link(_Entry(symlink=False, junction=True))
     assert sandbox._is_link(_Entry(symlink=True, junction=False))
     assert not sandbox._is_link(_Entry(symlink=False, junction=False))
+
+
+# ── a clean check stands for a short while ───────────────────────────────
+
+
+def _count_listings(monkeypatch) -> list:
+    seen: list = []
+    real_scandir = os.scandir
+
+    def counting(path):
+        seen.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting)
+    return seen
+
+
+def test_a_second_connection_on_the_same_folders_lists_nothing(shelf, monkeypatch):
+    _open(shelf["stacks"]).close()
+    seen = _count_listings(monkeypatch)
+    _open(shelf["stacks"]).close()
+    assert seen == []
+
+
+def test_a_clean_check_stands_for_a_short_while_only(shelf, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(sandbox.time, "monotonic", lambda: clock[0])
+    _open(shelf["stacks"]).close()
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
+    clock[0] += sandbox.LINK_CHECK_MEMO_SECONDS - 1
+    _open(shelf["stacks"]).close()  # still standing
+    clock[0] += 2
+    assert "annex" in _refused(shelf["stacks"]).what
+
+
+def test_a_refusal_is_not_remembered(shelf):
+    link = shelf["stacks"] / "annex"
+    os.symlink(shelf["vault"] / "inner", link)
+    _refused(shelf["stacks"])
+    os.unlink(link)
+    _open(shelf["stacks"]).close()
+
+
+def test_the_check_stands_only_for_the_same_folders(shelf):
+    _open(shelf["stacks"]).close()
+    os.symlink(shelf["stacks"] / "loans", shelf["vault"] / "annex")
+    assert "annex" in _refused(shelf["vault"]).what
