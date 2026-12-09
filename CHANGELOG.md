@@ -380,7 +380,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `local_masking_unapplied`, naming the expose, the column, the strategy and a count, never a
   value. A preview is taken from the checked file. The check reads the shape of the values and
   cannot tell how they were made. `LocalProvider.apply`, called with a contract as the plan or with
-  planned actions, checks the same files. `scale`, `shift`, `permute` and `k_anonymity` leave no
+  planned actions, checks the same files. An expose with masking writes only the columns its schema
+  declares: a file with another column (`SELECT ..., *`, or `email AS contact`) is refused the same
+  way, naming the expose and the columns. `scale`, `shift`, `permute` and `k_anonymity` leave no
   value shape to check, so `fluid validate`, `fluid plan` and `fluid apply` refuse them on such an
   expose; any other strategy is a note in `fluid validate` (which `--strict` does not count) and
   `fluid plan` that says what the apply will check. An acquisition build on DuckDB, which masks at

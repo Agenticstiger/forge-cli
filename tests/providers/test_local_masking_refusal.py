@@ -655,3 +655,176 @@ def test_an_expose_without_masking_applies_as_before(tmp_path: Path) -> None:
     assert not re.search(
         r"warn", _flat(_fluid(tmp_path, "plan", "contract.fluid.yaml").stdout), re.I
     )
+
+
+# ── a masked expose writes only the columns its schema declares ────────────
+
+#: SQL whose output holds a column the expose does not declare, next to a treated ``email``.
+#: The first two put the original values in the extra column; the third, a column of its own.
+SOURCE = INPUTS["inputs"][0]["name"]
+EXTRA_COLUMN_SQL = {
+    "star": (
+        f"SELECT member_id, sha256(CAST(email AS VARCHAR)) AS email, * FROM {SOURCE}",
+        ["member_id_1", "email_1"],
+    ),
+    "same_name": (
+        f"SELECT member_id, sha256(CAST(email AS VARCHAR)) AS email, email AS email "
+        f"FROM {SOURCE}",
+        ["email_1"],
+    ),
+    "same_name_case": (
+        f"SELECT member_id, sha256(CAST(email AS VARCHAR)) AS email, email AS EMAIL "
+        f"FROM {SOURCE}",
+        ["EMAIL_1"],
+    ),
+    "other_name": (
+        f"SELECT member_id, sha256(CAST(email AS VARCHAR)) AS email, email AS contact "
+        f"FROM {SOURCE}",
+        ["contact"],
+    ),
+}
+
+
+def _extra_column_text(raised: LocalPlanError, undeclared: List[str]) -> None:
+    text = _text(raised)
+    assert raised.code == CODE
+    assert "expose 'members' writes column(s)" in raised.what
+    assert ", ".join(undeclared) in raised.what
+    assert "its schema does not declare" in raised.what
+    assert "an expose with masking writes only its declared columns" in raised.what
+    assert (
+        "Select only the declared columns in the build's SQL, or declare the column" in raised.fix
+    )
+    assert raised.extras == {"exposeIds": ["members"], "columns": undeclared}
+    assert "alice" not in text and VALUE not in text
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("case", EXTRA_COLUMN_SQL)
+def test_a_direct_apply_refuses_an_undeclared_column_and_puts_nothing_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, fmt: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _members_csv(tmp_path)
+    target = _put_old_target(tmp_path, fmt)
+    sql, undeclared = EXTRA_COLUMN_SQL[case]
+    contract = _contract(_sql_build(sql), fmt=fmt, strategy="hash")
+    provider = LocalProvider(project="t", region="local", anchor_dir=tmp_path)
+    action = _sql_action(sql.replace(SOURCE, "read_csv('members.csv')"), fmt)
+
+    raised = _raised(lambda: provider.apply(actions=[action], plan={"contract": contract}))
+
+    _extra_column_text(raised, undeclared)
+    assert target.read_bytes() == OLD_TARGET
+    _nothing_else_written(tmp_path, target)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_declared_column_in_other_case_is_not_an_extra_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    contract = _contract(_sql_build(PLAIN_SQL), fmt=fmt, strategy="hash")
+    sql = "SELECT 1 AS MEMBER_ID, sha256('x') AS Email"
+
+    result = LocalProvider(project="t", region="local", anchor_dir=tmp_path).apply(
+        actions=[_sql_action(sql, fmt)], plan={"contract": contract}
+    )
+
+    assert result["failed"] == 0
+    assert (tmp_path / "runtime" / "out" / f"members.{fmt}").is_file()
+
+
+def test_every_undeclared_column_is_named_and_the_declared_ones_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    contract = _contract(_sql_build(PLAIN_SQL), strategy="hash")
+    sql = "SELECT 1 AS member_id, sha256('x') AS email, 'a' AS note, 'b' AS Other"
+
+    raised = _raised(
+        lambda: LocalProvider(project="t", region="local", anchor_dir=tmp_path).apply(
+            actions=[_sql_action(sql)], plan={"contract": contract}
+        )
+    )
+
+    assert raised.extras["columns"] == ["note", "Other"]
+    assert "note, Other" in raised.what and "member_id" not in raised.what
+
+
+def test_an_expose_with_no_declared_schema_has_no_columns_to_compare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    contract = _contract(_sql_build(PLAIN_SQL), strategy="hash")
+    del contract["exposes"][0]["contract"]
+
+    result = LocalProvider(project="t", region="local", anchor_dir=tmp_path).apply(
+        actions=[_sql_action("SELECT 1 AS member_id, sha256('x') AS email, 'a' AS note")],
+        plan={"contract": contract},
+    )
+
+    assert result["failed"] == 0
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_an_expose_without_masking_writes_its_extra_columns_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    contract = _contract(_sql_build(PLAIN_SQL), fmt=fmt, strategy=None)
+    sql = f"SELECT 1 AS member_id, '{VALUE}' AS email, '{VALUE}' AS contact"
+
+    result = LocalProvider(project="t", region="local", anchor_dir=tmp_path).apply(
+        actions=[_sql_action(sql, fmt)], plan={"contract": contract}
+    )
+
+    assert result["failed"] == 0
+    assert (tmp_path / "runtime" / "out" / f"members.{fmt}").is_file()
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("case", EXTRA_COLUMN_SQL)
+def test_apply_refuses_an_undeclared_column_with_the_old_file_in_place(
+    tmp_path: Path, case: str, fmt: str
+) -> None:
+    sql, undeclared = EXTRA_COLUMN_SQL[case]
+    _product(tmp_path, _contract(_sql_build(sql), fmt=fmt, strategy="hash"))
+    target = _put_old_target(tmp_path, fmt)
+
+    run = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
+
+    output = _flat(run.stdout + run.stderr)
+    assert run.returncode != 0, output
+    assert CODE in output and "its schema does not declare" in output
+    assert ", ".join(undeclared) in output
+    assert "alice" not in output and VALUE not in output
+    assert target.read_bytes() == OLD_TARGET
+    _nothing_else_written(tmp_path, target)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_apply_of_exactly_the_declared_columns_with_the_column_treated_still_applies(
+    tmp_path: Path, fmt: str
+) -> None:
+    _product(tmp_path, _contract(_sql_build(HASHED_SQL), fmt=fmt, strategy="hash"))
+
+    run = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    target = tmp_path / "runtime" / "out" / f"members.{fmt}"
+    assert target.is_file()
+    assert not (target.parent / f"tmp_{target.name}").exists()
+
+
+def test_apply_of_an_expose_without_masking_keeps_its_extra_columns(tmp_path: Path) -> None:
+    sql = f"SELECT member_id, email, email AS contact FROM {SOURCE}"
+    _product(tmp_path, _contract(_sql_build(sql), strategy=None))
+
+    run = _fluid(tmp_path, "apply", "contract.fluid.yaml", "--yes")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    header = (
+        (tmp_path / "runtime" / "out" / "members.csv").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert header == "member_id,email,contact"

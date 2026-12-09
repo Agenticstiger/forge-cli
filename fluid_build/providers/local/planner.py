@@ -1614,6 +1614,33 @@ def local_masking_data_error(
     )
 
 
+def local_masking_extra_columns_error(
+    expose: Mapping[str, Any], columns: Sequence[str]
+) -> LocalPlanError:
+    """The refusal for a written file that holds columns its expose's schema does not declare.
+
+    The masked columns are read by name, so a column of another name could hold the values the
+    rule is meant to treat. It names the expose and the columns, and never a value.
+    """
+    expose_id = str(get_expose_id(expose))
+    names = [str(name) for name in columns]
+    return LocalPlanError(
+        code="local_masking_unapplied",
+        what=(
+            f"expose {expose_id!r} writes column(s) {', '.join(names)} its schema does not "
+            "declare; an expose with masking writes only its declared columns."
+        ),
+        why=(
+            "The default local apply checks each masked column by its name, so a column the "
+            "schema does not declare could hold the values the rule is meant to treat. It "
+            "puts no masked file in place when one is written."
+        ),
+        fix="Select only the declared columns in the build's SQL, or declare the column.",
+        doc=doc_url(),
+        extras={"exposeIds": [expose_id], "columns": names},
+    )
+
+
 def publish_action(
     expose: Mapping[str, Any],
     source: str,
