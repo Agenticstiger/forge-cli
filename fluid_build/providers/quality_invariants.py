@@ -100,6 +100,20 @@ def _not_executed(
     )
 
 
+def _informational(rule: Rule, key: str) -> QualityCheckResult:
+    """A rule declared with no band: nothing is judged, and it is never counted as passed."""
+    return QualityCheckResult(
+        rule_id=key,
+        rule_type="invariant",
+        selector=rule.column or "",
+        passed=False,
+        severity="info",
+        message=f"{_label(rule)} is declared with no band, so nothing is judged.",
+        expected=_band_text(rule),
+        actual="informational",
+    )
+
+
 def not_executed_results(
     contract: Mapping[str, Any], reason: str, fix: str
 ) -> List[QualityCheckResult]:
@@ -112,6 +126,11 @@ def not_executed_results(
         if key in seen:
             continue
         seen.add(key)
+        if _judge._skip_code(rule) == _judge.INFORMATIONAL:
+            # No band, so nothing to judge on any platform: the same info line everywhere,
+            # never a failure that depends on where the contract runs.
+            out.append(_informational(rule, key))
+            continue
         out.append(_not_executed(rule, key, reason, fix))
     return out
 
@@ -150,19 +169,7 @@ def results_from_verdicts(
                 )
             )
         elif code == _judge.INFORMATIONAL:
-            # Declared with no operator to bound it: nothing to judge, and never a pass.
-            results.append(
-                QualityCheckResult(
-                    rule_id=key,
-                    rule_type="invariant",
-                    selector=rule.column or "",
-                    passed=False,
-                    severity="info",
-                    message=f"{_label(rule)} is declared with no band, so nothing is judged.",
-                    expected=_band_text(rule),
-                    actual="informational",
-                )
-            )
+            results.append(_informational(rule, key))
         elif code == _judge.ENGINE_ERROR:
             results.append(
                 QualityCheckResult(

@@ -732,6 +732,20 @@ def _build_check_rows(report) -> List[tuple]:
         rows.append((_FAIL, "Quality tests", detail))
     elif q_warns:
         rows.append((_WARN, "Quality tests", "; ".join(e.message for e in q_warns)))
+    elif any(not c.passed for c in executed):
+        # A rule that did not run (or an info-severity failure) is never a pass.
+        left = [c for c in executed if not c.passed]
+        done = len(executed) - len(left)
+        rows.append(
+            (
+                _WARN,
+                "Quality tests",
+                f"{len(left)} rule(s) not passed or not executed ("
+                + ", ".join(str(c.rule_id) for c in left[:5])
+                + (", ..." if len(left) > 5 else "")
+                + f"); {done} passed",
+            )
+        )
     elif executed:
         rows.append((_PASS, "Quality tests", f"{len(executed)} rule(s) passed"))
     elif not data_checked:

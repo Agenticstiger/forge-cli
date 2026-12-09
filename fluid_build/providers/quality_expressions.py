@@ -68,7 +68,9 @@ MAX_BYTES_BILLED = 100 * 2**30
 DUCKDB_MEMORY_LIMIT = "2GB"
 
 
-_PATTERN_OPERATORS = frozenset({"~", "!~", "~*", "!~*", "~~", "!~~", "~~*", "!~~*", "SIMILAR"})
+#: sqlglot token types of ``~``, ``~*`` and ``SIMILAR TO`` (an identifier or a string that merely
+#: spells one is not an operator).
+_PATTERN_TOKENS = frozenset({"TILDE", "IRLIKE", "SIMILAR_TO"})
 
 
 class ExpressionRefused(ValueError):
@@ -278,10 +280,7 @@ def guard_expression(
         raise _refuse("the expression holds a comment", "Remove the comment from the expression")
     # The pattern operators mean a full match on some engines and a partial one on others, and
     # the tree prints them as one function: refuse them so what runs is what the author meant.
-    if any(
-        token.text.upper() in _PATTERN_OPERATORS or token.text.upper().startswith("SIMILAR")
-        for token in tokens
-    ):
+    if any(token.token_type.name in _PATTERN_TOKENS for token in tokens):
         raise _refuse(
             "the expression uses a pattern operator (~, !~ or SIMILAR TO), which the engines "
             "read differently",
@@ -351,31 +350,37 @@ def guard_expression(
 
     predicate = tree.args["where"].this
     columns, functions = walk(predicate)
-    printed = predicate.sql(dialect=read, identify=True)
-    if "${" in printed and read == "databricks":
-        raise _refuse(
-            "the expression holds ${...} in a name, which Databricks substitutes before parsing",
-            "Rename the column, or remove the ${...}",
-        )
-    # What runs is the printed text, so it is guarded again as the engine will read it: the tree
-    # must parse back, pass every check above, and print to the same text. A node that prints
-    # more than it held (a quoted unit or type name written out bare) fails here, closed.
     try:
-        again = parse_predicate(printed, at, dialect=read)
-    except RowFilterError:
+        printed = predicate.sql(dialect=read, identify=True)
+        if "${" in printed and read == "databricks":
+            raise _refuse(
+                "the expression holds ${...} in a name, which Databricks substitutes before parsing",
+                "Rename the column, or remove the ${...}",
+            )
+        # What runs is the printed text, so it is guarded again as the engine will read it: the tree
+        # must parse back, pass every check above, and print to the same text. A node that prints
+        # more than it held (a quoted unit or type name written out bare) fails here, closed.
+        try:
+            again = parse_predicate(printed, at, dialect=read)
+        except RowFilterError:
+            raise _refuse(
+                "the expression does not read the same once printed for the engine",
+                "Write the condition with plain names, literals, operators and built-in functions",
+            ) from None
+        reread = again.args["where"].this
+        walk(reread)
+        if reread.sql(dialect=read, identify=True) != printed or any(
+            token.comments for token in Dialect.get_or_raise(read).tokenize(printed)
+        ):
+            raise _refuse(
+                "the expression does not read the same once printed for the engine",
+                "Write the condition with plain names, literals, operators and built-in functions",
+            )
+    except (RecursionError, SqlglotError):
         raise _refuse(
-            "the expression does not read the same once printed for the engine",
-            "Write the condition with plain names, literals, operators and built-in functions",
+            "the expression nests too deeply to be checked as the engine will read it",
+            "Write the condition with fewer nested operators",
         ) from None
-    reread = again.args["where"].this
-    walk(reread)
-    if reread.sql(dialect=read, identify=True) != printed or any(
-        token.comments for token in Dialect.get_or_raise(read).tokenize(printed)
-    ):
-        raise _refuse(
-            "the expression does not read the same once printed for the engine",
-            "Write the condition with plain names, literals, operators and built-in functions",
-        )
     return GuardedExpression(
         # Every identifier is quoted, so a column named like a function that takes no
         # parentheses (user, current_schema) is read as the column, never as the call.
@@ -469,6 +474,17 @@ def check_expression(
     declared = [c.get("name") for c in columns or [] if isinstance(c, dict)]
     try:
         guarded = guard_expression(rule.get("expression"), dialect=dialect, declared=declared)
+    except (RecursionError, ValueError) as exc:
+        if isinstance(exc, ExpressionRefused):
+            return not_executed(
+                f"Rule '{rule_id}' was not executed: {exc.reason}. {exc.fix}.",
+                "a condition over this expose's columns that every row satisfies",
+            )
+        return not_executed(
+            f"Rule '{rule_id}' was not executed: the expression could not be checked "
+            f"({type(exc).__name__}).",
+            "a condition over this expose's columns that every row satisfies",
+        )
     except ExpressionRefused as exc:
         return not_executed(
             f"Rule '{rule_id}' was not executed: {exc.reason}. {exc.fix}.",

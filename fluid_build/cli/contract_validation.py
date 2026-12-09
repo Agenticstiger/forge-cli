@@ -789,7 +789,7 @@ class ContractValidator:
     #: does not run them (the others report each rule themselves).
     _EXPRESSIONS_HELD = {
         "snowflake": (
-            "Snowflake checks are on hold, so no declared rule is run there",
+            "Snowflake is on hold, so no quality[] expression or invariant is run there",
             "Run this contract on local DuckDB, BigQuery or Databricks until Snowflake "
             "checks are enabled",
         ),
@@ -1028,6 +1028,15 @@ class ContractValidator:
                 f"{path_prefix}.dq",
                 suggestion="Check provider credentials, the bound table, and the DQ rule syntax",
             )
+            for rule in rules:
+                if isinstance(rule, dict) and rule.get("type") == "expression":
+                    self._record_not_executed(
+                        expose_id,
+                        rule,
+                        f"Rule '{rule['id']}' was not executed: the quality check for this "
+                        f"expose failed ({type(exc).__name__}).",
+                        path_prefix,
+                    )
             return
 
         for issue in issues:
@@ -1744,6 +1753,12 @@ class ContractValidator:
             from fluid_build.providers.quality_expressions import quality_rules_of
 
             total += len(quality_rules_of(expose))
+        from fluid_build.providers.quality_invariants import declared_rules
+
+        try:
+            total += len(declared_rules(self.contract or {}))
+        except Exception:  # noqa: BLE001 - counted as none; _validate_invariants reports it
+            pass
         return total
 
     def _validate_metadata(self) -> None:

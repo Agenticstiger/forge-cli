@@ -34,8 +34,9 @@ STRUCTURAL_CATEGORIES: Tuple[str, ...] = (
 )
 
 
-#: The path of an issue raised for one rule: ``exposes[0].contract.dq.rules.<id>``.
-_RULE_PATH = re.compile(r"\.rules\.[^.]+$")
+#: The path of an issue raised for one rule: ``exposes[0].contract.dq.rules.<id>``,
+#: ``exposes[0].contract.quality.<id>`` or ``contract.invariants.<id>`` (an id may hold dots).
+_RULE_PATH = re.compile(r"\.(rules|quality|invariants)\..+$")
 
 
 def rule_checks(report) -> List:

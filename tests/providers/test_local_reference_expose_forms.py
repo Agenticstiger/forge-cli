@@ -178,3 +178,18 @@ def test_no_workspace_leaves_the_rule_not_executed_at_its_severity(tmp_path: Pat
     issues = _check(ws_plain, f"{UPSTREAM_ID}.branches.branch_id")
     assert _not_executed(issues)
     assert issues[0].severity == "error"
+
+
+def test_a_product_that_cannot_be_read_is_not_trusted_over_by_a_product_that_can(
+    ws: Workspace,  # noqa: F811
+) -> None:
+    """``demo`` is declared twice (so unreadable) and might own ``demo.leases``: the label is
+    refused, not resolved to the product that happens to load."""
+    ws.upstream(_upstream_contract([_expose("leases", "data/a.parquet")], "demo"), at="demo_one")
+    ws.upstream(_upstream_contract([_expose("leases", "data/b.parquet")], "demo"), at="demo_two")
+    ws.upstream(
+        _upstream_contract([_expose("leases_v2", "data/c.parquet")], "demo.leases"),
+        at="demo_leases",
+    )
+    message = _not_executed(_check(ws, "demo.leases.branch_id"))
+    assert "could also name an expose of demo" in message

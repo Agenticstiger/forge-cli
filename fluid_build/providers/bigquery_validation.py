@@ -477,12 +477,12 @@ class BigQueryValidationProvider(ValidationProvider):
             binding = expose.get("binding")
             if not isinstance(binding, dict) or binding.get("platform") != "gcp":
                 continue
-            fqn = self._extract_table_fqn(expose)
-            if not fqn:
-                continue
             try:
+                fqn = self._extract_table_fqn(expose)
+                if not fqn:
+                    continue
                 table_of[expose["exposeId"]] = _build_bq_table_ref(fqn, self.project_id)
-            except ValueError:
+            except (AttributeError, TypeError, ValueError):
                 continue  # an unsafe reference gets no table, so no query is written for it
         return qi.judge(
             qi.StatementConnection(self._run_capped),

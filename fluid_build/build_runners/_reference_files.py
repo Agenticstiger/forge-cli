@@ -32,7 +32,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Tuple
 
 from fluid_build.providers._sql_safety import quote_ansi_string_literal
 from fluid_build.util.column_reference import interpretations
@@ -112,7 +112,7 @@ def choose_expose(
             _io._upstream_contract(workspace, head, None, where=where)
             raise LookupError(f"no contract in the workspace declares id {head!r}")
         loaded: dict = {}
-        skipped: List[LookupError] = []
+        skipped: List[Tuple[str, LookupError]] = []
         for product in owners:
             try:
                 path = _io._upstream_contract(workspace, product, None, where=where)
@@ -125,7 +125,7 @@ def choose_expose(
             except _io.ConsumesResolutionError as exc:
                 if product == head:
                     raise
-                skipped.append(LookupError(_clause(exc, where)))
+                skipped.append((product, LookupError(_clause(exc, where))))
         readings = interpretations(
             head, {p: _expose_ids(upstream) for p, (_, upstream) in loaded.items()}
         )
@@ -137,7 +137,7 @@ def choose_expose(
         ) from exc
     if not readings:
         if skipped:
-            raise skipped[0]
+            raise skipped[0][1]
         product = max(loaded, key=len)
         rest = head[len(product) + 1 :]
         exposes = ", ".join(sorted(_expose_ids(loaded[product][1]))) or "nothing"
@@ -151,6 +151,14 @@ def choose_expose(
             f"{head} could mean more than one product ({named}), and which one this reference "
             "names would be a guess; give the products ids that no other product's id and "
             "expose id spell together"
+        )
+    if skipped:
+        # A product that could not be read might have owned this head: the reading that did load
+        # is not trusted over it, so breaking a product never changes what a label means.
+        broken = ", ".join(p for p, _ in skipped)
+        raise LookupError(
+            f"{head} could also name an expose of {broken}, which could not be read "
+            f"({skipped[0][1]}), so which product this reference names would be a guess"
         )
     product, expose_id = readings[0]
     path, upstream = loaded[product]
@@ -266,9 +274,9 @@ def unreadable_reason(expose: Mapping[str, Any]) -> Optional[str]:
             return f"bound to {path}, and a local check reads files on this machine only"
         if Path(path).suffix.lower() in _DATABASE_SUFFIXES:
             return f"{path} is a DuckDB database, not a parquet, CSV or JSON file"
-    fmt = _io._normalize_format(binding.get("format") or expose.get("format"))
-    if fmt and fmt not in _READERS:
-        return f"its format is {fmt}, not parquet, CSV or JSON"
+    # A format is not judged here: the local provider lands an Iceberg or other expose as a
+    # parquet file, which only the contract's builds can say. An expose it cannot read is
+    # refused by its own message once chosen.
     return None
 
 

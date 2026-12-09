@@ -672,6 +672,8 @@ class LocalValidationProvider(ValidationProvider):
         so a rule that reads it is listed as not executed."""
         from fluid_build import fluid_sql as fs
         from fluid_build.providers import quality_invariants as qi
+        from fluid_build.providers.quality_engine import QueryTimeout
+        from fluid_build.providers.quality_expressions import with_duckdb_timeout
 
         if not qi.declared_rules(contract):
             return []
@@ -682,10 +684,13 @@ class LocalValidationProvider(ValidationProvider):
             binding = expose.get("binding")
             if not isinstance(binding, dict) or binding.get("platform") != "local":
                 continue
-            path = self._resolve_path(expose)
-            reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
-            if reader and Path(path).is_file():
-                files[expose["exposeId"]] = (str(Path(path).resolve()), reader)
+            try:
+                path = self._resolve_path(expose)
+                reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
+                if reader and Path(path).is_file():
+                    files[expose["exposeId"]] = (str(Path(path).resolve()), reader)
+            except Exception:  # noqa: BLE001 - one odd expose has no view; the others still run
+                continue
         # Each file is granted only inside the roots a contract may declare files in (the
         # contract's directory or the workspace), as a reference check grants its upstream's file;
         # a path outside them has no view, so a rule that reads it is not executed.
@@ -705,23 +710,22 @@ class LocalValidationProvider(ValidationProvider):
             table_of: Dict[str, str] = {}
             duckdb = self._get_duckdb()
             for expose_id, (path, reader) in files.items():
-                name = fs.sql_name("duckdb", expose_id)
-                sql = (
-                    f"CREATE VIEW {name} AS "
-                    f"SELECT * FROM {reader}({quote_ansi_string_literal(path)})"
-                )
                 try:
+                    name = fs.sql_name("duckdb", expose_id)
+                    sql = (
+                        f"CREATE VIEW {name} AS "
+                        f"SELECT * FROM {reader}({quote_ansi_string_literal(path)})"
+                    )
                     confine_connection_sql(conn, sql)
-                    conn.execute(sql)
-                except (duckdb.Error, ValueError):
+                    # binding the view reads the file's header, so it is stopped like a query
+                    with_duckdb_timeout(conn, lambda text: conn.execute(text))(sql)
+                except (duckdb.Error, ValueError, QueryTimeout):
                     continue  # no view: a rule that reads this expose is not executed
                 table_of[expose_id] = name
 
             def run(statement: str) -> Any:
                 confine_connection_sql(conn, statement)
                 return conn.execute(statement).fetchall()
-
-            from fluid_build.providers.quality_expressions import with_duckdb_timeout
 
             return qi.judge(
                 qi.StatementConnection(with_duckdb_timeout(conn, run)),
