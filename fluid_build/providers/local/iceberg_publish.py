@@ -534,7 +534,7 @@ def _binding_problem(
 
 
 def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
-    """What the writer would not do to the rows: read them from elsewhere, or mask them."""
+    """What the publish refuses about the rows: a file read from elsewhere, a masking policy."""
     from fluid_build.util.binding_paths import is_remote_uri, resolve_env_placeholders
 
     _binding, location = _binding_parts(expose)
@@ -552,11 +552,11 @@ def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
         columns = sorted(
             {str(r.get("column")) for r in masking if isinstance(r, Mapping) and r.get("column")}
         )
+        named = ", ".join(columns) or "its columns"
         return (
-            "The expose declares policy.privacy.masking, which the local writer does not apply, "
-            f"so {', '.join(columns) or 'the masked columns'} would be published in cleartext.",
-            "Write the masking into the build's SQL and declare the columns as they then land, "
-            "or publish with an engine that enforces the masking.",
+            "An expose with a masking policy is refused by the Iceberg publish. "
+            f"This expose declares policy.privacy.masking on {named}.",
+            "Write the masking into the build's SQL and declare the columns as they then land.",
         )
     return None
 

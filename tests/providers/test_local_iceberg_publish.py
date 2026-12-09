@@ -1022,7 +1022,7 @@ def test_a_templated_catalogue_url_is_checked_with_its_value(
 
 
 # ---------------------------------------------------------------------------
-# What the local writer would not do to the data
+# What the publish refuses about the data
 # ---------------------------------------------------------------------------
 
 
@@ -1033,13 +1033,32 @@ def test_a_remote_landing_path_is_refused(extra_installed: None, path: str) -> N
     assert "location.path" in why and "location.path" in fix
 
 
-def test_an_expose_that_declares_masking_is_not_published(extra_installed: None) -> None:
+@pytest.mark.parametrize(
+    ("rules", "named"),
+    [
+        ([{"column": "member", "strategy": "hash"}], "member"),
+        (
+            [{"column": "member", "strategy": "hash"}, {"column": "email", "strategy": "hash"}],
+            "email, member",
+        ),
+        ([{"strategy": "hash"}], "its columns"),
+    ],
+)
+def test_an_expose_that_declares_masking_is_not_published(
+    extra_installed: None, rules: List[Any], named: str
+) -> None:
     expose = _expose()
-    expose["policy"] = {"privacy": {"masking": [{"column": "member", "strategy": "hash"}]}}
+    expose["policy"] = {"privacy": {"masking": rules}}
 
-    why, _fix = publish_problem(expose)
+    why, fix = publish_problem(expose)
 
-    assert "masking" in why and "member" in why
+    assert why == (
+        "An expose with a masking policy is refused by the Iceberg publish. "
+        f"This expose declares policy.privacy.masking on {named}."
+    )
+    assert (
+        fix == "Write the masking into the build's SQL and declare the columns as they then land."
+    )
 
 
 # ---------------------------------------------------------------------------
