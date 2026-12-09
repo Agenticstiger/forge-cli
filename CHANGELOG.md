@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `fluid schedule-sync` to a `file://` destination (or a bare path) creates the destination folder
+  first, parents included, so the same command works with GNU rsync, which creates only the last
+  component, and with macOS's openrsync. Nothing is created under `--dry-run` or `--check-only`;
+  a destination that exists and is not a folder exits 2 before anything runs.
+- A failed push now says why. Each failed subprocess prints its exit code and the last 8 lines of its
+  output (at most 1,200 characters, control characters replaced) for every scheduler, and the closing
+  line names the exit code instead of pointing at logs that held nothing. Output is masked at capture,
+  so the console and `--report` never hold a token, a URL password or a bearer header; a git head in
+  `stdout_tail` is untouched.
+- An `ssh://` destination whose folder is missing is retried once with `--mkpath`, only when rsync
+  exits 3, 11 or 12 with a `mkdir ... No such file or directory` line for the destination and the local
+  rsync is GNU 3.2.3 or later. `--mkpath` is never passed up front, because a host with an older rsync
+  rejects it. Otherwise the output names the fix (create the folder on the host, or use rsync 3.2.3 or
+  later on both ends). The report marks a retried result with `retried_with_mkpath`; a failed result
+  may carry a `hint`.
+
+### Security
+
+- A `--destination` written like rsync's `host:/path` (a `:` before the first `/`, no scheme) is
+  refused with exit 2 (`schedule_sync_destination_remote_without_scheme`): it was read as a local
+  path, which is now created, so the sync would have succeeded without reaching the host. Write
+  `ssh://user@host/path`; a local folder whose name holds a `:` is `./name:x`.
+- A `file://` destination that names a host (`file://dags`, `file://prod/opt/dags`) is refused with
+  exit 2 (`schedule_sync_destination_file_host`): the host was read as the first folder of a relative
+  path, which is now created. `file://localhost/path` and `file:///path` are the local path.
+- A password in an `ssh://` or `scp://` `--destination` is refused with exit 2
+  (`schedule_sync_destination_embedded_credentials`), also when a `/`, `?` or `#` in the password
+  cuts the host short: it was printed in the argv line and written to
+  `--report`. Use ssh keys or the agent. `git+ssh://` already refused it. A port in an `ssh://` or
+  `scp://` destination is refused the same way: rsync and scp read `host:2222:/path` as host `host`,
+  so it never reached the intended port. Set `Port` for the host in `~/.ssh/config`.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
