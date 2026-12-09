@@ -33,9 +33,9 @@ pytestmark = pytest.mark.unit
 
 PLAIN = "Zq7wvNk3pLm9"  # pragma: allowlist secret
 ENCODED = "p%40ss/w4Tq9xR2"  # pragma: allowlist secret
-#: What the check looks for in the output: the plain password, and the part of the other
-#: after its "/".
-MARKERS = (PLAIN, "w4Tq9xR2")  # pragma: allowlist secret
+#: What the check looks for in the output: the plain password, and both halves of the other
+#: (before and after its "/"), as written and as the URL decodes it.
+MARKERS = (PLAIN, "w4Tq9xR2", "p%40ss", "p@ss")  # pragma: allowlist secret
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 #: Spaces and box drawing, so a value that a table folded over lines is still found.
 _LAYOUT = re.compile("[\\s─-╿|]")
@@ -135,8 +135,17 @@ def _refused_ref() -> Dict[str, Any]:
     return doc
 
 
+def _valid() -> Dict[str, Any]:
+    """A contract the schema accepts, with a password in its name and in a declared path."""
+    doc = _contract()
+    del doc["exposes"][0]["contract"]["dq"]["rules"][0]["values"]
+    doc["exposes"][0]["binding"]["location"]["path"] = _url("path")
+    return doc
+
+
 VARIANTS = {
     "contract": _contract,
+    "valid": _valid,
     "rejected": _rejected,
     "ids": _ids,
     "unknown-keys": _unknown_keys,
@@ -201,11 +210,19 @@ _REPORTS: List[Case] = [
     _case("verify-out", "ids", "verify", C, "--out", "v.json"),
     _case("status", "contract", "status"),
     _case("status-ids", "ids", "status"),
-    _case("validate-report", "rejected", "validate", C, "--report", "vr.json"),
+    _case(
+        "validate-report",
+        "rejected",
+        "validate",
+        "b.tgz",
+        "--report",
+        "vr.json",
+        copies=["b.tgz"],
+    ),
     _case(
         "apply-report", "rejected", "apply", C, "--mode", "dry-run", "--yes", "--report", "a.html"
     ),
-    _case("plan-out", "ids", "plan", C, "--out", "plan.json"),
+    _case("plan-out", "valid", "plan", C, "--out", "plan.json", copies=["plan.json"]),
     _case("diff-out", "ids", "diff", C, "--out", "diff.json"),
     _case("policy-check-alias-out", "ids", "policy-check", C, "-o", "pc.json"),
     _case("odcs-validate-report", "ids", "odcs", "validate", C, "--report", "ov.json"),
@@ -219,7 +236,6 @@ _REPORTS: List[Case] = [
         "cov.json",
         copies=["schema.yml"],
     ),
-    _case("market-output", "ids", "market", "--output", "m.json"),
     _case("market", "ids", "market"),
     _case("workspace-info", "ids", "workspace", "info"),
     _case("mcp-list", "unknown-keys", "mcp", "output-port", "list", C),
@@ -300,9 +316,11 @@ _OPEN: List[Tuple[Case, str]] = []
 CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS
 
 #: Cases that must write the report file their option names: the case would otherwise pass
-#: by failing before the file is written. ``validate --report`` and ``plan --out`` write
-#: only for a bundle and a contract that passes, which these variants are not.
+#: by failing before the file is written. The plan is built from the contract and applied
+#: from, so its own values are the contract's.
 _WRITES = {
+    "validate-report": "vr.json",
+    "plan-out": "plan.json",
     "verify-out": "v.json",
     "diff-out": "diff.json",
     "odcs-validate-report": "ov.json",
@@ -312,8 +330,21 @@ _WRITES = {
 }
 
 
-def _run(tmp_path: Path, argv: Sequence[str], text: str) -> Tuple[str, Dict[str, str]]:
-    """``(stdout and stderr, files written)`` of ``fluid argv`` in a directory holding ``text``."""
+#: Commands a case runs first, in the same directory: ``validate --report`` reads a bundle.
+#: What they write is the contract's own copy (a bundle), named in the case's ``copies``.
+_BEFORE: Dict[str, Tuple[Tuple[str, ...], ...]] = {
+    "validate-report": (("bundle", C, "--format", "tgz", "--out", "b.tgz"),),
+}
+
+
+def _run(
+    tmp_path: Path,
+    argv: Sequence[str],
+    text: str,
+    before: Sequence[Sequence[str]] = (),
+) -> Tuple[str, Dict[str, str]]:
+    """``(stdout and stderr, files written)`` of ``fluid argv`` in a directory holding ``text``,
+    after the ``before`` commands have run there."""
     work, home = tmp_path / "work", tmp_path / "home"
     work.mkdir()
     home.mkdir()
@@ -321,17 +352,23 @@ def _run(tmp_path: Path, argv: Sequence[str], text: str) -> Tuple[str, Dict[str,
     (work / "suggestion.json").write_text('{"contract_id": "x", "fields": []}', encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FLUID_", "AWS_", "DMM_"))}
     env.update(HOME=str(home), COLUMNS="400", TERM="dumb", NO_COLOR="1")
-    done = subprocess.run(
-        [sys.executable, "-c", "import sys; from fluid_build.cli import main; sys.exit(main())"]
-        + list(argv),
-        cwd=work,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+
+    def fluid(args: Sequence[str]) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            [sys.executable, "-c", "import sys; from fluid_build.cli import main; sys.exit(main())"]
+            + list(args),
+            cwd=work,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    for first in before:
+        fluid(first)
+    done = fluid(argv)
     written = {}
     for root in (work, home):
         for path in root.rglob("*"):
@@ -359,7 +396,7 @@ def test_no_output_holds_the_password(tmp_path: Path, case: Case) -> None:
     _name, variant, argv, copies = case
     made = VARIANTS[variant]()
     text = made if isinstance(made, str) else yaml.safe_dump(made, sort_keys=False)
-    printed, written = _run(tmp_path, argv, text)
+    printed, written = _run(tmp_path, argv, text, _BEFORE.get(_name, ()))
 
     assert not _holds_password(printed), f"standard output or error of {argv}:\n{printed}"
     holding = [
@@ -377,6 +414,9 @@ def test_the_marker_finds_a_password_a_table_folded() -> None:
     assert _holds_password("│ postgresql://gym:Zq7w │\n│ vNk3pLm9@db.gym │")
     assert _holds_password("\x1b[31m" + _url("x") + "\x1b[0m")
     assert not _holds_password(_url("x", "***REDACTED***"))
+    # Either half of the other password, as written or decoded, is found alone.
+    for half in ("p%40ss", "p@ss", "w4Tq9xR2"):
+        assert _holds_password(f"value {half} here")
 
 
 # ── every command that reads a contract ─────────────────────────────────────
@@ -535,6 +575,7 @@ def test_every_command_that_reads_a_contract_is_driven_or_listed() -> None:
 #: Report-file options that no case sets, each with the reason.
 _REPORT_OPTIONS_NOT_DRIVEN = {
     "import --out-report": "an importer: it reads a source system, not a contract",
+    "market --output": "needs a configured catalog; without one it prints setup help and writes nothing",
     "ship --report-dir": "a directory; the default one is read back by ship-report",
     "viz-plan --out": "renders a plan file, not a contract",
     "profile --out": "needs data; the profile holds statistics",
