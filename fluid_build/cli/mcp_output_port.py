@@ -410,7 +410,7 @@ def _run_serve(args, logger: logging.Logger) -> int:
     # consults them, so it is not checked.
     http_auth, host, port, refusal = _http_preflight(args, transport)
     if refusal is not None:
-        sys.stderr.write(refusal)
+        sys.stderr.write(mask_printed(refusal))
         sys.stderr.flush()
         return 2
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
@@ -437,13 +437,13 @@ def _run_serve(args, logger: logging.Logger) -> int:
         expose, transport=transport, http_auth=http_auth, contract=contract
     )
     if rows_unsatisfiable is not None:
-        sys.stderr.write(rows_unsatisfiable)
+        sys.stderr.write(mask_printed(rows_unsatisfiable))
         sys.stderr.flush()
         return 2
     policy = _build_policy(args, contract_path=contract_path, expose=expose, contract=contract)
     tool_refusal = _tool_name_refusal(policy)
     if tool_refusal is not None:
-        sys.stderr.write(tool_refusal)
+        sys.stderr.write(mask_printed(tool_refusal))
         sys.stderr.flush()
         return 2
     # Boot-time auditRequired enforcement. The contract can declare
@@ -533,12 +533,12 @@ def _run_serve(args, logger: logging.Logger) -> int:
         policy, transport=transport, http_auth=http_auth
     )
     if unsatisfiable is not None:
-        sys.stderr.write(unsatisfiable)
+        sys.stderr.write(mask_printed(unsatisfiable))
         sys.stderr.flush()
         return 2
     cert_unsatisfiable = _cert_identity_gate_unsatisfiable(transport=transport, http_auth=http_auth)
     if cert_unsatisfiable is not None:
-        sys.stderr.write(cert_unsatisfiable)
+        sys.stderr.write(mask_printed(cert_unsatisfiable))
         sys.stderr.flush()
         return 2
     logger.info(

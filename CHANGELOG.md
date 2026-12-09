@@ -360,6 +360,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fluid mcp output-port serve` masks the expose id and any URL password or credential in every
+  refusal it prints.** The row-filter, tool, jurisdiction and certificate refusals, and the HTTP
+  start-up refusal, printed an expose id as the contract writes it; they now print it masked, as
+  the consumer-clearance refusal already did.
 - **A schema version forge bundles is always validated against the bundled copy.** A copy of the
   same version downloaded earlier, by an older install, another tool or a test, sits in
   `~/.fluid/schema_cache` for a day and was served instead of the bundled one, so a rule the
