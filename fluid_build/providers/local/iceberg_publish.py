@@ -722,7 +722,7 @@ def _refusal_text(expose: Mapping[str, Any], problem: Problem) -> Problem:
     binding, _location = _binding_parts(expose)
     why, fix = local_iceberg_why_and_fix(binding)
     return (
-        f"{why} The local writer cannot publish it: {problem[0]}",
+        f"{why} Here the local Iceberg publish lacks what it needs: {problem[0]}",
         f"{problem[1]} Or {fix[:1].lower()}{fix[1:]}",
     )
 

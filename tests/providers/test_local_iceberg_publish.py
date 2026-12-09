@@ -1326,6 +1326,7 @@ def test_a_uuid_is_published_as_its_text(catalog, writer: PyIcebergWriter, tmp_p
 
 @pytest.mark.parametrize("marker", ["SIGNATURE_DOES_NOT_MATCH", "INVALID_ACCESS_KEY_ID"])
 def test_the_stores_other_spellings_of_a_refusal_name_the_keys(marker: str) -> None:
+    pytest.importorskip("pyiceberg")
     from fluid_build.providers.local._iceberg_pyiceberg import _refusal
 
     refused = _refusal(_target(), OSError(f"When writing: AWS Error {marker}: " + "x" * 300))
@@ -1334,6 +1335,7 @@ def test_the_stores_other_spellings_of_a_refusal_name_the_keys(marker: str) -> N
 
 
 def test_a_long_storage_error_keeps_what_the_store_said() -> None:
+    pytest.importorskip("pyiceberg")
     from fluid_build.providers.local._iceberg_pyiceberg import _refusal
 
     text = (
@@ -1345,6 +1347,33 @@ def test_a_long_storage_error_keeps_what_the_store_said() -> None:
     refused = _refusal(_target(), OSError(text))
 
     assert "AWS Error NO_SUCH_BUCKET" in refused.why
+
+
+def test_a_catalogue_that_wants_credentials_is_told_what_to_change() -> None:
+    pytest.importorskip("pyiceberg")
+    from pyiceberg.exceptions import UnauthorizedError
+
+    from fluid_build.providers.local._iceberg_pyiceberg import _refusal
+
+    refused = _refusal(_target(), UnauthorizedError("echo-me-not"))
+
+    assert refused.why == "this catalogue needs credentials, and the local writer sends none yet"
+    assert "accepts requests without credentials" in refused.fix
+    assert "spark.runtime is local" in refused.fix
+    assert "echo-me-not" not in str(refused)
+
+
+def test_an_unknown_commit_reads_as_two_sentences() -> None:
+    pytest.importorskip("pyiceberg")
+    from pyiceberg.exceptions import CommitStateUnknownException
+
+    from fluid_build.providers.local._iceberg_pyiceberg import _refusal
+
+    refused = _refusal(_target(), CommitStateUnknownException("gone"))
+
+    assert str(refused).endswith(
+        "did not say whether the commit landed. Read the table before running apply again."
+    )
 
 
 def test_a_dotted_namespace_is_created_level_by_level() -> None:

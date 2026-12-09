@@ -181,7 +181,7 @@ def _refused_by_every_gate(contract: Dict[str, Any], says: str) -> None:
     errors, _warnings = validate_iceberg_bindings(contract)
     assert len(errors) == 1, errors
     assert errors[0].startswith("exposes[0].binding.format: the local provider cannot write")
-    assert "The local writer cannot publish it: " in errors[0] and says in errors[0]
+    assert "Here the local Iceberg publish lacks what it needs: " in errors[0] and says in errors[0]
     assert "binding.format: parquet" in errors[0]
 
     with pytest.raises(LocalPlanError) as planned:
@@ -238,6 +238,16 @@ def test_the_refusal_names_the_binding_and_the_table_the_writer_would_write() ->
     assert "platform local, format iceberg, catalog rest, table iceberg.loans" in message
     assert "library.loans" not in message
     assert "Spark build" in message and "runtime is local" in message
+
+
+@pytest.mark.parametrize("location, says", REFUSED.values(), ids=list(REFUSED))
+def test_a_refusal_opens_with_what_the_publish_lacks(location: Dict[str, Any], says: str) -> None:
+    errors, _warnings = validate_iceberg_bindings(_contract([SQL_BUILD], _binding(**location)))
+
+    assert "Here the local Iceberg publish lacks what it needs: " in errors[0]
+    assert says in errors[0]
+    assert "so apply would report success" not in errors[0]
+    assert "no table exists" not in errors[0]
 
 
 def test_the_table_name_follows_the_shared_namespace_rule() -> None:

@@ -187,7 +187,7 @@ def local_iceberg_why_and_fix(binding: Mapping[str, Any]) -> Tuple[str, str]:
     and the writer cannot publish.
 
     The start of the one text every refusing place says
-    (``iceberg_publish.local_refusal`` adds what the writer is missing). They name
+    (``iceberg_publish.local_refusal`` adds what the publish lacks). They name
     the binding, the table the writer would write, and the two ways out.
     """
     from fluid_build.providers._iceberg_catalog import iceberg_namespace
@@ -208,8 +208,8 @@ def local_iceberg_why_and_fix(binding: Mapping[str, Any]) -> Tuple[str, str]:
         detail.append(f"table {f'{namespace}.{table}' if namespace else table}")
     why = (
         f"The binding ({', '.join(detail)}) asks for an Iceberg table, which lives in a "
-        "catalog. The local provider writes a plain file at location.path (parquet, or CSV "
-        "for any other format), so apply would report success while no table exists."
+        "catalog. The local Iceberg publish writes it there only from a complete binding, "
+        "and this one is not."
     )
     fix = (
         "Set binding.format: parquet to write a file, or land the table with a Spark build "
