@@ -525,7 +525,6 @@ def test_every_command_that_reads_a_contract_is_driven_or_listed() -> None:
         and name not in driven
         and name not in _NOT_DRIVEN
     )
-    print("commands that read the contract in the working directory:", working_directory)
     assert not unlisted, f"add a case, or a reason in _NOT_DRIVEN, for: {unlisted}"
     names = {name for name, _ in _leaves(build_parser(), ())}
     assert sorted(set(_NOT_DRIVEN) - names) == [], "_NOT_DRIVEN names no such command"
@@ -601,7 +600,6 @@ def _set_in_a_case(command: str, spellings: Sequence[str]) -> bool:
 def test_every_report_file_option_is_driven_or_listed() -> None:
     """An option that writes a report is set in a case, where the file is read back, or listed."""
     found = sorted(set(_report_options()))
-    print("report file options found:", [f"{c} {o[0]}" for c, o in found])
     assert len(found) > 20, "the walk found no report options"
     unlisted = sorted(
         f"{c} {o[0]}"

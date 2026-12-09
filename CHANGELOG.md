@@ -462,13 +462,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skills: every path a target writes is checked before the first write, and a refusal leaves the
   project as it was; the catalog event is `scaffold_ide_path_not_in_project`),
   `fluid generate dbt-tests` (the macro folder `dbt_project.yml` names; a `--macros-dir` is used as
-  given), `fluid validate-artifacts` (a MANIFEST name that is absolute, or that leads out of the
-  folder through `..` or a link, is reported as `MANIFEST-PATH-NOT-INSIDE` and is not opened), the
-  local provider's `copy` action (its source and destination are confined as any declared location
-  is, before anything is made) and `fluid verify` (a declared local output is read only where the
-  local provider may write it: the contract's directory unless it is `$HOME`, a temp directory or
-  `/`, its workspace and `FLUID_DUCKDB_ALLOWED_DIRS`; a path that is not inside them reads the same
-  whether it exists or not).
+  given), `fluid validate-artifacts` (a MANIFEST name that is not a file inside the folder, because
+  it leads out through `..` or a link or is a folder, is reported as `MANIFEST-PATH-NOT-INSIDE` and
+  is not opened), the local provider's `copy` action (its source and destination are confined as
+  any declared location is, before anything is made) and `fluid verify` (a declared local output
+  is read only where the local provider may write it: the contract's directory unless it is a home
+  or temp directory or `/`, its workspace with the roots `FLUID_UPSTREAM_CONTRACTS` names, and
+  `FLUID_DUCKDB_ALLOWED_DIRS`; a path that is not inside them reads the same whether it exists or
+  not).
   - **Upgrade note.** A project that keeps one of the config entries `fluid scaffold-ide` writes
     (`.claude`, `.kiro`, `.cursor`, `.cline`, `.clinerules`, `.agents`, `.mcp.json`, `mcp.json`,
     `CLAUDE.md`, `AGENTS.md`) or the `macro-paths` folder of a dbt project as a link to something
