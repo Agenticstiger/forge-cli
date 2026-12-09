@@ -24,7 +24,7 @@ from fluid_build.providers._iceberg_catalog import (
 )
 from fluid_build.providers._iceberg_catalog_auth import FORBIDDEN_TEXT_PATTERN, parse_catalog_auth
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
-from fluid_build.schema_manager import schema_validator
+from fluid_build.schema_manager import describe_schema_errors, schema_validator
 from fluid_build.streaming.mapping import SOURCE_TABLE, bind_by_name, compile_select, parse_stream
 from fluid_build.streaming.types import LogicalType, columns_sql, parse_fields
 from fluid_build.util.contract import is_externally_run_build
@@ -246,13 +246,11 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
     # schema_validator, so that a pattern ends at the end of the value, not
     # before a trailing newline as jsonschema's own re.search lets it.
     validator = schema_validator(_CONFIG, default=jsonschema.Draft202012Validator)
-    errors = sorted(validator.iter_errors(cfg), key=lambda e: str(e.path))
+    errors = list(validator.iter_errors(cfg))
     if errors:
-        # Do not echo instance values: an invalid value might be a pasted credential.
-        problem = errors[0]
-        raise ValueError(
-            f"parameters.flink.{'.'.join(map(str, problem.path))}: invalid configuration ({problem.validator})"
-        )
+        # Names the keys and the allowed values, never a value from the contract:
+        # an invalid value might be a pasted credential.
+        raise ValueError("; ".join(describe_schema_errors(errors, prefix="parameters.flink")))
     if not managed_lane_enabled(contract):
         raise ValueError(f"Managed Flink needs schema {_MANAGED_SINCE} or later")
     if contract.get("accessPolicy") or contract.get("governance"):

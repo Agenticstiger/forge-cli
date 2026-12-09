@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A managed Flink configuration error names the key. A missing key reads `parameters.flink.deployment.image: required property is missing` (each missing key once, in every object), an unknown key lists the known ones and a close match, and an enum lists the values it allows. Up to five lines are shown. The text is built from the schema and the key names only: a value from the contract, such as a credential pasted into the wrong field, is never repeated. Upgrade note: scripts that matched the old `invalid configuration (required)` text must match the new wording.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

@@ -52,18 +52,24 @@ def test_sql_and_runtime_changes_change_digest(contract):
 @pytest.mark.parametrize(
     "mutate,match",
     [
-        (lambda c, f: f["deployment"].update(image="flink:latest"), "invalid configuration"),
+        (
+            lambda c, f: f["deployment"].update(image="flink:latest"),
+            "parameters.flink.deployment.image: does not match",
+        ),
         # A pattern ends at the end of the value: a trailing newline is refused.
         (
             lambda c, f: f["deployment"].update(name=f["deployment"]["name"] + "\n"),
-            "invalid configuration",
+            "parameters.flink.deployment.name: does not match",
         ),
         (
             lambda c, f: f["deployment"].update(image=f["deployment"]["image"] + "\n"),
-            "invalid configuration",
+            "parameters.flink.deployment.image: does not match",
         ),
-        (lambda c, f: f["deployment"].pop("context"), "invalid configuration"),
-        (lambda c, f: f.update(typo=True), "invalid configuration"),
+        (
+            lambda c, f: f["deployment"].pop("context"),
+            "parameters.flink.deployment.context: required property is missing",
+        ),
+        (lambda c, f: f.update(typo=True), "unknown key 'typo'"),
         (lambda c, f: _stream(c).update(format="protobuf"), "format: expected one of"),
         (lambda c, f: _stream(c).update(format="avro-confluent"), "schemaRegistryUrl"),
         (lambda c, f: f["source"].update(topic="orders"), "declared in properties.stream"),
