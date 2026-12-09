@@ -300,7 +300,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not it lists consumers, so `--strict` can now fail only for contracts that opt into a distorted
   tier (or that name an external consumer with no `exposeIds` beside a restricted expose, which
   draws a warning that it is never served it). A consumer name that two entries carry is an
-  error.
+  error. "No tier leaves" is read as the runtime reads it, on the peak: an external consumer that
+  names an expose whose unlabelled derived or summary column inherits a restricted level from
+  another table is an error, as it is refused when run. When a consumer states an audience or a
+  clearance, a column whose stated sensitivity sits below the level of a sensitive column it
+  derives from draws a warning naming the column, its label and that level: clearance takes the
+  label as written.
 - **A consumer and the exposes asked for must be stated well.** A consumer name that more than one
   entry carries is refused, not matched to the first. An asked expose id that the contract does
   not hold, holds twice, or that is absent (an empty ask) is refused by name, and an `exposeIds`
