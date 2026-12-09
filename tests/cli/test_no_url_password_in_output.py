@@ -197,8 +197,28 @@ _REPORTS: List[Case] = [
         "odps-export", "rejected", "odps", "export", C, "--out", "odps.json", copies=["odps.json"]
     ),
     _case("verify", "ids", "verify", C),
+    _case("verify-out", "ids", "verify", C, "--out", "v.json"),
     _case("status", "contract", "status"),
     _case("status-ids", "ids", "status"),
+    _case("validate-report", "rejected", "validate", C, "--report", "vr.json"),
+    _case(
+        "apply-report", "rejected", "apply", C, "--mode", "dry-run", "--yes", "--report", "a.html"
+    ),
+    _case("plan-out", "ids", "plan", C, "--out", "plan.json"),
+    _case("diff-out", "ids", "diff", C, "--out", "diff.json"),
+    _case("policy-check-alias-out", "ids", "policy-check", C, "-o", "pc.json"),
+    _case("odcs-validate-report", "ids", "odcs", "validate", C, "--report", "ov.json"),
+    _case(
+        "dbt-tests-coverage",
+        "ids",
+        "generate",
+        "dbt-tests",
+        C,
+        "--coverage-out",
+        "cov.json",
+        copies=["schema.yml"],
+    ),
+    _case("market-output", "ids", "market", "--output", "m.json"),
     _case("market", "ids", "market"),
     _case("workspace-info", "ids", "workspace", "info"),
     _case("mcp-list", "unknown-keys", "mcp", "output-port", "list", C),
@@ -278,6 +298,18 @@ _OPEN: List[Tuple[Case, str]] = []
 
 CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS
 
+#: Cases that must write the report file their option names: the case would otherwise pass
+#: by failing before the file is written. ``validate --report`` and ``plan --out`` write
+#: only for a bundle and a contract that passes, which these variants are not.
+_WRITES = {
+    "verify-out": "v.json",
+    "diff-out": "diff.json",
+    "odcs-validate-report": "ov.json",
+    "dbt-tests-coverage": "cov.json",
+    "policy-check": "policy.json",
+    "test-json-file": "r.json",
+}
+
 
 def _run(tmp_path: Path, argv: Sequence[str], text: str) -> Tuple[str, Dict[str, str]]:
     """``(stdout and stderr, files written)`` of ``fluid argv`` in a directory holding ``text``."""
@@ -335,6 +367,8 @@ def test_no_output_holds_the_password(tmp_path: Path, case: Case) -> None:
         if _holds_password(content) and not any(fnmatch.fnmatch(name, g) for g in copies)
     ]
     assert not leaked, f"{argv} wrote the password into {leaked}"
+    if _name in _WRITES:
+        assert _WRITES[_name] in written, f"{argv} wrote {sorted(written)}"
 
 
 def test_the_marker_finds_a_password_a_table_folded() -> None:
@@ -494,3 +528,85 @@ def test_every_command_that_reads_a_contract_is_driven_or_listed() -> None:
     assert not unlisted, f"add a case, or a reason in _NOT_DRIVEN, for: {unlisted}"
     names = {name for name, _ in _leaves(build_parser(), ())}
     assert sorted(set(_NOT_DRIVEN) - names) == [], "_NOT_DRIVEN names no such command"
+
+
+# ── every report file a command can be told to write ────────────────────────
+
+#: Report-file options that no case sets, each with the reason.
+_REPORT_OPTIONS_NOT_DRIVEN = {
+    "import --out-report": "an importer: it reads a source system, not a contract",
+    "ship --report-dir": "a directory; the default one is read back by ship-report",
+    "viz-plan --out": "renders a plan file, not a contract",
+    "profile --out": "needs data; the profile holds statistics",
+    "privacy-audit --out": "needs data; the audit holds statistics",
+    "generate ci --out": "writes CI files, which are not a report of the contract",
+    "generate standard --out": "writes the contract as a standard",
+    "odps import --out": "writes the FLUID contract an ODPS document converts to",
+    "odps-bitol export --output": "writes the contract as ODPS",
+    "odcs export --output": "writes the contract as ODCS",
+    "odcs import --output": "writes the FLUID contract an ODCS document converts to",
+    "datamesh-manager promote --verify-report": "reads reports; it writes none",
+    "forge data-model dump-ddl --output": "writes DDL from a model, not a report",
+    "runs receipt record --report": "reads a report; it writes none",
+    "policy compile --out": "writes bindings from the contract",
+    "policy-compile --out": "writes bindings from the contract",
+    "marketplace instantiate --output": "writes a contract from a template",
+    "validate-artifacts --report": "reads emitted artifacts, not a contract",
+    "schedule-sync --report": "needs a scheduler",
+}
+
+_REPORT_WORDS = re.compile(r"report|junit|log-file|output-file|sarif|coverage-out")
+_OUTPUT_NAMES = {"--out", "--output", "-o", "-O"}
+_NOT_A_FILE = re.compile(r"director|folder|\bdir\b|format|workspace root|parent", re.I)
+_REPORT_KIND = re.compile(
+    r"report|diff|plan|verif|audit|profile|summary|result|policy|bindings|json|html|svg|file",
+    re.I,
+)
+
+
+def _report_options() -> Iterator[Tuple[str, Tuple[str, ...]]]:
+    """``(command, spellings)`` for each option of a command that names a file to write.
+
+    Decided by name and help text: an option is one when its name says report, junit, log
+    file, output file, sarif or coverage, or it is ``--out``/``--output``/``-o`` and its
+    help names a file of a report's kind; a directory, a format and an overlay are not.
+    """
+    for name, parser in _leaves(build_parser(), ()):
+        for action in parser._actions:
+            options = action.option_strings
+            if not options or action.nargs == 0 or "--overlay" in options:
+                continue
+            if any("format" in o for o in options):
+                continue
+            help_text = action.help or ""
+            named = any(_REPORT_WORDS.search(o) for o in options)
+            generic = bool(_OUTPUT_NAMES & set(options)) and bool(_REPORT_KIND.search(help_text))
+            a_directory = any("dir" in o for o in options) or (
+                _NOT_A_FILE.search(help_text) and "file" not in help_text
+            )
+            if named or (generic and not a_directory):
+                yield name, tuple(sorted(options, key=len, reverse=True))
+
+
+def _set_in_a_case(command: str, spellings: Sequence[str]) -> bool:
+    words = command.split()
+    return any(
+        list(argv[: len(words)]) == words
+        and any(a.split("=")[0] in spellings for a in argv[len(words) :])
+        for _case_name, _variant, argv, _copies in CASES
+    )
+
+
+def test_every_report_file_option_is_driven_or_listed() -> None:
+    """An option that writes a report is set in a case, where the file is read back, or listed."""
+    found = sorted(set(_report_options()))
+    print("report file options found:", [f"{c} {o[0]}" for c, o in found])
+    assert len(found) > 20, "the walk found no report options"
+    unlisted = sorted(
+        f"{c} {o[0]}"
+        for c, o in found
+        if not _set_in_a_case(c, o) and f"{c} {o[0]}" not in _REPORT_OPTIONS_NOT_DRIVEN
+    )
+    assert not unlisted, f"set it in a case, or list a reason, for: {unlisted}"
+    names = {f"{c} {o[0]}" for c, o in found}
+    assert sorted(set(_REPORT_OPTIONS_NOT_DRIVEN) - names) == [], "a listed option is not found"

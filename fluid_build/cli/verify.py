@@ -33,6 +33,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_field_name,
     normalize_snowflake_type,
 )
+from fluid_build.util.masked_values import mask_stored
 
 from ._common import CLIError, load_contract_with_overlay
 
@@ -2749,7 +2750,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
         output_path = Path(args.out)
         with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
+            # The report quotes the contract's paths and ids: written as a stored record is.
+            json.dump(mask_stored(report), f, indent=2)
 
         cprint(f"\n📄 Report saved: {output_path}")
 
