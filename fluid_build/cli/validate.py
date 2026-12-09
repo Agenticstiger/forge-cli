@@ -1820,7 +1820,67 @@ def _consumer_findings(contract: Mapping[str, Any]) -> List[Any]:
     out: List[Any] = []
     _consumer_entries(listed, ids, classes, finding, out)
     _unmoved_sensitive(contract, listed, ids, classes, finding, out)
+    _label_below_source(contract, listed, finding, out)
     return out
+
+
+def _label_below_source(
+    contract: Mapping[str, Any], listed: List[Any], finding: Any, out: List[Any]
+) -> None:
+    """A warning for each column whose stated sensitivity sits below the level of a sensitive
+    column it derives from. Clearance takes a stated label as written, so the column is served at
+    its label; the warning names where the label is lower than its source. Drawn only when a
+    consumer states an audience or a clearance, since nothing else reads the label."""
+    from fluid_build.policy import clearance
+
+    if not any(
+        isinstance(each, Mapping) and ("audience" in each or "clearance" in each) for each in listed
+    ):
+        return
+    try:
+        below = clearance.understated(contract)
+    except clearance.ClearanceError:
+        return  # the runtime refuses a contract whose levels cannot be read, as a whole
+    exposes = contract.get("exposes")
+    for each in below:
+        position = next(
+            n
+            for n, item in enumerate(exposes if isinstance(exposes, list) else ())
+            if isinstance(item, Mapping) and item.get("exposeId") == each.expose_id
+        )
+        out.append(
+            finding(
+                "warning",
+                f"exposes[{each.expose_id}]",
+                (
+                    "exposes",
+                    position,
+                    "contract",
+                    "schema",
+                    *_column_path(exposes, position, each.column),
+                ),
+                f"column {each.column!r} states sensitivity {each.label!r}, below {each.level}, "
+                "the level of a sensitive column it derives from: a stated label is taken as "
+                f"written, so it is served as {each.label}",
+                f"raise its sensitivity to {each.level}, or leave it unstated",
+            )
+        )
+
+
+def _column_path(exposes: Any, position: int, column: str) -> Tuple[Any, ...]:
+    """``(index, "sensitivity")`` of the column in the expose's schema, ``()`` when not found."""
+    import unicodedata
+
+    declared = exposes[position].get("contract") if isinstance(exposes[position], Mapping) else None
+    schema = declared.get("schema") if isinstance(declared, Mapping) else None
+    for index, entry in enumerate(schema if isinstance(schema, list) else ()):
+        if (
+            isinstance(entry, Mapping)
+            and isinstance(entry.get("name"), str)
+            and unicodedata.normalize("NFC", entry["name"]) == unicodedata.normalize("NFC", column)
+        ):
+            return (index, "sensitivity")
+    return ()
 
 
 def _restricted_by_peak(

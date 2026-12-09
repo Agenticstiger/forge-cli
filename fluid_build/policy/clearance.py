@@ -77,6 +77,8 @@ __all__ = [
     "decide",
     "declares_clearance",
     "peaks",
+    "understated",
+    "Understated",
 ]
 
 #: Who a consumer is, relative to the organisation that owns the data.
@@ -94,6 +96,10 @@ TIER_FORMS: Tuple[Tuple[str, ...], ...] = (
 )
 
 _SENSITIVE = ("confidential", "restricted")
+
+#: The sensitivity labels that state a level, by rank (``none`` is below ``internal``). The other
+#: labels a column may carry (``pii``, ``encrypted`` and the like) state no level.
+_LABEL_RANK: Dict[str, int] = {"none": 0, "internal": 1, "confidential": 2, "restricted": 3}
 
 #: The keys a ``consumers[]`` entry may hold (the schema's ``consumerRef`` allows no other).
 KNOWN_KEYS: Tuple[str, ...] = (
@@ -338,26 +344,18 @@ def _tables(contract: Mapping[str, Any], expose_ids: Sequence[str]) -> List[_Tab
     ]
 
 
-def _inherited(
-    contract: Mapping[str, Any],
-    expose_ids: Sequence[str],
-    own: Mapping[str, str],
-    levels: Mapping[str, Mapping[str, str]],
+def _sources(
+    contract: Mapping[str, Any], served: Sequence[str], levels: Mapping[str, Mapping[str, str]]
 ) -> Dict[str, Dict[str, str]]:
-    """For each served table, its columns that state no sensitivity and are derived from a
-    sensitive column of another table, each with the highest level of the columns it comes from.
+    """For each table of the contract, its sensitive columns, each at the level it is served at:
+    its own stated level when that is confidential or restricted, else its table's class.
 
-    The reading is the distortion plan's (``derived_from``): a ``derive`` expression, its
-    condition or a summarised column, to a fixpoint. A column that states a label, whatever the
-    label, is the contract's own word and is not read. A model that cannot be built is refused:
-    it cannot be told which columns are derived.
+    A table in *served* that is not stated well is refused (the caller reads its declaration);
+    another that is not stated well is taken as restricted in every column, so nothing derived
+    from it is under-counted.
     """
-    import unicodedata
-
-    from fluid_build.distortion._apply import DistortionRefused, derived_from
     from fluid_build.profiler import confidentiality, distorted
 
-    served = [each for each in expose_ids if each in own]
     every = [
         item["exposeId"]
         for item in (contract.get("exposes") if isinstance(contract.get("exposes"), list) else ())
@@ -380,11 +378,32 @@ def _inherited(
         except confidentiality.ConfidentialityError:
             if each in served:
                 raise  # the table asked for: its own declaration is read by the caller
-            # a table that is not asked for and is not stated well cannot be read: it is taken
-            # as restricted in every column, so nothing derived from it is under-counted
             sources[each] = {
                 name: "restricted" for name in distorted._declared_types(contract, each)
             }
+    return sources
+
+
+def _inherited(
+    contract: Mapping[str, Any],
+    expose_ids: Sequence[str],
+    own: Mapping[str, str],
+    levels: Mapping[str, Mapping[str, str]],
+) -> Dict[str, Dict[str, str]]:
+    """For each served table, its columns that state no sensitivity and are derived from a
+    sensitive column of another table, each with the highest level of the columns it comes from.
+
+    The reading is the distortion plan's (``derived_from``): a ``derive`` expression, its
+    condition or a summarised column, to a fixpoint. A column that states a label, whatever the
+    label, is the contract's own word and is not read. A model that cannot be built is refused:
+    it cannot be told which columns are derived.
+    """
+    import unicodedata
+
+    from fluid_build.distortion._apply import DistortionRefused, derived_from
+
+    served = [each for each in expose_ids if each in own]
+    sources = _sources(contract, served, levels)
     found: Dict[str, Dict[str, str]] = {}
     for table in served:
         elsewhere = [
@@ -565,6 +584,69 @@ def peaks(contract: Mapping[str, Any], expose_ids: Sequence[str]) -> Dict[str, s
     not know, or its model cannot be built.
     """
     return {table.expose_id: table.peak for table in _tables(contract, expose_ids)}
+
+
+class Understated(NamedTuple):
+    """A column whose stated sensitivity sits below the level of a column it derives from."""
+
+    expose_id: str
+    column: str
+    label: str
+    level: str
+
+
+def understated(contract: Mapping[str, Any]) -> List[Understated]:
+    """The columns of the contract that state a sensitivity below the level of a sensitive column
+    they derive from, whichever table that column is in, in the order of the contract's exposes.
+
+    Clearance takes a stated label as the contract's word, so such a column is served at its
+    label: this names where that word is lower than the data it is computed from. The reading of
+    what a column derives from is the distortion plan's (``derived_from``). Raises
+    :class:`ClearanceError` when the contract states a classification or sensitivity FLUID does
+    not know, or its model cannot be built.
+    """
+    import unicodedata
+
+    from fluid_build.distortion._apply import DistortionRefused, derived_from
+    from fluid_build.profiler import confidentiality
+
+    listed = contract.get("exposes")
+    every = list(
+        dict.fromkeys(
+            item["exposeId"]
+            for item in (listed if isinstance(listed, list) else ())
+            if isinstance(item, Mapping) and isinstance(item.get("exposeId"), str)
+        )
+    )
+    try:
+        levels = {each: confidentiality.column_sensitivities(contract, each) for each in every}
+        sources = _sources(contract, every, levels)
+    except confidentiality.ConfidentialityError as exc:
+        raise ClearanceError(exc.event, str(exc)) from None
+    stated = {
+        (each, unicodedata.normalize("NFC", name)): (name, label)
+        for each, labels in levels.items()
+        for name, label in labels.items()
+    }
+    found: Dict[Tuple[str, str], Understated] = {}
+    for level in reversed(_SENSITIVE):
+        reading = [(o, n) for o, held in sources.items() for n, at in held.items() if at == level]
+        if not reading:
+            continue
+        try:
+            derived = derived_from(contract, reading)
+        except DistortionRefused:
+            raise ClearanceError(
+                "consumer_derivation_unreadable",
+                "the contract's model cannot be built, so which columns are derived from a "
+                "sensitive column cannot be read",
+            ) from None
+        for key in derived:
+            name, label = stated.get(key, (key[1], ""))
+            if label in _LABEL_RANK and _LABEL_RANK[label] < _LABEL_RANK[level]:
+                found.setdefault(key, Understated(key[0], name, label, level))
+    order = {each: position for position, each in enumerate(every)}
+    return sorted(found.values(), key=lambda item: (order[item.expose_id], item.column))
 
 
 def _allowed(who: Consumer, tables: Sequence[_Table]) -> Tuple[str, ...]:
