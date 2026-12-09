@@ -359,22 +359,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bundled schema allows (`strategy: scale`, for one) was refused by `fluid plan`, and
   `fluid validate --show-schema` printed the downloaded schema. The lookup order is now the bundled schemas, then
   the cache, then a fetch; the cache and the network serve only versions forge does not bundle.
-- **`fluid apply` on the local provider checks the masked columns of a SQL build's output.** An
-  expose that a SQL build writes (`pattern: embedded-logic` with `engine: sql` or `duckdb`, or a
-  multi-stage build) on platform local is written as the SQL returns it, so its
-  `policy.privacy.masking` is met only when the build's SQL treats the column. The apply now writes
-  the output to the sibling file DuckDB's own overwrite uses, checks each masked column against the
-  shape its strategy produces (`hash` and `tokenize` hexadecimal, `encrypt` the `aesgcm:v1:` form,
-  `mask` the starred form: the shape `fluid verify` checks), and moves the file into place only when
-  every non-null value has it. Otherwise it writes nothing, preview included, leaves the target as it
-  was, and refuses with `local_masking_unapplied`, naming the expose, the column, the strategy and a
-  count, never a value. A preview is taken from the checked file. `scale`, `shift`, `permute` and
-  `k_anonymity` leave no value shape to check, so `fluid validate`, `fluid plan` and `fluid apply`
-  refuse them on such an expose; any other strategy is a warning in `fluid validate` and `fluid
-  plan` that says what the apply will check. An acquisition build on DuckDB, which masks at
+- **`fluid apply` on the local provider checks the masked columns of every expose it writes.** The
+  local provider writes an expose as its data holds it: a SQL build's output (`pattern:
+  embedded-logic` with `engine: sql` or `duckdb`, or a multi-stage build) as the SQL returns it, and
+  an input table copied to an expose that has its name as the table has it. Its
+  `policy.privacy.masking` is met only when the data already has the shape the strategy produces.
+  The apply now writes each such file, at the path the plan writes it (not one derived from the
+  binding), to the sibling file DuckDB's own overwrite uses, and checks each masked column against
+  the shape its strategy produces (`hash` and `tokenize` hexadecimal, `encrypt` the `aesgcm:v1:`
+  form, `mask` the starred form: the shape `fluid verify` checks). It puts the masked files in place
+  only when every non-null value of every one of them has its shape. Otherwise it puts none of them
+  in place, writes no preview of one, leaves every target as it was, and refuses with
+  `local_masking_unapplied`, naming the expose, the column, the strategy and a count, never a
+  value. A preview is taken from the checked file. The check reads the shape of the values and
+  cannot tell how they were made. `LocalProvider.apply`, called with a contract as the plan or with
+  planned actions, checks the same files. `scale`, `shift`, `permute` and `k_anonymity` leave no
+  value shape to check, so `fluid validate`, `fluid plan` and `fluid apply` refuse them on such an
+  expose; any other strategy is a note in `fluid validate` (which `--strict` does not count) and
+  `fluid plan` that says what the apply will check. An acquisition build on DuckDB, which masks at
   landing, `--mode amend-and-build` and exposes on another platform are unchanged.
+
 - **The masking refusals of the SQL landing paths are worded as one.** `MaskingNotAppliedError`
-  keeps its code and its meaning, and now names both ways forward.
+  keeps its code and its meaning, and its fix names what works for that path: an acquisition build
+  on DuckDB, the default `fluid apply`, which checks the masked columns of what it writes, or
+  removing the rule.
 
 - **`fluid verify` names every masking rule it cannot check.** With a `permute` rule next to a `scale`
   or `shift` rule, the console printed a pass for the `permute` column and nothing for the other
@@ -664,10 +672,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- **A SQL build on the local provider must treat a masked column in its SQL.** An expose written by
-  a SQL build whose `policy.privacy.masking` names a column the SQL returns as it is, is now refused
-  by `fluid apply` before any file is written. Treat the column in the build's SQL (`sha256(CAST(email
-  AS VARCHAR)) AS email` for `hash`), or land the expose with an acquisition build on DuckDB, which
+- **A masked column the local provider writes must already have its strategy's shape.** An expose
+  on the local provider whose `policy.privacy.masking` names a column that the SQL build, or the
+  input table copied to the expose, returns as it is, is now refused by `fluid apply` before any
+  masked file is put in place. Treat the column in the build's SQL in the form the strategy
+  documents (for `hash`, the salted form that strategy describes; the apply checks only that every
+  value has the shape of a hash), or land the expose with an acquisition build on DuckDB, which
   masks at landing (`fluid apply --mode amend-and-build`), or remove the rule. A rule with no value
   shape (`scale`, `shift`, `permute`, `k_anonymity`) on such an expose is refused by `fluid
   validate` and `fluid plan` too.
