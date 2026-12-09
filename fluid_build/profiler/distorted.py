@@ -144,6 +144,10 @@ def prepare(
     covered by a masking rule of the contract, of that kind, on that column, or the profile is
     refused naming the table and the column.
 
+    Every check the contract alone can make runs first, from a plan built without reading a
+    secret; the secrets are read last, so a refusal of the contract never tells whether a secret
+    is unset, empty, short or usable.
+
     Refused: a contract whose profiled exposes declare no ``scale``, ``shift`` or ``permute``
     masking rule; a secret that is unset or short; a rule the distortion plan cannot apply; a
     family a column of which is not sensitive (the column is named, never a parameter); a family
@@ -154,7 +158,7 @@ def prepare(
 
     require("duckdb", "profile", "fluid profile")
     try:
-        plan = _build_plan(contract, environ)
+        plan = _build_plan(contract, environ, read_keys=False)
     except DistortedRefused as exc:
         if exc.event == "profile_distorted_no_rule" and asked:
             raise _uncovered(*asked[0]) from None
@@ -184,6 +188,7 @@ def prepare(
         for t in targets
     ] + derived
     moved.sort(key=lambda each: (each["table"], each["column"]))
+    plan = _build_plan(contract, environ)  # the one place a secret is read
     return Prepared(
         plan=plan,
         order=order,
@@ -349,13 +354,18 @@ def reach(contract: Mapping[str, Any], expose_ids: Sequence[str]) -> Reach:
     )
 
 
-def _build_plan(contract: Mapping[str, Any], environ: Optional[Mapping[str, str]]) -> Any:
+def _build_plan(
+    contract: Mapping[str, Any],
+    environ: Optional[Mapping[str, str]],
+    *,
+    read_keys: bool = True,
+) -> Any:
     from fluid_build.build_runners._masking import MaskingPolicyError
     from fluid_build.distortion import DistortionError, DistortionSecretMissing
     from fluid_build.distortion._apply import DistortionPlan
 
     try:
-        plan = DistortionPlan.build(contract, environ=environ)
+        plan = DistortionPlan.build(contract, environ=environ, read_keys=read_keys)
     except DistortionSecretMissing as exc:
         raise _refused("profile_distorted_secret_missing", str(exc)) from None
     except (DistortionError, MaskingPolicyError) as exc:

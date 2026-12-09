@@ -37,6 +37,24 @@ def test_a_scale_or_shift_rule_on_the_key_is_refused_before_reading(tmp_path, re
     assert reads == []
 
 
+@pytest.mark.parametrize("secret_value", [None, "", "short", "x" * 64])
+def test_the_refusal_of_a_moved_key_does_not_depend_on_the_secret(
+    tmp_path, reads, monkeypatch, secret_value
+):
+    """The contract alone refuses a moved key: the refusal says nothing of whether the secret
+    is set, empty, short or usable."""
+    from fluid_build.profiler.runner import ProfileError
+
+    if secret_value is None:
+        monkeypatch.delenv("FLUID_DISTORTION_SECRET")
+    else:
+        monkeypatch.setenv("FLUID_DISTORTION_SECRET", secret_value)
+    with pytest.raises(ProfileError) as caught:
+        _gym.profile(_with_key("amount"), _gym.write(tmp_path, rows()), release=DISTORTED)
+    assert caught.value.event == "profile_distorted_key_moved"
+    assert reads == []
+
+
 def test_a_permute_rule_on_the_key_is_accepted(tmp_path):
     result = _gym.profile(_with_key("club"), _gym.write(tmp_path, rows()), release=DISTORTED)
     assert result.document["confidentiality"]["tier"] == ["distorted"]

@@ -345,7 +345,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `scale`, `shift` or `permute` secret that is unset, empty, too short or not valid UTF-8 text now
   gets one refusal text (`distortion_secret_missing`), where it had three. A contract names the
   variable and may be someone else's, so the text no longer tells its author whether the variable
-  is set or how long it is. It still names where the run looked and never the value.
+  is set or how long it is. It still names where the run looked and never the value. A distorted
+  profile makes every check the contract alone decides (a rule on the contributor key, a family, a
+  rule the plan cannot apply) before it reads a secret, so those refusals read the same whether
+  the secret is unset, empty, short or usable.
 
 ### Fixed
 
