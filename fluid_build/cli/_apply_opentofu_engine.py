@@ -603,7 +603,7 @@ def _drop_trashed(eng: _Engine, logger: logging.Logger, *, dry_run: bool) -> Non
             "opentofu_trashed_not_dropped",
             {
                 "error": "what is in the trash could not be dropped from the state, so the plan "
-                "would still count it: " + redact_secret_text(said)[:300],
+                "would still count it: " + redact_secret_text(said, short_values=False)[:300],
             },
         )
         err.suggestions = list(err.suggestions) + [
@@ -3166,7 +3166,7 @@ def _plan_failure(
     err = CLIError(
         1,
         "opentofu_plan_failed",
-        {"error": _tail(redact_secret_text(plan.stderr or plan.stdout or ""))},
+        {"error": _tail(redact_secret_text(plan.stderr or plan.stdout or "", short_values=False))},
     )
     if _mentions_state_lock(output):
         err.suggestions = list(err.suggestions) + [
@@ -3643,9 +3643,12 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         first = diagnostics[0]
         # Redacted before it is cut: a credential split at the limit (a URL that lost
         # its ``@``) matches no pattern.
-        address = redact_secret_text(str(first.get("address") or "").strip())
-        detail = redact_secret_text(str(first.get("detail") or "").strip())
-        summary = redact_secret_text(str(first.get("summary") or "").strip()) or "tofu apply failed"
+        address = redact_secret_text(str(first.get("address") or "").strip(), short_values=False)
+        detail = redact_secret_text(str(first.get("detail") or "").strip(), short_values=False)
+        summary = (
+            redact_secret_text(str(first.get("summary") or "").strip(), short_values=False)
+            or "tofu apply failed"
+        )
         context["error"] = summary + (f" ({address})" if address else "")
         if address:
             context["resource"] = address
@@ -3657,7 +3660,7 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
     else:
         output = result.stderr or result.stdout or ""
         context["error"] = (
-            _first_error(redact_secret_text(output), 800)
+            _first_error(redact_secret_text(output, short_values=False), 800)
             if "Error:" in output
             else f"tofu apply exited {getattr(result, 'returncode', 1)}"
         )

@@ -33,6 +33,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bound and the name check are unchanged. A literal path that equals the value of a variable such
   as `X_PAT` is still refused; rename the file.
 
+- **A short credential value no longer blanks ordinary words in what a command prints or writes for
+  you.** With `AWS_SECRET_ACCESS_KEY=test` (what a local emulator expects), a column called `test`
+  printed as `***REDACTED***` in `fluid diff` and in a build runner's error line, and a folder
+  `test/` read `***REDACTED***/b.tgz` in the bundle `fluid validate --format json`. The rule is now
+  one: text a command prints, or writes to the file you asked for with `--out` or `--report`
+  (`diff`, `verify`, `validate`, `odcs`, `validate-artifacts`, the `test` JUnit and text output, the
+  apply, OpenTofu, discover, auth, Airflow, Spark reconcile and scaffold error lines), masks a
+  registered credential value only at 6 characters or more, as the console already did; a longer
+  value is masked everywhere. What forge keeps on its own (run records, `outcome["error"]`,
+  receipts, the validation history, log records, the rows of a results table, discover's logged
+  URI, the preview panel's transcript) still masks a value at any length.
+- **The validation history joins on a key that does not depend on what was registered.** Records
+  now carry `contract_key` and `resource_key` (SHA-256 of the path and the resource name) and
+  `detect_drift` matches on them, so a history written before a short credential value was set
+  and read after it (or the other way) reports its drift instead of "Insufficient historical
+  data". Records without the keys match as before, on the text as written or as masked now.
+
 ### Security
 
 - **The distortion secret can no longer come from a project `.env`.** `FLUID_DISTORTION_SECRET` and

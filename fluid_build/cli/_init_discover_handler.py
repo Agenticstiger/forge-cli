@@ -329,7 +329,7 @@ def _message(exc: BaseException) -> str:
 def _masked(text: str, uri: str, view: _UriView) -> str:
     """``text`` from a driver, with every copy of what the display of ``uri`` hides masked."""
     text = _mask_password_fields(_mask_uri_copies(text, uri, view), view.hidden)
-    return redact_secret_text(text, extra_secrets=view.secrets)
+    return redact_secret_text(text, extra_secrets=view.secrets, short_values=False)
 
 
 # A formatted traceback shows at most this many sub-exceptions of an exception

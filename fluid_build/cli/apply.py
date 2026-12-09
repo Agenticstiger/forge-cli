@@ -996,7 +996,9 @@ def _actions_from_source(
                     # No fallback to the recorded actions: the local provider would
                     # answer them by deriving its own SQL, which is what this avoids.
                     raise CLIError(
-                        1, "apply_local_plan_failed", {"error": redact_secret_text(str(exc))}
+                        1,
+                        "apply_local_plan_failed",
+                        {"error": redact_secret_text(str(exc), short_values=False)},
                     ) from exc
                 if not isinstance(exc, TypeError):
                     logger.warning(
@@ -1035,7 +1037,9 @@ def _actions_from_source(
                 # As for a plan.json: the parser's abstract actions would be answered by the
                 # local provider running the primary build only, whatever else the contract has.
                 raise CLIError(
-                    1, "apply_local_plan_failed", {"error": redact_secret_text(str(e))}
+                    1,
+                    "apply_local_plan_failed",
+                    {"error": redact_secret_text(str(e), short_values=False)},
                 ) from e
             logger.warning(f"Provider planner failed ({e}), falling back to action parser")
 

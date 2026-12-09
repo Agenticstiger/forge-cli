@@ -20,7 +20,7 @@ from .._errors import FluidUserError
 from ..observability.secret_redactor import redact_secret_text
 from ..observability.tracing import traced_span as _traced_span
 from ..observability.tracing import traced_stage as _traced_stage
-from ..util.masked_values import mask_stored
+from ..util.masked_values import mask_emitted
 from ._common import (
     CLIError,
     build_provider,
@@ -306,7 +306,7 @@ def run(args, logger: logging.Logger) -> int:
             has_drift = any(result["has_drift"] for result in results)
             write_json(
                 args.out,
-                mask_stored(
+                mask_emitted(
                     {
                         "contract": args.contract,
                         "drift_source": "flink-operator",
@@ -451,7 +451,7 @@ def run(args, logger: logging.Logger) -> int:
             drift_report["state_drift"] = state_report.to_dict()
 
         # Write report. It stays on disk and names the contract's resources.
-        write_json(args.out, mask_stored(drift_report))
+        write_json(args.out, mask_emitted(drift_report))
 
         if live_report is not None:
             return _finish_live(live_report, args, logger, state_report)
@@ -1001,7 +1001,7 @@ def _safe_report(report: ChangelogReport) -> ChangelogReport:
             dataclasses.replace(
                 change,
                 **{
-                    field: _jsonable(redact_value(getattr(change, field)))
+                    field: _jsonable(redact_value(getattr(change, field), short_values=False))
                     for field in ("path", "description", "before", "after")
                 },
             )
@@ -1019,7 +1019,8 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, Mapping):
         # A key is contract text too: a free-form ``labels`` key can hold a credential.
         return {
-            _jsonable(redact_secret_text(str(key))): _jsonable(item) for key, item in value.items()
+            _jsonable(redact_secret_text(str(key), short_values=False)): _jsonable(item)
+            for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]

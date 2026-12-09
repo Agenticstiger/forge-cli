@@ -3697,9 +3697,9 @@ def _run_bundle_validation(
 
     # The report quotes the contract (a refused value, a pointer to a key): a pipe and a file
     # both read it masked.
-    from fluid_build.util.masked_values import mask_stored
+    from fluid_build.util.masked_values import mask_emitted
 
-    payload = mask_stored(report.to_dict()) if out_format == "json" or report_path else None
+    payload = mask_emitted(report.to_dict()) if out_format == "json" or report_path else None
     if out_format == "json":
         _cprint_json(json.dumps(payload, indent=2))
     elif quiet:

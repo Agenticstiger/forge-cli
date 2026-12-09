@@ -204,6 +204,12 @@ class ValidationCache:
         }
 
 
+def _join_key(text: Any) -> str:
+    """The SHA-256 of ``text`` as written: a key to join history records on that does not depend on
+    which credential values were registered when the record was written."""
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
 class ValidationResultHistory:
     """
     Track validation results over time for drift detection.
@@ -245,6 +251,11 @@ class ValidationResultHistory:
             "contract": contract_path,
             "provider": provider,
             "resource": result.resource_name,
+            # What :meth:`detect_drift` joins on. The text above is masked as the record is, so
+            # which registered values were known when it was written decides how it reads;
+            # the digests do not, and hold nothing a reader could guess a credential from.
+            "contract_key": _join_key(contract_path),
+            "resource_key": _join_key(result.resource_name),
             "success": result.success,
             "error_count": len([i for i in result.issues if i.severity == "error"]),
             "warning_count": len([i for i in result.issues if i.severity == "warning"]),
@@ -309,15 +320,27 @@ class ValidationResultHistory:
             return {"drift_detected": False, "message": "No historical data"}
         # The records are masked when written (record_validation), so the keys are masked as
         # the record's own fields are: under the same names, a plain identifier stays as it is.
+        # A record is the same history as the query when its digests equal the query's (written by
+        # this version, whatever was registered at the time), or its text is the query as written
+        # (written while the value was unknown) or as masked now (written while it was known).
+        wanted = (_join_key(contract_path), _join_key(resource_name))
         keys = mask_stored({"contract": contract_path, "resource": resource_name})
-        contract_path, resource_name = keys["contract"], keys["resource"]
+        contract_forms = {contract_path, keys["contract"]}
+        resource_forms = {resource_name, keys["resource"]}
 
         # Find relevant validations
         relevant_validations = []
         with self.history_file.open("r", encoding="utf-8") as f:
             for line in f:
                 record = json.loads(line)
-                if record["contract"] == contract_path and record["resource"] == resource_name:
+                if "contract_key" in record:
+                    same = (record["contract_key"], record.get("resource_key")) == wanted
+                else:
+                    same = (
+                        record["contract"] in contract_forms
+                        and record["resource"] in resource_forms
+                    )
+                if same:
                     relevant_validations.append(record)
 
         if len(relevant_validations) < 2:

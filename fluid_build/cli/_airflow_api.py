@@ -914,7 +914,7 @@ def _http_client(base_url: str, timeout: float) -> Any:
 def _short(text: str) -> str:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    flat = _CONTROL.sub(" ", redact_secret_text(text)).strip()
+    flat = _CONTROL.sub(" ", redact_secret_text(text, short_values=False)).strip()
     return flat[:_DETAIL_CHARS] + ("..." if len(flat) > _DETAIL_CHARS else "")
 
 

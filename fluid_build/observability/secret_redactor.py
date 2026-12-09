@@ -1206,31 +1206,38 @@ def is_sensitive_key_name(name: str) -> bool:
     return _is_sensitive_key(name)
 
 
-def redact_value(value: Any) -> Any:
-    """Recursively redact secret-like values in logging payloads."""
+def redact_value(value: Any, *, short_values: bool = True) -> Any:
+    """Recursively redact secret-like values in logging payloads.
+
+    ``short_values=False`` is :func:`redact_secret_text`'s: for the report a command prints or
+    writes to the file the operator asked for, never for a log record or a stored file."""
     if isinstance(value, str):
-        return redact_secret_text(value)
+        return redact_secret_text(value, short_values=short_values)
     if isinstance(value, Mapping):
         return {
-            key: (_REDACTED if _is_sensitive_key(key) else redact_value(item))
+            key: (
+                _REDACTED
+                if _is_sensitive_key(key)
+                else redact_value(item, short_values=short_values)
+            )
             for key, item in value.items()
         }
     if isinstance(value, tuple):
-        return tuple(redact_value(item) for item in value)
+        return tuple(redact_value(item, short_values=short_values) for item in value)
     if isinstance(value, list):
-        return [redact_value(item) for item in value]
+        return [redact_value(item, short_values=short_values) for item in value]
     if isinstance(value, set):
-        return {redact_value(item) for item in value}
+        return {redact_value(item, short_values=short_values) for item in value}
     if isinstance(value, BaseException):
         # ``logger.error(exc)`` / a bare exception nested in a container binds
         # the exception as ``record.msg`` (or a container item). Scrub its
         # rendered text like any other string so a credential in the exception
         # body can't leak.
-        return redact_secret_text(str(value))
-    return _redact_object(value)
+        return redact_secret_text(str(value), short_values=short_values)
+    return _redact_object(value, short_values=short_values)
 
 
-def _redact_object(value: Any) -> Any:
+def _redact_object(value: Any, *, short_values: bool = True) -> Any:
     """``value`` itself, or its masked text when it is an object whose own text holds a secret
     (a request object whose ``repr`` prints its ``Authorization`` header): a log call that binds
     one as an argument shows that text, not a string this module would have scanned. Numbers,
@@ -1239,7 +1246,7 @@ def _redact_object(value: Any) -> Any:
     rendered = _rendered(value)
     if rendered is None:
         return value
-    masked = redact_secret_text(rendered)
+    masked = redact_secret_text(rendered, short_values=short_values)
     # Text that holds a terminal sequence is returned as text too, so the logging filter sees
     # it (a colour from an object's ``__str__``) without making that text a second time.
     return value if masked == rendered and not _holds_terminal_sequence(rendered) else masked
