@@ -88,7 +88,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `contract.quality[]` rule that is already FLUID SQL/1 says which consumers would also read it as an
   invariant: the simulator, the ODCS export and the generated dbt tests.
 
-
 ## [0.47.0] — 2026-12-09
 
 ### Added
