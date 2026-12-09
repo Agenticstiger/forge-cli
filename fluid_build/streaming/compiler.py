@@ -9,11 +9,12 @@ or a registry, and unsupported capabilities fail before deployment.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 from urllib.parse import urlsplit
 
 import jsonschema
@@ -56,12 +57,12 @@ CONTRACT_SQL_ALLOWLIST_ENV = "FLUID_FLINK_CONTRACT_SQL_ALLOWLIST"
 _NAME = r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
 _TEXT = {"type": "string", "minLength": 1}
 _POSITIVE = {"type": "integer", "minimum": 1}
-_CONFIG = {
+_BASE_CONFIG: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["management", "source", "deployment"],
+    "required": ["management", "source"],
     "properties": {
-        "management": {"const": "operator"},
+        "management": {"const": "operator"},  # config_schema() names the registered targets
         "source": {
             "type": "object",
             "additionalProperties": False,
@@ -82,43 +83,6 @@ _CONFIG = {
                 },
             },
         },
-        "deployment": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": [
-                "name",
-                "namespace",
-                "context",
-                "image",
-                "serviceAccount",
-                "checkpointUri",
-                "savepointUri",
-                "haUri",
-            ],
-            "properties": {
-                "name": {"type": "string", "pattern": _NAME},
-                "namespace": {"type": "string", "pattern": _NAME},
-                "serviceAccount": {"type": "string", "pattern": _NAME},
-                "context": _TEXT,
-                "image": {"type": "string", "pattern": r"^[^\s]+@sha256:[0-9a-f]{64}$"},
-                "checkpointUri": _TEXT,
-                "savepointUri": _TEXT,
-                "haUri": _TEXT,
-                "parallelism": _POSITIVE,
-                "checkpointIntervalMs": {"type": "integer", "minimum": 1000},
-                "checkpointTimeoutMs": {"type": "integer", "minimum": 1000},
-                "idleTimeoutMs": _POSITIVE,
-                "state": {"enum": ["running", "suspended"]},
-                "secretRefs": {
-                    "type": "array",
-                    "uniqueItems": True,
-                    "items": {"type": "string", "pattern": _NAME},
-                },
-                "jobManagerMemory": {"type": "string", "pattern": r"^[1-9][0-9]*[mg]$"},
-                "taskManagerMemory": {"type": "string", "pattern": r"^[1-9][0-9]*[mg]$"},
-                "taskSlots": _POSITIVE,
-            },
-        },
         "catalogAuth": {"type": "object"},
         "catalogProperties": {
             "type": "object",
@@ -134,6 +98,47 @@ _CONFIG = {
 }
 
 
+_OPERATOR_PROPERTIES: dict[str, Any] = {
+    "deployment": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "name",
+            "namespace",
+            "context",
+            "image",
+            "serviceAccount",
+            "checkpointUri",
+            "savepointUri",
+            "haUri",
+        ],
+        "properties": {
+            "name": {"type": "string", "pattern": _NAME},
+            "namespace": {"type": "string", "pattern": _NAME},
+            "serviceAccount": {"type": "string", "pattern": _NAME},
+            "context": _TEXT,
+            "image": {"type": "string", "pattern": r"^[^\s]+@sha256:[0-9a-f]{64}$"},
+            "checkpointUri": _TEXT,
+            "savepointUri": _TEXT,
+            "haUri": _TEXT,
+            "parallelism": _POSITIVE,
+            "checkpointIntervalMs": {"type": "integer", "minimum": 1000},
+            "checkpointTimeoutMs": {"type": "integer", "minimum": 1000},
+            "idleTimeoutMs": _POSITIVE,
+            "state": {"enum": ["running", "suspended"]},
+            "secretRefs": {
+                "type": "array",
+                "uniqueItems": True,
+                "items": {"type": "string", "pattern": _NAME},
+            },
+            "jobManagerMemory": {"type": "string", "pattern": r"^[1-9][0-9]*[mg]$"},
+            "taskManagerMemory": {"type": "string", "pattern": r"^[1-9][0-9]*[mg]$"},
+            "taskSlots": _POSITIVE,
+        },
+    },
+}
+
+
 @dataclass(frozen=True)
 class FlinkArtifacts:
     build_id: str
@@ -142,6 +147,11 @@ class FlinkArtifacts:
     statements: tuple[str, ...]
     resources: tuple[dict[str, Any], ...]
     target_fields: tuple[tuple[str, LogicalType], ...]
+    #: Which target rendered it, and the plan action that deploys it.
+    target: str = "operator"
+    provider: str = "flink-operator"
+    op: str = "flink.reconcile"
+    state_impact: str = "savepoint upgrade; no automatic reset or table replacement"
 
     @property
     def sql(self) -> str:
@@ -151,15 +161,15 @@ class FlinkArtifacts:
         return {
             "step": step,
             "action_id": self.build_id,
-            "provider": "flink-operator",
+            "provider": self.provider,
             "depends_on": [],
-            "op": "flink.reconcile",
-            "action_type": "flink.reconcile",
+            "op": self.op,
+            "action_type": self.op,
             "id": self.build_id,
             "payload": {
                 "artifactDigest": self.digest,
                 "resources": list(self.resources),
-                "stateImpact": "savepoint upgrade; no automatic reset or table replacement",
+                "stateImpact": self.state_impact,
             },
         }
 
@@ -245,12 +255,29 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
         )
     # schema_validator, so that a pattern ends at the end of the value, not
     # before a trailing newline as jsonschema's own re.search lets it.
-    validator = schema_validator(_CONFIG, default=jsonschema.Draft202012Validator)
+    target = target_for(cfg)
+    validator = schema_validator(config_schema(target), default=jsonschema.Draft202012Validator)
     errors = list(validator.iter_errors(cfg))
     if errors:
         # Names the keys and the allowed values, never a value from the contract:
         # an invalid value might be a pasted credential.
         raise ValueError("; ".join(describe_schema_errors(errors, prefix="parameters.flink")))
+    neutral = _build_neutral(contract, build, cfg, target)
+    return target.render(contract, build, cfg, neutral)
+
+
+def _build_neutral(
+    contract: Mapping[str, Any],
+    build: Mapping[str, Any],
+    cfg: Mapping[str, Any],
+    flink_target: "FlinkTarget",
+) -> NeutralBuild:
+    """Everything every target shares: the checks on the contract and the statements.
+
+    Nothing here reads a key that belongs to one target; ``target.check`` is where a
+    target judges its own keys.
+    """
+    source = cfg["source"]
     if not managed_lane_enabled(contract):
         raise ValueError(f"Managed Flink needs schema {_MANAGED_SINCE} or later")
     if contract.get("accessPolicy") or contract.get("governance"):
@@ -270,12 +297,12 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
     ]
     if len(targets) != 1:
         raise ValueError(f"Flink build {bid}: output must identify one expose")
-    index, target = targets[0]
+    index, target_expose = targets[0]
     if (
-        target.get("policy")
-        or target.get("quality")
-        or (target.get("contract") or {}).get("quality")
-        or (target.get("contract") or {}).get("dq")
+        target_expose.get("policy")
+        or target_expose.get("quality")
+        or (target_expose.get("contract") or {}).get("quality")
+        or (target_expose.get("contract") or {}).get("dq")
     ):
         raise ValueError(
             "Managed Flink does not yet compile output policy/quality rules; enforce them explicitly in SQL"
@@ -291,8 +318,8 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
             for child in node:
                 reject_uncompiled_rules(child)
 
-    reject_uncompiled_rules((target.get("contract") or {}).get("schema"))
-    binding = target.get("binding") or {}
+    reject_uncompiled_rules((target_expose.get("contract") or {}).get("schema"))
+    binding = target_expose.get("binding") or {}
     if binding.get("format") != "iceberg":
         raise ValueError(f"Flink build {bid}: output format must be iceberg")
     resolved = resolve_iceberg_catalog(binding)
@@ -312,7 +339,8 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
         raise ValueError("Iceberg target requires one namespace/database and table")
     namespace, table = (validate_ident(x) for x in table_parts)
     fields = parse_fields(
-        (target.get("contract") or {}).get("schema"), path=f"exposes[{index}].contract.schema"
+        (target_expose.get("contract") or {}).get("schema"),
+        path=f"exposes[{index}].contract.schema",
     )
     props = build.get("properties") or {}
     if "stream" not in props:
@@ -327,7 +355,6 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
         if isinstance(key, Mapping):
             reject_uncompiled_rules(key.get("schema"))
     stream = parse_stream(stream_spec, f"Flink build {bid}: properties.stream")
-    source = cfg["source"]
     registry = source.get("schemaRegistryUrl")
     if stream.uses_registry:
         if not registry:
@@ -344,21 +371,7 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
         "properties.auto.offset.reset": "earliest",
         **stream.format_options(registry),
     }
-    deployment = cfg["deployment"]
-    uris = [deployment[k].rstrip("/") for k in ("checkpointUri", "savepointUri", "haUri")]
-    for uri in uris:
-        _url(uri, "state storage", ("s3",))
-        if not urlsplit(uri).path.strip("/"):
-            raise ValueError("State storage requires a dedicated prefix, not a bucket root")
-    if any(
-        a == b or a.startswith(b + "/") or b.startswith(a + "/")
-        for i, a in enumerate(uris)
-        for b in uris[i + 1 :]
-    ):
-        raise ValueError("Checkpoint, savepoint and HA storage prefixes must not overlap")
-    checkpoint_ms = deployment.get("checkpointIntervalMs", _DEFAULT_CHECKPOINT_INTERVAL_MS)
-    if deployment.get("checkpointTimeoutMs", _DEFAULT_CHECKPOINT_TIMEOUT_MS) <= checkpoint_ms:
-        raise ValueError("checkpointTimeoutMs must exceed checkpointIntervalMs")
+    flink_target.check(cfg)
     event_time = source.get("eventTime")
     watermark = ""
     if event_time:
@@ -479,130 +492,283 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
         _url(catalog_options["s3.endpoint"], "s3.endpoint")
     target_name = f"`lake`.`{namespace}`.`{table}`"
     partition_sql = f"\nPARTITIONED BY ({', '.join(partition)})" if partition else ""
-    statements = (
+    setup = (
         f"CREATE CATALOG `lake` WITH (\n  {_options(catalog_options)}\n)",
         f"CREATE DATABASE IF NOT EXISTS `lake`.`{namespace}`",
         f"CREATE TABLE IF NOT EXISTS {target_name} (\n  {columns_sql(fields)}\n)"
         f"{partition_sql}\nWITH (\n  {_options({'format-version': '2', 'write.format.default': iceberg.get('fileFormat', 'parquet'), **table_properties})}\n)",
         f"CREATE TEMPORARY TABLE `{SOURCE_TABLE}` (\n  {stream.ddl()}{watermark}\n)"
         f" WITH (\n  {_options(source_options)}\n)",
-        f"INSERT INTO {target_name}\n{query}",
     )
-    config = {
-        "execution.checkpointing.interval": f"{checkpoint_ms} ms",
-        "execution.checkpointing.timeout": f"{deployment.get('checkpointTimeoutMs', _DEFAULT_CHECKPOINT_TIMEOUT_MS)} ms",
-        "execution.checkpointing.mode": "EXACTLY_ONCE",
-        "execution.checkpointing.externalized-checkpoint-retention": "RETAIN_ON_CANCELLATION",
-        "state.checkpoints.dir": deployment["checkpointUri"],
-        "state.savepoints.dir": deployment["savepointUri"],
-        "high-availability.type": "kubernetes",
-        "high-availability.storageDir": deployment["haUri"],
-        "taskmanager.numberOfTaskSlots": str(deployment.get("taskSlots", _DEFAULT_TASK_SLOTS)),
-        "table.exec.source.idle-timeout": f"{deployment.get('idleTimeoutMs', _DEFAULT_IDLE_TIMEOUT_MS)} ms",
-        "kubernetes.operator.job.upgrade.last-state-fallback.enabled": "false",
-    }
-    storage_options = catalog_options
-    if storage_options.get("s3.endpoint"):
-        config["s3.endpoint"] = storage_options["s3.endpoint"]
-    if storage_options.get("s3.path-style-access"):
-        config["s3.path.style.access"] = storage_options["s3.path-style-access"]
-    if storage_options.get("client.region"):
-        config["s3.endpoint.region"] = storage_options["client.region"]
-    spec: dict[str, Any] = {
-        "image": deployment["image"],
-        "flinkVersion": _FLINK_VERSION,
-        "serviceAccount": deployment["serviceAccount"],
-        "flinkConfiguration": config,
-        "jobManager": {
-            "resource": {
-                "memory": deployment.get("jobManagerMemory", _DEFAULT_JOB_MANAGER_MEMORY),
-                "cpu": 1,
-            }
-        },
-        "taskManager": {
-            "resource": {
-                "memory": deployment.get("taskManagerMemory", _DEFAULT_TASK_MANAGER_MEMORY),
-                "cpu": 1,
-            }
-        },
-        "podTemplate": {
-            "spec": {
-                "containers": [
-                    {
-                        "name": "flink-main-container",
-                        "envFrom": [
-                            {"secretRef": {"name": s}} for s in deployment.get("secretRefs", [])
-                        ],
-                        "volumeMounts": [
-                            {"name": "forge-sql", "mountPath": "/etc/forge", "readOnly": True}
-                        ],
-                    }
-                ],
-                "volumes": [{"name": "forge-sql", "configMap": {"name": _CONFIGMAP_PLACEHOLDER}}],
-            }
-        },
-        "job": {
-            "jarURI": _JAR_URI,
-            "entryClass": _ENTRY_CLASS,
-            "args": ["/etc/forge/job.properties"],
-            "parallelism": deployment.get("parallelism", _DEFAULT_PARALLELISM),
-            "upgradeMode": "savepoint",
-            "allowNonRestoredState": False,
-            "state": deployment.get("state", "running"),
-        },
-    }
-    payload = {
-        "artifactVersion": "flink-iceberg-v2",
-        "product": contract.get("id"),
-        "build": bid,
-        "statements": statements,
-        "deployment": deployment,
-        # Everything the deployment renders, so a constant or a default that the
-        # contract does not set still changes the digest and with it the ConfigMap's
-        # name: the ConfigMap is immutable, and its deployment.json carries them.
-        "spec": spec,
-        "targetSchema": (target.get("contract") or {}).get("schema"),
-    }
-    digest = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    name = deployment["name"]
-    cm_name = f"{name[:40]}-{digest[:16]}"
-    labels = {"app.kubernetes.io/managed-by": "fluid-forge"}
-    metadata = {
-        "name": name,
-        "namespace": deployment["namespace"],
-        "labels": labels,
-        "annotations": {
-            "fluid.build/digest": digest,
-            "fluid.build/product": str(contract.get("id")),
-            "fluid.build/build": bid,
-        },
-    }
-    spec["podTemplate"]["spec"]["volumes"][0]["configMap"]["name"] = cm_name
-    config_map: dict[str, Any] = {
-        "apiVersion": "v1",
-        "kind": "ConfigMap",
-        "metadata": {**metadata, "name": cm_name},
-        "immutable": True,
-        "data": {
-            "job.properties": _properties(statements)
-            + f"expected.target={target_name}\n"
-            + "expected.type=ROW<"
-            + columns_sql(fields).replace("\n", " ")
-            + ">\n"
-        },
-    }
-    manifest = {
-        "apiVersion": "flink.apache.org/v1beta1",
-        "kind": "FlinkDeployment",
-        "metadata": metadata,
-        "spec": spec,
-    }
-    config_map["data"]["deployment.json"] = json.dumps(manifest["spec"], sort_keys=True)
-    if sum(len(value.encode("utf-8")) for value in config_map["data"].values()) > 1024 * 1024:
-        raise ValueError("Generated ConfigMap data exceeds Kubernetes' 1 MiB limit")
-    return FlinkArtifacts(bid, outputs[0], digest, statements, (config_map, manifest), fields)
+    return NeutralBuild(
+        build_id=bid,
+        expose_id=outputs[0],
+        setup=setup,
+        inserts=(f"INSERT INTO {target_name}\n{query}",),
+        fields=fields,
+        target_name=target_name,
+        target_schema=(target_expose.get("contract") or {}).get("schema"),
+        catalog_options=catalog_options,
+    )
+
+
+@dataclass(frozen=True)
+class NeutralBuild:
+    """What compiling a managed build yields before any target has rendered it."""
+
+    build_id: str
+    expose_id: str
+    #: The DDL, in order, that every INSERT needs before it runs.
+    setup: tuple[str, ...]
+    #: One INSERT today. Several (a good and a rejected branch of one source) run as one
+    #: statement set, so the source is read once; a target runs them together.
+    inserts: tuple[str, ...]
+    fields: tuple[tuple[str, LogicalType], ...]
+    target_name: str
+    target_schema: Any
+    catalog_options: Mapping[str, str]
+    #: Where rows that fail a column rule go, when the contract declares one.
+    dead_letter: DeadLetterSink | None = None
+
+    @property
+    def statements(self) -> tuple[str, ...]:
+        return (*self.setup, *self.inserts)
+
+
+@dataclass(frozen=True)
+class DeadLetterSink:
+    """A destination for rows a job rejects: a topic of the source's own brokers."""
+
+    topic: str
+
+
+class FlinkTarget(Protocol):
+    """Where a managed build runs: the part of compiling that differs per target.
+
+    ``management`` in ``parameters.flink`` picks it. The neutral half of the compiler
+    builds the statements; a target owns the keys only it reads (``config_properties``),
+    the checks on them, how it renders the statements and the digest it names the
+    result by, and what makes two builds clash.
+    """
+
+    name: str
+    #: JSON-schema properties this target adds to ``parameters.flink``, and which are required.
+    config_properties: Mapping[str, Any]
+    config_required: tuple[str, ...]
+
+    def check(self, cfg: Mapping[str, Any]) -> None: ...
+
+    def render(
+        self,
+        contract: Mapping[str, Any],
+        build: Mapping[str, Any],
+        cfg: Mapping[str, Any],
+        neutral: NeutralBuild,
+    ) -> FlinkArtifacts: ...
+
+    def identity(self, artifact: FlinkArtifacts) -> tuple[str, ...]: ...
+
+    def state_prefixes(self, cfg: Mapping[str, Any]) -> list[str]: ...
+
+
+class OperatorTarget:
+    """The Flink Kubernetes Operator: a FlinkDeployment and the ConfigMap it mounts."""
+
+    name: str = "operator"
+    config_properties: Mapping[str, Any] = _OPERATOR_PROPERTIES
+    config_required: tuple[str, ...] = ("deployment",)
+
+    def check(self, cfg: Mapping[str, Any]) -> None:
+        deployment = cfg["deployment"]
+        uris = [deployment[k].rstrip("/") for k in ("checkpointUri", "savepointUri", "haUri")]
+        for uri in uris:
+            _url(uri, "state storage", ("s3",))
+            if not urlsplit(uri).path.strip("/"):
+                raise ValueError("State storage requires a dedicated prefix, not a bucket root")
+        if any(
+            a == b or a.startswith(b + "/") or b.startswith(a + "/")
+            for i, a in enumerate(uris)
+            for b in uris[i + 1 :]
+        ):
+            raise ValueError("Checkpoint, savepoint and HA storage prefixes must not overlap")
+        checkpoint_ms = deployment.get("checkpointIntervalMs", _DEFAULT_CHECKPOINT_INTERVAL_MS)
+        if deployment.get("checkpointTimeoutMs", _DEFAULT_CHECKPOINT_TIMEOUT_MS) <= checkpoint_ms:
+            raise ValueError("checkpointTimeoutMs must exceed checkpointIntervalMs")
+
+    def render(
+        self,
+        contract: Mapping[str, Any],
+        build: Mapping[str, Any],
+        cfg: Mapping[str, Any],
+        neutral: NeutralBuild,
+    ) -> FlinkArtifacts:
+        bid = neutral.build_id
+        statements = neutral.statements
+        fields = neutral.fields
+        deployment = cfg["deployment"]
+        checkpoint_ms = deployment.get("checkpointIntervalMs", _DEFAULT_CHECKPOINT_INTERVAL_MS)
+        config = {
+            "execution.checkpointing.interval": f"{checkpoint_ms} ms",
+            "execution.checkpointing.timeout": f"{deployment.get('checkpointTimeoutMs', _DEFAULT_CHECKPOINT_TIMEOUT_MS)} ms",
+            "execution.checkpointing.mode": "EXACTLY_ONCE",
+            "execution.checkpointing.externalized-checkpoint-retention": "RETAIN_ON_CANCELLATION",
+            "state.checkpoints.dir": deployment["checkpointUri"],
+            "state.savepoints.dir": deployment["savepointUri"],
+            "high-availability.type": "kubernetes",
+            "high-availability.storageDir": deployment["haUri"],
+            "taskmanager.numberOfTaskSlots": str(deployment.get("taskSlots", _DEFAULT_TASK_SLOTS)),
+            "table.exec.source.idle-timeout": f"{deployment.get('idleTimeoutMs', _DEFAULT_IDLE_TIMEOUT_MS)} ms",
+            "kubernetes.operator.job.upgrade.last-state-fallback.enabled": "false",
+        }
+        storage_options = neutral.catalog_options
+        if storage_options.get("s3.endpoint"):
+            config["s3.endpoint"] = storage_options["s3.endpoint"]
+        if storage_options.get("s3.path-style-access"):
+            config["s3.path.style.access"] = storage_options["s3.path-style-access"]
+        if storage_options.get("client.region"):
+            config["s3.endpoint.region"] = storage_options["client.region"]
+        spec: dict[str, Any] = {
+            "image": deployment["image"],
+            "flinkVersion": _FLINK_VERSION,
+            "serviceAccount": deployment["serviceAccount"],
+            "flinkConfiguration": config,
+            "jobManager": {
+                "resource": {
+                    "memory": deployment.get("jobManagerMemory", _DEFAULT_JOB_MANAGER_MEMORY),
+                    "cpu": 1,
+                }
+            },
+            "taskManager": {
+                "resource": {
+                    "memory": deployment.get("taskManagerMemory", _DEFAULT_TASK_MANAGER_MEMORY),
+                    "cpu": 1,
+                }
+            },
+            "podTemplate": {
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "flink-main-container",
+                            "envFrom": [
+                                {"secretRef": {"name": s}} for s in deployment.get("secretRefs", [])
+                            ],
+                            "volumeMounts": [
+                                {"name": "forge-sql", "mountPath": "/etc/forge", "readOnly": True}
+                            ],
+                        }
+                    ],
+                    "volumes": [
+                        {"name": "forge-sql", "configMap": {"name": _CONFIGMAP_PLACEHOLDER}}
+                    ],
+                }
+            },
+            "job": {
+                "jarURI": _JAR_URI,
+                "entryClass": _ENTRY_CLASS,
+                "args": ["/etc/forge/job.properties"],
+                "parallelism": deployment.get("parallelism", _DEFAULT_PARALLELISM),
+                "upgradeMode": "savepoint",
+                "allowNonRestoredState": False,
+                "state": deployment.get("state", "running"),
+            },
+        }
+        payload = {
+            "artifactVersion": "flink-iceberg-v2",
+            "product": contract.get("id"),
+            "build": bid,
+            "statements": statements,
+            "deployment": deployment,
+            # Everything the deployment renders, so a constant or a default that the
+            # contract does not set still changes the digest and with it the ConfigMap's
+            # name: the ConfigMap is immutable, and its deployment.json carries them.
+            "spec": spec,
+            "targetSchema": neutral.target_schema,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        name = deployment["name"]
+        cm_name = f"{name[:40]}-{digest[:16]}"
+        labels = {"app.kubernetes.io/managed-by": "fluid-forge"}
+        metadata = {
+            "name": name,
+            "namespace": deployment["namespace"],
+            "labels": labels,
+            "annotations": {
+                "fluid.build/digest": digest,
+                "fluid.build/product": str(contract.get("id")),
+                "fluid.build/build": bid,
+            },
+        }
+        spec["podTemplate"]["spec"]["volumes"][0]["configMap"]["name"] = cm_name
+        config_map: dict[str, Any] = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {**metadata, "name": cm_name},
+            "immutable": True,
+            "data": {
+                "job.properties": _properties(statements)
+                + f"expected.target={neutral.target_name}\n"
+                + "expected.type=ROW<"
+                + columns_sql(fields).replace("\n", " ")
+                + ">\n"
+            },
+        }
+        manifest = {
+            "apiVersion": "flink.apache.org/v1beta1",
+            "kind": "FlinkDeployment",
+            "metadata": metadata,
+            "spec": spec,
+        }
+        config_map["data"]["deployment.json"] = json.dumps(manifest["spec"], sort_keys=True)
+        if sum(len(value.encode("utf-8")) for value in config_map["data"].values()) > 1024 * 1024:
+            raise ValueError("Generated ConfigMap data exceeds Kubernetes' 1 MiB limit")
+        return FlinkArtifacts(
+            bid, neutral.expose_id, digest, statements, (config_map, manifest), fields
+        )
+
+    def identity(self, artifact: FlinkArtifacts) -> tuple[str, ...]:
+        metadata = artifact.resources[1]["metadata"]
+        return (metadata["namespace"], metadata["name"])
+
+    def state_prefixes(self, cfg: Mapping[str, Any]) -> list[str]:
+        return [
+            cfg["deployment"][key].rstrip("/") for key in ("checkpointUri", "savepointUri", "haUri")
+        ]
+
+
+_TARGETS: dict[str, FlinkTarget] = {}
+
+
+def register_target(target: FlinkTarget) -> None:
+    """Add a target to the registry. A target must judge its own keys in ``check``: where
+    its policy (an allowlist of the hosts or clusters it reaches) runs, so a target cannot
+    be added without one."""
+    if not callable(getattr(target, "check", None)):
+        raise TypeError(f"Flink target {getattr(target, 'name', target)!r} has no check()")
+    _TARGETS[target.name] = target
+
+
+register_target(OperatorTarget())
+
+
+def target_for(cfg: Mapping[str, Any]) -> FlinkTarget:
+    """The target ``management`` names; the schema check reports an unknown one."""
+    management = cfg.get("management")
+    return (
+        _TARGETS.get(management, _TARGETS["operator"])
+        if isinstance(management, str)
+        else _TARGETS["operator"]
+    )
+
+
+def config_schema(target: FlinkTarget) -> dict[str, Any]:
+    """``parameters.flink``'s schema for one target: the shared keys plus its own."""
+    schema = copy.deepcopy(_BASE_CONFIG)
+    schema["required"] = ["management", "source", *target.config_required]
+    schema["properties"]["management"] = {"enum": sorted(_TARGETS)}
+    schema["properties"].update(copy.deepcopy(dict(target.config_properties)))
+    return schema
 
 
 def compile_contract(contract: Mapping[str, Any]) -> tuple[FlinkArtifacts, ...]:
@@ -632,10 +798,7 @@ def compile_builds(
         raise ValueError(
             "Managed streaming contracts must contain only managed Flink builds and their outputs; split batch/platform provisioning into a separate contract"
         )
-    identities = [
-        (a.resources[1]["metadata"]["namespace"], a.resources[1]["metadata"]["name"])
-        for a in artifacts
-    ]
+    identities = [_TARGETS[a.target].identity(a) for a in artifacts]
     if len(set(identities)) != len(identities):
         raise ValueError("Managed Flink deployments must have unique namespace/name identities")
     if len({a.expose_id for a in artifacts}) != len(artifacts):
@@ -644,10 +807,7 @@ def compile_builds(
     for build in builds:
         config = managed_config(build)
         if config is not None:
-            prefixes.extend(
-                config["deployment"][key].rstrip("/")
-                for key in ("checkpointUri", "savepointUri", "haUri")
-            )
+            prefixes.extend(target_for(config).state_prefixes(config))
     if any(
         a == b or a.startswith(b + "/") or b.startswith(a + "/")
         for i, a in enumerate(prefixes)
