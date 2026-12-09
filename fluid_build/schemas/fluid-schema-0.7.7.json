@@ -8606,7 +8606,7 @@
     "fluidSqlText": {
       "type": "string",
       "minLength": 1,
-      "description": "NEW in v0.7.7 (preview): A FLUID SQL/1 text (RFC-data-rules.md section 2): a closed SQL expression subset, with exact numbers and two-valued truth, at most 4,096 code points and 64 levels deep. fluid validate parses and type-checks it against the expose; SQL outside the subset belongs in contract.quality[]."
+      "description": "NEW in v0.7.7 (preview): A FLUID SQL/1 text (RFC-data-rules.md section 2): a closed SQL expression subset, with exact numbers and two-valued truth, at most 4,096 code points and 64 levels deep. DATE(ts) gives the calendar date of a timestamp without a time zone. fluid validate parses and type-checks it against the expose; SQL outside the subset can go in contract.quality[], which the simulator does not read."
     },
     "violationBound": {
       "type": "number",
