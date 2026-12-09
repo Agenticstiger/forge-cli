@@ -48,6 +48,16 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
 * DuckDB 2.x is not supported yet: pyproject.toml takes ``duckdb>=1.5.0,<2``, and a
   connection refuses to open on 2.x (:data:`UNSUPPORTED_FROM_DUCKDB_VERSION`). A path
   a contract declares is confined here as it is opened too (:func:`_confine_as_opened`).
+* A folder the connection may use is checked for links before the connection opens
+  (:func:`_refuse_escaping_links`). Each folder granted whole is listed without following
+  links; the connection is refused when a link inside leads to a directory outside every
+  allowed folder, leads to a directory from which ``..`` goes up out of them (a link must
+  lead at least as many names down as it sits below its folder), or leads to nothing. A
+  link to a file is not refused: nothing lies below it, and a read or write of a file
+  outside the allowed folders is refused whatever links lead to it. The listing reads
+  directory entries only, never a file, and stops at :data:`LINK_WALK_MAX_ENTRIES_ENV`
+  entries (:data:`LINK_WALK_DEFAULT_MAX_ENTRIES` by default). Contract SQL cannot create a
+  link; one another process creates after the check is not looked for.
 * A remote read needs the host's CA bundle, and from DuckDB 2.0 that read goes
   through the sandbox. duckdb/duckdb-httpfs#474 moved it inside DuckDB's file
   system (``CURLOPT_CAINFO_BLOB``, an in-memory store for httplib) where curl
@@ -193,6 +203,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -240,6 +251,13 @@ SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<2"
 #: contract may also declare inputs and outputs. An environment variable, not a
 #: contract field, so the author of the contract cannot set it.
 OPERATOR_DIRS_ENV = "FLUID_DUCKDB_ALLOWED_DIRS"
+
+#: Operator-only: the most directory entries one connection's check for links may read
+#: (:func:`_refuse_escaping_links`). An environment variable, not a contract field.
+LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
+
+#: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: about two seconds of listing.
+LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
 
 _GLOB_CHARS = frozenset("*?[")
 _REMOTE_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$")
@@ -1711,6 +1729,150 @@ def _refuse_ungranted_dirs(con: Any, allow: DuckDBAllowlist, spill: str) -> None
         )
 
 
+def _link_walk_limit() -> int:
+    """The entry budget of one check for links: :data:`LINK_WALK_MAX_ENTRIES_ENV` or the default."""
+    raw = os.environ.get(LINK_WALK_MAX_ENTRIES_ENV, "").strip()
+    if not raw:
+        return LINK_WALK_DEFAULT_MAX_ENTRIES
+    if raw.isdecimal() and int(raw) > 0:
+        return int(raw)
+    raise _sandbox_error(
+        what=f"{LINK_WALK_MAX_ENTRIES_ENV} is {raw!r}, which is not a whole number above zero",
+        why="The limit bounds how many directory entries one connection reads to check for links.",
+        fix=f"Set {LINK_WALK_MAX_ENTRIES_ENV} to a whole number above zero, or unset it.",
+    )
+
+
+def _link_walk_roots(allow: "DuckDBAllowlist") -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """``(roots, folders)``: the folders to walk, and every folder ``allow`` grants whole.
+
+    Both are ``realpath``-ed, which is how the sandbox reads a grant. A folder inside another
+    granted folder is walked as part of it, and a grant that is not a directory is not walked.
+    """
+    folders: List[str] = []
+    for directory in allow.dirs:
+        real = os.path.realpath(directory)
+        if real not in folders and os.path.isdir(real):
+            folders.append(real)
+    ordered = sorted(folders, key=lambda f: len(_fold(f)))
+    roots: List[str] = []
+    for folder in ordered:
+        if not any(_is_within(_fold(folder), _fold(root)) for root in roots):
+            roots.append(folder)
+    return tuple(roots), tuple(folders)
+
+
+def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSandboxError:
+    """The refusal for one link (``kind``: outside, climbs, dangling) or for too many entries."""
+    _log.warning("duckdb_sandbox_link_refused: kind=%s folder=%s link=%s", kind, folder, link)
+    if kind == "entries":
+        return _sandbox_error(
+            what=(
+                f"The folder {folder!r} holds more than {limit} entries, too many to check "
+                "for links before a connection opens"
+            ),
+            why="Every folder a connection may use is checked for links that lead out of it.",
+            fix=(
+                "Run the contract from a smaller folder, or, as the operator, raise "
+                f"{LINK_WALK_MAX_ENTRIES_ENV} (now {limit})."
+            ),
+        )
+    what = {
+        "outside": f"The folder {folder!r} holds the link {link!r}, which leads outside the "
+        "folders this connection may read and write",
+        "climbs": f"The folder {folder!r} holds the link {link!r}, which leads to a place "
+        "from which '..' goes up out of the folders this connection may read and write",
+        "dangling": f"The folder {folder!r} holds the link {link!r}, which leads to no file",
+    }[kind]
+    why = {
+        "outside": "A link inside a folder the contract's SQL may use must lead to a place "
+        "inside the folders it may use.",
+        "climbs": "A link must lead to a place at least as deep inside the allowed folders as "
+        "the link sits below its folder, so that '..' after it stays inside them.",
+        "dangling": "A link that leads to no file cannot be checked.",
+    }[kind]
+    return _sandbox_error(
+        what=what,
+        why=why,
+        fix=(
+            f"Remove the link {link!r}, or replace it with a copy of what it leads to, or move "
+            "the contract to a folder that holds what it needs."
+        ),
+    )
+
+
+def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]:
+    """What is wrong with the link at ``path``, ``depth`` names below its folder; else ``None``.
+
+    A link to a file is fine: there is nothing below it to ``..`` out of, and the sandbox
+    refuses to read or write a file outside the allowed folders whatever links lead to it.
+    A link to a directory must lead inside a folder, at least ``depth`` names down: after it,
+    ``depth`` times ``..`` still names a place inside. A link that leads to nothing yet is
+    held to the same rule for the place it names, because a directory can be made there;
+    one that leads to nothing it can name (a loop, a name too long) is refused.
+    """
+    try:
+        is_dir = stat.S_ISDIR(os.stat(path).st_mode)
+        target = os.path.realpath(path)
+    except (FileNotFoundError, NotADirectoryError):
+        is_dir = True  # the place it names may become a directory
+        target = os.path.realpath(path)
+    except (OSError, ValueError):
+        return "dangling"
+    if not is_dir:
+        return None
+    here = _fold(target)
+    best = -1
+    for folder in folders:
+        root = _fold(folder)
+        if here == root:
+            best = max(best, 0)
+        elif here.startswith(_with_sep(root)):
+            best = max(best, len(here[len(_with_sep(root)) :].split(os.sep)))
+    if best < 0:
+        return "outside"
+    return None if best >= depth else "climbs"
+
+
+def _refuse_escaping_links(allow: "DuckDBAllowlist") -> None:
+    """Refuse a connection whose folders hold a link that leads out of them, or to nothing.
+
+    Walks each folder ``allow`` grants whole, never following a link and never opening a file:
+    one listing per directory, and a ``realpath`` for each link found. Contract SQL cannot
+    create a link, so a folder that is clean now stays clean for this connection; a link that
+    another process creates afterwards is not looked for.
+
+    Raises :class:`DuckDBSandboxError` naming the first link, as it sits below its folder
+    (never where it leads), or the folder when it holds more entries than
+    :data:`LINK_WALK_MAX_ENTRIES_ENV` allows.
+    """
+    roots, folders = _link_walk_roots(allow)
+    if not roots:
+        return
+    limit = _link_walk_limit()
+    seen = 0
+    for root in roots:
+        pending = [(root, 0)]
+        while pending:
+            directory, depth = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        seen += 1
+                        if seen > limit:
+                            raise _link_refusal("entries", root, "", limit)
+                        if entry.is_symlink():
+                            kind = _link_kind(entry.path, depth + 1, folders)
+                            if kind is not None:
+                                relative = os.path.relpath(entry.path, root)
+                                raise _link_refusal(kind, root, relative)
+                        elif entry.is_dir(follow_symlinks=False):
+                            pending.append((entry.path, depth + 1))
+            except OSError:
+                # A directory this process cannot list is one its SQL cannot list either.
+                _log.debug("duckdb_sandbox_link_walk_skipped: %s", directory)
+
+
 def secure_duckdb_connect(
     database: PathLike = ":memory:",
     *,
@@ -1749,6 +1911,8 @@ def secure_duckdb_connect(
 
     version = _require_supported(duckdb)
     _refuse_caller_spill_dir(config)
+    # Before DuckDB is touched, and outside the open lock: one check per connection.
+    _refuse_escaping_links(allow)
     target = os.fspath(database)
     # A database file this creates stays readable by the oldest supported
     # DuckDB (see _duckdb_compat); a caller's own setting wins.
@@ -1991,6 +2155,8 @@ def sandbox_refusal_hint(allow: DuckDBAllowlist, refusal: Optional[BaseException
 __all__ = [
     "BROAD_ROOT_REASONS",
     "CA_DIR_PREFIX",
+    "LINK_WALK_DEFAULT_MAX_ENTRIES",
+    "LINK_WALK_MAX_ENTRIES_ENV",
     "MIN_DUCKDB_VERSION",
     "SUPPORTED_DUCKDB_SPEC",
     "UNSUPPORTED_FROM_DUCKDB_VERSION",

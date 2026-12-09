@@ -44,6 +44,19 @@ _LINKED_NAMES = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _links_made_after_the_connection_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check a connection makes for links when it opens is out of the picture here.
+
+    ``tree`` holds links that lead outside; a connection would refuse the folder. These tests
+    are about the second check, on the paths a SQL text names, so they behave as if each link
+    were made after the connection opened. ``test_duckdb_sandbox_links.py`` covers the first.
+    """
+    from fluid_build.providers import _duckdb_sandbox
+
+    monkeypatch.setattr(_duckdb_sandbox, "_refuse_escaping_links", lambda allow: None)
+
+
 def _slug(name: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in name)
 
