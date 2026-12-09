@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A semantic version in a 0.7.7 contract is at most 256 characters (`$defs/semver` gets
+  `maxLength: 256`, the bound the npm semver package uses). **Upgrade note:** this narrows the 0.7.7
+  preview; a version longer than that, which no tool produces, is now refused where it was accepted.
 - `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
   nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
   read as declared while the broker decided. A warning fails `fluid validate --strict` and so
