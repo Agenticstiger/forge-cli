@@ -183,6 +183,9 @@ local = [
   # tests/providers/test_duckdb_sandbox.py::test_a_dot_dot_after_a_link_is_checked_as_written.
   "duckdb>=1.5.0,<2",
   "pandas>=2.2",
+  # DuckDB 1.5 hands back a timezone-aware value (now(), a TIMESTAMPTZ column)
+  # through pytz, and pandas 3 no longer installs it.
+  "pytz>=2020.1",
   # Named here, not left to arrive through pandas: masking at landing
   # registers DuckDB Python UDFs, DuckDB's create_function needs numpy
   # (duckdb/duckdb#17052), and the duckdb wheel lists numpy only under its
@@ -462,6 +465,8 @@ profile = [
   "flux-stats[yaml]>=0.15,<1",
   "highspy>=1.13",
   "numpy>=1.22.4",
+  # DuckDB 1.5 reads a TIMESTAMPTZ through pytz, which pandas 3 does not install.
+  "pytz>=2020.1",
 ]
 
 # ``fluid profile`` releasing a table under differential privacy: the choice of
