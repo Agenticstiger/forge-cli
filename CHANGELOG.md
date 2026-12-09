@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before any record is read, naming the column (`profile_column_scale_refused`). A type that
   stated a scale past 1000 used to be read as stating none; it is refused too. Scale 38 reads as
   before.
+- **`fluid profile --consumer` and `fluid mcp output-port serve --consumer` refuse a 0.7.6
+  contract that sets `audience` or `clearance`.** Both fields belong to the 0.7.7 schema, and
+  `fluid validate` and `fluid plan` already refuse them on an older contract. The two commands
+  read the fields all the same and ran the clearance check, which the 0.47.0 notes allowed on
+  purpose. They now stop with the same declare-0.7.7 text before any record is read or the server
+  starts. A consumer that states neither field is served as before, and a 0.7.7 contract is
+  unchanged. To keep serving a consumer with a clearance, set the contract's `fluidVersion` to
+  0.7.7.
 
 ## [0.47.0] — 2026-12-09
 

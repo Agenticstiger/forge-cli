@@ -639,6 +639,7 @@ def _refuse_consumer(
     tier = release.tiers if release is not None else None
     try:
         who = clearance.consumer(contract, name)
+        clearance.require_schema(contract, who)
         decision = clearance.decide(contract, who, list(expose_ids), tier)
     except clearance.ClearanceError as exc:
         event = exc.event if exc.event.startswith("profile_") else f"profile_{exc.event}"

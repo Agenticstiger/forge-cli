@@ -151,6 +151,29 @@ def declares_clearance(who: Consumer) -> bool:
     return who.audience is not None or who.clearance is not None
 
 
+def require_schema(contract: Mapping[str, Any], who: Consumer) -> None:
+    """Refuse a consumer's ``audience`` or ``clearance`` on a contract that declares a schema
+    older than 0.7.7, which has neither field.
+
+    ``fluid validate`` and ``fluid plan`` refuse such a contract with the declare-0.7.7 text; a
+    command that reads the fields refuses with the same text (from ``schema_manager``) and does
+    not run the check on a schema that does not have them. A consumer that states neither field
+    passes on any version.
+    """
+    from fluid_build.data_rules import rules_apply
+
+    if not declares_clearance(who) or rules_apply(contract):
+        return
+    from fluid_build.schema_manager import consumer_preview_text
+
+    stated = [
+        key for key, value in (("audience", who.audience), ("clearance", who.clearance)) if value
+    ]
+    raise ClearanceError(
+        "consumer_fields_need_0_7_7", f"consumer {who.name!r}: {consumer_preview_text(stated)}"
+    )
+
+
 def _invalid(message: str) -> ClearanceError:
     return ClearanceError("consumer_declaration_invalid", message)
 
