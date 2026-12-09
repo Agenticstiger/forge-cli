@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts. A consumer that states neither field is served as before, and a 0.7.7 contract is
   unchanged. To keep serving a consumer with a clearance, set the contract's `fluidVersion` to
   0.7.7.
+- **A scaled column with no figure to compare is no longer banded `under2`.** In
+  `fluid profile --tier distorted`, a column whose value statistics the release withholds has no
+  quantity that the measured side publishes too, so its own distance was 0 and each of its entries
+  read `under2`, beside a column derived from it that could be several percent off. Such a column
+  now takes the band of the largest distance in its family (columns scaled by one factor), and
+  the farthest band, `5andOver`, when no column of the family has a figure to compare. The
+  document keeps one band on every entry of a scaled column, as the format requires. The
+  owner's review file marks these entries: `columnDistanceFrom` is `family` with the family's
+  `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
+  their two keys.
 
 ## [0.47.0] — 2026-12-09
 

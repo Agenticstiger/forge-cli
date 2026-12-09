@@ -1485,9 +1485,7 @@ def _with_perturbed(result: ProfileResult) -> ProfileResult:
     merged = dict(result.distances.by_at)
     for at, distance in found.items():
         merged[at] = max(distance, merged.get(at, Fraction(0)))
-    return replace(
-        result, distances=distorted.Distances(by_at=merged, bands=result.distances.bands)
-    )
+    return replace(result, distances=replace(result.distances, by_at=merged))
 
 
 def _with_counts(
@@ -1501,7 +1499,7 @@ def _with_counts(
     merged = {
         at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
     }
-    return distorted.Distances(by_at=merged, bands=found.bands)
+    return replace(found, by_at=merged)
 
 
 def _measured_counts(

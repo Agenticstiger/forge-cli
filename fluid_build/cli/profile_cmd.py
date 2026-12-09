@@ -1141,7 +1141,7 @@ def _write_review(path: Path, result: Any) -> None:
     from fluid_build.profiler import review
 
     assert result.distances is not None
-    _write(path, review.build(result.digest, result.distances.by_at))
+    _write(path, review.build(result.digest, result.distances.by_at, result.distances.basis))
 
 
 def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:
