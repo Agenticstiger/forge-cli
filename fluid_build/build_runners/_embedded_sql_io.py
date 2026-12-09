@@ -1100,9 +1100,9 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
                 f"no masking, so it cannot apply the rule on {', '.join(columns) or 'the masked columns'}."
             ),
             fix=(
-                "Write the masking into the build's SQL and declare the columns as they then "
-                "land, or land the expose with an acquisition build on DuckDB, which masks at "
-                "landing."
+                "Land the expose with an acquisition build on DuckDB, which masks at landing, "
+                "use the default fluid apply, which checks the masked columns of what it writes, "
+                "or remove the masking rule."
             ),
             doc=doc_url(),
             extras={"exposeId": expose_id, "columns": columns},
