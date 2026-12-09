@@ -198,7 +198,9 @@ def _walk_mapping(value: Dict[Any, Any], mask: Mask) -> Dict[Any, Any]:
     # time rather than a search from " (2)" each.
     next_suffix: Dict[Any, int] = {}
     for key, item in value.items():
-        shown = _walk(key, mask)
+        # A key that is a plain identifier is a name a reader joins on (a report keyed by
+        # expose id), as a value under an id field is.
+        shown = key if isinstance(key, str) and _is_plain_name(key) else _walk(key, mask)
         # Two keys that differ only in what is masked stay two entries.
         if shown in out:
             base, count = shown, next_suffix.get(shown, 2)

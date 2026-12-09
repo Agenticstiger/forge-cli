@@ -247,7 +247,7 @@ def test_many_keys_that_mask_alike_cost_linear_time() -> None:
     from fluid_build.util.masked_values import _walk
 
     started = time.perf_counter()
-    shown = _walk({f"k{i}": i for i in range(20_000)}, lambda _text: "same")
+    shown = _walk({f"k{i}@x": i for i in range(20_000)}, lambda _text: "same")
     assert time.perf_counter() - started < 5
     assert list(shown)[:3] == ["same", "same (2)", "same (3)"] and len(shown) == 20_000
 
@@ -439,6 +439,34 @@ def test_every_credential_pattern_of_the_redactor_is_in_the_name_check() -> None
     assert named, "no credential pattern found by name"
     missing = [p.pattern for p in named if p not in checked]
     assert not missing, f"the name check does not apply: {missing}"
+
+
+def test_a_key_that_is_a_plain_identifier_is_kept_as_written() -> None:
+    nested = {"results": {_BSA: 1, "customer_order_summary": 2}, "labels": {"a": {_BSA: [1]}}}
+    for mask in (mask_printed, mask_stored):
+        assert mask(nested) == nested
+    # A key that holds a URL password, or a credential shape, is masked, and two keys that
+    # mask alike stay two entries.
+    token = "dapi" + "0123456789abcdef" * 2
+    other = URL.replace(PASSWORD, "Another9Pw")  # pragma: allowlist secret
+    masked = mask_stored({"r": {URL: 1, other: 2, token: 3, _BSA: 4}})
+    assert masked == {"r": {MASKED: 1, f"{MASKED} (2)": 2, "***REDACTED***": 3, _BSA: 4}}
+
+
+def test_the_verify_report_is_keyed_by_the_expose_ids_as_written(work: Path) -> None:
+    contract = _contract()
+    expose = contract["exposes"][0]
+    expose["kind"] = "table"
+    contract["exposes"] = [
+        {**expose, "exposeId": name, "binding": {**expose["binding"]}}
+        for name in (_BSA, "customer_order_summary")
+    ]
+    (work / "contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    main(["verify", "contract.fluid.yaml", "--out", "rep.json"])
+
+    report = json.loads((work / "rep.json").read_text(encoding="utf-8"))
+    assert list(report["results"]) == [_BSA, "customer_order_summary"]
 
 
 def test_status_masks_an_id_that_is_a_credential_shape(
