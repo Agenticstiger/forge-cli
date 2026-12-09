@@ -422,6 +422,7 @@ def run(args, logger: logging.Logger) -> int:
         _gate_contract_for_plan_or_apply(contract, logger, command="plan")
         _warn_unusable_build_ids(contract)
         _note_local_masking(contract)
+        _warn_unapplied_masking(contract)
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
@@ -1259,6 +1260,20 @@ def _warn_unusable_build_ids(contract: Dict[str, Any]) -> None:
         # As validate prints its warnings (validate._cprint_literal): literal,
         # because the id is contract data, not markup; the terminal wraps the
         # line, so Rich never breaks one inside the id; and no highlighter.
+        cprint_literal(f"\n⚠️  {message}", highlight=False, soft_wrap=True)
+
+
+def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
+    """Say, for an AWS, GCP or Snowflake expose that declares ``policy.privacy.masking`` which
+    no build applies, what ``fluid validate`` notes (``iac/masking_gate.py``).
+
+    Plan writes the plan as it would without it: the text is printed, never recorded in
+    ``plan.json``, so no digest moves. Printed as :func:`_warn_unusable_build_ids` prints
+    its own. Function-local import: the emitters stay off the ``fluid --help`` cold path.
+    """
+    from fluid_build.iac.masking_gate import masking_notes
+
+    for message in masking_notes(contract):
         cprint_literal(f"\n⚠️  {message}", highlight=False, soft_wrap=True)
 
 

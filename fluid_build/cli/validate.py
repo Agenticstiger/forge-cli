@@ -1268,6 +1268,24 @@ def _run_contract_rules(
             if args.verbose:
                 info(logger, f"Governance binding check skipped: {exc}")
 
+        # --- Masking no build applies: a note, never a warning ---------------
+        # AWS, GCP and Snowflake accept `policy.privacy.masking`; only a DuckDB acquisition
+        # build applies it. The contract is right as written, so a note: `--strict`, which
+        # `fluid ship` passes, does not fail on it.
+        try:
+            from fluid_build.iac.masking_gate import masking_notes
+
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_governance",
+                notes=masking_notes(contract),
+                anchor="exposes",
+            )
+        except Exception as exc:  # pragma: no cover — defensive
+            if args.verbose:
+                info(logger, f"Masking note skipped: {exc}")
+
         _check_glue_layout(validation_result, contract, args, logger)
 
         # --- pgvector vector output-port binding checks ---------------------
