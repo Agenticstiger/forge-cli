@@ -393,7 +393,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The `local` and `profile` extras name `pytz`.** DuckDB 1.5 returns a timezone-aware value
   (`now()`, a `TIMESTAMPTZ` column) through it, and pandas 3 no longer installs it.
-- **A refused local Iceberg binding says what the publish lacks.** Each refusal opens with what is
+- **A refused local Iceberg binding says what the publish lacks.** Each refusal names what is
   missing for the publish, a catalogue that asks for credentials gets a fix line, and the
   unknown-commit refusal reads as two sentences. `fluid verify` names the table of a local Iceberg
   expose as `namespace.table`, or says `no table`, and says what it checks on an object-store
