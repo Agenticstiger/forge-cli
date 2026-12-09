@@ -57,12 +57,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lies on both. `result` and every old key keep their meaning, and the thresholds are unchanged.
   An interval covers the sampling of the synthetic rows (or the classifier's own randomness), not
   the sampling of the training and holdout records or the 20,000-row cap.
+  The new keys are in the audits file only: a statement flux-stats 0.16 builds from that file
+  carries the seven earlier keys, and `result` as the stated value gives it. The width of an
+  interval shows the size of a table only roughly.
   **Upgrade note:** `fluid privacy-audit` exits 3 when no check failed but a verdict is
   `inconclusive`. A run that passed on the stated value alone, while its interval straddles the
   threshold, used to exit 0 and now exits 3; exit 2 (a failed check) and 1 (refused) are
-  unchanged. A larger holdout or more synthetic rows narrows the interval. A threshold set below what
+  unchanged. More synthetic rows narrow every interval, and a larger holdout the distance checks. A threshold set below what
   an interval of the table's size can reach (an exact-match threshold of 0, say) can no longer be
   met: its verdict is `inconclusive` and the run exits 3; set the threshold the policy means.
+
+- **`fluid privacy-audit --related ROLE:EXPOSE=LOCATION` joins the privacy unit across the tables
+  the contract links.** With a `privacy.unit` in the contract, the exposes whose
+  `relationships[]` chain ends at the unit expose can be given for the `source` and the
+  `synthetic` role (the holdout records are compared by row), read as `--source` is; a database
+  table is named with `--table ROLE:EXPOSE=NAME`. **The exact match then counts entities, not rows:** one entity is a
+  row of the unit expose (every row sharing the value of `privacy.unit.key`, when it is set) with
+  the related rows that reach it, and a synthetic entity matches when its audited columns and the
+  sorted audited columns of each related expose equal a training entity's. The join columns are
+  read to join and are not compared, so a run that passed on them may now fail. The figure, its interval and its verdict keep their entry
+  and their keys; the interval is now over synthetic entities. The nearest-record and
+  membership-inference checks stay on the audited expose's own rows (the report says related
+  tables are not part of the distance checks). The audited expose defaults to the unit expose
+  when `--related` is given. A refusal names the case before any record is read:
+  `privacy_audit_related_*` (no unit, not related, unit location missing, role unused, repeated,
+  incomplete, chain incomplete, key column absent, invalid). **Upgrade note:** a contract whose
+  `privacy.unit` sets a `key` now has its exact match counted over entities grouped by that key
+  even without `--related` (an audit of another expose stays by row); a run with no
+  `--related` and no `unit.key` is unchanged. A join key that is text is read as a number only
+  when it is a plain one, so `007` and `7` are two keys.
 
 ## [0.47.0] — 2026-12-09
 
