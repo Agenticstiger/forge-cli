@@ -1102,12 +1102,9 @@ def _is_local_iceberg(expose_config: Dict[str, Any]) -> bool:
 
 def _local_iceberg_table(expose_config: Dict[str, Any]) -> str:
     """``namespace.table`` as the local Iceberg publish names it, else ``no table``."""
-    from fluid_build.providers.local.iceberg_publish import _rendered
+    from fluid_build.providers.local.iceberg_publish import published_table_label
 
-    names = _rendered(expose_config, unset="defer")
-    if not names["namespace"] or not names["table"]:
-        return "no table"
-    return f"{names['namespace']}.{names['table']}"
+    return published_table_label(expose_config)
 
 
 def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> str:

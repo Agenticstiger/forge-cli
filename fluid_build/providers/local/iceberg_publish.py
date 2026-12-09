@@ -62,7 +62,9 @@ class IcebergPublishError(Exception):
 
     def __init__(self, why: str, fix: str = "") -> None:
         # Two sentences: the first ends where it ends, whatever punctuation it carries.
-        stop = "" if not why.rstrip() or why.rstrip().endswith((".", "!", "?", ":")) else "."
+        stop = (
+            "" if not why.rstrip() or why.rstrip().endswith((".", "!", "?", ":", ";", ",")) else "."
+        )
         super().__init__(f"{why.rstrip()}{stop} {fix}".strip())
         self.why = why
         self.fix = fix
@@ -387,6 +389,18 @@ def _sha256(path: str) -> Optional[str]:
     except OSError:
         return None
     return digest.hexdigest()
+
+
+def published_table_label(expose: Mapping[str, Any]) -> str:
+    """``namespace.table`` as this publish names the expose's table, else ``no table``.
+
+    Rendered where the apply's variables need not be set (``fluid verify`` names a table it
+    finds on disk), so an unset ``{{ env.NAME }}`` stays as written.
+    """
+    names = _rendered(expose, unset="defer")
+    if not names["namespace"] or not names["table"]:
+        return "no table"
+    return f"{names['namespace']}.{names['table']}"
 
 
 def _rendered(expose: Mapping[str, Any], *, unset: str) -> Dict[str, str]:
