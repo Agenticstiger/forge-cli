@@ -61,7 +61,9 @@ class IcebergPublishError(Exception):
     """A publish that cannot run, as why it cannot and what to change."""
 
     def __init__(self, why: str, fix: str = "") -> None:
-        super().__init__(f"{why} {fix}".strip())
+        # Two sentences: the first ends where it ends, whatever punctuation it carries.
+        stop = "" if not why.rstrip() or why.rstrip().endswith((".", "!", "?", ":")) else "."
+        super().__init__(f"{why.rstrip()}{stop} {fix}".strip())
         self.why = why
         self.fix = fix
 
