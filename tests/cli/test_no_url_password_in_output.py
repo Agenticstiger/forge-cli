@@ -555,9 +555,6 @@ def _driven() -> Iterator[str]:
 def test_every_command_that_reads_a_contract_is_driven_or_listed() -> None:
     """A new command that reads a contract fails here until it is driven above or listed."""
     driven = set(_driven())
-    working_directory = sorted(
-        name for name, parser in _leaves(build_parser(), ()) if _reads_the_working_contract(parser)
-    )
     unlisted = sorted(
         name
         for name, parser in _leaves(build_parser(), ())

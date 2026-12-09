@@ -48,7 +48,6 @@ from fluid_build.util.ref_confinement import (
     REF_ROOT_ENV,
     RefConfinementError,
     RefResolutionError,
-    format_pointer,
     iter_external_refs,
     ref_location,
 )
