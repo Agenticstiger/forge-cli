@@ -24,6 +24,7 @@ from fluid_build.cli.console import error as console_error
 from fluid_build.loader import load_contract
 from fluid_build.providers.odcs import OdcsProvider
 from fluid_build.providers.odcs.versions import SUPPORTED_VERSIONS
+from fluid_build.util.masked_values import mask_stored
 
 
 @click.group(name="odcs")
@@ -644,7 +645,10 @@ def _write_validate_report(args, report: dict) -> None:
     if getattr(args, "report", None):
         report_path = Path(args.report)
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        # The report quotes the document's values: written as a stored record is.
+        report_path.write_text(
+            json.dumps(mask_stored(report), indent=2, default=str), encoding="utf-8"
+        )
         cprint(f"📄 Report: {report_path}")
 
 

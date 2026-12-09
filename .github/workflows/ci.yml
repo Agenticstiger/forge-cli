@@ -886,9 +886,8 @@ jobs:
           tests/providers/test_sql_literal_postgres_live.py
 
   # ──────────────────────────────────────────────────────────────
-  # DuckDB floor. pyproject.toml takes duckdb>=1.5.0 with no ceiling, and
-  # DuckDB 2.0 needs Python 3.11, so the only other job on 1.5.x is the
-  # Python 3.10 test leg, which gets the newest 1.5 patch, never the floor.
+  # DuckDB floor. pyproject.toml takes duckdb>=1.5.0,<2, so every other job
+  # gets the newest 1.5 patch, never the floor.
   # This installs exactly the floor the sandbox enforces (MIN_DUCKDB_VERSION,
   # read from the code, so the two cannot drift) on a supported Python and
   # runs what differs between DuckDB versions: the compat seam

@@ -398,6 +398,7 @@ def _resolve_contract_path(args) -> Path:
 def _run_serve(args, logger: logging.Logger) -> int:
     from fluid_build._mcp_compat import require_sdk
     from fluid_build.output_ports.mcp import find_expose, run_stdio
+    from fluid_build.util.masked_values import mask_name
 
     # Before anything is printed or logged: without the SDK the server cannot start.
     require_sdk("The MCP output-port server")
@@ -414,7 +415,8 @@ def _run_serve(args, logger: logging.Logger) -> int:
         return 2
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
     expose = find_expose(contract, getattr(args, "expose_id", None) or None)
-    expose_id = str(expose.get("exposeId"))
+    # Only printed and logged below (the server takes ``expose``), so it is masked once here.
+    expose_id = mask_name(str(expose.get("exposeId")))
     if not getattr(args, "expose_id", None):
         # We auto-picked the only expose. Surface the choice so the
         # operator (and MCP client logs) see exactly what got bound.
@@ -589,10 +591,12 @@ def _consumer_refusal(args: Any, contract: Any, expose_id: str) -> Optional[str]
 
 def _run_list(args, logger: logging.Logger) -> int:
     from fluid_build.output_ports.mcp import list_exposes
+    from fluid_build.util.masked_values import mask_printed
 
     contract_path = _resolve_contract_path(args)
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
-    summaries = list_exposes(contract)
+    # What the contract names (a platform, a table reference) is written below as it is.
+    summaries = mask_printed(list_exposes(contract))
     if getattr(args, "json", False):
         import json as _json
 
@@ -624,13 +628,14 @@ def _run_list(args, logger: logging.Logger) -> int:
 
 def _run_doctor(args, logger: logging.Logger) -> int:
     from fluid_build.output_ports.mcp import find_expose
+    from fluid_build.util.masked_values import mask_printed
 
     contract_path = _resolve_contract_path(args)
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
     try:
         expose = find_expose(contract, getattr(args, "expose_id", None) or None)
     except ValueError as exc:
-        msg = f"contract: {exc}"
+        msg = mask_printed(f"contract: {exc}")
         if getattr(args, "json", False):
             import json as _json
 
@@ -638,16 +643,17 @@ def _run_doctor(args, logger: logging.Logger) -> int:
         else:
             sys.stdout.write(f"FAIL: {msg}\n")
         return 1
-    expose_id = str(expose.get("exposeId"))
-    report = _build_doctor_report(
-        contract_path=contract_path, contract=contract, expose=expose, logger=logger
+    report = mask_printed(
+        _build_doctor_report(
+            contract_path=contract_path, contract=contract, expose=expose, logger=logger
+        )
     )
     if getattr(args, "json", False):
         import json as _json
 
         sys.stdout.write(_json.dumps(report, indent=2, default=str) + "\n")
         return 0 if report["status"] == "ok" else 1
-    _print_doctor_report(report, expose_id=expose_id)
+    _print_doctor_report(report, expose_id=report["exposeId"])
     return 0 if report["status"] == "ok" else 1
 
 

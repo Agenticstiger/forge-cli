@@ -458,6 +458,110 @@ def test_an_operator_listed_directory_can_hold_the_upstream(
     assert ws.check() == []
 
 
+def _refusal_for(ws: Workspace, location: str) -> str:
+    ws.upstream(_upstream_contract([_expose("branches", location)]))
+    return _not_executed(ws.check())
+
+
+def test_a_directory_beyond_the_roots_reads_the_same_whether_or_not_it_is_there(
+    ws: Workspace, tmp_path_factory
+) -> None:
+    """A directory is not looked at before the path is confined, so no ``/*.parquet`` appears."""
+    away = tmp_path_factory.mktemp("elsewhere").resolve()
+    location = str(away / "probe")
+    ws.loans([1])
+    absent = _refusal_for(ws, location)
+    (away / "probe").mkdir()
+    present = _refusal_for(ws, location)
+    assert present == absent
+    assert "outside the directories it may read" in present and "*.parquet" not in present
+
+
+def test_an_unreadable_parent_beyond_the_roots_is_not_told_apart(
+    ws: Workspace, tmp_path_factory
+) -> None:
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("needs POSIX permissions, as a user other than root")
+    away = tmp_path_factory.mktemp("elsewhere").resolve()
+    location = str(away / "closed" / "probe")
+    ws.loans([1])
+    absent = _refusal_for(ws, location)
+    (away / "closed").mkdir()
+    (away / "closed" / "probe").mkdir()
+    (away / "closed").chmod(0)
+    try:
+        closed = _refusal_for(ws, location)
+    finally:
+        (away / "closed").chmod(0o755)
+    assert closed == absent
+    assert "outside the directories it may read" in closed and "cannot be read" not in closed
+
+
+def test_a_symlink_beyond_the_roots_is_not_followed_into_the_message(
+    ws: Workspace, tmp_path_factory
+) -> None:
+    """Absent, a file and a link to another file read alike: the target is not named."""
+    away = tmp_path_factory.mktemp("elsewhere").resolve()
+    declared = away / "alias.parquet"
+    ws.loans([1])
+    absent = _refusal_for(ws, str(declared))
+    _write_parquet(declared, [1])
+    plain = _refusal_for(ws, str(declared))
+    declared.unlink()
+    _write_parquet(away / "real_target_name.parquet", [1])
+    declared.symlink_to(away / "real_target_name.parquet")
+    linked = _refusal_for(ws, str(declared))
+    assert absent == plain == linked
+    assert "real_target_name" not in linked
+
+
+def test_a_link_inside_the_workspace_names_no_target_either(
+    ws: Workspace, tmp_path_factory
+) -> None:
+    """The workspace may carry any link, so what it points to stays out of the message."""
+    away = tmp_path_factory.mktemp("elsewhere").resolve()
+    (away / "real_target_name").mkdir()
+    data = ws.root / "branches" / "data"
+    data.mkdir(parents=True)
+    (data / "link.parquet").symlink_to(away / "real_target_name")
+    ws.loans([1])
+    message = _refusal_for(ws, "data/link.parquet")
+    assert "outside the directories it may read" in message
+    assert "real_target_name" not in message and str(away) not in message
+
+
+def test_a_link_then_dot_dot_is_asked_about_where_it_leads(ws: Workspace, tmp_path_factory) -> None:
+    """``data/link/../probe`` is beyond when the link is: its text must not decide."""
+    away = tmp_path_factory.mktemp("elsewhere").resolve()
+    (away / "child").mkdir()
+    data = ws.root / "branches" / "data"
+    data.mkdir(parents=True)
+    (data / "link").symlink_to(away / "child")
+    ws.loans([1])
+    absent = _refusal_for(ws, "data/link/../probe")
+    (away / "probe").mkdir()
+    assert _refusal_for(ws, "data/link/../probe") == absent
+
+
+@pytest.mark.parametrize("env_var", ["FLUID_DUCKDB_ALLOWED_DIRS", "FLUID_UPSTREAM_CONTRACTS"])
+def test_a_directory_in_an_allowed_root_is_still_read_as_its_files(
+    ws: Workspace, tmp_path_factory, monkeypatch: pytest.MonkeyPatch, env_var: str
+) -> None:
+    root = tmp_path_factory.mktemp("shared").resolve()
+    _write_parquet(root / "branches" / "part-0.parquet", [1])
+    ws.upstream(_upstream_contract([_expose("branches", str(root / "branches"))]))
+    ws.loans([1])
+    monkeypatch.setenv(env_var, str(root))
+    assert ws.check() == []
+
+
+def test_a_directory_in_the_workspace_is_still_read_as_its_files(ws: Workspace) -> None:
+    ws.upstream(_upstream_contract([_expose("branches", "data/branches")]))
+    _write_parquet(ws.root / "branches" / "data" / "branches" / "part-0.parquet", [1])
+    ws.loans([1])
+    assert ws.check() == []
+
+
 @pytest.mark.parametrize(
     "path, expected",
     [

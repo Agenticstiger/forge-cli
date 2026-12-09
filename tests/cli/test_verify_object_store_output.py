@@ -262,3 +262,12 @@ def test_a_failed_object_read_does_not_claim_the_object_is_missing(object_store,
     assert result["status"] == "error"
     assert result["exists"] is None
     assert result["path"] == URI
+
+
+def test_the_console_says_what_is_checked_on_an_object(object_store, capsys):
+    result = _verify(_expose(URI))
+    verify_cmd._render_local_file_result(result, False)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Data types, constraints: not checked (column names, row count and" in out
+    assert "masked-value shapes of the object read through the store only)" in out
+    assert "not checked for local files" not in out

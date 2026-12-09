@@ -1012,7 +1012,7 @@ def attach_jdbc_source(
         import duckdb  # noqa: F401  (the scanners below need it)
     except ImportError as exc:
         raise ImportError(
-            "duckdb is required for JDBC introspection. Install via ``pip install duckdb``."
+            "duckdb is required for JDBC introspection. Install via ``pip install 'duckdb>=1.5,<2'``."
         ) from exc
 
     kind = _normalize_kind(source)

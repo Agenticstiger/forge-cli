@@ -49,7 +49,7 @@ from fluid_build.providers._duckdb_sandbox import (
     DuckDBSandboxError,
     copy_tmp_paths,
     is_sandbox_refusal,
-    sandbox_refusal_hint,
+    sandbox_refusal_message,
     secure_duckdb_connect,
 )
 
@@ -90,7 +90,7 @@ def _require_duckdb():
         import duckdb  # noqa: F401
     except Exception as e:
         raise LocalProviderError(
-            "duckdb not installed. Install it with: pip install duckdb\n"
+            "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<2'\n"
             "Alternatively pin a compatible Python (3.10+) and DuckDB version."
         ) from e
 
@@ -433,7 +433,7 @@ def _run_action_sql(
     except LocalProviderError as e:
         refused = e.__cause__ or e
         if is_sandbox_refusal(refused):
-            raise LocalProviderError(f"{e} {sandbox_refusal_hint(allow, refused)}") from e
+            raise LocalProviderError(sandbox_refusal_message(allow, refused, e)) from e
         raise
 
     # Write output(s)

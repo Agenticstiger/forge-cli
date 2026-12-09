@@ -501,3 +501,63 @@ def test_a_duplicate_key_error_keeps_its_fields_when_pickled_or_copied(read: str
             error.json_object,
         )
         assert twin.reported_by == "the caller", "state a caller adds is kept too"
+
+
+# ── a parse error quotes no credential ─────────────────────────────────────
+
+
+_PW = "Zq7wvNk3pLm9"  # pragma: allowlist secret
+_URL = "postgresql://gym:" + _PW + "@db.gym.example/members"
+
+
+def _error(text: str) -> str:
+    with pytest.raises(yaml.MarkedYAMLError) as info:
+        load_yaml_safe(text, unique_keys=True)
+    return str(info.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f"name: x\ndescription: {_URL}: [unclosed\n", id="long-line-cut-mid-url"),
+        pytest.param(f"a: {_URL}: [x\n", id="short-line"),
+        pytest.param(f"padding: {'y' * 200}\ndescription: {_URL}: [z\n", id="second-line"),
+        pytest.param(f"# {_URL}\nkey: [unclosed\nother: 1\n", id="secret-on-another-line"),
+    ],
+)
+def test_a_parse_error_quotes_no_part_of_a_url_password(text: str) -> None:
+    message = _error(text)
+    assert _PW not in message and _PW[4:] not in message
+    assert "line " in message and "column " in message
+
+
+def test_the_line_that_holds_the_password_is_shown_masked() -> None:
+    message = _error(f"name: x\ndescription: {_URL}: [unclosed\n")
+    assert "description: postgresql://gym:***REDACTED***@db.gym.example/members" in message
+
+
+def test_a_line_that_holds_nothing_to_mask_is_not_quoted_from_a_secret_document() -> None:
+    """It could be the middle of a secret that spans lines, so only its place is given."""
+    message = _error(f"url: {_URL}\nkey: [unclosed\nother: 1\n")
+    assert "[unclosed" not in message and "line " in message
+
+
+def test_a_document_with_no_credential_keeps_pyyaml_s_own_message() -> None:
+    text = "name: Gym members\ndescription: a long free text line: [unclosed\n"
+    with pytest.raises(yaml.MarkedYAMLError) as plain:
+        yaml.safe_load(text)
+    assert _error(text) == str(plain.value)
+
+
+@pytest.mark.parametrize("read", ["yaml", "json"])
+def test_a_duplicate_key_that_is_a_url_is_masked_before_it_is_cut(read: str) -> None:
+    """A long password would be cut before its "@", where nothing can recognize it."""
+    password = _PW * 30
+    key = "postgresql://gym:" + password + "@db.gym.example/x"
+    with pytest.raises(DuplicateKeyError) as info:
+        if read == "yaml":
+            load_yaml_safe(f"{key}: 1\n{key}: 2\n", unique_keys=True, name="c.yaml")
+        else:
+            load_json_unique(f'{{"{key}": 1, "{key}": 2}}', name="c.json")
+    message = str(info.value)
+    assert _PW not in message and "***REDACTED***" in message

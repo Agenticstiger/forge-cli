@@ -82,6 +82,10 @@ def test_verify_finds_the_file_the_build_wrote_under_the_shared_directory(tmp_pa
 
     shared = tmp_path / "shared"
     monkeypatch.setenv("FLUID_TEST_DATA_DIR", str(shared))
+    # The shared directory is beyond the contract's: the operator allows it, as the build
+    # that wrote the file needed (a declared file is read and written only inside the
+    # contract's directory, its workspace and the operator's directories).
+    monkeypatch.setenv("FLUID_DUCKDB_ALLOWED_DIRS", str(shared))
     landed = Path(_resolve_env_placeholders(TEMPLATED))
     landed.parent.mkdir(parents=True)
     con = duckdb.connect(":memory:")

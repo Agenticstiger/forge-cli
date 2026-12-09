@@ -721,8 +721,11 @@ def _contract_rules(
 
 
 def _meta(result: Any, message: str) -> Tuple[str, str]:
+    """``(event, pointer)`` of a finding; the pointer is for a report, so its keys are masked."""
+    from fluid_build.util.masked_values import mask_pointer
+
     event, pointer, _fix = (getattr(result, "issue_meta", {}) or {}).get(message, ("", "", ""))
-    return event or "", pointer or ""
+    return event or "", mask_pointer(pointer or "")
 
 
 def _area(event: str) -> str:

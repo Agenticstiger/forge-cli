@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -178,9 +179,26 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
         # A URL whose filesystem extension the build did not load: autoloading
         # is off under the lock, so the SQL cannot load it either.
         or "requires the extension" in errors
+        # A path the sandbox resolves beyond the granted folders before DuckDB sees it.
+        or "resolves outside the directories it may read and write" in errors
     ), errors
+    # The sandbox's own refusal of a path carries its own advice; DuckDB's gets the hint.
     if "requires the extension" in errors or "Permission Error" in errors:
         assert "contract SQL may only read and write" in errors
+
+
+def test_a_read_through_a_link_and_dot_dot_is_refused(layout, printed):
+    """A read of ``dirlink/../secret.csv`` is refused, where ``dirlink`` leads into
+    ``beyond/child``."""
+    child = layout["outside"] / "child"
+    child.mkdir()
+    (layout["contract_dir"] / "dirlink").symlink_to(child)
+
+    rc = _build(f"SELECT * FROM read_csv('{layout['contract_dir']}/dirlink/../secret.csv')", layout)
+
+    assert rc == 1, "the read was not refused"
+    assert SECRET not in "\n".join(printed)
+    assert SECRET not in _written_text(layout["contract_dir"])
 
 
 def test_refusal_says_what_the_sql_may_read_instead(layout, printed):
@@ -805,7 +823,8 @@ def test_declaring_a_location_outside_the_contract_grants_nothing(
     assert rc == 1, f"{declared}: the build read through a declaration"
     assert SECRET not in _written_text(layout["contract_dir"])
     assert SECRET not in "\n".join(printed)
-    assert "FLUID_DUCKDB_ALLOWED_DIRS" in "\n".join(printed), printed
+    errors = "\n".join(printed)
+    assert "FLUID_DUCKDB_ALLOWED_DIRS" in errors or "after a wildcard" in errors, printed
 
 
 def test_a_relative_declaration_cannot_grant_the_servers_working_directory(
@@ -909,6 +928,179 @@ def test_a_declared_glob_cannot_read_through_a_matched_symlink(tmp_path, monkeyp
     (root / "away").symlink_to(outside)
     with pytest.raises(DuckDBSandboxError, match="outside the directories"):
         DuckDBAllowlist.none().with_declared("away/*.csv", within=[root], base=root)
+
+
+@pytest.mark.parametrize("declared", ["data/link/../probe", "data/link/../*.csv"])
+def test_a_declared_path_is_confined_where_it_opens(tmp_path, declared):
+    """``..`` after a link goes up from where the link leads, not from the link's name."""
+    root, away = tmp_path / "ws", tmp_path / "elsewhere"
+    (root / "data").mkdir(parents=True)
+    (away / "child").mkdir(parents=True)
+    (away / "probe").write_text("branch_id\n1\n", encoding="utf-8")
+    (root / "data" / "link").symlink_to(away / "child")
+    with pytest.raises(DuckDBSandboxError, match="outside the directories"):
+        DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+    with pytest.raises(DuckDBSandboxError, match="outside the directories"):
+        sandbox.confine_declared(declared, within=[root], base=root)
+
+
+def test_a_dot_dot_that_stays_inside_is_still_declared(tmp_path):
+    """The grant and the returned path are where the path opens as written: a link followed
+    by ``..`` goes up from where the link leads, so ``alias/../b.csv`` is ``data/b.csv``."""
+    root = tmp_path / "ws"
+    (root / "data" / "sub").mkdir(parents=True)
+    (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
+    (root / "alias").symlink_to(root / "data" / "sub")
+    for declared in ("data/sub/../b.csv", "alias/../b.csv", "data/./sub/../*.csv"):
+        allow = DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+        con = secure_duckdb_connect(allow=allow)
+        try:
+            rows = con.execute(f"SELECT * FROM read_csv('{root}/{declared}')").fetchall()
+        finally:
+            con.close()
+        assert rows == [(1,)], declared
+    returned = sandbox.confine_declared("alias/../x.db", within=[root], base=root)
+    assert returned == os.path.realpath(root / "alias" / ".." / "x.db")
+    assert returned == str(root.resolve() / "data" / "x.db")
+
+
+@pytest.mark.parametrize(
+    "declared",
+    ["~fluid_no_such_user/x.csv", "a\x00b.csv", ("n" * 300) + "/x.csv"],
+    ids=["unknown_user", "nul_byte", "long_component"],
+)
+def test_a_declared_text_that_cannot_be_read_as_a_path_is_one_refusal(tmp_path, declared):
+    root = tmp_path / "ws"
+    root.mkdir()
+    with pytest.raises(DuckDBSandboxError, match="cannot be read as a path") as refused:
+        DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+    with pytest.raises(DuckDBSandboxError, match="cannot be read as a path"):
+        sandbox.confine_declared(declared, within=[root], base=root)
+    assert repr(declared[:200])[1:-1] in refused.value.what
+    if len(declared) > 200:
+        assert repr(declared[:201])[1:-1] not in refused.value.what
+
+
+@pytest.mark.parametrize("answer", ["raises", "false"])
+def test_a_name_the_file_system_cannot_hold_is_refused_whichever_way_pathlib_answers(
+    tmp_path, monkeypatch, answer
+):
+    """``Path.is_dir`` raises for such a name on some Python versions and answers ``False`` on
+    others. The refusal does not depend on which."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    declared = ("n" * 300) + "/x.csv"
+
+    def is_dir(self, *args, **kwargs):
+        if answer == "raises":
+            raise OSError(36, "File name too long")
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "is_dir", is_dir)
+        with pytest.raises(DuckDBSandboxError, match="cannot be read as a path"):
+            DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+        with pytest.raises(DuckDBSandboxError, match="cannot be read as a path"):
+            sandbox.confine_declared(declared, within=[root], base=root)
+
+
+def test_a_workspace_reached_through_a_linked_parent_is_not_refused(tmp_path):
+    """The roots and the declared path name one folder through different parents (a link to
+    the folder that holds it, as ``/tmp`` is on some systems): both are judged as they open."""
+    real = tmp_path / "real"
+    (real / "ws" / "data" / "sub").mkdir(parents=True)
+    (real / "ws" / "data" / "b.csv").write_text("a\n7\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    for root in (real / "ws", alias / "ws"):
+        for declared in (
+            real / "ws" / "data" / "b.csv",
+            alias / "ws" / "data" / "b.csv",
+            "data/b.csv",
+            "data/sub/../b.csv",
+        ):
+            DuckDBAllowlist.none().with_declared(str(declared), within=[root], base=root)
+            sandbox.confine_declared(str(declared), within=[root], base=root)
+
+
+def test_a_workspace_that_is_a_link_or_sits_below_one_still_reads_its_files(tmp_path):
+    """A parent folder that is a link (``/tmp`` on macOS) or the workspace folder itself being
+    a link both read their own files through a sandboxed connection; a link followed by
+    ``..`` that leads elsewhere stays refused."""
+    real = tmp_path / "real"
+    (real / "ws" / "data").mkdir(parents=True)
+    (real / "ws" / "data" / "b.csv").write_text("a\n7\n", encoding="utf-8")
+    away = tmp_path / "elsewhere"
+    (away / "child").mkdir(parents=True)
+    (away / "probe.csv").write_text("a\n99\n", encoding="utf-8")
+    (real / "ws" / "data" / "link").symlink_to(away / "child", target_is_directory=True)
+    (tmp_path / "parent_link").symlink_to(real, target_is_directory=True)
+    (tmp_path / "ws_link").symlink_to(real / "ws", target_is_directory=True)
+
+    for root in (tmp_path / "parent_link" / "ws", tmp_path / "ws_link"):
+        allow = DuckDBAllowlist.none().with_declared("data/b.csv", within=[root], base=root)
+        con = secure_duckdb_connect(allow=allow)
+        try:
+            assert con.execute(f"SELECT * FROM read_csv('{root}/data/b.csv')").fetchall() == [(7,)]
+            with pytest.raises(duckdb.PermissionException):
+                con.execute(f"SELECT * FROM read_csv('{root}/data/link/../probe.csv')").fetchall()
+        finally:
+            con.close()
+        with pytest.raises(DuckDBSandboxError, match="outside the directories"):
+            DuckDBAllowlist.none().with_declared("data/link/../probe.csv", within=[root], base=root)
+
+
+def test_a_dot_dot_after_a_wildcard_is_refused(tmp_path):
+    """What a wildcard matches decides where the ``..`` after it goes, so it names no place."""
+    root = tmp_path / "ws"
+    (root / "data").mkdir(parents=True)
+    with pytest.raises(DuckDBSandboxError, match=r"'\.\.' after a wildcard"):
+        DuckDBAllowlist.none().with_declared("data/*/../b.csv", within=[root], base=root)
+
+
+def _refusal_with_a_link_leading_away(top: Path, *, entry_present: bool, declared: str) -> str:
+    """The refusal ``declared`` gets in a workspace whose ``data/link`` leads to ``beyond/child``,
+    where ``child`` holds a ``[s]`` entry or does not."""
+    root = top / "ws"
+    (root / "data").mkdir(parents=True)
+    (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
+    child = top / "outside" / "child"
+    child.mkdir(parents=True)
+    if entry_present:
+        (child / "[s]").mkdir()
+    (root / "data" / "link").symlink_to(child, target_is_directory=True)
+    with pytest.raises(DuckDBSandboxError) as refused:
+        DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+    with pytest.raises(DuckDBSandboxError) as confined:
+        sandbox.confine_declared(declared, within=[root], base=root)
+    assert str(confined.value) == str(refused.value)
+    return str(refused.value).replace(str(top), "<top>")
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "data/link/[s]/../../x",
+        "data/link/[s]/../../../ws/data/b.csv",
+        "data/link/*/../b.csv",
+        "data/link/?/../../../ws/data/b.csv",
+        "data/link/[s]/sub/../../../../ws/data/b.csv",
+    ],
+)
+def test_a_dot_dot_after_a_wildcard_is_refused_whatever_the_wildcard_could_match(
+    declared, tmp_path
+):
+    """The refusal reads the declared text only, never what exists where a link leads: a
+    ``..`` after a wildcard gets one message whether the wildcard's directory is there or not."""
+    absent = _refusal_with_a_link_leading_away(
+        tmp_path / "absent", entry_present=False, declared=declared
+    )
+    present = _refusal_with_a_link_leading_away(
+        tmp_path / "present", entry_present=True, declared=declared
+    )
+
+    assert absent == present
+    assert "with a '..' after a wildcard" in absent
 
 
 def test_a_glob_over_many_files_grants_one_directory(tmp_path, monkeypatch):
@@ -1035,10 +1227,12 @@ def test_a_wildcard_directory_grants_nothing_beside_it(tmp_path, monkeypatch):
         con.close()
     # A wildcard-named directory read literally is still resolved before it is confined.
     (project / "[l]").symlink_to(tmp_path)
-    escapes = ("../secret.csv", "../*.csv", "../p x/f.csv", "*/../../secret.csv", "[l]/secret.csv")
-    for escape in escapes:
+    refused_paths = ("../secret.csv", "../*.csv", "../p x/f.csv", "[l]/secret.csv")
+    for declared in refused_paths:
         with pytest.raises(DuckDBSandboxError, match="outside the directories"):
-            DuckDBAllowlist.none().with_declared(escape, within=[project], base=project)
+            DuckDBAllowlist.none().with_declared(declared, within=[project], base=project)
+    with pytest.raises(DuckDBSandboxError, match=r"'\.\.' after a wildcard"):
+        DuckDBAllowlist.none().with_declared("*/../../secret.csv", within=[project], base=project)
 
 
 def test_the_readme_commands_build_from_a_wildcard_directory(tmp_path):
@@ -1575,11 +1769,62 @@ def test_a_duckdb_older_than_the_floor_is_refused(version, monkeypatch):
         secure_duckdb_connect(allow=DuckDBAllowlist.none())
 
 
+_NOT_YET = "DuckDB 2.x is not supported yet: install duckdb>=1.5,<2"
+
+
+@pytest.mark.parametrize("version", ["2.0.0", "2.0.1", "2.1.0", "2.0.0rc1", "3.0.0", "10.2.3"])
+def test_duckdb_2_is_not_supported_yet(version, monkeypatch):
+    """A connection refuses to open on DuckDB 2.x, before any SQL can run."""
+    monkeypatch.setattr(duckdb, "__version__", version, raising=False)
+    with pytest.raises(DuckDBSandboxError) as refused:
+        secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    assert _NOT_YET in str(refused.value)
+    assert refused.value.code == "DuckDBSandboxError"
+
+
+def test_the_duckdb_2_refusal_has_the_shape_of_the_old_version_refusal(monkeypatch):
+    """Same error type and fields as the refusal of a version below the floor."""
+    monkeypatch.setattr(duckdb, "__version__", "1.4.4", raising=False)
+    with pytest.raises(DuckDBSandboxError) as old:
+        sandbox._require_supported(duckdb)
+    monkeypatch.setattr(duckdb, "__version__", "2.0.1", raising=False)
+    with pytest.raises(DuckDBSandboxError) as new:
+        sandbox._require_supported(duckdb)
+    assert type(new.value) is type(old.value)
+    assert new.value.what == _NOT_YET
+    assert new.value.fix and new.value.doc == old.value.doc
+    # The text says what is true now, and nothing more.
+    assert (
+        new.value.why == "This release of forge-cli works with DuckDB 1.5 and later 1.x releases."
+    )
+
+
+@pytest.mark.parametrize("version", ["1.5.0", "1.5.1", "1.5.6", "1.9.9"])
+def test_duckdb_1_5_and_later_1_x_are_still_accepted(version, monkeypatch):
+    monkeypatch.setattr(duckdb, "__version__", version, raising=False)
+    assert sandbox._require_supported(duckdb) == tuple(int(n) for n in version.split("."))
+
+
+def test_another_application_can_still_open_a_connection_the_way_it_does():
+    """``DuckDBAllowlist.none()`` and ``secure_duckdb_connect(":memory:", allow=...)`` are a
+    contract with code beyond this repository: the names, the module path and these call
+    shapes stay as they are."""
+    # Imported by name from the module path, as the other application does.
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    allow = DuckDBAllowlist.none()
+    con = secure_duckdb_connect(":memory:", allow=allow)
+    try:
+        assert con.execute("SELECT 42").fetchone() == (42,)
+    finally:
+        con.close()
+
+
 def test_the_floor_matches_the_declared_dependency():
     """pyproject's duckdb floor and the runtime floor are the same number."""
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     floor = ".".join(str(n) for n in MIN_DUCKDB_VERSION)
-    assert f'"duckdb>={floor}"' in pyproject
+    assert re.search(rf'"duckdb>={re.escape(floor)}(,<[0-9]+)?"', pyproject)
 
 
 def test_the_installed_duckdb_meets_the_floor():

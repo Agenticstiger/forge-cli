@@ -54,6 +54,7 @@ except ImportError:
 
 from fluid_build.severity import is_error as _is_error_severity
 from fluid_build.severity import is_warning as _is_warning_severity
+from fluid_build.util.masked_values import mask_printed
 
 LOG = logging.getLogger("fluid.cli.test")
 COMMAND = "test"
@@ -444,7 +445,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     )
 
     try:
-        report = validator.validate()
+        # Masked once, here: every renderer, file, publish and results table below reads
+        # this copy, so none of them can print what the console would mask.
+        report = mask_printed(validator.validate())
     except FluidCLIError as e:
         # A typed contract error (malformed YAML, missing file, unsupported
         # version) is an ordinary user error. Re-raise as a CLIError so the
@@ -1132,18 +1135,20 @@ def _run_soda_engine(
         if result.raw_stderr:
             from fluid_build.observability.secret_redactor import redact_secret_text
 
-            cprint_literal(f"   soda stderr: {redact_secret_text(result.raw_stderr.strip()[:500])}")
+            cprint_literal(f"   soda stderr: {redact_secret_text(result.raw_stderr.strip())[:500]}")
 
-    # Render in the requested format (re-use the existing --output flag).
+    # Render in the requested format (re-use the existing --output flag). The report quotes
+    # the contract's rules, so it is masked once before any renderer reads it.
     output_format = getattr(args, "output", "text")
     output_file = getattr(args, "output_file", None)
+    result, shown = mask_printed(result), mask_printed(rendering)
 
     if output_format == "json":
-        _emit_soda_json(result, datasource, output_file, rendering)
+        _emit_soda_json(result, datasource, output_file, shown)
     elif output_format == "junit":
-        _emit_soda_junit(result, datasource, output_file, rendering)
+        _emit_soda_junit(result, datasource, output_file, shown)
     else:
-        _emit_soda_text(result, datasource, rendering)
+        _emit_soda_text(result, datasource, shown)
 
     if rendering.unmapped or unaccounted:
         return 1
@@ -1255,7 +1260,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         fail.set("type", "SodaCheckFailure")
         fail.set("message", name)
         if result.raw_stderr:
-            fail.text = redact_secret_text(result.raw_stderr.strip()[:2000])
+            fail.text = redact_secret_text(result.raw_stderr.strip())[:2000]
 
     if not result.ok and not result.failed_check_names:
         # The runner couldn't pull per-check names but the suite failed —
@@ -1267,7 +1272,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         fail.set("type", "SodaScanFailure")
         fail.set("message", f"return_code={result.return_code}")
         if result.raw_stderr:
-            fail.text = redact_secret_text(result.raw_stderr.strip()[:2000])
+            fail.text = redact_secret_text(result.raw_stderr.strip())[:2000]
 
     if output_file:
         ET.ElementTree(ts).write(output_file, encoding="unicode", xml_declaration=True)
@@ -1307,5 +1312,5 @@ def _emit_soda_text(result, datasource: str, rendering=None) -> None:
         # before showing it to the operator.
         from fluid_build.observability.secret_redactor import redact_secret_text
 
-        redacted = redact_secret_text(result.raw_stderr.strip()[:500])
+        redacted = redact_secret_text(result.raw_stderr.strip())[:500]
         cprint_literal(f"   soda stderr: {redacted}")

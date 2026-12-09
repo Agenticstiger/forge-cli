@@ -95,6 +95,24 @@ from fluid_build.util.ref_confinement import (
     ref_location,
 )
 
+#: A pointer of plain names: nothing in it can hold a URL password, so it is shown as written.
+_PLAIN_POINTER = re.compile(r"(?:/[A-Za-z0-9_.\-]*)*")
+
+
+def shown_pointer(parts: Sequence[Union[str, int]]) -> str:
+    """The JSON pointer of ``parts`` for a message, with each key masked.
+
+    A key of the contract can be a URL with a password in it. A pointer of plain names is
+    returned as it is, without loading the masker.
+    """
+    pointer = format_pointer(parts)
+    if _PLAIN_POINTER.fullmatch(pointer):
+        return pointer
+    from fluid_build.util.masked_values import mask_pointer
+
+    return mask_pointer(pointer)
+
+
 __all__ = [
     "MAX_COMPOSED_DEPTH",
     "MAX_REF_DEPTH",
@@ -120,6 +138,7 @@ __all__ = [
     "resolve_file_refs",
     "resolve_pointer",
     "resolve_pointer_refs",
+    "shown_pointer",
     "unescape_ref_keys",
 ]
 
@@ -469,12 +488,12 @@ def _merge_siblings(
         else:
             site = trace.pointer_site(value) if trace is not None else None
             written = (
-                ref_location(format_pointer(site[1]), site[0])
+                ref_location(shown_pointer(site[1]), site[0])
                 if site is not None
                 else f"beside $ref '{ref}' {where}"
             )
             raise pointer_merge_error(
-                value, written, f"the object that '{ref}' holds at '{format_pointer((*path, key))}'"
+                value, written, f"the object that '{ref}' holds at '{shown_pointer((*path, key))}'"
             )
     return result
 
@@ -715,14 +734,14 @@ class _FileRefs:
         if id(obj) in self.on_path:
             # Not a ref failure: the document itself cannot be written out.
             raise ValueError(
-                f"{ref_location(format_pointer(loc), source)}: the document contains itself "
+                f"{ref_location(shown_pointer(loc), source)}: the document contains itself "
                 f"through a YAML alias, so it cannot be composed"
             )
         if len(at) >= MAX_COMPOSED_DEPTH:
             # ``at`` holds the levels above this one: it is level len(at) + 1.
             raise RefResolutionError(
                 f"the composed contract nests more than {MAX_COMPOSED_DEPTH} levels deep "
-                f"{ref_location(format_pointer(loc), source)}, past what every command can "
+                f"{ref_location(shown_pointer(loc), source)}, past what every command can "
                 f"write out. {_FLATTEN}"
             )
         self.on_path.add(id(obj))
@@ -749,7 +768,7 @@ class _FileRefs:
         depth: int,
     ) -> Any:
         ref = node["$ref"]
-        where = ref_location(format_pointer(loc), source)
+        where = ref_location(shown_pointer(loc), source)
         if not isinstance(ref, str):
             raise RefResolutionError(
                 f"$ref value must be a string, got {type(ref).__name__} ({where})"
@@ -842,6 +861,7 @@ class _FileRefs:
             base_dir=base_dir,
             root=self.root,
             pointer=format_pointer(loc),
+            shown_pointer=shown_pointer(loc),
             source=source,
             root_hint=self.root_hint,
             ignored_ref_root_env=self.ignored_ref_root_env,
@@ -989,7 +1009,7 @@ def _note_pointer_without_slash(
     from fluid_build.util.excerpt import excerpt, spelled
 
     fix = f"{parse_ref(ref)[0]}#/{pointer}"
-    site = ref_location(excerpt(format_pointer(loc)), None)
+    site = ref_location(excerpt(shown_pointer(loc)), None)
     if source is not None:
         site = f"{site} in {spelled(str(source))}"
     _log_ref_warning(
@@ -1155,7 +1175,7 @@ def resolve_pointer_refs(
     left = find_ref_node(resolved)
     if left is not None:
         raise RefResolutionError(
-            f"a $ref is left at JSON pointer '{format_pointer(left)}' of the composed contract "
+            f"a $ref is left at JSON pointer '{shown_pointer(left)}' of the composed contract "
             f"after every ref was resolved"
         )
     return unescape_ref_keys(resolved)
@@ -1326,7 +1346,7 @@ def _shift_ref_keys(document: Any, by: int) -> Any:
             if new in target:
                 both = sorted(k for k in source if shifted(k) == new)
                 raise ValueError(
-                    f"the object at JSON pointer '{format_pointer(at)}' holds both "
+                    f"the object at JSON pointer '{shown_pointer(at)}' holds both "
                     f"{both[0]!r} and {both[1]!r}, which both read as the key {new!r}: a key "
                     f"written '$$ref' is the literal key '$ref', never a reference"
                 )
@@ -1375,13 +1395,13 @@ class _PointerRefs:
             # for an overlay, a list of objects it would merge entry by entry).
             if self.names_an_object(below):
                 raise pointer_merge_error(
-                    node, where, f"the object that '{below}' names at '{format_pointer(here)}'"
+                    node, where, f"the object that '{below}' names at '{shown_pointer(here)}'"
                 )
             if by_overlay and self.names_an_object(below, lists=True):
                 raise pointer_merge_error(
                     node,
                     where,
-                    f"the list of objects that '{below}' names at '{format_pointer(here)}'",
+                    f"the list of objects that '{below}' names at '{shown_pointer(here)}'",
                     entries=True,
                 )
         target = pointer_tokens(pointer)
@@ -1422,7 +1442,7 @@ class _PointerRefs:
                 current = _pointer_step(current, str(token))
             except RefResolutionError as exc:
                 raise RefResolutionError(
-                    f"$ref '{ref}' {where} names '{format_pointer(target)}' in the composed "
+                    f"$ref '{ref}' {where} names '{shown_pointer(target)}' in the composed "
                     f"contract, which is not there: {exc}. A '#/' pointer names a place in the "
                     f"whole contract, whichever file it is written in; to point inside a file, "
                     f"name the file ('./part.yaml#/key')."
@@ -1433,8 +1453,8 @@ class _PointerRefs:
     def where(self, node: Any, here: Pointer) -> str:
         site = self.trace.pointer_site(node) if self.trace is not None else None
         if site is not None:
-            return ref_location(format_pointer(site[1]), site[0])
-        return f"at JSON pointer '{format_pointer(here)}' of the composed contract"
+            return ref_location(shown_pointer(site[1]), site[0])
+        return f"at JSON pointer '{shown_pointer(here)}' of the composed contract"
 
     def names_an_object(self, ref: str, *, lists: bool = False) -> bool:
         """Whether the pointer ``ref`` names an object in the composed contract (with

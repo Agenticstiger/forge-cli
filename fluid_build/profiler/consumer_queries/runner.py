@@ -624,14 +624,14 @@ class _Run:
         version = reply.get("duckdb")
         if not isinstance(version, str):
             raise _Gone("its hello has no DuckDB version")
-        from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION
+        from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION, SUPPORTED_DUCKDB_SPEC
 
         if _version(version) < MIN_DUCKDB_VERSION:
             want = ".".join(str(n) for n in MIN_DUCKDB_VERSION)
             raise _unavailable(
                 f"DuckDB {version} is too old to run consumer queries",
                 f"The locks the query process relies on need DuckDB {want} or newer.",
-                f"pip install 'duckdb>={want}'",
+                f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
             )
         if reply.get("settings") != _child.connect_settings(self._memory):
             raise _unavailable(

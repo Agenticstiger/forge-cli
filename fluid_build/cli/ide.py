@@ -404,7 +404,10 @@ class FluidLanguageServer:
         try:
             import yaml
 
-            yaml.safe_load(content)
+            from fluid_build.util.safe_yaml import quoting_no_secrets
+
+            with quoting_no_secrets():
+                yaml.safe_load(content)
         except yaml.YAMLError as e:
             line = getattr(e, "problem_mark", None)
             line_num = line.line + 1 if line else 1

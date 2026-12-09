@@ -33,6 +33,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_field_name,
     normalize_snowflake_type,
 )
+from fluid_build.util.masked_values import mask_stored
 
 from ._common import CLIError, load_contract_with_overlay
 
@@ -1093,6 +1094,19 @@ def _unpublished_table(
     }
 
 
+def _is_local_iceberg(expose_config: Dict[str, Any]) -> bool:
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    return bool(asks_local_provider_for_iceberg(expose_config.get("binding")))
+
+
+def _local_iceberg_table(expose_config: Dict[str, Any]) -> str:
+    """``namespace.table`` as the local Iceberg publish names it, else ``no table``."""
+    from fluid_build.providers.local.iceberg_publish import published_table_label
+
+    return published_table_label(expose_config)
+
+
 def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> str:
     """Why a local Iceberg expose this provider writes cannot be published, else ``""``."""
     from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
@@ -1188,8 +1202,11 @@ def _verify_local_file(
     # read through DuckDB with the object-store set-up the landing uses.
     remote = isinstance(file_path_str, str) and _is_s3_uri(file_path_str)
     file_path = Path(file_path_str)
-    shown = file_path_str if remote else str(file_path)
-    problem = None if remote else _output_file_problem(file_path)
+    # As declared, for an object and for any other URL: ``Path`` folds ``://`` into ``:/``,
+    # which no mask reads as a URL, so a password in it would print.
+    shown = file_path_str if remote or "://" in file_path_str else str(file_path)
+    within = [] if remote else _declaration_roots(anchor_dir)
+    problem = None if remote else _output_problem(file_path_str, file_path, shown, within)
     if problem is not None:
         return {**problem, "path": shown}
 
@@ -1208,6 +1225,7 @@ def _verify_local_file(
             actual_fmt=actual_fmt,
             region=loc.get("region"),
             expose_config=expose_config,
+            within=within,
         )
     except Exception as exc:
         return {
@@ -1253,18 +1271,75 @@ def _verify_local_file(
     }
 
 
-def _output_file_problem(file_path: Path) -> Optional[Dict[str, Any]]:
-    """The error result for an output that is not a readable regular file, else ``None``."""
+def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
+    """Where the contract may declare a local output: where the local provider writes it.
+
+    The contract's directory and workspace (:func:`declaration_roots`), the working
+    directory standing in for the directory when the contract has none.
+    """
+    from fluid_build.providers._duckdb_sandbox import declaration_roots
+
+    return declaration_roots(anchor_dir if anchor_dir is not None else Path.cwd())
+
+
+def _declared_not_inside(location: str, within: Sequence[Any]) -> Optional[str]:
+    """Why ``location`` may not be read, or ``None`` when it resolves inside ``within``.
+
+    Says what the contract declares and nothing about what is there: a file beyond the
+    roots reads alike whether it exists or not.
+    """
+    from fluid_build.providers._duckdb_sandbox import (
+        OPERATOR_DIRS_ENV,
+        DuckDBSandboxError,
+        confine_declared,
+        operator_allowed_dirs,
+    )
+
+    try:
+        confine_declared(location, within=within)
+    except DuckDBSandboxError as refusal:
+        if not any(within) and not operator_allowed_dirs():
+            # A contract directly in $HOME or a temp directory is not a root, so no
+            # directory is allowed for its outputs: say that, not a list of roots.
+            return (
+                f"The contract declares {location!r}, but its directory is not one an output "
+                "may be read from (a home or temp directory itself). Move the contract into a "
+                f"project folder, or set {OPERATOR_DIRS_ENV}."
+            )
+        return str(refusal.what)
+    except (OSError, ValueError, RuntimeError):
+        return f"The contract declares {location!r}, which cannot be read as a path."
+    return None
+
+
+def _output_problem(
+    declared: str, file_path: Path, shown: str, within: Sequence[Any]
+) -> Optional[Dict[str, Any]]:
+    """The error result for an output that may not be read or is not a file, else ``None``.
+
+    The roots are asked first, before anything asks the file system about the file: one the
+    contract may not declare is neither opened nor reported as present or absent.
+    """
+    refused = _declared_not_inside(declared, within)
+    if refused is not None:
+        return {"status": "error", "error": refused}
+    return _output_file_problem(file_path, shown)
+
+
+def _output_file_problem(file_path: Path, shown: str) -> Optional[Dict[str, Any]]:
+    """The error result for an output that is not a readable regular file, else ``None``.
+
+    ``shown`` is the path as the messages name it."""
     if not file_path.exists():
         return {
             "status": "error",
-            "error": f"Output file not found: {file_path}",
+            "error": f"Output file not found: {shown}",
             "exists": False,
         }
     if not file_path.is_file():
         return {
             "status": "error",
-            "error": f"Path exists but is not a regular file: {file_path}",
+            "error": f"Path exists but is not a regular file: {shown}",
             "exists": True,
         }
     return None
@@ -1277,10 +1352,12 @@ def _read_output(
     actual_fmt: str,
     region: Any,
     expose_config: Dict[str, Any],
+    within: Sequence[Any] = (),
 ) -> Tuple[int, List[str], Optional[Dict[str, Any]]]:
     """``(row count, column names, masking dimension)`` of the output, read with DuckDB.
 
-    ``target`` is the ``s3://`` URI as written when ``remote``, else the file's path.
+    ``target`` is the ``s3://`` URI as written when ``remote``, else the file's path, which
+    is granted only inside ``within`` (:func:`_declaration_roots`) and the operator's directories.
     """
     from fluid_build.providers._duckdb_compat import one_row
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
@@ -1290,7 +1367,9 @@ def _read_output(
     if remote:
         con = _connect_object(target, region)
     else:
-        con = secure_duckdb_connect(allow=DuckDBAllowlist.none().with_paths(target))
+        con = secure_duckdb_connect(
+            allow=DuckDBAllowlist.none().with_declared(str(target), within=within)
+        )
     try:
         # A SQL string literal, not Python ``repr``: the path now carries the
         # contract's directory, and ``repr`` switches to double quotes (a
@@ -1485,8 +1564,13 @@ def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     masking = (result.get("dimensions") or {}).get("masking")
     if masking is not None:
         _render_masking_dimension(masking, "match", "\n   🔍 Dimension 2: Masking")
+    from fluid_build.providers.local.local import _is_s3_uri
+
     cprint(
-        "\n   ⚪ Data types, constraints, location: not checked for local files "
+        "\n   ⚪ Data types, constraints: not checked (column names, row count and "
+        "masked-value shapes of the object read through the store only)"
+        if _is_s3_uri(str(result.get("path") or ""))
+        else "\n   ⚪ Data types, constraints, location: not checked for local files "
         "(column names, row count and masked-value shapes only)"
     )
     cprint(f"\n   💡 Remediation: {severity.get('remediation', 'UNKNOWN')}")
@@ -2337,6 +2421,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     ]
                     if part
                 )
+            elif _is_local_iceberg(expose_config):
+                target = _local_iceberg_table(expose_config)
             else:
                 project = location.get("project", "")
                 dataset = location.get("dataset", "")
@@ -2661,7 +2747,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
         output_path = Path(args.out)
         with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
+            # The report quotes the contract's paths and ids: written as a stored record is.
+            json.dump(mask_stored(report), f, indent=2)
 
         cprint(f"\n📄 Report saved: {output_path}")
 

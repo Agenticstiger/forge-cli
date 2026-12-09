@@ -279,7 +279,7 @@ guide gives.
 - **DuckDB 1.5.0 or newer.** `allowed_directories` arrived in 1.2, but up to
   1.4.3 `<dir>/./../` escaped it, and through 1.4.x a symlink inside an allowed
   directory reached its target and relative paths were refused. The `local`
-  extra now requires `duckdb>=1.5.0`, and the engine refuses to open DuckDB on
+  extra now requires `duckdb>=1.5.0,<2`, and the engine refuses to open DuckDB on 2.x or on
   anything older.
 - **`~` follows `$HOME`.** DuckDB expands `~` with `$HOME` when it checks a
   path and with its `home_directory` setting when it opens one
