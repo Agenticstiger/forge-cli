@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
+from fluid_build.util.column_reference import split_reference
 from fluid_build.util.column_type import read_enum_list, split_type_params
 
 LOG = logging.getLogger("fluid.providers.quality_engine")
@@ -348,11 +349,12 @@ def expose_columns(expose: Any) -> List[Dict[str, Any]]:
 
 
 def extract_reference(rule: Dict[str, Any], columns: Any = None) -> Optional[Tuple[str, str]]:
-    """``(product id, column)`` that a ``valid_values`` rule's column references.
+    """``(head, column)`` that a ``valid_values`` rule's column references: the head is the
+    product id, or the product id and an expose id (``util/column_reference.py``).
 
     Used when the rule names no values and its column declares no ``enum`` or
-    ``regex``: the column's ``labels.references: <product id>.<column>`` (the
-    foreign-key convention the Unity Catalog keys read too) makes a valid value
+    ``regex``: the column's ``labels.references: <product id>[.<expose id>].<column>``
+    (the foreign-key convention the Unity Catalog keys read too) makes a valid value
     one that the referenced product's column holds.
     """
     name = rule.get("selector") or ""
@@ -363,10 +365,9 @@ def extract_reference(rule: Dict[str, Any], columns: Any = None) -> Optional[Tup
             continue
         labels = col.get("labels")
         target = labels.get("references") if isinstance(labels, dict) else None
-        if isinstance(target, str):
-            product, _, column = target.strip().rpartition(".")
-            if product and column:
-                return product, column
+        parsed = split_reference(target)
+        if parsed is not None:
+            return parsed
     return None
 
 

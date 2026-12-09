@@ -327,6 +327,64 @@ class TestRefusals:
         ]
         assert "ambiguous" in _refused(_rule("valid_values", "site_id"), consumes=consumes)
 
+    def test_a_three_part_reference_names_the_expose_without_consumes_listing_one(self):
+        columns = [
+            (
+                dict(c, labels={"references": "bronze.asset.site_master_v1.site_master.site_id"})
+                if c["name"] == "site_id"
+                else c
+            )
+            for c in COLUMNS
+        ]
+        contract = _contract(_rule("valid_values", "site_id"), consumes=[])
+        contract["exposes"][0]["contract"]["schema"] = columns
+        # not consumed: the head is read as written, and nothing names an expose here
+        read = read_rules(contract, contract["exposes"])
+        assert read.checks[0].reference == Reference(
+            "bronze.asset.site_master_v1.site_master", None, "site_id"
+        )
+        # consumed: the product is told from its expose, and the label names the expose
+        consumed = [{"productId": "bronze.asset.site_master_v1", "exposeId": "site_master"}]
+        contract = _contract(_rule("valid_values", "site_id"), consumes=consumed)
+        contract["exposes"][0]["contract"]["schema"] = columns
+        read = read_rules(contract, contract["exposes"])
+        assert read.checks[0].reference == Reference(
+            "bronze.asset.site_master_v1", "site_master", "site_id"
+        )
+
+    def test_a_three_part_reference_resolves_what_consumes_listing_two_could_not(self):
+        columns = [
+            (
+                dict(c, labels={"references": "bronze.asset.site_master_v1.b.site_id"})
+                if c["name"] == "site_id"
+                else c
+            )
+            for c in COLUMNS
+        ]
+        consumes = [
+            {"productId": "bronze.asset.site_master_v1", "exposeId": "a"},
+            {"productId": "bronze.asset.site_master_v1", "exposeId": "b"},
+        ]
+        contract = _contract(_rule("valid_values", "site_id"), consumes=consumes)
+        contract["exposes"][0]["contract"]["schema"] = columns
+        read = read_rules(contract, contract["exposes"])
+        assert not read.refusals
+        assert read.checks[0].reference == Reference("bronze.asset.site_master_v1", "b", "site_id")
+
+    def test_a_three_part_reference_to_an_expose_consumes_does_not_list_is_refused(self):
+        columns = [
+            (
+                dict(c, labels={"references": "bronze.asset.site_master_v1.zzz.site_id"})
+                if c["name"] == "site_id"
+                else c
+            )
+            for c in COLUMNS
+        ]
+        contract = _contract(_rule("valid_values", "site_id"))
+        contract["exposes"][0]["contract"]["schema"] = columns
+        read = read_rules(contract, contract["exposes"])
+        assert "not zzz" in read.refusals[0].message
+
     def test_an_unknown_severity_is_refused(self):
         assert "severity" in _refused(_rule("completeness", "site_id", severity="fatal"))
 

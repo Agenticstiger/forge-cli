@@ -95,6 +95,7 @@ from typing import (
 
 from ...attribution.keys import KEY_PRODUCT_ID
 from ...providers._sql_safety import reject_control_chars, validate_ident
+from ...util.column_reference import split_reference
 from ..naming import bounded_ident
 from .databricks_access import quote, quote_table, string_literal
 from .databricks_enforce import (
@@ -223,9 +224,9 @@ def _tags(raw: Any) -> frozenset:
 def _reference(labels: Any, column: str, at: str, warnings: List[str]) -> Optional[Reference]:
     raw = labels.get(REFERENCES_LABEL) if isinstance(labels, Mapping) else None
     text = str(raw or "").strip()
-    product, dot, parent_column = text.rpartition(".")
-    product, parent_column = product.strip(), parent_column.strip().lower()
-    if not dot or not product or not parent_column:
+    parsed = split_reference(text)
+    product, parent_column = (parsed[0], parsed[1].lower()) if parsed else ("", "")
+    if not product or not parent_column:
         warnings.append(
             f"{at} is tagged foreign-key, but its labels.references is {text!r}, not "
             "<product id>.<column>, so Unity Catalog gets no foreign key for it. Set "

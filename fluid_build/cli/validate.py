@@ -1465,6 +1465,7 @@ def _run_contract_rules(
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
+        _reference_check(validation_result, contract, args, logger)
         _authoring_lint_check(validation_result, contract, locate)
 
 
@@ -1852,6 +1853,70 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
                 fix="Run the contract on local DuckDB, BigQuery or Databricks, or state the "
                 "check as a rule the platform's own tooling runs.",
             )
+
+
+def _reference_check(
+    validation_result: ValidationResult, contract: Dict[str, Any], args: Any, logger: Any
+) -> None:
+    """Each ``labels.references`` a ``valid_values`` rule checks that ``fluid test`` could not
+    resolve in this workspace, as a warning.
+
+    ``<product id>.<column>`` names the product's one expose with the column that a local check
+    can open, and ``<product id>.<expose id>.<column>`` names the expose; a reference whose
+    upstream is declared twice, has no such expose, has two it cannot tell apart, or has none
+    it can open reads "not executed" in ``fluid test``. This reads the workspace as ``fluid test``
+    does (``fluid.workspace.yaml`` and ``FLUID_UPSTREAM_CONTRACTS``) and looks at no data and no
+    file. Quiet without a workspace: validating one contract alone is legitimate, and a
+    reference to a product in another repository is not an error. Never fails the contract.
+    """
+    try:
+        from fluid_build._validation_issues import json_pointer
+        from fluid_build.build_runners._reference_files import choose_expose, open_workspace
+        from fluid_build.providers.quality_engine import expose_columns, rule_references
+        from fluid_build.util.column_reference import split_reference
+
+        contract_path = getattr(args, "contract", None)
+        if not contract_path or not isinstance(contract.get("exposes"), list):
+            return
+        workspace = open_workspace(Path(contract_path).resolve().parent)
+        if not workspace.roots:
+            return
+        for i, expose in enumerate(contract["exposes"]):
+            if not isinstance(expose, Mapping):
+                continue
+            contract_block = expose.get("contract")
+            rules = (
+                contract_block.get("dq", {}).get("rules")
+                if isinstance(contract_block, Mapping)
+                and isinstance(contract_block.get("dq"), Mapping)
+                else None
+            )
+            columns = expose_columns(expose)
+            wanted = set(rule_references(rules if isinstance(rules, list) else [], columns))
+            for k, column in enumerate(columns):
+                labels = column.get("labels")
+                text = labels.get("references") if isinstance(labels, Mapping) else None
+                parsed = split_reference(text)
+                if parsed is None or parsed not in wanted:
+                    continue
+                try:
+                    choose_expose(workspace, parsed[0], parsed[1], env=getattr(args, "env", None))
+                except LookupError as exc:
+                    validation_result.add_warning(
+                        f"exposes[{i}] column {column.get('name')!r}: the reference {text!r} "
+                        f"cannot be resolved in this workspace, so `fluid test` reports its "
+                        f"rule as not executed: {exc}",
+                        event="contract_reference_unresolved",
+                        pointer=json_pointer(
+                            ["exposes", i, "contract", "schema", k, "labels", "references"]
+                        ),
+                        fix="Name the expose the column is in, as "
+                        "<product id>.<expose id>.<column>, or correct the product id and "
+                        "column; keep the upstream contract under the workspace root.",
+                    )
+    except Exception as exc:  # noqa: BLE001 - the contract is validated without this check
+        if getattr(args, "verbose", False):
+            info(logger, f"Reference check skipped: {type(exc).__name__}")
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
