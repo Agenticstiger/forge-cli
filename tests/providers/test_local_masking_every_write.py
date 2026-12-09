@@ -434,3 +434,30 @@ def test_the_amend_and_build_refusal_does_not_send_the_user_to_the_sql(tmp_path:
     assert "MaskingNotAppliedError" in output
     assert "default fluid apply" in output and "remove the masking rule" in output
     assert "Write the masking into the build's SQL" not in output
+
+
+def test_a_masked_expose_declared_at_a_path_that_cannot_be_read_is_refused_by_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = _contract(_sql_build(PLAIN_SQL), strategy="hash")
+    contract["exposes"][0]["binding"]["location"]["path"] = "runtime/out/a\x00b.csv"
+    provider = _direct(tmp_path, monkeypatch, contract)
+    actions = [
+        {"op": "execute_sql", "sql": "SELECT 1 AS email", "output_table": "t1"},
+        {
+            "op": "materialize",
+            "resource_id": "members",
+            "path": "runtime/out/a\x00b.csv",
+            "source_table": "t1",
+        },
+    ]
+
+    result = provider.apply(actions=actions, plan={"contract": contract})
+
+    # The masking planning skips a path it cannot resolve; the path refusal of the write
+    # decides, and it fires before the masking check, so nothing is written.
+    assert result["failed"] >= 1
+    error = result["results"][-1]["error"]
+    assert "cannot be read as a path" in error
+    assert "Traceback" not in error
+    assert _out_files(tmp_path) == []

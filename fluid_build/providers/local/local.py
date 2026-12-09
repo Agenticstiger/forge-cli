@@ -1772,7 +1772,9 @@ class LocalProvider(BaseProvider):
                 if item.is_refused:
                     refused.append(item)
                     continue
-                self._masked_paths[self._real(dst)] = item.expose
+                key = self._real(dst)
+                if key is not None:
+                    self._masked_paths[key] = item.expose
                 if op in {"copy", "materialize"} and flat.get("source_table"):
                     self._deferred_previews.add(str(flat["source_table"]))
         if refused:
@@ -1802,11 +1804,13 @@ class LocalProvider(BaseProvider):
                 variants.append(raw_exposes[position])
             for variant in variants:
                 spec = self._expose_output_spec(anchored, variant, first=True)
-                if spec is not None:
-                    by_path[self._real(spec["path"])] = expose
-                declared = self._declared_path(expose)
-                if declared is not None:
-                    by_path[self._real(declared)] = expose
+                for raw in (
+                    spec["path"] if spec is not None else None,
+                    self._declared_path(expose),
+                ):
+                    key = self._real(raw) if raw is not None else None
+                    if key is not None:
+                        by_path[key] = expose
         return by_id, by_path
 
     def _writes_of(
@@ -1834,7 +1838,8 @@ class LocalProvider(BaseProvider):
             for out_spec in flat.get("outputs") or flat.get("out") or []:
                 raw = out_spec.get("path") if isinstance(out_spec, dict) else out_spec
                 if isinstance(raw, (str, Path)) and not _is_s3_uri(str(raw)):
-                    writes.append((raw, by_path.get(self._real(raw))))
+                    key = self._real(raw)
+                    writes.append((raw, by_path.get(key) if key is not None else None))
         return writes
 
     def _expose_of_write(
@@ -1853,7 +1858,8 @@ class LocalProvider(BaseProvider):
         """
         found = by_id.get(str(flat.get("resource_id")))
         if found is None:
-            found = by_path.get(self._real(dst))
+            key = self._real(dst)
+            found = by_path.get(key) if key is not None else None
         declared = flat.get("masking")
         carried = isinstance(declared, list) and bool(declared)
         if found is not None:
@@ -1890,13 +1896,19 @@ class LocalProvider(BaseProvider):
         return str(path) if path and not _is_s3_uri(str(path)) else None
 
     @staticmethod
-    def _real(path: Any) -> str:
-        return os.path.realpath(os.path.abspath(str(path)))
+    def _real(path: Any) -> Optional[str]:
+        """The real path, or ``None`` for a text the file system cannot read as a path (a NUL
+        character, a name too long); the path refusal of the write decides such a path."""
+        try:
+            return os.path.realpath(os.path.abspath(str(path)))
+        except (ValueError, OSError):
+            return None
 
     def _masked_expose_for(self, path: Any) -> Optional[Dict[str, Any]]:
         """The expose whose masked columns are checked for the file written at ``path``."""
         masked = getattr(self, "_masked_paths", None)
-        return masked.get(self._real(path)) if masked else None
+        key = self._real(path) if masked else None
+        return masked.get(key) if key is not None else None
 
     def _write_checked(
         self,
