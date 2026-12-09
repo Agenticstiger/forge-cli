@@ -15,6 +15,12 @@
 # and the dataset-or-time schedules need it), the snapshot contracts of
 # tests/schedulers/test_fluid_apply_airflow_live.py load too.
 #
+# The container and pod DAGs (`fluid generate schedule --task-kind container|kubernetes`,
+# tests/schedulers/test_fluid_apply_container_airflow_live.py) load on every row. The 2.11.2 and
+# 3.4.0 rows have the docker and cncf-kubernetes providers installed and check what Airflow built;
+# the other rows have none, and check that the DAG fails to import with a message that names the
+# package to install. No container or pod is started.
+#
 # pip and the official constraints files, no containers, no secrets.
 #
 # ANTI-SILENT-GREEN
@@ -30,6 +36,7 @@ on:
       - "fluid_build/util/airflow_pools.py"
       - "tests/schedulers/test_logical_assets_airflow_live.py"
       - "tests/schedulers/test_fluid_apply_airflow_live.py"
+      - "tests/schedulers/test_fluid_apply_container_airflow_live.py"
       - "tests/schedulers/logical_asset_fixtures.py"
       - "tests/schedulers/fluid_apply_fixtures.py"
       - ".github/workflows/airflow-dag-load.yml"
@@ -40,6 +47,7 @@ on:
       - "fluid_build/util/airflow_pools.py"
       - "tests/schedulers/test_logical_assets_airflow_live.py"
       - "tests/schedulers/test_fluid_apply_airflow_live.py"
+      - "tests/schedulers/test_fluid_apply_container_airflow_live.py"
       - "tests/schedulers/logical_asset_fixtures.py"
       - "tests/schedulers/fluid_apply_fixtures.py"
       - ".github/workflows/airflow-dag-load.yml"
@@ -63,15 +71,17 @@ jobs:
         include:
           # `major` names the variable the tests read (FLUID_AIRFLOW<major>_PYTHON). `snapshots`
           # adds the snapshot contracts, which need Airflow 2.9 or later.
-          - {airflow: "2.6.3", python: "3.11", major: "2", snapshots: "no"}
-          - {airflow: "2.11.2", python: "3.12", major: "2", snapshots: "yes"}
-          - {airflow: "3.1.8", python: "3.12", major: "3", snapshots: "yes"}
-          - {airflow: "3.4.0", python: "3.12", major: "3", snapshots: "yes"}
+          # `providers` installs the docker and cncf-kubernetes providers for the container tasks.
+          - {airflow: "2.6.3", python: "3.11", major: "2", snapshots: "no", providers: "no"}
+          - {airflow: "2.11.2", python: "3.12", major: "2", snapshots: "yes", providers: "yes"}
+          - {airflow: "3.1.8", python: "3.12", major: "3", snapshots: "yes", providers: "no"}
+          - {airflow: "3.4.0", python: "3.12", major: "3", snapshots: "yes", providers: "yes"}
     env:
       AIRFLOW_VERSION: ${{ matrix.airflow }}
       PYTHON_VERSION: ${{ matrix.python }}
       AIRFLOW_MAJOR: ${{ matrix.major }}
       WITH_SNAPSHOTS: ${{ matrix.snapshots }}
+      WITH_PROVIDERS: ${{ matrix.providers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -97,10 +107,22 @@ jobs:
             "apache-airflow==${AIRFLOW_VERSION}" \
             --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
 
+      # The providers the container and pod tasks import, with the same constraints file.
+      - name: Install the container providers
+        if: matrix.providers == 'yes'
+        run: |
+          "$RUNNER_TEMP/airflow/bin/python" -m pip install \
+            apache-airflow-providers-docker apache-airflow-providers-cncf-kubernetes \
+            "apache-airflow==${AIRFLOW_VERSION}" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+
       - name: Load the DAGs in Airflow
         run: |
           export "FLUID_AIRFLOW${AIRFLOW_MAJOR}_PYTHON=$RUNNER_TEMP/airflow/bin/python"
-          tests=(tests/schedulers/test_logical_assets_airflow_live.py)
+          tests=(
+            tests/schedulers/test_logical_assets_airflow_live.py
+            tests/schedulers/test_fluid_apply_container_airflow_live.py
+          )
           if [ "$WITH_SNAPSHOTS" = "yes" ]; then
             tests+=(tests/schedulers/test_fluid_apply_airflow_live.py)
           fi
@@ -111,7 +133,8 @@ jobs:
         if: always()
         run: |
           python scripts/ci/assert_lane_coverage.py airflow-dag-load.xml \
-            --require "Logical assets in Airflow ${AIRFLOW_VERSION}=tests/schedulers/test_logical_assets_airflow_live.py"
+            --require "Logical assets in Airflow ${AIRFLOW_VERSION}=tests/schedulers/test_logical_assets_airflow_live.py" \
+            --require "Container tasks in Airflow ${AIRFLOW_VERSION}=tests/schedulers/test_fluid_apply_container_airflow_live.py"
 
       - name: Upload JUnit
         if: failure()

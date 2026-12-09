@@ -41,6 +41,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scp://` destination is refused the same way: rsync and scp read `host:2222:/path` as host `host`,
   so it never reached the intended port. Set `Port` for the host in `~/.ssh/config`.
 
+### Added
+
+- `fluid generate schedule` and `fluid generate artifacts --emit schedule` take `--task-kind
+  container|kubernetes` to run each scheduled `fluid apply` in an image instead of on the Airflow
+  worker: a DockerOperator or a KubernetesPodOperator. The Airflow worker then needs neither the
+  checkout nor `fluid`. The settings are flags given when the DAG is generated, like `--env`,
+  because the image, the namespace and the secret differ per environment: `--task-image
+  <name>@sha256:<digest>` (a tag alone is refused, with no way around it), `--task-project-dir`
+  (default `/workspace`), `--task-env NAME` (repeatable, names only), `--task-namespace`,
+  `--task-secret`, `--task-service-account` and `--task-verify-release DIR`, which adds a task that
+  runs `fluid runs verify-release DIR` before the builds. Apply, keepalive, maintenance and
+  multi-build DAGs keep their tasks, order, trigger rules, outlets, pools and retries. The default
+  (`bash`) is unchanged byte for byte.
+  - Only variable names are written into the DAG file. A Docker task gets their values from the
+    worker's environment when it runs (the variables the contract reads, `--task-env` and
+    `FLUID_DAG_ENV_PASSTHROUGH`, never a name that starts `AIRFLOW`). A pod reads each from the
+    Secret `--task-secret` names, so no value reaches Airflow.
+  - Unlike the bash task, a container or pod task passes no `FLUID_*`, `AWS_*`, `GOOGLE_*` or other
+    variable it was not given by name: name each one the apply needs with `--task-env`
+    (`FLUID_STATE_BACKEND` and cloud credentials included), or the task starts without it. The
+    command prints the names it passes. The task kinds need Airflow 2.9 or later.
+  - A pod mounts no service-account token unless `--task-service-account` names one, drops every
+    capability and allows no privilege escalation. `--task-run-as-user UID` runs the container as
+    that numeric user and, on a pod, sets `runAsNonRoot`; without it a pod does not claim non-root,
+    because the kubelet refuses `runAsNonRoot` for an image whose `USER` is a name, as the published
+    image's (`fluid`) is.
+  - Apply tasks pass `--ensure-opentofu`: the published image has no `tofu`, so the pinned,
+    checksum-verified build is downloaded when none is on the path.
+  - The provider packages (`apache-airflow-providers-docker`,
+    `apache-airflow-providers-cncf-kubernetes`) must be installed where Airflow parses the file and
+    where it runs the tasks. A missing one is an import error that names it, and `fluid
+    schedule-sync --airflow-url` reports it. A `--task-*` flag that this contract's schedule cannot
+    honour (another scheduler, or `orchestration.tasks`) exits 2.
+  - The task runs the checkout baked into the image: no command applies from a sealed release alone
+    today.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
