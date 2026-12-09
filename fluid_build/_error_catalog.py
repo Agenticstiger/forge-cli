@@ -1777,6 +1777,17 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_quality_expression": (
+        [
+            "`fluid test` runs a contract.quality[] expression on local DuckDB, BigQuery and "
+            + "Databricks, as one condition over the expose's columns with built-in functions "
+            + "only (no aggregate, subquery, user function or comment); a NULL result fails it",
+            "On any other platform the rule is reported as not executed at its severity: run the "
+            + "contract where `fluid test` can reach the data, or state the check as a rule the "
+            + "platform's own tooling runs",
+        ],
+        "validate",
+    ),
     "contract_extension": (
         [
             "Fix the extensions block the message names: the plugin that owns that key "
@@ -1951,6 +1962,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
     "contract_data_rules": _VERBOSE,
+    "contract_quality_expression": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
     "contract_validator_finding": _VERBOSE,

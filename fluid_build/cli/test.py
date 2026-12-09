@@ -33,7 +33,7 @@ import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fluid_build.cli.console import cprint, cprint_literal, literal_text, success, warning
 from fluid_build.cli.console import error as console_error
@@ -167,12 +167,13 @@ Examples:
         choices=["native", "soda"],
         default="native",
         help=(
-            "Quality-check engine. Both read the same rules from "
-            "exposes[].contract.dq.rules[]. 'native' (default) runs forge's "
-            "built-in quality gates. 'soda' renders those rules as SodaCL and "
+            "Quality-check engine. The native and Soda engines read "
+            "exposes[].contract.dq.rules[]; the native engine also runs "
+            "contract.quality[] and contract.invariants[]. 'native' (default) runs "
+            "forge's built-in quality gates. 'soda' renders the dq rules as SodaCL and "
             "shells out to a locally-installed `soda scan`; it exits non-zero "
-            "if any declared rule has no SodaCL equivalent, so a gate it "
-            "cannot run never reports green."
+            "if any declared rule has no SodaCL equivalent (quality[] and "
+            "invariants[] included), so a gate it cannot run never reports green."
         ),
     )
     p.add_argument(
@@ -1058,6 +1059,8 @@ def _run_soda_engine(
         return 1
 
     rendering = render_sodacl_document(contract)
+    # The Soda engine judges no invariant: each is listed as not checked, never skipped.
+    rendering.unmapped.extend(_invariant_rules_unmapped(contract))
 
     if rendering.declared == 0:
         # Genuinely nothing declared. Matches what `--engine native` does with
@@ -1153,6 +1156,34 @@ def _run_soda_engine(
     if rendering.unmapped or unaccounted:
         return 1
     return 0 if result.ok else 1
+
+
+def _invariant_rules_unmapped(contract: Dict[str, Any]) -> list:
+    """Every rule about valid data the contract declares (``contract.invariants[]`` and the
+    column rules beside them), as a rule the Soda engine does not check."""
+    from ..data_rules._judge import rule_keys
+    from ..exporters.sodacl import UnmappedRule
+    from ..providers.quality_invariants import declared_rules
+
+    rules = declared_rules(contract)
+    seen: set = set()
+    out = []
+    for key, rule in zip(rule_keys(rules), rules, strict=True):
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            UnmappedRule(
+                expose=rule.expose,
+                rule_id=key,
+                rule_type="invariant",
+                reason=(
+                    "the Soda engine does not judge invariants; run `fluid test` without "
+                    "--engine soda"
+                ),
+            )
+        )
+    return out
 
 
 def _report_unmapped(unmapped) -> None:

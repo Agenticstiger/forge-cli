@@ -1460,6 +1460,7 @@ def _run_contract_rules(
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
+        _quality_run_check(validation_result, contract)
         _consumer_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
@@ -1798,6 +1799,59 @@ def _composition_check(
     except Exception as exc:  # pragma: no cover (defensive)
         if args.verbose:
             info(logger, f"Composition rule check skipped: {exc}")
+
+
+#: The platforms whose ``fluid test`` runs a ``contract.quality[]`` expression, by name.
+_QUALITY_RUNS_ON = {"local": "local DuckDB", "gcp": "BigQuery", "databricks": "Databricks"}
+
+
+def _quality_run_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """Where each ``exposes[].contract.quality[]`` rule runs, one note per rule.
+
+    ``fluid test`` runs the expression on local DuckDB, BigQuery and Databricks, behind a guard
+    that accepts one condition over the expose's columns with built-in functions only. On any
+    other platform it reports the rule as not executed at its severity, so a rule that can never
+    run there is a warning when its severity is error and a note otherwise, as for every rule that
+    cannot run. Never fails the contract.
+    """
+    from fluid_build._validation_issues import json_pointer
+
+    exposes = contract.get("exposes")
+    for i, expose in enumerate(exposes if isinstance(exposes, list) else []):
+        contract_block = expose.get("contract") if isinstance(expose, Mapping) else None
+        entries = contract_block.get("quality") if isinstance(contract_block, Mapping) else None
+        if not isinstance(entries, list):
+            continue
+        binding = expose.get("binding")
+        platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
+        runs_on = _QUALITY_RUNS_ON.get(platform)
+        for j, entry in enumerate(entries):
+            entry = entry if isinstance(entry, Mapping) else {}
+            rule = entry.get("rule") if isinstance(entry.get("rule"), str) else f"quality[{j}]"
+            pointer = json_pointer(["exposes", i, "contract", "quality", j])
+            if runs_on is not None:
+                validation_result.add_note(
+                    f"exposes[{i}].contract.quality[{j}] ({rule}): `fluid test` runs this "
+                    f"expression on {runs_on}, as one condition over this expose's columns "
+                    "with built-in functions only; a NULL result fails the rule.",
+                    event="contract_quality_expression",
+                    pointer=pointer,
+                )
+                continue
+            where = platform or "a platform with no live check"
+            add = (
+                validation_result.add_warning
+                if entry.get("severity") == "error"
+                else validation_result.add_note
+            )
+            add(
+                f"exposes[{i}].contract.quality[{j}] ({rule}): `fluid test` never runs this "
+                f"expression on {where}; it reports the rule as not executed at its severity.",
+                event="contract_quality_expression",
+                pointer=pointer,
+                fix="Run the contract on local DuckDB, BigQuery or Databricks, or state the "
+                "check as a rule the platform's own tooling runs.",
+            )
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:

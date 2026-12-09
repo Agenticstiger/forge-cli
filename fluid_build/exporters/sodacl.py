@@ -612,8 +612,8 @@ def _expression_rules_unmapped(expose: Mapping[str, Any], expose_id: str) -> lis
     """Account for ``exposes[].contract.quality[]`` SQL-expression rules.
 
     ``$defs.exposeContract.quality`` is a list of ``{rule, expression,
-    severity}``. No fluid engine executes it — not the native one either —
-    so it is reported as declared-but-unrun rather than ignored.
+    severity}``. The native engine runs it (``fluid test``); no SodaCL form exists,
+    so here it is reported as declared-but-unrun rather than ignored.
     """
     contract_block = expose.get("contract")
     if not isinstance(contract_block, Mapping):
@@ -634,8 +634,8 @@ def _expression_rules_unmapped(expose: Mapping[str, Any], expose_id: str) -> lis
                 rule_type="expression",
                 reason=(
                     "SQL-expression rules under exposes[].contract.quality[] "
-                    "are not executed by any fluid quality engine; express "
-                    "the assertion as an exposes[].contract.dq.rules[] entry"
+                    "are run by the native engine, which has a guard for them, and "
+                    "have no SodaCL form; run `fluid test` without --engine soda"
                 ),
             )
         )
