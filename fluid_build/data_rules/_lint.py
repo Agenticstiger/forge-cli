@@ -1202,8 +1202,8 @@ class _Lint:
                 self.note(
                     f"{expose.label}.contract.quality[{name if isinstance(name, str) else k}]",
                     ("exposes", expose.index, "contract", "quality", k, "expression"),
-                    "this expression is FLUID SQL/1: as an invariant (contract.invariants[], with "
-                    "check) FLUX and every consumer would read it alike",
+                    "this rule is FLUID SQL/1: as a contract.invariants[] entry the simulator, the "
+                    "ODCS export and the generated dbt tests read it too",
                     "move it to contract.invariants[] as a check if FLUX should read it",
                 )
 

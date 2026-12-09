@@ -731,6 +731,16 @@ def test_the_date_of_a_timestamp_with_a_time_zone_is_refused_with_the_fix():
     assert "without a time zone" in finding.text and "FLUID SQL/2" in finding.text
 
 
+def test_a_quality_rule_with_the_date_of_a_timestamp_is_noted_as_fluid_sql():
+    contract = _with_timestamps(_contract())
+    _expose_of(contract, "invoices")["contract"]["quality"] = [
+        {"rule": "date_of_ts", "type": "custom", "expression": "issue_date = DATE(issued_at)"}
+    ]
+    finding = [n for n in _notes(contract) if "quality" in n.label][0]
+    assert "this rule is FLUID SQL/1" in finding.text
+    assert _errors(contract) == []
+
+
 def test_aggregate_derive_scale_does_not_fit():
     contract = _contract()
     _column(contract, "invoices", "billed_base_fee")["type"] = "decimal(12,1)"
@@ -1441,7 +1451,8 @@ def test_note_quality_expression_that_is_fluid_sql():
         finding,
         "note",
         "/exposes/0/contract/quality/0/expression",
-        "this expression is FLUID SQL/1",
+        "this rule is FLUID SQL/1: as a contract.invariants[] entry the simulator, the ODCS "
+        "export and the generated dbt tests read it too",
     )
     assert finding.label == "exposes[invoices].contract.quality[net_not_negative]"
     assert _errors(contract) == []

@@ -112,7 +112,9 @@ _NUMERIC_FUNCTIONS = frozenset(
 _WINDOW_FUNCTIONS = frozenset(
     {"ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE"}
 )
-_OUTSIDE = "; SQL outside FLUID SQL/1 belongs in contract.quality[]"
+_OUTSIDE = (
+    "; SQL outside FLUID SQL/1 can go in contract.quality[]; the simulator reads FLUID SQL/1 only"
+)
 
 
 def parse(text: str) -> n.Node:
