@@ -375,6 +375,8 @@ def test_no_count_no_value_and_no_seed_leaves(workspace, capsys, caplog):
         "threshold",
         "passesWhen",
         "result",
+        "interval",
+        "verdict",
     }
     assert [each["value"] for each in parsed] == ["0", "1"]
 
@@ -576,7 +578,7 @@ def test_an_unexpected_error_in_a_check_is_refused_naming_its_type_only(
     def breaks(self):
         raise RuntimeError("table of 37 rows, quince")
 
-    monkeypatch.setattr(checks.Workspace, "exact_match_share", breaks)
+    monkeypatch.setattr(checks.Workspace, "exact_match_counts", breaks)
     caplog.set_level(logging.DEBUG)
     rc = audit("--without-holdout")
     captured = capsys.readouterr()
@@ -802,3 +804,86 @@ def test_fewer_synthetic_rows_than_the_minimum_are_refused_by_the_nearest_record
     assert "privacy_audit_synthetic_too_small" in out
     assert "1,000" in out
     assert not (workspace / DOCUMENT).exists()
+
+
+# ---- intervals ---------------------------------------------------------------------------------
+
+
+def test_every_entry_states_an_interval_and_a_verdict_and_keeps_its_result(workspace, capsys):
+    rc = audit("--holdout", "hold.csv")
+    out = squashed(capsys.readouterr().out)
+    stated = entries(workspace)
+    assert {each["name"] for each in stated} == {"exact-match", "nearest-record"}
+    for each in stated:
+        bounds = each["interval"]
+        assert bounds["level"] == "0.95"
+        assert float(bounds["low"]) <= float(each["value"]) <= float(bounds["high"])
+        assert each["verdict"] in {"passed", "failed", "inconclusive"}
+        assert each["result"] in {"passed", "failed"}
+    assert "95% interval" in out
+    assert rc in (0, 2)
+
+
+def test_a_check_whose_interval_straddles_its_threshold_is_inconclusive_not_passed(
+    workspace, capsys
+):
+    # two synthetic rows, one equal to a training row: the share is 0.5 and the exact interval is
+    # wide, so against a threshold of 0.6 the point passes and the verdict cannot say so
+    rc = audit("--without-holdout", "--threshold", "exact-match=0.6")
+    out = squashed(capsys.readouterr().out)
+    (only,) = entries(workspace)
+    assert only["result"] == "passed"
+    assert only["verdict"] == "inconclusive"
+    assert "Inconclusive: exact-match" in out
+    assert rc == 0
+
+
+def test_a_check_far_from_its_threshold_on_many_rows_is_passed(workspace, capsys):
+    write_csv(
+        workspace / "real.csv",
+        [(f"quince-{i}", 10 + i, "2024-03-01") for i in range(TRAINING_ROWS)],
+    )
+    write_csv(
+        workspace / "synth.csv",
+        [(f"zinnia-{i}", 10 + i, "2024-03-01") for i in range(400)],
+    )
+    audit("--without-holdout", "--threshold", "exact-match=0.5")
+    (only,) = entries(workspace)
+    assert only["value"] == "0" or float(only["value"]) < 0.01
+    assert only["verdict"] == "passed"
+
+
+def test_the_interval_is_the_same_on_every_run(workspace):
+    audit("--holdout", "hold.csv")
+    first = entries(workspace)
+    audit("--holdout", "hold.csv")
+    assert entries(workspace) == first
+
+
+def _membership_with(monkeypatch, result):
+    monkeypatch.setattr(membership, "require_installed", lambda: None)
+    monkeypatch.setattr(membership, "_run_membership", lambda *args: result)
+
+
+def test_the_membership_interval_is_a_t_interval_on_the_repeats_spread(workspace, monkeypatch):
+    _membership_with(monkeypatch, (0.5123, 0.01))
+    audit("--holdout", "hold.csv", "--membership")
+    mia = {each["name"]: each for each in entries(workspace)}["membership-inference"]
+    assert mia["interval"] == {
+        "level": "0.95",
+        "method": "student-t-4df",
+        "low": "0.484",
+        "high": "0.541",
+    }
+    assert mia["verdict"] == "passed"
+
+
+@pytest.mark.parametrize("result", [0.5123, (0.5123, float("nan"))])
+def test_a_membership_figure_without_a_spread_states_no_interval_and_no_verdict(
+    workspace, monkeypatch, result
+):
+    _membership_with(monkeypatch, result)
+    audit("--holdout", "hold.csv", "--membership")
+    mia = {each["name"]: each for each in entries(workspace)}["membership-inference"]
+    assert "interval" not in mia and "verdict" not in mia
+    assert mia["result"] == "passed"

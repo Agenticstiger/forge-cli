@@ -45,6 +45,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
   their two keys.
 
+### Added
+
+- **`fluid privacy-audit` states an interval and a verdict beside each figure.** Each entry gains
+  `interval` (`level` 0.95, `method`, `low`, `high`, rounded outward) and `verdict`. The exact
+  match has the exact Clopper-Pearson interval of its share of synthetic rows; the nearest-record
+  excess a percentile bootstrap over the sampled synthetic rows (fixed public seed, so a rerun
+  reads the same); the membership figure a Student t interval on the spread of SynthEval's five
+  repeats (no interval and no verdict when SynthEval reports no spread). `verdict` is `passed` or
+  `failed` when the whole interval lies on one side of the threshold and `inconclusive` when it
+  lies on both. `result` and every old key keep their meaning, and the thresholds are unchanged.
+  An interval covers the sampling of the synthetic rows (or the classifier's own randomness), not
+  the sampling of the training and holdout records or the 20,000-row cap.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

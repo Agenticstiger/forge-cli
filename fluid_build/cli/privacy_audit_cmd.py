@@ -66,6 +66,15 @@ entry's result is computed from the rounded value. A holdout that is mostly the 
 records is refused: the overlap is measured against the training table's own repetition, so a
 table with few distinct rows is not refused for it.
 
+Each entry also states a 95% interval and a verdict. The exact match has the exact (Clopper-Pearson)
+interval of its share of synthetic rows. The nearest-record excess has a percentile bootstrap
+over the sampled synthetic rows, with a fixed public seed. The membership figure has a Student t
+interval on the spread of SynthEval's five repeats. An interval covers the sampling of the
+synthetic rows, or the classifier's own randomness; it does not cover the sampling of the
+training and holdout records or the 20,000-row cap. The verdict is passed or failed when the
+whole interval lies on one side of the threshold and inconclusive when it lies on both; the
+entry's result is still that of the stated value alone.
+
 Exit status: 0 when every check that ran passed, 1 when the audit was refused (nothing is
 written), 2 when a check failed (the file is still written: a failed check is stated).
 """
@@ -574,44 +583,65 @@ def _run_checks(
     own = {"name": "data-product-forge", "version": __version__}
     workspace.require_holdout_large_enough()
     workspace.require_distinct_holdout()
+    from fluid_build.profiler.audit import intervals
+
+    hits, rows = workspace.exact_match_counts()
+    low, high = intervals.clopper_pearson(hits, rows)
     entries = [
-        document.entry(
-            "exact-match",
-            tool=own,
-            metric="exactMatchShare",
-            value=workspace.exact_match_share(),
-            threshold=thresholds["exact-match"],
-            passes_when=PASSES_WHEN["exact-match"],
+        document.with_interval(
+            document.entry(
+                "exact-match",
+                tool=own,
+                metric="exactMatchShare",
+                value=Fraction(hits, rows),
+                threshold=thresholds["exact-match"],
+                passes_when=PASSES_WHEN["exact-match"],
+            ),
+            low=low,
+            high=high,
+            method="clopper-pearson",
         )
     ]
     if workspace.has_holdout:
+        excess, (low, high) = workspace.closer_to_training_figure()
         entries.append(
-            document.entry(
-                "nearest-record",
-                tool=own,
-                metric="closerToTrainingExcess",
-                value=workspace.closer_to_training_excess(),
-                threshold=thresholds["nearest-record"],
-                passes_when=PASSES_WHEN["nearest-record"],
+            document.with_interval(
+                document.entry(
+                    "nearest-record",
+                    tool=own,
+                    metric="closerToTrainingExcess",
+                    value=excess,
+                    threshold=thresholds["nearest-record"],
+                    passes_when=PASSES_WHEN["nearest-record"],
+                ),
+                low=low,
+                high=high,
+                method="bootstrap-percentile",
             )
         )
     if args.membership:
         frames = workspace.sampled_frames()
-        macro_f1 = membership.membership_macro_f1(
+        macro_f1, spread = membership.membership_figure(
             frames["training"],
             frames["synthetic"],
             frames["holdout"],
             categorical=[each.name for each in workspace.columns if each.domain == "category"],
             numerical=[each.name for each in workspace.columns if each.domain != "category"],
         )
+        member = document.entry(
+            "membership-inference",
+            tool={"name": "syntheval", "version": membership.SYNTHEVAL_VERSION},
+            metric="miaMacroF1",
+            value=Fraction(macro_f1),
+            threshold=thresholds["membership-inference"],
+            passes_when=PASSES_WHEN["membership-inference"],
+        )
+        bounds = None if spread is None else intervals.t_interval(macro_f1, spread)
         entries.append(
-            document.entry(
-                "membership-inference",
-                tool={"name": "syntheval", "version": membership.SYNTHEVAL_VERSION},
-                metric="miaMacroF1",
-                value=Fraction(macro_f1),
-                threshold=thresholds["membership-inference"],
-                passes_when=PASSES_WHEN["membership-inference"],
+            member
+            if bounds is None
+            else document.with_interval(
+                member, low=bounds[0], high=bounds[1], method="student-t-4df"
             )
         )
     return entries
@@ -634,6 +664,12 @@ def _report(
             f"(passes when {'at most' if each['passesWhen'] == 'atMost' else 'at least'} "
             f"{each['threshold']}): {each['result']}"
         )
+        bounds = each.get("interval")
+        if bounds:
+            say(
+                f"    {int(float(bounds['level']) * 100)}% interval {bounds['low']} to "
+                f"{bounds['high']} ({bounds['method']}): {each['verdict']}"
+            )
     ran = {each["name"] for each in entries}
     if not holdout_given:
         say(
@@ -647,6 +683,14 @@ def _report(
     say("  Audited columns: " + ", ".join(each.name for each in columns))
     for name, reason in skipped:
         say(f"  Not audited: column {name!r}: {reason}")
+    unsure = [each["name"] for each in entries if each.get("verdict") == "inconclusive"]
+    if unsure:
+        say(
+            "  Inconclusive: "
+            + ", ".join(unsure)
+            + " (the interval lies on both sides of the threshold: a larger holdout or more "
+            "synthetic rows narrows it)"
+        )
     failed = [each["name"] for each in entries if each["result"] == "failed"]
     if failed:
         say("  Failed: " + ", ".join(failed) + " (stated in the file, never dropped)")

@@ -140,3 +140,40 @@ def test_a_threshold_with_more_than_three_places_is_refused(text):
 @pytest.mark.parametrize("text", ["0.001", "0.5000", "0.010", "1.000"])
 def test_a_threshold_of_three_places_or_trailing_zeros_is_read(text):
     assert document.parse_threshold(text) == Decimal(text)
+
+
+# ---- intervals ---------------------------------------------------------------------------------
+
+
+def test_an_interval_adds_two_keys_and_changes_none():
+    base = _entry(Fraction(1, 10))
+    wide = document.with_interval(base, low=0.04, high=0.1621, method="clopper-pearson")
+    assert {key: wide[key] for key in base} == base
+    assert set(wide) - set(base) == {"interval", "verdict"}
+    assert wide["interval"] == {
+        "level": "0.95",
+        "method": "clopper-pearson",
+        "low": "0.04",
+        "high": "0.163",
+    }
+
+
+def test_an_interval_never_excludes_the_stated_value():
+    entry = document.with_interval(_entry(Fraction(1, 3)), low=0.4, high=0.5, method="m")
+    assert entry["value"] == "0.334"
+    assert entry["interval"]["low"] == "0.334"
+
+
+def test_a_verdict_is_inconclusive_when_the_interval_straddles_the_threshold():
+    straddling = document.with_interval(
+        _entry(Fraction(1, 100), threshold="0.01"), low=0.0, high=0.03, method="m"
+    )
+    assert straddling["result"] == "passed" and straddling["verdict"] == "inconclusive"
+    clear = document.with_interval(
+        _entry(Fraction(1, 1000), threshold="0.01"), low=0.0, high=0.004, method="m"
+    )
+    assert clear["verdict"] == "passed"
+    failing = document.with_interval(
+        _entry(Fraction(1, 5), threshold="0.1"), low=0.15, high=0.25, method="m"
+    )
+    assert failing["result"] == "failed" and failing["verdict"] == "failed"
