@@ -23,7 +23,7 @@ import yaml
 from fluid_build.cli import main
 from fluid_build.cli._test_results_databricks import results_rows
 from fluid_build.cli.contract_validation import CheckOutcome, ValidationReport
-from fluid_build.util.masked_values import mask_printed, mask_stored
+from fluid_build.util.masked_values import mask_name, mask_pointer, mask_printed, mask_stored
 
 pytestmark = pytest.mark.unit
 
@@ -188,6 +188,25 @@ def test_a_masked_copy_keeps_the_shape_and_what_has_nothing_to_mask() -> None:
     assert mask_stored({URL: 1, other: 2}) == {MASKED: 1, f"{MASKED} (2)": 2}
     original = ["unchanged"]
     assert mask_stored(original)[0] is original[0]
+
+
+def test_a_pointer_to_a_key_that_is_a_url_is_masked_key_by_key() -> None:
+    """In a pointer the ``/`` of a key is ``~1``, which a mask does not take for a URL."""
+    escaped = "/exposes/0/" + URL.replace("/", "~1")
+    shown = mask_pointer(escaped)
+    assert PASSWORD not in shown
+    assert shown == "/exposes/0/" + MASKED.replace("/", "~1")
+    # What holds nothing to mask is returned as it was, odd escapes included.
+    for plain in ("", "/", "/exposes/0/kind", "/a~0b/c~1d", "/a~/b~2"):
+        assert mask_pointer(plain) == plain
+    # A report field named ``pointer`` is read as one, whichever way the report is masked.
+    for mask in (mask_printed, mask_stored):
+        assert mask({"pointer": escaped})["pointer"] == shown
+
+
+def test_a_name_is_masked_unless_it_is_a_plain_identifier() -> None:
+    assert mask_name("BSA_suspicious_activity") == "BSA_suspicious_activity"
+    assert mask_name(URL) == MASKED
 
 
 def test_many_keys_that_mask_alike_cost_linear_time() -> None:

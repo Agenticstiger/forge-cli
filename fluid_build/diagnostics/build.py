@@ -30,6 +30,7 @@ from fluid_build.diagnostics.model import (
     SourceLocation,
 )
 from fluid_build.observability.secret_redactor import redact_secret_text
+from fluid_build.util.masked_values import mask_pointer
 
 #: A ``required`` finding's pointer is the object: it is located where the object was
 #: defined, the place to add the key, as the message's own location is.
@@ -199,7 +200,7 @@ def build_report(
                 code=issue["code"],
                 severity=issue["severity"],
                 message=redacted(message),
-                path=issue["pointer"],
+                path=mask_pointer(issue["pointer"]),
                 location=location,
                 related=related,
                 product=product,

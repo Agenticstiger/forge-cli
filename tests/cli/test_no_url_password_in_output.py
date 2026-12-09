@@ -187,6 +187,16 @@ _REPORTS: List[Case] = [
     _case(
         "odps-export", "rejected", "odps", "export", C, "--out", "odps.json", copies=["odps.json"]
     ),
+    _case("verify", "ids", "verify", C),
+    _case("mcp-list", "unknown-keys", "mcp", "output-port", "list", C),
+    _case("mcp-list-json", "unknown-keys", "mcp", "output-port", "list", C, "--json"),
+    _case("mcp-doctor", "unknown-keys", "mcp", "output-port", "doctor", C),
+    _case("mcp-doctor-json", "unknown-keys", "mcp", "output-port", "doctor", C, "--json"),
+    _case("mcp-serve", "ids", "mcp", "output-port", "serve", C),
+    _case("doctor", "unknown-keys", "doctor", "--contract", C),
+    _case("validate-json", "unknown-keys", "validate", C, "--format", "json"),
+    _case("validate-sarif", "unknown-keys", "validate", C, "--format", "sarif"),
+    _case("ship-report", "rejected", "ship", C, "--yes", "--until", "validate"),
 ]
 
 _YAML_ERRORS: List[Case] = [
@@ -232,21 +242,8 @@ _YAML_ERRORS: List[Case] = [
 ]
 
 #: Output that still carries the password, each with where it comes from. Strict: a case
-#: that is fixed fails here until it moves to the list above.
-_OPEN: List[Tuple[Case, str]] = [
-    (_case("verify", "ids", "verify", C), "fluid verify names the declared path"),
-    (_case("mcp-list", "unknown-keys", "mcp", "output-port", "list", C), "names the platform"),
-    (_case("mcp-doctor", "unknown-keys", "mcp", "output-port", "doctor", C), "names the platform"),
-    (_case("doctor", "unknown-keys", "doctor", "--contract", C), "JSON pointer escapes the URL"),
-    (
-        _case("validate-json", "unknown-keys", "validate", C, "--format", "json"),
-        "JSON pointer escapes the URL",
-    ),
-    (
-        _case("ship-report", "rejected", "ship", C, "--yes", "--until", "validate"),
-        "the bundle validation report file",
-    ),
-]
+#: that is fixed fails here until it moves to the list above. None is open.
+_OPEN: List[Tuple[Case, str]] = []
 
 CASES = _REPORTS + _YAML_ERRORS
 
@@ -368,7 +365,6 @@ _NOT_DRIVEN = {
     "runs receipt record": "takes a release and a verification report, not a contract",
     "scaffold-ide": "writes editor files",
     "stats": "reads forge's own run records; a contract it cannot parse is skipped",
-    "mcp output-port serve": "a server; its list and doctor commands are driven",
 }
 
 #: Argument names under which a command takes a contract, or a directory or file that may be one.

@@ -47,6 +47,10 @@ _IDENTITY_NAMES = frozenset(
 )
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
 
+#: Fields that hold an RFC 6901 JSON pointer, where a key that is a URL has its ``/`` written
+#: ``~1``: a mask does not read that as a URL, so it masks the keys one by one.
+_POINTER_NAMES = frozenset({"pointer"})
+
 
 def mask_printed(value: _T) -> _T:
     """``value`` with every string masked as the console masks a printed line."""
@@ -62,6 +66,34 @@ def mask_stored(value: _T) -> _T:
     return _walk(value, redact_secret_text)  # type: ignore[no-any-return]
 
 
+def mask_name(value: str) -> str:
+    """An id or a name for a printed line: as written when it is a plain identifier, else masked."""
+    from fluid_build._console import _redact_error_str
+
+    return _walk(value, _redact_error_str, "name")  # type: ignore[no-any-return]
+
+
+def mask_pointer(pointer: str) -> str:
+    """The RFC 6901 ``pointer`` of a finding, for a printed line, with each key masked.
+
+    A key the contract holds can be a URL with a password; in a pointer its ``/`` is ``~1``,
+    which the console mask does not take for one. A pointer with nothing to mask is returned
+    as it was.
+    """
+    from fluid_build._console import _redact_error_str
+
+    return _mask_pointer(pointer, _redact_error_str)
+
+
+def _mask_pointer(pointer: str, mask: Mask) -> str:
+    keys = []
+    for token in pointer.split("/"):
+        key = token.replace("~1", "/").replace("~0", "~")
+        masked = mask(key)
+        keys.append(token if masked == key else masked.replace("~", "~0").replace("/", "~1"))
+    return "/".join(keys)
+
+
 def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
     """``value`` masked; ``name`` is the field or key it sits under, when it has one."""
     if value is None or isinstance(value, (bool, int, float)):
@@ -72,6 +104,8 @@ def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
         if name in _IDENTITY_NAMES and _PLAIN_IDENTIFIER.fullmatch(text):
             return value
         masked = mask(text)
+        if name in _POINTER_NAMES:
+            masked = _mask_pointer(masked, mask)
         return value if masked == text else masked
     if isinstance(value, dict):
         return _walk_mapping(value, mask)

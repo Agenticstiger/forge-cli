@@ -2718,12 +2718,14 @@ def _output_json_results(result: ValidationResult, args, report: Any = None) -> 
         # Only when there is one: a contract without notes keeps the document it always had.
         output["notes"] = result.notes
     from fluid_build._validation_issues import build_issues
+    from fluid_build.util.masked_values import mask_printed
 
     issues = build_issues(result)
     if issues:
         # Each finding again, with its code, pointer, fix and example: only when there
-        # is one, so a clean contract keeps the document it always had.
-        output["issues"] = issues
+        # is one, so a clean contract keeps the document it always had. A pointer's keys
+        # are masked one by one: a key that is a URL has its "/" written "~1".
+        output["issues"] = mask_printed(issues)
     output["validation_time"] = result.validation_time
     if report is not None:
         output["diagnostics"] = report.to_dict()
@@ -3117,8 +3119,13 @@ def _run_bundle_validation(
     quiet = bool(getattr(args, "quiet", False))
     verbose = bool(getattr(args, "verbose", False))
 
+    # The report quotes the contract (a refused value, a pointer to a key): a pipe and a file
+    # both read it masked.
+    from fluid_build.util.masked_values import mask_stored
+
+    payload = mask_stored(report.to_dict())
     if out_format == "json":
-        _cprint_json(json.dumps(report.to_dict(), indent=2))
+        _cprint_json(json.dumps(payload, indent=2))
     elif quiet:
         _print_quiet_bundle_issues(report.issues, strict)
     else:
@@ -3144,7 +3151,7 @@ def _run_bundle_validation(
         p = Path(report_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         tmp.replace(p)
         if verbose and not quiet:
             cprint(f"   report written: {p}")

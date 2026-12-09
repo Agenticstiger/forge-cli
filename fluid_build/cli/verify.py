@@ -1188,8 +1188,10 @@ def _verify_local_file(
     # read through DuckDB with the object-store set-up the landing uses.
     remote = isinstance(file_path_str, str) and _is_s3_uri(file_path_str)
     file_path = Path(file_path_str)
-    shown = file_path_str if remote else str(file_path)
-    problem = None if remote else _output_file_problem(file_path)
+    # As declared, for an object and for any other URL: ``Path`` folds ``://`` into ``:/``,
+    # which no mask reads as a URL, so a password in it would print.
+    shown = file_path_str if remote or "://" in file_path_str else str(file_path)
+    problem = None if remote else _output_file_problem(file_path, shown)
     if problem is not None:
         return {**problem, "path": shown}
 
@@ -1253,18 +1255,20 @@ def _verify_local_file(
     }
 
 
-def _output_file_problem(file_path: Path) -> Optional[Dict[str, Any]]:
-    """The error result for an output that is not a readable regular file, else ``None``."""
+def _output_file_problem(file_path: Path, shown: str) -> Optional[Dict[str, Any]]:
+    """The error result for an output that is not a readable regular file, else ``None``.
+
+    ``shown`` is the path as the messages name it."""
     if not file_path.exists():
         return {
             "status": "error",
-            "error": f"Output file not found: {file_path}",
+            "error": f"Output file not found: {shown}",
             "exists": False,
         }
     if not file_path.is_file():
         return {
             "status": "error",
-            "error": f"Path exists but is not a regular file: {file_path}",
+            "error": f"Path exists but is not a regular file: {shown}",
             "exists": True,
         }
     return None
