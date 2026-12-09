@@ -153,3 +153,36 @@ def test_a_project_dotenv_cannot_set_a_masking_salt_or_key(name, tmp_path, monke
     hydrate_dotenv(tmp_path, environment=None)
 
     assert name not in os.environ
+
+
+@pytest.mark.parametrize(("strategy", "field"), FIELDS)
+def test_validate_refuses_an_older_contract_that_names_a_variable_outside_the_namespace(
+    strategy, field, tmp_path
+):
+    """The 0.7.6 schema still takes any upper-case name, and the build refuses it whatever the
+    contract's version, so ``fluid validate`` reads the rule too and names the field."""
+    from fluid_build.cli.validate import _distortion_rule_check
+    from fluid_build.schema_manager import ValidationResult
+
+    contract = _contract(_rule(strategy, field, OTHER))
+    contract["fluidVersion"] = "0.7.6"
+    result = ValidationResult(is_valid=True)
+    _distortion_rule_check(result, contract)
+
+    assert not result.is_valid
+    text = " ".join(result.errors)
+    assert f"params.{field}" in text and "FLUID_PII_" in text and OTHER not in text
+
+
+def test_the_tokenize_hook_says_a_project_dotenv_cannot_set_its_key(monkeypatch, caplog):
+    """A key kept only in a project ``.env`` is no longer loaded, so the hook's fallback warning
+    names where the key can come from."""
+    import logging
+
+    from fluid_build.build_runners.hooks.tokenize_pii import _resolve_default_key
+
+    monkeypatch.delenv("FLUID_PII_TOKENIZATION_KEY", raising=False)
+    with caplog.at_level(logging.WARNING):
+        _resolve_default_key()
+
+    assert "project .env cannot set it" in caplog.text
