@@ -186,7 +186,9 @@ Use Cases:
             "built yet) and no build's post-apply probe read a run record. A run "
             "that verified anything only reports its skips. --warn-only "
             "downgrades the nothing-verified failure. Also fails when a scale, shift or "
-            "permute rule cannot be checked from the data; --warn-only downgrades that "
+            "permute rule cannot be checked from the data, unless the run record of the "
+            "landing says the rule was applied to this very file (it must hold the file's "
+            "SHA-256 and size; a replaced file or a copy fails); --warn-only downgrades that "
             "too, and VERIFY_STRICT=false does in a generated pipeline."
         ),
     )
@@ -200,8 +202,9 @@ Use Cases:
             "--strict downgrades. Use for a CI gate that must not let a "
             "required→nullable change through. Like --strict, also fails a run "
             "that verified nothing, and a run with a scale, shift or permute rule "
-            "that cannot be checked from the data (--warn-only, or VERIFY_STRICT=false "
-            "in a generated pipeline, downgrades both)."
+            "that cannot be checked from the data and has no matching run record of the "
+            "landing (--warn-only, or VERIFY_STRICT=false in a generated pipeline, "
+            "downgrades both)."
         ),
     )
     p.add_argument(
@@ -1142,6 +1145,7 @@ def _verify_local_file(
     expose_config: Dict[str, Any],
     format_type: str,
     anchor_dir: Optional[Path] = None,
+    product_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Verify a local CSV or Parquet output file using DuckDB.
 
@@ -1240,6 +1244,18 @@ def _verify_local_file(
     dimensions: Dict[str, Any] = {
         "schema_structure": _local_structure_dimension(expose_config, actual_columns)
     }
+    if masking is not None and not remote:
+        # A scale, shift or permute leaves nothing to see in the data: the run record of the
+        # landing vouches for it, when it holds this file's digest.
+        from fluid_build.cli._verify_masking import apply_run_record
+
+        masking = apply_run_record(
+            masking,
+            product_id=product_id,
+            expose_id=str(expose_config.get("exposeId") or expose_name),
+            file_path=file_path,
+            workdir=anchor_dir if anchor_dir is not None else Path.cwd(),
+        )
     if masking is not None:
         dimensions["masking"] = masking
 
@@ -1513,6 +1529,7 @@ def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[s
         f"{expose_name}.{entry.get('column')} ({entry.get('strategy')})"
         for entry in masking.get("columns") or []
         if isinstance(entry, dict)
+        and not entry.get("evidence")
         and (
             entry.get("status") == "info"
             or (entry.get("strategy") == "permute" and entry.get("status") == "pass")
@@ -2347,6 +2364,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 expose_config=expose_config,
                 format_type=format_type,
                 anchor_dir=anchor_dir,
+                product_id=str(contract.get("id") or "") or None,
             )
         else:
             # NOT an ``error``: nothing failed, forge simply ships no verifier

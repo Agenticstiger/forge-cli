@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fluid verify --strict` passes a masked file whose landing left a run record for it.** A
+  `scale`, `shift` or `permute` rule leaves no shape in the data, so the gate failed every expose
+  that carried one and a project had to fall back to `--warn-only` (which also relaxes drift and
+  freshness). The DuckDB runner now records the SHA-256 and size of each local file it landed
+  under such a rule in the run record (`facets.landed.files`), and `verify` counts a rule as applied
+  when a run that succeeded and replaced the file (`full_refresh`) lists the file with its current
+  digest and size, names the expose, and lists the rule's column with its strategy. The record is
+  evidence that the rule ran on that file, not proof against someone who can write both. A missing
+  record, a file changed after landing, an unmasked copy, an append run's record, and a table that
+  is not a local file (an object store, BigQuery, Athena) still fail `--strict`. Drift, freshness
+  and the nothing-verified failure are unchanged. Upgrade: rebuild once with this release so the
+  record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
+  these rules. This closes the 0.47.0 known issue of the same name.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

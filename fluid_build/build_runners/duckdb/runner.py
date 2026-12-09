@@ -81,6 +81,7 @@ from .._acquisition_common import (
     write_run_record,
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
+from .._landed_files import landed_files
 
 if TYPE_CHECKING:
     from .._masking import LandingMasker
@@ -2853,6 +2854,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
     if masker is not None and masked_output_written:
+        if masker.has_distortion:
+            # A distortion leaves no shape in the data, so ``fluid verify`` needs to know which
+            # file this record describes (``_landed_files``). Taken last: after the late-arrival
+            # split and every read-back, so it is the file a reader finds.
+            facets["landed"]["files"] = landed_files(destinations, ctx.workdir)
         # Which columns were treated and how; variable names only, no secret. Written whenever
         # masked output was written (masked files or masked DLQ rows), also for a run that then
         # failed: a load failure or onError fail leaves that output on disk. A landing refused
