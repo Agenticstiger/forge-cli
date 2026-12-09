@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `profile_statistics_unavailable`, the installed version, the floor and
   `pip install -U 'data-product-forge[profile]'`. Nothing is read or written. A missing or
   unreadable version passes, as before.
+- **A scaled copy declared `FLOAT(p)` is classed by the width the engine stores.** `FLOAT(p)` is
+  32 bits for `p` up to 24 and 64 bits above, as the SQL standard and DuckDB read it, so a `FLOAT`
+  copy and a `FLOAT(53)` copy of one fact are refused as two types, and `FLOAT(53)` and `DOUBLE`
+  are one. `real`, `float4`, `float8` and `double precision` are unchanged.
 
 ## [0.47.0] — 2026-12-09
 
