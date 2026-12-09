@@ -150,3 +150,47 @@ def test_a_consumer_that_states_neither_field_is_served_beside_a_malformed_other
     assert (rc_plain, rc_named) == (0, 0)
     assert err_named == err_plain
     assert len(started) == before + 1
+
+
+CREDENTIAL = "tr0ub4dor-fixture-value"  # pragma: allowlist secret
+MASKED_ID = f"{CREDENTIAL}:dues"
+
+
+def _rename_dues(built: Dict[str, Any]) -> None:
+    for expose in built["exposes"]:
+        if expose["exposeId"] == "dues":
+            expose["exposeId"] = MASKED_ID
+    for entry in built.get("consumers", []):
+        if "exposeIds" in entry:
+            entry["exposeIds"] = [
+                MASKED_ID if each == "dues" else each for each in entry["exposeIds"]
+            ]
+
+
+def test_an_expose_id_that_is_masked_for_printing_is_still_found_for_the_clearance_check(
+    serve, tmp_path, monkeypatch, caplog
+) -> None:
+    from fluid_build.observability import secret_redactor
+    from fluid_build.util.masked_values import mask_name
+
+    monkeypatch.setattr(secret_redactor, "_known_secrets", ())  # restored after the test
+    secret_redactor.register_secret(CREDENTIAL)
+    assert mask_name(MASKED_ID) != MASKED_ID
+    _rewrite(tmp_path, _rename_dues)
+
+    with caplog.at_level("INFO", logger="test"):
+        rc, err, started = serve(consumer="front_desk", expose_id=MASKED_ID)
+    assert rc == 0
+    assert "consumer_" not in err
+    assert len(started) == 1
+    assert CREDENTIAL not in err
+    logged = [r for r in caplog.records if r.getMessage() == "output_port_serve_start"]
+    assert [r.exposeId for r in logged] == [mask_name(MASKED_ID)]
+    assert CREDENTIAL not in "".join(f"{r.getMessage()} {r.exposeId}" for r in caplog.records)
+
+    started.clear()
+    rc, err, started = serve(consumer="partner_portal", expose_id=MASKED_ID)
+    assert rc == 1
+    assert "consumer_above_clearance" in err
+    assert CREDENTIAL not in err
+    assert started == []

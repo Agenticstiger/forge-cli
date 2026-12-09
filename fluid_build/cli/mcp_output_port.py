@@ -398,7 +398,7 @@ def _resolve_contract_path(args) -> Path:
 def _run_serve(args, logger: logging.Logger) -> int:
     from fluid_build._mcp_compat import require_sdk
     from fluid_build.output_ports.mcp import find_expose, run_stdio
-    from fluid_build.util.masked_values import mask_name
+    from fluid_build.util.masked_values import mask_name, mask_printed
 
     # Before anything is printed or logged: without the SDK the server cannot start.
     require_sdk("The MCP output-port server")
@@ -425,9 +425,10 @@ def _run_serve(args, logger: logging.Logger) -> int:
             f"(only expose in contract).\n"
         )
         sys.stderr.flush()
-    clearance_refusal = _consumer_refusal(args, contract, expose_id)
+    # The lookup reads the id as the contract holds it; only what is written is masked.
+    clearance_refusal = _consumer_refusal(args, contract, str(expose.get("exposeId")))
     if clearance_refusal is not None:
-        sys.stderr.write(clearance_refusal)
+        sys.stderr.write(mask_printed(clearance_refusal))
         sys.stderr.flush()
         return 1
     # Before anything else reads the expose's policy: a policy every call would
