@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The DuckDB sandbox refuses a folder whose links lead outside it or to nothing.** Before a
+  sandboxed connection opens, each folder it may read or write is listed, without following links
+  and without opening a file. The connection is refused, with the link named as it sits below its
+  folder and the fix, when a link inside leads to a directory outside every allowed folder, leads
+  to a directory from which `..` goes up out of them (a link to a directory must lead at least as
+  many names down as it sits below its folder), or leads to nothing it can name. A link to a file,
+  and a link that leads to a place inside that does not exist yet, are not refused.
+  - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
+    or a granted input folder now fails to open a DuckDB connection with `DuckDBSandboxError`. Remove
+    the link or replace it with a copy of what it leads to. A listing stops at 250,000 entries; the
+    operator can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env`
+    cannot set. A link another process creates after the connection opened is not looked for.
+
+### Changed
+
+- **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the
+  install line of a generated pipeline (for `dlt[duckdb]` too) take `duckdb>=1.5.0,<3`, the
+  sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
+  1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported.
+  - **Upgrade note.** This reverses the 0.47.0 pin below 2.0: forge and a package that needs
+    DuckDB 2.x in the same environment, such as `flux-sim-engine` with its `sql` or `calibrate`
+    extra, share one environment again. A database file written on 2.x by default storage settings
+    does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
