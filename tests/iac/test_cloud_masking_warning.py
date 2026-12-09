@@ -146,20 +146,57 @@ def _flat(capsys: pytest.CaptureFixture) -> str:
     return " ".join((captured.out + " " + captured.err).split())
 
 
+_NOTES = {
+    ("aws", True): (
+        "exposes[members]: aws does not apply the declared policy.privacy.masking (phone). "
+        "The build that writes this expose must treat these columns; fluid verify checks the "
+        "landed values. An acquisition build on DuckDB applies it at landing."
+    ),
+    ("gcp", True): (
+        "exposes[members]: gcp does not apply the declared policy.privacy.masking (phone). "
+        "The build that writes this expose must treat these columns; fluid verify checks the "
+        "landed values. An acquisition build on DuckDB applies it at landing."
+    ),
+    ("snowflake", True): (
+        "exposes[members]: snowflake does not apply the declared policy.privacy.masking "
+        "(phone). The build that writes this expose must treat these columns; fluid verify "
+        "checks the landed values."
+    ),
+    ("aws", False): (
+        "exposes[members]: aws does not apply the declared policy.privacy.masking (phone). "
+        "No build in this contract writes this expose: whatever lands its rows must treat "
+        "these columns; fluid verify checks the landed values. An acquisition build on DuckDB "
+        "applies it at landing."
+    ),
+    ("gcp", False): (
+        "exposes[members]: gcp does not apply the declared policy.privacy.masking (phone). "
+        "No build in this contract writes this expose: whatever lands its rows must treat "
+        "these columns; fluid verify checks the landed values. An acquisition build on DuckDB "
+        "applies it at landing."
+    ),
+    ("snowflake", False): (
+        "exposes[members]: snowflake does not apply the declared policy.privacy.masking "
+        "(phone). No build in this contract writes this expose: whatever lands its rows must "
+        "treat these columns; fluid verify checks the landed values."
+    ),
+}
+
+_FIXES = {
+    ("aws", True): (
+        "Treat these columns in the build that writes this expose, or land it with an "
+        "acquisition build on DuckDB where the platform has one; fluid verify checks the "
+        "landed values."
+    ),
+    ("snowflake", True): (
+        "Treat these columns in the build that writes this expose; fluid verify checks the "
+        "landed values."
+    ),
+}
+_FIXES[("gcp", True)] = _FIXES[("aws", True)]
+
+
 def _expected(platform: str, *, writer: bool = True) -> str:
-    who = (
-        "The build that writes this expose must treat these columns"
-        if writer
-        else "No build in this contract writes this expose: whatever lands its rows must "
-        "treat these columns"
-    )
-    text = (
-        f"exposes[members]: {platform} does not apply the declared policy.privacy.masking "
-        f"(phone). {who}; fluid verify checks the landed values."
-    )
-    if platform in ("aws", "gcp"):
-        text += " An acquisition build on DuckDB applies it at landing."
-    return text
+    return _NOTES[(platform, writer)]
 
 
 def _warns(platform: str, text: str, *, writer: bool = True) -> bool:
@@ -174,8 +211,7 @@ def test_the_text_names_the_columns_and_gives_the_hint_only_where_one_exists(pla
     found = masking_notes(_contract(platform, "dbt"))
     assert found == [_expected(platform)]
     assert ("DuckDB" in found[0]) == (platform != "snowflake")
-    for word in ("cleartext", "untreated", "leak", "+4416"):
-        assert word not in found[0]
+    assert "+4416" not in found[0]
 
 
 # ── validate ──────────────────────────────────────────────────────────────
@@ -205,6 +241,7 @@ def test_validate_json_reports_it_under_notes_and_not_under_warnings(tmp_path, c
     assert [n for n in report["notes"] if "policy.privacy.masking" in n] == [_expected(platform)]
     issue = next(i for i in report["issues"] if "policy.privacy.masking" in i["message"])
     assert issue["severity"] != "warning" and issue["pointer"] == "/exposes/0"
+    assert issue["fix"] == _FIXES[(platform, True)]
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -323,6 +360,24 @@ def test_builds_that_write_only_other_exposes_leave_this_one_unwritten(platform)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
+def test_the_fix_text_is_exact_for_each_cloud_and_for_no_writer(platform):
+    from fluid_build.iac.masking_gate import masking_findings
+
+    assert masking_findings(_contract(platform, "dbt")) == [
+        (_NOTES[(platform, True)], _FIXES[(platform, True)])
+    ]
+    tail = (
+        "; fluid verify checks the landed values."
+        if platform == "snowflake"
+        else ", or land it with an acquisition build on DuckDB where the platform has one; "
+        "fluid verify checks the landed values."
+    )
+    assert masking_findings(_contract(platform)) == [
+        (_NOTES[(platform, False)], "Treat these columns in whatever lands its rows" + tail)
+    ]
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
 def test_no_writing_build_and_no_masking_is_not_noted(platform):
     assert masking_notes(_contract(platform, masking=None)) == []
 
@@ -336,7 +391,7 @@ def test_plan_prints_the_note_and_still_writes_the_plan(tmp_path, capsys, platfo
     path = _write(tmp_path, _contract(platform, writer))
     out = tmp_path / "plan.json"
     assert main(["plan", path, "--out", str(out)]) == 0
-    assert _warns(platform, _flat(capsys))
+    assert f"Note: {_expected(platform)}" in _flat(capsys)
     assert json.loads(out.read_text(encoding="utf-8"))["actions"]
 
 
@@ -411,7 +466,7 @@ def test_a_gcp_module_is_byte_identical_with_and_without_the_masking_block(tmp_p
     assert json.dumps(masked, sort_keys=True) == json.dumps(plain, sort_keys=True)
 
 
-# ── the engine API Command Center calls in process ────────────────────────
+# ── the in-process engine API a host application calls ────────────────────
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)

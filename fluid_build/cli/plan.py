@@ -1268,13 +1268,13 @@ def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
     no build applies, what ``fluid validate`` notes (``iac/masking_gate.py``).
 
     Plan writes the plan as it would without it: the text is printed, never recorded in
-    ``plan.json``, so no digest moves. Printed as :func:`_warn_unusable_build_ids` prints
-    its own. Function-local import: the emitters stay off the ``fluid --help`` cold path.
+    ``plan.json``, so no digest moves. Printed with the ``Note: `` prefix.
+    Function-local import: the emitters stay off the ``fluid --help`` cold path.
     """
     from fluid_build.iac.masking_gate import masking_notes
 
     for message in masking_notes(contract):
-        cprint_literal(f"\n⚠️  {message}", highlight=False, soft_wrap=True)
+        cprint_literal(f"\nNote: {message}", highlight=False, soft_wrap=True)
 
 
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:

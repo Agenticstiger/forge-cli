@@ -693,9 +693,7 @@ _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
         ),
     ),
     ("examples/bitcoin-price-api-declarative-part-c/contract.fluid.yaml", "plan", "stdout"): (
-        _Registered(
-            _MASKING_NOTED, _PLAN_BANNER, f"\n\u26a0\ufe0f  {_MASKING_NOTE}\n" + _PLAN_BANNER
-        ),
+        _Registered(_MASKING_NOTED, _PLAN_BANNER, f"\nNote: {_MASKING_NOTE}\n" + _PLAN_BANNER),
     ),
     # ── odcs.yaml (11) ──
     ("examples/customer360/contract.fluid.yaml", "odcs", "odcs.yaml"): (

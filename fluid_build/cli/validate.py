@@ -1273,16 +1273,19 @@ def _run_contract_rules(
         # build applies it. The contract is right as written, so a note: `--strict`, which
         # `fluid ship` passes, does not fail on it.
         try:
-            from fluid_build.iac.masking_gate import masking_notes
+            from fluid_build._validation_issues import anchor as _anchor
+            from fluid_build._validation_issues import message_pointer
+            from fluid_build.iac.masking_gate import masking_findings
 
-            _add_findings(
-                validation_result,
-                contract,
-                "contract_governance",
-                notes=masking_notes(contract),
-                anchor="exposes",
-            )
-        except Exception as exc:  # pragma: no cover — defensive
+            default = _anchor(contract, "exposes")
+            for note, fix in masking_findings(contract):
+                validation_result.add_note(
+                    note,
+                    event="contract_governance",
+                    pointer=message_pointer(note, contract, default),
+                    fix=fix,
+                )
+        except Exception as exc:  # pragma: no cover - defensive
             if args.verbose:
                 info(logger, f"Masking note skipped: {exc}")
 

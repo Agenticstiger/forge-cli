@@ -14,7 +14,7 @@ nothing breaks, and ``fluid verify`` checks the landed values.
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Tuple
 
 from ..util.contract import builds_writing_expose, is_duckdb_acquisition_build
 
@@ -97,8 +97,10 @@ def _noted_cloud(binding: Any) -> Optional[str]:
     return None
 
 
-def masking_notes(contract: Mapping[str, Any]) -> List[str]:
-    """One note per AWS, GCP or Snowflake expose whose declared masking nothing applies.
+def masking_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
+    """``(note, fix)`` for each AWS, GCP or Snowflake expose whose declared masking nothing applies.
+
+    One entry per AWS, GCP or Snowflake expose whose declared masking nothing applies.
 
     ``policy.privacy.masking`` holds on a cloud table only when forge-cli's DuckDB acquisition
     runner lands it. So an expose is reported when no build in the contract writes it, when
@@ -110,7 +112,7 @@ def masking_notes(contract: Mapping[str, Any]) -> List[str]:
     ``fluid validate --strict`` (which ``fluid ship`` runs) does not fail on a note.
     """
     builds = contract.get("builds")
-    notes: List[str] = []
+    found: List[Tuple[str, str]] = []
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue
@@ -130,9 +132,25 @@ def masking_notes(contract: Mapping[str, Any]) -> List[str]:
             else "No build in this contract writes this expose: whatever lands its rows must "
             "treat these columns"
         )
-        notes.append(
-            f"exposes[{exposure.get('exposeId') or index}]: {cloud} does not apply the declared "
-            f"policy.privacy.masking{named}. {who}; fluid verify checks the landed values."
-            + (_ACQUISITION_HINT if cloud != "snowflake" else "")
+        where = "the build that writes this expose" if writers else "whatever lands its rows"
+        fix = f"Treat these columns in {where}"
+        fix += (
+            "; fluid verify checks the landed values."
+            if cloud == "snowflake"
+            else ", or land it with an acquisition build on DuckDB where the platform has one; "
+            "fluid verify checks the landed values."
         )
-    return notes
+        found.append(
+            (
+                f"exposes[{exposure.get('exposeId') or index}]: {cloud} does not apply the declared "
+                f"policy.privacy.masking{named}. {who}; fluid verify checks the landed values."
+                + (_ACQUISITION_HINT if cloud != "snowflake" else ""),
+                fix,
+            )
+        )
+    return found
+
+
+def masking_notes(contract: Mapping[str, Any]) -> List[str]:
+    """The note text of each :func:`masking_findings` entry."""
+    return [note for note, _fix in masking_findings(contract)]
