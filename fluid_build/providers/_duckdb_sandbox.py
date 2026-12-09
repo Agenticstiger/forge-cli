@@ -383,6 +383,7 @@ class DuckDBAllowlist:
             if is_remote_location(raw):
                 out = out.with_locations(raw)
                 continue
+            _refuse_dot_dot_after_wildcard(raw)
             out = out._with_local(_absolute(raw, base), roots=roots, declared=raw)
             _confine_as_opened(_as_written(raw, base), roots, raw)
         return out
@@ -452,22 +453,47 @@ def _absolute(raw: str, base: Optional[PathLike]) -> str:
     return os.path.normpath(_as_written(raw, base))
 
 
+def _dot_dot_after_wildcard(declared: str) -> bool:
+    """Whether the declared text has a ``..`` segment after a segment with a glob character.
+
+    Reads the text only: what a wildcard matches, or whether a directory it could be is there,
+    never decides it.
+    """
+    segments = re.split(r"[/\\]", declared)
+    first = next((i for i, seg in enumerate(segments) if _GLOB_CHARS.intersection(seg)), None)
+    return first is not None and ".." in segments[first + 1 :]
+
+
+def _dot_dot_refusal(declared: str) -> DuckDBSandboxError:
+    return _sandbox_error(
+        what=f"The contract declares {declared!r}, with a '..' after a wildcard",
+        why="What the wildcard matches decides where the '..' goes, so the path names no "
+        "place that can be checked.",
+        fix="Write the path without '..' after the wildcard.",
+    )
+
+
+def _refuse_dot_dot_after_wildcard(declared: str) -> None:
+    """Raise for a ``..`` after a wildcard in the declared text, before any check that
+    looks at the file system, so the refusal is the same wherever the links lead."""
+    if _dot_dot_after_wildcard(declared):
+        raise _dot_dot_refusal(declared)
+
+
 def _confine_as_opened(written: str, roots: Tuple[str, ...], declared: str) -> None:
     """Refuse a path that leads outside every root when it is opened as written.
 
     A ``..`` after a symlink goes up from where the link leads, not from the link's name, so
     the normalised path can name another place than the one opened: both must be inside.
     ``realpath`` resolves as the file system opens. A ``..`` after a wildcard goes wherever
-    each match leads, so it is refused.
+    each match leads, so it is refused from the declared text alone, before the file system is
+    looked at.
     """
+    _refuse_dot_dot_after_wildcard(declared)
     prefix, globbed = _local_glob_prefix(written)
     if globbed and ".." in Path(written[len(prefix) :]).parts:
-        raise _sandbox_error(
-            what=f"The contract declares {declared!r}, with a '..' after a wildcard",
-            why="What the wildcard matches decides where the '..' goes, so the path names no "
-            "place that can be checked.",
-            fix="Write the path without '..' after the wildcard.",
-        )
+        # A wildcard in the directory the declaration is made from, not in the declaration.
+        raise _dot_dot_refusal(declared)
     _confine(prefix, roots, declared)
 
 
@@ -599,6 +625,7 @@ def confine_declared(
     was checked.
     """
     raw = os.fspath(location)
+    _refuse_dot_dot_after_wildcard(raw)
     absolute = _absolute(raw, base)
     roots = _confinement_roots(within)
     _confine(absolute, roots, raw)

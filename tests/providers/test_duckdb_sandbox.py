@@ -822,7 +822,8 @@ def test_declaring_a_location_outside_the_contract_grants_nothing(
     assert rc == 1, f"{declared}: the build read through a declaration"
     assert SECRET not in _written_text(layout["contract_dir"])
     assert SECRET not in "\n".join(printed)
-    assert "FLUID_DUCKDB_ALLOWED_DIRS" in "\n".join(printed), printed
+    errors = "\n".join(printed)
+    assert "FLUID_DUCKDB_ALLOWED_DIRS" in errors or "after a wildcard" in errors, printed
 
 
 def test_a_relative_declaration_cannot_grant_the_servers_working_directory(
@@ -978,6 +979,51 @@ def test_a_dot_dot_after_a_wildcard_is_refused(tmp_path):
         DuckDBAllowlist.none().with_declared("data/*/../b.csv", within=[root], base=root)
 
 
+def _refusal_with_a_link_leading_away(top: Path, *, entry_present: bool, declared: str) -> str:
+    """The refusal ``declared`` gets in a workspace whose ``data/link`` leads to ``outside/child``,
+    where ``child`` holds a ``[s]`` entry or does not."""
+    root = top / "ws"
+    (root / "data").mkdir(parents=True)
+    (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")
+    child = top / "outside" / "child"
+    child.mkdir(parents=True)
+    if entry_present:
+        (child / "[s]").mkdir()
+    (root / "data" / "link").symlink_to(child, target_is_directory=True)
+    with pytest.raises(DuckDBSandboxError) as refused:
+        DuckDBAllowlist.none().with_declared(declared, within=[root], base=root)
+    with pytest.raises(DuckDBSandboxError) as confined:
+        sandbox.confine_declared(declared, within=[root], base=root)
+    assert str(confined.value) == str(refused.value)
+    return str(refused.value).replace(str(top), "<top>")
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "data/link/[s]/../../x",
+        "data/link/[s]/../../../ws/data/b.csv",
+        "data/link/*/../b.csv",
+        "data/link/?/../../../ws/data/b.csv",
+        "data/link/[s]/sub/../../../../ws/data/b.csv",
+    ],
+)
+def test_a_dot_dot_after_a_wildcard_is_refused_whatever_the_wildcard_could_match(
+    declared, tmp_path
+):
+    """The refusal reads the declared text only, never what exists where a link leads: a
+    ``..`` after a wildcard gets one message whether the wildcard's directory is there or not."""
+    absent = _refusal_with_a_link_leading_away(
+        tmp_path / "absent", entry_present=False, declared=declared
+    )
+    present = _refusal_with_a_link_leading_away(
+        tmp_path / "present", entry_present=True, declared=declared
+    )
+
+    assert absent == present
+    assert "with a '..' after a wildcard" in absent
+
+
 def test_a_glob_over_many_files_grants_one_directory(tmp_path, monkeypatch):
     """Granting each match made the allowlist quadratic in the file count and
     rebuilt it on every action's connection (20,000 files: ~15 s each)."""
@@ -1102,10 +1148,12 @@ def test_a_wildcard_directory_grants_nothing_beside_it(tmp_path, monkeypatch):
         con.close()
     # A wildcard-named directory read literally is still resolved before it is confined.
     (project / "[l]").symlink_to(tmp_path)
-    escapes = ("../secret.csv", "../*.csv", "../p x/f.csv", "*/../../secret.csv", "[l]/secret.csv")
+    escapes = ("../secret.csv", "../*.csv", "../p x/f.csv", "[l]/secret.csv")
     for escape in escapes:
         with pytest.raises(DuckDBSandboxError, match="outside the directories"):
             DuckDBAllowlist.none().with_declared(escape, within=[project], base=project)
+    with pytest.raises(DuckDBSandboxError, match=r"'\.\.' after a wildcard"):
+        DuckDBAllowlist.none().with_declared("*/../../secret.csv", within=[project], base=project)
 
 
 def test_the_readme_commands_build_from_a_wildcard_directory(tmp_path):
