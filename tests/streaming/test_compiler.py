@@ -111,10 +111,53 @@ def test_external_flink_unchanged(contract):
     assert compile_contract(contract) == ()
 
 
-def test_mixed_contract_refused(contract):
-    contract["builds"].append({"id": "batch", "engine": "sql"})
-    with pytest.raises(ValueError, match="only managed"):
-        compile_contract(contract)
+def test_a_batch_build_and_expose_beside_a_managed_build_compile_the_same_job(contract, mixed):
+    (alone,) = compile_contract(contract)
+    (beside,) = compile_contract(mixed)
+    assert beside.digest == alone.digest
+    assert beside.statements == alone.statements
+    assert validation_errors(mixed) == []
+
+
+def test_an_expose_no_build_writes_is_allowed(contract):
+    contract["exposes"].append(
+        {"exposeId": "spare", "kind": "table", "binding": {"platform": "local", "format": "csv"}}
+    )
+    assert len(compile_contract(contract)) == 1
+
+
+def test_a_batch_build_writing_the_managed_output_is_refused(mixed):
+    mixed["builds"][0]["outputs"] = ["orders"]
+    with pytest.raises(ValueError, match="Build alarms-daily writes expose orders.*one writer"):
+        compile_contract(mixed)
+    assert validation_errors(mixed)
+
+
+@pytest.mark.parametrize("outputs", [None, []])
+def test_a_build_with_no_outputs_counts_as_writing_the_managed_output(mixed, outputs):
+    if outputs is None:
+        del mixed["builds"][0]["outputs"]
+    else:
+        mixed["builds"][0]["outputs"] = outputs
+    with pytest.raises(ValueError, match="alarms-daily declares no outputs.*orders"):
+        compile_contract(mixed)
+
+
+def test_a_batch_build_id_may_not_repeat_a_managed_id(mixed):
+    mixed["builds"][0]["id"] = "ingest-orders"
+    with pytest.raises(ValueError, match="ids must be unique across the contract"):
+        compile_contract(mixed)
+
+
+def test_unmanaged_work_and_the_view_the_other_engines_see(contract, mixed):
+    from fluid_build.streaming.compiler import has_unmanaged_work, without_managed
+
+    assert not has_unmanaged_work(contract)
+    assert has_unmanaged_work(mixed)
+    view = without_managed(mixed)
+    assert [b["id"] for b in view["builds"]] == ["alarms-daily"]
+    assert [e["exposeId"] for e in view["exposes"]] == ["alarms"]
+    assert len(mixed["builds"]) == 2  # the contract itself is untouched
 
 
 def test_catalog_auth_is_reference_only(contract):

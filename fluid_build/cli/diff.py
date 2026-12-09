@@ -217,6 +217,14 @@ def register(subparsers: argparse._SubParsersAction):
 @_traced_stage("diff")
 @environment_scoped(command_environment)
 def run(args, logger: logging.Logger) -> int:
+    # Managed Flink builds beside other work are compared in their own half; its drift
+    # is kept here and the run exits with the worse of the two halves.
+    managed_half: Dict[str, Any] = {}
+    rc = _run(args, logger, managed_half)
+    return max(rc, int(managed_half.get("rc", 0)))
+
+
+def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
     try:
         # F1 / F6: validate every operator-supplied path argument
         # (traversal, forbidden system paths, symlink) before it reaches
@@ -282,9 +290,17 @@ def run(args, logger: logging.Logger) -> int:
         # into ``CREATE OR REPLACE TABLE <project>...``: every silver and gold.
         contract = resolve_env_templates_in_contract(copy.deepcopy(dict(contract)))
 
-        from fluid_build.streaming.compiler import managed_builds
+        from fluid_build.streaming.compiler import (
+            has_unmanaged_work,
+            managed_builds,
+            without_managed,
+        )
 
-        if managed_builds(contract):
+        if managed_builds(contract) and has_unmanaged_work(contract):
+            managed_half.update(_diff_managed_half(args, contract, logger))
+            # Their outputs are compared with their build, so the rest sees the other exposes.
+            contract = without_managed(contract)
+        elif managed_builds(contract):
             from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
             from fluid_build.streaming.runtime import StreamingError, inspect_drift
 
@@ -450,6 +466,9 @@ def run(args, logger: logging.Logger) -> int:
         if state_report is not None:
             drift_report["state_drift"] = state_report.to_dict()
 
+        if managed_half:
+            drift_report["streaming"] = managed_half["block"]
+            drift_report["summary"]["has_drift"] = has_drift or bool(managed_half["has_drift"])
         # Write report. It stays on disk and names the contract's resources.
         write_json(args.out, mask_stored(drift_report))
 
@@ -508,6 +527,51 @@ def run(args, logger: logging.Logger) -> int:
                 },
             ) from None
         raise CLIError(1, "diff_failed", {"error": str(e)})
+
+
+def _diff_managed_half(args, contract: Dict[str, Any], logger: logging.Logger) -> Dict[str, Any]:
+    """The managed Flink builds of a mixed contract, compared with the live cluster.
+
+    ``--state`` and ``--no-live`` belong to the other half, so under either this one
+    is reported unchecked, with the reason; a half nobody looked at never reads as no
+    drift. A cluster that cannot be read is reported the same way, and gates under
+    ``--exit-on-drift`` as an uninspectable target does.
+    """
+    from fluid_build.cli.console import cprint
+    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
+    from fluid_build.streaming.runtime import StreamingError, inspect_drift
+
+    _gate_contract_for_plan_or_apply(contract, logger, command="plan")
+    block: Dict[str, Any] = {
+        "drift_source": "flink-operator",
+        "scope": "operator specification; use verify for Iceberg schema and commit health",
+    }
+    if getattr(args, "state", None) or not getattr(args, "live", True):
+        block.update(
+            checked=False,
+            reason="requires live Kubernetes reads; omit --state and --no-live to check it",
+            builds=[],
+        )
+        cprint("Managed Flink: not checked (requires live Kubernetes reads)", markup=False)
+        return {"block": block, "has_drift": False, "rc": 0}
+    try:
+        results = inspect_drift(contract)
+    except StreamingError as exc:
+        block.update(checked=False, reason=f"inspection failed: {exc}", builds=[])
+        cprint(f"Managed Flink: not checked ({exc})", markup=False)
+        return {
+            "block": block,
+            "has_drift": False,
+            "rc": EXIT_INSPECTION_FAILED if args.exit_on_drift else 0,
+        }
+    has_drift = any(result["has_drift"] for result in results)
+    block.update(checked=True, builds=results)
+    cprint(f"Managed Flink: {'drift detected' if has_drift else 'no deployment drift'}")
+    return {
+        "block": block,
+        "has_drift": has_drift,
+        "rc": EXIT_DRIFT if has_drift and args.exit_on_drift else 0,
+    }
 
 
 def _same_provider(provider: Optional[str], platform: str) -> bool:

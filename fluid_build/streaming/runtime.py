@@ -168,8 +168,14 @@ def reconcile(
     mode: str = "amend",
     dry_run: bool = False,
     timeout_seconds: float = 300,
+    build_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Reconcile the contract's managed builds, or only the one ``build_id`` names."""
     compiled = compile_builds(contract)
+    if build_id is not None:
+        compiled = tuple(pair for pair in compiled if pair[1].build_id == build_id)
+        if not compiled:
+            raise StreamingError(f"{build_id!r} is not a managed Flink build of this contract")
     if mode.startswith("replace"):
         raise StreamingError(
             "replace/reset is not supported for managed streams; restore state explicitly"

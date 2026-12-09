@@ -801,14 +801,8 @@ def compile_builds(
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
         raise ValueError(f"Managed Flink build ids must be unique; {repeated[0]!r} is used twice")
-    if builds and (
-        len(builds) != len(contract.get("builds") or [])
-        or {e.get("exposeId") for e in contract.get("exposes") or []}
-        != {output for b in builds for output in b.get("outputs") or []}
-    ):
-        raise ValueError(
-            "Managed streaming contracts must contain only managed Flink builds and their outputs; split batch/platform provisioning into a separate contract"
-        )
+    if builds:
+        _check_other_builds(contract, builds, artifacts)
     identities = [_TARGETS[a.target].identity(a) for a in artifacts]
     if len(set(identities)) != len(identities):
         raise ValueError("Managed Flink deployments must have unique namespace/name identities")
@@ -826,6 +820,96 @@ def compile_builds(
     ):
         raise ValueError("State storage prefixes must not overlap between managed builds")
     return tuple(zip(builds, artifacts, strict=True))
+
+
+def managed_outputs(contract: Mapping[str, Any]) -> frozenset[str]:
+    """The exposes a managed Flink build writes."""
+    return frozenset(
+        output
+        for build in managed_builds(contract)
+        for output in build.get("outputs") or []
+        if isinstance(output, str)
+    )
+
+
+def has_unmanaged_work(contract: Mapping[str, Any]) -> bool:
+    """Whether the contract holds anything a managed build does not own.
+
+    A build that is not managed, or an expose no managed build writes. Such a contract
+    is mixed: ``plan``, ``apply``, ``verify`` and ``diff`` run the managed half here and
+    hand the rest to the engines that already run it.
+    """
+    builds = managed_builds(contract)
+    if not builds:
+        return False
+    if len(builds) != len(contract.get("builds") or []):
+        return True
+    outputs = managed_outputs(contract)
+    return any(
+        not isinstance(expose, Mapping) or expose.get("exposeId") not in outputs
+        for expose in contract.get("exposes") or []
+    )
+
+
+def without_managed(contract: Mapping[str, Any]) -> dict[str, Any]:
+    """The contract as the engines that do not run managed Flink see it.
+
+    Managed builds are gone, and so are the exposes they write: the job creates and
+    commits that table, so nothing else may plan, provision, diff or verify it.
+    """
+    managed = {id(build) for build in managed_builds(contract)}
+    outputs = managed_outputs(contract)
+    view = dict(contract)
+    view["builds"] = [b for b in contract.get("builds") or [] if id(b) not in managed]
+    view["exposes"] = [
+        e
+        for e in contract.get("exposes") or []
+        if not (isinstance(e, Mapping) and e.get("exposeId") in outputs)
+    ]
+    return view
+
+
+def _check_other_builds(
+    contract: Mapping[str, Any],
+    managed: list[Mapping[str, Any]],
+    artifacts: tuple[FlinkArtifacts, ...],
+) -> None:
+    """A build that is not managed must not write what a managed build writes.
+
+    One writer per expose, for every build. A build that declares no ``outputs`` counts
+    as writing every expose: the engines read it that way, so it would write this one.
+    """
+    managed_ids = {id(build) for build in managed}
+    writers = {a.expose_id: a.build_id for a in artifacts}
+    other_ids: list[str] = []
+    for build in contract.get("builds") or []:
+        if not isinstance(build, Mapping) or id(build) in managed_ids:
+            continue
+        bid = build.get("id")
+        if isinstance(bid, str):
+            other_ids.append(bid)
+        outputs = build.get("outputs")
+        written = [o for o in outputs if isinstance(o, str)] if isinstance(outputs, list) else []
+        if not written:
+            expose, writer = next(iter(sorted(writers.items())))
+            raise ValueError(
+                f"Build {bid} declares no outputs, so it counts as writing every expose, "
+                f"{expose} included, which managed Flink build {writer} writes: "
+                f"declare outputs on {bid}, naming the exposes it writes"
+            )
+        for output in written:
+            if output in writers:
+                raise ValueError(
+                    f"Build {bid} writes expose {output}, which managed Flink build "
+                    f"{writers[output]} writes: an expose has one writer. Point {bid} at "
+                    "another expose, or remove it from outputs"
+                )
+    clash = sorted({i for i in other_ids if i in set(writers.values())})
+    if clash:
+        raise ValueError(
+            f"Build id {clash[0]!r} is used by a managed Flink build and by another build; "
+            "ids must be unique across the contract so --build-id names one"
+        )
 
 
 def validation_errors(contract: Mapping[str, Any]) -> list[str]:

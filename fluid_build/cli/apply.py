@@ -1613,6 +1613,98 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     return verified_plan_data
 
 
+def _managed_actions(plan_actions: Any, streaming: Any) -> list[Any]:
+    """The actions of a plan that belong to the managed Flink builds, told apart by provider."""
+    providers = {artifact.provider for artifact in streaming}
+    return [a for a in plan_actions or [] if isinstance(a, dict) and a.get("provider") in providers]
+
+
+def _gate_managed_plan_binding(
+    verified_plan_data: Optional[Dict[str, Any]], streaming: Any, *, mixed: bool
+) -> None:
+    """A bound plan's managed actions must be the ones the contract compiles to now.
+
+    A mixed plan holds the other engines' actions as well; the plan and bundle digests,
+    checked when the plan was loaded, cover those, so only the managed subset is compared.
+    """
+    if verified_plan_data is None:
+        return
+    actions = verified_plan_data.get("actions")
+    if mixed:
+        actions = _managed_actions(actions, streaming)
+    if actions != [artifact.plan_action(step) for step, artifact in enumerate(streaming, 1)]:
+        raise CLIError(
+            1,
+            "apply_streaming_artifact_mismatch",
+            {"error": "Compiled streaming resources differ from the bound plan; regenerate it"},
+        )
+
+
+def _apply_managed_half(
+    args: argparse.Namespace,
+    source_contract: Dict[str, Any],
+    streaming: Any,
+    verified_plan_data: Optional[Dict[str, Any]],
+    resolved_mode: Any,
+    dry_run: bool,
+    logger: logging.Logger,
+) -> Optional[int]:
+    """Reconcile the managed builds of a mixed contract; None means go on to the engines.
+
+    ``--build-id`` of a managed build reconciles that build alone and ends the run; any
+    other id goes to the engines alone, with no reconcile. If the reconcile fails the run
+    stops here, so the other half is never applied after a half that did not land.
+    """
+    from fluid_build.streaming.runtime import reconcile
+
+    managed_ids = {artifact.build_id for artifact in streaming}
+    selected = getattr(args, "build_id", None)
+    if verified_plan_data is not None:
+        # The engines must not see actions of a provider they do not run.
+        providers = {artifact.provider for artifact in streaming}
+        rest = [
+            a
+            for a in verified_plan_data.get("actions") or []
+            if not (isinstance(a, dict) and a.get("provider") in providers)
+        ]
+        shift = len(verified_plan_data.get("actions") or []) - len(rest)
+        for action in rest:
+            if isinstance(action, dict) and isinstance(action.get("step"), int):
+                action["step"] -= shift
+        verified_plan_data["actions"] = rest
+        verified_plan_data["total_actions"] = len(rest)
+    if selected and selected not in managed_ids:
+        return None
+    hook_rc = _run_apply_hooks_for_source(args, source_contract, logger)
+    if hook_rc:
+        return hook_rc
+    try:
+        results = reconcile(
+            source_contract,
+            mode=resolved_mode.value,
+            dry_run=dry_run,
+            build_id=selected if selected else None,
+        )
+    except (ValueError, OSError) as exc:
+        raise CLIError(
+            1,
+            "apply_streaming_failed",
+            {
+                "error": str(exc),
+                "not_applied": (
+                    "the rest of the contract was not applied, because the managed Flink "
+                    "reconcile failed first"
+                ),
+            },
+        ) from exc
+    for result in results:
+        cprint(
+            f"Flink {result['build']}: {result['status']} (delivery requires fluid verify)",
+            markup=False,
+        )
+    return 0 if selected else None
+
+
 def _check_build_id_mode(build_id: Optional[str], resolved_mode) -> None:
     """``--build-id`` filters the build phase, so it needs a mode that has one, or
     ``reconcile``, where it names the stream to keep running.
@@ -2854,18 +2946,18 @@ def run(args, logger: logging.Logger) -> int:
     from fluid_build.cli.plan import compile_managed_streaming
 
     streaming = compile_managed_streaming(source_contract, logger, command="apply")
+    from fluid_build.streaming.compiler import has_unmanaged_work
+
+    # A contract with a batch build or an expose of its own beside the managed builds:
+    # the managed half is reconciled below, once the other half's gates have passed,
+    # and the rest goes on through the engines as for any contract.
+    mixed = bool(streaming) and has_unmanaged_work(source_contract)
     if streaming:
+        _gate_managed_plan_binding(verified_plan_data, streaming, mixed=mixed)
+    if streaming and not mixed:
         from fluid_build.streaming.runtime import reconcile
 
         _gate_contract_for_apply(source_contract, logger)
-        if verified_plan_data is not None and verified_plan_data.get("actions") != [
-            artifact.plan_action(step) for step, artifact in enumerate(streaming, 1)
-        ]:
-            raise CLIError(
-                1,
-                "apply_streaming_artifact_mismatch",
-                {"error": "Compiled streaming resources differ from the bound plan; regenerate it"},
-            )
         if getattr(args, "build_id", None):
             raise CLIError(
                 1,
@@ -2937,6 +3029,25 @@ def run(args, logger: logging.Logger) -> int:
         raise
     # Warn-only, on every engine (OpenTofu, the build modes, the native engine).
     _warn_on_federated_consumes_drift(args, source_contract, logger)
+    if mixed:
+        managed_rc = _apply_managed_half(
+            args,
+            source_contract,
+            streaming,
+            verified_plan_data,
+            resolved_mode,
+            effective_dry_run,
+            logger,
+        )
+        if managed_rc is not None:
+            return managed_rc
+        # The engines see the contract without the managed builds and the tables they
+        # write, as plan gave them: derived from the checked contract, never re-read.
+        from fluid_build.streaming.compiler import without_managed
+
+        source_contract = without_managed(source_contract)
+        if verified_plan_data is not None:
+            verified_plan_data["contract"] = source_contract
     # Simple mode plans its actions from this copy: the contract exactly as
     # the gate above checked it (for a plan.json, its verified embedded
     # contract). ``source_contract`` is shared and can still change before

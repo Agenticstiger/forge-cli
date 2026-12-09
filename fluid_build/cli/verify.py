@@ -1912,10 +1912,77 @@ def _nothing_verified_fails(
     return True
 
 
+def _verify_managed_half(
+    args: argparse.Namespace, contract: Dict[str, Any], streaming: Any
+) -> Dict[str, Any]:
+    """Verify the managed builds of a mixed contract: their evidence, and the exit code it earns.
+
+    ``--expose`` of a managed output is refused, since that table is verified with its
+    build; ``--expose`` of any other expose leaves the managed half unselected. A managed
+    half that could not be checked is an error entry and exit 1, never a pass.
+    """
+    selected = getattr(args, "expose_id", None)
+    if selected:
+        owners = {a.expose_id: a.build_id for a in streaming}
+        if selected in owners:
+            raise CLIError(
+                1,
+                "verify_streaming_selection",
+                {
+                    "error": (
+                        f"Expose {selected} is written by managed Flink build {owners[selected]}, "
+                        "which is verified as a build, not as an expose. Drop --expose, or name "
+                        "another expose"
+                    ),
+                },
+            )
+        return {
+            "evidence": [
+                {
+                    "build": artifact.build_id,
+                    "status": "not selected",
+                    "reason": "--expose names another expose",
+                }
+                for artifact in streaming
+            ],
+            "rc": 0,
+        }
+    from fluid_build.streaming.runtime import verify as verify_streaming
+
+    try:
+        evidence = verify_streaming(
+            contract, timeout_seconds=getattr(args, "streaming_timeout", 120)
+        )
+    except (ValueError, OSError) as exc:
+        console_error(f"Managed Flink could not be verified: {exc}")
+        return {
+            "evidence": [
+                {"build": artifact.build_id, "status": "error", "error": str(exc)}
+                for artifact in streaming
+            ],
+            "rc": 1,
+        }
+    for item in evidence:
+        cprint(
+            f"Flink {item['build']}: {item['status']}; snapshot {item['snapshotId']}; "
+            f"checkpoint {item['checkpointId']}; row-level read-back not checked",
+            markup=False,
+        )
+    return {"evidence": evidence, "rc": 0}
+
+
 @_traced_stage("verify")
 @environment_scoped(command_environment)
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     """Main verify command execution"""
+    # A contract with managed Flink builds beside other work is verified in two halves; the
+    # managed half's result is kept here and the run ends with the worse of the two.
+    managed_half: Dict[str, Any] = {}
+    rc = _run(args, logger, managed_half)
+    return max(rc, int(managed_half.get("rc", 0)))
+
+
+def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
 
     cprint("=" * 80)
     cprint("🔍 FLUID Verify - Multi-Dimensional Contract Validation")
@@ -2006,7 +2073,15 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     from fluid_build.cli.plan import compile_managed_streaming
 
     streaming = compile_managed_streaming(contract, logger, command="verify")
-    if streaming:
+    from fluid_build.streaming.compiler import has_unmanaged_work, without_managed
+
+    if streaming and has_unmanaged_work(contract):
+        # Mixed: the managed builds are verified from their evidence, every other expose
+        # as usual. The managed outputs are verified with their build, so the exposes the
+        # rest of this run sees are the other ones.
+        managed_half.update(_verify_managed_half(args, contract, streaming))
+        contract = without_managed(contract)
+    elif streaming:
         from fluid_build.streaming.runtime import verify as verify_streaming
 
         if getattr(args, "expose_id", None):
@@ -2738,6 +2813,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             report["require_every_port"] = {
                 "unverified": _unverified_ports(unsupported_exposes, not_built_exposes, uncheckable)
             }
+        if managed_half:
+            report["summary"]["streaming_builds"] = len(managed_half["evidence"])
+            report["streaming"] = managed_half["evidence"]
         if reconcile_report is not None:
             report["reconcile"] = reconcile_report.to_dict()
         if lineage_report is not None:
