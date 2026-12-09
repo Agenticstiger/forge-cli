@@ -666,10 +666,9 @@ def confine_declared(
         _confine(os.path.normpath(written), roots, raw)
         _confine_as_opened(written, roots, raw)
         real = os.path.realpath(written)
-        try:
+        # A path that is not there yet, or not listable here, is still a path.
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError, PermissionError):
             os.lstat(real)
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
-            pass  # a path that is not there yet, or not listable here, is still a path
         return real
 
 
@@ -1773,10 +1772,9 @@ def secure_duckdb_connect(
             for drop in spill_cleanup:
                 drop()
             raise
-    try:
+    # A connection type that cannot be weakly referenced is opened without the record.
+    with contextlib.suppress(TypeError):
         _CONNECTION_ALLOWLISTS[con] = allow
-    except TypeError:  # a connection type that cannot be weakly referenced
-        pass
     return con
 
 
