@@ -3123,7 +3123,7 @@ def _run_bundle_validation(
     # both read it masked.
     from fluid_build.util.masked_values import mask_stored
 
-    payload = mask_stored(report.to_dict())
+    payload = mask_stored(report.to_dict()) if out_format == "json" or report_path else None
     if out_format == "json":
         _cprint_json(json.dumps(payload, indent=2))
     elif quiet:
