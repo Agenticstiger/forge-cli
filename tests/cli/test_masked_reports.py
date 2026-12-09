@@ -204,6 +204,21 @@ def test_a_pointer_to_a_key_that_is_a_url_is_masked_key_by_key() -> None:
         assert mask({"pointer": escaped})["pointer"] == shown
 
 
+def test_a_pointer_keeps_a_plain_identifier_as_written() -> None:
+    """A key a token pattern would rewrite is still the name the reader joins on."""
+    plain = "/labels/BSA_suspicious_activity"
+    assert mask_pointer(plain) == plain
+    for mask in (mask_printed, mask_stored):
+        assert mask({"pointer": plain}) == {"pointer": plain}
+    assert mask_pointer("/exposes/0/gold.aml.BSA_suspicious_activity_reports") == (
+        "/exposes/0/gold.aml.BSA_suspicious_activity_reports"
+    )
+    # A key that holds a URL password is not a plain identifier, whatever its neighbours are.
+    shown = mask_pointer("/labels/BSA_suspicious_activity/" + URL.replace("/", "~1"))
+    assert PASSWORD not in shown
+    assert shown.startswith("/labels/BSA_suspicious_activity/")
+
+
 def test_a_name_is_masked_unless_it_is_a_plain_identifier() -> None:
     assert mask_name("BSA_suspicious_activity") == "BSA_suspicious_activity"
     assert mask_name(URL) == MASKED

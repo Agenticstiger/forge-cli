@@ -89,7 +89,9 @@ def _mask_pointer(pointer: str, mask: Mask) -> str:
     keys = []
     for token in pointer.split("/"):
         key = token.replace("~1", "/").replace("~0", "~")
-        masked = mask(key)
+        # A plain identifier holds no URL password, and a token pattern would rewrite a name
+        # such as ``BSA_suspicious_activity`` that reports are joined on.
+        masked = key if _PLAIN_IDENTIFIER.fullmatch(key) else mask(key)
         keys.append(token if masked == key else masked.replace("~", "~0").replace("/", "~1"))
     return "/".join(keys)
 
@@ -103,9 +105,7 @@ def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
         text = str.__str__(value)
         if name in _IDENTITY_NAMES and _PLAIN_IDENTIFIER.fullmatch(text):
             return value
-        masked = mask(text)
-        if name in _POINTER_NAMES:
-            masked = _mask_pointer(masked, mask)
+        masked = _mask_pointer(text, mask) if name in _POINTER_NAMES else mask(text)
         return value if masked == text else masked
     if isinstance(value, dict):
         return _walk_mapping(value, mask)

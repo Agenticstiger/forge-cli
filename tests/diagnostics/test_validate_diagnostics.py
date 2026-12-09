@@ -640,6 +640,28 @@ def test_no_result_carries_a_fix_a_tool_could_apply(
     )
 
 
+def test_a_sarif_fingerprint_is_the_same_for_a_key_a_token_pattern_would_rewrite() -> None:
+    from fluid_build.diagnostics.build import build_report
+    from fluid_build.schema_manager import ValidationResult
+
+    pointer = "/labels/BSA_suspicious_activity"
+    result = ValidationResult(is_valid=False)
+    result.add_error("the value is not valid", event="contract_schema_type", pointer=pointer)
+
+    report = build_report(result, {"labels": {"BSA_suspicious_activity": 1}}, None)
+    unmasked = Diagnostic(
+        report.diagnostics[0].code, "error", "the value is not valid", pointer, None
+    )
+
+    assert report.diagnostics[0].path == pointer
+
+    def fingerprint(items: Tuple[Diagnostic, ...]) -> str:
+        results = to_sarif(DiagnosticReport(items), version="0")["runs"][0]["results"]
+        return str(results[0]["partialFingerprints"]["fluidFinding/v1"])
+
+    assert fingerprint(report.diagnostics) == fingerprint((unmasked,))
+
+
 def test_a_pointer_keeps_an_empty_first_key() -> None:
     from fluid_build.diagnostics.build import _tokens
 
