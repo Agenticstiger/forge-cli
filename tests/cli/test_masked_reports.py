@@ -291,6 +291,54 @@ def test_a_token_shaped_identifier_is_kept_where_it_is_joined_on() -> None:
     assert mask_stored({"id": URL, "name": "Gym " + URL}) == {"id": MASKED, "name": "Gym " + MASKED}
 
 
+_BSA = "BSA_suspicious_activity"
+
+
+def test_a_diff_report_names_an_expose_the_same_way_in_every_field(tmp_path: Path) -> None:
+    from fluid_build.cli.diff import _extract_resource_ids
+
+    actions = [
+        {"op": "provisionDataset", "id": _BSA, "table": _BSA, "dataset": _BSA},
+        {"op": "grantAccess", "resource_type": "table", "resource_id": _BSA},
+        {"op": "registerSchema", "tableReference": _BSA, "name": _BSA},
+    ]
+    added = sorted(_extract_resource_ids(actions))
+    report = {
+        "changes": {"added": added, "removed": added[:1], "unchanged": []},
+        "desired_actions": actions,
+    }
+
+    masked = mask_stored(report)
+
+    assert masked == report
+    assert any(item.startswith("table:") for item in added)
+    # A URL in the same places is not a plain identifier.
+    urls = mask_stored({"changes": {"added": ["table:" + URL]}, "desired_actions": [{"id": URL}]})
+    assert PASSWORD not in json.dumps(urls)
+
+
+def test_a_soda_report_names_an_expose_the_same_way_in_every_field(work: Path) -> None:
+    from fluid_build.build_runners.soda.runner import SodaResult
+    from fluid_build.cli.test import _emit_soda_json
+    from fluid_build.exporters.sodacl import SodaclRendering, UnmappedRule
+
+    result = SodaResult(
+        return_code=1, raw_stdout="", raw_stderr="", checks_failed=1, failed_check_names=[_BSA]
+    )
+    rendering = SodaclRendering(
+        text="",
+        mapped=[f"{_BSA}.known_member"],
+        unmapped=[UnmappedRule(_BSA, "rule", "custom", "no check")],
+    )
+
+    _emit_soda_json(mask_printed(result), "gym", "soda.json", mask_printed(rendering))
+
+    data = json.loads((work / "soda.json").read_text(encoding="utf-8"))
+    assert data["failed_check_names"] == [_BSA]
+    assert data["rules_mapped"] == [f"{_BSA}.known_member"]
+    assert data["unmapped_rules"][0]["expose"] == _BSA
+
+
 #: Shapes a provider issues, built from parts so no file holds one whole.
 _TOKENS = (
     "AKIA" + "IOSFODNN7EXAMPLE",

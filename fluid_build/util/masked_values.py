@@ -30,21 +30,31 @@ _IDENTITY_NAMES = frozenset(
     {
         "contract_id",
         "contract_version",
+        "dataset",
         "exposeId",
         "expose",
         "expose_id",
+        "failed_check_names",
         "id",
+        "mapped",
         "name",
         "product_id",
         "product_version",
         "resource",
+        "resource_id",
         "resource_name",
         "rule_id",
         "rule_type",
+        "rules_mapped",
+        "table",
         "table_name",
+        "tableReference",
         "version",
     }
 )
+#: Fields whose entries are ``<kind>:<name>`` (a diff report's ``changes``), read as one name.
+_KIND_NAME_FIELDS = frozenset({"added", "removed", "unchanged"})
+_KIND_PREFIX = re.compile(r"[a-z_]*:")
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
 #: The shapes a provider issues a credential in, specific enough that a name which has one is
 #: a credential: a plain identifier with one of them is still masked.
@@ -64,6 +74,14 @@ _TOKEN_SHAPE = re.compile(
 def _is_plain_name(text: str) -> bool:
     """Whether ``text`` is an identifier that holds neither a URL password nor a credential."""
     return bool(_PLAIN_IDENTIFIER.fullmatch(text)) and not _TOKEN_SHAPE.search(text)
+
+
+def _keeps_as_written(name: Optional[str], text: str) -> bool:
+    """Whether a string under the field ``name`` is a name that reports are joined on."""
+    if name in _KIND_NAME_FIELDS:
+        prefix = _KIND_PREFIX.match(text)
+        return prefix is not None and _is_plain_name(text[prefix.end() :])
+    return name in _IDENTITY_NAMES and _is_plain_name(text)
 
 
 #: Fields that hold an RFC 6901 JSON pointer, where a key that is a URL has its ``/`` written
@@ -122,16 +140,16 @@ def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
     if isinstance(value, str):
         # The characters it holds: ``str()`` of a ``(str, Enum)`` member is its name.
         text = str.__str__(value)
-        if name in _IDENTITY_NAMES and _is_plain_name(text):
+        if _keeps_as_written(name, text):
             return value
         masked = _mask_pointer(text, mask) if name in _POINTER_NAMES else mask(text)
         return value if masked == text else masked
     if isinstance(value, dict):
         return _walk_mapping(value, mask)
     if isinstance(value, (list, set, frozenset)):
-        return type(value)(_walk(item, mask) for item in value)
+        return type(value)(_walk(item, mask, name) for item in value)
     if isinstance(value, tuple):
-        items = [_walk(item, mask) for item in value]
+        items = [_walk(item, mask, name) for item in value]
         return value._make(items) if hasattr(value, "_make") else tuple(items)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return dataclasses.replace(
