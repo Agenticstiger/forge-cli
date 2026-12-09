@@ -87,9 +87,9 @@ def test_hash_is_deterministic_so_joins_still_work():
 
 
 def test_hash_salt_can_come_from_a_variable_the_rule_names():
-    rule = {"column": "msisdn", "strategy": "hash", "params": {"saltEnv": "OTHER_SALT"}}
+    rule = {"column": "msisdn", "strategy": "hash", "params": {"saltEnv": "FLUID_PII_OTHER_SALT"}}
     other = "another-salt-0123456789"
-    masker = _masker([rule], env={"OTHER_SALT": other})
+    masker = _masker([rule], env={"FLUID_PII_OTHER_SALT": other})
     assert _apply(masker, "msisdn", MSISDN) == hashlib.sha256((other + MSISDN).encode()).hexdigest()
 
 

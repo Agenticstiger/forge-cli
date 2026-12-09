@@ -819,6 +819,9 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_MCP_AUDIT_WEBHOOK_HEADER_AUTH",
         "FLUID_MCP_AUTH_TOKEN",
         "FLUID_OPENLINEAGE_API_KEY",
+        # the masking salts and keys: the three defaults, and any variable a hash, tokenize or
+        # encrypt rule names (``saltEnv`` and ``keyEnv`` take FLUID_PII_* only)
+        "FLUID_PII_",
         "FLUID_PII_ENCRYPTION_SECRET_KEY",
         "FLUID_PII_HASH_SECRET",
         "FLUID_PII_TOKENIZATION_KEY",
