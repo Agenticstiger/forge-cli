@@ -340,6 +340,33 @@ def test_a_file_uri_on_localhost_is_confined(tree):
     confine_sql_paths(_copy(f"file://example.org{tree['work']}/data/local.csv"), allow)
 
 
+def test_escapes_of_an_e_string_are_read(tree):
+    work = tree["work"]
+    _refused_and_absent(tree, _copy(f"{work}/data/hex\\x2ecsv").replace("TO '", "TO E'"), "hex.csv")
+    _refused_and_absent(tree, _copy(f"{work}/data/oct\\056csv").replace("TO '", "TO E'"), "oct.csv")
+    _refused_and_absent(
+        tree, _copy(f"{work}/data/uni\\u002ecsv").replace("TO '", "TO E'"), "uni.csv"
+    )
+
+
+def test_e_string_escapes_decode_as_postgresql_reads_them():
+    cases = {
+        "E'a\\x2eb'": "a.b",
+        "E'a\\x2Eb'": "a.b",
+        "E'a\\056b'": "a.b",
+        "E'a\\56b'": "a.b",
+        "E'a\\u002eb'": "a.b",
+        "E'a\\U0000002eb'": "a.b",
+        "E'\\b\\f\\n\\r\\t'": "\b\f\n\r\t",
+        "E'a\\qb'": "aqb",
+        "E'a\\\\b'": "a\\b",
+        "E'it\\'s ''x'": "it's 'x",
+        "E'caf\\xc3\\xa9'": "caf\u00e9",
+    }
+    for sql, want in cases.items():
+        assert list(_sql_literals(sql)) == [want], sql
+
+
 def test_a_name_with_a_newline_is_confined(tree):
     sql = _copy(f"{tree['work']}/data/a\nb.csv")
     _refused_and_absent(tree, sql, "a\nb.csv")

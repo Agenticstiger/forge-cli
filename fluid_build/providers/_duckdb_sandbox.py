@@ -700,13 +700,42 @@ _SQL_LINK_LISTING_AFTER = 64
 #: A single name with no directory, no wildcard and no ``~``: a file in the working directory.
 _BARE_NAME_RE = re.compile(r"(?!\.\.?$)[^/\\*?\[~][^/\\*?\[]*\Z")
 
-_SQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+_SQL_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+#: A backslash escape of an ``E'...'`` string, or a doubled quote.
+_ESTRING_ESCAPE_RE = re.compile(
+    r"\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))|''",
+    re.DOTALL,
+)
 
 
 def _unescape_estring(body: str) -> str:
-    return re.sub(
-        r"\\(.)|''", lambda m: _SQL_ESCAPES.get(m.group(1), m.group(1)) if m.group(1) else "'", body
-    )
+    """The text of an ``E'...'`` string body: ``\\b \\f \\n \\r \\t``, octal and hex bytes,
+    ``\\uXXXX`` and ``\\UXXXXXXXX``, any other ``\\c`` as ``c``, and ``''`` as ``'``.
+    """
+    if "\\" not in body and "''" not in body:
+        return body
+    out = bytearray()
+    pos = 0
+    for match in _ESTRING_ESCAPE_RE.finditer(body):
+        out += body[pos : match.start()].encode("utf-8", "replace")
+        pos = match.end()
+        octal, hexa, short, long_, other = match.groups()
+        if octal is not None:
+            out.append(int(octal, 8) & 0xFF)
+        elif hexa is not None:
+            out.append(int(hexa, 16))
+        elif short is not None or long_ is not None:
+            try:
+                out += chr(int(short or long_, 16)).encode("utf-8", "replace")
+            except (ValueError, OverflowError):
+                out += match.group().encode("utf-8")
+        elif other is not None:
+            out += _SQL_ESCAPES.get(other, other).encode("utf-8", "replace")
+        else:
+            out += b"'"
+    out += body[pos:].encode("utf-8", "replace")
+    return out.decode("utf-8", "surrogateescape")
 
 
 def _sql_literals(sql: str) -> Iterator[str]:
