@@ -98,7 +98,7 @@ class _TooManyPaths(Exception):
 
 @dataclass(frozen=True)
 class Finding:
-    """One lint finding: ``severity`` is ``error`` or ``note``; ``path`` locates it."""
+    """One lint finding: ``severity`` is ``error``, ``warning`` or ``note``; ``path`` locates it."""
 
     severity: str
     label: str
@@ -211,6 +211,9 @@ class _Lint:
         self, label: str, path: Tuple[Any, ...], message: str, fix: str = "", show_fix: bool = True
     ) -> None:
         self.findings.append(Finding("error", label, path, message, fix, show_fix))
+
+    def warning(self, label: str, path: Tuple[Any, ...], message: str, fix: str = "") -> None:
+        self.findings.append(Finding("warning", label, path, message, fix))
 
     def note(self, label: str, path: Tuple[Any, ...], message: str, fix: str = "") -> None:
         self.findings.append(Finding("note", label, path, message, fix))

@@ -233,6 +233,9 @@ runtime/
 *.log
 .secrets/
 credentials/
+
+# Inside-only review files beside a profile: for the owner alone
+*.inside-review.json
 """
 
     def _generate_gcp_config(self, context: GenerationContext) -> str:

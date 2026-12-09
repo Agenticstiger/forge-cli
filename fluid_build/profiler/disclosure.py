@@ -178,6 +178,8 @@ from typing import (
     Union,
 )
 
+from fluid_build.profiler import holding
+
 __all__ = [
     "ACRO_DEFAULT",
     "CONCENTRATION",
@@ -200,6 +202,7 @@ __all__ = [
     "check_order_statistic",
     "check_rounding",
     "check_sum",
+    "check_sum_held",
     "check_support",
     "pinned_children_cells",
     "round_extreme",
@@ -425,42 +428,58 @@ def _on_common_scale(values: Sequence[Exact]) -> Tuple[int, List[int]]:
     return common, [value.numerator * (common // value.denominator) for value in exact]
 
 
-def check_magnitude(contributions: Iterable[Exact], rule: DisclosureRule) -> Verdict:
+def check_magnitude(
+    contributions: Iterable[Exact], rule: DisclosureRule, unit: str = "records"
+) -> Verdict:
     """Check a sum, one contribution per record: dominance (n, k), then the p-ratio.
 
     Each contribution counts by its absolute value (see the module docstring). A
-    total of zero is published: no contribution dominates it.
+    total of zero is published: no contribution dominates it. *unit* names what a
+    contribution is in the reasons: ``records``, or ``contributors`` when each
+    contribution is a contributor's total.
     """
     _, scaled = _on_common_scale(list(contributions))
     sizes = sorted((abs(value) for value in scaled), reverse=True)
     total = sum(sizes)
     if total == 0:
         return PUBLISHED
+    one = unit[:-1]
     share = rule.k * total
     if sizes[0] >= share:
         return Verdict(
-            DOMINANCE_BY_ONE, f"one record makes up at least {rule.dominance_k} of the total"
+            DOMINANCE_BY_ONE, f"one {one} makes up at least {rule.dominance_k} of the total"
         )
     if rule.dominance_n >= 2 and sum(sizes[:2]) >= share:
         return Verdict(
-            DOMINANCE_BY_TWO, f"two records make up at least {rule.dominance_k} of the total"
+            DOMINANCE_BY_TWO, f"two {unit} make up at least {rule.dominance_k} of the total"
         )
     if rule.dominance_n >= 3 and sum(sizes[: rule.dominance_n]) >= share:
         return Verdict(
             CONCENTRATION,
-            f"{rule.dominance_n} records make up at least {rule.dominance_k} of the total",
+            f"{rule.dominance_n} {unit} make up at least {rule.dominance_k} of the total",
         )
     rest = total - sum(sizes[:2])
     if rest < rule.p * sizes[0]:
         return Verdict(
             CONCENTRATION,
-            f"what is left after the two largest records is below {rule.p_ratio} of the largest",
+            f"what is left after the two largest {unit} is below {rule.p_ratio} of the largest",
         )
     return PUBLISHED
 
 
-def check_sum(contributions: Sequence[Exact], rule: DisclosureRule) -> Verdict:
+def _holds_few_values(values: Sequence[int]) -> bool:
+    """Whether *values* hold one or two values, and not only zeros: a sum of them is a count."""
+    distinct = set(values)
+    return len(distinct) <= 2 and distinct != {0} and bool(distinct)
+
+
+def check_sum(
+    contributions: Sequence[Exact], rule: DisclosureRule, unit: str = "records"
+) -> Verdict:
     """Check a sum the way a magnitude table's cell is checked, one contribution per record.
+
+    *unit* names what a contribution is in the reason the minimum cell gives: ``records``, or
+    ``contributors`` when each contribution is a contributor's total.
 
     In order, the first that fires decides:
 
@@ -480,12 +499,51 @@ def check_sum(contributions: Sequence[Exact], rule: DisclosureRule) -> Verdict:
     if not counted.published:
         if contributors == 0:
             return counted
-        return Verdict(SMALL_COUNT, f"fewer than {rule.minimum_cell} records contribute to the sum")
-    distinct = set(values)
-    if len(distinct) <= 2 and distinct != {0} and distinct:
+        return Verdict(SMALL_COUNT, f"fewer than {rule.minimum_cell} {unit} contribute to the sum")
+    if _holds_few_values(values):
         # An all-zero sum is 0 whatever the count, so it gives no count back.
-        return Verdict(WITHHELD, "the records hold at most two values, so the sum is a count")
-    return check_magnitude(values, rule)
+        return Verdict(WITHHELD, f"the {unit} hold at most two values, so the sum is a count")
+    return check_magnitude(values, rule, unit)
+
+
+def check_sum_held(
+    owners: Sequence[holding.Key], values: Sequence[Exact], rule: DisclosureRule
+) -> Verdict:
+    """Check a sum by contributor: every record-level check, then one total per contributor.
+
+    A key only adds strictness. The sum is checked as without a key (:func:`check_sum` on the
+    records, whose reasons say records); then a contributor whose total is below zero withholds
+    it (``C``), since a negative total can offset a positive one; then the minimum cell,
+    dominance and the p-ratio read what each contributor holds, as :func:`check_sum` reads each
+    record (the holding step of the SDC handbook, tau-ARGUS), with reasons that say
+    contributors. The first that fires decides, so netting inside a contributor never relaxes a
+    check on the records.
+    """
+    verdict = check_sum(values, rule)
+    if not verdict.published:
+        return verdict
+    totals = holding.held_totals(owners, values).values()
+    if any(total < 0 for total in totals):
+        return Verdict(WITHHELD, holding.NEGATIVE)
+    return check_sum(list(totals), rule, "contributors")
+
+
+def _record_level_mean(
+    values: Sequence[Exact], encoded: Sequence[int], fractional_bits: int, rule: DisclosureRule
+) -> Verdict:
+    """Checks 2 to 4 of :func:`check_mean` on the records, as a mean without a key runs them."""
+    verdict = check_sum(values, rule)
+    if verdict.published:
+        verdict = check_sum(encoded, rule)
+    if verdict.published:
+        common, scaled = _on_common_scale(values)
+        residues = [
+            (whole << fractional_bits) - units * common
+            for whole, units in zip(scaled, encoded, strict=True)
+        ]
+        if any(residues):
+            verdict = check_sum(residues, rule)
+    return verdict
 
 
 def check_mean(
@@ -493,6 +551,7 @@ def check_mean(
     encoded: Sequence[int],
     fractional_bits: int,
     rule: DisclosureRule,
+    owners: Optional[Sequence[holding.Key]] = None,
 ) -> Verdict:
     """Check an ungrouped ``mean/1``: ``k`` records, and ``Sx``, their values' sum on the grid.
 
@@ -516,6 +575,11 @@ def check_mean(
        record shares (prices that all end in .99), would otherwise give a value
        or the exact count back. Values on the grid (whole numbers, halves) leave
        no residue, and then the mean says no more than ``count`` and ``sum``.
+
+    With *owners*, each value's contributor (:mod:`fluid_build.profiler.holding`), checks 2 to
+    4 first run on the records exactly as without a key; then a contributor whose total is below
+    zero withholds it (``C``), and checks 2 to 4 run again on one total per contributor, with
+    reasons that say contributors. ``k`` stays the count of records. A key only adds strictness.
     """
     count = len(values)
     verdict = check_count(count, rule)
@@ -523,11 +587,23 @@ def check_mean(
         verdict = check_rounding(count, rule)
     if not verdict.published:
         return verdict
+    if owners:
+        # Every record-level check first, as without a key (a key only adds strictness), then
+        # the same checks on one total per contributor (the same sum, in the same order).
+        verdict = _record_level_mean(values, encoded, fractional_bits, rule)
+        if not verdict.published:
+            return verdict
+        totals = holding.held_totals(owners, values).values()
+        if any(total < 0 for total in totals):
+            return Verdict(WITHHELD, holding.NEGATIVE)
+        values = list(totals)
+        encoded = [int(total) for total in holding.held_totals(owners, encoded).values()]
     # The values times their common denominator, so each check runs on integers.
     common, scaled = _on_common_scale(values)
-    verdict = check_sum(scaled, rule)
+    unit = "contributors" if owners else "records"
+    verdict = check_sum(scaled, rule, unit)
     if verdict.published:
-        verdict = check_sum(encoded, rule)
+        verdict = check_sum(encoded, rule, unit)
     if verdict.published:
         # What each value loses below its grid point, times the same common denominator.
         residues = [
@@ -535,7 +611,7 @@ def check_mean(
             for whole, units in zip(scaled, encoded, strict=True)
         ]
         if any(residues):
-            verdict = check_sum(residues, rule)
+            verdict = check_sum(residues, rule, unit)
     return verdict
 
 

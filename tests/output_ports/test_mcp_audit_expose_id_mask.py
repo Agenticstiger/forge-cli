@@ -100,3 +100,109 @@ async def test_an_ordinary_expose_id_is_recorded_as_written(
     texts, spans = await _call_describe(tmp_path, monkeypatch, "visits")
     assert '"exposeId": "visits"' in "".join(texts)
     assert any(span.get("fluid.expose_id") == "visits" for span in spans)
+
+
+# --- what `serve` prints when it refuses to start --------------------------------------
+
+SECRET = "tr0ub4dor-fixture-value"  # pragma: allowlist secret
+MASKED_URL_ID = "dues://svc:***REDACTED***@host/dues"
+
+
+@pytest.fixture
+def secret_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fluid_build.observability import secret_redactor
+
+    monkeypatch.setattr(secret_redactor, "_known_secrets", ())
+    monkeypatch.setattr(secret_redactor, "_known_secret_set", set())
+    secret_redactor.register_secret(SECRET)
+
+
+def _serve_refusing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    expose_id: str,
+    *,
+    row_filters: bool = False,
+    jurisdiction: str = "",
+):
+    import yaml
+
+    from tests.output_ports._serve_harness import serve_runner
+
+    csv_path = write_customer_csv(tmp_path / "customers.csv")
+    expose = make_expose(
+        expose_id=expose_id,
+        binding={
+            "platform": "local",
+            "format": "csv",
+            "location": {"path": str(csv_path), "table": "customer_profiles"},
+        },
+    )
+    if row_filters:
+        expose["policy"] = {
+            "authz": {"rowFilters": [{"column": "customer_id", "op": "eq", "value": "x"}]}
+        }
+    contract: Dict[str, Any] = {
+        "fluidVersion": "0.7.4",
+        "kind": "DataProduct",
+        "id": "gym.local.demo",
+        "exposes": [expose],
+    }
+    if jurisdiction:
+        contract["sovereignty"] = {"jurisdiction": jurisdiction}
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+    return serve_runner(tmp_path, monkeypatch, capsys, path, expose_id=expose_id)
+
+
+def test_the_row_filter_refusal_masks_a_url_password_in_the_expose_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve = _serve_refusing(
+        tmp_path, monkeypatch, capsys, f"dues://svc:{PASSWORD}@host/dues", row_filters=True
+    )
+    rc, err, started = serve()
+    assert rc == 2 and started == []
+    assert "rowFilters" in err
+    assert PASSWORD not in err
+    assert MASKED_URL_ID in err
+
+
+def test_the_row_filter_refusal_masks_a_registered_secret_in_the_expose_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    secret_registered: None,
+) -> None:
+    serve = _serve_refusing(tmp_path, monkeypatch, capsys, f"{SECRET}:dues", row_filters=True)
+    rc, err, _ = serve()
+    assert rc == 2
+    assert "rowFilters" in err
+    assert SECRET not in err
+
+
+def test_the_jurisdiction_refusal_masks_a_registered_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    secret_registered: None,
+) -> None:
+    serve = _serve_refusing(tmp_path, monkeypatch, capsys, "dues", jurisdiction=SECRET)
+    rc, err, _ = serve()
+    assert rc == 2
+    assert "sovereignty.jurisdiction" in err
+    assert SECRET not in err
+
+
+def test_the_tool_name_refusal_masks_a_registered_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    secret_registered: None,
+) -> None:
+    serve = _serve_refusing(tmp_path, monkeypatch, capsys, "dues")
+    rc, err, _ = serve(deny_tools=SECRET)
+    assert rc == 2
+    assert "names no such tool" in err
+    assert SECRET not in err

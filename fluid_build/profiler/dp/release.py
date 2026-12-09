@@ -76,7 +76,7 @@ from typing import (
     Union,
 )
 
-from fluid_build.policy._common import iter_exposes
+from fluid_build.policy._common import iter_exposes, list_at
 from fluid_build.profiler import dates, defaults, document, runner, sources
 from fluid_build.profiler._stats import Request, StatisticsBackend
 from fluid_build.profiler.defaults import BOOLEAN_LEVELS, DeclaredRange
@@ -731,11 +731,9 @@ class ReleasePlan:
 
 
 def _schema(expose: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
-    block = expose.get("contract")
-    entries = block.get("schema") if isinstance(block, Mapping) else None
     return {
         entry["name"]: entry
-        for entry in (entries if isinstance(entries, list) else ())
+        for entry in list_at(expose, "contract", "schema")
         if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
     }
 

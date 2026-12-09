@@ -180,6 +180,8 @@ _PREVIEW_FIELDS = {
     ("fields", "identifierFormat"): ("exposes", "the field's identifier formats"),
     ("fields", "placeholders"): ("exposes", "the field's placeholder values"),
     ("fields", "sharedAttribute"): ("exposes", "an attribute shared across exposes"),
+    ("consumers", "audience"): ("consumers", "who a consumer is, relative to the data's owner"),
+    ("consumers", "clearance"): ("consumers", "the classification a consumer is cleared to read"),
 }
 
 #: Top-level fields of the 0.7.7 preview: the object that holds them is the contract itself.
@@ -707,6 +709,16 @@ class ValidationResult:
         return summary
 
 
+def default_cache_dir() -> Path:
+    """The folder cached schema downloads live in when no folder is given.
+
+    Shared by every install and tool on the machine, which is why the lookup never lets it
+    stand in for a version forge bundles (:meth:`FluidSchemaManager.get_schema`). The one place
+    the default is named: the test suite points it at a per-test folder.
+    """
+    return Path.home() / ".fluid" / "schema_cache"
+
+
 class SchemaCache:
     """Manages local caching of FLUID schemas."""
 
@@ -715,7 +727,7 @@ class SchemaCache:
         # command that only validates against the bundled schemas (``fluid import --dry-run``)
         # creates no cache folder. ``~/.fluid`` itself is still made by the CLI on every run
         # (``cli/__init__.py::_ensure_fluid_home``).
-        self.cache_dir = cache_dir or Path.home() / ".fluid" / "schema_cache"
+        self.cache_dir = cache_dir or default_cache_dir()
         self.cache_index_file = self.cache_dir / "index.json"
         self._cache_index: Dict[str, Dict[str, Any]] = {}
         self._load_cache_index()
@@ -929,10 +941,20 @@ class FluidSchemaManager:
         """
         Get schema for a specific version, trying various sources.
 
+        The order is bundled, then cache, then fetch. A version this forge bundles
+        always returns the bundled copy: the cache (``~/.fluid/schema_cache``) is
+        shared by every install and tool on the machine, so a download of the same
+        version, made by one whose bundled set lacked it, must not stand in for the
+        schema this forge ships. The cache and the network serve only versions that
+        are not bundled.
+
         Args:
             version: Version string or SchemaVersion object
-            force_refresh: Skip cache and fetch fresh schema
-            offline_only: Only use bundled/cached schemas, don't fetch
+            force_refresh: Skip the cache and fetch a fresh copy of a version that
+                is not bundled. It changes nothing for a bundled version, which is
+                the bundled copy either way and is never fetched or cached.
+            offline_only: Never fetch. A version that is not bundled is served from
+                a fresh cached copy, or is not found.
 
         Returns:
             Schema dict or None if not found
@@ -944,18 +966,18 @@ class FluidSchemaManager:
                 self.logger.error(f"Invalid version format: {version}")
                 return None
 
-        # Try cache first (unless force refresh)
+        # Bundled schemas first: the schema this forge ships is the one it validates against.
+        bundled = self._bundled_schemas.get(str(version))
+        if bundled:
+            self.logger.debug(f"Using bundled schema for v{version}")
+            return bundled
+
+        # Not bundled: a fresh cached download (unless force refresh)
         if not force_refresh:
             cached = self.cache.get_cached_schema(version)
             if cached:
                 self.logger.debug(f"Using cached schema for v{version}")
                 return cached
-
-        # Try bundled schemas
-        bundled = self._bundled_schemas.get(str(version))
-        if bundled:
-            self.logger.debug(f"Using bundled schema for v{version}")
-            return bundled
 
         # Try to fetch from remote (unless offline only)
         if not offline_only:

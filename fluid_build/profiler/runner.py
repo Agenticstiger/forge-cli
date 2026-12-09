@@ -72,11 +72,14 @@ from fluid_build.profiler import (
     facts,
     grouped,
     history,
+    holding,
+    perturbed,
     query_rates,
     ranks,
     references,
     sources,
 )
+from fluid_build.profiler import review as review_file
 from fluid_build.profiler._stats import (
     WITHHELD_ROUNDING,
     BlockRefused,
@@ -308,6 +311,49 @@ class ExposeSource:
     table: Optional[str] = None
 
 
+_PendingPerturbation = perturbed.Pending
+
+
+@dataclass(frozen=True)
+class _Perturbing:
+    """How a profile treats cell perturbation: released or not, and the opt-in prepared for it.
+
+    The default releases it, preparing the opt-in itself. A profile read only to be compared
+    releases none (``enabled`` off), and a release that reads its records twice is handed what
+    was prepared before the first read, so that both passes read the same columns.
+    """
+
+    enabled: bool = True
+    prepared: Optional[Dict[str, perturbed.ExposeOptIn]] = None
+
+
+@dataclass(frozen=True)
+class _Hidden:
+    """The columns a table is read for beyond what it publishes: its contributors and grouping.
+
+    *released* is the part of *prepared* the profile releases: empty for a profile that releases
+    no perturbation (:class:`_Perturbing`).
+    """
+
+    keys: Mapping[str, Tuple[str, ...]]
+    prepared: Mapping[str, perturbed.ExposeOptIn]
+    released: Mapping[str, perturbed.ExposeOptIn]
+
+    def reads(self, names: Sequence[str], expose_id: str) -> List[str]:
+        """The columns read only for the contributors and the named grouping, in that order."""
+        found = self.prepared.get(expose_id)
+        wanted = [*self.keys.get(expose_id, ()), *(() if found is None else found.group_by)]
+        return [name for name in dict.fromkeys(wanted) if name not in names]
+
+    def held(
+        self, read: sources.SourceColumns, expose_id: str, extra: Sequence[str]
+    ) -> sources.SourceColumns:
+        """*read* held by the table's contributor key and the grouping its perturbation names."""
+        found = self.prepared.get(expose_id)
+        grouping = () if found is None else found.group_by
+        return _held(read, expose_id, self.keys.get(expose_id, ()), extra, grouping)
+
+
 @dataclass(frozen=True)
 class TableResult:
     """What the profile says about one expose, for the owner's summary."""
@@ -332,6 +378,11 @@ class TableResult:
     #: Each end of a date or timestamp column published rounded to a calendar unit:
     #: ``(column, "min" or "max", unit)``.
     rounded_extremes: Tuple[Tuple[str, str, str], ...] = ()
+    #: Each statistic released with cell perturbation, by pointer, with the relative distance
+    #: of its figures from the measured ones (:mod:`fluid_build.profiler.perturbed`).
+    perturbed: Tuple[Tuple[str, Fraction], ...] = ()
+    #: What the release of an expose that opts in keeps until its table is formed whole.
+    pending: Optional[_PendingPerturbation] = field(default=None, repr=False, compare=False)
 
 
 #: The bins a parent's number of children is counted in: 0, 1, 2, 3 to 4, 5 to 9, 10 to 19,
@@ -595,6 +646,17 @@ def _empty(value: Any) -> bool:
     return value is None or (isinstance(value, Mapping) and not value)
 
 
+def _present_owners(
+    read: Sequence[Any], owners: Optional[holding.Owners]
+) -> Optional[List[holding.Key]]:
+    """The contributors of the records of *read* that hold a value, or ``None`` with no key."""
+    if owners is None:
+        return None
+    if len(owners.keys) != len(read):
+        raise AssertionError("each record of a keyed table has one contributor")
+    return [key for key, value in zip(owners.keys, read, strict=True) if value is not None]
+
+
 def _column(
     column: ColumnPlan,
     raw: Sequence[Any],
@@ -608,8 +670,12 @@ def _column(
     asked: Optional[RequestColumn] = None,
     rounded: Optional[List[Tuple[str, str, str]]] = None,
     drop: FrozenSet[str] = frozenset(),
+    owners: Optional[holding.Owners] = None,
 ) -> Dict[str, Any]:
     """One column of the table: its domain, then its checked metrics and statistics.
+
+    With *owners*, the table's records' contributors, a sum and the ungrouped ``mean/1`` are
+    checked by contributor (:mod:`fluid_build.profiler.holding`).
 
     The metrics *drop* names are not formed at all (a coarse profile's sensitive columns).
 
@@ -639,12 +705,13 @@ def _column(
             None if asked is None else frozenset(asked.metrics),
             rounded,
             drop,
+            owners,
         ),
     }
     statistics = (
         []
         if declares_mean or (asked is not None and "mean/1" not in asked.statistics)
-        else _column_statistics(column, read, backend, rule, tally, fractional_bits)
+        else _column_statistics(column, read, backend, rule, tally, fractional_bits, owners)
     )
     if statistics:
         entry["statistics"] = statistics
@@ -662,8 +729,11 @@ def _column_metrics(
     listed: Optional[FrozenSet[str]] = None,
     rounded: Optional[List[Tuple[str, str, str]]] = None,
     drop: FrozenSet[str] = frozenset(),
+    owners: Optional[holding.Owners] = None,
 ) -> Dict[str, Any]:
     """The checked ``metrics`` object of one column, from its values as read.
+
+    With *owners*, a ``sum`` is checked by contributor and names the rule so.
 
     A request's *listed* metrics are the only ones formed.
 
@@ -671,6 +741,7 @@ def _column_metrics(
     check, so its status says nothing about the records either.
     """
     present = [value for value in read if value is not None]
+    held_by = _present_owners(read, owners)
     holders = Counter(present)
     counted = disclosure.check_count(len(present), rule)
     available: Dict[str, MetricDefinition] = {
@@ -695,7 +766,8 @@ def _column_metrics(
             band = disclosure.sample_size(len(present), rule)
             verdict, shown = counted, value
             if counted.published:
-                verdict, shown = _check_described(name, value, present, holders, rule)
+                verdict, shown = _check_described(name, value, present, holders, rule, held_by)
+                _note_negative_sum(name, column.name, verdict, held_by, owners)
                 if name in ("min", "max") and not verdict.published and name not in withhold:
                     verdict, shown = _round_end(
                         column, name, verdict, shown, holders, rule, rounded
@@ -706,7 +778,7 @@ def _column_metrics(
             "definition": metric.identifier,
             "status": verdict.status,
             "sampleSize": band,
-            "disclosure": rule.name,
+            "disclosure": _metric_rule_name(name, rule, held_by),
         }
         if verdict.published:
             entry.update(metric.spell(shown))
@@ -717,17 +789,43 @@ def _column_metrics(
     return metrics
 
 
+def _note_negative_sum(
+    name: str,
+    column: str,
+    verdict: disclosure.Verdict,
+    held_by: Optional[Sequence[holding.Key]],
+    owners: Optional[holding.Owners],
+) -> None:
+    """Note a sum a contributor's negative total withholds, for the Not measured list."""
+    if name == "sum" and held_by is not None and owners is not None:
+        if verdict.reason == holding.NEGATIVE:
+            owners.note(f"{column} sum")
+
+
+def _metric_rule_name(
+    name: str, rule: disclosure.DisclosureRule, held_by: Optional[Sequence[holding.Key]]
+) -> str:
+    """The rule a metric names: a sum checked by contributor says so."""
+    return holding.rule_name(rule.name) if name == "sum" and held_by is not None else rule.name
+
+
 def _check_described(
     name: str,
     value: Any,
     present: Sequence[Any],
     holders: "Counter[Any]",
     rule: disclosure.DisclosureRule,
+    owners: Optional[Sequence[holding.Key]] = None,
 ) -> Tuple[disclosure.Verdict, Any]:
-    """Check a metric of the non-null records, once their count has passed."""
+    """Check a metric of the non-null records, once their count has passed.
+
+    *owners* are those records' contributors, when the table declares a key: a sum is then
+    checked as one contribution per contributor."""
     if name == "distinctCount":
         return disclosure.check_rounding(value, rule), disclosure.round_count(value, rule)
     if name == "sum":
+        if owners is not None:
+            return disclosure.check_sum_held(owners, present, rule), value
         return disclosure.check_sum(present, rule), value
     if name in ("min", "max"):
         return disclosure.check_order_statistic(holders[value], rule), value
@@ -779,8 +877,11 @@ def _column_statistics(
     rule: disclosure.DisclosureRule,
     tally: "Counter[str]",
     fractional_bits: int,
+    owners: Optional[holding.Owners] = None,
 ) -> List[Dict[str, Any]]:
     """The checked fidelity ``statistics`` of one column, each with its one group.
+
+    With *owners*, the ``mean/1`` is checked by contributor and names the rule so.
 
     A group the rule withholds keeps its status and nothing else, which the
     fidelity check reads as censored, never as a zero (PROFILE-SPEC §7).
@@ -789,6 +890,7 @@ def _column_statistics(
         definition.identifier: definition for definition in backend.statistics()
     }
     present = [value for value in read if value is not None]
+    held_by = _present_owners(read, owners)
     statistics: List[Dict[str, Any]] = []
     for identifier, domains in _STATISTICS:
         definition = available.get(identifier)
@@ -796,7 +898,9 @@ def _column_statistics(
             continue
         encode = backend.encoder(fractional_bits)
         encoded = [encode(value) for value in present]
-        verdict = _check_statistic(identifier, present, encoded, fractional_bits, rule)
+        verdict = _check_statistic(identifier, present, encoded, fractional_bits, rule, held_by)
+        if verdict.reason == holding.NEGATIVE and owners is not None:
+            owners.note(f"{column.name} {identifier}")
         if verdict.published and not present:
             continue  # no record to form it over, and the rule publishes a zero
         if verdict.published:
@@ -811,7 +915,7 @@ def _column_statistics(
             {
                 "definition": identifier,
                 "sampleSize": disclosure.sample_size(len(present), rule),
-                "disclosure": rule.name,
+                "disclosure": rule.name if held_by is None else holding.rule_name(rule.name),
                 "groups": [group],
             }
         )
@@ -824,10 +928,11 @@ def _check_statistic(
     encoded: Sequence[int],
     fractional_bits: int,
     rule: disclosure.DisclosureRule,
+    owners: Optional[Sequence[holding.Key]] = None,
 ) -> disclosure.Verdict:
     """Check one ungrouped statistic of a column's non-null values and their grid points."""
     if identifier == "mean/1":
-        return disclosure.check_mean(present, encoded, fractional_bits, rule)
+        return disclosure.check_mean(present, encoded, fractional_bits, rule, owners)
     raise AssertionError(f"no disclosure rule for statistic {identifier!r}")
 
 
@@ -1229,8 +1334,15 @@ def profile_exposes(
     timings: Optional[StageTimings] = None,
     strict: bool = False,
     release: Optional[confidentiality.Release] = None,
+    review: bool = False,
 ) -> ProfileResult:
     """Profile each of *exposes* of *contract*, each from its own source, into one document.
+
+    With *review* the result's ``distances`` holds, for each statistic of a sensitive column the
+    profile releases, how far it lies from the same records measured exactly (no rounding of a
+    count, nothing merged or folded; :mod:`fluid_build.profiler.review`): a full or coarse release
+    reads its records once and measures them twice, so a count rounded to the base shows its
+    distance on every tier.
 
     With a *release* the document holds a ``confidentiality`` block (format 1-7-0), a coarse
     release holds the sensitive columns to its limits (:mod:`fluid_build.profiler.confidentiality`)
@@ -1241,17 +1353,39 @@ def profile_exposes(
         release = confidentiality.effective_release(release, request)
     except confidentiality.ConfidentialityError as exc:
         raise _refused_confidentiality(exc) from None
+    # what the second measurement of a review repeats (the exact counts of the same records)
+    again: Tuple[Any, ...] = (contract, exposes, backend, cwd, rule, producer)
+    again += (fractional_bits, bundles, request, row_floor, strict)
+    release = _perturbed_release(contract, exposes, release)
     if release is not None and (release.coarse or release.distorted):
         _refuse_tier_asks(bundles, release)
     if release is None or not release.distorted:
-        return _profile_once(
+        recorded = _RecordedReads(contract) if review and release is not None else None
+        result = _profile_once(
             contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
             fractional_bits=fractional_bits, bundles=bundles, request=request,
             row_floor=row_floor, timings=timings, strict=strict, release=release,
+            reads_from=recorded,
         )  # fmt: skip
+        if recorded is None:
+            return _with_perturbed(result)
+        return _with_perturbed(
+            replace(
+                result,
+                distances=distorted.Distances(
+                    by_at=review_file.count_distances(
+                        result.document, _measured_counts(recorded, *again)
+                    ),
+                    bands={},
+                ),
+            )
+        )
     # Records first, then measure: the profile of the distorted records is the one released. The
     # same profile of the records as they were, kept in memory, gives each figure of a scaled
     # column its band; the second run reads nothing again.
+    # every refusal of the opt-in is of the contract and the environment: it comes before the first
+    # read, and the second pass is handed what this one prepared (one secret read for the run)
+    prepared = _prepare_for_release(contract, exposes, rule, cwd)
     exact = _ExactReads(
         () if request is None else tuple((t.table, t.column, t.kind) for t in request.transforms)
     )
@@ -1264,7 +1398,7 @@ def profile_exposes(
             if release.coarse
             else confidentiality.Release(("full",))
         ),
-        reads_from=exact,
+        reads_from=exact, perturbing=_Perturbing(False, prepared),
     )  # fmt: skip
     exact.document = undistorted.document
     moved = _MovedReads(exact)
@@ -1272,8 +1406,86 @@ def profile_exposes(
         contract, exposes, backend=backend, cwd=cwd, rule=rule, producer=producer,
         fractional_bits=fractional_bits, bundles=bundles, request=request, row_floor=row_floor,
         timings=timings, strict=strict, release=release, reads_from=moved,
+        perturbing=_Perturbing(prepared=prepared),
     )  # fmt: skip
-    return replace(result, distances=moved.distances)
+    found = moved.distances
+    if review and found is not None:
+        replay = _RecordedReads(contract)
+        replay.records = dict(exact.records)
+        counts = review_file.count_distances(result.document, _measured_counts(replay, *again))
+        found = _with_counts(found, counts)
+    return _with_perturbed(replace(result, distances=found))
+
+
+def _perturbed_release(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    release: Optional[confidentiality.Release],
+) -> Optional[confidentiality.Release]:
+    """*release*, or a full one when none was asked and an expose opts in to perturbation.
+
+    A perturbed sum is stated in the confidentiality block, which a release holds.
+    """
+    if release is None and perturbed.opted_in(contract, [each.expose_id for each in exposes]):
+        return confidentiality.Release(("full",))
+    return release
+
+
+def _with_perturbed(result: ProfileResult) -> ProfileResult:
+    """*result* with the distance of each perturbed statistic added to its review distances."""
+    found = {at: distance for each in result.tables for at, distance in each.perturbed}
+    if not found or result.distances is None:
+        return result
+    # a pointer both hold keeps the larger distance, as _with_counts does: a perturbed mean
+    # must not lose the distance its count already has
+    merged = dict(result.distances.by_at)
+    for at, distance in found.items():
+        merged[at] = max(distance, merged.get(at, Fraction(0)))
+    return replace(
+        result, distances=distorted.Distances(by_at=merged, bands=result.distances.bands)
+    )
+
+
+def _with_counts(
+    found: "distorted.Distances", counts: Mapping[str, Fraction]
+) -> "distorted.Distances":
+    """*found*, with the count of every statistic the release lists, as on every other tier.
+
+    A distorted release (coarse or not) also rounds the counts: each is compared with the count
+    of the records as they were, before any limit, rounding or distortion."""
+    listed = sorted({*found.by_at, *counts})
+    merged = {
+        at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
+    }
+    return distorted.Distances(by_at=merged, bands=found.bands)
+
+
+def _measured_counts(
+    recorded: "_RecordedReads",
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    backend: StatisticsBackend,
+    cwd: Optional[Path],
+    rule: disclosure.DisclosureRule,
+    producer: Optional[str],
+    fractional_bits: Optional[int],
+    bundles: Optional[Mapping[str, BundleBlock]],
+    request: Optional[Request],
+    row_floor: Optional[int],
+    strict: bool,
+) -> Dict[str, Any]:
+    """The document of the records *recorded*, as measured with no limit on a count.
+
+    A full release, its counts rounded to a base of 1 (a count is exact), read from the records
+    a release read: what a review file's distances are measured against. Never written.
+    """
+    measured = _profile_once(
+        contract, exposes, backend=backend, cwd=cwd, rule=replace(rule, rounding_base=1),
+        producer=producer, fractional_bits=fractional_bits, bundles=bundles, request=request,
+        row_floor=row_floor, strict=strict, release=confidentiality.Release(("full",)),
+        reads_from=recorded, perturbing=_Perturbing(False),
+    )  # fmt: skip
+    return measured.document
 
 
 def _profile_once(
@@ -1292,6 +1504,7 @@ def _profile_once(
     strict: bool = False,
     release: Optional[confidentiality.Release] = None,
     reads_from: Optional["_ReadsFrom"] = None,
+    perturbing: _Perturbing = _Perturbing(),
 ) -> ProfileResult:
     """One profile of *exposes*, its records read from the sources, or from *reads_from*.
 
@@ -1322,7 +1535,8 @@ def _profile_once(
     The contract's ``privacy`` block is enforced (:mod:`fluid_build.profiler.policy`) before
     anything else: the profile is refused unless the block opts in to an output-checked
     profile, its ``minimumCell`` raises *rule*, and a sensitive column is taken out of the
-    contract the profile is planned from, so nothing reads it.
+    contract the profile is planned from, so no statistic reads it. A contributor key column
+    is read all the same, to group the contributors, and none of its values is published.
     """
     from fluid_build.profiler import policy as privacy
     from fluid_build.profiler import request as asked_for
@@ -1342,6 +1556,13 @@ def _profile_once(
             withheld = {**withheld, table: withheld.get(table, frozenset()) | {name}}
             why = {**why, (table, name): distorted.PARTIAL_REASON}
         contract = privacy.without_columns(declared_contract, withheld)
+    try:
+        contributor_keys = holding.declared_keys(
+            iter_exposes(dict(declared_contract)), [each.expose_id for each in exposes]
+        )
+    except holding.HoldingRefused as exc:
+        raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
+    hidden = _perturbation_of(perturbing, declared_contract, exposes, contributor_keys, rule, cwd)
     sensitive: Dict[str, FrozenSet[str]] = {}
     joint: Dict[str, FrozenSet[str]] = {}
     coarse_notes: List[Tuple[str, str]] = []
@@ -1418,6 +1639,7 @@ def _profile_once(
             with _timed(timings, "read", plan.expose_id):
                 history_plan = planned.history_plans.get(plan.expose_id)
                 names = _read_names(plan, fact_plans, query_plans, history_plan)
+                extra = hidden.reads(names, plan.expose_id)
                 reads.append(
                     _dates_read(
                         (
@@ -1425,12 +1647,16 @@ def _profile_once(
                             if history_plan is None
                             else replace(plan, columns=_joined(plan, history_plan))
                         ),
-                        sources.read_columns(
-                            exposed.source,
-                            names,
-                            table=exposed.table,
-                            cwd=cwd,
-                            scales=column_scales(contract, exposed.expose_id),
+                        hidden.held(
+                            sources.read_columns(
+                                exposed.source,
+                                [*names, *extra],
+                                table=exposed.table,
+                                cwd=cwd,
+                                scales=column_scales(contract, exposed.expose_id),
+                            ),
+                            plan.expose_id,
+                            extra,
                         ),
                     )
                 )
@@ -1444,13 +1670,18 @@ def _profile_once(
                 )
                 for plan in plans
             ]
+            extras = [
+                hidden.reads(names, plan.expose_id)
+                for plan, names in zip(plans, names_of, strict=True)
+            ]
+            names_of = [[*names, *extra] for names, extra in zip(names_of, extras, strict=True)]
             with _shared(timings, "read", lambda: [plan.expose_id for plan in plans]):
                 got = reads_from.read(exposes, names_of, cwd)
         except distorted.DistortedRefused as exc:
             raise ProfileError(
                 exc.event, str(exc), _NO_READ if exc.before_reading else {"written": "nothing"}
             ) from None
-        for plan, read in zip(plans, got, strict=True):
+        for plan, read, extra in zip(plans, got, extras, strict=True):
             history_plan = planned.history_plans.get(plan.expose_id)
             reads.append(
                 _dates_read(
@@ -1459,7 +1690,7 @@ def _profile_once(
                         if history_plan is None
                         else replace(plan, columns=_joined(plan, history_plan))
                     ),
-                    read,
+                    hidden.held(read, plan.expose_id, extra),
                 )
             )
     spans, no_span = _date_spans(
@@ -1586,6 +1817,7 @@ def _profile_once(
                 followed_as_text.get(plan.expose_id, frozenset()),
                 _query_group_columns(query_plans, plan.expose_id),
                 coarse=coarse.get(plan.expose_id),
+                perturbation=hidden.released.get(plan.expose_id),
             )
         tables_doc[plan.expose_id] = table_doc
         # A request lists what it asks, so what the defaults leave out is told per listed item.
@@ -1610,6 +1842,7 @@ def _profile_once(
             )  # fmt: skip
         )
     )
+    _release_perturbations(results, tables_doc, backend, rule, tallies[0], fractional_bits)
     counted_entries: Dict[int, Tuple[Dict[str, Any], RelationshipResult]] = {
         position: _children_per_parent(
             each,
@@ -1700,6 +1933,10 @@ def _profile_once(
         )
         unanswered = (*unanswered, *more)
     unanswered = (*unanswered, *date_notes, *coarse_notes)
+    unanswered = (
+        *unanswered,
+        *(note for each in reads if each.owners is not None for note in each.owners.notes()),
+    )
     if request is not None:
         unanswered = (*unanswered, *_unread_date_asks(request, relationships, matched))
     if producer is None:
@@ -1747,6 +1984,7 @@ def _profile_once(
                     transforms=() if reads_from is None else reads_from.transforms(),
                     reads=query_reads,
                     facts_read=fact_reads,
+                    perturbed=_perturbed_pointers(results),
                 )
             except confidentiality.ConfidentialityError as exc:
                 raise ProfileError(exc.event, str(exc), {"written": "nothing"}) from None
@@ -1782,6 +2020,152 @@ def _profile_once(
         facts=fact_results,
         queries=query_results,
     )
+
+
+def _prepare_for_release(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    rule: disclosure.DisclosureRule,
+    cwd: Optional[Path],
+) -> Dict[str, perturbed.ExposeOptIn]:
+    """The opt-in of a release that reads its records twice, prepared before the first read.
+
+    The same refusals, on the same contract and rule, as :func:`_profile_once` makes when it
+    prepares the opt-in itself.
+    """
+    from fluid_build.profiler import policy as privacy
+
+    rules = privacy.policy_of(contract)
+    privacy.refuse_output_checked(rules)
+    rule = privacy.output_rule(rules, rule)
+    try:
+        keys = holding.declared_keys(
+            iter_exposes(dict(contract)), [each.expose_id for each in exposes]
+        )
+    except holding.HoldingRefused as exc:
+        raise ProfileError("profile_contributor_key_refused", str(exc), _NO_READ) from None
+    return _prepare_perturbation(contract, exposes, keys, rule, cwd, True)
+
+
+def _perturbation_of(
+    perturbing: _Perturbing,
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+    rule: disclosure.DisclosureRule,
+    cwd: Optional[Path],
+) -> "_Hidden":
+    """What a profile reads for the opt-in: what was prepared before the first read, or here."""
+    prepared = (
+        perturbing.prepared
+        if perturbing.prepared is not None
+        else _prepare_perturbation(
+            contract, exposes, contributor_keys, rule, cwd, perturbing.enabled
+        )
+    )
+    return _Hidden(contributor_keys, prepared, prepared if perturbing.enabled else {})
+
+
+def _prepare_perturbation(
+    contract: Mapping[str, Any],
+    exposes: Sequence[ExposeSource],
+    contributor_keys: Mapping[str, Tuple[str, ...]],
+    rule: disclosure.DisclosureRule,
+    cwd: Optional[Path],
+    perturb: bool,
+) -> Dict[str, perturbed.ExposeOptIn]:
+    """The exposes that opt in to cell perturbation, each with its key; a refusal names no value.
+
+    Empty when *perturb* is off, as for a profile read only to be compared.
+    """
+    if not perturb:
+        return {}
+    ids = [each.expose_id for each in exposes]
+    try:
+        try:
+            sensitive = confidentiality.sensitive_columns(contract, ids)
+        except confidentiality.ConfidentialityError:
+            sensitive = {}  # the profile refuses it, by name, where it reads the sensitivities
+        return perturbed.prepare(
+            contract,
+            ids,
+            contributor_keys,
+            sensitive,
+            rule,
+            {each.expose_id: (each.source, each.table) for each in exposes},
+            cwd,
+        )
+    except perturbed.PerturbationRefused as exc:
+        raise ProfileError(exc.event, str(exc), _NO_READ) from None
+
+
+def _release_perturbations(
+    results: List[TableResult],
+    tables_doc: Mapping[str, Dict[str, Any]],
+    backend: Any,
+    rule: disclosure.DisclosureRule,
+    tally: "Counter[str]",
+    fractional_bits: int,
+) -> None:
+    """Release each table's cell perturbation, in place, once its other statistics are formed.
+
+    A cell perturbation is released once every statistic that could publish a figure of the
+    same column (the monthly periods among them) is formed: it falls back whole if one does.
+    """
+    for position, each in enumerate(results):
+        if each.pending is None:
+            continue
+        table = tables_doc[each.pending.expose_id]
+        done = perturbed.apply(each.pending, table, backend, rule, tally, fractional_bits)
+        every, withheld_whole, withheld_some = _statistic_summaries(table["columns"])
+        results[position] = replace(
+            each,
+            pending=None,
+            perturbed=done.perturbed,
+            statistics=every,
+            withheld_statistics=withheld_whole,
+            partly_withheld_statistics=withheld_some,
+        )
+
+
+def _perturbed_pointers(results: Sequence[TableResult]) -> List[str]:
+    """The pointer of every statistic a profile released with cell perturbation."""
+    return [at for each in results for at, _ in each.perturbed]
+
+
+def _held(
+    read: sources.SourceColumns,
+    expose_id: str,
+    key: Sequence[str],
+    extra: Sequence[str],
+    grouping: Sequence[str] = (),
+) -> sources.SourceColumns:
+    """*read* with each record's contributor, and without the columns read only for it.
+
+    A table that declares no contributor key is returned as it is. The key columns, and the
+    columns of the grouping a cell perturbation names, are read and never published: the ones no
+    profile of the table reads are dropped here. With such a grouping each record's group is kept
+    beside its contributor.
+    """
+    if not key:
+        return read
+    for name in key:
+        for row_index, part in enumerate(read.values[name]):
+            if not holding.is_scalar(part):
+                # worded as the same value in a column without a key is refused, never the value
+                raise ReadRefused(
+                    f"column {name!r} row {row_index}: value class "
+                    f"'{type(part).__name__}' (FLX-5005)"
+                )
+    owners = holding.Owners(
+        expose_id,
+        tuple(holding.owners_of([read.values[name] for name in key])),
+        groups=(
+            tuple(holding.owners_of([read.values[name] for name in grouping])) if grouping else None
+        ),
+    )
+    values = {name: column for name, column in read.values.items() if name not in extra}
+    return replace(read, values=values, owners=owners)
 
 
 def _refuse_tier_asks(
@@ -1841,6 +2225,40 @@ class _ReadsFrom:
 
 def _only(read: sources.SourceColumns, names: Sequence[str]) -> sources.SourceColumns:
     return replace(read, values={name: read.values[name] for name in names}, decoded={})
+
+
+class _RecordedReads(_ReadsFrom):
+    """Reads each source once and serves the same records to every profile that asks.
+
+    A profile that needs a column an earlier one did not read gets it read, and kept.
+    """
+
+    def __init__(self, contract: Mapping[str, Any]) -> None:
+        self.records: Dict[str, sources.SourceColumns] = {}
+        #: Whose scales the reads hold a number to.
+        self.contract = contract
+
+    def read(
+        self,
+        exposes: Sequence[ExposeSource],
+        names: Sequence[Sequence[str]],
+        cwd: Optional[Path],
+    ) -> List[sources.SourceColumns]:
+        found: List[sources.SourceColumns] = []
+        for exposed, asked in zip(exposes, names, strict=True):
+            have = self.records.get(exposed.expose_id)
+            if have is None or not set(asked) <= set(have.values):
+                wanted = list(dict.fromkeys([*(have.values if have is not None else ()), *asked]))
+                have = sources.read_columns(
+                    exposed.source,
+                    wanted,
+                    table=exposed.table,
+                    cwd=cwd,
+                    scales=column_scales(self.contract, exposed.expose_id),
+                )
+                self.records[exposed.expose_id] = have
+            found.append(_only(have, asked))
+        return found
 
 
 class _ExactReads(_ReadsFrom):
@@ -4221,6 +4639,7 @@ def _profile_table(
     as_text: FrozenSet[str] = frozenset(),
     queried: FrozenSet[str] = frozenset(),
     coarse: Optional["_Coarse"] = None,
+    perturbation: Optional[perturbed.ExposeOptIn] = None,
 ) -> Tuple[Dict[str, Any], TableResult]:
     """One table of the document, from one read of its records, and its summary.
 
@@ -4272,10 +4691,12 @@ def _profile_table(
             None if asked is None else asked.column(column.name),
             rounded,
             confidentiality.COARSE_UNBINNED_METRICS if column.name in sensitive else frozenset(),
+            read.owners,
         )
         for column in plan.columns
     }
     left_out: List[Tuple[str, str]] = list(declared.left_out) if declared is not None else []
+    means: List[perturbed.DeclaredMean] = []
     if declared is not None:
         left_out.extend(
             _declare_statistics(
@@ -4289,6 +4710,7 @@ def _profile_table(
                 (timings, plan.expose_id),
                 queried,
                 coarse,
+                means,
             )
         )
     table_doc: Dict[str, Any] = {"columns": columns_doc}
@@ -4305,6 +4727,7 @@ def _profile_table(
         partly_withheld_statistics=some_published,
         left_out=tuple(left_out),
         rounded_extremes=tuple(rounded),
+        pending=perturbed.pending(perturbation, plan.expose_id, read, means),
     )
 
 
@@ -4493,6 +4916,7 @@ def _declare_statistics(
     timed: Tuple[Optional[StageTimings], str] = (None, ""),
     queried: FrozenSet[str] = frozenset(),
     coarse: Optional["_Coarse"] = None,
+    means: Optional[List[perturbed.DeclaredMean]] = None,
 ) -> List[Tuple[str, str]]:
     """Form every declared statistic and add it to its column; return those left out.
 
@@ -4536,6 +4960,7 @@ def _declare_statistics(
         decided = _edge_decisions(formed, backend, rule)
     level_cells = _published_level_cells(formed, decided)
     for position, (statistic, measured) in enumerate(formed):
+        shown = _group_cells_shown(statistic, level_cells, queried)
         entry = _declared_entry(
             statistic,
             measured,
@@ -4544,10 +4969,17 @@ def _declare_statistics(
             fractional_bits,
             decided.get(position),
             records=_records_grouped(statistic, read),
-            cells=_group_cells_shown(statistic, level_cells, queried),
+            cells=shown,
             share_step=_share_step(coarse, statistic),
         )
         columns_doc[statistic.column].setdefault("statistics", []).append(entry)
+        perturbed.note_mean(means, statistic, measured, entry, shown, queried)
+        if (
+            read.owners is not None
+            and statistic.kind == "mean"
+            and _held_negative(statistic, measured, rule, fractional_bits)
+        ):
+            read.owners.note(statistic.description)
     return left_out
 
 
@@ -4636,6 +5068,11 @@ def _statistic_rows(
     ]
     for position in statistic.outside or ():
         found[position][statistic.column] = None
+    if read.owners is not None:
+        if len(read.owners.keys) != len(found):
+            raise AssertionError("each record of a keyed table has one contributor")
+        for row, owner in zip(found, read.owners.keys, strict=True):
+            row[holding.ROW_KEY] = owner
     return found
 
 
@@ -4866,7 +5303,11 @@ def _declared_entry(
     entry: Dict[str, Any] = {
         "definition": statistic.identifier,
         "sampleSize": disclosure.sample_size(held, rule),
-        "disclosure": rule.name,
+        "disclosure": (
+            holding.rule_name(rule.name)
+            if statistic.kind == "mean" and any(group.owners for group in groups)
+            else rule.name
+        ),
         **statistic.shape,
         "groups": written,
     }
@@ -4984,7 +5425,12 @@ def _own_checked_groups(
     checked = [_check_group(statistic, group, rule, fractional_bits) for group in groups]
     verdicts = [verdict for verdict, _ in checked]
     if statistic.group_by is not None:
-        verdicts = _suppressed(statistic, verdicts, measured, rule, fractional_bits, cells)
+        seed = None
+        if statistic.kind == "mean" and any(group.owners for group in groups):
+            seed = _keyless_withheld(statistic, measured, rule, fractional_bits, cells)
+        verdicts = _suppressed(
+            statistic, verdicts, measured, rule, fractional_bits, cells, _Keyed(seed=seed)
+        )
     written: List[Dict[str, Any]] = []
     for group, verdict, (_, published) in zip(groups, verdicts, checked, strict=True):
         tally[verdict.status] += 1
@@ -5056,6 +5502,49 @@ def _published_edge_group(
     return published
 
 
+def _keyless_withheld(
+    statistic: DeclaredStatistic,
+    measured: MeasuredStatistic,
+    rule: disclosure.DisclosureRule,
+    fractional_bits: int,
+    cells: Optional[_LevelCells],
+) -> List[bool]:
+    """Which groups of a keyed mean the same records withhold without a key.
+
+    A key only adds strictness, cell by cell: the complements are chosen on the verdicts of the
+    records alone, and the groups they withhold start withheld in the keyed choice. That choice
+    then adds complements until the whole withheld set passes the keyed checks, so a keyed and
+    an unkeyed profile of the same records never differ by a published figure, and the groups
+    left out are never the difference of a withheld set that fails.
+    """
+    plain = [
+        _check_group(statistic, group, rule, fractional_bits, keyless=True)[0]
+        for group in measured.groups
+    ]
+    plain = _suppressed(statistic, plain, measured, rule, fractional_bits, cells, _KEYLESS)
+    return [not verdict.published for verdict in plain]
+
+
+@dataclass(frozen=True)
+class _Keyed:
+    """How a keyed mean's complements are chosen: on the records alone (*keyless*), or from a
+    *seed* of groups that start withheld (the groups the records alone withhold)."""
+
+    keyless: bool = False
+    seed: Optional[Sequence[bool]] = None
+
+
+_KEYLESS = _Keyed(keyless=True)
+
+
+def _seeded(verdicts: List[disclosure.Verdict], seed: Sequence[bool]) -> List[disclosure.Verdict]:
+    """*verdicts*, with each published group the *seed* marks withheld under ``D``."""
+    seeded = disclosure.Verdict(disclosure.SECONDARY, "another group of the statistic is withheld")
+    return [
+        seeded if verdict.published and seed[at] else verdict for at, verdict in enumerate(verdicts)
+    ]
+
+
 def _suppressed(
     statistic: DeclaredStatistic,
     verdicts: List[disclosure.Verdict],
@@ -5063,8 +5552,12 @@ def _suppressed(
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
     cells: Optional[_LevelCells] = None,
+    keyed: _Keyed = _Keyed(),
 ) -> List[disclosure.Verdict]:
     """A grouped mean's or support's verdicts after secondary suppression.
+
+    A *keyed* seed marks groups that start withheld (under ``D`` where their own check passed),
+    as a keyed mean's groups the records alone withhold are.
 
     The rows a ``groupBy`` null leaves out of every group are still in the column's
     ungrouped figures, so the published groups would give them back with the withheld
@@ -5082,12 +5575,13 @@ def _suppressed(
     Without such a histogram (or where a consumer query groups by the same column, which
     chooses its own complements), every group that passed is withheld when any fails.
     """
+    keyless, seed = keyed.keyless, keyed.seed
     hidden: Optional[disclosure.Verdict] = None
     left_out = measured.left_out
     if measured.left_out_unread:
         hidden = disclosure.Verdict(disclosure.SMALL_COUNT, "rows no group holds")
     elif left_out is not None:
-        hidden = _check_group(statistic, left_out, rule, fractional_bits)[0]
+        hidden = _check_group(statistic, left_out, rule, fractional_bits, keyless)[0]
     groups = measured.groups
     counted = (
         cells is not None
@@ -5095,9 +5589,14 @@ def _suppressed(
         and all(cells.counts.get(group.key) == group.k for group in groups)
     )
     if not counted or cells is None:
+        if seed is not None:
+            verdicts = _seeded(verdicts, seed)
         pooled = [*verdicts, *([hidden] if hidden is not None else [])]
         return list(disclosure.suppress_secondary(pooled))[: len(verdicts)]
-    held = [group.key not in cells.published for group in groups]
+    held = [
+        group.key not in cells.published or (seed is not None and seed[at])
+        for at, group in enumerate(groups)
+    ]
 
     def merged(positions: Sequence[int], with_hidden: bool) -> Optional[MeasuredGroup]:
         chosen = [groups[at] for at in positions]
@@ -5109,7 +5608,7 @@ def _suppressed(
         found = merged(positions, True)
         if found is None:
             return disclosure.Verdict(disclosure.SMALL_COUNT, "groups that cannot be merged")
-        return _check_group(statistic, found, rule, fractional_bits)[0]
+        return _check_group(statistic, found, rule, fractional_bits, keyless)[0]
 
     def counted_alone(positions: Sequence[int]) -> disclosure.Verdict:
         return disclosure.check_group_count(sum(groups[at].k for at in positions), rule)
@@ -5141,6 +5640,7 @@ def _merged_group(
         member_holders=tuple(holders[member] for member in sorted(holders)),
         values=tuple(value for group in groups for value in group.values),
         encoded=tuple(point for group in groups for point in group.encoded),
+        owners=tuple(owner for group in groups for owner in group.owners),
     )
 
 
@@ -5149,8 +5649,11 @@ def _check_group(
     group: MeasuredGroup,
     rule: disclosure.DisclosureRule,
     fractional_bits: int,
+    keyless: bool = False,
 ) -> Tuple[disclosure.Verdict, Dict[str, Any]]:
     """A mean's or a support's group: its verdict, and its document as published when it allows.
+
+    With *keyless* the group is checked on its records alone, as without a contributor key.
 
     Every group first passes as a count of records (``k``), which is published
     rounded; then what its statistic adds is checked as that statistic's rule says.
@@ -5159,13 +5662,34 @@ def _check_group(
     published = dict(group.document)
     published["k"] = disclosure.round_count(group.k, rule)
     if kind == "mean":
-        return disclosure.check_mean(group.values, group.encoded, fractional_bits, rule), published
+        by = None if keyless else group.owners or None
+        return (
+            disclosure.check_mean(group.values, group.encoded, fractional_bits, rule, by),
+            published,
+        )
     verdict = disclosure.check_group_count(group.k, rule)
     if not verdict.published:
         return verdict, published
     if kind == "support":
         return disclosure.check_support(group.member_holders, rule), published
     raise AssertionError(f"no disclosure rule for declared statistic {statistic.identifier!r}")
+
+
+def _held_negative(
+    statistic: DeclaredStatistic,
+    measured: MeasuredStatistic,
+    rule: disclosure.DisclosureRule,
+    fractional_bits: int,
+) -> bool:
+    """Whether a contributor's total withholds a group of a mean the profile would release.
+
+    A group a count rule withholds first (too few records) and the rows no group holds are not
+    asked: only a group whose own check reaches the totals can be withheld for a negative one.
+    """
+    return any(
+        _check_group(statistic, group, rule, fractional_bits)[0].reason == holding.NEGATIVE
+        for group in measured.groups
+    )
 
 
 def _row_count(rows: int, rule: disclosure.DisclosureRule, tally: "Counter[str]") -> Optional[int]:

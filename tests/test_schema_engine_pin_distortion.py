@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict
 
@@ -70,9 +71,32 @@ def _with_scale_rule(doc):
     return doc
 
 
+def _with_perturbation(doc, **perturbation):
+    """Opt the expose in to cell perturbation, with the *perturbation* members given."""
+    privacy = doc["exposes"][0]["policy"]["privacy"]
+    privacy.update(sensitiveSums="perturb", perturbation={"groupBy": ["club"], **perturbation})
+    return doc
+
+
 EXTENSIONS = {
     "contributorKey": (_with_contributor_key, "contributorKey"),
     "scale": (_with_scale_rule, "strategy"),
+    "sensitiveSums": (_with_perturbation, "sensitiveSums"),
+    "perturbation": (
+        partial(
+            _with_perturbation,
+            basePercent=10,
+            secretEnv="FLUID_DISTORTION_GYM_PERTURBATION",  # pragma: allowlist secret
+        ),
+        "perturbation",
+    ),
+    "perturbationKeyring": (
+        partial(
+            _with_perturbation,
+            secretKeyring="distortion.gym-perturbation",  # pragma: allowlist secret
+        ),
+        "perturbation",
+    ),
 }
 
 
@@ -95,7 +119,7 @@ def test_engine_pin_refuses_the_distortion_fields(name):
     extend, needle = EXTENSIONS[name]
     errors = _errors(ENGINE_SPEC_PIN, extend(copy.deepcopy(_contract(ENGINE_SPEC_PIN))))
     assert errors, f"{ENGINE_SPEC_PIN} accepts {name}; the engine's spec pin has moved"
-    if name == "contributorKey":
+    if name in {"contributorKey", "sensitiveSums", "perturbation", "perturbationKeyring"}:
         assert any(e.validator == "additionalProperties" for e in errors)
     assert _mentions(errors, needle)
 

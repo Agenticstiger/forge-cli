@@ -73,8 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before reading. A scale that takes a figure past its column's declared precision, or a shift
   past the date range, is refused after reading by naming the table and the column, with nothing
   written and no value quoted.
-- A distorted profile also writes an inside-only review file beside it
-  (`<profile name>.inside-review.json`, or `--review-out`): owner-only, created atomically, never
+- A distorted profile writes an inside-only review file beside it
+  (`<profile name>.inside-review.json`, or `--review-out`; every release tier does, as the entries
+  below say): owner-only, created atomically, never
   through a link, holding `"insideOnly": true`, the profile's digest and, for each statistic of a
   scaled column, how far it lies from the measured one, rounded to six places. It is refused as
   the profile's own file whatever the case of its name on a file system that ignores case. It is
@@ -159,6 +160,188 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that refuses a consumer query reading a sensitive column now also covers each fact (invariant):
   a fact that reads one, or whose reads are not known, is refused by name before anything is
   written. A coarse profile already leaves such a fact out, so this is a backstop.
+- **A table that declares `policy.privacy.contributorKey` is profiled by contributor.** When an
+  expose lists the columns that say whose records they are (a club that pays dues many times),
+  every magnitude check of that table reads one total per contributor instead of one value per
+  record: the `sum`, the ungrouped `mean/1` and each grouped mean (dominance, the p-ratio and the
+  minimum cell, which then counts contributors). This is the holding step of the SDC handbook
+  (tau-ARGUS), with ACRO's output-checking defaults. A statistic checked this way names the rule
+  `<rule>-by-contributor` in its `disclosure` field, and `disclosureRules` carries it with the
+  same fields. A contributor whose total is negative withholds the statistic (`C`), named under
+  Not measured; a key that names a column the table does not declare is refused before any record
+  is read. A key column read only for the key is never published, even a column the privacy
+  block withholds; one the profile reads anyway is profiled as it would be without a key. A key
+  value that is a list or a map is refused by name, as in any column, before a
+  check runs, and a NaN key part counts as a null one. A key only adds strictness: every
+  check on the records runs first, as without a key (records that hold at most two values or share
+  one residue, the minimum cell, dominance and the p-ratio), so records that offset one another
+  inside a contributor never relax it; the checks on the contributors' totals run after. The
+  complements a grouped mean withholds are also chosen on the records alone, so a group withheld
+  without a key stays withheld with one, and a keyed and an unkeyed profile of the same records
+  never differ by a published figure. A negative total is named only for a statistic the profile
+  would otherwise release. A distorted profile refuses a `scale` or `shift` rule on a declared key
+  column by name, before any record is read, since it would regroup the contributors; a `permute`
+  rule on it is accepted. A table without a key writes the bytes it wrote before.
+- **The review file is written on every release tier.** A coarse or a distorted profile (and a
+  request that makes the release either) writes `<profile name>.inside-review.json` beside it, and
+  a full profile writes one only when `--review-out` is given; a `--review-out` with no tier at all
+  is refused before any record is read (`profile_review_needs_tier`, which replaces
+  `profile_review_needs_distorted`). It lists, for each statistic of a sensitive column that the
+  profile releases, the relative distance between the released figure and the exact one measured
+  on the same records (no rounding, nothing merged or folded), the same on every tier: counts
+  rounded to the base or to a share of their group, bins merged, levels folded into `other`, and
+  values distorted. A full profile's count rounded to the base shows its distance too, and so
+  does the count of a distorted profile, which is measured against the exact count as on every
+  other tier. A statistic the profile withholds is not listed. The layout is the one a distorted
+  profile already wrote, so one reader serves every tier. The same guarantees
+  hold: the file is never inside the profile, and a bundle, a sealed release archive and a
+  release's copied files refuse it by name and by mark. A review target that is a folder, or in a
+  folder that cannot be written, is refused before any record is read; a review that cannot be
+  written is refused as a file that could not be written, with nothing written, because the review
+  is written before the profile is put in place. `fluid init` and the scaffolds ignore
+  `*.inside-review.json` in the `.gitignore` they write.
+- **`activeDays` of a keyed parent table is checked by contributor.** When the parent table of a
+  relationship declares `policy.privacy.contributorKey`, the days each contributor is active are
+  summed first, and the dominance checks and the minimum cell read those totals. The statistic
+  names `<rule>-by-contributor`. A minimum cell checked by contributor now says that fewer than N
+  contributors (not records) contribute.
+- `policy.privacy.sensitiveSums: perturb`, with an optional `policy.privacy.perturbation` block
+  (`groupBy`, `basePercent`, `secretEnv` or `secretKeyring`), releases the sum of a sensitive
+  number column with keyed noise where it would otherwise be withheld because one or two
+  contributors make it up. It needs a `contributorKey`, a secret of at least the usual length, and
+  a sensitive column whose type states a scale (`decimal(p,s)`). The secret comes from the same
+  places as a distortion's: `perturbation.secretEnv` must be a `FLUID_DISTORTION_` variable and
+  `perturbation.secretKeyring` a `distortion.` entry, so a contract cannot make a run read an
+  operator's other credentials. A name outside them is refused by field, without repeating it,
+  and a secret that is unset, empty or too short gets one refusal text. It releases the sum and
+  the mean of the column by the declared groups; the total of a grouping is the exact sum of its
+  released cells and carries no noise of its own. A cell that is not dominated moves by at most
+  `basePercent` (10 by default, never lower) of its largest contributor. A dominated cell moves by
+  a draw sized from the output rule (the ACRO default, p-ratio 0.10), keyed on the secret, the
+  group, the largest contributor and that contributor's total, and every released cell is
+  audited before it is written. `fluid validate` reports what a run would refuse from the
+  contract alone.
+- What a run refuses or withholds under the opt in: a `perturbation` block without
+  `sensitiveSums: perturb`; two exposes over one source that treat a sensitive column
+  differently, or that disagree on the grouping, key, secret, base share or scale (two releases
+  of one source must agree); a sensitive column that a scale, shift or permute rule also moves; a
+  sensitive number whose type states no scale, or one above the most or the precision; and an
+  output rule that leaves the noise no room. A grouping falls back whole, and every sum of the
+  column is withheld, when a cell is too small or holds at most two values, a contributor holds a
+  negative amount, or a released cell does not clear the audit. Without the opt in the profile
+  bytes do not change.
+- Repeated releases are not free. The same data and secret give the same figures. A change in a
+  contributor other than the largest keeps the cell's draw. The largest contributor of a
+  dominated cell is the natural attacker, since it knows its own change; the draw is keyed on its
+  total, so a change of that total draws afresh and two releases cannot be differenced into the
+  cell's total. Two draws of one cell still narrow the interval the largest contributor's total
+  is bounded to, which is the known limit of noise infusion. Use one output rule and one secret
+  for a source. The review file holds each statistic's distance from the measured figure, stays
+  with the owner and is never published.
+- Known limits of the check that holds the exposes of one source alike: two spellings of one
+  dataset that are not linked (for example `s3://b/dues/` and `s3://b/dues/*.csv`), and spellings
+  that differ only in case when the file is absent at validate time, are read as two sources.
+  Keep one spelling for a source.
+- **A consumer can state its audience and clearance (0.7.7 preview).** `consumers[]` takes
+  `audience` (`internal` or `external`) and `clearance` (`public`, `internal`, `confidential` or
+  `restricted`), and `fluid_build/policy/clearance.py` decides from them, before any record is
+  read, whether a consumer may be served a table at a tier. What is served may not be above the
+  clearance (no read up, as in the Bell-LaPadula simple security property and the Casbin BLP
+  model). At full, or at a distorted tier that leaves a sensitive column unmoved, that is the
+  higher of the table's classification and the highest level (`confidential` or `restricted`) of a
+  column it serves, so a consumer cleared `public` is refused a restricted column of a public
+  table, and one cleared `internal` the confidential `fee` of an internal table. A tier that
+  lowers a table serves it one level below that higher level, and only when it is `confidential`
+  or `restricted`: a restricted column of a public or internal table is served as confidential,
+  and a confidential one as internal, never as the table's own class. A coarse tier lowers every
+  table, and a distorted tier alone does so only when it moves every sensitive column of the table
+  (each named by a `scale`, `shift` or `permute` masking rule, or derived as
+  a stated transform of moved columns, recomputed in every row), since the distortion measures
+  every other column from the real records. An external consumer above its clearance and
+  offered a sensitive column at full is told `consumer_above_clearance`. Whether a column moves in every row is a property of
+  the contract, read through every chain of derived columns and summaries across tables, so the
+  answer for a table does not change with what else is asked at the same time. An external
+  consumer is served no sensitive column at full fidelity (a column whose sensitivity is
+  confidential or restricted, or any column of a confidential or restricted table) and no tier
+  of a table that is restricted or holds a restricted column; a consumer that lists `exposeIds` is served those
+  tables only. A column that states no sensitivity but is derived from a sensitive column of
+  another table (a `derive` expression or a summary, through any chain) counts at that column's
+  level, so the table is refused a consumer cleared below it at every tier, and the refusal names
+  the column; give the column a level (`none`, `internal`, `confidential` or `restricted`) and
+  that level is read as stated, while a label that names no level (`pii`, `phi`, `cleartext` and
+  the like) leaves the column counted at the level it derives from. A consumer that states neither
+  field is served as before. A 0.7.6 or older
+  contract that sets either field is refused and told to declare 0.7.7.
+- **`fluid profile --consumer NAME` serves a consumer only what its clearance allows.** The
+  check is made at the stricter of `--tier` and the profile request's tier (full when neither names
+  one; a private release counts as full), before any record is read and before anything is
+  written. A refusal names the consumer, the expose, the classification and the tiers that
+  would be served; no tier is picked for the caller. The report names the consumer, its
+  audience and the tier the written profile holds (`distorted` when a full release perturbed a
+  sum, whatever tier was asked). Without the flag, and for a consumer that states neither field, the bytes are what
+  they were.
+- **`fluid mcp output-port serve --consumer NAME` refuses to start above the consumer's
+  clearance.** Rows an MCP client reads are full fidelity, so the expose is checked at the full
+  tier before the transport starts, and a refusal exits 1 and serves nothing. A start without
+  the flag, and a consumer the contract states no audience or clearance for, start as before; a
+  name the contract does not list is refused.
+- **`fluid validate` names consumers no tier can serve.** For a 0.7.7 contract, an `exposeIds`
+  entry that names no expose is an error, and so is an external consumer that names a restricted
+  expose, which no tier of the table can serve it.
+  An expose of any class with a `scale`, `shift` or `permute` rule, or with a column derived from
+  a column such a rule moves, and a sensitive column the rules do not all move in every row, draws
+  a warning naming the expose and the unmoved columns (and why, when a derivation is only partly
+  moved or cannot be stated; for a confidential or restricted expose, a distorted tier of it does
+  not lower its peak; for any other, the unmoved columns keep the distorted tier from serving an
+  external consumer), and
+  a warning naming the consumer for each external consumer the expose is in scope of (`exposeIds`
+  absent or listing it), saying a distorted tier is refused for that consumer and, when the
+  consumer's clearance allows the expose at the coarse tier, that the coarse tier serves it (when
+  it does not, that no tier its clearance allows does). For a restricted expose that warning is
+  not drawn for an external consumer, since no tier of it leaves the organisation and another
+  finding says so. The check runs for any 0.7.7 contract that offers a distorted tier, whether or
+  not it lists consumers, so `--strict` can now fail only for contracts that opt into a distorted
+  tier (or that name an external consumer with no `exposeIds` beside a restricted expose, which
+  draws a warning that it is never served it). A consumer name that two entries carry is an
+  error. "No tier leaves" is read as the runtime reads it, on the peak: an external consumer that
+  names an expose whose unlabelled derived or summary column inherits a restricted level from
+  another table is an error, as it is refused when run. When a consumer states an audience or a
+  clearance, a column whose stated sensitivity sits below the level of a sensitive column it
+  derives from draws a warning naming the column, its label and that level: clearance takes a
+  stated level as written. A column that states a label naming no level draws the same warning.
+- **A consumer and the exposes asked for must be stated well.** A consumer name that more than one
+  entry carries is refused, not matched to the first. An asked expose id that the contract does
+  not hold, holds twice, or that is absent (an empty ask) is refused by name, and an `exposeIds`
+  that is not a list of names is refused as a declaration that is not stated well, and only the
+  entry that carries the asked name is read: a field problem in another entry does not refuse the
+  one named, while a malformed entry (not a mapping, or with no string name) refuses every name.
+  `--consumer` is taken once, by `fluid profile` and by `fluid mcp output-port serve`. A distorted
+  tier alone does not lower a table whose sensitive columns the rules leave unmoved: the refusal
+  names the expose and the unmoved columns (names only) and points to `--tier coarse` or
+  `--tier coarse,distorted`. A derived column under a `when` counts as moved only when an arm with
+  no `when` recomputes every row; otherwise rows outside the condition keep their measured value,
+  and the refusal names the column and says so. A distortion plan that cannot be built is said
+  as such, with no column listed as unmoved.
+- **A consumer entry is read as the schema states it.** At run time, `fluid profile --consumer` and
+  `fluid mcp output-port serve --consumer` refuse, as `consumer_declaration_invalid` naming the
+  consumer and the field and before anything is read or served, an entry that holds a key the
+  schema does not know (a misspelt `clearence` used to leave the consumer unchecked), an
+  `audience` or `clearance` that is present and null, and a value that is not spelled as the
+  schema spells it (`Public` and `External` are refused, not folded to lower case). A `consumers`
+  block that is not a list, and an entry that is not a mapping with a string `name`, are refused
+  as a malformed block, not as an unknown consumer. A consumer that states neither field is
+  served as before.
+- **`--consumer` is the operator's assertion of who is served.** It is not bound to the principal
+  of the MCP HTTP transport's token or to any identity: a client that authenticates as another
+  principal is read at the clearance of the consumer the operator named. The help of
+  `fluid profile` and `fluid mcp output-port serve` says so.
+- `fluid validate` notes, and `fluid plan` prints, an AWS, GCP or Snowflake expose that declares
+  `policy.privacy.masking` which nothing applies: the note names the columns, says that the build
+  that writes the expose (or, when no build in the contract writes it, whatever lands its rows)
+  must treat them, and that `fluid verify` checks the landed values. On AWS and GCP only a DuckDB
+  acquisition build applies it, at landing; Snowflake has no such build. It is a note, so
+  `fluid validate --strict` and `fluid ship` still pass; `fluid plan` writes the plan unchanged,
+  and Databricks keeps refusing the declaration.
 
 ### Changed
 
@@ -167,8 +350,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must read `derived_when` too.
 - A non-writable output directory for `fluid profile` now reports `profile_write_failed` (it was
   `directory_not_writable`), for every profile run, with the same message that nothing was written.
+- A `scale`, `shift` or `permute` secret that is unset, empty, too short or not valid UTF-8 text now
+  gets one refusal text (`distortion_secret_missing`), where it had three. A contract names the
+  variable and may be someone else's, so the text no longer tells its author whether the variable
+  is set or how long it is. It still names where the run looked and never the value. A distorted
+  profile makes every check the contract alone decides (a rule on the contributor key, a family, a
+  rule the plan cannot apply) before it reads a secret, so those refusals read the same whether
+  the secret is unset, empty, short or usable.
 
 ### Fixed
+
+- **`fluid mcp output-port serve` masks the expose id and any URL password or credential in every
+  refusal it prints.** The row-filter, tool, jurisdiction and certificate refusals, and the HTTP
+  start-up refusal, printed an expose id as the contract writes it; they now print it masked, as
+  the consumer-clearance refusal already did.
+- **A schema version forge bundles is always validated against the bundled copy.** A copy of the
+  same version downloaded earlier, by an older install, another tool or a test, sits in
+  `~/.fluid/schema_cache` for a day and was served instead of the bundled one, so a rule the
+  bundled schema allows (`strategy: scale`, for one) was refused by `fluid plan`, and
+  `fluid validate --show-schema` printed the downloaded schema. The lookup order is now the bundled schemas, then
+  the cache, then a fetch; the cache and the network serve only versions forge does not bundle.
+- **`fluid apply` on the local provider checks the masked columns of every expose it writes.** The
+  local provider writes an expose as its data holds it: a SQL build's output (`pattern:
+  embedded-logic` with `engine: sql` or `duckdb`, or a multi-stage build) as the SQL returns it, and
+  an input table copied to an expose that has its name as the table has it. Its
+  `policy.privacy.masking` is met only when the data already has the shape the strategy produces.
+  The apply now writes each such file, at the path the plan writes it (not one derived from the
+  binding), to the sibling file DuckDB's own overwrite uses, and checks each masked column against
+  the shape its strategy produces (`hash` and `tokenize` hexadecimal, `encrypt` the `aesgcm:v1:`
+  form, `mask` the starred form: the shape `fluid verify` checks). It puts the masked files in place
+  only when every non-null value of every one of them has its shape. Otherwise it puts none of them
+  in place, writes no preview of one, leaves every target as it was, and refuses with
+  `local_masking_unapplied`, naming the expose, the column, the strategy and a count, never a
+  value. A preview is taken from the checked file. The check reads the shape of the values and
+  cannot tell how they were made. `LocalProvider.apply`, called with a contract as the plan or with
+  planned actions, checks the same files. An expose with masking writes only the columns its schema
+  declares: a file with another column (`SELECT ..., *`, or `email AS contact`) is refused the same
+  way, naming the expose and the columns. `scale`, `shift`, `permute` and `k_anonymity` leave no
+  value shape to check, so `fluid validate`, `fluid plan` and `fluid apply` refuse them on such an
+  expose; any other strategy is a note in `fluid validate` (which `--strict` does not count) and
+  `fluid plan` that says what the apply will check. An acquisition build on DuckDB, which masks at
+  landing, `--mode amend-and-build` and exposes on another platform are unchanged.
+- **`fluid validate --format json` gives masking and perturbation findings their own `fix`.** The
+  local masking findings, the checks of `scale`, `shift` and `permute` rules, and the perturbation
+  refusals each carried the privacy block's advice about `maxRho` and the columns the block lists.
+  Each now says what to change for that finding; the privacy block's own check keeps its advice.
+
+- **The masking refusals of the SQL landing paths are worded as one.** `MaskingNotAppliedError`
+  keeps its code and its meaning, and its fix names what works for that path: an acquisition build
+  on DuckDB, the default `fluid apply`, which checks the masked columns of what it writes, or
+  removing the rule.
 
 - **`fluid verify` names every masking rule it cannot check.** With a `permute` rule next to a `scale`
   or `shift` rule, the console printed a pass for the `permute` column and nothing for the other
@@ -462,6 +693,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **A masked column the local provider writes must already have its strategy's shape.** An expose
+  on the local provider whose `policy.privacy.masking` names a column that the SQL build, or the
+  input table copied to the expose, returns as it is, is now refused by `fluid apply` before any
+  masked file is put in place. Treat the column in the build's SQL in the form the strategy
+  documents (for `hash`, the salted form that strategy describes; the apply checks only that every
+  value has the shape of a hash), or land the expose with an acquisition build on DuckDB, which
+  masks at landing (`fluid apply --mode amend-and-build`), or remove the rule. A rule with no value
+  shape (`scale`, `shift`, `permute`, `k_anonymity`) on such an expose is refused by `fluid
+  validate` and `fluid plan` too.
 - **State kept before environments had a location asks which environment owns it, once.** When a
   run with `--env` finds its own location empty and this provider's resources at the old,
   environment-less location (the key without the environment, the shared
@@ -552,6 +792,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **`fluid validate --strict` can newly fail for a 0.7.7 contract that offers a distorted tier.**
+  A contract with a `scale`, `shift` or `permute` masking rule on an expose that holds a sensitive
+  column no rule moves in every row now draws a warning naming the expose and the unmoved columns,
+  with or without a `consumers` block, and `--strict` turns a warning into a failure. Add a rule
+  for each unmoved column, or serve that expose at a coarse tier only. A consumer entry that holds
+  a key the schema does not know, or an `audience` or `clearance` that is null or not spelled in
+  lower case, is now refused when it is named by `--consumer`.
 - **Install `flux-stats` 0.16 or later with forge.** The `[profile]` extra now asks for
   `flux-stats[yaml]>=0.16,<1` (it was `>=0.15,<1`): `fluid profile --tier` writes profile format
   1-7-0, which flux-stats 0.16 holds. Upgrade both together with
@@ -1344,7 +1591,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rule under the name `contract-privacy`.
   - A sensitive column is taken out of the contract the output-checked profile is planned from,
     so no statistic, relationship, fact, consumer query, history or table released whole reads
-    it; the report names the columns the block leaves out, an ask that reads one is not measured,
+    it (a contributor key column read only for the key is never published; one the profile reads
+    anyway is profiled as without a key); the
+    report names the columns the block leaves out, an ask that reads one is not measured,
     and a fidelity block (`--bundle`) that names one is refused naming the block. An expose whose
     every column is sensitive is refused (`profile_policy_withholds_every_column`). A column the
     contract ties to a sensitive one is withheld with it, and named: the other side of a

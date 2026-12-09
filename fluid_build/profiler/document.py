@@ -37,6 +37,7 @@ import unicodedata
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from fluid_build.profiler import holding
 from fluid_build.profiler.disclosure import MAX_COUNT, DisclosureRule
 
 __all__ = [
@@ -296,6 +297,10 @@ def build_document(
         "disclosureRules": {rule.name: rule.to_document()},
         "tables": {expose_id: dict(table) for expose_id, table in tables.items()},
     }
+    held = holding.rule_name(rule.name)
+    if _names_rule([built["tables"], relationships], held):
+        # a statistic checked by contributor: the same fields, applied to each contributor
+        built["disclosureRules"][held] = rule.to_document()
     if references:
         built["references"] = {expose_id: dict(each) for expose_id, each in references.items()}
         for each in references.values():
@@ -309,6 +314,17 @@ def build_document(
     if confidentiality is not None:
         built["confidentiality"] = dict(confidentiality)
     return built
+
+
+def _names_rule(node: Any, name: str) -> bool:
+    """Whether any ``disclosure`` field under *node* names the rule *name*."""
+    if isinstance(node, Mapping):
+        if node.get("disclosure") == name:
+            return True
+        return any(_names_rule(each, name) for each in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_names_rule(each, name) for each in node)
+    return False
 
 
 def _check(value: Any, where: List[str]) -> None:

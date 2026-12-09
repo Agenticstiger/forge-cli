@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.api.changelog_types import Change, ChangelogReport
+from fluid_build.policy._common import mapping_at
 
 VERSION = "1.0"
 
@@ -288,8 +289,7 @@ def _exposes_by_id(contract: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
 
 
 def _binding(expose: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
-    binding = expose.get("binding") if isinstance(expose, Mapping) else None
-    return binding if isinstance(binding, Mapping) else {}
+    return mapping_at(expose, "binding")
 
 
 def _location(binding: Mapping[str, Any]) -> Mapping[str, Any]:

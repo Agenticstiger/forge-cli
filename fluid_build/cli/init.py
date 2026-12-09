@@ -830,6 +830,9 @@ FLUID_GITIGNORE_BLOCK = """\
 **/.fluid/debezium/
 **/.fluid/meltano/
 
+# Inside-only review files that sit beside a profile: for the owner alone (never commit)
+*.inside-review.json
+
 # Build outputs (never commit)
 runtime/
 

@@ -615,6 +615,16 @@ def _warning_names_the_fix(lines: int) -> _Registered:
     )
 
 
+_MASKING_NOTED = "validate notes and plan prints masking that no build applies on a cloud expose"
+_MASKING_NOTE = (
+    "exposes[bitcoin_prices_enhanced]: gcp does not apply the declared policy.privacy.masking "
+    "(ingestion_metadata, last_updated). The build that writes this expose must treat these "
+    "columns; fluid verify checks the landed values. An acquisition build on DuckDB applies it "
+    "at landing."
+)
+_PLAN_BANNER = "\n" + "=" * 60 + "\nFLUID Execution Plan\n"
+
+
 _DBT_PROJECT_BOUND = "fluid plan binds each dbt build's project files (planDigest covers them)"
 _UNBOUND_WHY = (
     "no dbt_project.yml for repository '{repo}', or it resolves outside the contract's "
@@ -673,6 +683,18 @@ _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
         for name, regs in _DBT_UNBOUND_PLANS.items()
         for output, reg in regs.items()
     },
+    # ── a GCP expose that declares masking its python build does not apply: noted (2) ──
+    ("examples/bitcoin-price-api-declarative-part-c/contract.fluid.yaml", "validate", "stdout"): (
+        _Registered(
+            _MASKING_NOTED,
+            '  "warnings": [],\n  "validation_time"',
+            f'  "warnings": [],\n  "notes": [\n    {json.dumps(_MASKING_NOTE)}\n  ],\n'
+            '  "validation_time"',
+        ),
+    ),
+    ("examples/bitcoin-price-api-declarative-part-c/contract.fluid.yaml", "plan", "stdout"): (
+        _Registered(_MASKING_NOTED, _PLAN_BANNER, f"\nNote: {_MASKING_NOTE}\n" + _PLAN_BANNER),
+    ),
     # ── odcs.yaml (11) ──
     ("examples/customer360/contract.fluid.yaml", "odcs", "odcs.yaml"): (
         _full_share("completeness", "completeness check on customer_id"),
@@ -1318,6 +1340,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
         r"binds each dbt build's project files",
         "tests/cli/test_plan_dbt_project_binding.py",
         r"^test_the_plan_says_what_it_bound",
+    ),
+    _MASKING_NOTED: (
+        r"`fluid validate` notes, and `fluid plan` prints",
+        "tests/iac/test_cloud_masking_warning.py",
+        r"^test_validate_json_reports_it_under_notes",
     ),
     "fluid docs reads a contract whole, and the output changes": (
         r"fluid docs|`docs`",

@@ -104,6 +104,7 @@ from typing import (
 )
 from urllib.parse import quote
 
+from ...policy._common import mapping_at
 from ...providers._sql_safety import validate_ident, validate_sql_expression_allowlist
 from ..base import UnsupportedBindingError
 from . import databricks_enforce as _enforce
@@ -2057,9 +2058,7 @@ def _semantics(exposure: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _agent_policy(exposure: Mapping[str, Any]) -> Mapping[str, Any]:
-    policy = exposure.get("policy")
-    agent = policy.get("agentPolicy") if isinstance(policy, Mapping) else None
-    return agent if isinstance(agent, Mapping) else {}
+    return mapping_at(exposure, "policy", "agentPolicy")
 
 
 def _labels(raw: Any) -> Dict[str, Any]:

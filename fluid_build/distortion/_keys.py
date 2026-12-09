@@ -190,8 +190,9 @@ def read_key(
 ) -> DistortionKey:
     """The :class:`DistortionKey` of the secret ``source`` names.
 
-    Refuses an unset, empty or short secret (:class:`DistortionSecretMissing`), naming where it
-    looked and never the value. The value is registered for exact-value log redaction.
+    Refuses an unset, empty, short or undecodable secret (:class:`DistortionSecretMissing`) with
+    one text for all four, naming where it looked and never the value. The value is registered for
+    exact-value log redaction.
     """
     if source.keyring is not None:
         if keyring_get is None:
@@ -204,24 +205,23 @@ def read_key(
 
         env = os.environ if environ is None else environ
         text = env.get(source.env_name, "")
+    # One refusal for every way the secret can be unusable. A contract names the variable, and it
+    # may be someone else's contract: a refusal that told an unset variable from an empty one or
+    # a short one would tell its author whether the variable is set and roughly how long it is.
+    refusal = DistortionSecretMissing(
+        f"the distortion secret in {source.describe()} is unset, empty or shorter than the "
+        f"{MIN_SECRET_BYTES} bytes required. Set it where the run reads it "
+        f"({_GENERATE_HINT} makes one); it never goes in the contract."
+    )
     if not text:
-        raise DistortionSecretMissing(
-            f"the distortion secret in {source.describe()} is unset or empty. Set it where the "
-            f"run reads it ({_GENERATE_HINT} makes one); it never goes in the contract."
-        )
+        raise refusal
     try:
         secret = text.encode("utf-8")
     except UnicodeError:
         # The error would carry the whole value in its arguments: drop it.
-        raise DistortionSecretMissing(
-            f"the distortion secret in {source.describe()} is not valid UTF-8 text "
-            f"({_GENERATE_HINT} makes one)."
-        ) from None
+        raise refusal from None
     if len(secret) < MIN_SECRET_BYTES:
-        raise DistortionSecretMissing(
-            f"the distortion secret in {source.describe()} is shorter than the "
-            f"{MIN_SECRET_BYTES} bytes required ({_GENERATE_HINT} makes one)."
-        )
+        raise refusal
     from fluid_build.observability.secret_redactor import register_secret
 
     register_secret(text, credential_key=True)

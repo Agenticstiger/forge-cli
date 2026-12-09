@@ -26,6 +26,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from ._one_consumer import OneConsumer
+
 COMMAND = "profile"
 
 _DESCRIPTION = """\
@@ -419,6 +421,27 @@ _DEFAULT_FRACTIONAL_BITS = 16
 _MAX_FRACTIONAL_BITS = 128
 
 
+_CONSUMER_HELP = (
+    "serve the profile to this consumer of the contract's consumers: a consumer that "
+    "states an audience or a clearance is served only the exposes it lists, at a tier "
+    "its clearance allows. At full, or at a distorted tier that leaves a sensitive "
+    "column unmoved, the clearance must cover the higher of the table's classification "
+    "and its most sensitive column. A tier that lowers a table (coarse always; "
+    "distorted alone only when it moves every sensitive column) serves it one level "
+    "below that: a restricted column as confidential, a confidential one as internal. "
+    "A column with no stated sensitivity that is derived from a sensitive column of "
+    "another table counts at that level and is never lowered. An external consumer is "
+    "served no sensitive column at full or left unmoved, and no tier of a table that "
+    "is restricted or holds a restricted column. The check is made before any "
+    "record is read and before anything is written. Without --tier the profile is at "
+    "full. A private release counts as full. A consumer that states neither field is "
+    "served as without --consumer; a name the contract does not list, a consumers "
+    "block that is malformed, and an entry that is not stated as the schema states it "
+    "are refused. One consumer per run. The name is the operator's assertion of who is "
+    "served: nothing proves it"
+)
+
+
 def _add_tier_options(p: argparse.ArgumentParser) -> None:
     """The options that release the profile at a tier: ``--tier`` and ``--review-out``."""
     p.add_argument(
@@ -437,8 +460,9 @@ def _add_tier_options(p: argparse.ArgumentParser) -> None:
             "rules, whose secret is read from the environment, and the profile measures the "
             "moved records; each statistic of a scaled column states how far it lies from the "
             "measured one, in a band), or coarse,distorted (both: the limits hold the "
-            "distorted values). A distorted profile also writes an inside-only review file "
-            "beside it, which is never to be shared (--review-out). A --request of format 1-5-0 "
+            "distorted values). A coarse or distorted profile also writes an inside-only review "
+            "file beside it, and a full one when --review-out is given: how far each released "
+            "figure lies from the measured one, never to be shared (--review-out). A --request of format 1-5-0 "
             "may name a tier, limits and transforms: the profile is then released at the "
             "stricter of the request and --tier (a --tier weaker than the request is refused "
             "before any record is read). Without --tier, and with a request that names none, "
@@ -447,15 +471,22 @@ def _add_tier_options(p: argparse.ArgumentParser) -> None:
         ),
     )
     p.add_argument(
+        "--consumer",
+        metavar="NAME",
+        action=OneConsumer,
+        help=_CONSUMER_HELP,
+    )
+    p.add_argument(
         "--review-out",
         metavar="PATH",
         help=(
-            "where a distorted profile writes its inside-only review file (default: "
-            "<the profile's name without .json>.inside-review.json beside it): how far each "
-            "figure of a scaled column lies from the measured one, for the owner alone. The name "
-            "must end with .inside-review.json, which anything that packs or ships files refuses. "
-            "Owner-only file mode. Needs a --tier that names distorted (or a request that asks "
-            "for a transform), and not the private release's flags"
+            "where the inside-only review file is written (default for a coarse or a distorted "
+            "profile: <the profile's name without .json>.inside-review.json beside it; a full "
+            "profile writes one only when this is given): how far each statistic of a sensitive "
+            "column that the profile releases lies from the measured one, for the owner alone. "
+            "The name must end with .inside-review.json, which anything that packs or ships "
+            "files refuses. Owner-only file mode. Needs a --tier (or a request that names a "
+            "tier), and not the private release's flags"
         ),
     )
 
@@ -529,15 +560,15 @@ def _refuse_before_reading(args: argparse.Namespace) -> None:
 
 
 def _refuse_tier(args: argparse.Namespace) -> None:
-    """Refuse a review file without a distorted tier, and a tier beside a private release."""
+    """Refuse a review file without a tier, and a tier beside a private release."""
     from fluid_build.cli import _profile_release
 
     tier = getattr(args, "tier", None)
     if getattr(args, "review_out", None) is not None and _profile_release.wanted(args):
         raise _refusal(
             "profile_review_with_release",
-            "--review-out is where a distorted profile writes its inside-only review file, and "
-            "the private release's flags write no such file",
+            "--review-out is where a profile released at a tier writes its inside-only review "
+            "file, and the private release's flags write no such file",
             {
                 "read": "nothing: no record was read",
                 "next": "leave out --review-out, or the private release's flags",
@@ -545,10 +576,10 @@ def _refuse_tier(args: argparse.Namespace) -> None:
         )
     if (
         getattr(args, "review_out", None) is not None
-        and getattr(args, "request", None) is None  # a request may ask for transforms
-        and (tier is None or "distorted" not in tier)
+        and getattr(args, "request", None) is None  # a request may name a tier
+        and tier is None
     ):
-        raise _refuse_review_without_distorted()
+        raise _refuse_review_without_tier()
     if tier is None:
         return
     if _profile_release.wanted(args):
@@ -564,16 +595,98 @@ def _refuse_tier(args: argparse.Namespace) -> None:
         )
 
 
-def _refuse_review_without_distorted() -> Any:
+def _tier_names(tier: Optional[Tuple[str, ...]]) -> str:
+    return ",".join(tier) if tier else "full"
+
+
+def _consumer_next(decision: Any) -> str:
+    event = decision.event
+    if event == "consumer_expose_not_declared":
+        return "profile an expose the consumer lists in its exposeIds, or add it in the contract"
+    if event == "consumer_restricted_never_leaves":
+        return (
+            "no tier of a restricted table, or of one that holds a restricted column, leaves the "
+            "organisation: only data drawn from "
+            "declared assumptions may go to an external consumer"
+        )
+    if event in ("consumer_expose_unknown", "consumer_expose_ambiguous", "consumer_no_expose"):
+        return "profile an expose the contract holds once, by its exposeId"
+    if decision.allowed_tiers:
+        return "give --tier " + " or --tier ".join(decision.allowed_tiers)
+    return (
+        "no tier serves this consumer these exposes: change the consumer's clearance in the "
+        "contract, or leave --consumer out"
+    )
+
+
+def _refuse_consumer(
+    args: argparse.Namespace,
+    contract: Any,
+    expose_ids: Sequence[str],
+    release: Any,
+) -> Any:
+    """Refuse, before any record is read, a ``--consumer`` the tier or the exposes are above.
+
+    The tier is the release's (the stricter of ``--tier`` and the profile request), full when there is
+    none, and a private release counts as full. Returns the consumer when it states an audience
+    or a clearance, else ``None`` (nothing to report, nothing changes).
+    """
+    name = getattr(args, "consumer", None)
+    if name is None:
+        return None
+    from fluid_build.policy import clearance
+
+    tier = release.tiers if release is not None else None
+    try:
+        who = clearance.consumer(contract, name)
+        decision = clearance.decide(contract, who, list(expose_ids), tier)
+    except clearance.ClearanceError as exc:
+        event = exc.event if exc.event.startswith("profile_") else f"profile_{exc.event}"
+        raise _refusal(
+            event,
+            str(exc),
+            {
+                "read": "nothing: no record was read",
+                "next": "name a consumer the contract's consumers list once, stated well",
+            },
+        ) from None
+    if not decision.allowed:
+        raise _refusal(
+            f"profile_{decision.event}",
+            f"{decision.reason}, and the profile is asked at tier {_tier_names(tier)}",
+            {"read": "nothing: no record was read", "next": _consumer_next(decision)},
+        )
+    return who if clearance.declares_clearance(who) else None
+
+
+def _held_tier(result: Any, release: Any) -> str:
+    """The tier the written profile holds: its own ``confidentiality.tier``, which names
+    ``distorted`` when a full release perturbed a sum, else the release's, else full."""
+    block = (getattr(result, "document", None) or {}).get("confidentiality")
+    held = block.get("tier") if isinstance(block, dict) else None
+    if isinstance(held, list) and held and all(isinstance(each, str) for each in held):
+        return _tier_names(tuple(held))
+    return _tier_names(release.tiers if release is not None else None)
+
+
+def _report_consumer(say: Any, who: Any, release: Any, result: Any = None) -> None:
+    say(
+        f"Served to the consumer {who.name} ({who.audience or 'internal'}"
+        + (f", cleared {who.clearance}" if who.clearance else "")
+        + f") at tier {_held_tier(result, release)}.",
+        soft_wrap=True,
+    )
+
+
+def _refuse_review_without_tier() -> Any:
     return _refusal(
-        "profile_review_needs_distorted",
-        "--review-out is where a distorted profile writes its inside-only review file, "
-        "and the profile is not distorted: --tier does not name distorted"
-        " and a request asks for no transform",
+        "profile_review_needs_tier",
+        "--review-out is where a profile released at a tier writes its inside-only review "
+        "file, and the profile has no tier: no --tier is given and a request names none",
         {
             "read": "nothing: no record was read",
-            "next": "give --tier distorted or --tier coarse,distorted, name transforms in the "
-            "request, or leave --review-out out",
+            "next": "give --tier (full, coarse, distorted or coarse,distorted), name a tier in "
+            "the request, or leave --review-out out",
         },
     )
 
@@ -715,6 +828,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         else:
             exposes = _expose_sources(contract, args.expose_id, args.source, args.table)
         release = _release(getattr(args, "tier", None), asked)
+        who = _refuse_consumer(args, contract, [each.expose_id for each in exposes], release)
         out = _out_path(
             args.out, _document_name(contract, exposes), [each.source for each in exposes]
         )
@@ -741,6 +855,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             timings=timings,
             strict=getattr(args, "strict", False),
             release=release,
+            review=review_out is not None,
         )
         write_started = time.perf_counter()
         _write_profile(out, review_out, result)
@@ -764,6 +879,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         request=None if asked is None else (Path(str(request_file)).name, digest_matched),
         privacy=privacy._replace(exposes=tuple(each.expose_id for each in exposes)),
     )
+    if who is not None:
+        _report_consumer(cprint_literal, who, release, result)
     _report_review(cprint_literal, review_out)
     _report_timings(cprint_literal, result, timings)
     return 0
@@ -897,18 +1014,22 @@ def _review_path(
     given_sources: Sequence[str],
     release: Any = None,
 ) -> Optional[Path]:
-    """Where the inside-only review file of a distorted profile goes, or ``None``.
+    """Where the inside-only review file of a profile released at a tier goes, or ``None``.
 
     ``--review-out``, else beside the profile as ``<its name without .json>.inside-review.json``.
-    Checked as ``--out`` is, before any record is read, and never the profile's own file.
+    A coarse or a distorted profile has one by default; a full profile only with ``--review-out``,
+    and a profile with no tier never (``--review-out`` is then refused). Checked as ``--out`` is,
+    before any record is read, and never the profile's own file.
     """
     from fluid_build.profiler.runner import ProfileError
     from fluid_build.util.inside_only import INSIDE_ONLY_SUFFIX
 
     given = getattr(args, "review_out", None)
-    if release is None or not release.distorted:
+    if release is None:
         if given is not None:
-            raise _refuse_review_without_distorted()
+            raise _refuse_review_without_tier()
+        return None
+    if given is None and not (release.coarse or release.distorted):
         return None
     name = out.name[: -len(".json")] if out.name.endswith(".json") else out.name
     target = Path(given) if given else out.with_name(f"{name}{INSIDE_ONLY_SUFFIX}")
@@ -924,10 +1045,12 @@ def _review_path(
             raise _review_is_the_profile()
         _refuse_a_source(unresolved, given_sources)
         _check_path_as_written(target, unresolved)
+        _refuse_unwritable_review(unresolved)
     except OSError as exc:
         raise ProfileError(
             "profile_review_unusable",
             f"{unresolved} cannot be used: {exc.strerror or type(exc).__name__}",
+            _NO_RECORD_READ,
         ) from None
     if not unresolved.name.lower().endswith(INSIDE_ONLY_SUFFIX):
         raise ProfileError(
@@ -937,6 +1060,37 @@ def _review_path(
             {"next": f"name it <something>{INSIDE_ONLY_SUFFIX} with --review-out"},
         )
     return unresolved
+
+
+_NO_RECORD_READ = {"read": "nothing: no record was read"}
+
+
+def _refuse_unwritable_review(target: Path) -> None:
+    """Refuse a review target that exists and is no regular file, or whose folder cannot be written.
+
+    Checked before any record is read, so a review that cannot be written is found while nothing
+    has been read and nothing written.
+    """
+    import os
+
+    from fluid_build.profiler.runner import ProfileError
+
+    if target.exists() and not target.is_file():
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{target} exists and is not a regular file, so the review cannot be written there",
+            {**_NO_RECORD_READ, "next": "remove it, or name another file with --review-out"},
+        )
+    folder = target.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    if not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise ProfileError(
+            "profile_review_unusable",
+            f"{folder} is not a folder this process can write to, so the review cannot be "
+            "written there",
+            {**_NO_RECORD_READ, "next": "name a file in a writable folder with --review-out"},
+        )
 
 
 def _check_path_as_written(target: Path, unresolved: Path) -> None:
@@ -983,10 +1137,10 @@ def _folded(path: str) -> str:
 
 def _write_review(path: Path, result: Any) -> None:
     """Write the owner-only review file: owner-only mode, atomically, never through a link."""
-    from fluid_build.profiler import distorted
+    from fluid_build.profiler import review
 
     assert result.distances is not None
-    _write(path, distorted.review(result.digest, result.distances))
+    _write(path, review.build(result.digest, result.distances.by_at))
 
 
 def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:
@@ -1391,11 +1545,11 @@ def _write(out: Path, data: bytes) -> None:
 #: What each withheld code means in the summary (PROFILE-SPEC §3's paraphrase).
 _CODE_MEANING = {
     "A": "small count",
-    "C": "a sum over at most two values",
+    "C": "a sum over at most two values, or a negative contributor total",
     "D": "secondary suppression",
     "M": "concentration",
-    "O": "dominated by one record",
-    "T": "dominated by two records",
+    "O": "dominated by one record, or by one contributor under a key",
+    "T": "dominated by two records, or by two contributors under a key",
 }
 
 

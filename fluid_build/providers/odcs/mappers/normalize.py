@@ -39,6 +39,8 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
+from fluid_build.policy._common import mapping_at
+
 from .base import PASSTHROUGH_KEY
 from .servers import databricks_catalog_to_location
 from .types import (
@@ -758,9 +760,7 @@ def _normalize_field(
 
 def _bucket(fluid: Mapping[str, Any]) -> Mapping[str, Any]:
     """``fluid``'s ``extensions.odcs`` mapping itself, or ``{}``."""
-    extensions = fluid.get(EXTENSIONS_KEY)
-    bucket = extensions.get(EXTENSION_NAMESPACE) if isinstance(extensions, Mapping) else None
-    return bucket if isinstance(bucket, Mapping) else {}
+    return mapping_at(fluid, EXTENSIONS_KEY, EXTENSION_NAMESPACE)
 
 
 def _pop_recorded_version(work: Dict[str, Any]) -> Any:

@@ -59,3 +59,29 @@ def test_sovereignty_validator_survives(contract):
     }
     # Must not raise; the JSON-schema pass reports the malformed shape.
     SovereigntyValidator().validate(payload)
+
+
+@pytest.mark.parametrize(
+    "node",
+    [None, 7, "text", ["a"], {}, {"a": None}, {"a": 7}, {"a": ["b"]}, {"a": {"b": 1}}],
+)
+def test_the_guarded_accessors_find_a_block_or_nothing(node):
+    from fluid_build.policy._common import list_at, mapping_at
+
+    found = mapping_at(node, "a", "b")
+    assert isinstance(found, dict) and found == {}
+    assert list_at(node, "a", "b") == []
+
+
+def test_the_guarded_accessors_walk_a_contract():
+    from fluid_build.policy._common import list_at, mapping_at
+
+    expose = {
+        "policy": {"privacy": {"contributorKey": ["id"]}},
+        "contract": {"schema": [{"name": "id"}]},
+    }
+    assert mapping_at(expose, "policy", "privacy") == {"contributorKey": ["id"]}
+    assert list_at(expose, "contract", "schema") == [{"name": "id"}]
+    assert mapping_at(expose) is expose
+    assert mapping_at(expose, "contract", "schema") == {}
+    assert list_at(expose, "policy", "privacy") == []

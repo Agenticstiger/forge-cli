@@ -56,6 +56,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from fluid_build._dataset_names import location_parts
+
 # Reuse the canonical SSRF post-DNS-resolution gates (RFC1918,
 # link-local 169.254.0.0/16 for AWS/GCP metadata, loopback, reserved;
 # the broad gate fails closed on DNS errors).
@@ -620,11 +622,7 @@ def _expose_dataset(expose: Any) -> Optional[Any]:
     binding = expose.get("binding") or {}
     location = binding.get("location") or {}
     namespace = str(binding.get("platform") or "fluid")
-    parts = [
-        location.get("database") or location.get("project") or location.get("catalog"),
-        location.get("schema") or location.get("dataset"),
-        location.get("table") or location.get("view") or location.get("topic"),
-    ]
+    parts = location_parts(location)
     dotted = ".".join(str(p) for p in parts if p)
     name = dotted or str(location.get("path") or expose.get("exposeId") or expose.get("id") or "")
     if not name:

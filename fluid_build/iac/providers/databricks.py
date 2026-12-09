@@ -208,6 +208,8 @@ from ..access import normalize_access_grants
 from ..base import UnsupportedBindingError
 from ..governance_labels import governance_labels
 from ..importer import ImportBlock
+from ..masking_gate import describe_writer as _describe_writer
+from ..masking_gate import masking_unapplied_reason
 from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..principals import (
     _ENV_TEMPLATE_RE,
@@ -593,35 +595,6 @@ def _packaging_refusal(where: str) -> UnsupportedBindingError:
         f"{where} declares a packaging block, which the Databricks emitter does not map yet: "
         "it always references an existing catalog and owns the schema.",
         "Remove the packaging block; shared catalogs are referenced without one.",
-    )
-
-
-def _describe_writer(build: Mapping[str, Any]) -> str:
-    engine = build.get("engine")
-    parts = [f"engine {engine!r}" if engine else "no engine"]
-    if build.get("pattern"):
-        parts.append(f"pattern {build.get('pattern')!r}")
-    return f"build {build.get('id')!r} ({', '.join(parts)})"
-
-
-def masking_unapplied_reason(exposure: Mapping[str, Any], builds: Any) -> Optional[str]:
-    """Why no mask would be applied to this expose's rows, or ``None`` when one is.
-
-    ``policy.privacy.masking`` is applied by the DuckDB acquisition runner at landing, before
-    the rows leave the machine (``build_runners/_masking.py``), so it holds on a Databricks
-    table only when every build that writes the table is such a build
-    (``is_duckdb_acquisition_build``). A dbt model, another engine, or no build at all writes
-    rows nothing masked.
-    """
-    writers = builds_writing_expose(exposure.get("exposeId"), builds)
-    if not writers:
-        return "no build writes it, so nothing would apply the mask."
-    unmasked = [build for build in writers if not is_duckdb_acquisition_build(build)]
-    if not unmasked:
-        return None
-    return (
-        f"{', '.join(_describe_writer(build) for build in unmasked)} "
-        f"{'writes' if len(unmasked) == 1 else 'write'} it and applies no mask."
     )
 
 

@@ -56,6 +56,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
+from fluid_build.profiler import holding
+
 __all__ = [
     "DATABASE_SCHEMES",
     "FILE_FORMATS",
@@ -113,6 +115,9 @@ class SourceColumns:
     #: statistics ask for it (a date span, a date pair and a relationship's keys read the same
     #: values). Never part of what a read is.
     decoded: Dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: When the table declares a contributor key: each record's contributor, read from the key
+    #: columns (which are not among ``values`` unless the profile reads them too). Never published.
+    owners: Optional[holding.Owners] = field(default=None, repr=False, compare=False)
 
 
 def _scheme(source: str) -> str:

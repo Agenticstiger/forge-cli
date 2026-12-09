@@ -28,20 +28,6 @@ def workspace(tmp_path, monkeypatch):
     return _gym.workspace(tmp_path / "work", monkeypatch, contract(), rows())
 
 
-@pytest.fixture
-def reads(monkeypatch):
-    """The sources read from: each call of ``read_columns`` is recorded."""
-    found = []
-    real = sources.read_columns
-
-    def counting(*args, **kwargs):
-        found.append(args[0])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(sources, "read_columns", counting)
-    return found
-
-
 _run = _gym.run_profile
 
 
@@ -122,6 +108,46 @@ def test_a_review_out_beside_the_private_releases_flags_is_refused_before_readin
     assert "profile_review_with_release" in _said(capsys)
     assert reads == []
     assert not (workspace / "x.inside-review.json").exists()
+
+
+def test_a_review_target_that_is_a_folder_is_refused_before_reading(workspace, reads, capsys):
+    (workspace / "r.inside-review.json").mkdir()
+    code = _run("--tier", "coarse", "--out", "p.json", "--review-out", "r.inside-review.json")
+    assert code == 1
+    said = _said(capsys)
+    assert "profile_review_unusable" in said and "no record was read" in said
+    assert reads == [] and not (workspace / "p.json").exists()
+
+
+def test_a_default_review_target_that_is_a_folder_is_refused_before_reading(
+    workspace, reads, capsys
+):
+    (workspace / "p.inside-review.json").mkdir()
+    code = _run("--tier", "coarse", "--out", "p.json")
+    assert code == 1
+    said = _said(capsys)
+    assert "profile_review_unusable" in said and "no record was read" in said
+    assert reads == [] and not (workspace / "p.json").exists()
+
+
+def test_a_review_folder_that_cannot_be_written_is_refused_before_reading(workspace, reads, capsys):
+    import os
+    import stat
+
+    if os.geteuid() == 0:
+        pytest.skip("a superuser writes anywhere")
+    shut = workspace / "shut"
+    shut.mkdir()
+    shut.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        args = ("--tier", "coarse", "--out", "p.json", "--review-out", "shut/r.inside-review.json")
+        code = _run(*args)
+        assert code == 1
+    finally:
+        shut.chmod(stat.S_IRWXU)
+    said = _said(capsys)
+    assert "profile_review_unusable" in said and "no record was read" in said
+    assert reads == [] and not (workspace / "p.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -261,20 +287,25 @@ def _renames_failing(monkeypatch, target_name, how):
     monkeypatch.setattr(profile_cmd.os, "replace", replace)
 
 
-def test_a_profile_write_that_fails_says_nothing_was_written_and_keeps_the_pair(
-    workspace, monkeypatch, capsys
-):
+def _no_space_for(monkeypatch, prefix):
+    """Make the write of a temporary file whose name starts with *prefix* fail: no space left."""
     import fluid_build.util.atomic_write as atomic
 
-    profile, review = _pair(workspace)
     real = atomic.atomic_write_bytes
 
     def failing(path, data, **kwargs):
-        if Path(path).name.startswith(".p.json."):
+        if Path(path).name.startswith(prefix):
             raise OSError(28, "No space left on device")
         real(path, data, **kwargs)
 
     monkeypatch.setattr(atomic, "atomic_write_bytes", failing)
+
+
+def test_a_profile_write_that_fails_says_nothing_was_written_and_keeps_the_pair(
+    workspace, monkeypatch, capsys
+):
+    profile, review = _pair(workspace)
+    _no_space_for(monkeypatch, ".p.json.")
     assert _run("--tier", "distorted", "--out", "p.json") == 1
     assert "profile_write_failed" in _said(capsys)
     assert profile.read_bytes() == b"old profile"
@@ -326,4 +357,17 @@ def test_an_interrupt_between_the_two_renames_says_which_file_was_written_and_wh
     assert "nothing" not in said
     assert profile.read_bytes() != b"old profile"
     assert review.read_bytes() == b"old review"
+    assert not list(workspace.glob(".*.pending"))
+
+
+def test_a_review_that_cannot_be_written_says_nothing_was_written(workspace, monkeypatch, capsys):
+    _no_space_for(monkeypatch, ".p.inside-review.json.")
+    code = _run("--tier", "distorted", "--out", "p.json")
+    assert code == 1
+    said = _said(capsys)
+    assert "profile_write_failed" in said
+    assert "written: nothing" in said
+    assert "the profile was written" not in said
+    assert not (workspace / "p.json").exists()
+    assert not (workspace / "p.inside-review.json").exists()
     assert not list(workspace.glob(".*.pending"))

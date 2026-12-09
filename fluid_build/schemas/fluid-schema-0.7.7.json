@@ -370,7 +370,7 @@
     },
     "consumers": {
       "type": "array",
-      "description": "NEW in v0.7.6: Declared downstream consumers of this data product — the business artifacts built on it (dashboards, notebooks, analyses, ML apps). Shape follows dbt exposures so existing dbt exposure definitions map field-for-field. Purely declarative and additive: consumers never affect plan/apply. RESERVED, not yet consumed — no code reads this key today; it is carried verbatim into plan.json and the contract COMMENT so it survives round-trip, and is intended to feed lineage terminal nodes and impact statements ('Affects: Revenue dashboard') in a later release.",
+      "description": "NEW in v0.7.6: Declared downstream consumers of this data product: the business artifacts built on it (dashboards, notebooks, analyses, ML apps). Shape follows dbt exposures so existing dbt exposure definitions map field-for-field. Declarative and additive: consumers never affect plan/apply, and are carried verbatim into plan.json and the contract COMMENT so they survive round-trip. NEW in v0.7.7 (preview): a consumer may state its audience and clearance, which `fluid profile --consumer`, `fluid mcp output-port serve --consumer` and `fluid validate` read to decide what the consumer may be served; every other key stays declarative, and a consumer that states neither is served as before.",
       "items": {
         "$ref": "#/$defs/consumerRef"
       }
@@ -2499,6 +2499,60 @@
                 "type": "string"
               }
             },
+            "sensitiveSums": {
+              "type": "string",
+              "enum": [
+                "suppress",
+                "perturb"
+              ],
+              "default": "suppress",
+              "description": "How a sum of a sensitive number column (one declared confidential or restricted, or in a table classified so) is released when dominance would withhold it. suppress withholds it. perturb releases it with keyed noise instead (cell perturbation), the cells of the grouping that perturbation.groupBy names and their total together; it needs contributorKey and perturbation.groupBy, and a column that cannot be perturbed is withheld as under suppress. Off by default."
+            },
+            "perturbation": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Only with sensitiveSums: perturb. The grouping of a cell perturbation, its noise and the secret that keys it.",
+              "required": [
+                "groupBy"
+              ],
+              "properties": {
+                "groupBy": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "The columns of this expose whose values form the groups of a cell perturbation. Every run forms this grouping from the records, whether or not a grouped mean publishes it, and the released sum of a sensitive column is always the sum of this grouping's released cells. A grouped mean of the column by this one column is written from those cells."
+                },
+                "basePercent": {
+                  "type": "number",
+                  "minimum": 10,
+                  "maximum": 100,
+                  "default": 10,
+                  "description": "The share of the largest contributor every cell moves by at most, in percent. It may widen and never narrow: at least 10."
+                },
+                "secretEnv": {
+                  "type": "string",
+                  "pattern": "^FLUID_DISTORTION_[A-Z0-9_]{1,100}$",
+                  "default": "FLUID_DISTORTION_SECRET",
+                  "description": "The environment variable holding the secret, at least 32 bytes. The name must start with FLUID_DISTORTION_ (for example FLUID_DISTORTION_GYM); any other variable is refused, since the environment also holds the operator's other credentials. Unset, empty or too short, the run is refused, and the refusal does not say which. Not with secretKeyring."
+                },
+                "secretKeyring": {
+                  "type": "string",
+                  "pattern": "^distortion\\.[A-Za-z0-9_.:-]{1,117}$",
+                  "description": "The name of an entry of the fluid-cli OS keyring service that holds the secret. The name must start with distortion. (for example distortion.gym); any other entry is refused, since the service also holds stored credentials. Not with secretEnv."
+                }
+              },
+              "not": {
+                "required": [
+                  "secretEnv",
+                  "secretKeyring"
+                ]
+              }
+            },
             "rowLevelPolicy": {
               "type": "object",
               "additionalProperties": false,
@@ -2528,7 +2582,43 @@
               "$ref": "#/$defs/labels",
               "description": "Privacy policy labels."
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "perturbation"
+                ]
+              },
+              "then": {
+                "required": [
+                  "sensitiveSums"
+                ],
+                "properties": {
+                  "sensitiveSums": {
+                    "const": "perturb"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "sensitiveSums"
+                ],
+                "properties": {
+                  "sensitiveSums": {
+                    "const": "perturb"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "perturbation"
+                ]
+              }
+            }
+          ]
         },
         "classification": {
           "type": "string",
@@ -8816,7 +8906,25 @@
           "items": {
             "$ref": "#/$defs/identifier"
           },
-          "description": "Which output ports this consumer reads. Absent = all exposes."
+          "description": "Which output ports this consumer reads. Absent = all exposes. When the consumer states an audience or a clearance, it is served these exposes only."
+        },
+        "audience": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "NEW in v0.7.7 (preview): Who the consumer is relative to the organisation that owns the data. An external consumer is never served a sensitive column at full fidelity or left unmoved by a distorted tier, nor any tier of a Restricted expose. Absent = internal."
+        },
+        "clearance": {
+          "type": "string",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "description": "NEW in v0.7.7 (preview): The highest classification the consumer is cleared to read (lower case, as metadata.classification spells them). An expose above it is refused at full fidelity; a coarse tier serves a Confidential expose as Internal and a Restricted one as Confidential, and a distorted tier alone does so only when the masking rules (scale, shift, permute) move every sensitive column of it. Absent = no limit from clearance."
         }
       }
     },

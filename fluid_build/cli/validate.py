@@ -1201,6 +1201,42 @@ def _run_contract_rules(
             )
             validation_result.is_valid = False
 
+        # --- policy.privacy.masking on what the local provider writes ------
+        # A rule the apply cannot check is an error; one it checks against the written
+        # data is a note (the contract is right as written when its SQL treats the column).
+        try:
+            from fluid_build.iac.iceberg_validation import local_masking_findings
+            from fluid_build.providers.local.planner import (
+                LOCAL_MASKING_ERROR_FIX,
+                LOCAL_MASKING_NOTE_FIX,
+            )
+
+            mask_errors, mask_notes = local_masking_findings(contract)
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_privacy",
+                mask_errors,
+                anchor="exposes",
+                fix=LOCAL_MASKING_ERROR_FIX,
+            )
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_privacy",
+                notes=mask_notes,
+                anchor="exposes",
+                fix=LOCAL_MASKING_NOTE_FIX,
+            )
+        except Exception as exc:  # noqa: BLE001 (reported, never swallowed)
+            validation_result.add_error(
+                f"Local masking check could not run ({type(exc).__name__}: {exc}); "
+                "the contract was NOT checked for masking the local apply cannot check",
+                event="contract_check_failed",
+                pointer="",
+            )
+            validation_result.is_valid = False
+
         # --- GCP binding checks (anti-no-op gate) ---------------------------
         # The GCP IaC emitter resolves each expose to a BigQuery / GCS /
         # Pub-Sub / Iceberg target and emits nothing when it cannot. Surface
@@ -1242,6 +1278,27 @@ def _run_contract_rules(
         except Exception as exc:  # pragma: no cover — defensive
             if args.verbose:
                 info(logger, f"Governance binding check skipped: {exc}")
+
+        # --- Masking no build applies: a note, never a warning ---------------
+        # AWS, GCP and Snowflake accept `policy.privacy.masking`; only a DuckDB acquisition
+        # build applies it. The contract is right as written, so a note: `--strict`, which
+        # `fluid ship` passes, does not fail on it.
+        try:
+            from fluid_build._validation_issues import anchor as _anchor
+            from fluid_build._validation_issues import message_pointer
+            from fluid_build.iac.masking_gate import masking_findings
+
+            default = _anchor(contract, "exposes")
+            for note, fix in masking_findings(contract):
+                validation_result.add_note(
+                    note,
+                    event="contract_governance",
+                    pointer=message_pointer(note, contract, default),
+                    fix=fix,
+                )
+        except Exception as exc:  # pragma: no cover - defensive
+            if args.verbose:
+                info(logger, f"Masking note skipped: {exc}")
 
         _check_glue_layout(validation_result, contract, args, logger)
 
@@ -1399,9 +1456,11 @@ def _run_contract_rules(
         _distortion_threat_check(validation_result, contract)
         _distortion_levels_check(validation_result, contract)
         _distortion_rule_check(validation_result, contract)
+        _perturbation_twin_check(validation_result, contract)
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
+        _consumer_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
@@ -1489,6 +1548,8 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
             warnings,
             [],
             anchor="exposes",
+            fix="Name the family in params.family, so the rule keeps its parameters when the "
+            "contract is edited.",
         )
 
 
@@ -1519,7 +1580,15 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
             )
     if notes:
         _add_findings(
-            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            [],
+            [],
+            notes,
+            anchor="exposes",
+            fix="Set a contributorKey and a wider band on scale and shift rules, or use another "
+            "strategy for a column that analysis of the released data could expose.",
         )
 
 
@@ -1561,7 +1630,14 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
                 )
     if notes:
         _add_findings(
-            validation_result, contract, "contract_privacy", [], [], notes, anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            [],
+            [],
+            notes,
+            anchor="exposes",
+            fix="Declare at least three levels for the column, or use another strategy for it.",
         )
 
 
@@ -1602,7 +1678,58 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
                 errors.append(str(exc))
     if errors:
         _add_findings(
-            validation_result, contract, "contract_privacy", errors, [], [], anchor="exposes"
+            validation_result,
+            contract,
+            "contract_privacy",
+            errors,
+            [],
+            [],
+            anchor="exposes",
+            fix="Change the rule's params to what the message names (the band, a bound, the "
+            "family or the secret source).",
+        )
+
+
+def _perturbation_twin_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
+    """Errors for an opt in to ``sensitiveSums: perturb`` that a run would refuse, and for twins.
+
+    If an expose opts in, or holds a ``perturbation`` block without the opt in (which a run
+    refuses), each refusal the profile makes from the contract alone is reported:
+    no ``contributorKey``, a ``groupBy`` that names no declared scalar column, a sensitive column
+    that a scale, shift or permute rule also moves, a sensitive number whose type states no scale
+    (or one above the most or the precision), an invalid ``basePercent`` or secret source. An
+    expose that cannot be read as an opt in is named, not skipped. The rule is then held column
+    by column: for each sensitive number column it perturbs, every other expose over the same
+    binding that declares that column must opt in with the same treatment of it (grouping,
+    contributor key, secret, base share, the column's scale and the sensitive columns that are
+    not numbers), or it would write the exact sum beside the perturbed one, from whichever run
+    or extract. An expose that does not declare the column is not held to it. A message names
+    the exposes and the column, no value and no place. Nothing is read, no secret is looked up,
+    and the profiler is imported only when an expose opts in.
+    """
+    from fluid_build._privacy_opt_in import any_perturbation_setting
+
+    if not any_perturbation_setting(contract):
+        return
+    from fluid_build.profiler import perturbed
+
+    messages = [message for _, message in perturbed.contract_refusals(contract)]
+    try:
+        perturbed.check_contract(contract)
+    except perturbed.PerturbationRefused as exc:
+        messages.append(str(exc))
+    if messages:
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_privacy",
+            list(dict.fromkeys(messages)),
+            [],
+            [],
+            anchor="exposes",
+            fix="Change the setting the message names (contributorKey, groupBy, basePercent, "
+            "the secret source, or the column's type and scale), or give every expose over the "
+            "same binding that declares the column the same treatment.",
         )
 
 
@@ -1674,37 +1801,473 @@ def _composition_check(
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
-    """The data-rules lint (:mod:`fluid_build.data_rules`): errors and notes.
+    """The data-rules lint (:mod:`fluid_build.data_rules`): errors, warnings and notes.
 
     Invariants, identifier formats, placeholders and shared attributes, with their
     FLUID SQL/1 texts parsed and type-checked against the exposes they are written
     for. Nothing below 0.7.7, where the schema refuses the fields. Fails closed: a
     crash is an error, so a contract is never passed with the check switched off.
     """
-    try:
+
+    def produce() -> Sequence[Any]:
         from fluid_build.data_rules import lint_contract
 
-        findings = lint_contract(contract)
-    except Exception as exc:  # noqa: BLE001 — reported, never swallowed
+        return lint_contract(contract)
+
+    _report_findings(
+        validation_result,
+        "Data-rules",
+        "invariants, identifier formats, placeholders and shared attributes",
+        produce,
+    )
+
+
+def _report_findings(
+    validation_result: ValidationResult,
+    name: str,
+    unchecked: str,
+    produce: Callable[[], Sequence[Any]],
+) -> None:
+    """Add what *produce* finds as errors, warnings and notes, as each severity says.
+
+    Fails closed: a crash is an error saying what was NOT checked, never a pass.
+    """
+    try:
+        findings = produce()
+    except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         validation_result.add_error(
-            f"Data-rules check could not run ({type(exc).__name__}: {exc}); the contract's "
-            "invariants, identifier formats, placeholders and shared attributes were NOT checked",
+            f"{name} check could not run ({type(exc).__name__}: {exc}); the contract's "
+            f"{unchecked} were NOT checked",
             event="contract_check_failed",
             pointer="",
         )
         return
     for finding in findings:
-        add = (
-            validation_result.add_error
-            if finding.severity == "error"
-            else validation_result.add_note
-        )
+        add = {
+            "error": validation_result.add_error,
+            "warning": validation_result.add_warning,
+        }.get(finding.severity, validation_result.add_note)
         add(
             finding.display,
             event="contract_data_rules",
             pointer=finding.pointer,
             fix=finding.fix or None,
         )
+
+
+def _consumer_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """What the contract's consumers (0.7.7) are, and are not, served.
+
+    Each ``consumers[]`` entry that repeats an earlier entry's name, each ``exposeIds`` entry
+    that names no expose, each that an external consumer names of a restricted expose or one that
+    holds a restricted column (no tier of it leaves the organisation), each external consumer
+    without ``exposeIds`` beside such an expose, and each expose that offers a distorted tier but holds a sensitive column no
+    distortion rule moves in every row. The last runs for any contract that offers a distorted
+    tier, whether or not it lists consumers. Errors and warnings print as the data-rules lint's
+    do. Nothing below 0.7.7. Fails closed: a crash is an error.
+    """
+    _report_findings(
+        validation_result,
+        "Consumer",
+        "consumers",
+        lambda: _consumer_findings(contract),
+    )
+
+
+def _consumer_findings(contract: Mapping[str, Any]) -> List[Any]:
+    """The findings of :func:`_consumer_check`, in contract order; none below 0.7.7."""
+    from fluid_build.data_rules import Finding as finding
+    from fluid_build.data_rules import rules_apply
+
+    if not rules_apply(contract):
+        return []
+    from fluid_build.profiler import confidentiality, distorted
+
+    found = contract.get("consumers")
+    listed: List[Any] = found if isinstance(found, list) else []
+    exposes = contract.get("exposes")
+    ids = list(
+        dict.fromkeys(
+            each["exposeId"]
+            for each in (exposes if isinstance(exposes, list) else ())
+            if isinstance(each, Mapping)
+            and isinstance(each.get("exposeId"), str)
+            and each["exposeId"]
+        )
+    )
+    if not listed and not any(distorted.offers_distortion(contract, each) for each in ids):
+        return []  # nothing to check
+    try:
+        _, classes = confidentiality.table_classifications(contract, ids)
+    except confidentiality.ConfidentialityError:
+        classes = {}  # the schema names a classification that is not one
+    classes = _restricted_by_peak(contract, ids, classes)
+    out: List[Any] = []
+    _consumer_entries(listed, ids, classes, finding, out)
+    _unmoved_sensitive(contract, listed, ids, classes, finding, out)
+    _label_below_source(contract, listed, finding, out)
+    return out
+
+
+def _label_below_source(
+    contract: Mapping[str, Any], listed: List[Any], finding: Any, out: List[Any]
+) -> None:
+    """A warning for each column whose stated sensitivity sits below the level of a sensitive
+    column it derives from. Clearance takes a stated label as written, so the column is served at
+    its label; the warning names where the label is lower than its source. Drawn only when a
+    consumer states an audience or a clearance, since nothing else reads the label."""
+    from fluid_build.policy import clearance
+
+    if not any(
+        isinstance(each, Mapping) and ("audience" in each or "clearance" in each) for each in listed
+    ):
+        return
+    try:
+        below = clearance.understated(contract)
+    except clearance.ClearanceError:
+        return  # the runtime refuses a contract whose levels cannot be read, as a whole
+    exposes = contract.get("exposes")
+    for each in below:
+        position = next(
+            n
+            for n, item in enumerate(exposes if isinstance(exposes, list) else ())
+            if isinstance(item, Mapping) and item.get("exposeId") == each.expose_id
+        )
+        if clearance.states_level(each.label):
+            message = (
+                f"column {each.column!r} states sensitivity {each.label!r}, below {each.level}, "
+                "the level of a sensitive column it derives from: a stated level is taken as "
+                f"written, so it is served as {each.label}"
+            )
+        else:
+            message = (
+                f"column {each.column!r} states sensitivity {each.label!r}, which states no "
+                f"level, and it derives from a sensitive column of level {each.level}: it is "
+                f"served as {each.level}"
+            )
+        out.append(
+            finding(
+                "warning",
+                f"exposes[{each.expose_id}]",
+                (
+                    "exposes",
+                    position,
+                    "contract",
+                    "schema",
+                    *_column_path(exposes, position, each.column),
+                ),
+                message,
+                f"raise its sensitivity to {each.level}, or leave it unstated",
+            )
+        )
+
+
+def _column_path(exposes: Any, position: int, column: str) -> Tuple[Any, ...]:
+    """``(index, "sensitivity")`` of the column in the expose's schema, ``()`` when not found."""
+    import unicodedata
+
+    declared = exposes[position].get("contract") if isinstance(exposes[position], Mapping) else None
+    schema = declared.get("schema") if isinstance(declared, Mapping) else None
+    for index, entry in enumerate(schema if isinstance(schema, list) else ()):
+        if (
+            isinstance(entry, Mapping)
+            and isinstance(entry.get("name"), str)
+            and unicodedata.normalize("NFC", entry["name"]) == unicodedata.normalize("NFC", column)
+        ):
+            return (index, "sensitivity")
+    return ()
+
+
+def _restricted_by_peak(
+    contract: Mapping[str, Any], ids: List[str], classes: Mapping[str, str]
+) -> Dict[str, str]:
+    """*classes* with each table the runtime serves no tier of to an external consumer, one whose
+    peak is restricted (the peak :func:`fluid_build.policy.clearance.peaks` reads, as
+    :func:`~fluid_build.policy.clearance.decide` does), taken as restricted. When the peaks
+    cannot be read, a table with a restricted column of its own is still taken as restricted:
+    the runtime refuses such a contract, and the check keeps what it can read."""
+    from fluid_build.policy import clearance
+
+    try:
+        peaks = clearance.peaks(contract, ids)
+    except clearance.ClearanceError:
+        from fluid_build.profiler import confidentiality
+
+        try:
+            peaks = {
+                each: (
+                    "restricted"
+                    if "restricted" in confidentiality.column_sensitivities(contract, each).values()
+                    else level
+                )
+                for each, level in classes.items()
+            }
+        except confidentiality.ConfidentialityError:
+            return {}  # the schema names a sensitivity that is not one
+    return {
+        each: "restricted" if peaks.get(each) == "restricted" else level
+        for each, level in classes.items()
+    }
+
+
+def _consumer_entries(
+    listed: List[Any],
+    ids: List[str],
+    classes: Mapping[str, str],
+    finding: Any,
+    out: List[Any],
+) -> None:
+    seen: set[str] = set()
+    for index, raw in enumerate(listed):
+        entry = raw if isinstance(raw, Mapping) else {}
+        name = entry.get("name")
+        if not isinstance(name, str):
+            continue
+        label = f"consumers[{name}]"
+        if name in seen:
+            out.append(
+                finding(
+                    "error",
+                    label,
+                    ("consumers", index, "name"),
+                    f"more than one consumer is named {name!r}: which entry a run means "
+                    "cannot be told, so it is refused",
+                    "give each consumer its own name",
+                )
+            )
+        seen.add(name)
+        audience = entry.get("audience")
+        external = isinstance(audience, str) and audience.lower() == "external"
+        if external and "exposeIds" not in entry:
+            out.extend(_external_without_ids(label, index, classes, finding))
+        listed_ids = entry.get("exposeIds")
+        for position, expose_id in enumerate(listed_ids if isinstance(listed_ids, list) else ()):
+            if isinstance(expose_id, str):
+                out.extend(
+                    _expose_id_findings(
+                        label,
+                        ("consumers", index, "exposeIds", position),
+                        expose_id,
+                        (expose_id in ids, external and classes.get(expose_id) == "restricted"),
+                        finding,
+                    )
+                )
+
+
+def _external_without_ids(
+    label: str, index: int, classes: Mapping[str, str], finding: Any
+) -> List[Any]:
+    shut = sorted(each for each, level in classes.items() if level == "restricted")
+    if not shut:
+        return []
+    return [
+        finding(
+            "warning",
+            label,
+            ("consumers", index, "audience"),
+            "the consumer is external and lists no exposeIds, and the contract "
+            f"holds restricted exposes ({', '.join(shut)}): no tier of them leaves "
+            "the organisation, so it is never served them",
+            "list the exposeIds it reads",
+        )
+    ]
+
+
+def _expose_id_findings(
+    label: str, path: Tuple[Any, ...], expose_id: str, state: Tuple[bool, bool], finding: Any
+) -> List[Any]:
+    """The finding for one ``exposeIds`` entry: *state* is (the contract holds the expose, the
+    consumer is external and the expose is restricted)."""
+    held, shut = state
+    if not held:
+        return [
+            finding(
+                "error",
+                label,
+                path,
+                f"exposeIds names {expose_id!r}, which is no expose of the contract",
+                "name an exposeId the contract declares",
+            )
+        ]
+    if shut:
+        return [
+            finding(
+                "error",
+                label,
+                path,
+                f"the consumer is external and names exposes[{expose_id}], which is "
+                "restricted: no tier of it leaves the organisation",
+                "take it out of exposeIds, or make the consumer internal",
+            )
+        ]
+    return []
+
+
+def _coarse_serves(contract: Mapping[str, Any], name: str, expose_id: str) -> bool:
+    """Whether the consumer's clearance allows the expose at the coarse tier."""
+    from fluid_build.policy import clearance
+
+    try:
+        who = clearance.consumer(contract, name)
+        return clearance.decide(contract, who, [expose_id], ("coarse",)).allowed
+    except clearance.ClearanceError:
+        return False
+
+
+def _unmoved_what(
+    reached: Any, expose_id: str, unmoved: List[str], lowers: bool, nfc: Callable[[str], str]
+) -> str:
+    """What an expose with sensitive columns no distortion rule moves in every row holds."""
+    if reached.plan_failed:
+        return (
+            "has no distorted tier, because the distortion plan cannot be built from its "
+            "masking rules"
+        )
+    why = list(
+        dict.fromkeys(
+            reason
+            for name in unmoved
+            for reason in (
+                (
+                    reached.why_partial(expose_id, name)
+                    if nfc(name) in reached.partial.get(expose_id, ())
+                    else reached.why_unstated(expose_id, name)
+                ),
+            )
+            if reason
+        )
+    )
+    if lowers:
+        head = (
+            f"holds sensitive columns no distortion rule moves ({', '.join(unmoved)}), "
+            "so a distorted tier of it does not lower its peak"
+        )
+    else:
+        head = (
+            "holds sensitive columns no distortion rule moves in every row "
+            f"({', '.join(unmoved)}), so they keep a distorted tier from serving an "
+            "external consumer"
+        )
+    return head + "".join(f"; {each}" for each in why)
+
+
+def _unmoved_sensitive(
+    contract: Mapping[str, Any],
+    listed: List[Any],
+    ids: List[str],
+    classes: Mapping[str, str],
+    finding: Any,
+    out: List[Any],
+) -> None:
+    """Each expose that offers a distorted tier (a ``scale``, ``shift`` or ``permute`` masking
+    rule on it) and holds a sensitive column the rules do not all move in every row, whatever
+    its class. A warning for the expose, and one for each external consumer it is in scope of,
+    which is refused a distorted tier of it (and, but for a restricted expose, served the
+    coarse tier)."""
+    import unicodedata
+
+    from fluid_build.profiler import confidentiality, distorted
+
+    def nfc(text: str) -> str:
+        return unicodedata.normalize("NFC", text)
+
+    every = [expose_id for expose_id in classes if expose_id in ids]
+    if not any(distorted.offers_distortion(contract, each) for each in every):
+        return
+    reached = distorted.reach(contract, every)
+    # an expose with no rule of its own is checked too when the distortion reaches it: a column
+    # it derives from a moved one is moved in some rows only, or cannot be stated
+    opted = [
+        expose_id
+        for expose_id in every
+        if distorted.offers_distortion(contract, expose_id)
+        or reached.partial.get(expose_id)
+        or (reached.unstated or {}).get(expose_id)
+    ]
+    try:
+        sensitive = confidentiality.sensitive_columns(contract, opted)
+    except confidentiality.ConfidentialityError:
+        return
+    entries = [each if isinstance(each, Mapping) else {} for each in listed]
+    for expose_id in (each for each in opted if sensitive.get(each)):
+        unmoved = sorted(
+            name
+            for name in sensitive.get(expose_id, ())
+            if nfc(name) not in reached.moved.get(expose_id, ())
+        )
+        if not unmoved:
+            continue
+        what = _unmoved_what(
+            reached,
+            expose_id,
+            unmoved,
+            classes.get(expose_id) in ("confidential", "restricted"),
+            nfc,
+        )
+        out.extend(_unmoved_findings(contract, entries, expose_id, what, classes, finding))
+
+
+def _unmoved_findings(
+    contract: Mapping[str, Any],
+    entries: List[Mapping[str, Any]],
+    expose_id: str,
+    what: str,
+    classes: Mapping[str, str],
+    finding: Any,
+) -> List[Any]:
+    """A warning for each external consumer the expose is in scope of (none for a restricted
+    expose, which no tier of leaves the organisation), else one for the expose."""
+    externals = [
+        (index, entry)
+        for index, entry in enumerate(entries)
+        if classes.get(expose_id) != "restricted"
+        and isinstance(entry.get("name"), str)
+        and isinstance(entry.get("audience"), str)
+        and entry["audience"].lower() == "external"
+        and (not isinstance(entry.get("exposeIds"), list) or expose_id in entry["exposeIds"])
+    ]
+    found: List[Any] = []
+    for index, entry in externals:
+        coarse = _coarse_serves(contract, entry["name"], expose_id)
+        found.append(
+            finding(
+                "warning",
+                f"consumers[{entry['name']}]",
+                ("consumers", index, "audience"),
+                f"the consumer {entry['name']!r} is external and exposes[{expose_id}] "
+                f"{what}: a distorted tier is refused for this consumer, "
+                + (
+                    "and the coarse tier serves it"
+                    if coarse
+                    else "and no tier its clearance allows serves it"
+                ),
+                (
+                    "rule every sensitive column, or serve the consumer at a coarse tier only"
+                    if coarse
+                    else "rule every sensitive column, or raise the consumer's clearance"
+                ),
+            )
+        )
+    if not externals:
+        exposes = contract.get("exposes")
+        position = next(
+            (
+                n
+                for n, each in enumerate(exposes if isinstance(exposes, list) else ())
+                if isinstance(each, Mapping) and each.get("exposeId") == expose_id
+            ),
+            0,
+        )
+        found.append(
+            finding(
+                "warning",
+                f"exposes[{expose_id}]",
+                ("exposes", position, "policy", "privacy", "masking"),
+                f"it {what}",
+                "add a rule for each unmoved column, or serve it at a coarse tier",
+            )
+        )
+    return found
 
 
 def _authoring_lint_check(
@@ -2009,8 +2572,12 @@ def _add_findings(
     notes: Sequence[str] = (),
     *,
     anchor: str = "",
+    fix: str = "",
 ) -> None:
     """Record a check's messages, each tagged with the check (``event``) and its pointer.
+
+    ``fix`` is the advice for every message of the call; without it an issue takes the
+    catalog's fix for its ``event``.
 
     The pointer is the place the message names (``exposes[orders] ...`` is
     ``/exposes/0``), else ``anchor``, the top-level block the check reads, when the
@@ -2022,15 +2589,24 @@ def _add_findings(
     default = _anchor(contract, anchor) if anchor else ""
     for msg in errors:
         validation_result.add_error(
-            msg, event=event, pointer=message_pointer(msg, contract, default)
+            msg,
+            event=event,
+            pointer=message_pointer(msg, contract, default),
+            fix=fix or None,
         )
     for msg in warnings:
         validation_result.add_warning(
-            msg, event=event, pointer=message_pointer(msg, contract, default)
+            msg,
+            event=event,
+            pointer=message_pointer(msg, contract, default),
+            fix=fix or None,
         )
     for msg in notes:
         validation_result.add_note(
-            msg, event=event, pointer=message_pointer(msg, contract, default)
+            msg,
+            event=event,
+            pointer=message_pointer(msg, contract, default),
+            fix=fix or None,
         )
 
 

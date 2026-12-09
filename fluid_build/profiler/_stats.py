@@ -51,6 +51,8 @@ from typing import (
     runtime_checkable,
 )
 
+from fluid_build.profiler.holding import ROW_KEY
+
 if TYPE_CHECKING:
     from fluid_build.profiler.defaults import DeclaredRange
 
@@ -540,6 +542,9 @@ class MeasuredGroup:
     quantile: Optional[Tuple[Optional[int], int, int]] = None
     values: Tuple[Fraction, ...] = ()
     encoded: Tuple[int, ...] = ()
+    #: For a mean of a table that declares a contributor key, each value's contributor, in the
+    #: order of ``values`` (:mod:`fluid_build.profiler.holding`); empty when it declares none.
+    owners: Tuple[Any, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1412,7 +1417,14 @@ class _FluxStatsBackend:
         encoded = reading.read_column(
             rows, indices, column, partial(reading.encode_value, column=column, grid=parsed.grid)
         )
-        return replace(group, values=tuple(values), encoded=tuple(encoded))
+        owners: Tuple[Any, ...] = ()
+        if indices and ROW_KEY in rows[indices[0]]:
+            # the rows of the one table carry their contributor: the records the mean read
+            read_at = reading.read_column(
+                rows, indices, column, lambda _value, row_index: row_index
+            )
+            owners = tuple(rows[at][ROW_KEY] for at in read_at)
+        return replace(group, values=tuple(values), encoded=tuple(encoded), owners=owners)
 
     def count_cells(
         self, cells: Sequence[int], edges: Sequence[int], fractional_bits: int, group: str = ""

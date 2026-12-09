@@ -53,6 +53,7 @@ class TestEnsureGitignoreTemplate:
         assert ".fluid/forge-receipt.json" in content
         assert ".fluid/copilot-memory.json" in content
         assert "runtime/" in content
+        assert "*.inside-review.json" in content
 
     def test_team_shared_files_are_not_rules(self, tmp_path: Path):
         """skills.yaml / ci-state.json appear only in comments, not as rules."""
@@ -229,3 +230,10 @@ class TestDemoReceipt:
             # If the dir exists, no receipt should be in it
             receipt_path = workspace_init_receipt_path(demo_root)
             assert not receipt_path.exists()
+
+
+def test_a_generated_project_ignores_the_inside_only_review_file():
+    from fluid_build.forge.generators.config_generator import ConfigGenerator
+
+    rules = ConfigGenerator()._generate_gitignore(None).splitlines()
+    assert "*.inside-review.json" in rules

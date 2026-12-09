@@ -223,6 +223,23 @@ def test_a_distorted_profile_holds_the_block_the_spec_gives(tmp_path):
     assert list(block)[:4] == ["classification", "tier", "tables", "transforms"]
 
 
+def test_a_transforms_family_id_does_not_depend_on_the_secret(tmp_path, monkeypatch):
+    source = _gym.write(tmp_path, rows())
+    found = []
+    for secret_value in (SECRET, OTHER_SECRET):
+        monkeypatch.setenv(SECRET_ENV, secret_value)
+        found.append(_gym.profile(contract(family="dues_size"), source, release=DISTORTED))
+    ids = [
+        [(each["column"], each["family"]) for each in one.document["confidentiality"]["transforms"]]
+        for one in found
+    ]
+    assert ids[0] == ids[1]
+    assert ("amount", "dues_size") in ids[0]
+    # control: the secret does move the released values
+    assert found[0].canonical != found[1].canonical
+    assert found[0].document["tables"] != found[1].document["tables"]
+
+
 def test_the_same_secret_gives_identical_bytes_and_another_gives_another_profile(
     tmp_path, monkeypatch
 ):
@@ -620,7 +637,7 @@ def test_a_quantity_withheld_on_either_side_adds_no_distance():
     measured = _document(sum_value="150", bins=["10", "20"])
     found = distorted.bands(here, measured, _prepared())
     assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(0)
-    # a statistic withheld on the released side only is no distance either
+    # a statistic withheld on the released side is not listed, and still carries its band
     withheld = _document(sum_value="150")
     withheld["tables"]["dues"]["columns"]["amount"]["metrics"]["quantiles"] = {
         "definition": "quantiles/1",
@@ -629,7 +646,9 @@ def test_a_quantity_withheld_on_either_side_adds_no_distance():
     found = distorted.bands(
         _released(None, withheld), _document(sum_value="150", bins=["1", "2"]), _prepared()
     )
-    assert found.by_at["/tables/dues/columns/amount/metrics/quantiles"] == Fraction(0)
+    at = "/tables/dues/columns/amount/metrics/quantiles"
+    assert at not in found.by_at
+    assert found.bands[at] in distorted.BANDS
 
 
 def test_the_quantiles_of_a_metric_are_compared_by_level():
@@ -906,8 +925,9 @@ def test_the_command_writes_the_profile_and_a_review_file_beside_it(workspace):
     assert body["distances"]
     for entry in body["distances"]:
         assert set(entry) == {"at", "relativeDistance"}
-        assert entry["at"].startswith("/tables/dues/columns/amount/")
+        assert entry["at"].startswith("/tables/dues/")
         assert len(entry["relativeDistance"].split(".")[1]) == 6
+    assert any(each["at"].startswith("/tables/dues/columns/amount/") for each in body["distances"])
     assert set(body) == {"insideOnly", "profileDigest", "distances"}
 
 
@@ -927,15 +947,18 @@ def test_the_review_file_goes_where_review_out_says(workspace):
     assert not (workspace / "p.inside-review.json").exists()
 
 
-def test_no_review_file_is_written_for_another_tier(workspace):
-    assert _run("--tier", "coarse", "--out", "p.json") == 0
+def test_no_review_file_is_written_for_a_full_tier_without_review_out(workspace):
+    code = _run("--tier", "full", "--out", "p.json")
+    assert code == 0
     assert not list(workspace.glob("*.inside-review.json"))
 
 
-def test_a_review_out_without_a_distorted_tier_is_refused_before_reading(workspace, capsys):
+def test_a_review_out_without_a_tier_is_refused_before_reading(workspace, capsys):
     (workspace / "dues.ndjson").unlink()
-    assert _run("--tier", "coarse", "--out", "p.json", "--review-out", "r.json") == 1
-    assert "profile_review_needs_distorted" in " ".join(capsys.readouterr().out.split())
+    code = _run("--out", "p.json", "--review-out", "r.inside-review.json")
+    assert code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert "profile_review_needs_tier" in said
 
 
 def test_a_review_file_that_is_a_link_is_refused_before_reading(workspace, capsys):

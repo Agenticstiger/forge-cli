@@ -23,15 +23,27 @@ The runner calls them in order.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from fluid_build.profiler import confidentiality, sources
-from fluid_build.util.inside_only import INSIDE_ONLY_KEY
+from fluid_build.profiler import review as review_file
+from fluid_build.profiler.review import format_distance
 
 __all__ = [
     "BANDS",
@@ -39,9 +51,11 @@ __all__ = [
     "Distorter",
     "PARTIAL_REASON",
     "Prepared",
+    "Reach",
     "bands",
     "format_distance",
     "prepare",
+    "reach",
     "review",
 ]
 
@@ -62,10 +76,18 @@ _DOES_NOT_FIT = "the distorted value does not fit the column's type"
 class DistortedRefused(ValueError):
     """A distorted profile that cannot be written. The message names where, never a parameter."""
 
-    def __init__(self, event: str, message: str, *, before_reading: bool = True):
+    def __init__(
+        self,
+        event: str,
+        message: str,
+        *,
+        before_reading: bool = True,
+        where: Optional[str] = None,
+    ):
         super().__init__(message)
         self.event = event
         self.before_reading = before_reading
+        self.where = where  # the derived column (``expose.column``) a refused derivation is of
 
 
 @dataclass(frozen=True)
@@ -96,8 +118,8 @@ PARTIAL_REASON = (
 # -- before any record is read -----------------------------------------------------------------
 
 
-def _refused(event: str, message: str) -> DistortedRefused:
-    return DistortedRefused(event, message)
+def _refused(event: str, message: str, *, where: Optional[str] = None) -> DistortedRefused:
+    return DistortedRefused(event, message, where=where)
 
 
 def _uncovered(table: str, column: str, kind: str) -> DistortedRefused:
@@ -122,6 +144,10 @@ def prepare(
     covered by a masking rule of the contract, of that kind, on that column, or the profile is
     refused naming the table and the column.
 
+    Every check the contract alone can make runs first, from a plan built without reading a
+    secret; the secrets are read last, so a refusal of the contract never tells whether a secret
+    is unset, empty, short or usable.
+
     Refused: a contract whose profiled exposes declare no ``scale``, ``shift`` or ``permute``
     masking rule; a secret that is unset or short; a rule the distortion plan cannot apply; a
     family a column of which is not sensitive (the column is named, never a parameter); a family
@@ -132,7 +158,7 @@ def prepare(
 
     require("duckdb", "profile", "fluid profile")
     try:
-        plan = _build_plan(contract, environ)
+        plan = _build_plan(contract, environ, read_keys=False)
     except DistortedRefused as exc:
         if exc.event == "profile_distorted_no_rule" and asked:
             raise _uncovered(*asked[0]) from None
@@ -150,6 +176,7 @@ def prepare(
             "(exposes[].policy.privacy.masking) for the exposes profiled, so there is nothing "
             "to distort",
         )
+    _check_keys_not_moved(contract, profiled, targets)
     _check_families(contract, targets)
     derived, partial = _derived_transforms(contract, plan, profiled)
     order = _read_order(plan, profiled)
@@ -161,6 +188,7 @@ def prepare(
         for t in targets
     ] + derived
     moved.sort(key=lambda each: (each["table"], each["column"]))
+    plan = _build_plan(contract, environ)  # the one place a secret is read
     return Prepared(
         plan=plan,
         order=order,
@@ -173,13 +201,171 @@ def prepare(
     )
 
 
-def _build_plan(contract: Mapping[str, Any], environ: Optional[Mapping[str, str]]) -> Any:
+def offers_distortion(contract: Mapping[str, Any], expose_id: str) -> bool:
+    """Whether the contract declares a ``scale``, ``shift`` or ``permute`` rule on the expose."""
+    from fluid_build.distortion._apply import _declares_distortion
+
+    return _declares_distortion(contract, expose_id)
+
+
+class Reach(NamedTuple):
+    """What a distorted profile of some exposes moves, by expose, from the contract alone.
+
+    ``moved`` holds the columns moved in every row. ``partial`` holds the derived columns the
+    distortion recomputes only in some rows (a ``when`` the code cannot show holds in every row),
+    so rows outside it keep their measured value. ``plan_failed`` is true when the distortion
+    plan cannot be built from the contract's rules, so nothing is moved.
+    """
+
+    moved: Dict[str, Set[str]]
+    partial: Dict[str, Set[str]]
+    plan_failed: bool
+    derived_from: Optional[Dict[str, Dict[str, str]]] = None
+    unstated: Optional[Dict[str, Dict[str, str]]] = None
+
+    def why_unstated(self, expose_id: str, column: str) -> Optional[str]:
+        """Why a derived *column* does not count as moved though nothing here is partial: some
+        derivation of the contract cannot be stated, so no derived column is taken as moved.
+        ``None`` for a column that is not derived, or when every derivation can be stated."""
+        return ((self.unstated or {}).get(expose_id) or {}).get(_nfc(column))
+
+    def why_partial(self, expose_id: str, column: str) -> str:
+        """Why *column* is only partly moved: it is recomputed only under a condition, or it is
+        derived from a column that is only partly moved (named, with its expose when that is
+        another one, and followed back through the chain to the condition)."""
+        source = ((self.derived_from or {}).get(expose_id) or {}).get(_nfc(column))
+        if source is None:
+            return (
+                f"{column} is recomputed only where a condition holds, so rows outside it keep "
+                "their measured value"
+            )
+        return f"{column} is derived from {source}, so rows outside it keep their measured value"
+
+
+def reach(contract: Mapping[str, Any], expose_ids: Sequence[str]) -> Reach:
+    """What a distorted profile of *expose_ids* moves, from the contract alone.
+
+    A column is moved when a ``scale``, ``shift`` or ``permute`` masking rule names it (every row
+    of it moves), or when it is derived as a stated transform of moved columns (see
+    :func:`_derived_transforms`) and the recompute covers every row: an arm with no ``when``.
+    A derived column whose every arm has a ``when`` is recomputed only where one holds, so it
+    is partial, and so is a column derived from a partial one, through any chain and in any
+    table. Moved is a property of the contract: the answer for an expose is the same whatever
+    else is asked, since the whole derivation is walked and only the asked exposes are
+    reported. No secret is needed and no
+    record is read, so the answer can be given before either. Names are NFC. A plan that cannot
+    be built moves nothing (``plan_failed``); a derivation the distortion would refuse leaves
+    the derived columns unmoved, and the answer fails closed.
+    """
+    from fluid_build.distortion._apply import DistortionPlan
+    from fluid_build.fluid_sql import _nodes as n
+
+    found: Dict[str, Set[str]] = {each: set() for each in expose_ids}
+    partial: Dict[str, Set[str]] = {each: set() for each in expose_ids}
+    try:
+        plan = DistortionPlan.build(contract, read_keys=False)
+    except Exception:  # noqa: BLE001 - a plan that cannot be built moves nothing
+        return Reach(found, partial, True)
+    if plan is None:
+        return Reach(found, partial, False)
+    # Moved is a property of the contract: walk the derivation of every expose the plan touches,
+    # so a summary over another table's column is judged the same whatever else is asked.
+    every = {
+        *expose_ids,
+        *plan.order,
+        *plan.entries,
+        *(target.expose for target in plan.targets.values()),
+    }
+    moved_all: Dict[str, Set[str]] = {each: set() for each in every}
+    partial_all: Dict[str, Set[str]] = {each: set() for each in every}
+    for target in plan.targets.values():
+        moved_all[target.expose].add(_nfc(target.column))
+    cannot: Optional[str] = None
+    try:
+        derived, _withheld = _derived_transforms(contract, plan, every, every_row=True)
+    except DistortedRefused as exc:
+        derived = []
+        cannot = (
+            f"the derivation of {exc.where} cannot be stated"
+            if exc.where
+            else "a derivation of the contract cannot be stated"
+        )
+    except confidentiality.ConfidentialityError:
+        derived = []
+        cannot = "a classification or sensitivity the derivation reads is not stated well"
+    unmoved_in_rows: Set[Tuple[str, str]] = set()  # derived columns some row keeps as measured
+    # for a partial column derived from another: that column, then what it is itself
+    because: Dict[str, Dict[str, str]] = {each: {} for each in every}
+
+    def named(table: str, column: str, of: str) -> str:
+        return column if table == of else f"{table}.{column}"
+
+    for each in derived:
+        table, column = each["table"], each["column"]
+        entry = next(
+            (e for e in plan.entries.get(table, ()) if e.target == column),
+            None,
+        )
+        whole = entry is not None and any(inv.when_node is None for inv in entry.invs)
+        if whole and entry is not None:
+            for inv in entry.invs:
+                reads = (
+                    [
+                        (table, _nfc(node.name))
+                        for node in n.walk(inv.expr_node)
+                        if isinstance(node, n.Column)
+                    ]
+                    if inv.expr_node is not None
+                    else []
+                )
+                if inv.aggregate is not None and isinstance(inv.aggregate.get("column"), str):
+                    reads.append((str(inv.aggregate.get("from")), _nfc(inv.aggregate["column"])))
+                source = next((read for read in reads if read in unmoved_in_rows), None)
+                if source is not None:
+                    whole = False
+                    own = because[source[0]].get(source[1])
+                    because[table][_nfc(column)] = (
+                        f"{named(source[0], source[1], table)}, which is "
+                        + (
+                            f"derived from {own}"
+                            if own
+                            else "recomputed only where a condition holds"
+                        )
+                    )
+        if whole:
+            moved_all[table].add(_nfc(column))
+        else:
+            partial_all[table].add(_nfc(column))
+            unmoved_in_rows.add((table, _nfc(column)))
+    unstated: Dict[str, Dict[str, str]] = {each: {} for each in expose_ids}
+    if cannot is not None:
+        for expose_id in expose_ids:
+            for entry in plan.entries.get(expose_id, ()):
+                if (expose_id, entry.target) not in plan.targets:
+                    unstated[expose_id][
+                        _nfc(entry.target)
+                    ] = f"{cannot}, so no derived column counts as moved"
+    return Reach(
+        {each: moved_all[each] for each in expose_ids},
+        {each: partial_all[each] for each in expose_ids},
+        False,
+        {each: because[each] for each in expose_ids},
+        unstated,
+    )
+
+
+def _build_plan(
+    contract: Mapping[str, Any],
+    environ: Optional[Mapping[str, str]],
+    *,
+    read_keys: bool = True,
+) -> Any:
     from fluid_build.build_runners._masking import MaskingPolicyError
     from fluid_build.distortion import DistortionError, DistortionSecretMissing
     from fluid_build.distortion._apply import DistortionPlan
 
     try:
-        plan = DistortionPlan.build(contract, environ=environ)
+        plan = DistortionPlan.build(contract, environ=environ, read_keys=read_keys)
     except DistortionSecretMissing as exc:
         raise _refused("profile_distorted_secret_missing", str(exc)) from None
     except (DistortionError, MaskingPolicyError) as exc:
@@ -191,6 +377,31 @@ def _build_plan(contract: Mapping[str, Any], environ: Optional[Mapping[str, str]
             "(exposes[].policy.privacy.masking), so there is nothing to distort",
         )
     return plan
+
+
+def _check_keys_not_moved(
+    contract: Mapping[str, Any], profiled: Set[str], targets: Sequence[Any]
+) -> None:
+    """A scale or shift rule on a declared contributor key column is refused, by name.
+
+    Scaling or shifting a key would regroup the contributors after the distortion. A permute is a
+    bijection on the declared levels, so it keeps the groups and is allowed.
+    """
+    from fluid_build.policy._common import iter_exposes
+    from fluid_build.profiler import holding
+
+    try:
+        keys = holding.declared_keys(iter_exposes(dict(contract)), profiled)
+    except holding.HoldingRefused:
+        return  # the profile refuses a key it cannot read, by its own event, before any read
+    for target in sorted(targets, key=lambda each: (each.expose, each.column)):
+        if target.kind in ("scale", "shift") and target.column in keys.get(target.expose, ()):
+            raise _refused(
+                "profile_distorted_key_moved",
+                f"column {target.column!r} of {target.expose!r} is the table's contributor key "
+                f"and a {target.kind} rule moves it, which would regroup the contributors after "
+                "the distortion: permute is the one rule a key may carry",
+            )
 
 
 def _check_families(contract: Mapping[str, Any], targets: Sequence[Any]) -> None:
@@ -310,7 +521,7 @@ def _summary_motion(inv: Any, moved: Mapping[Tuple[str, str], Tuple[str, str]]) 
 
 
 def _derived_transforms(
-    contract: Mapping[str, Any], plan: Any, profiled: Set[str]
+    contract: Mapping[str, Any], plan: Any, profiled: Set[str], *, every_row: bool = False
 ) -> Tuple[List[Dict[str, str]], List[Tuple[str, str]]]:
     """The transforms of the derived columns the plan recomputes from a moved column.
 
@@ -320,6 +531,11 @@ def _derived_transforms(
     profile could not state how it moved. A column recomputed only where a ``when`` holds is moved
     in some rows only: it is not stated as moved, and the profile withholds it (the second value:
     its ``(table, column)`` in a profiled table), and a column derived from one is refused.
+
+    With ``every_row`` (the contract's own question, whether a column is recomputed in every row,
+    asked by the consumer check) a column recomputed only where a ``when`` holds is returned with
+    the others, and a column derived from one is not refused: the caller classifies each by its
+    own arms, and nothing is withheld.
     """
     from fluid_build.fluid_sql import _nodes as n
 
@@ -339,15 +555,21 @@ def _derived_transforms(
             try:
                 motions = set()
                 for inv in entry.invs:
-                    if any(
-                        (expose_id, _nfc(member.column)) in partial
-                        for _relationship, member in inv.reads
-                        if member.expose == expose_id
-                    ) or (
-                        inv.aggregate is not None
-                        and inv.aggregate.get("function") != "count"
-                        and (str(inv.aggregate.get("from")), _nfc(str(inv.aggregate.get("column"))))
-                        in partial
+                    if not every_row and (
+                        any(
+                            (expose_id, _nfc(member.column)) in partial
+                            for _relationship, member in inv.reads
+                            if member.expose == expose_id
+                        )
+                        or (
+                            inv.aggregate is not None
+                            and inv.aggregate.get("function") != "count"
+                            and (
+                                str(inv.aggregate.get("from")),
+                                _nfc(str(inv.aggregate.get("column"))),
+                            )
+                            in partial
+                        )
                     ):
                         raise _NotPlain  # it reads a column only some rows of which moved
                     if inv.when_node is not None and any(
@@ -368,11 +590,12 @@ def _derived_transforms(
                     f"{expose_id}.{entry.target} is derived from a column the rules move, and is "
                     "not a plain multiple (or shift) of one family of them, so the profile cannot "
                     "state how it moved: derive it from one moved column alone",
+                    where=f"{expose_id}.{entry.target}",
                 ) from None
             (motion,) = motions
             if motion is None:
                 continue
-            if entry.partial:
+            if entry.partial and not every_row:
                 partial.add(key)
                 if expose_id in profiled:
                     withheld.append(key)
@@ -395,6 +618,7 @@ def _derived_transforms(
                 f"{each['table']}.{each['column']} is derived from a column the rules move and is "
                 "not sensitive: mark it confidential or restricted, or its table so, so the "
                 "profile can state it",
+                where=f"{each['table']}.{each['column']}",
             )
     return found, withheld
 
@@ -766,25 +990,8 @@ def _quantities(node: Mapping[str, Any]) -> Optional[Dict[_Key, Fraction]]:
     return found if ok else None
 
 
-def _distance(released: Fraction, measured: Fraction) -> Fraction:
-    if measured == 0:
-        return Fraction(0) if released == 0 else Fraction(1)
-    return abs(released - measured) / abs(measured)
-
-
-def _resolve(document: Mapping[str, Any], at: str) -> Optional[Mapping[str, Any]]:
-    node: Any = document
-    for step in at.split("/")[1:]:
-        step = step.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, list):
-            if not step.isdigit() or int(step) >= len(node):
-                return None
-            node = node[int(step)]
-        elif isinstance(node, Mapping) and step in node:
-            node = node[step]
-        else:
-            return None
-    return node if isinstance(node, Mapping) else None
+_distance = review_file.relative_distance
+_resolve = review_file.resolve
 
 
 def _into(at: str, scaled: Set[Tuple[str, str]]) -> Optional[Tuple[str, str]]:
@@ -853,6 +1060,7 @@ def bands(
     block = released.get("confidentiality", {})
     scaled = set(prepared.scaled)
     distances: Dict[str, Fraction] = {}
+    released_only: Set[str] = set()
     owner: Dict[str, Tuple[str, str]] = {}
     for entry in block.get("sensitiveStatistics", ()):
         at = entry["at"]
@@ -863,47 +1071,37 @@ def bands(
         assert node is not None
         distances[at] = _largest(node, _resolve(measured, at))
         owner[at] = column
+        if review_file.is_released(node):
+            released_only.add(at)
     widest: Dict[Tuple[str, str], Fraction] = {}
     for at, distance in distances.items():
         column = owner[at]
         widest[column] = max(widest.get(column, Fraction(0)), distance)
-    return Distances(by_at=distances, bands={at: _band(widest[owner[at]]) for at in distances})
+    return Distances(
+        by_at={at: each for at, each in distances.items() if at in released_only},
+        bands={at: _band(widest[owner[at]]) for at in distances},
+    )
 
 
 def place(document: Dict[str, Any], found: Distances) -> None:
     """Write each band into its entry of the document's ``sensitiveStatistics``, in place."""
     for entry in document["confidentiality"].get("sensitiveStatistics", ()):
         band = found.bands.get(entry["at"])
-        if band is not None:
+        if band is not None and not entry.get("perturbed"):
+            # a perturbed entry holds no band: the reader refuses both on one entry
             entry["distortion"] = band
 
 
 # -- the owner's review file --------------------------------------------------------------------
 
 
-def format_distance(distance: Fraction) -> str:
-    """A non-negative distance as an exact decimal string rounded to six places."""
-    scaled = (distance.numerator * 10**6 * 2 + distance.denominator) // (2 * distance.denominator)
-    return f"{scaled // 10**6}.{scaled % 10**6:06d}"
-
-
 def review(digest: str, found: Distances) -> bytes:
-    """The bytes of the inside-only review file for the profile with *digest*.
+    """The bytes of the inside-only review file for the profile with *digest* (one layout for
+    every tier: :func:`fluid_build.profiler.review.build`).
 
-    ``{insideOnly: true, profileDigest, distances: [{at, relativeDistance}]}``: no measured
-    value, no released value and no factor. The distances are the owner's, for deciding whether
-    the profile may be shared; the file is never part of one.
-
-    A distance is taken over the quantities a statistic releases in the column's units (sums,
-    means, extremes, quantiles, witnesses, bin edges). Counts and histogram cells are not among
-    them, so a distance of ``0.000000`` beside moved cells does not say that nothing moved.
+    The distances are the owner's, for deciding whether the profile may be shared; the file is
+    never part of one. A distance of a value statistic is taken over the quantities it releases
+    in the column's units (sums, means, extremes, quantiles, witnesses, bin edges), so a distance
+    of ``0.000000`` there does not say that nothing else moved.
     """
-    body = {
-        INSIDE_ONLY_KEY: True,
-        "profileDigest": digest,
-        "distances": [
-            {"at": at, "relativeDistance": format_distance(distance)}
-            for at, distance in sorted(found.by_at.items())
-        ],
-    }
-    return (json.dumps(body, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
+    return review_file.build(digest, found.by_at)

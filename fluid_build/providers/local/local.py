@@ -16,6 +16,7 @@
 #
 from __future__ import annotations
 
+import copy
 import functools
 import json
 import logging
@@ -26,6 +27,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -42,6 +44,7 @@ from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     WorkspaceGrant,
     broad_root_reason,
+    copy_tmp_path,
     copy_tmp_paths,
     is_sandbox_refusal,
     refuse_broad_root,
@@ -53,7 +56,7 @@ from fluid_build.providers._duckdb_sandbox import (
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderMetadata
 
-from . import iceberg_publish
+from . import iceberg_publish, masking_check
 from .util.logging import (
     duration_ms,
     redact_dict,
@@ -228,6 +231,16 @@ def _guess_table_name_from_path(p: Path) -> str:
 
 
 # --------------------------- DuckDB adaptor ---------------------------- #
+
+
+@dataclass
+class _StagedMasked:
+    """A masked file that passed its check and waits, as ``tmp``, to be put at ``dst``."""
+
+    tmp: Path
+    dst: Path
+    fmt: str
+    previews: List[Path]
 
 
 class _Duck:
@@ -626,6 +639,10 @@ class LocalProvider(BaseProvider):
         # ---- Ask each Iceberg catalogue before anything is written ----
         self._preflight_publishes(norm_actions)
 
+        # ---- A masked expose of a SQL build: refuse what cannot be checked, and mark the
+        # files whose values are checked before they are put in place ----
+        self._prepare_masking(norm_actions, self._masking_contract(plan, kwargs))
+
         # ---- Execute ----
         # A session-scoped DB file, so tables persist across actions. Created only
         # once the plan is accepted (a refused plan leaves nothing behind) and
@@ -655,11 +672,15 @@ class LocalProvider(BaseProvider):
                         }
                     )
                     continue
+                if self._staged_masked and self._op_name(action) == iceberg_publish.PUBLISH_OP:
+                    self._commit_masked()  # a publish reads the files the run put in place
                 try:
                     res = self._execute_action(idx, action)
                     results.append({"i": idx, "status": "ok", **res})
                     self._written_files.update(os.path.abspath(p) for p in res.get("written", []))
                 except Exception as e:
+                    if isinstance(e, LocalPlanError) and e.code == "local_masking_unapplied":
+                        raise  # a masked column without its shape: nothing more is written
                     error_count += 1
                     if build_key is not None:
                         failed_builds.add(build_key)
@@ -673,6 +694,9 @@ class LocalProvider(BaseProvider):
                         {"i": idx, "error": error_text, "action": redact_value(action)},
                     )
                     results.append({"i": idx, "status": "error", "error": error_text})
+
+            # Every masked file of the run passed its check: put them all in place.
+            self._commit_masked()
 
             # A skipped action (a no-op, an op this provider does not run) did not apply:
             # counting it made a 4-action plan report "Actions Applied 5". Each result
@@ -695,6 +719,7 @@ class LocalProvider(BaseProvider):
                 "local_apply_end", {"applied": summary["applied"], "failed": summary["failed"]}
             )
         finally:
+            self._reset_masking()
             if hasattr(self, "_session_db"):
                 shutil.rmtree(str(Path(self._session_db).parent), ignore_errors=True)
                 del self._session_db
@@ -878,6 +903,7 @@ class LocalProvider(BaseProvider):
         # Written here, so an Iceberg table is refused here (not before the decisions above: a
         # build another runner owns lands nothing through this provider).
         self._refuse_iceberg(exposes)
+        self._refuse_unchecked_masking(exposes, build or {})
         action = {"op": "sql", "sql": sql_text, "inputs": inputs_spec, "outputs": output_paths}
         return [action, *self._publish_actions(written, build or {}, landed)]
 
@@ -910,6 +936,7 @@ class LocalProvider(BaseProvider):
         stages = validate_stage_build(contract, build, whole_contract=not prevalidated)
         exposes = build_output_exposes(contract, build)
         self._refuse_iceberg(exposes)
+        self._refuse_unchecked_masking(exposes, build)
         by_table: Dict[str, List[Dict[str, Any]]] = {}
         for expose in exposes:
             by_table.setdefault(str(get_expose_id(expose)), []).append(expose)
@@ -972,6 +999,18 @@ class LocalProvider(BaseProvider):
         refused = iceberg_publish.local_refusals([expose for _, expose in found])
         if refused:
             raise local_iceberg_plan_error([found[index] for index, _problem in refused])
+
+    @staticmethod
+    def _refuse_unchecked_masking(exposes: List[Dict[str, Any]], build: Dict[str, Any]) -> None:
+        """Refuse a masking rule on an expose this provider is about to write that no check of
+        the written file can show (``planner.local_masking``): a rule with a value shape is
+        checked as the file is written (:meth:`_write_checked`)."""
+        from .planner import local_masking, local_masking_plan_error
+
+        found = [local_masking(expose, build, position) for position, expose in enumerate(exposes)]
+        refused = [item for item in found if item is not None and item.is_refused]
+        if refused:
+            raise local_masking_plan_error(refused)
 
     @staticmethod
     def _publish_actions(
@@ -1393,6 +1432,11 @@ class LocalProvider(BaseProvider):
         if outputs:
             for out_spec in outputs:
                 written.append(self._write_output(con, rel, out_spec))
+        elif output_table and output_table in getattr(self, "_deferred_previews", ()):
+            # The rows of this table are written to a masked expose, and its preview shows
+            # the file that passed the check, not a second run of the SQL: it is written
+            # when that file is (:meth:`_write_checked`).
+            self._pending_previews.append((idx, str(output_table)))
         elif action.get("preview", True):  # a stage's intermediate table asks for none
             p = Path(f"runtime/out/preview_{idx}.csv")
 
@@ -1527,6 +1571,10 @@ class LocalProvider(BaseProvider):
             with_retry(_copy_with_retry, logger=self.logger, max_attempts=3)
             return uri
         p, fmt = self._normalize_output(out_spec)
+        masked = self._masked_expose_for(p)
+        if masked is not None:
+            self._write_checked(con, rel, p, fmt, masked)
+            return str(p)
 
         # Retry write operations (can fail with I/O errors)
         def _write_with_retry():
@@ -1579,36 +1627,10 @@ class LocalProvider(BaseProvider):
         source_table = action.get("source_table")
         fmt = (action.get("format") or _ext(dst) or "csv").lower()
         if source_table:
-            # A failure here is an error. It used to be logged as
-            # ``local_materialize_fallback`` and answered with a placeholder file.
-            con = self._connect(outputs=[dst])
-            try:
-                rel = con.sql(f"SELECT * FROM {validate_ident(source_table)}")
-                self._write_relation(rel, dst, fmt)
-                rowcount = one_row(rel.count("*"))[0] if hasattr(rel, "count") else -1
-                del rel
-            finally:
-                # Closed on every path (see _run_load_data_action).
-                con.close()
-            self._log_info(
-                "local_materialize_done",
-                {"i": idx, "dst": str(dst), "source": source_table, "rows": rowcount},
-            )
-            return {
-                "op": "materialize",
-                "dst": str(dst),
-                "source_table": source_table,
-                "format": fmt,
-                "written": [str(dst)],
-            }
+            return self._materialize_source_table(idx, dst, fmt, source_table)
 
         if src:
-            src = Path(str(src))
-            if not src.exists():
-                raise FileNotFoundError(f"copy src not found: {src}")
-            dst.write_bytes(src.read_bytes())
-            self._log_info("local_copy_done", {"i": idx, "dst": str(dst)})
-            return {"op": "copy", "dst": str(dst)}
+            return self._copy_source_file(idx, Path(str(src)), dst, fmt)
 
         landed_by = action.get("landed_by")
         if landed_by:
@@ -1628,6 +1650,52 @@ class LocalProvider(BaseProvider):
             "write (a placeholder file is never written)"
         )
 
+    def _materialize_source_table(
+        self, idx: int, dst: Path, fmt: str, source_table: Any
+    ) -> Dict[str, Any]:
+        """Write the input table *source_table* to *dst*, checked first when the expose is masked."""
+        # A failure here is an error. It used to be logged as
+        # ``local_materialize_fallback`` and answered with a placeholder file.
+        con = self._connect(outputs=[dst])
+        try:
+            rel = con.sql(f"SELECT * FROM {validate_ident(source_table)}")
+            masked = self._masked_expose_for(dst)
+            if masked is not None:
+                previews = self._write_checked(
+                    con, rel, dst, fmt, masked, source_table=str(source_table)
+                )
+            else:
+                previews = []
+                self._write_relation(rel, dst, fmt)
+            rowcount = one_row(rel.count("*"))[0] if hasattr(rel, "count") else -1
+            del rel
+        finally:
+            # Closed on every path (see _run_load_data_action).
+            con.close()
+        self._log_info(
+            "local_materialize_done",
+            {"i": idx, "dst": str(dst), "source": source_table, "rows": rowcount},
+        )
+        return {
+            "op": "materialize",
+            "dst": str(dst),
+            "source_table": source_table,
+            "format": fmt,
+            "written": [str(dst), *previews],
+        }
+
+    def _copy_source_file(self, idx: int, src: Path, dst: Path, fmt: str) -> Dict[str, Any]:
+        """Copy the file *src* to *dst*, checked first when the expose is masked."""
+        if not src.exists():
+            raise FileNotFoundError(f"copy src not found: {src}")
+        masked = self._masked_expose_for(dst)
+        if masked is not None:
+            self._copy_checked(src, dst, fmt, masked, None)
+        else:
+            dst.write_bytes(src.read_bytes())
+        self._log_info("local_copy_done", {"i": idx, "dst": str(dst)})
+        return {"op": "copy", "dst": str(dst)}
+
     # -------------------------- Output writing -------------------------- #
 
     def _normalize_output(self, out_spec: Union[str, Path, Dict[str, Any]]) -> Tuple[Path, str]:
@@ -1643,6 +1711,316 @@ class LocalProvider(BaseProvider):
                 fmt = "csv"
             return p, fmt
         raise TypeError(f"Unsupported output spec: {out_spec!r}")
+
+    # ----------------- masked exposes: check, then put in place ----------------- #
+
+    @staticmethod
+    def _masking_contract(plan: Any, kwargs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The contract whose masking rules the run checks: the plan's own, the plan itself when
+        it is the contract (no ``actions``), else the one the caller passed."""
+        found = plan.get("contract") if isinstance(plan, dict) else None
+        if found is None and isinstance(plan, dict) and "actions" not in plan:
+            found = plan  # the plan is the contract (derived above)
+        return found if found is not None else kwargs.get("contract")
+
+    def _reset_masking(self) -> None:
+        """Forget what a run staged: discard the files not put in place, drop the marks."""
+        self._discard_staged_masked()
+        self._masked_paths = {}
+        self._deferred_previews = set()
+        self._pending_previews = []
+
+    def _prepare_masking(
+        self, actions: List[Dict[str, Any]], contract: Optional[Dict[str, Any]]
+    ) -> None:
+        """Before anything is written: find every write of a masked local expose, refuse a
+        masking rule no check can show, and note the files whose values are checked before
+        they are put in place.
+
+        A write is found by the action that makes it, not by a path derived from the binding:
+
+        * a ``copy`` or ``materialize`` action is linked to its expose by the masking it
+          carries (``payload.masking``, set by the planner), else by its ``resource_id`` in
+          ``contract``, else by its ``dst`` being an expose's path; the file checked is its
+          real ``dst``, whatever the binding says the path or format should be;
+        * a ``sql`` action's ``outputs`` are linked by path (the paths the contract's exposes
+          are written to: declared, and with the landing suffix the derived actions use).
+
+        The decision on each is :func:`planner.local_masking`'s. ``self._masked_paths`` maps
+        the real path of each such file to its expose; ``self._deferred_previews`` holds the
+        tables whose preview waits for the check of the file they are written to.
+        """
+        self._masked_paths: Dict[str, Dict[str, Any]] = {}
+        self._deferred_previews: set = set()
+        self._pending_previews: List[Tuple[int, str]] = []
+        self._staged_masked: List[_StagedMasked] = []
+        from .planner import local_masking, local_masking_plan_error
+
+        by_id, by_path = self._masked_exposes(contract)
+        refused: List[Any] = []
+        for action in actions:
+            flat = dict(action) if isinstance(action, dict) else {}
+            payload = flat.pop("payload", None)
+            if isinstance(payload, dict):
+                for key, value in payload.items():
+                    flat.setdefault(key, value)
+            op = self._op_name(flat)
+            for dst, expose in self._writes_of(flat, op, by_id, by_path, refused):
+                item = local_masking(expose, None) if expose is not None else None
+                if item is None:
+                    continue
+                if item.is_refused:
+                    refused.append(item)
+                    continue
+                key = self._real(dst)
+                if key is not None:
+                    self._masked_paths[key] = item.expose
+                if op in {"copy", "materialize"} and flat.get("source_table"):
+                    self._deferred_previews.add(str(flat["source_table"]))
+        if refused:
+            raise local_masking_plan_error(list({id(i.expose): i for i in refused}.values()))
+
+    def _masked_exposes(
+        self, contract: Optional[Dict[str, Any]]
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """``(by_id, by_path)``: the contract's exposes that declare masking, by ``exposeId`` and
+        by the real path each is written to (declared, and with the landing suffix)."""
+        from fluid_build.util.contract import get_expose_id
+
+        from .planner import local_masking
+
+        by_id: Dict[str, Dict[str, Any]] = {}
+        by_path: Dict[str, Dict[str, Any]] = {}
+        if not isinstance(contract, dict):
+            return by_id, by_path
+        anchored = self._anchored(contract)
+        raw_exposes = contract.get("exposes") or []
+        for position, expose in enumerate(anchored.get("exposes") or []):
+            if not isinstance(expose, dict) or local_masking(expose, None) is None:
+                continue
+            by_id.setdefault(str(get_expose_id(expose)), expose)
+            variants = [expose]
+            if position < len(raw_exposes) and isinstance(raw_exposes[position], dict):
+                variants.append(raw_exposes[position])
+            for variant in variants:
+                spec = self._expose_output_spec(anchored, variant, first=True)
+                for raw in (
+                    spec["path"] if spec is not None else None,
+                    self._declared_path(expose),
+                ):
+                    key = self._real(raw) if raw is not None else None
+                    if key is not None:
+                        by_path[key] = expose
+        return by_id, by_path
+
+    def _writes_of(
+        self,
+        flat: Dict[str, Any],
+        op: str,
+        by_id: Dict[str, Dict[str, Any]],
+        by_path: Dict[str, Dict[str, Any]],
+        refused: List[Any],
+    ) -> List[Tuple[Any, Optional[Dict[str, Any]]]]:
+        """``(path, expose)`` for each file the action writes. An action that disagrees with the
+        contract's expose is appended to *refused* and writes nothing here."""
+        from .planner import LocalMasking
+
+        writes: List[Tuple[Any, Optional[Dict[str, Any]]]] = []
+        if op in {"copy", "materialize"}:
+            dst = flat.get("dst") or flat.get("out") or flat.get("path")
+            if dst and (flat.get("source_table") or flat.get("src")):
+                expose = self._expose_of_write(flat, dst, by_id, by_path)
+                if isinstance(expose, LocalMasking):
+                    refused.append(expose)  # the action disagrees with the contract
+                else:
+                    writes.append((dst, expose))
+        elif op in {"sql", "query", "execute_sql"}:
+            for out_spec in flat.get("outputs") or flat.get("out") or []:
+                raw = out_spec.get("path") if isinstance(out_spec, dict) else out_spec
+                if isinstance(raw, (str, Path)) and not _is_s3_uri(str(raw)):
+                    key = self._real(raw)
+                    writes.append((raw, by_path.get(key) if key is not None else None))
+        return writes
+
+    def _expose_of_write(
+        self,
+        flat: Dict[str, Any],
+        dst: Any,
+        by_id: Dict[str, Dict[str, Any]],
+        by_path: Dict[str, Dict[str, Any]],
+    ) -> Any:
+        """The expose a ``copy`` or ``materialize`` action writes, for its masking, or ``None``.
+
+        When a contract is given, the write is linked to the contract's expose and its rules
+        are the ones used. The rules an action carries are used only when no contract expose
+        is found, and an action whose rules differ from the contract's is refused (returned
+        as a :class:`LocalMasking` with a ``problem``).
+        """
+        found = by_id.get(str(flat.get("resource_id")))
+        if found is None:
+            key = self._real(dst)
+            found = by_path.get(key) if key is not None else None
+        declared = flat.get("masking")
+        carried = isinstance(declared, list) and bool(declared)
+        if found is not None:
+            if carried:
+                from .planner import LocalMasking, _declared_masking
+
+                if json.dumps(declared, sort_keys=True, default=str) != json.dumps(
+                    _declared_masking(found), sort_keys=True, default=str
+                ):
+                    return LocalMasking(
+                        -1,
+                        found,
+                        {},
+                        problem=(
+                            "the masking rules on the action differ from the policy.privacy."
+                            "masking of the expose in the contract"
+                        ),
+                    )
+            return found
+        if carried:
+            return {
+                "exposeId": str(flat.get("resource_id") or Path(str(dst)).stem),
+                "binding": {"platform": "local"},
+                "policy": {"privacy": {"masking": copy.deepcopy(declared)}},
+            }
+        return None
+
+    @staticmethod
+    def _declared_path(expose: Dict[str, Any]) -> Optional[str]:
+        """The path an expose declares, as the planner's materialize writes it."""
+        binding = expose.get("binding") or {}
+        location = binding.get("location") or expose.get("location") or {}
+        path = location.get("path") if isinstance(location, dict) else None
+        return str(path) if path and not _is_s3_uri(str(path)) else None
+
+    @staticmethod
+    def _real(path: Any) -> Optional[str]:
+        """The real path, or ``None`` for a text the file system cannot read as a path (a NUL
+        character, a name too long); the path refusal of the write decides such a path."""
+        try:
+            return os.path.realpath(os.path.abspath(str(path)))
+        except (ValueError, OSError):
+            return None
+
+    def _masked_expose_for(self, path: Any) -> Optional[Dict[str, Any]]:
+        """The expose whose masked columns are checked for the file written at ``path``."""
+        masked = getattr(self, "_masked_paths", None)
+        key = self._real(path) if masked else None
+        return masked.get(key) if key is not None else None
+
+    def _write_checked(
+        self,
+        con: Any,
+        rel: Any,
+        dst: Path,
+        fmt: str,
+        expose: Dict[str, Any],
+        *,
+        source_table: Optional[str] = None,
+    ) -> List[str]:
+        """Write ``rel`` to ``dst``'s ``tmp_`` sibling, check the masked columns of that file,
+        and hold it to be put in place with the run's other masked files
+        (:meth:`_commit_masked`).
+
+        The sibling is the one path the sandbox grants beside the output (``copy_tmp_path``),
+        so the connection reads back what it wrote and nothing more is opened. On a refusal
+        the sibling is deleted and ``dst`` is as it was. The previews of the table the rows
+        came from are taken from the checked file when it is put in place. Returns their paths.
+        """
+        tmp = Path(copy_tmp_path(dst))
+        _mkdir(dst.parent)
+        try:
+            # A sibling left by an earlier run would make DuckDB write a second one, which
+            # the sandbox does not grant.
+            tmp.unlink(missing_ok=True)
+            inherited = self._take_staged(dst)
+            self._write_relation(rel, tmp, fmt)
+            masking_check.refuse_unshaped(con, tmp, fmt, expose)
+            return self._stage(tmp, dst, fmt, source_table, inherited)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _copy_checked(
+        self, src: Path, dst: Path, fmt: str, expose: Dict[str, Any], source_table: Optional[str]
+    ) -> None:
+        """Copy the file ``src`` to ``dst`` as :meth:`_write_checked` writes one."""
+        tmp = Path(copy_tmp_path(dst))
+        con = self._connect(outputs=[dst])
+        try:
+            tmp.unlink(missing_ok=True)
+            inherited = self._take_staged(dst)
+            tmp.write_bytes(src.read_bytes())
+            kind = "parquet" if fmt == "parquet" else "csv"
+            masking_check.refuse_unshaped(con, tmp, kind, expose)
+            self._stage(tmp, dst, kind, source_table, inherited)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        finally:
+            con.close()
+
+    def _take_staged(self, dst: Path) -> List[Path]:
+        """A second write to ``dst`` in one run replaces the first, as two plain writes would:
+        the first is dropped, and the previews that waited for it wait for the second."""
+        kept: List[_StagedMasked] = []
+        inherited: List[Path] = []
+        for staged in self._staged_masked:
+            if staged.dst == dst:
+                inherited.extend(staged.previews)
+            else:
+                kept.append(staged)
+        self._staged_masked = kept
+        return inherited
+
+    def _stage(
+        self,
+        tmp: Path,
+        dst: Path,
+        fmt: str,
+        source_table: Optional[str],
+        previews: List[Path],
+    ) -> List[str]:
+        """Hold the checked ``tmp`` for ``dst``, with the previews that wait for it."""
+        if source_table is not None:
+            for idx, table in list(self._pending_previews):
+                if table == source_table:
+                    previews.append(Path(f"runtime/out/preview_{idx}.csv"))
+                    self._pending_previews.remove((idx, table))
+        self._staged_masked.append(_StagedMasked(tmp, dst, fmt, previews))
+        return [str(p) for p in previews]
+
+    def _commit_masked(self) -> None:
+        """Put every checked masked file in place, with its previews, now that all passed.
+
+        Nothing of a masked expose is in place before this: a refusal of any of them leaves
+        every target as it was and writes no preview. The previews are taken from the checked
+        file, then the files are renamed into place.
+        """
+        staged, self._staged_masked = self._staged_masked, []
+        try:
+            for item in staged:
+                if not item.previews:
+                    continue
+                con = self._connect(outputs=[item.dst])
+                try:
+                    for preview in item.previews:
+                        masking_check.write_preview(con, item.tmp, item.fmt, preview)
+                finally:
+                    con.close()
+            for item in staged:
+                os.replace(item.tmp, item.dst)
+        finally:
+            for item in staged:
+                item.tmp.unlink(missing_ok=True)
+
+    def _discard_staged_masked(self) -> None:
+        """Delete the ``tmp_`` files of a run that ended before they were put in place."""
+        for item in getattr(self, "_staged_masked", []):
+            item.tmp.unlink(missing_ok=True)
+        self._staged_masked = []
 
     def _write_relation(self, rel: Any, path: Path, fmt: str) -> None:
         _mkdir(path.parent)

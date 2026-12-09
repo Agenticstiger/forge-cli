@@ -67,6 +67,7 @@ from typing import (
 )
 
 from fluid_build.forge_datamodel.privacy_policy import is_withheld_reason
+from fluid_build.policy._common import list_at
 from fluid_build.profiler import document
 from fluid_build.profiler._stats import ReadRefused, StatisticsBackend
 
@@ -517,11 +518,9 @@ def _labelled(expose: Mapping[str, Any]) -> FrozenSet[str]:
 
 def _typed_personal_columns(expose: Mapping[str, Any]) -> FrozenSet[str]:
     """The columns whose ``semanticType`` names personal data."""
-    contract = expose.get("contract")
-    schema = contract.get("schema") if isinstance(contract, Mapping) else None
     return frozenset(
         str(entry.get("name"))
-        for entry in (schema if isinstance(schema, list) else ())
+        for entry in list_at(expose, "contract", "schema")
         if isinstance(entry, Mapping) and _typed_personal(entry)
     )
 

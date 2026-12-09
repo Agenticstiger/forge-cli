@@ -11,13 +11,11 @@ startup and before either transport binds.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
-from typing import Any, Dict, List
 
 import pytest
 
-from fluid_build.cli import mcp_output_port as cli_module
+from tests.output_ports._serve_harness import serve_runner
 
 _CONTRACT = """
 fluidVersion: "0.7.4"
@@ -45,47 +43,11 @@ exposes:
 
 @pytest.fixture
 def serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
-    pytest.importorskip("mcp")
-    monkeypatch.setenv("FLUID_AUDIT_ROOT", str(tmp_path / "audit"))
-    monkeypatch.setenv("FLUID_MCP_AUTH_MODE", "shared-token")
-    monkeypatch.setenv("FLUID_MCP_AUTH_TOKEN", "t" * 32)
     csv = tmp_path / "rows.csv"
     csv.write_text("a\n1\n", encoding="utf-8")
     contract = tmp_path / "contract.fluid.yaml"
     contract.write_text(_CONTRACT.format(csv=csv), encoding="utf-8")
-    started: List[Dict[str, Any]] = []
-
-    def _fake_run_stdio(**kwargs: Any) -> int:
-        started.append(kwargs)
-        return 0
-
-    monkeypatch.setattr("fluid_build.output_ports.mcp.run_stdio", _fake_run_stdio)
-
-    def _serve(transport: str = "stdio", **flags: Any):
-        values = {
-            "contract": str(contract),
-            "env": None,
-            "expose_id": None,
-            "allow_tools": None,
-            "deny_tools": None,
-            "readable_paths": None,
-            "allow_sql": False,
-            "max_sample_rows": 100,
-            "query_timeout_seconds": 60.0,
-            "transport": transport,
-            "host": "127.0.0.1",
-            "port": 8765,
-            "allow_models": None,
-            "deny_models": None,
-            "allow_use_cases": None,
-            "deny_use_cases": None,
-        }
-        values.update(flags)
-        args = type("Args", (), values)()
-        rc = cli_module._run_serve(args, logging.getLogger("test"))
-        return rc, capsys.readouterr().err, started
-
-    return _serve
+    return serve_runner(tmp_path, monkeypatch, capsys, contract)
 
 
 @pytest.mark.parametrize("transport", ["stdio", "http"])

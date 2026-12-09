@@ -421,6 +421,8 @@ def run(args, logger: logging.Logger) -> int:
         # non-zero exit, no plan.json written.
         _gate_contract_for_plan_or_apply(contract, logger, command="plan")
         _warn_unusable_build_ids(contract)
+        _note_local_masking(contract)
+        _warn_unapplied_masking(contract)
 
         # --- --provider gate -------------------------------------------------
         # ``--provider`` reaches ``build_provider`` only on the legacy planner
@@ -1057,13 +1059,16 @@ def _gate_contract_for_plan_or_apply(
     *,
     command: str,
     local_iceberg: bool = True,
+    local_masking: bool = True,
 ) -> None:
     """Reject pre-0.7 + schema-invalid contracts before plan/apply.
 
     Two gates, run on the loaded contract dict BEFORE any plan generation
     or DDL (a third, for ``plan`` and ``apply``, refuses an Iceberg table the
     local provider cannot publish; ``local_iceberg=False`` skips
-    it for an apply mode that writes nothing, ``reconcile`` and ``maintain``):
+    it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
+    ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
+    check, for a build mode, whose runner refuses a masked SQL build in its own words):
 
     1. **Pre-0.7 rejection.** Shares ``validate.py::_reject_pre_07_contract``
        so a 0.4.x / 0.5.x / 0.6.x contract is rejected here exactly as
@@ -1144,6 +1149,8 @@ def _gate_contract_for_plan_or_apply(
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
     if local_iceberg and command in ("plan", "apply"):
         _refuse_local_iceberg(contract)
+        if local_masking:
+            _refuse_local_masking(contract)
 
 
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
@@ -1153,12 +1160,44 @@ def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
 
     found = local_iceberg_refused(contract)
     if found:
-        exc = local_iceberg_plan_error(found)
-        raise CLIError(
-            1,
-            "local_iceberg_unsupported",
-            {"error": f"{exc.what}. {exc.why}", "hint": exc.fix},
-        )
+        _raise_local_refusal("local_iceberg_unsupported", local_iceberg_plan_error(found))
+
+
+def _raise_local_refusal(code: str, exc: Any) -> None:
+    """Exit 1 with *code* and the text of a local planner refusal (``what``, ``why``, ``fix``)."""
+    raise CLIError(1, code, {"error": f"{exc.what}. {exc.why}", "hint": exc.fix})
+
+
+def _refuse_local_masking(contract: Dict[str, Any]) -> None:
+    """Refuse a masking rule on an expose the local provider writes and cannot check.
+
+    A rule with a value shape is checked when the apply writes the file, so it is no
+    refusal here (:func:`_note_local_masking` says so); one with none (a distortion,
+    ``k_anonymity``) is refused, as the apply always refuses it.
+    """
+    # Function-local: the local planner is off the ``fluid --help`` cold path.
+    from fluid_build.providers.local.planner import local_masking_plan_error, local_masking_refused
+
+    found = local_masking_refused(contract)
+    if found:
+        _raise_local_refusal("local_masking_unapplied", local_masking_plan_error(found))
+
+
+def _note_local_masking(contract: Dict[str, Any]) -> None:
+    """Print what the local apply will check of each masked column it writes, as a note.
+
+    Printed as :func:`_warn_unusable_build_ids` is, not logged: a ``warn()`` event would
+    print the same text again as a JSON line.
+    """
+    from fluid_build.providers.local.planner import local_masking_notes
+
+    _print_notes(local_masking_notes(contract))
+
+
+def _print_notes(messages: List[str]) -> None:
+    """Print each message on its own line behind ``Note: `` (the notes ``fluid validate`` gives)."""
+    for message in messages:
+        cprint_literal(f"\nNote: {message}", highlight=False, soft_wrap=True)
 
 
 def _alert_route_errors(contract: Dict[str, Any], result: Any) -> List[str]:
@@ -1222,6 +1261,19 @@ def _warn_unusable_build_ids(contract: Dict[str, Any]) -> None:
         # because the id is contract data, not markup; the terminal wraps the
         # line, so Rich never breaks one inside the id; and no highlighter.
         cprint_literal(f"\n⚠️  {message}", highlight=False, soft_wrap=True)
+
+
+def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
+    """Say, for an AWS, GCP or Snowflake expose that declares ``policy.privacy.masking`` which
+    no build applies, what ``fluid validate`` notes (``iac/masking_gate.py``).
+
+    Plan writes the plan as it would without it: the text is printed, never recorded in
+    ``plan.json``, so no digest moves. Printed with the ``Note: `` prefix.
+    Function-local import: the emitters stay off the ``fluid --help`` cold path.
+    """
+    from fluid_build.iac.masking_gate import masking_notes
+
+    _print_notes(masking_notes(contract))
 
 
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:

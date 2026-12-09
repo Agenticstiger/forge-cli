@@ -115,6 +115,22 @@ def _check_local(contract: Mapping[str, Any], errors: List[str]) -> None:
         )
 
 
+def local_masking_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """``(errors, notes)`` for ``policy.privacy.masking`` on an expose the local provider writes.
+
+    The default ``fluid apply`` writes such an expose as its data holds it (a SQL build's
+    output as the SQL returns it, an input table copied to a file) and checks each masked
+    column against the shape its strategy produces (``planner.local_masking``). A strategy
+    with no value shape (a distortion, ``k_anonymity``) cannot be checked, so it is an error.
+    Any other is a note that says what the apply will check: only the data can show whether it
+    is treated, and a contract whose SQL treats the column is right as written, so ``--strict``
+    does not count it. An acquisition build on DuckDB masks at landing and is not listed.
+    """
+    from fluid_build.providers.local.planner import local_masking_errors, local_masking_notes
+
+    return local_masking_errors(contract), local_masking_notes(contract)
+
+
 def _check_catalog_kinds(contract: Mapping[str, Any], errors: List[str]) -> None:
     """A ``location.catalog`` value outside the shared kind table, on any platform.
 

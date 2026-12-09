@@ -276,6 +276,7 @@ ENV/
 *.csv
 *.parquet
 *.json
+*.inside-review.json
 *.xlsx
 data/raw/*
 data/processed/*
