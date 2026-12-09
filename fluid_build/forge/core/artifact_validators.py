@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -118,6 +119,35 @@ def _dbt_available() -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _is_inside(root: str, artifacts_dir: Path, name: str) -> bool:
+    """Whether the declared ``name`` is, with every link followed, a path inside ``root``.
+
+    ``root`` itself is not: a name is a file of the folder, never the folder.
+    """
+    try:
+        real = os.path.realpath(os.path.join(artifacts_dir, name))
+        return real != root and os.path.commonpath([root, real]) == root
+    except (OSError, ValueError):  # a NUL, another drive, a loop
+        return False
+
+
+def _names_outside(artifacts_dir: Path, names: set) -> Tuple[set, List[ValidationIssue]]:
+    """The declared ``names`` that are not files inside ``artifacts_dir``, and an error for each."""
+    root = os.path.realpath(artifacts_dir)
+    outside = {name for name in names if not _is_inside(root, artifacts_dir, name)}
+    issues = [
+        ValidationIssue(
+            file=name,
+            validator="manifest",
+            severity="error",
+            message=f"declared in MANIFEST with a path that is not inside {artifacts_dir}",
+            code="MANIFEST-PATH-OUTSIDE",
+        )
+        for name in sorted(outside)
+    ]
+    return outside, issues
+
+
 def validate_manifest_dir(
     artifacts_dir: Path, manifest_path: Optional[Path] = None
 ) -> List[ValidationIssue]:
@@ -129,6 +159,8 @@ def validate_manifest_dir(
     - Missing MANIFEST.json itself
     - Corrupt / non-JSON MANIFEST
     - Declared file absent from disk
+    - Declared name that is not a file inside ``artifacts_dir`` (an absolute name, a
+      ``..``, a link that leads out): it is flagged and never read
     - File on disk absent from MANIFEST (undeclared extra)
     - SHA-256 mismatch on any declared file
     - Merkle root mismatch
@@ -167,6 +199,11 @@ def validate_manifest_dir(
 
     declared = manifest.get("files") or {}
     expected_paths = set(declared.keys())
+    # A declared name is a file of this folder. One that leads elsewhere (absolute, a
+    # ``..``, or a link) is refused and never opened: only this folder's files are hashed.
+    outside, outside_issues = _names_outside(artifacts_dir, expected_paths)
+    expected_paths -= outside
+    issues.extend(outside_issues)
 
     # Actual files on disk (recursive, relative to artifacts_dir; exclude
     # MANIFEST.json itself). A hidden file (.DS_Store etc.) is never reported
@@ -229,7 +266,7 @@ def validate_manifest_dir(
 
     expected_merkle = manifest.get("digest", "")
     actual_merkle = "sha256:" + hashlib.sha256(merkle_input.encode("utf-8")).hexdigest()
-    if missing:
+    if missing or outside:
         # Merkle check is meaningful only when the file set matches. Skip to
         # avoid a second confusing error on top of the missing-file one.
         pass
