@@ -2932,6 +2932,59 @@
           "description": "Provider-specific binding properties (e.g., cluster_by, comment for Snowflake).",
           "additionalProperties": true,
           "properties": {
+            "topic": {
+              "type": "object",
+              "description": "NEW in v0.7.7 (preview): The Kafka topic this expose is, on a Kafka binding (platform: kafka, format: kafka_topic). `fluid apply --provider kafka` creates the topic through OpenTofu with these settings, the name being binding.location.topic (else the exposeId). partitions has no default: a topic created with one partition by omission is a production surprise. `lifecycle.retention` becomes the topic's retention.ms only with `lifecycle.expire: true`, the rule that decides when forge deletes data elsewhere. config holds any other topic setting as strings; the settings this block types (partitions, replication.factor, cleanup.policy, retention.ms) are refused there.",
+              "required": [
+                "partitions"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "partitions": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Number of partitions. Raising it updates the topic in place; lowering it replaces the topic, which the data-loss gate stops unless --allow-data-loss."
+                },
+                "replicationFactor": {
+                  "type": "integer",
+                  "anyOf": [
+                    {
+                      "const": -1
+                    },
+                    {
+                      "minimum": 1
+                    }
+                  ],
+                  "description": "Replicas per partition, or -1 for the broker's default (Kafka 2.4 and later). Unset is -1."
+                },
+                "cleanupPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "delete",
+                    "compact",
+                    "compact,delete"
+                  ],
+                  "description": "cleanup.policy: delete for facts, compact for a change stream keyed by its entity. Unset leaves the broker's default."
+                },
+                "key": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "The record key's columns, names from contract.schema. Checked against the schema; a key subject is not registered in this release."
+                },
+                "config": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Further topic settings, name to string value (min.insync.replicas, segment.ms). Not partitions, replication.factor, cleanup.policy or retention.ms."
+                }
+              }
+            },
             "registry": {
               "$ref": "#/$defs/schemaRegistry",
               "description": "NEW in v0.7.7 (preview): The registry a produced topic's subject is registered in, on a Kafka binding (platform: kafka, or platform: confluent with format: kafka_topic). The topic is this product's, so forge registers its value schema, derived from contract.schema, through OpenTofu with this compatibility: aws_glue_schema for kind glue, confluent_schema and confluent_subject_config for kind confluent. On any other platform nothing is registered and fluid validate warns; the value is still checked against this definition."

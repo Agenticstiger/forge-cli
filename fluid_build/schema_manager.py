@@ -1186,6 +1186,7 @@ class FluidSchemaManager:
             # Read apart from the schema's verdict, like the repeated ids above: it looks at
             # the markers it can read and skips every other shape.
             valid = self._validate_producer(contract, result) and valid
+            valid = self._validate_kafka_topics(contract, result) and valid
             self._warn_unexecuted_dq_rules(contract, result)
             self._warn_unenforced_topic_grants(contract, result)
         except Exception as e:
@@ -1375,6 +1376,38 @@ class FluidSchemaManager:
                     pointer=pointer,
                 )
         return len(result.errors) == before
+
+    def _validate_kafka_topics(self, contract: Dict[str, Any], result: ValidationResult) -> bool:
+        """The Kafka topics a contract declares (``binding.properties.topic``): offline findings.
+
+        A topic with no block still validates (an existing product keeps passing); labels that
+        look like topic settings get a note, since nothing reads labels. The rules are
+        :func:`fluid_build.iac.kafka_topics.topic_findings`, shared with the ``kafka`` plugin.
+        """
+        if not isinstance(contract.get("exposes"), list):
+            return True
+        # By name, not ``from ... import``: this module is a tier-0 leaf of the import graph.
+        topics = importlib.import_module("fluid_build.iac.kafka_topics")
+        errors, warnings, notes = topics.topic_findings(contract)
+        for message in errors:
+            result.add_error(
+                message,
+                event="contract_kafka_topic",
+                pointer=message_pointer(message, contract),
+            )
+        for message in warnings:
+            result.add_warning(
+                message,
+                event="contract_kafka_topic",
+                pointer=message_pointer(message, contract),
+            )
+        for message in notes:
+            result.add_note(
+                message,
+                event="contract_kafka_topic",
+                pointer=message_pointer(message, contract),
+            )
+        return not errors
 
     def _warn_unenforced_topic_grants(
         self, contract: Dict[str, Any], result: ValidationResult

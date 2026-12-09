@@ -1591,6 +1591,15 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_kafka_topic": (
+        [
+            "Fix what the message names in binding.properties.topic or binding.location.topic: "
+            + "a topic name of letters, digits, '.', '_' and '-'; typed settings only in the "
+            + "block (partitions, replicationFactor, cleanupPolicy, key, config), not in config; "
+            + "key columns from contract.schema; one expose per topic",
+        ],
+        "validate",
+    ),
     "contract_topic_grant_not_enforced": (
         [
             "Manage who may read the topic in the broker's own ACLs, and remove the read "
@@ -1931,6 +1940,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_duplicate_expose_id": _EXPOSE,
     "contract_producer_invalid": _VERBOSE,
     "contract_producer_unclear_writer": _BUILD,
+    "contract_kafka_topic": _VERBOSE,
     "contract_topic_grant_not_enforced": (
         "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
         "    permissions: [read]\n"
