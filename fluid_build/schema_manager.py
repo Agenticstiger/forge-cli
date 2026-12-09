@@ -931,10 +931,20 @@ class FluidSchemaManager:
         """
         Get schema for a specific version, trying various sources.
 
+        The order is bundled, then cache, then fetch. A version this forge bundles
+        always returns the bundled copy: the cache (``~/.fluid/schema_cache``) is
+        shared by every install and tool on the machine, so a download of the same
+        version, made by one whose bundled set lacked it, must not stand in for the
+        schema this forge ships. The cache and the network serve only versions that
+        are not bundled.
+
         Args:
             version: Version string or SchemaVersion object
-            force_refresh: Skip cache and fetch fresh schema
-            offline_only: Only use bundled/cached schemas, don't fetch
+            force_refresh: Skip the cache and fetch a fresh copy of a version that
+                is not bundled. It changes nothing for a bundled version, which is
+                the bundled copy either way and is never fetched or cached.
+            offline_only: Never fetch. A version that is not bundled is served from
+                a fresh cached copy, or is not found.
 
         Returns:
             Schema dict or None if not found
@@ -946,18 +956,18 @@ class FluidSchemaManager:
                 self.logger.error(f"Invalid version format: {version}")
                 return None
 
-        # Try cache first (unless force refresh)
+        # Bundled schemas first: the schema this forge ships is the one it validates against.
+        bundled = self._bundled_schemas.get(str(version))
+        if bundled:
+            self.logger.debug(f"Using bundled schema for v{version}")
+            return bundled
+
+        # Not bundled: a fresh cached download (unless force refresh)
         if not force_refresh:
             cached = self.cache.get_cached_schema(version)
             if cached:
                 self.logger.debug(f"Using cached schema for v{version}")
                 return cached
-
-        # Try bundled schemas
-        bundled = self._bundled_schemas.get(str(version))
-        if bundled:
-            self.logger.debug(f"Using bundled schema for v{version}")
-            return bundled
 
         # Try to fetch from remote (unless offline only)
         if not offline_only:

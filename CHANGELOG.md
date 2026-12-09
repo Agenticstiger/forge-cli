@@ -353,6 +353,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A schema version forge bundles is always validated against the bundled copy.** A copy of the
+  same version downloaded earlier, by an older install, another tool or a test, sits in
+  `~/.fluid/schema_cache` for a day and was served instead of the bundled one, so a rule the
+  bundled schema allows (`strategy: scale`, for one) was refused by `fluid plan`, and
+  `fluid validate --show-schema` printed the downloaded schema. The lookup order is now the bundled schemas, then
+  the cache, then a fetch; the cache and the network serve only versions forge does not bundle.
 - **`fluid verify` names every masking rule it cannot check.** With a `permute` rule next to a `scale`
   or `shift` rule, the console printed a pass for the `permute` column and nothing for the other
   two, while `--format json` marks them not checkable from the data. The console now prints a line
