@@ -291,6 +291,34 @@ def test_a_token_shaped_identifier_is_kept_where_it_is_joined_on() -> None:
     assert mask_stored({"id": URL, "name": "Gym " + URL}) == {"id": MASKED, "name": "Gym " + MASKED}
 
 
+#: Shapes a provider issues, built from parts so no file holds one whole.
+_TOKENS = (
+    "AKIA" + "IOSFODNN7EXAMPLE",
+    "ASIA" + "IOSFODNN7EXAMPLE",
+    "ghp_" + "a" * 36,
+    "gho_" + "b" * 40,
+    "sk-" + "a" * 30,
+    "xoxb-" + "1234567890-abcdefghij",
+    "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiJneW0ifQ." + "c2lnbmF0dXJl",
+    "sk_" + "live_" + "a" * 24,
+    "rk_" + "live_" + "a" * 24,
+    "AIza" + "S" * 35,
+)
+
+
+@pytest.mark.parametrize("token", _TOKENS)
+def test_a_token_shape_is_masked_even_under_an_identity_name(token: str) -> None:
+    for mask in (mask_printed, mask_stored):
+        masked = mask({"name": token, "id": token, "version": token, "labels": [token]})
+        assert token not in json.dumps(masked), (mask.__name__, masked)
+    assert token not in mask_pointer("/exposes/0/" + token)
+
+
+def test_a_name_a_token_pattern_would_rewrite_is_kept_under_an_identity_name() -> None:
+    for name in (*_TOKEN_LIKE, "BSA_suspicious_activity", "ghp_notatokenjustaname"):
+        assert mask_stored({"name": name, "id": name}) == {"name": name, "id": name}
+
+
 def test_the_dry_run_preview_masks_a_credential_named_value(
     work: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:

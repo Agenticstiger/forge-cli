@@ -173,7 +173,7 @@ _BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([^\s,;]+)")
 # need surrounding assignment syntax — the string itself is distinctive
 # enough that any leak is a leak. Order matters: more-specific first so
 # we don't accidentally strip everything after a prefix match.
-_STRIPE_KEY_RE = re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{16,}")
+_STRIPE_KEY_RE = re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}")
 _GITHUB_TOKEN_RE = re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{20,}")
 # Provider API-key shapes. Regexes follow the standard detect-secrets /
 # gitleaks rule prefixes (OpenAI ``sk-``, Anthropic ``sk-ant-``, AWS

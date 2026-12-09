@@ -46,6 +46,25 @@ _IDENTITY_NAMES = frozenset(
     }
 )
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
+#: The shapes a provider issues a credential in, specific enough that a name which has one is
+#: a credential: a plain identifier with one of them is still masked.
+_TOKEN_SHAPE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|gh[pousr]_[A-Za-z0-9]{36,}"
+    r"|sk-(?:[A-Za-z0-9]{20,}|(?:proj|ant|svcacct)-[A-Za-z0-9_\-]{20,})"
+    r"|xox[abprs]-[A-Za-z0-9\-]{10,}"
+    r"|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*"
+    r"|[sr]k_live_[A-Za-z0-9]{16,}"
+    r"|AIza[0-9A-Za-z_\-]{35}"
+    r")"
+)
+
+
+def _is_plain_name(text: str) -> bool:
+    """Whether ``text`` is an identifier that holds neither a URL password nor a credential."""
+    return bool(_PLAIN_IDENTIFIER.fullmatch(text)) and not _TOKEN_SHAPE.search(text)
+
 
 #: Fields that hold an RFC 6901 JSON pointer, where a key that is a URL has its ``/`` written
 #: ``~1``: a mask does not read that as a URL, so it masks the keys one by one.
@@ -91,7 +110,7 @@ def _mask_pointer(pointer: str, mask: Mask) -> str:
         key = token.replace("~1", "/").replace("~0", "~")
         # A plain identifier holds no URL password, and a token pattern would rewrite a name
         # such as ``BSA_suspicious_activity`` that reports are joined on.
-        masked = key if _PLAIN_IDENTIFIER.fullmatch(key) else mask(key)
+        masked = key if _is_plain_name(key) else mask(key)
         keys.append(token if masked == key else masked.replace("~", "~0").replace("/", "~1"))
     return "/".join(keys)
 
@@ -103,7 +122,7 @@ def _walk(value: Any, mask: Mask, name: Optional[str] = None) -> Any:
     if isinstance(value, str):
         # The characters it holds: ``str()`` of a ``(str, Enum)`` member is its name.
         text = str.__str__(value)
-        if name in _IDENTITY_NAMES and _PLAIN_IDENTIFIER.fullmatch(text):
+        if name in _IDENTITY_NAMES and _is_plain_name(text):
             return value
         masked = _mask_pointer(text, mask) if name in _POINTER_NAMES else mask(text)
         return value if masked == text else masked
