@@ -108,6 +108,21 @@ COPY_TEXT = f"COPY (SELECT 1 AS n) TO ''{SIDE}''"  # as it reads inside a quoted
         "COPY FROM DATABASE a TO b (SCHEMA)",
         "BEGIN",
         "BEGIN; SELECT 1 AS n; COMMIT",
+        # the name refusal, in every spelling and in every statement kind the list admits
+        f"SELECT * FROM \"query\"('{COPY_TEXT}')",
+        f"SELECT * FROM \"QUERY\"('{COPY_TEXT}')",
+        f"SELECT * FROM Query('{COPY_TEXT}')",
+        f"SELECT * FROM main.query('{COPY_TEXT}')",
+        f"SELECT * FROM system.main.query('{COPY_TEXT}')",
+        f"SELECT * FROM system.main.\"query\" ('{COPY_TEXT}')",
+        f"CREATE MACRO m() AS TABLE FROM query('{COPY_TEXT}')",
+        f"CREATE VIEW v AS FROM query('{COPY_TEXT}')",
+        f"CREATE TABLE t AS FROM query('{COPY_TEXT}')",
+        f"INSERT INTO t FROM query('{COPY_TEXT}')",
+        f"CREATE TABLE t (n INTEGER); DELETE FROM t WHERE n IN (SELECT * FROM query('{COPY_TEXT}'))",
+        "SELECT json_execute_serialized_sql('{}')",
+        "SELECT * FROM histogram_values(t, n)",
+        "SELECT * FROM duckdb_logs",
     ],
 )
 def test_a_statement_a_build_may_not_hold_is_refused_before_any_statement_runs(work, sql):
