@@ -75,8 +75,10 @@ training and holdout records or the 20,000-row cap. The verdict is passed or fai
 whole interval lies on one side of the threshold and inconclusive when it lies on both; the
 entry's result is still that of the stated value alone.
 
-Exit status: 0 when every check that ran passed, 1 when the audit was refused (nothing is
-written), 2 when a check failed (the file is still written: a failed check is stated).
+Exit status: 0 when every check that ran passed and no verdict is inconclusive, 1 when the audit
+was refused (nothing is written), 2 when a check failed (the file is still written: a failed
+check is stated), 3 when no check failed but a verdict is inconclusive (its interval lies on
+both sides of the threshold, so the figure cannot say the check passed).
 """
 
 _EPILOG = """\
@@ -541,7 +543,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if workspace is not None:
             workspace.close()
     _report(cprint_literal, expose_id, entries, columns, skipped, out, bool(args.holdout))
-    return 2 if any(each["result"] == "failed" for each in entries) else 0
+    if any(each["result"] == "failed" for each in entries):
+        return 2
+    return 3 if any(each.get("verdict") == "inconclusive" for each in entries) else 0
 
 
 def _refuse_out(out: Path, contract_path: Path) -> None:

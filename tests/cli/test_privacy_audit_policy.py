@@ -86,7 +86,7 @@ def test_a_threshold_at_or_below_the_default_runs_under_the_block(workspace, cap
 
 def test_without_the_block_a_weaker_threshold_is_the_operator_s_choice(tmp_path, monkeypatch):
     found = _records(tmp_path, monkeypatch)
-    assert plain.audit("--without-holdout", "--threshold", "exact-match=0.6") == 0
+    assert plain.audit("--without-holdout", "--threshold", "exact-match=0.6") in (0, 3)
     (only,) = json.loads((found / plain.DOCUMENT).read_text(encoding="utf-8"))
     assert only["threshold"] == "0.6"
 

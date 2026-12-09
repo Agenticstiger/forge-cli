@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lies on both. `result` and every old key keep their meaning, and the thresholds are unchanged.
   An interval covers the sampling of the synthetic rows (or the classifier's own randomness), not
   the sampling of the training and holdout records or the 20,000-row cap.
+  **Upgrade note:** `fluid privacy-audit` exits 3 when no check failed but a verdict is
+  `inconclusive`. A run that passed on the stated value alone, while its interval straddles the
+  threshold, used to exit 0 and now exits 3; exit 2 (a failed check) and 1 (refused) are
+  unchanged. A larger holdout or more synthetic rows narrows the interval. A threshold set below what
+  an interval of the table's size can reach (an exact-match threshold of 0, say) can no longer be
+  met: its verdict is `inconclusive` and the run exits 3; set the threshold the policy means.
 
 ## [0.47.0] — 2026-12-09
 

@@ -16,15 +16,33 @@ from fluid_build.profiler.audit import intervals
 
 pytestmark = pytest.mark.unit
 
-_GRID = [(0, 1), (1, 1), (0, 10), (3, 10), (10, 10), (1, 1000), (7, 1000), (500, 1000), (999, 1000)]
+_GRID = [
+    (0, 1),
+    (1, 1),
+    (0, 10),
+    (3, 10),
+    (10, 10),
+    (1, 1000),
+    (7, 1000),
+    (500, 1000),
+    (999, 1000),
+    (0, 10**6),
+    (1, 10**6),
+    (370, 10**6),
+    (500_000, 10**6),
+    (10**6, 10**6),
+    (10**6 - 1, 10**6),
+]
 
 
+@pytest.mark.parametrize("alpha", [0.05, 0.01])
 @pytest.mark.parametrize(("hits", "rows"), _GRID)
-def test_the_exact_interval_agrees_with_the_beta_quantiles(hits, rows):
+def test_the_exact_interval_agrees_with_the_beta_quantiles(hits, rows, alpha):
     stats = pytest.importorskip("scipy.stats")
-    low, high = intervals.clopper_pearson(hits, rows)
-    want_low = 0.0 if hits == 0 else float(stats.beta.ppf(0.025, hits, rows - hits + 1))
-    want_high = 1.0 if hits == rows else float(stats.beta.ppf(0.975, hits + 1, rows - hits))
+    low, high = intervals.clopper_pearson(hits, rows, alpha)
+    half = alpha / 2
+    want_low = 0.0 if hits == 0 else float(stats.beta.ppf(half, hits, rows - hits + 1))
+    want_high = 1.0 if hits == rows else float(stats.beta.ppf(1 - half, hits + 1, rows - hits))
     assert low == pytest.approx(want_low, abs=1e-9)
     assert high == pytest.approx(want_high, abs=1e-9)
 
@@ -116,3 +134,15 @@ def test_an_interval_is_stated_rounded_outward_to_the_value_places():
 def test_the_level_is_public_and_stated():
     assert intervals.LEVEL == "0.95"
     assert math.isclose(float(intervals.LEVEL), 0.95)
+
+
+def test_a_continued_fraction_that_does_not_converge_raises_and_returns_nothing(monkeypatch):
+    monkeypatch.setattr(intervals, "_MOST_STEPS", 1)
+    with pytest.raises(intervals.IntervalError):
+        intervals._fraction(0.5, 2.0, 3.0)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, 2.0])
+def test_an_alpha_outside_0_to_1_is_refused(alpha):
+    with pytest.raises(ValueError):
+        intervals.clopper_pearson(1, 10, alpha)

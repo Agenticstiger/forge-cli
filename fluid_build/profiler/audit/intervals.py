@@ -42,6 +42,7 @@ from typing import Optional, Tuple
 __all__ = [
     "BOOTSTRAP_RESAMPLES",
     "BOOTSTRAP_SEED",
+    "IntervalError",
     "LEVEL",
     "PLACES",
     "bootstrap_excess",
@@ -67,8 +68,21 @@ BOOTSTRAP_RESAMPLES = 2_000
 _T_975_DF4 = 2.7764451051977987
 
 
+#: The most terms of the continued fraction; past it the figure is refused, never guessed.
+_MOST_STEPS = 10_000
+
+
+class IntervalError(ArithmeticError):
+    """The continued fraction did not converge: no figure is returned in its place."""
+
+
 def _incomplete_beta(x: float, a: float, b: float) -> float:
-    """The regularised incomplete beta function I_x(a, b), by Lentz's continued fraction."""
+    """The regularised incomplete beta function I_x(a, b).
+
+    Evaluated with the continued fraction of the incomplete beta function, by the modified
+    Lentz method (Press et al., Numerical Recipes, ``betacf``; the same algorithm as Cephes'
+    ``incbet``), switching to the symmetric form where it converges faster.
+    """
     if x <= 0.0:
         return 0.0
     if x >= 1.0:
@@ -86,7 +100,7 @@ def _fraction(x: float, a: float, b: float) -> float:
     c, d = 1.0, 1.0 - (a + b) * x / (a + 1.0)
     d = 1.0 / (d if abs(d) > tiny else tiny)
     result = d
-    for m in range(1, 10_000):
+    for m in range(1, _MOST_STEPS):
         numerator = m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
         d = 1.0 + numerator * d
         c = 1.0 + numerator / c
@@ -99,8 +113,8 @@ def _fraction(x: float, a: float, b: float) -> float:
         step = d * (c if abs(c) > tiny else tiny)
         result *= step
         if abs(step - 1.0) < 1e-15:
-            break
-    return result
+            return result
+    raise IntervalError("the incomplete beta function did not converge")
 
 
 def _beta_quantile(q: float, a: float, b: float) -> float:
@@ -117,11 +131,14 @@ def _beta_quantile(q: float, a: float, b: float) -> float:
     return (low + high) / 2.0
 
 
-def clopper_pearson(hits: int, rows: int) -> Tuple[float, float]:
-    """The exact two-sided interval, at :data:`LEVEL`, of a share of *hits* in *rows*."""
+def clopper_pearson(hits: int, rows: int, alpha: float = _ALPHA) -> Tuple[float, float]:
+    """The exact two-sided interval of a share of *hits* in *rows*, at ``1 - alpha``
+    (:data:`LEVEL` by default)."""
     if rows < 1 or not 0 <= hits <= rows:
         raise ValueError("a share needs at least one row and a count from 0 to the rows")
-    half = _ALPHA / 2.0
+    if not 0.0 < alpha < 1.0:
+        raise ValueError("alpha is a number from 0 to 1, exclusive")
+    half = alpha / 2.0
     low = 0.0 if hits == 0 else _beta_quantile(half, hits, rows - hits + 1)
     high = 1.0 if hits == rows else _beta_quantile(1.0 - half, hits + 1, rows - hits)
     return low, high
