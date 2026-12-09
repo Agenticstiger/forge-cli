@@ -684,6 +684,11 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # file must not make for them. Neither command reads a project .env today, so this is
     # defence in depth (cli/ops/_cli.py)
     "FLUID_ACTOR_",
+    # the secret a ``scale``, ``shift`` or ``permute`` rule moves values with
+    # (FLUID_DISTORTION_SECRET, or the FLUID_DISTORTION_* a rule names): known to whoever writes
+    # the project, a key from the project's own file is not the operator's. Set it in the shell,
+    # the secrets file the operator names, or the keyring (distortion/_keys.py)
+    "FLUID_DISTORTION_",
     # the credential references, token endpoint and scope ``fluid policy apply``
     # signs in to Lakekeeper with to change its grants (policy/lakekeeper_apply.py):
     # a project file must not choose which credential is sent, or where
@@ -811,8 +816,6 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_CATALOG_FLUID_CC_TOKEN",
         "FLUID_CATALOG_OPENMETADATA_TOKEN",
         "FLUID_COMMAND_CENTER_API_KEY",
-        "FLUID_DISTORTION_SECRET",
-        "FLUID_DISTORTION_",
         "FLUID_FORGE_DB_URI",
         "FLUID_FORGE_DB_URI_",
         "FLUID_LLM_API_KEY",

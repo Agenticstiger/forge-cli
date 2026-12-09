@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
   these rules. This closes the 0.47.0 known issue of the same name.
 
+### Security
+
+- **The distortion secret can no longer come from a project `.env`.** `FLUID_DISTORTION_SECRET` and
+  every `FLUID_DISTORTION_*` name were loadable from the project's `.env` by `fluid apply`,
+  `fluid verify` and `fluid publish`, but not by `fluid profile`, so a key that moves the values of a
+  `scale`, `shift` or `permute` rule could be chosen by whoever writes the project. The names are
+  now protected like `FLUID_ACTOR_*`: the three commands skip them with the existing one-time
+  warning, which names the file and says to export the variable, and `fluid profile` says in its
+  help that it reads the shell and the keyring only. Upgrade: move the secret from `.env` to the
+  shell, CI, the secrets file named by `FLUID_SECRETS_FILE`, or a `distortion.` keyring entry
+  (`secretKeyring`); the value is the same, so output does not change.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

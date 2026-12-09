@@ -271,6 +271,10 @@ fluid profile contract.fluid.yaml --request payment-bundle.profile-request.yml \
 # the Simulation and the contract; the grid is the block's, so leave --fractional-bits out
 fluid profile payment-bundle/payment.fluid.yml --expose payment --source ./slice.ndjson \\
     --bundle payment-bundle --out payment.profile.json --allow-non-dp-release
+
+# A scale, shift or permute rule's secret is the operator's: this command reads no project
+# .env, so FLUID_DISTORTION_SECRET (or the variable the rule names, FLUID_DISTORTION_*) comes
+# from the shell or the keyring entry the rule names, and a project file cannot supply it.
 """
 
 
