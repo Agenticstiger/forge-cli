@@ -284,7 +284,11 @@ def judge_rules(
     """Run each rule of ``contract`` that can be judged on ``connection``, and answer for all.
 
     ``connection`` is a DB-API connection (``cursor()`` and ``execute``/``fetchall``); forge
-    imports no driver for it. One cursor serves every rule and is closed at the end; a
+    imports no driver for it. One that has neither ``cursor()`` nor both ``execute()`` and
+    ``fetchall()`` is a :class:`TypeError` naming what it lacks, raised before any query. The
+    engine must have every function the compiled rules call: stdlib ``sqlite3`` has no
+    ``regexp_matches``, which a rule with a pattern (an identifier format, a regex) calls, so a
+    caller on ``sqlite3`` registers one or gets an engine error on that rule. One cursor serves every rule and is closed at the end; a
     connection with no ``cursor`` (one that executes itself) is used as is and left open.
     Each expose is read as a table named by its ``exposeId``. ``dialect`` is required and
     renders every rule for the one engine the connection speaks, whatever each expose's own
@@ -340,6 +344,17 @@ def judge_rules(
     make = getattr(connection, "cursor", None)
     cursor = make() if callable(make) else connection
     close = getattr(cursor, "close", None) if cursor is not connection else None
+    lacking = [
+        name for name in ("execute", "fetchall") if not callable(getattr(cursor, name, None))
+    ]
+    if lacking:
+        if callable(close):
+            with contextlib.suppress(Exception):
+                close()
+        raise TypeError(
+            "judge_rules needs a connection that has cursor(), or that itself has execute() "
+            f"and fetchall(); this one has no {' and no '.join(lacking)}. No query was run."
+        )
     try:
         for key, sql in planned:
             try:
