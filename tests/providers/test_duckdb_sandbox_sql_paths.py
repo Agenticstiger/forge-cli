@@ -31,6 +31,20 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
 )
 from fluid_build.providers.local.local import LocalProvider  # noqa: E402
 
+_LINKED_NAMES = (
+    "lead.csv",
+    "local.csv",
+    "hex.csv",
+    "oct.csv",
+    "uni.csv",
+    "joined.csv",
+    "a\nb.csv",
+)
+
+
+def _slug(name: str) -> str:
+    return "".join(c if c.isalnum() else "_" for c in name)
+
 
 @pytest.fixture
 def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
@@ -55,6 +69,9 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
     (away / "sub" / "f.csv").write_text("a\n9\n")
     os.symlink("../away/sub", work / "elsewhere")
     os.symlink("../../away/sub", work / "data" / "dirlink")
+    # One link per way a name can be written in SQL, each to its own absent target.
+    for name in _LINKED_NAMES:
+        os.symlink(f"../../away/T_{_slug(name)}", work / "data" / name)
     monkeypatch.chdir(work)
     return {"work": work, "away": away}
 
@@ -297,3 +314,24 @@ def test_100000_bare_names_are_cheap(tree):
         confine_sql_paths(f"SELECT * FROM (VALUES {values})", allow)
         elapsed = time.perf_counter() - started
         assert elapsed < 3.0, f"100,000 bare names took {elapsed:.2f}s"
+
+
+def _refused_and_absent(tree, sql: str, name: str) -> None:
+    con = _connect(tree["work"])
+    try:
+        with pytest.raises(DuckDBSandboxError):
+            query_relation(con, sql)
+    finally:
+        con.close()
+    assert not (tree["away"] / f"T_{_slug(name)}").exists()
+
+
+def test_a_path_with_two_leading_slashes_is_confined(tree):
+    sql = _copy(f"/{tree['work']}/data/lead.csv")
+    assert sql.count("'//") == 1
+    _refused_and_absent(tree, sql, "lead.csv")
+
+
+def test_a_name_with_a_newline_is_confined(tree):
+    sql = _copy(f"{tree['work']}/data/a\nb.csv")
+    _refused_and_absent(tree, sql, "a\nb.csv")

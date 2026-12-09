@@ -772,10 +772,10 @@ def _file_uri_path(literal: str) -> str:
 def _sql_path_candidate(literal: str) -> str:
     """The local path ``literal`` may name, or ``""`` when it cannot be one.
 
-    Skipped: empty, over :data:`_SQL_LITERAL_MAX`, with a newline or NUL, and a URL
+    Skipped: empty, over :data:`_SQL_LITERAL_MAX`, with a NUL, and a URL
     (``s3://``, ``https://``).
     """
-    if not literal or len(literal) > _SQL_LITERAL_MAX or "\n" in literal or "\0" in literal:
+    if not literal or len(literal) > _SQL_LITERAL_MAX or "\0" in literal:
         return ""
     path = _file_uri_path(literal)
     if "://" in path or is_remote_location(path):
@@ -870,6 +870,9 @@ def confine_sql_paths(
             if inside_roots(os.path.realpath(leaf) if is_link(cwd_real, leaf) else leaf):
                 continue
         written = _home_expanded(candidate)
+        if written.startswith("//"):
+            # ``normpath`` keeps exactly two leading slashes; DuckDB opens the path as ``/``.
+            written = "/" + written.lstrip("/")
         if not os.path.isabs(written):
             written = os.path.join(cwd, written)
         normal = os.path.normpath(written)
