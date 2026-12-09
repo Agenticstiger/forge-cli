@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `exposes[].producer: {kind: external, system?, description?}` (schema 0.7.7) says that the
+  records of a `kind: topic` or `kind: stream` expose are written by something outside forge-cli: a
+  source system, a connector, a simulator. `fluid apply` then applies everything forge-cli serves
+  and leaves the stream to its producer, where it used to stop the whole product with
+  `apply_platform_unsupported` unless a Flink build claimed the topic. The marker says who writes
+  the records, not who creates the topic. `fluid verify` still reports the stream as skipped and
+  `fluid diff` as not checked, never as passing. It needs no build, and a build that declares no
+  `outputs` does not block it (`fluid validate` adds a note); `fluid validate` refuses the marker
+  on any other kind and next to a build that names the expose in `outputs`. The ODCS export
+  carries it in `fluidExtras`. Until the simulator and Command Center take the schema, they refuse
+  a contract that uses the field. `apply_platform_unsupported` now names `producer` as the first
+  fix.
+
+### Changed
+
+- `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
+  nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
+  read as declared while the broker decided. A warning fails `fluid validate --strict` and so
+  `fluid ship`. **Upgrade note:** a contract with a read grant and a Kafka expose now fails
+  `--strict` until the grant is removed from the contract and the topic's access is managed in the
+  broker. The `fluid policy-compile` warning for such an expose names the expose and the broker.
+- A build that declares no `outputs` no longer counts an expose that declares an outside producer
+  among the exposes it might write, so such a build beside a table and a marked topic plans the
+  table.
+- `util.contract.is_written_outside_forge(expose_id, builds)` is replaced by
+  `written_outside_forge(contract, expose_id)`, which also reads the marker.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

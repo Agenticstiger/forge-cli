@@ -26,6 +26,11 @@ from ._linear_patterns import linear_equivalent
 from ._validation_issues import json_pointer, message_pointer
 from .errors import ValidationError as FluidValidationError
 from .severity import is_error
+from .util.contract import (
+    PRODUCER_MARKER_KINDS,
+    build_declares_no_outputs,
+    build_names_expose,
+)
 
 # Try to import jsonschema for proper validation.
 #
@@ -1165,8 +1170,8 @@ class FluidSchemaManager:
     ) -> bool:
         """The checks of a whole contract that JSON Schema cannot express, added to ``result``:
         managed streaming (only when ``schema_valid``: it reads shapes the schema has checked),
-        repeated build and expose ids, and quality rules that cannot run. ``False`` when one of
-        them found an error.
+        repeated build and expose ids, an expose's ``producer`` marker, and quality rules that cannot
+        run. ``False`` when one of them found an error.
 
         The one list of these checks for both reports of ``fluid validate``: a contract file's
         (:meth:`validate_contract`) and a bundle's (``cli/validate.py``, which pipeline stage 2
@@ -1178,7 +1183,11 @@ class FluidSchemaManager:
             # other shape, so a contract with this and another problem reports both in one run.
             valid = self._validate_unique_build_ids(contract, result) and valid
             valid = self._validate_unique_expose_ids(contract, result) and valid
+            # Read apart from the schema's verdict, like the repeated ids above: it looks at
+            # the markers it can read and skips every other shape.
+            valid = self._validate_producer(contract, result) and valid
             self._warn_unexecuted_dq_rules(contract, result)
+            self._warn_unenforced_topic_grants(contract, result)
         except Exception as e:
             result.add_error(
                 f"Validation failed with error: {str(e)}", event="validation_error", pointer=""
@@ -1304,6 +1313,117 @@ class FluidSchemaManager:
                 pointer=json_pointer(["exposes", position, key]),
             )
         return len(result.errors) == before
+
+    def _validate_producer(self, contract: Dict[str, Any], result: ValidationResult) -> bool:
+        """An expose's ``producer: {kind: external}``: where it may stand, and what it excludes.
+
+        The marker says that something outside forge-cli writes the records, so ``fluid apply``
+        lands nothing under the expose's name. Two things would make that a lie or a hiding
+        place, and each is an error: a ``kind`` other than ``topic`` or ``stream`` (a table
+        forge-cli could land would be skipped without a word), and a build that names the
+        expose in ``outputs`` (two writers for one expose). A build that declares no ``outputs``
+        may write any expose, so it does not block the marker; it gets a note, as it says
+        nothing about what it writes. The marker does not say who creates the topic.
+        """
+        exposes = contract.get("exposes")
+        if not isinstance(exposes, list):
+            return True
+        raw_builds = contract.get("builds")
+        builds = [
+            (j, b)
+            for j, b in enumerate(raw_builds if isinstance(raw_builds, list) else [])
+            if isinstance(b, dict)
+        ]
+        before = len(result.errors)
+        for i, expose in enumerate(exposes):
+            producer = expose.get("producer") if isinstance(expose, dict) else None
+            if not isinstance(producer, dict) or producer.get("kind") != "external":
+                continue  # a malformed marker is the schema's to report
+            expose_id = expose.get("exposeId")
+            pointer = json_pointer(["exposes", i, "producer"])
+            kind = expose.get("kind")
+            if kind not in PRODUCER_MARKER_KINDS:
+                result.add_error(
+                    f"exposes[{i}].producer: a producer marker is accepted on kind topic and "
+                    f"stream only, and this expose is kind {kind!r}. forge-cli lands "
+                    f"{kind!r} data itself, so the marker would make apply skip it without a "
+                    "word. Remove producer, or change the kind to topic or stream.",
+                    event="contract_producer_invalid",
+                    pointer=pointer,
+                )
+                continue
+            writers = [j for j, b in builds if build_names_expose(b, expose_id)]
+            if writers:
+                names = ", ".join(f"builds[{j}]" for j in writers)
+                result.add_error(
+                    f"exposes[{i}].producer: {names} names {expose_id!r} in outputs, so "
+                    "forge-cli runs a writer for it, and one expose has one writer. Remove "
+                    f"producer, or remove {expose_id!r} from the build's outputs.",
+                    event="contract_producer_invalid",
+                    pointer=pointer,
+                )
+                continue
+            silent = [j for j, b in builds if build_declares_no_outputs(b)]
+            if silent:
+                names = ", ".join(f"builds[{j}]" for j in silent)
+                result.add_note(
+                    f"exposes[{i}].producer: {names} declares no outputs, so it may write "
+                    f"{expose_id!r}. The marker says something else writes it: forge-cli lands "
+                    "nothing under that name and plans the build for the other exposes only. "
+                    "Declare outputs on the build to say which exposes it writes.",
+                    event="contract_producer_unclear_writer",
+                    pointer=pointer,
+                )
+        return len(result.errors) == before
+
+    def _warn_unenforced_topic_grants(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> None:
+        """A read grant over a Kafka topic: nothing enforces it.
+
+        ``accessPolicy.grants[]`` applies to every expose, and no provider grants anything on
+        a Kafka topic (``fluid policy-compile`` reports ``Unsupported platform/format:
+        kafka/kafka_topic`` and writes no binding), so the grant reads as declared while the
+        broker decides who may read. A warning, so ``--strict`` fails: a grant that protects
+        nothing must not pass as one. The topic's access stays with the broker's own ACLs.
+        """
+        policy = contract.get("accessPolicy")
+        grants = policy.get("grants") if isinstance(policy, dict) else None
+        exposes = contract.get("exposes")
+        if not isinstance(grants, list) or not isinstance(exposes, list):
+            return
+        readers = [
+            g.get("principal")
+            for g in grants
+            if isinstance(g, dict)
+            and isinstance(g.get("principal"), str)
+            and (
+                not isinstance(g.get("permissions"), list)
+                or {"read", "select", "query"} & set(map(str, g["permissions"]))
+            )
+        ]
+        if not readers:
+            return
+        for i, expose in enumerate(exposes):
+            binding = expose.get("binding") if isinstance(expose, dict) else None
+            if not isinstance(binding, dict):
+                continue
+            # The shape the policy compiler reports as unsupported: it routes on the platform first,
+            # so an aws binding that names the topic format, or a kafka binding with a file
+            # format, is granted (or not) by another branch.
+            platform = str(binding.get("platform") or "").strip().lower()
+            if platform != "kafka" or binding.get("format") != "kafka_topic":
+                continue
+            result.add_warning(
+                f"exposes[{i}]: accessPolicy grants read access ({readers[0]!r}"
+                f"{' and others' if len(readers) > 1 else ''}) over a Kafka topic, and nothing "
+                "applies it: fluid policy-compile has no Kafka binding, so the grant reads as "
+                "declared while the broker's own ACLs decide who may read. Manage the topic's "
+                "access in the broker, and remove the grant from this contract until forge-cli "
+                "can apply it.",
+                event="contract_topic_grant_not_enforced",
+                pointer=json_pointer(["accessPolicy", "grants"]),
+            )
 
     def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
         """A finding for each ``exposes[].contract.dq.rules[]`` entry the native quality engine

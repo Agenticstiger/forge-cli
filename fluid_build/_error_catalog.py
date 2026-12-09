@@ -133,6 +133,12 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     "apply_platform_unsupported": (
         [
             (
+                "If something outside forge-cli (a source system, a connector, a simulator) "
+                "writes that expose's records, add producer: {kind: external} to the expose "
+                "(kind topic or stream): forge-cli then applies the rest and leaves the "
+                "expose to its producer"
+            ),
+            (
                 "If a job outside forge-cli (a Flink job, say) writes that expose or is that "
                 "build, declare the build with engine: flink (or properties.language: "
                 "flink_sql) and outputs naming what it writes: forge-cli then leaves both to "
@@ -1570,6 +1576,28 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_producer_invalid": (
+        [
+            "Keep producer: {kind: external} only on an expose of kind topic or stream that "
+            + "no build names in outputs: remove the marker, change the expose's kind, or "
+            + "remove the expose from the build's outputs, as the message says",
+        ],
+        "validate",
+    ),
+    "contract_producer_unclear_writer": (
+        [
+            "Declare outputs on the build the message names, listing the exposes it writes: "
+            + "it then no longer counts as a possible writer of the marked expose",
+        ],
+        "validate",
+    ),
+    "contract_topic_grant_not_enforced": (
+        [
+            "Manage who may read the topic in the broker's own ACLs, and remove the read "
+            + "grant from accessPolicy until forge-cli can apply one to a Kafka topic",
+        ],
+        "validate",
+    ),
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
@@ -1901,6 +1929,12 @@ _EXAMPLES: Dict[str, str] = {
     ),
     "contract_duplicate_build_id": _BUILD,
     "contract_duplicate_expose_id": _EXPOSE,
+    "contract_producer_invalid": _VERBOSE,
+    "contract_producer_unclear_writer": _BUILD,
+    "contract_topic_grant_not_enforced": (
+        "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
+        "    permissions: [read]\n"
+    ),
     "contract_dq_rule_not_executed": (
         "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"
         "  selector: branch_id,loaned_at\n  severity: error\n"

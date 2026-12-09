@@ -934,6 +934,22 @@ files to learn:
   `test_state_shared_key_per_env_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and
   Databricks lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
 
+## A topic written outside forge-cli (2026-12-09)
+
+- **`exposes[].producer: {kind: external}` says who writes the records, never who creates the topic.**
+  Accepted on `kind: topic` and `stream` only (`PRODUCER_MARKER_KINDS`), refused next to a build
+  that names the expose in `outputs` (`schema_manager._validate_producer`). A build with no
+  `outputs` does not block it and gets a note.
+- **One question, one helper.** `util.contract.written_outside_forge(contract, expose_id)` answers
+  "does something outside forge-cli write this expose" (the marker, or a Flink or Lakeflow build that
+  names it). `declares_external_producer(expose)` is the marker alone, for a reader that holds one
+  expose (the local planner). `builds_writing_expose` and `is_externally_run_build` are build-level
+  and do not read the marker: nothing names a marked expose, so there is no build to return.
+- **A marked expose is never given a path.** The local planner plans nothing for it and logs no
+  placeholder; `build_output_exposes` leaves it out of an undeclared build's guess. Verify reports
+  it skipped and diff not checked, never passing.
+- Pin: `tests/cli/test_producer_marker.py`.
+
 ## Links
 
 - **Documentation**: [https://agenticstiger.github.io/forge_docs/](https://agenticstiger.github.io/forge_docs/)

@@ -132,6 +132,7 @@ from fluid_build.schedulers.airflow._assets import (
 from fluid_build.util import airflow_pools
 from fluid_build.util.contract import (
     builds_writing_expose,
+    declares_external_producer,
     get_builds,
     get_exposes,
     is_continuous_build,
@@ -994,7 +995,16 @@ class _BuildGraph:
         self.expose_refs: List[Tuple[str, Any, List[Dict[str, Any]]]] = []
         #: Each expose's asset URI with the builds that write it, read once.
         self.assets: List[Tuple[Optional[str], List[Dict[str, Any]]]] = [
-            (expose_asset_uri(e)[0], builds_writing_expose(_expose_id(e), builds))
+            # An expose that declares an outside producer is written by no build of the DAG,
+            # whatever a build with no ``outputs`` may write.
+            (
+                expose_asset_uri(e)[0],
+                (
+                    []
+                    if declares_external_producer(e)
+                    else builds_writing_expose(_expose_id(e), builds)
+                ),
+            )
             for e in _exposes(contract)
         ]
         #: The expose id of each entry of :attr:`assets`, for messages.
@@ -1176,7 +1186,9 @@ class _BuildGraph:
                 f"{where} names expose {expose_id!r}, which this contract does not declare "
                 f"(exposes: {declared})"
             )
-        self.expose_refs.append((where, expose_id, builds_writing_expose(expose_id, self.builds)))
+        marked = any(_expose_id(e) == expose_id and declares_external_producer(e) for e in exposes)
+        writers = [] if marked else builds_writing_expose(expose_id, self.builds)
+        self.expose_refs.append((where, expose_id, writers))
         return uri
 
     def check_expose_refs(self, dags: List[ScheduledDag]) -> None:

@@ -55,6 +55,7 @@ from fluid_build.util.contract import (
     BuildOutputsError,
     build_output_exposes,
     builds_writing_expose,
+    declares_external_producer,
     get_builds,
     get_consumes,
     get_expose_id,
@@ -751,6 +752,13 @@ def plan_actions(
     for _ei in _expose_iter:
         expose_id = _ei["_id"]
         out_path = _ei["_path"]
+        if declares_external_producer(_ei["_raw"]):
+            # Something outside forge-cli writes its records: no file, no placeholder path.
+            log.info(
+                "local planner: expose '%s' declares an external producer; nothing to land",
+                expose_id,
+            )
+            continue
         if _produced_outside_forge(expose_id, builds, log):
             continue
 
@@ -914,7 +922,11 @@ def validate_stage_build(
             f"List {', '.join(missing)} in the outputs of the stage that produces it.",
             exposeIds=missing,
         )
-    declared = [str(get_expose_id(e)) for e in contract.get("exposes") or [] if isinstance(e, dict)]
+    declared = [
+        str(get_expose_id(e))
+        for e in contract.get("exposes") or []
+        if isinstance(e, dict) and not declares_external_producer(e)  # written elsewhere
+    ]
     # A helper build that lands nothing is fine while the contract's other builds land every
     # expose: refuse only when an expose is left that no build of the contract writes.
     landed_elsewhere: Set[str] = set()
@@ -1471,8 +1483,8 @@ def _copied_from_a_table(
     names it for: its own ``source_table``, or an input table that has its name."""
     expose_id = get_expose_id(expose)
     builds = [b for b in get_builds(contract) if isinstance(b, dict)]
-    if _outside_producers(expose_id, builds)[1]:
-        return False  # a job this planner does not run writes it
+    if declares_external_producer(expose) or _outside_producers(expose_id, builds)[1]:
+        return False  # something this planner does not run writes it
     if expose.get("source_table") or expose.get("source"):
         return True
     return str(expose_id) in inputs

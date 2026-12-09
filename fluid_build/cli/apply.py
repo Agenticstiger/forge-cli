@@ -2086,19 +2086,19 @@ def _write_apply_report(
 _PLATFORMS_SHOWN = 10
 
 
-#: A platform a contract declares: (field, provider key, run by a job outside forge-cli).
+#: A platform a contract declares: (field, provider key, written or run outside forge-cli).
 _Declared = Tuple[str, str, bool]
 
 
 def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List[_Declared]]:
     """Each expose's ``binding.platform`` and each build's
     ``execution.runtime.platform``, spelled as ``providers._normalize_name``
-    spells a registry key, each with whether a job outside forge-cli writes
-    that expose or is that build."""
+    spells a registry key, each with whether something outside forge-cli writes
+    that expose (a job, or a producer the expose declares) or is that build."""
     from fluid_build.util.contract import (
         get_expose_id,
         is_externally_run_build,
-        is_written_outside_forge,
+        written_outside_forge,
     )
 
     def _key(platform: Any) -> str:
@@ -2107,13 +2107,12 @@ def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List
         # ``redshift`` (retired as a provider) is served by its successor, ``aws``.
         return resolve_retired_platform(str(platform).strip().lower().replace("-", "_"))
 
-    builds = [b for b in contract.get("builds") or [] if isinstance(b, dict)]
     lands: List[_Declared] = []
     for i, expose in enumerate(contract.get("exposes") or []):
         binding = expose.get("binding") if isinstance(expose, dict) else None
         platform = binding.get("platform") if isinstance(binding, dict) else None
         if platform:
-            outside = is_written_outside_forge(get_expose_id(expose), builds)
+            outside = written_outside_forge(contract, get_expose_id(expose))
             lands.append((f"exposes[{i}].binding.platform", _key(platform), outside))
     runs: List[_Declared] = []
     for i, build in enumerate(contract.get("builds") or []):
@@ -2141,8 +2140,10 @@ def _simple_apply_provider(contract: Dict[str, Any], logger: logging.Logger) -> 
     does. What changed is a platform that names no provider:
 
     * A build that runs outside forge-cli, and an expose such a build writes,
-      name where that job runs and writes. No provider applies them here (the
-      local planner lands nothing for them), so such a platform is passed over.
+      name where that job runs and writes. So does an expose that declares
+      ``producer: {kind: external}``: whatever writes its records runs outside
+      forge-cli. No provider applies them here (the local planner lands nothing
+      for them), so such a platform is passed over.
     * Any other platform no registered provider serves stops the run with
       ``apply_platform_unsupported`` (one the plugin policy removed is left to
       ``build_provider``, which says so). It is never handed to another
