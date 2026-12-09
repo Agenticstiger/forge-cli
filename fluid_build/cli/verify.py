@@ -1934,9 +1934,14 @@ def _attach_rule_findings(evidence: List[Dict[str, Any]], contract: Dict[str, An
 
 def _print_streaming_evidence(evidence: List[Dict[str, Any]], unenforced: int) -> None:
     for item in evidence:
+        checkpoint = (
+            f"checkpoint {item['checkpointId']}"
+            if item.get("checkpointId") is not None
+            else "checkpoint not checked"
+        )
         cprint(
             f"Flink {item['build']}: {item['status']}; snapshot {item['snapshotId']}; "
-            f"checkpoint {item['checkpointId']}; row-level read-back not checked",
+            f"{checkpoint}; row-level read-back not checked",
             markup=False,
         )
         for rule in item.get("rules") or []:

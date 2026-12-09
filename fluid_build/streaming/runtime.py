@@ -163,16 +163,6 @@ def _contains(actual: Any, expected: Any) -> bool:
     return bool(actual == expected)
 
 
-def _refuse_session(compiled: Any) -> None:
-    """A session build is generated here, not yet deployed: never exit 0 having done nothing."""
-    for _, artifact in compiled:
-        if artifact.target == "session":
-            raise StreamingError(
-                f"Build {artifact.build_id}: management: session is only generated so far "
-                "(fluid generate flink); run its script with sql-client.sh -f"
-            )
-
-
 def reconcile(
     contract: Mapping[str, Any],
     *,
@@ -491,7 +481,8 @@ def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Compare live resources to their immutable last-applied spec, not the next plan."""
     results = []
     compiled = compile_builds(contract)
-    _refuse_session(compiled)
+    sessions = tuple(pair for pair in compiled if pair[1].target == "session")
+    compiled = tuple(pair for pair in compiled if pair[1].target != "session")
     for build, artifact in compiled:
         client = _client(build)
         name = artifact.resources[1]["metadata"]["name"]
@@ -532,13 +523,18 @@ def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "plannedDigest": artifact.digest,
             }
         )
+    if sessions:
+        from fluid_build.streaming import session
+
+        results += session.inspect_builds(contract, sessions)
     return results
 
 
 def _verify_once(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     results = []
     compiled = compile_builds(contract)
-    _refuse_session(compiled)
+    sessions = tuple(pair for pair in compiled if pair[1].target == "session")
+    compiled = tuple(pair for pair in compiled if pair[1].target != "session")
     for build, artifact in compiled:
         cfg = managed_config(build)
         if cfg is None:
@@ -585,6 +581,10 @@ def _verify_once(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
                 **evidence,
             }
         )
+    if sessions:
+        from fluid_build.streaming import session
+
+        results += session.verify_builds(contract, sessions)
     return results
 
 

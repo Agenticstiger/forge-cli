@@ -294,3 +294,132 @@ def test_apply_from_the_cli_names_the_allowlist_for_an_unlisted_gateway(
     with pytest.raises(FlinkPolicyError) as refused:
         _cli(session, tmp_path)
     assert GATEWAY_ALLOWLIST_ENV in refused.value.fix
+
+
+# --- verify and diff ---------------------------------------------------------------------
+
+EVIDENCE = {"snapshotId": 7, "snapshotAgeSeconds": 3, "schemaId": 0, "target": "commerce.orders"}
+
+
+@pytest.fixture
+def commit_evidence(monkeypatch):
+    monkeypatch.setattr(
+        "fluid_build.streaming.runtime.catalog_evidence", lambda *args, **kwargs: dict(EVIDENCE)
+    )
+
+
+def _planned_job(session, gateway, status="RUNNING"):
+    job = {"id": "a" * 32, "name": _job_name(session), "status": status, "restored_from": {}}
+    gateway.jobs.append(job)
+    return job
+
+
+def test_verify_reads_the_job_and_the_commit_and_says_the_checkpoint_was_not_checked(
+    session, gateway, commit_evidence
+):
+    from fluid_build.streaming.runtime import verify
+
+    _planned_job(session, gateway)
+    (item,) = verify(session, timeout_seconds=0)
+    assert item["status"] == "delivery-verified" and item["jobId"] == "a" * 32
+    assert item["checkpointId"] is None and "not checked" in item["checkpoint"]
+    assert item["snapshotId"] == 7
+    assert gateway.closed and not gateway.sessions
+
+
+@pytest.mark.parametrize(
+    "setup,match",
+    [
+        ("none", "not running"),
+        ("other", "different plan"),
+        ("two", "2 jobs named"),
+    ],
+)
+def test_verify_refuses_a_build_that_is_not_at_its_planned_job(
+    session, gateway, commit_evidence, setup, match
+):
+    from fluid_build.streaming.runtime import verify
+
+    prefix = _job_name(session).rsplit(":", 1)[0]
+    if setup in ("other", "two"):
+        gateway.jobs.append({"id": "1" * 32, "name": f"{prefix}:old", "status": "RUNNING"})
+    if setup == "two":
+        _planned_job(session, gateway)
+    with pytest.raises(StreamingError, match=match):
+        verify(session, timeout_seconds=0)
+
+
+def test_a_job_that_is_not_yet_running_is_pending_not_verified(session, gateway, commit_evidence):
+    from fluid_build.streaming.runtime import _DeliveryPending, verify
+
+    _planned_job(session, gateway, status="CREATED")
+    with pytest.raises(_DeliveryPending):
+        verify(session, timeout_seconds=0)
+
+
+def test_verify_from_the_cli_prints_the_unchecked_checkpoint(
+    session, gateway, commit_evidence, tmp_path, capsys
+):
+    _planned_job(session, gateway)
+    source = tmp_path / "contract.fluid.yaml"
+    source.write_text(yaml.safe_dump(session))
+    out = tmp_path / "evidence.json"
+    args = build_parser().parse_args(["verify", str(source), "--out", str(out)])
+    assert args.func(args, LOG) == 0
+    assert "checkpoint not checked" in capsys.readouterr().out
+    assert json.loads(out.read_text())[0]["checkpointId"] is None
+
+
+def test_verify_and_diff_refuse_an_unlisted_gateway_before_a_request(
+    session, tmp_path, monkeypatch
+):
+    from fluid_build.streaming.runtime import inspect_drift, verify
+
+    managed = session["builds"][0]["properties"]["parameters"]["flink"]
+    managed["session"]["gateway"] = "http://gw.lab.example:8083"
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("dialled"))
+    with pytest.raises(FlinkPolicyError):
+        verify(session, timeout_seconds=0)
+    with pytest.raises(FlinkPolicyError):
+        inspect_drift(session)
+
+
+@pytest.mark.parametrize(
+    "setup,status,drift",
+    [
+        ("none", "pending", False),
+        ("planned", "in-sync", False),
+        ("other", "pending", False),
+        ("two", "drifted", True),
+    ],
+)
+def test_diff_compares_job_name_and_digest(session, gateway, setup, status, drift):
+    from fluid_build.streaming.runtime import inspect_drift
+
+    prefix = _job_name(session).rsplit(":", 1)[0]
+    if setup == "planned":
+        _planned_job(session, gateway)
+    if setup in ("other", "two"):
+        gateway.jobs.append({"id": "1" * 32, "name": f"{prefix}:old", "status": "RUNNING"})
+    if setup == "two":
+        _planned_job(session, gateway)
+    (row,) = inspect_drift(session)
+    assert (row["status"], row["has_drift"]) == (status, drift)
+    assert row["plannedJob"] == _job_name(session)
+
+
+def test_diff_from_the_cli_names_the_session_source_and_what_it_read(
+    session, gateway, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "contract.fluid.yaml"
+    source.write_text(yaml.safe_dump(session))
+    out = tmp_path / "drift.json"
+    args = build_parser().parse_args(["diff", str(source), "--out", str(out)])
+    assert args.func(args, LOG) == 0
+    report = json.loads(out.read_text())
+    assert report["drift_source"] == "flink-session"
+    assert "job name and plan digest" in report["scope"]
+    args = build_parser().parse_args(["diff", str(source), "--out", str(out), "--no-live"])
+    with pytest.raises(CLIError, match="flink_diff_requires_live|gateway"):
+        args.func(args, LOG)

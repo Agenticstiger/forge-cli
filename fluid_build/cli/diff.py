@@ -10,6 +10,7 @@ import math
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set
 
@@ -305,12 +306,13 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
             from fluid_build.streaming.runtime import StreamingError, inspect_drift
 
             _gate_contract_for_plan_or_apply(contract, logger, command="plan")
+            flavour = _managed_flavour(contract)
             if getattr(args, "state", None) or not getattr(args, "live", True):
                 raise CLIError(
                     1,
                     "flink_diff_requires_live",
                     {
-                        "error": "Managed Flink drift requires live Kubernetes reads; omit --state/--no-live",
+                        "error": f"Managed Flink drift requires live {flavour.reads} reads; omit --state/--no-live",
                     },
                 )
             try:
@@ -325,11 +327,10 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
                 mask_stored(
                     {
                         "contract": args.contract,
-                        "drift_source": "flink-operator",
+                        "drift_source": flavour.source,
                         "summary": {"has_drift": has_drift},
                         "builds": results,
-                        "scope": "operator specification; use verify for Iceberg schema and "
-                        "commit health",
+                        "scope": flavour.scope,
                     }
                 ),
             )
@@ -529,6 +530,35 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
         raise CLIError(1, "diff_failed", {"error": str(e)})
 
 
+@dataclass(frozen=True)
+class _Flavour:
+    """What a managed Flink drift check reads, by the targets the contract's builds use."""
+
+    source: str
+    reads: str
+    scope: str
+
+
+def _managed_flavour(contract: Dict[str, Any]) -> _Flavour:
+    from fluid_build.streaming.compiler import compile_contract
+
+    providers = sorted({artifact.provider for artifact in compile_contract(contract)})
+    if providers == ["flink-session"]:
+        return _Flavour(
+            "flink-session",
+            "gateway",
+            "job name and plan digest; use verify for Iceberg commit health",
+        )
+    scope = "operator specification; use verify for Iceberg schema and commit health"
+    if "flink-session" in providers:
+        return _Flavour(
+            ",".join(providers),
+            "Kubernetes and gateway",
+            scope + "; session builds: job name and plan digest",
+        )
+    return _Flavour("flink-operator", "Kubernetes", scope)
+
+
 def _diff_managed_half(args, contract: Dict[str, Any], logger: logging.Logger) -> Dict[str, Any]:
     """The managed Flink builds of a mixed contract, compared with the live cluster.
 
@@ -542,17 +572,15 @@ def _diff_managed_half(args, contract: Dict[str, Any], logger: logging.Logger) -
     from fluid_build.streaming.runtime import StreamingError, inspect_drift
 
     _gate_contract_for_plan_or_apply(contract, logger, command="plan")
-    block: Dict[str, Any] = {
-        "drift_source": "flink-operator",
-        "scope": "operator specification; use verify for Iceberg schema and commit health",
-    }
+    flavour = _managed_flavour(contract)
+    block: Dict[str, Any] = {"drift_source": flavour.source, "scope": flavour.scope}
     if getattr(args, "state", None) or not getattr(args, "live", True):
         block.update(
             checked=False,
-            reason="requires live Kubernetes reads; omit --state and --no-live to check it",
+            reason=f"requires live {flavour.reads} reads; omit --state and --no-live to check it",
             builds=[],
         )
-        cprint("Managed Flink: not checked (requires live Kubernetes reads)", markup=False)
+        cprint(f"Managed Flink: not checked (requires live {flavour.reads} reads)", markup=False)
         return {"block": block, "has_drift": False, "rc": 0}
     try:
         results = inspect_drift(contract)

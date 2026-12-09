@@ -178,18 +178,3 @@ def test_the_operator_manifest_keeps_its_keys(contract, tmp_path):
     assert args.func(args, LOG) == 0
     (record,) = json.loads((out / "manifest.json").read_text())
     assert sorted(record) == ["build", "digest", "resources", "sql"]
-
-
-@pytest.mark.parametrize("command", ["verify", "diff"])
-def test_a_session_build_is_never_reported_verified_or_in_sync_yet(contract, tmp_path, command):
-    from unittest.mock import patch
-
-    to_session(contract)
-    source = tmp_path / "contract.fluid.yaml"
-    source.write_text(yaml.safe_dump(contract))
-    argv = [command, str(source)] + (["--yes"] if command == "apply" else [])
-    args = build_parser().parse_args(argv)
-    with patch("fluid_build.streaming.runtime.Kubectl.command", side_effect=AssertionError("k")):
-        with pytest.raises(CLIError) as refused:
-            args.func(args, LOG)
-    assert "sql-client.sh -f" in str(refused.value.context)

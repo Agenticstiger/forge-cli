@@ -62,19 +62,26 @@ def _restore_key(client: GatewayClient) -> str:
     return key
 
 
+def gateway_policy(
+    compiled: tuple[tuple[Mapping[str, Any], FlinkArtifacts], ...],
+    environ: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Which gateways this machine may send SQL to: asked for verify and diff as for apply."""
+    for build, artifact in compiled:
+        refuse_unless_gateway_allowed(
+            artifact.extra["gateway"], token_env=_token_env(build), environ=environ
+        )
+
+
 def preflight(
     contract: Mapping[str, Any],
     compiled: tuple[tuple[Mapping[str, Any], FlinkArtifacts], ...],
     environ: Optional[Mapping[str, str]] = None,
 ) -> None:
     """The operator's policy for every session build, before any request or any change."""
+    gateway_policy(compiled, environ)
     for build, artifact in compiled:
         cfg = managed_config(build) or {}
-        session = cfg["session"]
-        token_env = (session.get("auth") or {}).get("tokenEnv")
-        refuse_unless_gateway_allowed(
-            artifact.extra["gateway"], token_env=token_env, environ=environ
-        )
         refuse_unless_contract_sql_allowed(contract.get("id"), build, environ)
         # The cluster resolves these names, as a pod does for the operator.
         refuse_unless_catalog_targets_allowed(
@@ -329,3 +336,94 @@ def _pending_savepoint(store: Any, product: str, build_id: str) -> Optional[str]
         if isinstance(path, str) and _SAVEPOINT.match(path):
             return path
     return None
+
+
+def _session_jobs(
+    artifact: FlinkArtifacts, token_env: Optional[str], environ: Optional[Mapping[str, str]]
+) -> list[dict[str, Any]]:
+    """The build's active jobs on its gateway, read in a session that is closed after."""
+    with GatewayClient(artifact.extra["gateway"], token_env=token_env, environ=environ) as client:
+        handle = client.open_session(f"forge:{artifact.extra['jobNamePrefix'][6:]}")
+        try:
+            return _active_jobs(client, handle, artifact.extra["jobNamePrefix"])
+        finally:
+            client.close_session(handle)
+
+
+def _token_env(build: Mapping[str, Any]) -> Optional[str]:
+    cfg = managed_config(build) or {}
+    return (cfg["session"].get("auth") or {}).get("tokenEnv")
+
+
+def verify_builds(
+    contract: Mapping[str, Any],
+    compiled: tuple[tuple[Mapping[str, Any], FlinkArtifacts], ...],
+    environ: Optional[Mapping[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """Evidence for each session build: its plan's job is RUNNING and the table is committing.
+
+    The gateway does not offer checkpoint evidence, so the result says it was not checked;
+    it is never filled in.
+    """
+    from fluid_build.streaming.runtime import _DeliveryPending, catalog_evidence
+
+    gateway_policy(compiled, environ)
+    results = []
+    for build, artifact in compiled:
+        jobs = _session_jobs(artifact, _token_env(build), environ)
+        mine = [j for j in jobs if j.get("job name") == artifact.extra["jobName"]]
+        if len(jobs) > 1:
+            raise StreamingError(
+                f"{len(jobs)} jobs named {artifact.extra['jobNamePrefix']}:* are running; "
+                "one build has one job"
+            )
+        if not mine:
+            what = "a different plan of it is running" if jobs else "it is not running"
+            raise StreamingError(f"Build {artifact.build_id} is not at its planned job: {what}")
+        if str(mine[0].get("status", "")).upper() != "RUNNING":
+            raise _DeliveryPending(f"Job {mine[0].get('job id')} is {mine[0].get('status')}")
+        evidence = catalog_evidence(contract, build, artifact)
+        results.append(
+            {
+                "build": artifact.build_id,
+                "status": "delivery-verified",
+                "jobId": mine[0].get("job id"),
+                "checkpointId": None,
+                "checkpoint": "not checked: the gateway reports none",
+                **evidence,
+            }
+        )
+    return results
+
+
+def inspect_builds(
+    contract: Mapping[str, Any],
+    compiled: tuple[tuple[Mapping[str, Any], FlinkArtifacts], ...],
+    environ: Optional[Mapping[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """Name and digest drift of each session build against the jobs its gateway holds.
+
+    A job of another plan is ``pending`` (apply replaces it); two jobs under one build's
+    name are ``drifted``, since nobody applied that.
+    """
+    preflight(contract, compiled, environ)
+    results = []
+    for build, artifact in compiled:
+        jobs = _session_jobs(artifact, _token_env(build), environ)
+        planned = artifact.extra["jobName"]
+        row: dict[str, Any] = {"build": artifact.build_id, "plannedJob": planned}
+        if len(jobs) > 1:
+            row.update(status="drifted", has_drift=True, runningJobs=len(jobs))
+        elif not jobs:
+            row.update(status="pending", has_drift=False)
+        elif jobs[0].get("job name") == planned:
+            row.update(status="in-sync", has_drift=False, jobId=jobs[0].get("job id"))
+        else:
+            row.update(
+                status="pending",
+                has_drift=False,
+                jobId=jobs[0].get("job id"),
+                runningJob=jobs[0].get("job name"),
+            )
+        results.append(row)
+    return results
