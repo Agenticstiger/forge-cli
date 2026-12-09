@@ -304,6 +304,45 @@ _PROJECT_ENTRIES: Dict[str, tuple] = {
 }
 
 
+#: The fixed files each target writes or reads, besides the skills tree. A test runs every
+#: target into an empty project and fails when an emitter writes a path this table lacks.
+_TARGET_FILES: Dict[str, tuple] = {
+    "kiro": (
+        ".kiro/settings/mcp.json",
+        ".kiro/steering/fluid.md",
+        ".kiro/hooks/on-save-contract.md",
+        ".kiro/hooks/pre-commit-bundle.md",
+        ".kiro/specs/first-data-product.md",
+    ),
+    "cursor": (".cursor/mcp.json", ".cursor/rules/fluid.mdc", ".cursor/HOOKS.md"),
+    "claude-code": (
+        ".mcp.json",
+        "CLAUDE.md",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+    ),
+    "cline": (
+        ".cline/mcp_settings.json",
+        ".clinerules/fluid.md",
+        ".clinerules/MCP_SETUP.md",
+    ),
+    "generic": ("mcp.json", "AGENTS.md"),
+}
+
+
+def _planned_paths(target: str) -> list[str]:
+    """Every path, relative to the project, that ``target`` writes or reads: the fixed files,
+    the skills folder, and each skill folder and file the pack installs."""
+    from fluid_build.agent_skills import skill_dirs, skill_files
+
+    skills_dir = SKILLS_DIRS[target]
+    paths = list(_PROJECT_ENTRIES[target]) + list(_TARGET_FILES[target]) + [skills_dir]
+    for skill in skill_dirs():
+        paths.append(f"{skills_dir}/{skill.name}")
+        paths.extend(f"{skills_dir}/{skill.name}/{rel.as_posix()}" for rel in skill_files(skill))
+    return paths
+
+
 def _is_inside(root: Path, path: Path) -> bool:
     """Whether ``path`` is, with every link on the way followed, a path inside ``root``."""
     try:
@@ -697,14 +736,14 @@ def _emit_generic(root: Path, python_bin: str, force: bool) -> list[Path]:
 
 def _preflight(root: Path, target: str) -> None:
     """Raise every error an existing file's content or type can cause, before any write."""
-    for name in _PROJECT_ENTRIES[target]:
-        _refuse_outside(root, root / name)
     if target == "claude-code":
         _read_settings(root / ".claude" / "settings.json", root)
         _read_settings(root / ".claude" / "settings.local.json", root)
         _check_instructions(root / "CLAUDE.md")
     elif target == "generic":
         _check_instructions(root / "AGENTS.md")
+    for name in _planned_paths(target):
+        _refuse_outside(root, root / name)
 
 
 #: The four always-loaded steering files earlier scaffold-ide versions wrote, per target.
