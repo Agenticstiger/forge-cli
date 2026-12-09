@@ -207,10 +207,12 @@ from typing import (
     Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
     Union,
 )
@@ -631,6 +633,260 @@ def confine_declared(
     _confine(absolute, roots, raw)
     _confine_as_opened(_as_written(raw, base), roots, raw)
     return os.path.realpath(absolute)
+
+
+#: The longest string taken for a path (``PATH_MAX``); a longer one is text.
+_SQL_LITERAL_MAX = 4096
+
+#: One token of SQL that can hold a string: a comment (skipped), a quoted string, an
+#: ``E'...'`` string, a ``$tag$...$tag$`` string or a quoted identifier. The groups are
+#: unrolled (``[^']*(?:''[^']*)*``) so a string that never ends costs one pass, not a
+#: backtrack per quote.
+_SQL_TOKEN_RE = re.compile(
+    r"""
+      (?P<line>--[^\n]*)
+    | (?P<block>/\*)
+    | (?P<estr>(?<![A-Za-z0-9_$])[eE]'[^'\\]*(?:(?:\\.|'')[^'\\]*)*')
+    | (?P<str>'[^']*(?:''[^']*)*')
+    | (?P<dollar>(?<![A-Za-z0-9_$])\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)
+    | (?P<ident>"[^"]*(?:""[^"]*)*")
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+_GLOB_CHAR_RE = re.compile(r"[*?\[]")
+
+#: After this many looks at names in one directory, it is listed once instead.
+_SQL_LINK_LISTING_AFTER = 64
+
+#: A single name with no directory, no wildcard and no ``~``: a file in the working directory.
+_BARE_NAME_RE = re.compile(r"(?!\.\.?$)[^/\\*?\[~][^/\\*?\[]*\Z")
+
+_SQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+
+
+def _unescape_estring(body: str) -> str:
+    return re.sub(
+        r"\\(.)|''", lambda m: _SQL_ESCAPES.get(m.group(1), m.group(1)) if m.group(1) else "'", body
+    )
+
+
+def _sql_literals(sql: str) -> Iterator[str]:
+    """Each string (and quoted identifier) in ``sql``, unquoted; comments are skipped.
+
+    A scanner for the quoting forms DuckDB reads, not a parser: ``'...'`` with ``''`` for a
+    quote, ``E'...'`` with backslash escapes, ``$$...$$`` and ``$tag$...$tag$``, ``"..."``,
+    ``-- line`` and nested ``/* block */`` comments. A string that is never closed ends the
+    scan: the statement does not parse either.
+    """
+    pos = 0
+    search = _SQL_TOKEN_RE.search
+    while True:
+        match = search(sql, pos)
+        if match is None:
+            return
+        kind = match.lastgroup
+        pos = match.end()
+        if kind == "str":
+            yield match.group()[1:-1].replace("''", "'")
+        elif kind == "ident":
+            yield match.group()[1:-1].replace('""', '"')
+        elif kind == "estr":
+            yield _unescape_estring(match.group()[2:-1])
+        elif kind == "dollar":
+            tag = match.group()
+            close = sql.find(tag, pos)
+            if close < 0:
+                return
+            yield sql[pos:close]
+            pos = close + len(tag)
+        elif kind == "block":
+            depth = 1
+            while depth:
+                opened, closed = sql.find("/*", pos), sql.find("*/", pos)
+                if closed < 0:
+                    return
+                if 0 <= opened < closed:
+                    depth, pos = depth + 1, opened + 2
+                else:
+                    depth, pos = depth - 1, closed + 2
+
+
+def _home_expanded(path: str) -> str:
+    """``path`` with a leading ``~`` read as ``$HOME``, as DuckDB reads it (and only so)."""
+    if path == "~" or path.startswith("~/"):
+        home = os.environ.get("HOME")
+        if home:
+            return home + path[1:]
+    return path
+
+
+def _file_uri_path(literal: str) -> str:
+    """The local path of a ``file:`` URI, else ``literal`` as it is."""
+    if literal[:5].lower() == "file:":
+        rest = literal[5:]
+        if rest.startswith("//"):
+            return "/" + rest.lstrip("/") if rest.startswith("///") else ""
+        return rest
+    return literal
+
+
+def _sql_path_candidate(literal: str) -> str:
+    """The local path ``literal`` may name, or ``""`` when it cannot be one.
+
+    Skipped: empty, over :data:`_SQL_LITERAL_MAX`, with a newline, with none of ``/``, ``\\``
+    and ``.``, and a URL (``s3://``, ``https://``).
+    """
+    if not literal or len(literal) > _SQL_LITERAL_MAX or "\n" in literal or "\0" in literal:
+        return ""
+    if "/" not in literal and "\\" not in literal and "." not in literal:
+        return ""
+    path = _file_uri_path(literal)
+    if "://" in path or is_remote_location(path):
+        return ""
+    return path
+
+
+def confine_sql_paths(
+    sql: str, allow: "DuckDBAllowlist", *, base: Optional[PathLike] = None
+) -> None:
+    """Refuse ``sql`` that names a local path leading outside what ``allow`` grants whole.
+
+    A path named in SQL is confined as the file system resolves it: every link followed,
+    whether or not the file is there yet, as a declared path is (:func:`confine_declared`).
+    Every string in ``sql`` that names a path lying lexically inside a directory ``allow``
+    grants whole (a relative path is taken from ``base``, else the working directory, where
+    DuckDB opens it) must resolve inside those directories or a path granted singly. A string
+    that is not inside a granted directory is left to DuckDB, and nothing outside is looked
+    at. A URL is skipped.
+
+    Raises :class:`DuckDBSandboxError`, naming the string and the directories, the same
+    whether or not the link's target exists. The strings read are the single-quoted
+    (``E'...'`` included), dollar-quoted and double-quoted literals of ``sql``.
+    """
+    if not allow.dirs or not sql:
+        return
+    cwd = os.fspath(base) if base is not None else os.getcwd()
+    fold = _fold if _CASE_INSENSITIVE_FS else str
+    granted = tuple(
+        dict.fromkeys(fold(d) for d in (*allow.dirs, *map(os.path.realpath, allow.dirs)))
+    )
+    granted_inside = tuple(_with_sep(d) for d in granted)
+    roots = tuple(dict.fromkeys(os.path.realpath(p) for p in (*allow.dirs, *allow.paths)))
+    roots_folded = tuple(fold(r) for r in roots)
+    roots_inside = tuple(_with_sep(r) for r in roots_folded)
+    heads: Dict[str, str] = {}
+    cwd_real = os.path.realpath(cwd)
+    cwd_leaf_dir = (
+        _with_sep(cwd_real)
+        if fold(cwd_real) in granted or fold(cwd_real).startswith(granted_inside)
+        else None
+    )
+
+    def inside_roots(path: str) -> bool:
+        folded = fold(path)
+        return folded in roots_folded or folded.startswith(roots_inside)
+
+    looked: Dict[str, int] = {}
+    link_free: Set[str] = set()
+
+    def is_link(directory: str, leaf: str) -> bool:
+        """Whether ``leaf``, in the resolved ``directory``, is a symbolic link.
+
+        One look per name; but once a directory has been asked about often, it is listed
+        once, and when it holds no link at all no name in it is looked at again.
+        """
+        if directory in link_free:
+            return False
+        count = looked[directory] = looked.get(directory, 0) + 1
+        if count == _SQL_LINK_LISTING_AFTER:
+            try:
+                with os.scandir(directory) as entries:
+                    if not any(entry.is_symlink() for entry in entries):
+                        link_free.add(directory)
+                        return False
+            except OSError:
+                pass
+        return os.path.islink(leaf)
+
+    def real(path: str) -> str:
+        """``os.path.realpath(path)``, with each directory's links followed once."""
+        head, tail = os.path.split(path)
+        if not tail:
+            return os.path.realpath(path)
+        resolved = heads.get(head)
+        if resolved is None:
+            resolved = heads[head] = os.path.realpath(head)
+        leaf = os.path.join(resolved, tail)
+        return os.path.realpath(leaf) if is_link(resolved, leaf) else leaf
+
+    seen: Set[str] = set()
+    for literal in _sql_literals(sql):
+        if literal in seen:
+            continue
+        seen.add(literal)
+        candidate = _sql_path_candidate(literal)
+        if not candidate:
+            continue
+        if cwd_leaf_dir is not None and _BARE_NAME_RE.match(candidate):
+            # A name in the working directory, which this grants whole: one look at the
+            # name itself, no normalising and no directory to look up.
+            leaf = cwd_leaf_dir + candidate
+            if inside_roots(os.path.realpath(leaf) if is_link(cwd_real, leaf) else leaf):
+                continue
+        written = _home_expanded(candidate)
+        if not os.path.isabs(written):
+            written = os.path.join(cwd, written)
+        normal = os.path.normpath(written)
+        folded = fold(normal)
+        if folded not in granted and not folded.startswith(granted_inside):
+            continue
+        globbed = _GLOB_CHAR_RE.search(normal) is not None
+        prefix = _local_glob_prefix(normal)[0] if globbed else normal
+        found = real(prefix)
+        if inside_roots(found) and (
+            globbed
+            or ".." not in written.replace("\\", "/").split("/")
+            or inside_roots(os.path.realpath(written))
+        ):
+            continue
+        raise _sandbox_error(
+            what=(
+                f"The SQL names the path {literal!r}, which resolves outside the directories it "
+                f"may read and write ({', '.join(roots)}). The operator can allow a directory "
+                f"with {OPERATOR_DIRS_ENV}."
+            ),
+            why=(
+                "A path named in SQL is confined as the file system resolves it, every link "
+                "followed, whether or not the file is there yet."
+            ),
+            fix=(
+                "Name a file under the contract's directory or its workspace whose links lead "
+                f"inside them, or, as the operator, list its directory in {OPERATOR_DIRS_ENV} "
+                f"(separated by {os.pathsep!r})."
+            ),
+        )
+
+
+#: The allowlist each connection :func:`secure_duckdb_connect` opened was confined to, for
+#: :func:`confine_connection_sql`. Weak: it does not keep a connection open.
+_CONNECTION_ALLOWLISTS: "weakref.WeakKeyDictionary[Any, DuckDBAllowlist]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def confine_connection_sql(con: Any, sql: str) -> None:
+    """:func:`confine_sql_paths` for ``sql`` about to run on ``con``, a connection from here.
+
+    The one call every place that runs contract SQL makes first. A connection this module did
+    not open (a cursor, a test double) has no allowlist to check against and is let through.
+    """
+    try:
+        allow = _CONNECTION_ALLOWLISTS.get(con)
+    except TypeError:
+        return
+    if allow is not None:
+        confine_sql_paths(sql, allow)
 
 
 def copy_tmp_path(path: PathLike) -> str:
@@ -1421,6 +1677,7 @@ def secure_duckdb_connect(
             for drop in spill_cleanup:
                 drop()
             raise
+    _CONNECTION_ALLOWLISTS[con] = allow
     return con
 
 
@@ -1548,7 +1805,12 @@ def is_unloaded_function(exc: BaseException) -> bool:
 
 
 def is_sandbox_refusal(exc: BaseException) -> bool:
-    """Whether ``exc`` is DuckDB refusing a path or setting the sandbox denies."""
+    """Whether ``exc`` is DuckDB refusing a path or setting the sandbox denies.
+
+    A path :func:`confine_sql_paths` refuses is one too: SQL that was refused is not run again.
+    """
+    if isinstance(exc, DuckDBSandboxError):
+        return True
     try:
         import duckdb
     except ImportError:  # pragma: no cover - only reachable without duckdb
@@ -1619,7 +1881,9 @@ __all__ = [
     "DuckDBSandboxError",
     "WorkspaceGrant",
     "broad_root_reason",
+    "confine_connection_sql",
     "confine_declared",
+    "confine_sql_paths",
     "copy_tmp_path",
     "copy_tmp_paths",
     "declaration_roots",

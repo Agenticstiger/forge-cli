@@ -17,7 +17,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fluid_build.providers._duckdb_compat import first_row
-from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+from fluid_build.providers._duckdb_sandbox import (
+    DuckDBAllowlist,
+    confine_connection_sql,
+    secure_duckdb_connect,
+)
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.quality_engine import (
     execute_quality_checks,
@@ -542,6 +546,7 @@ class LocalValidationProvider(ValidationProvider):
             try:
 
                 def _exec(sql):
+                    confine_connection_sql(conn, sql)
                     return conn.execute(sql).fetchall()
 
                 results = execute_quality_checks(
@@ -580,6 +585,7 @@ class LocalValidationProvider(ValidationProvider):
         try:
 
             def _exec(sql):
+                confine_connection_sql(conn, sql)
                 return conn.execute(sql).fetchall()
 
             results = execute_quality_checks(

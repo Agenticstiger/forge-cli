@@ -179,8 +179,14 @@ def test_contract_sql_cannot_reach_outside_the_sandbox(name, layout, printed):
         # A URL whose filesystem extension the build did not load: autoloading
         # is off under the lock, so the SQL cannot load it either.
         or "requires the extension" in errors
+        # A path the sandbox resolves outside the granted folders before DuckDB sees it.
+        or "resolves outside the directories it may read and write" in errors
     ), errors
-    if "requires the extension" in errors or "Permission Error" in errors:
+    if (
+        "requires the extension" in errors
+        or "Permission Error" in errors
+        or "resolves outside the directories it may read and write" in errors
+    ):
         assert "contract SQL may only read and write" in errors
 
 

@@ -117,8 +117,11 @@ def query_relation(con: Any, sql: str) -> Any:
     """
     import duckdb
 
-    from ._duckdb_sandbox import duckdb_version  # the sandbox imports this module
+    # The sandbox imports this module.
+    from ._duckdb_sandbox import confine_connection_sql, duckdb_version
 
+    # Contract SQL: a path it names is confined as the file system resolves it.
+    confine_connection_sql(con, sql)
     if duckdb_version(duckdb) < (2, 0, 0):
         return con.sql(sql)
     # Parses the whole SQL first: a statement that does not parse raises here,
