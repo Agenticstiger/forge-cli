@@ -1160,12 +1160,12 @@ def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
 
     found = local_iceberg_refused(contract)
     if found:
-        exc = local_iceberg_plan_error(found)
-        raise CLIError(
-            1,
-            "local_iceberg_unsupported",
-            {"error": f"{exc.what}. {exc.why}", "hint": exc.fix},
-        )
+        _raise_local_refusal("local_iceberg_unsupported", local_iceberg_plan_error(found))
+
+
+def _raise_local_refusal(code: str, exc: Any) -> None:
+    """Exit 1 with *code* and the text of a local planner refusal (``what``, ``why``, ``fix``)."""
+    raise CLIError(1, code, {"error": f"{exc.what}. {exc.why}", "hint": exc.fix})
 
 
 def _refuse_local_masking(contract: Dict[str, Any]) -> None:
@@ -1180,12 +1180,7 @@ def _refuse_local_masking(contract: Dict[str, Any]) -> None:
 
     found = local_masking_refused(contract)
     if found:
-        exc = local_masking_plan_error(found)
-        raise CLIError(
-            1,
-            "local_masking_unapplied",
-            {"error": f"{exc.what}. {exc.why}", "hint": exc.fix},
-        )
+        _raise_local_refusal("local_masking_unapplied", local_masking_plan_error(found))
 
 
 def _note_local_masking(contract: Dict[str, Any]) -> None:
@@ -1196,7 +1191,12 @@ def _note_local_masking(contract: Dict[str, Any]) -> None:
     """
     from fluid_build.providers.local.planner import local_masking_notes
 
-    for message in local_masking_notes(contract):
+    _print_notes(local_masking_notes(contract))
+
+
+def _print_notes(messages: List[str]) -> None:
+    """Print each message on its own line behind ``Note: `` (the notes ``fluid validate`` gives)."""
+    for message in messages:
         cprint_literal(f"\nNote: {message}", highlight=False, soft_wrap=True)
 
 
@@ -1273,8 +1273,7 @@ def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
     """
     from fluid_build.iac.masking_gate import masking_notes
 
-    for message in masking_notes(contract):
-        cprint_literal(f"\nNote: {message}", highlight=False, soft_wrap=True)
+    _print_notes(masking_notes(contract))
 
 
 def _validate_plan_actions(plan: Dict[str, Any], logger: logging.Logger) -> None:
