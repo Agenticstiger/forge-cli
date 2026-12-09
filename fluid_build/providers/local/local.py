@@ -1013,7 +1013,7 @@ class LocalProvider(BaseProvider):
         """Refuse a masking rule on an expose this provider is about to write that no check of
         the written file can show (``planner.local_masking``): a rule with a value shape is
         checked as the file is written (:meth:`_write_checked`)."""
-        from .planner import local_masking, local_masking_plan_error
+        from .planner import LocalMasking, local_masking, local_masking_plan_error
 
         found = [local_masking(expose, build, position) for position, expose in enumerate(exposes)]
         refused = [item for item in found if item is not None and item.is_refused]
@@ -1735,7 +1735,7 @@ class LocalProvider(BaseProvider):
         self._staged_masked: List[_StagedMasked] = []
         from fluid_build.util.contract import get_expose_id
 
-        from .planner import local_masking, local_masking_plan_error
+        from .planner import LocalMasking, local_masking, local_masking_plan_error
 
         by_id: Dict[str, Dict[str, Any]] = {}
         by_path: Dict[str, Dict[str, Any]] = {}
@@ -1769,7 +1769,11 @@ class LocalProvider(BaseProvider):
             if op in {"copy", "materialize"}:
                 dst = flat.get("dst") or flat.get("out") or flat.get("path")
                 if dst and (flat.get("source_table") or flat.get("src")):
-                    writes.append((dst, self._expose_of_write(flat, dst, by_id, by_path)))
+                    expose = self._expose_of_write(flat, dst, by_id, by_path)
+                    if isinstance(expose, LocalMasking):
+                        refused.append(expose)  # the action disagrees with the contract
+                    else:
+                        writes.append((dst, expose))
             elif op in {"sql", "query", "execute_sql"}:
                 for out_spec in flat.get("outputs") or flat.get("out") or []:
                     raw = out_spec.get("path") if isinstance(out_spec, dict) else out_spec
@@ -1794,17 +1798,43 @@ class LocalProvider(BaseProvider):
         dst: Any,
         by_id: Dict[str, Dict[str, Any]],
         by_path: Dict[str, Dict[str, Any]],
-    ) -> Optional[Dict[str, Any]]:
-        """The expose a ``copy`` or ``materialize`` action writes, for its masking, or ``None``."""
+    ) -> Any:
+        """The expose a ``copy`` or ``materialize`` action writes, for its masking, or ``None``.
+
+        When a contract is given, the write is linked to the contract's expose and its rules
+        are the ones used. The rules an action carries are used only when no contract expose
+        is found, and an action whose rules differ from the contract's is refused (returned
+        as a :class:`LocalMasking` with a ``problem``).
+        """
+        found = by_id.get(str(flat.get("resource_id")))
+        if found is None:
+            found = by_path.get(self._real(dst))
         declared = flat.get("masking")
-        if isinstance(declared, list) and declared:
+        carried = isinstance(declared, list) and bool(declared)
+        if found is not None:
+            if carried:
+                from .planner import LocalMasking, _declared_masking
+
+                if json.dumps(declared, sort_keys=True, default=str) != json.dumps(
+                    _declared_masking(found), sort_keys=True, default=str
+                ):
+                    return LocalMasking(
+                        -1,
+                        found,
+                        {},
+                        problem=(
+                            "the masking rules on the action differ from the policy.privacy."
+                            "masking of the expose in the contract"
+                        ),
+                    )
+            return found
+        if carried:
             return {
                 "exposeId": str(flat.get("resource_id") or Path(str(dst)).stem),
                 "binding": {"platform": "local"},
                 "policy": {"privacy": {"masking": copy.deepcopy(declared)}},
             }
-        found = by_id.get(str(flat.get("resource_id")))
-        return found if found is not None else by_path.get(self._real(dst))
+        return None
 
     @staticmethod
     def _declared_path(expose: Dict[str, Any]) -> Optional[str]:
