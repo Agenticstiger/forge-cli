@@ -196,7 +196,10 @@ def test_no_local_provider_log_call_carries_a_raw_exception_text():
 
     source = Path(inspect.getsourcefile(LocalProvider) or "").read_text(encoding="utf-8")
     assert '"error": str(e)' not in source
-    assert source.count("redact_secret_text(str(e))") >= 4
+    redacted = source.count("redact_secret_text(str(e))") + source.count(
+        "redact_secret_text(user_error_text("
+    )
+    assert redacted >= 4
 
 
 def test_local_redact_sql_masks_a_postgres_url_password():
