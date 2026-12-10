@@ -66,6 +66,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1.4.0, and the simulator releases after this one re-vendor them. Until then a contract that uses
     it validates here and is refused by the simulator. `RFC-data-rules.md` sections 2.1, 2.3 and
     2.6 to 2.9 are amended.
+- `fluid plan` checks a Kafka topic's value schema against the version the apply's state holds, under the
+  subject's mode, before anything is registered: BACKWARD refuses a required column added or a type the
+  new schema cannot read, FORWARD a required column removed, FULL both, and `NONE` allows anything. The
+  check reads the state (`tofu show`, no refresh) and the module the contract emits, never the registry,
+  and it fails with `plan_schema_registry_failed` naming the column. A transitive mode is checked
+  against the previous version only: the registry judges the older ones when the schema is
+  registered. Without OpenTofu or a state, `fluid plan` goes on, and the registry still decides at
+  apply. JSON Schema subjects follow forge's reader rules, which are looser than the registry's for a
+  property added to an open object, so the registry can still refuse what plan accepted.
+- `fluid verify` and `fluid diff` read a Kafka topic's value subject from its Confluent registry (read
+  only, the client the consumed-subject check uses; no Kafka client is a dependency) and compare its
+  columns, types and nullability with `contract.schema`. A topic with no registry block is reported
+  as not checked, an unregistered subject as absent, an unreachable registry as an error. The
+  registry credential (`SCHEMA_REGISTRY_API_KEY`, `SCHEMA_REGISTRY_API_SECRET`) goes only to the
+  registry named in `SCHEMA_REGISTRY_REST_ENDPOINT`. The broker is not dialled: `fluid diff` and
+  `fluid verify --state-drift` compare the topic's settings with the apply's refreshed state, so a
+  setting changed by hand shows as drift.
 
 ### Changed
 
@@ -87,8 +104,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract.quality[]; the simulator reads FLUID SQL/1 only", and the lint note for a
   `contract.quality[]` rule that is already FLUID SQL/1 says which consumers would also read it as an
   invariant: the simulator, the ODCS export and the generated dbt tests.
-
-### Changed
 
 - **Breaking: a hash, tokenize or encrypt rule names its salt or key in the `FLUID_PII_` namespace
   only.** `params.saltEnv` and `params.keyEnv` took any upper-case variable name, so a contract,
@@ -120,6 +135,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
   text, which says what the strategy needs and not which condition failed, so a contract cannot
   learn from the message whether an unrelated variable is set.
+- `--provider kafka` and `--provider confluent` are accepted by `fluid apply`, `fluid plan`, `fluid diff`
+  and `fluid verify`. The flag was checked against the provider registry only, so the second pass
+  that creates a contract's topics (`fluid apply --provider kafka`) was refused as an unknown
+  provider. `fluid diff` has no provider to plan with for these clouds and compares the apply's
+  state and the registry subject instead.
+- The schema description of `properties.stream.deadLetter` says what managed Flink does with it (only `sink: topic`,
+  for the rows that fail an error or critical column rule), where it said the key is refused there.
 
 ## [0.47.0] — 2026-12-09
 
