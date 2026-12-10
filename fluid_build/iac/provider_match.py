@@ -249,8 +249,13 @@ def detect_cloud_declarations(contract: Mapping[str, Any]) -> List[Tuple[str, st
     for token, source in _build_declarations(contract):
         _add(token, source)
 
-    # Region fallback — only consulted when nothing stronger was declared.
-    if not found:
+    # Region fallback: only consulted when nothing stronger was declared. A companion cloud
+    # that did not opt in (a Kafka topic with no ``binding.properties.topic`` block, as an MSK
+    # product names one) is not a declaration of a cloud, so the region still decides, as before.
+    named = [
+        c for c, _source in found if c not in COMPANION_CLOUDS or _companion_opted_in(contract, c)
+    ]
+    if not named:
         for region in candidate_regions(contract):
             if AWS_REGION_RE.match(region.strip().lower()):
                 found.append(("aws", f"region {region}"))

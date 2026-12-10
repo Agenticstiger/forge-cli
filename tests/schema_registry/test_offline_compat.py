@@ -481,3 +481,39 @@ class TestOpenObjectWarning:
             harness._contract(wider), harness._args(tmp_path), logging.getLogger("t")
         )
         assert any(line.startswith("Warning:") and "open" in line for line in lines)
+
+
+class TestPlanWithoutABroker:
+    """The check compares schemas: a shell with no brokers, or a refused broker setting, still runs it."""
+
+    @pytest.mark.parametrize(
+        "variable,value",
+        [
+            ("KAFKA_BOOTSTRAP_SERVERS", None),
+            ("KAFKA_SKIP_VERIFY", "true"),
+            ("KAFKA_SASL_MECHANISM", "gssapi"),
+        ],
+    )
+    def test_the_environment_does_not_switch_the_check_off(
+        self,
+        variable: str,
+        value: Any,
+        tmp_path: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from fluid_build.cli import _plan_schema_compat
+
+        harness = TestPlanCommand()
+        broken = _with(COLUMNS, {"name": "severity", "type": "string", "required": True})
+        built = _plan(COLUMNS, broken, compatibility="BACKWARD")
+        harness._workdir(tmp_path, harness._contract(broken))
+        harness._state(monkeypatch, _state_of(built))
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
+        with pytest.raises(CLIError) as raised:
+            _plan_schema_compat.check(
+                harness._contract(broken), harness._args(tmp_path), logging.getLogger("t")
+            )
+        assert raised.value.event == "plan_schema_registry_failed"

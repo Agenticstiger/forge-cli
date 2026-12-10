@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import socket
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ...schema_registry.produced import cloud_bound
@@ -90,17 +91,21 @@ def split_broker(entry: str) -> Optional[Tuple[str, Optional[int]]]:
     text = entry.strip()
     if not text or any(c in text for c in " /@?#\t"):
         return None
+    has_port = False
     if text.startswith("["):
-        host, _, rest = text[1:].partition("]")
-        port_text = rest[1:] if rest.startswith(":") else ""
+        host, closed, rest = text[1:].partition("]")
+        if not closed or (rest and not rest.startswith(":")):
+            return None
+        port_text, has_port = rest[1:], bool(rest)
     elif text.count(":") == 1:
         host, _, port_text = text.partition(":")
+        has_port = True
     else:
         host, port_text = text, ""
     if not host:
         return None
-    if port_text:
-        if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+    if has_port:
+        if not (port_text.isascii() and port_text.isdigit()) or not 0 < int(port_text) < 65536:
             return None
         return host.lower(), int(port_text)
     return host.lower(), None
@@ -122,12 +127,17 @@ def _is_loopback(host: str) -> bool:
 
 
 def _is_metadata(host: str) -> bool:
+    host = host.rstrip(".").lower()
     if host in _METADATA_NAMES or host in _METADATA_ADDRESSES:
         return True
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        # ``2852039166`` and ``0xa9fea9fe`` are 169.254.169.254 to a resolver (inet_aton).
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False
     return address.is_link_local or str(address) in _METADATA_ADDRESSES
 
 
@@ -160,11 +170,8 @@ def _evolution_fallback(contract: Mapping[str, Any]) -> Optional[str]:
     return _EVOLUTION_MODES.get(str(value)) if value is not None else None
 
 
-def refusals(
-    contract: Mapping[str, Any], environ: Optional[Mapping[str, str]] = None
-) -> List[UnsupportedBindingError]:
-    """Every refusal ``emit`` would raise, the ones the contract alone decides first."""
-    env = os.environ if environ is None else environ
+def contract_refusals(contract: Mapping[str, Any]) -> List[UnsupportedBindingError]:
+    """The refusals the contract alone decides: a topic that is invalid, has no block or no partitions."""
     found: List[UnsupportedBindingError] = []
     specs = list(topic_specs(contract))
     errors, _warnings, _notes = topic_findings(contract)
@@ -182,9 +189,39 @@ def refusals(
                     "replicationFactor, cleanupPolicy, config as needed).",
                 )
             )
-    if not specs:
-        return found
-    found.extend(_environment_refusals(contract, specs, env))
+    found.extend(_partition_refusals(specs))
+    return found
+
+
+def refusals(
+    contract: Mapping[str, Any], environ: Optional[Mapping[str, str]] = None
+) -> List[UnsupportedBindingError]:
+    """Every refusal ``emit`` would raise, the ones the contract alone decides first."""
+    env = os.environ if environ is None else environ
+    found = contract_refusals(contract)
+    specs = list(topic_specs(contract))
+    if specs:
+        found.extend(_environment_refusals(contract, specs, env))
+    return found
+
+
+def _partition_refusals(specs: Sequence[TopicSpec]) -> List[UnsupportedBindingError]:
+    """A topic needs a partition count of at least one: the schema says so, and a contract that
+    reached ``generate iac`` or a plan without validation is held to it here."""
+    found: List[UnsupportedBindingError] = []
+    for spec in specs:
+        partitions = (spec.block or {}).get("partitions")
+        if spec.block is not None and (
+            isinstance(partitions, bool) or not isinstance(partitions, int) or partitions < 1
+        ):
+            found.append(
+                _refusal(
+                    "topic-partitions",
+                    f"{spec.where}.binding.properties.topic.partitions must be an integer of at "
+                    "least 1.",
+                    "Set partitions to the number of partitions the topic should have.",
+                )
+            )
     return found
 
 
@@ -323,12 +360,23 @@ class KafkaIacPlugin:
         """The refusals ``emit`` would raise, with no network and no credential."""
         return refusals(contract)
 
+    def emit_offline(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
+        """The resources ``emit`` writes, with the contract's refusals but not the environment's:
+        ``fluid plan`` compares schemas whatever brokers or credentials this shell has."""
+        found = contract_refusals(contract)
+        if found:
+            raise found[0]
+        return self._resources(contract)
+
     def emit(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> Dict[str, Any]:
         found = refusals(contract)
         if found:
             raise found[0]
+        return self._resources(contract)
+
+    def _resources(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         for spec in topic_specs(contract):

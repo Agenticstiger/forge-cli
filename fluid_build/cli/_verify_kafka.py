@@ -76,6 +76,23 @@ def _unsupported(topic: str, why: str) -> Dict[str, Any]:
     }
 
 
+def _shape(column: Mapping[str, Any]) -> str:
+    """A column without its name and nullability: its type with every nested field and element."""
+    import json
+
+    return json.dumps(
+        {k: v for k, v in column.items() if k not in ("name", "required")},
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _shown(column: Mapping[str, Any]) -> str:
+    """The type as a message shows it: the bare type name, or the nested shape when it has one."""
+    nested = {k: v for k, v in column.items() if k not in ("name", "required", "type")}
+    return str(column.get("type")) if not nested else _shape(column)
+
+
 def _diff(declared: List[Mapping[str, Any]], registered: List[Mapping[str, Any]]) -> Dict[str, Any]:
     """Columns the contract declares against the ones the subject holds, by name."""
     held = {str(c["name"]): c for c in registered}
@@ -90,10 +107,8 @@ def _diff(declared: List[Mapping[str, Any]], registered: List[Mapping[str, Any]]
             missing.append({"field": name, "expected": {"type": column.get("type")}})
             continue
         matching.append(name)
-        if str(found.get("type")) != str(column.get("type")):
-            types.append(
-                {"field": name, "expected": column.get("type"), "actual": found.get("type")}
-            )
+        if _shape(found) != _shape(column):
+            types.append({"field": name, "expected": _shown(column), "actual": _shown(found)})
         if bool(found.get("required")) != bool(column.get("required")):
             modes.append(
                 {

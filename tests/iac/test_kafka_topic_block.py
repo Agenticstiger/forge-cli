@@ -225,3 +225,40 @@ def test_a_topic_name_with_a_final_newline_is_not_a_kafka_topic_name() -> None:
     }
     errors, _warnings, _notes = topic_findings(contract)
     assert any("is not a Kafka topic name" in message for message in errors)
+
+
+def _config_contract(key: str) -> dict:
+    return {
+        "exposes": [
+            {
+                "exposeId": "alarms",
+                "kind": "topic",
+                "binding": {
+                    "platform": "kafka",
+                    "format": "kafka_topic",
+                    "location": {"topic": "demo.alarms.v1"},
+                    "properties": {"topic": {"partitions": 3, "config": {key: "x"}}},
+                },
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "key",
+    ['${file("/etc/passwd")}', "%{ for x in [1] }a%{ endfor }", "a b", "", "-lead", "a\n"],
+)
+def test_a_config_key_that_is_not_a_setting_name_is_refused(key: str) -> None:
+    from fluid_build.iac.kafka_topics import topic_findings
+
+    errors, _warnings, _notes = topic_findings(_config_contract(key))
+    assert any("not a Kafka topic setting name" in message for message in errors)
+    assert not any(key and key in message for message in errors)  # the key is not echoed
+
+
+@pytest.mark.parametrize("key", ["min.insync.replicas", "message.timestamp.type", "x_y-z.1"])
+def test_a_setting_name_is_accepted(key: str) -> None:
+    from fluid_build.iac.kafka_topics import topic_findings
+
+    errors, _warnings, _notes = topic_findings(_config_contract(key))
+    assert errors == []

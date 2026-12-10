@@ -419,3 +419,18 @@ def test_another_provider_is_never_contradicted_by_a_topic() -> None:
     provider_match.check_provider_matches_contract(mixed, "aws")
     with pytest.raises(provider_match.ProviderBindingMismatch):
         provider_match.check_provider_matches_contract(mixed, "gcp")
+
+
+class TestTemplateKeys:
+    """A mapping key is evaluated by OpenTofu as a string expression: it is escaped like a value."""
+
+    def test_the_module_writer_escapes_a_template_in_a_key(self) -> None:
+        from fluid_build.iac.module import _escape_tofu_literals
+
+        escaped = _escape_tofu_literals({'${file("/x")}': "v", "%{if a}": "w", "plain.key": "p"})
+        assert set(escaped) == {'$${file("/x")}', "%%{if a}", "plain.key"}
+
+    def test_a_template_in_a_config_key_is_refused_before_a_module_is_written(self) -> None:
+        topic = _topic(block={"partitions": 1, "config": {'${file("/x")}': "v"}})
+        with pytest.raises(UnsupportedBindingError):
+            get_iac_plugin("kafka").emit(_contract(topic))

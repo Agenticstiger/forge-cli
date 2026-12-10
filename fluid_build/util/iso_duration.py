@@ -27,8 +27,9 @@ _YEAR_DAYS = 365
 _MONTH_DAYS = 28
 
 
-def iso_duration_seconds(text: Any) -> int:
-    """An ISO 8601 duration in seconds, years and months at their shortest.
+def iso_duration_seconds(text: Any, *, longest: bool = False) -> int:
+    """An ISO 8601 duration in seconds, years and months at their shortest (``longest``: at
+    their longest, 366 and 31 days, for a period a store deletes by).
 
     Raises ``ValueError`` for anything the schema's ``isoDuration`` does not allow.
     """
@@ -36,7 +37,13 @@ def iso_duration_seconds(text: Any) -> int:
         raise ValueError(f"{text!r} is not an ISO 8601 duration")
     years, months, weeks, days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
     return (
-        (years * _YEAR_DAYS + months * _MONTH_DAYS + weeks * 7 + days) * 86400
+        (
+            years * (366 if longest else _YEAR_DAYS)
+            + months * (31 if longest else _MONTH_DAYS)
+            + weeks * 7
+            + days
+        )
+        * 86400
         + hours * 3600
         + minutes * 60
         + seconds

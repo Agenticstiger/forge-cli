@@ -76,7 +76,9 @@ def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) ->
     ):
         return []
     try:
-        emitted = plugin.emit(resolved)
+        # The module's resources without the environment's refusals (no broker is needed).
+        emit = getattr(plugin, "emit_offline", plugin.emit)
+        emitted = emit(resolved)
         if not emitted.get("confluent_schema"):
             return []
         target = resolve_state_target(args, resolved, provider)

@@ -24,6 +24,10 @@ from .naming import safe_ident
 #: and ``-``, and neither ``.`` nor ``..``.
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,249}")
 
+#: A topic setting name (``min.insync.replicas``, ``message.timestamp.type``): the key of the
+#: ``config`` map goes into the module, where an OpenTofu template in a key would be evaluated.
+_CONFIG_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
 #: The settings ``binding.properties.topic`` types: a ``config`` entry may not set them.
 TYPED_CONFIG_KEYS = ("partitions", "replication.factor", "cleanup.policy", "retention.ms")
 
@@ -98,7 +102,9 @@ def retention_ms(expose: Mapping[str, Any]) -> Optional[int]:
         return None
     from ..util.iso_duration import iso_duration_seconds
 
-    return iso_duration_seconds(lifecycle["retention"]) * 1000
+    # The longest reading of a month or a year: the broker deletes by this, so it must not
+    # delete earlier than the period the contract declares.
+    return iso_duration_seconds(lifecycle["retention"], longest=True) * 1000
 
 
 def topic_config(spec: TopicSpec) -> Dict[str, str]:
@@ -153,6 +159,13 @@ def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], L
                 errors.append(
                     f"{where}.properties.topic.config.{typed}: set by "
                     f"{_typed_home(typed)}, so it is not accepted here. Remove it from config."
+                )
+        for name in config:
+            if not _CONFIG_NAME.fullmatch(str(name)):
+                errors.append(
+                    f"{where}.properties.topic.config: a key is not a Kafka topic setting name "
+                    "(letters, digits, '.', '_' and '-', starting with a letter or digit, "
+                    "at most 128 characters). Write the setting's name as the broker documents it."
                 )
         key = spec.block.get("key")
         if isinstance(key, list):

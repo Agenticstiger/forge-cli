@@ -94,7 +94,12 @@ def _escape_tofu_literals(obj: Any) -> Any:
     if isinstance(obj, str):
         return obj.replace("${", "$${").replace("%{", "%%{")
     if isinstance(obj, Mapping):
-        return {k: _escape_tofu_literals(v) for k, v in obj.items()}
+        # A mapping key is a string expression too (the HCL JSON syntax evaluates a property
+        # name), so a key that came from contract text is escaped like a value.
+        return {
+            (_escape_tofu_literals(k) if isinstance(k, str) else k): _escape_tofu_literals(v)
+            for k, v in obj.items()
+        }
     if isinstance(obj, (list, tuple)):
         return [_escape_tofu_literals(v) for v in obj]
     return obj
