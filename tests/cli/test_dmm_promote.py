@@ -152,6 +152,14 @@ class TestReportVerdict:
         passed, reason = report_verdict(_report(match=1, error=1))
         assert not passed and "could not be verified" in reason
 
+    def test_a_managed_flink_build_that_could_not_be_verified_is_not_a_pass(self):
+        report = _report()
+        report["streaming"] = [{"build": "ingest", "status": "error", "error": "no gateway"}]
+        passed, reason = report_verdict(report)
+        assert not passed and reason == "1 managed Flink build(s) could not be verified"
+        report["streaming"] = [{"build": "ingest", "status": "delivery-verified"}]
+        assert report_verdict(report) == (True, "")
+
     def test_a_report_that_verified_nothing_proves_nothing(self):
         passed, reason = report_verdict(_report(total=2, match=0, unsupported=1, not_built=1))
         assert not passed and reason == "verify checked no output port"

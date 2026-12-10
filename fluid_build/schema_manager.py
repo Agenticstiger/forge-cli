@@ -10,6 +10,7 @@ against the official FLUID schema repository.
 
 from __future__ import annotations
 
+import difflib
 import functools
 import importlib
 import json
@@ -277,6 +278,109 @@ def _unexpected_keys(error: Any) -> List[str]:
         for key in error.instance
         if key not in known and not any(re.search(p, str(key)) for p in patterns)
     ]
+
+
+#: Longest key name a value-free message quotes.
+_KEY_NAME_LIMIT = 64
+#: How many errors :func:`describe_schema_errors` lists before it counts the rest.
+_DESCRIBED_ERROR_LIMIT = 5
+
+
+def _quoted_key(key: Any) -> str:
+    """A key name from the checked document: cut, then escaped so a control character
+    or a newline cannot shape the line it is printed in."""
+    text = str(key)
+    cut = text[:_KEY_NAME_LIMIT] + ("..." if len(text) > _KEY_NAME_LIMIT else "")
+    return ascii(cut)
+
+
+def _describe_one(error: Any, where: str, seen_required: set) -> List[str]:
+    """The lines for one error; every word is a schema constant or a key name.
+
+    The checked document's VALUES are never read (``error.message`` quotes them, so a
+    credential pasted into the wrong field would reach a log). Only the names of its
+    keys are, to say which one is missing or unknown. The shape follows how Pydantic's
+    ``hide_input_in_errors`` and the Rust ``jsonschema`` crate's masking build a message:
+    from the location and the rule, never from the input.
+    """
+    kind = error.validator
+    rule = error.validator_value
+    here = where or "(top level)"
+    if kind == "required":
+        if (
+            where in seen_required
+        ):  # jsonschema yields one error per missing key, each with the whole list
+            return []
+        seen_required.add(where)
+        present = error.instance if isinstance(error.instance, dict) else {}
+        missing = [k for k in rule if k not in present]
+        prefix = f"{where}." if where else ""
+        return [f"{prefix}{k}: required property is missing" for k in missing]
+    if kind == "additionalProperties":
+        schema = error.schema if isinstance(error.schema, dict) else {}
+        known = sorted(map(str, (schema.get("properties") or {}).keys()))
+        lines = []
+        for key in _unexpected_keys(error):
+            close = difflib.get_close_matches(str(key), known, n=1)
+            hint = f"; did you mean {_quoted_key(close[0])}?" if close else ""
+            listing = f" (known: {', '.join(known)}{hint})" if known else ""
+            lines.append(f"{here}: unknown key {_quoted_key(key)}{listing}")
+        return lines
+    if kind == "enum":
+        return [f"{here}: must be one of [{', '.join(ascii(v) for v in rule)}]"]
+    if kind == "const":
+        return [f"{here}: must be {ascii(rule)}"]
+    if kind == "pattern":
+        return [f"{here}: does not match the pattern {rule} (value not shown)"]
+    if kind == "type":
+        names = rule if isinstance(rule, list) else [rule]
+        return [f"{here}: must be of type {' or '.join(map(str, names))}"]
+    bounds = {
+        "minimum": "must be at least",
+        "maximum": "must be at most",
+        "exclusiveMinimum": "must be greater than",
+        "exclusiveMaximum": "must be less than",
+        "minLength": "must be at least this many characters:",
+        "maxLength": "must be at most this many characters:",
+        "minItems": "must hold at least this many items:",
+        "maxItems": "must hold at most this many items:",
+        "minProperties": "must hold at least this many keys:",
+        "maxProperties": "must hold at most this many keys:",
+    }
+    if kind in bounds:
+        return [f"{here}: {bounds[kind]} {rule}"]
+    return [f"{here}: fails {kind} (value not shown)"]
+
+
+def describe_schema_errors(
+    errors: Any, *, prefix: str = "", limit: int = _DESCRIBED_ERROR_LIMIT
+) -> List[str]:
+    """Up to ``limit`` lines that say what is wrong, with no value from the document.
+
+    Unlike :func:`format_schema_error` this reads nothing but schema constants and
+    key names, so it is safe for a field that may hold a pasted secret anywhere in
+    it. A missing key is named once per object, an unknown key comes with the known
+    ones and a close match, and an enum lists what it allows.
+    """
+    ordered = sorted(
+        errors, key=lambda e: ([str(part) for part in e.absolute_path], str(e.validator))
+    )
+    seen_required: set = set()
+    lines: List[str] = []
+    for error in ordered:
+        where = ".".join([p for p in [prefix] if p] + [str(part) for part in error.absolute_path])
+        for line in _describe_one(error, where, seen_required):
+            if line not in lines:
+                lines.append(line)
+    if len(lines) > limit:
+        extra = len(lines) - limit
+        lines = lines[:limit] + [f"... and {extra} more"]
+    return lines
+
+
+def describe_schema_error(error: Any, *, prefix: str = "") -> str:
+    """:func:`describe_schema_errors` for one error, as one string."""
+    return "; ".join(describe_schema_errors([error], prefix=prefix))
 
 
 def _unexpected_key(error: Any) -> Optional[str]:
@@ -1195,7 +1299,11 @@ class FluidSchemaManager:
         --fragment`` also runs on a fragment, and a fragment can be a list or a
         string.
         """
-        from fluid_build.streaming.compiler import validation_errors, validation_warnings
+        from fluid_build.streaming.compiler import (
+            validation_errors,
+            validation_notes,
+            validation_warnings,
+        )
         from fluid_build.streaming.types import parse_type
 
         before = len(result.errors)
@@ -1231,6 +1339,8 @@ class FluidSchemaManager:
                 event="contract_managed_flink",
                 pointer=message_pointer(message.removeprefix("Managed Flink: "), contract),
             )
+        for message in validation_notes(contract):
+            result.add_note(message, event="contract_managed_flink_rule_not_enforced")
         return len(result.errors) == before
 
     def _validate_unique_build_ids(

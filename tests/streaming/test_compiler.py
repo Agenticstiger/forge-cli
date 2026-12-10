@@ -52,18 +52,24 @@ def test_sql_and_runtime_changes_change_digest(contract):
 @pytest.mark.parametrize(
     "mutate,match",
     [
-        (lambda c, f: f["deployment"].update(image="flink:latest"), "invalid configuration"),
+        (
+            lambda c, f: f["deployment"].update(image="flink:latest"),
+            "parameters.flink.deployment.image: does not match",
+        ),
         # A pattern ends at the end of the value: a trailing newline is refused.
         (
             lambda c, f: f["deployment"].update(name=f["deployment"]["name"] + "\n"),
-            "invalid configuration",
+            "parameters.flink.deployment.name: does not match",
         ),
         (
             lambda c, f: f["deployment"].update(image=f["deployment"]["image"] + "\n"),
-            "invalid configuration",
+            "parameters.flink.deployment.image: does not match",
         ),
-        (lambda c, f: f["deployment"].pop("context"), "invalid configuration"),
-        (lambda c, f: f.update(typo=True), "invalid configuration"),
+        (
+            lambda c, f: f["deployment"].pop("context"),
+            "parameters.flink.deployment.context: required property is missing",
+        ),
+        (lambda c, f: f.update(typo=True), "unknown key 'typo'"),
         (lambda c, f: _stream(c).update(format="protobuf"), "format: expected one of"),
         (lambda c, f: _stream(c).update(format="avro-confluent"), "schemaRegistryUrl"),
         (lambda c, f: f["source"].update(topic="orders"), "declared in properties.stream"),
@@ -90,7 +96,7 @@ def test_sql_and_runtime_changes_change_digest(contract):
             ),
             "append-only",
         ),
-        (lambda c, f: c["exposes"][0].update(policy={"privacy": {}}), "policy/quality"),
+        (lambda c, f: c["exposes"][0].update(policy={"privacy": {}}), "is a policy"),
     ],
 )
 def test_fail_closed(contract, mutate, match):
@@ -105,10 +111,53 @@ def test_external_flink_unchanged(contract):
     assert compile_contract(contract) == ()
 
 
-def test_mixed_contract_refused(contract):
-    contract["builds"].append({"id": "batch", "engine": "sql"})
-    with pytest.raises(ValueError, match="only managed"):
-        compile_contract(contract)
+def test_a_batch_build_and_expose_beside_a_managed_build_compile_the_same_job(contract, mixed):
+    (alone,) = compile_contract(contract)
+    (beside,) = compile_contract(mixed)
+    assert beside.digest == alone.digest
+    assert beside.statements == alone.statements
+    assert validation_errors(mixed) == []
+
+
+def test_an_expose_no_build_writes_is_allowed(contract):
+    contract["exposes"].append(
+        {"exposeId": "spare", "kind": "table", "binding": {"platform": "local", "format": "csv"}}
+    )
+    assert len(compile_contract(contract)) == 1
+
+
+def test_a_batch_build_writing_the_managed_output_is_refused(mixed):
+    mixed["builds"][0]["outputs"] = ["orders"]
+    with pytest.raises(ValueError, match="Build alarms-daily writes expose orders.*one writer"):
+        compile_contract(mixed)
+    assert validation_errors(mixed)
+
+
+@pytest.mark.parametrize("outputs", [None, []])
+def test_a_build_with_no_outputs_counts_as_writing_the_managed_output(mixed, outputs):
+    if outputs is None:
+        del mixed["builds"][0]["outputs"]
+    else:
+        mixed["builds"][0]["outputs"] = outputs
+    with pytest.raises(ValueError, match="alarms-daily declares no outputs.*orders"):
+        compile_contract(mixed)
+
+
+def test_a_batch_build_id_may_not_repeat_a_managed_id(mixed):
+    mixed["builds"][0]["id"] = "ingest-orders"
+    with pytest.raises(ValueError, match="ids must be unique across the contract"):
+        compile_contract(mixed)
+
+
+def test_unmanaged_work_and_the_view_the_other_engines_see(contract, mixed):
+    from fluid_build.streaming.compiler import has_unmanaged_work, without_managed
+
+    assert not has_unmanaged_work(contract)
+    assert has_unmanaged_work(mixed)
+    view = without_managed(mixed)
+    assert [b["id"] for b in view["builds"]] == ["alarms-daily"]
+    assert [e["exposeId"] for e in view["exposes"]] == ["alarms"]
+    assert len(mixed["builds"]) == 2  # the contract itself is untouched
 
 
 def test_catalog_auth_is_reference_only(contract):
@@ -142,7 +191,7 @@ def test_uncompiled_governance_is_rejected(contract, surface):
         _stream(contract)["schema"][0]["quality"] = ["check"]
     else:
         target["dq"] = {"tests": ["check"]}
-    with pytest.raises(ValueError, match="enforce|policy/quality"):
+    with pytest.raises(ValueError, match="enforce|accessPolicy"):
         compile_contract(contract)
 
 
@@ -280,17 +329,54 @@ def test_duplicate_writers_and_cross_build_state_prefixes_are_rejected(contract)
         compile_contract(contract)
 
 
-def test_event_time_needs_millisecond_precision(contract):
+def _event_time_contract(contract, kind, precision=None):
+    """The example with its event time column declared as ``kind`` (precision optional)."""
+    type_name = kind if precision is None else f"{kind}({precision})"
+    contract["builds"][0]["properties"]["stream"]["schema"][-1]["type"] = type_name
+    contract["exposes"][0]["contract"]["schema"][-1]["type"] = type_name
+    return managed_config(contract["builds"][0])["source"]["eventTime"]
+
+
+@pytest.mark.parametrize(
+    "kind,time_type", [("timestamp", "TIMESTAMP(3)"), ("timestamp_ltz", "TIMESTAMP_LTZ(3)")]
+)
+def test_event_time_finer_than_milliseconds_reads_a_computed_rowtime(contract, kind, time_type):
     # Flink's rowtime takes precision 0 to 3; a stream timestamp defaults to 6.
+    _event_time_contract(contract, kind)
+    (artifact,) = compile_contract(contract)
+    source = next(s for s in artifact.statements if "CREATE TEMPORARY TABLE" in s)
+    assert f"`__rowtime` AS CAST(`event_time` AS {time_type})" in source
+    assert "WATERMARK FOR `__rowtime` AS `__rowtime` - INTERVAL '5' SECOND" in source
+    # The data column keeps its full precision in the source, the table and the INSERT.
+    full = kind.upper() + "(6)"
+    assert f"`event_time` {full}" in source
+    assert f"`event_time` {full}" in next(s for s in artifact.statements if "CREATE TABLE" in s)
+    assert "__rowtime" not in artifact.statements[-1]
+
+
+def test_event_time_of_three_digits_or_fewer_keeps_its_bytes(contract):
+    _event_time_contract(contract, "timestamp_ltz", 3)
+    (artifact,) = compile_contract(contract)
+    assert "__rowtime" not in artifact.sql
+    assert "WATERMARK FOR `event_time` AS `event_time` - INTERVAL '5' SECOND" in artifact.sql
+
+
+def test_a_stream_column_named_rowtime_is_refused_when_one_would_be_added(contract):
+    _event_time_contract(contract, "timestamp_ltz")
     stream = contract["builds"][0]["properties"]["stream"]
-    stream["schema"][-1]["type"] = "timestamp_ltz"
-    contract["exposes"][0]["contract"]["schema"][-1]["type"] = "timestamp_ltz"
-    with pytest.raises(ValueError, match="precision 3 or less"):
+    stream["schema"].append({"name": "__RowTime", "type": "string"})
+    contract["exposes"][0]["contract"]["schema"].append({"name": "__RowTime", "type": "string"})
+    with pytest.raises(ValueError, match="__rowtime is the name the compiler gives"):
         compile_contract(contract)
+
+
+def test_a_metadata_timestamp_is_a_millisecond_event_time(contract):
+    _event_time_contract(contract, "timestamp_ltz")
+    stream = contract["builds"][0]["properties"]["stream"]
     stream["metadata"] = [{"name": "kafka_ts", "from": "timestamp"}]
     managed_config(contract["builds"][0])["source"]["eventTime"]["column"] = "kafka_ts"
     (artifact,) = compile_contract(contract)
-    assert "WATERMARK FOR `kafka_ts`" in artifact.sql
+    assert "WATERMARK FOR `kafka_ts`" in artifact.sql and "__rowtime" not in artifact.sql
 
 
 def test_a_nested_type_error_names_the_expose_and_column(contract):

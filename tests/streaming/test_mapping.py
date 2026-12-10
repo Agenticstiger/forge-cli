@@ -218,6 +218,89 @@ def test_a_type_is_widened_only_losslessly_and_said_so(contract):
     assert "CAST(`src`.`event_time` AS TIMESTAMP_LTZ(6)) AS `event_time`" in insert
 
 
+@pytest.mark.parametrize(
+    "source,target,cast",
+    [
+        (
+            col("scores", "array", element={"type": "int"}),
+            col("scores", "array", element={"type": "long"}),
+            "ARRAY<BIGINT>",
+        ),
+        (
+            col("seen", "array", element={"type": "timestamp(3)"}),
+            col("seen", "array", element={"type": "timestamp(6)"}),
+            "ARRAY<TIMESTAMP(6)>",
+        ),
+        (
+            col("totals", "map", key={"type": "string", "required": True}, value={"type": "int"}),
+            col("totals", "map", key={"type": "string", "required": True}, value={"type": "long"}),
+            "MAP<STRING NOT NULL, BIGINT>",
+        ),
+        (
+            col("grid", "array", element={"type": "array", "element": {"type": "float"}}),
+            col("grid", "array", element={"type": "array", "element": {"type": "double"}}),
+            "ARRAY<ARRAY<DOUBLE>>",
+        ),
+    ],
+)
+def test_an_array_element_or_map_value_is_widened_with_one_cast(contract, source, target, cast):
+    _stream(contract)["schema"].append(source)
+    _output(contract, [EVENT_ID, target])
+    name = source["name"]
+    assert f"CAST(`src`.`{name}` AS {cast}) AS `{name}`" in _insert(contract)
+
+
+@pytest.mark.parametrize(
+    "source,target,match",
+    [
+        (  # narrowing
+            col("scores", "array", element={"type": "long"}),
+            col("scores", "array", element={"type": "int"}),
+            r"long.* is not int",
+        ),
+        (  # a nullable element into a required one
+            col("scores", "array", element={"type": "int"}),
+            col("scores", "array", element={"type": "long", "required": True}),
+            r"can be null, but the output requires it",
+        ),
+        (  # an element that is not a widening of the other
+            col("scores", "array", element={"type": "string"}),
+            col("scores", "array", element={"type": "long"}),
+            r"string.* is not long",
+        ),
+    ],
+)
+def test_container_widening_stays_lossless_and_loud(contract, source, target, match):
+    _stream(contract)["schema"].append(source)
+    _output(contract, [EVENT_ID, target])
+    with pytest.raises(ValueError, match=match):
+        compile_contract(contract)
+
+
+@pytest.mark.parametrize(
+    "stream_type,output_type",
+    [("timestamp_ltz(3)", "timestamp(6)"), ("timestamp(6)", "timestamp_ltz(6)")],
+)
+def test_a_timestamp_cannot_cross_between_instant_and_wall_clock(
+    contract, stream_type, output_type
+):
+    """The result of that cast follows the session time zone, so it is refused, with both fixes."""
+    _stream(contract)["schema"].append(col("seen", stream_type))
+    _output(contract, [EVENT_ID, col("seen", output_type)])
+    with pytest.raises(ValueError) as refused:
+        compile_contract(contract)
+    text = str(refused.value)
+    assert "session time zone" in text
+    assert "Declare the stream column as timestamp, or the output column as timestamp_ltz" in text
+
+
+def test_a_timestamp_inside_an_array_cannot_cross_either(contract):
+    _stream(contract)["schema"].append(col("seen", "array", element={"type": "timestamp_ltz(3)"}))
+    _output(contract, [EVENT_ID, col("seen", "array", element={"type": "timestamp(3)"})])
+    with pytest.raises(ValueError, match="session time zone"):
+        compile_contract(contract)
+
+
 # ── the output is checked before deploy ─────────────────────────────────
 
 

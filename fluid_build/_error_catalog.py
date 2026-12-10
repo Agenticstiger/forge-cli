@@ -1507,6 +1507,16 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_managed_flink_rule_not_enforced": (
+        [
+            "Nothing to fix for the run to pass: a rule at warn or info severity on a managed "
+            + "Flink output is reported as not enforced, and fluid verify reports it as not "
+            + "passed at that severity",
+            "To have it block, declare it on an expose a batch build writes; a rule at error "
+            + "or critical severity on the managed output is refused",
+        ],
+        "validate",
+    ),
     "contract_spark": (
         [
             "Change the Spark build the message names so the forge Spark runner can run it; "
@@ -1888,6 +1898,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_schema_invalid": _SHOW_SCHEMA,
     "contract_streaming_types": _SHOW_SCHEMA,
     "contract_managed_flink": _VERBOSE,
+    "contract_managed_flink_rule_not_enforced": _VERBOSE,
     "contract_spark": _VERBOSE,
     "contract_spark_identity": _VERBOSE,
     "contract_sovereignty": "sovereignty:\n  jurisdiction: EU\n  allowedRegions:\n  - europe-west1\n",

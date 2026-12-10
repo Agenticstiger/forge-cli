@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote, urlsplit
 
@@ -23,6 +24,7 @@ from fluid_build.streaming.policy import (
     catalog_request_guard,
     refuse_unless_catalog_targets_allowed,
     refuse_unless_contract_sql_allowed,
+    refuse_unless_dead_letter_allowed,
     refuse_unless_deployment_allowed,
     refuse_unless_source_hosts_allowed,
 )
@@ -168,8 +170,19 @@ def reconcile(
     mode: str = "amend",
     dry_run: bool = False,
     timeout_seconds: float = 300,
+    build_id: str | None = None,
+    workspace: Path | None = None,
 ) -> list[dict[str, Any]]:
+    """Reconcile the contract's managed builds, or only the one ``build_id`` names.
+
+    ``workspace`` is where a session build keeps its lock and run record (``.fluid``): the
+    source contract's directory, as the build runners anchor theirs.
+    """
     compiled = compile_builds(contract)
+    if build_id is not None:
+        compiled = tuple(pair for pair in compiled if pair[1].build_id == build_id)
+        if not compiled:
+            raise StreamingError(f"{build_id!r} is not a managed Flink build of this contract")
     if mode.startswith("replace"):
         raise StreamingError(
             "replace/reset is not supported for managed streams; restore state explicitly"
@@ -179,6 +192,13 @@ def reconcile(
     dry_run = dry_run or mode == "dry-run"
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise StreamingError("Readiness timeout must be positive")
+    sessions = tuple(pair for pair in compiled if pair[1].target == "session")
+    compiled = tuple(pair for pair in compiled if pair[1].target != "session")
+    if sessions:
+        from fluid_build.streaming import session
+
+        # The operator's policy for every session build comes before any change anywhere.
+        session.preflight(contract, sessions)
     # Every build clears the operator's policy before any kubectl call, so a refusal
     # of the last build is not preceded by a read of the first.
     clients: list[Kubectl] = []
@@ -196,6 +216,8 @@ def reconcile(
         )
         # The brokers and the Schema Registry the job connects to, by the same rule.
         refuse_unless_source_hosts_allowed(managed_config(build) or {})
+        # And the topic that takes the rows failing a column rule, when the build checks any.
+        refuse_unless_dead_letter_allowed(managed_config(build) or {}, artifact.dead_letter_topic)
     pending: list[tuple[FlinkArtifacts, Kubectl, dict[str, Any] | None]] = []
     for (_, artifact), client in zip(compiled, clients, strict=True):
         desired = artifact.resources[1]
@@ -267,6 +289,15 @@ def reconcile(
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         results.append(
             {"build": artifact.build_id, "status": desired_state.lower(), "digest": artifact.digest}
+        )
+    if sessions:
+        results += session.submit(
+            contract,
+            sessions,
+            mode=mode,
+            dry_run=dry_run,
+            workspace=workspace or Path.cwd(),
+            timeout_seconds=timeout_seconds,
         )
     return results
 
@@ -452,8 +483,12 @@ def catalog_evidence(
 def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Compare live resources to their immutable last-applied spec, not the next plan."""
     results = []
-    for build, artifact in compile_builds(contract):
+    compiled = compile_builds(contract)
+    sessions = tuple(pair for pair in compiled if pair[1].target == "session")
+    compiled = tuple(pair for pair in compiled if pair[1].target != "session")
+    for build, artifact in compiled:
         client = _client(build)
+        refuse_unless_dead_letter_allowed(managed_config(build) or {}, artifact.dead_letter_topic)
         name = artifact.resources[1]["metadata"]["name"]
         current = client.get("flinkdeployment", name)
         if current is None:
@@ -492,16 +527,24 @@ def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "plannedDigest": artifact.digest,
             }
         )
+    if sessions:
+        from fluid_build.streaming import session
+
+        results += session.inspect_builds(contract, sessions)
     return results
 
 
 def _verify_once(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     results = []
-    for build, artifact in compile_builds(contract):
+    compiled = compile_builds(contract)
+    sessions = tuple(pair for pair in compiled if pair[1].target == "session")
+    compiled = tuple(pair for pair in compiled if pair[1].target != "session")
+    for build, artifact in compiled:
         cfg = managed_config(build)
         if cfg is None:
             raise StreamingError("Expected managed configuration")
         client = _client(build)
+        refuse_unless_dead_letter_allowed(cfg, artifact.dead_letter_topic)
         name = artifact.resources[1]["metadata"]["name"]
         current = client.get("flinkdeployment", name)
         if current is None or not ready(current, artifact):
@@ -543,6 +586,10 @@ def _verify_once(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
                 **evidence,
             }
         )
+    if sessions:
+        from fluid_build.streaming import session
+
+        results += session.verify_builds(contract, sessions)
     return results
 
 

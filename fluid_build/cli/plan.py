@@ -473,14 +473,25 @@ def run(args, logger: logging.Logger) -> int:
         )
 
         # Version-aware routing
-        from fluid_build.streaming.compiler import compile_contract
+        from fluid_build.streaming.compiler import (
+            compile_contract,
+            has_unmanaged_work,
+            without_managed,
+        )
 
         streaming = compile_contract(contract)
+        # A contract that also holds a batch build, or an expose no managed build writes,
+        # is planned twice over: the managed actions first, then everything else as usual.
+        mixed = bool(streaming) and has_unmanaged_work(contract)
+        pure_streaming = bool(streaming) and not mixed
+        # The engines plan the contract without the managed builds and the tables they
+        # write: the job creates and commits that table, and it runs on its own.
+        rest = without_managed(contract) if mixed else contract
         # What fluid apply refuses in the OpenTofu emitter, before any plan is written.
-        # Managed streaming never reaches the emitter, and ``--tofu`` emits it again below.
-        if not streaming and not getattr(args, "tofu", False):
-            _gate_apply_emitter(contract, args, logger)
-        if streaming:
+        # A purely managed contract never reaches the emitter, and ``--tofu`` emits it again below.
+        if not pure_streaming and not getattr(args, "tofu", False):
+            _gate_apply_emitter(rest, args, logger)
+        if pure_streaming:
             plan = {
                 "format_version": fluid_version,
                 "generated_at": time.time(),
@@ -496,10 +507,14 @@ def run(args, logger: logging.Logger) -> int:
                 ],
                 "total_actions": len(streaming),
             }
-        elif _should_use_provider_actions(contract, logger):
-            plan = _plan_with_provider_actions(contract, args, logger)
         else:
-            plan = _plan_legacy(contract, args, logger)
+            if _should_use_provider_actions(rest, logger):
+                plan = _plan_with_provider_actions(rest, args, logger)
+            else:
+                plan = _plan_legacy(rest, args, logger)
+            if mixed:
+                plan["contract"] = contract  # apply derives the same view from it
+                _put_managed_actions_first(plan, streaming)
 
         # --- Path-B scheduling (stage 6 ⇒ stage 7 pipeline) -----------------
         # When ``orchestration.engine`` selects a provider-native scheduler
@@ -508,15 +523,15 @@ def run(args, logger: logging.Logger) -> int:
         # them alongside DDL. Path-A engines (airflow/prefect/dagster) emit
         # DAG files via ``fluid generate schedule`` — handled in stage 3, not
         # here — so schedule wiring is a no-op for them.
-        schedule_actions = _plan_schedule_actions(contract, args, logger)
+        schedule_actions = _plan_schedule_actions(rest, args, logger)
         if schedule_actions:
             existing = plan.get("actions") or []
             plan["actions"] = list(existing) + schedule_actions
             plan["total_actions"] = len(plan["actions"])
 
         # What the apply makes outside OpenTofu (a Databricks Genie space), before the digests.
-        if not streaming:
-            _append_output_port_actions(plan, contract, args, logger)
+        if not pure_streaming:
+            _append_output_port_actions(plan, rest, args, logger)
 
         # --- Packaging truthfulness (RFC-packaging-modes.md file 8) ---------
         # plan.json is the digest-bound artifact the human reviews, and
@@ -649,7 +664,7 @@ def run(args, logger: logging.Logger) -> int:
         # here, as for ``cost_estimate``) so planDigest covers the saved plan's
         # sha256 and an approval of plan.json is an approval of the exact `tofu apply`.
         if getattr(args, "tofu", False):
-            plan[_TOFU_PLAN_FIELD] = _plan_tofu(contract, bool(streaming), args, logger)
+            plan[_TOFU_PLAN_FIELD] = _plan_tofu(rest, pure_streaming, args, logger)
             plan = inject_digests(plan, bundle_path=bundle_path, force=True)
 
         # Write plan to file (idempotent - only if changed)
@@ -725,6 +740,26 @@ def run(args, logger: logging.Logger) -> int:
         raise
     except Exception as e:
         raise CLIError(1, "planner_failed", context={"error": str(e)})
+
+
+def _put_managed_actions_first(plan: Dict[str, Any], streaming: Any) -> None:
+    """Put the managed Flink actions ahead of the plan of everything else, renumbering it.
+
+    The managed actions keep the shape and step numbers a purely managed plan gives them,
+    so apply binds them by recompiling; the rest follow with their steps shifted. Each
+    build lands in exactly one of the two halves, and a managed action is told apart by its
+    ``provider``.
+    """
+    managed = [artifact.plan_action(step) for step, artifact in enumerate(streaming, 1)]
+    rest = [dict(action) for action in plan.get("actions") or []]
+    for action in rest:
+        if isinstance(action.get("step"), int):
+            action["step"] += len(managed)
+    plan["actions"] = managed + rest
+    plan["total_actions"] = len(plan["actions"])
+    graph = plan.get("dependency_graph")
+    if isinstance(graph, dict) and isinstance(graph.get("nodes"), list):
+        graph["nodes"] = [a["action_id"] for a in managed] + graph["nodes"]
 
 
 def _plan_tofu(

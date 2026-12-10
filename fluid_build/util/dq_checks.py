@@ -254,7 +254,7 @@ def _number(value: float) -> str:
 
 def _declared(column: Mapping[str, Any], kind: str) -> Optional[str]:
     """The constraint of the column's first ``kind`` validationRule, as ``fluid test`` picks
-    it (``providers/quality_engine.py::_column_constraint``)."""
+    it (``providers/quality_engine.py::column_constraint``)."""
     rules = column.get("validationRules")
     for entry in rules if isinstance(rules, list) else []:
         if not isinstance(entry, Mapping):
