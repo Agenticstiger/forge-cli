@@ -1327,7 +1327,10 @@ class ContractValidator:
             ]
 
             col_type = column.get("type", "").upper()
-            if col_type and col_type not in valid_types:
+            # The name decides, not the arguments: decimal(12,2) and varchar(255) are standard.
+            from fluid_build.util.type_table import split_parameterized
+
+            if col_type and split_parameterized(col_type)[0] not in valid_types:
                 self.report.add_issue(
                     "warning",
                     "schema",

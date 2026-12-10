@@ -155,3 +155,10 @@ def test_a_column_that_is_not_a_number_still_fails_the_run(tmp_path: Path):
     assert code == 1 and doc["is_valid"] is False
     errors = [i for i in _type_issues(doc) if i["severity"] == "error"]
     assert [(e["path"], e["actual"]) for e in errors] == [("fields.book_id.type", "VARCHAR")]
+
+
+def test_the_run_has_no_warning_so_strict_mode_passes_too(tmp_path: Path):
+    code, doc = _run(tmp_path, "--strict")
+    assert code == 0 and doc["is_valid"] is True
+    assert doc["summary"]["warnings"] == 0
+    assert [i for i in doc["issues"] if i["severity"] == "warning"] == []
