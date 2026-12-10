@@ -48,6 +48,8 @@ def _errors(task_runner: Optional[Dict[str, Any]]) -> List[str]:
         {"kind": "bash"},
         {"kind": "container", "image": IMAGE},
         {"kind": "kubernetes", "image": IMAGE},
+        {"kind": "container", "image": IMAGE, "release": "/release"},
+        {"kind": "kubernetes", "image": IMAGE, "release": "/opt/releases/loans-2026.12"},
     ],
 )
 def test_a_good_block_is_accepted(block):
@@ -65,6 +67,15 @@ def test_a_good_block_is_accepted(block):
         ({"kind": "container", "image": 7}, "string"),
         ({"image": IMAGE}, "taskRunner"),
         ({"kind": "bash", "image": IMAGE}, "taskRunner"),
+        ({"kind": "container", "image": IMAGE, "release": 7}, "string"),
+        ({"kind": "container", "image": IMAGE, "release": "release"}, "match"),
+        ({"kind": "container", "image": IMAGE, "release": "/"}, "match"),
+        ({"kind": "container", "image": IMAGE, "release": "/a/../b"}, "match"),
+        ({"kind": "container", "image": IMAGE, "release": "/a/.hidden"}, "match"),
+        ({"kind": "container", "image": IMAGE, "release": "/a/{{ x }}"}, "match"),
+        ({"kind": "container", "image": IMAGE, "release": "/" + "a" * 600}, "long"),
+        ({"kind": "bash", "release": "/release"}, "taskRunner"),
+        ({"release": "/release"}, "taskRunner"),
     ],
 )
 def test_a_bad_block_is_refused(block, word):
@@ -73,8 +84,9 @@ def test_a_bad_block_is_refused(block, word):
     assert any(word in e for e in errors), errors
 
 
-def test_the_schema_does_not_know_a_release_key_yet():
-    assert _errors({"kind": "container", "image": IMAGE, "release": "/release"})
+def test_an_unknown_key_is_still_refused_beside_the_release():
+    errors = _errors({"kind": "container", "image": IMAGE, "release": "/release", "path": "/x"})
+    assert errors and any("path" in e for e in errors)
 
 
 def _validate(tmp_path: Path, block: Optional[Dict[str, Any]]) -> int:
