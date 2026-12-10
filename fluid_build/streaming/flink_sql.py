@@ -30,6 +30,7 @@ the cases, so a difference in how a NULL is read shows there).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Iterator, Sequence
@@ -243,7 +244,7 @@ def literal_node(value: Any) -> n.Node:
         return n.String(value=value)
     if isinstance(value, int):
         return n.Number(text=str(value))
-    if isinstance(value, float) and value == value and abs(value) != float("inf"):
+    if isinstance(value, float) and math.isfinite(value):
         return n.Number(text=decimal_text(Fraction(repr(value))))
     raise Unsupported("a value list holds something other than text or a number")
 

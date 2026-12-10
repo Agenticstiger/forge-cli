@@ -322,9 +322,6 @@ def _value_kind(value: Any) -> str:
     return type(value).__name__.lower()
 
 
-_column_constraint = column_constraint  # the name other modules import
-
-
 def expose_columns(expose: Any) -> List[Dict[str, Any]]:
     """The expose's declared columns (``contract.schema``, else ``schema``)."""
     if not isinstance(expose, dict):

@@ -80,7 +80,6 @@ def _count_rows(gateway_url, want, timeout=120):
     by the cluster that wrote them.
     """
     deadline = time.monotonic() + timeout
-    counted = (0, 0)
     with GatewayClient(gateway_url) as client:
         handle = client.open_session("count")
         try:
