@@ -1030,7 +1030,7 @@ def _inspect_kafka(
             NOT_CHECKED if exc.status == "unsupported" else ABSENT if exc.absent else ERROR
         )
         if base.status == ABSENT:
-            base.detail = "the topic's subject is not registered yet; apply will register it"
+            base.detail = "the topic's subject is not registered yet (fluid apply --provider kafka registers it)"
         return base
     base.target = f"{base.target} (subject {read.ref.subject}, version {read.held.version})"
     fields = [SimpleNamespace(name=c["name"], type=c["type"]) for c in read.registered]
@@ -1062,6 +1062,14 @@ def _inspect_expose(
     platform = canonical_cloud(binding.get("platform")) or str(binding.get("platform") or "")
     base = ExposeLiveResult(expose_id=expose_id, platform=platform, target="", status=ERROR)
 
+    from fluid_build.util.contract import declares_external_producer
+
+    from ._verify_kafka import is_kafka_topic_binding
+
+    if declares_external_producer(expose) and not is_kafka_topic_binding(binding):
+        base.status = NOT_CHECKED
+        base.detail = "written outside forge-cli by its producer (producer: external)"
+        return base
     declared = _declared_columns(expose)
     if not declared:
         base.status = NOT_CHECKED

@@ -135,3 +135,64 @@ class TestVerifyNestedTypes:
         column = {"name": "n", "type": "struct", "fields": [{"name": "a", "type": "string"}]}
         diff = _verify_kafka._diff([dict(column)], [dict(column)])
         assert diff["type_mismatches"] == [] and diff["matching"] == ["n"]
+
+
+class TestBlockLimitsInCode:
+    """An older schema takes any binding.properties, and generate iac reads an unvalidated contract."""
+
+    @pytest.mark.parametrize(
+        "block,needle",
+        [
+            ({"partitions": 0}, "partitions"),
+            ({}, "partitions"),
+            ({"partitions": None}, "partitions"),
+            ({"partitions": 2.7}, "partitions"),
+            ({"partitions": 3, "replicationFactor": 0}, "replicationFactor"),
+            ({"partitions": 3, "replicationFactor": "3"}, "replicationFactor"),
+            ({"partitions": 3, "cleanupPolicy": "foo"}, "cleanupPolicy"),
+            ({"partitions": 3, "key": [["a"]]}, "key"),
+            ({"partitions": 3, "key": "a"}, "key"),
+            ({"partitions": 3, "config": ["a"]}, "config"),
+            ({"partitions": 3, "retentions": 1}, "retentions"),
+        ],
+    )
+    def test_a_block_outside_the_schemas_limits_is_an_error(
+        self, block: Dict[str, Any], needle: str
+    ) -> None:
+        from fluid_build.iac.kafka_topics import topic_findings
+
+        contract = _msk_contract()
+        contract["exposes"][0]["binding"]["properties"]["topic"] = block
+        errors, _warnings, _notes = topic_findings(contract)
+        assert any(needle in message for message in errors), errors
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            {"partitions": 1},
+            {"partitions": 6, "replicationFactor": -1, "cleanupPolicy": "compact,delete"},
+            {"partitions": 3, "replicationFactor": 3, "key": ["a"], "config": {"x.y": "1"}},
+        ],
+    )
+    def test_a_block_inside_the_limits_is_accepted(self, block: Dict[str, Any]) -> None:
+        from fluid_build.iac.kafka_topics import topic_findings
+
+        contract = _msk_contract()
+        contract["exposes"][0]["binding"]["properties"]["topic"] = {
+            **block,
+            **({"key": ["a"]} if "key" in block else {}),
+        }
+        contract["exposes"][0]["contract"] = {"schema": [{"name": "a", "type": "string"}]}
+        errors, _warnings, _notes = topic_findings(contract)
+        assert errors == []
+
+
+def test_every_refusal_the_environment_alone_decides_is_one_plan_only_warns_about() -> None:
+    """``fluid plan`` fails hard on a refusal it does not know depends on the environment."""
+    import re
+
+    source = open(kafka.__file__, encoding="utf-8").read()
+    start = source.index("def _environment_refusals")
+    end = source.index("class KafkaIacPlugin")
+    kinds = {f"kafka-{kind}" for kind in re.findall(r'_refusal\(\s*"([a-z-]+)"', source[start:end])}
+    assert kinds and kinds <= set(kafka.KafkaIacPlugin.environment_refusals), kinds

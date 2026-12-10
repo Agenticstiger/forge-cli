@@ -126,6 +126,44 @@ def topic_config(spec: TopicSpec) -> Dict[str, str]:
     return config
 
 
+#: The keys of ``binding.properties.topic``, as the 0.7.7 schema lists them.
+_BLOCK_KEYS = frozenset({"partitions", "replicationFactor", "cleanupPolicy", "key", "config"})
+_CLEANUP_POLICIES = ("delete", "compact", "compact,delete")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _block_findings(spec: TopicSpec, errors: List[str], where: str) -> None:
+    """The limits the 0.7.7 schema puts on the block, held in code too: an older schema
+    version takes any ``binding.properties``, and ``generate iac`` reads a contract unvalidated."""
+    block = spec.block or {}
+    at = f"{where}.properties.topic"
+    for name in sorted(str(k) for k in block if k not in _BLOCK_KEYS):
+        errors.append(
+            f"{at}.{name}: is not a topic setting. The block takes partitions, "
+            "replicationFactor, cleanupPolicy, key and config."
+        )
+    partitions = block.get("partitions")
+    if not _is_int(partitions) or partitions < 1:
+        errors.append(
+            f"{at}.partitions: must be an integer of at least 1 (a topic has no default)."
+        )
+    factor = block.get("replicationFactor")
+    if factor is not None and (not _is_int(factor) or (factor != -1 and factor < 1)):
+        errors.append(f"{at}.replicationFactor: must be -1 (the broker's default) or at least 1.")
+    policy = block.get("cleanupPolicy")
+    if policy is not None and policy not in _CLEANUP_POLICIES:
+        errors.append(f"{at}.cleanupPolicy: must be one of {', '.join(_CLEANUP_POLICIES)}.")
+    key = block.get("key")
+    if key is not None and not (isinstance(key, list) and all(isinstance(n, str) for n in key)):
+        errors.append(f"{at}.key: must be a list of column names.")
+    config = block.get("config")
+    if config is not None and not isinstance(config, Mapping):
+        errors.append(f"{at}.config: must be a map of setting names to strings.")
+
+
 def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], List[str]]:
     """``(errors, warnings, notes)`` for the topics of ``contract``, offline.
 
@@ -153,6 +191,7 @@ def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], L
             _name_findings(spec, errors, seen, folded, where)
             continue
         _name_findings(spec, errors, seen, folded, where)
+        _block_findings(spec, errors, where)
         config = _mapping(spec.block.get("config"))
         for typed in TYPED_CONFIG_KEYS:
             if typed in config:
@@ -168,7 +207,7 @@ def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], L
                     "at most 128 characters). Write the setting's name as the broker documents it."
                 )
         key = spec.block.get("key")
-        if isinstance(key, list):
+        if isinstance(key, list) and all(isinstance(name, str) for name in key):
             columns = {
                 str(c.get("name"))
                 for c in (_mapping(spec.expose.get("contract")).get("schema") or [])

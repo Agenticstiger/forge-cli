@@ -71,6 +71,11 @@ _ENVIRONMENT = {
     "kafka-host-not-operator": (
         f"{BOOTSTRAP_ENV} lists the broker the contract's location.host names"
     ),
+    "kafka-bootstrap-invalid": f"{BOOTSTRAP_ENV} holds host:port entries only",
+    "kafka-metadata-address": f"{BOOTSTRAP_ENV} names brokers, not a metadata address",
+    "kafka-sasl-mechanism": "KAFKA_SASL_MECHANISM is plain, scram-sha256 or scram-sha512",
+    "kafka-skip-verify": "KAFKA_SKIP_VERIFY is unset",
+    "kafka-plaintext-credentials": "TLS is on for the SASL credential (KAFKA_ENABLE_TLS)",
 }
 
 
@@ -79,11 +84,11 @@ def _refusal(kind: str, message: str, *remediation: str) -> UnsupportedBindingEr
 
 
 def _truthy(value: Optional[str]) -> bool:
-    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+    return str(value or "").strip().lower() in ("1", "t", "true", "yes", "on")
 
 
 def _falsy(value: Optional[str]) -> bool:
-    return str(value or "").strip().lower() in ("0", "false", "no", "off")
+    return str(value or "").strip().lower() in ("0", "f", "false", "no", "off")
 
 
 def split_broker(entry: str) -> Optional[Tuple[str, Optional[int]]]:
@@ -189,7 +194,6 @@ def contract_refusals(contract: Mapping[str, Any]) -> List[UnsupportedBindingErr
                     "replicationFactor, cleanupPolicy, config as needed).",
                 )
             )
-    found.extend(_partition_refusals(specs))
     return found
 
 
@@ -202,26 +206,6 @@ def refusals(
     specs = list(topic_specs(contract))
     if specs:
         found.extend(_environment_refusals(contract, specs, env))
-    return found
-
-
-def _partition_refusals(specs: Sequence[TopicSpec]) -> List[UnsupportedBindingError]:
-    """A topic needs a partition count of at least one: the schema says so, and a contract that
-    reached ``generate iac`` or a plan without validation is held to it here."""
-    found: List[UnsupportedBindingError] = []
-    for spec in specs:
-        partitions = (spec.block or {}).get("partitions")
-        if spec.block is not None and (
-            isinstance(partitions, bool) or not isinstance(partitions, int) or partitions < 1
-        ):
-            found.append(
-                _refusal(
-                    "topic-partitions",
-                    f"{spec.where}.binding.properties.topic.partitions must be an integer of at "
-                    "least 1.",
-                    "Set partitions to the number of partitions the topic should have.",
-                )
-            )
     return found
 
 
@@ -346,8 +330,8 @@ class KafkaIacPlugin:
     #: The refusals that depend on the environment alone: ``fluid plan`` warns instead of
     #: failing, since the plan and the apply may run with different variables.
     environment_refusals = _ENVIRONMENT
-    #: The engine compares each schema this plugin registers with the version the state
-    #: holds, under the subject's mode, before ``tofu apply`` (``schema_registry.offline_compat``).
+    #: ``fluid plan`` compares each schema this plugin registers with the version the apply's
+    #: state holds, under the subject's mode (``cli/_plan_schema_compat.py``).
     checks_schema_compatibility = True
 
     def required_providers_for(self, contract: Mapping[str, Any]) -> Dict[str, Dict[str, str]]:

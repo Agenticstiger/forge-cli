@@ -146,8 +146,14 @@ class TestVerify:
         assert result["severity"]["level"] == "WARNING"
         assert result["dimensions"]["constraints"]["mismatches"][0]["field"] == "note"
 
-    def test_an_unregistered_subject_is_an_error_not_a_pass(self) -> None:
+    def test_an_unregistered_subject_is_not_checked_and_does_not_fail_verify(self) -> None:
         FakeRegistry.error = RegistryError("HTTP 404 (40401): Subject not found", code=40401)
+        result = _verify(_contract())
+        assert result["status"] == "unsupported"
+        assert "not registered yet" in result["error"]
+
+    def test_a_registry_that_cannot_be_reached_is_an_error(self) -> None:
+        FakeRegistry.error = RegistryError("http://127.0.0.1:8081 could not be reached")
         result = _verify(_contract())
         assert result["status"] == "error"
         assert "could not be read" in result["error"]
@@ -185,7 +191,8 @@ class TestVerify:
             "url"
         ] = "http://169.254.169.254"
         result = _verify(contract)
-        assert result["status"] == "error"
+        assert result["status"] == "unsupported"
+        assert result["error"].startswith("Not read:")
         assert FakeRegistry.calls == []
 
 
@@ -275,3 +282,91 @@ class TestDiffCommand:
         shown = capsys.readouterr()
         assert rc == 0
         assert "Nothing was compared" in shown.out + shown.err
+
+
+class TestMarkedExpose:
+    """``producer: {kind: external}``: apply lands nothing for it, so verify and diff do not look."""
+
+    def _local_marked(self) -> Dict[str, Any]:
+        return {
+            "fluidVersion": "0.7.7",
+            "kind": "DataProduct",
+            "id": "demo.feed",
+            "name": "Feed",
+            "domain": "demo",
+            "metadata": {"layer": "Bronze", "owner": {"team": "demo-team"}},
+            "exposes": [
+                {
+                    "exposeId": "feed",
+                    "kind": "stream",
+                    "producer": {"kind": "external"},
+                    "binding": {
+                        "platform": "local",
+                        "format": "csv",
+                        "location": {"path": "out/feed.csv"},
+                    },
+                    "contract": {"schema": [{"name": "id", "type": "string"}]},
+                }
+            ],
+        }
+
+    def test_diff_does_not_look_for_a_stream_forge_never_wrote(self, tmp_path: Path) -> None:
+        report = _diff_live.compare_live(self._local_marked(), tmp_path)
+        (result,) = report.exposes
+        assert result.status == "not_checked"
+        assert "producer" in (result.detail or "")
+
+    def test_verify_skips_it_and_exits_clean(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import yaml
+
+        from fluid_build.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(self._local_marked(), sort_keys=False), encoding="utf-8")
+        assert main(["verify", str(path), "--out", str(tmp_path / "report.json")]) == 0
+
+
+def test_a_project_dotenv_cannot_switch_the_sasl_mechanism() -> None:
+    from fluid_build.credentials.protected_env import is_protected_env_key
+
+    assert is_protected_env_key("KAFKA_SASL_MECHANISM")
+
+
+class TestPreflightClouds:
+    """What an apply chooses from: a Kafka topic that did not opt in names no cloud."""
+
+    def test_a_kafka_topic_with_no_block_is_no_cloud(self) -> None:
+        from fluid_build.cli._preflight import _clouds
+
+        contract = _contract(registry=False)
+        del contract["exposes"][0]["binding"]["properties"]["topic"]
+        assert _clouds(contract) == []
+
+    def test_a_topic_block_makes_kafka_the_cloud(self) -> None:
+        from fluid_build.cli._preflight import _clouds
+
+        assert _clouds(_contract(registry=False)) == ["kafka"]
+
+
+class TestPlanWithAnUnsetVariable:
+    """A plan is read where the apply's variables may not be set: the schema check waits for them."""
+
+    def test_a_contract_with_an_unset_placeholder_still_plans(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import yaml
+
+        from fluid_build.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("K2_UNSET_VARIABLE", raising=False)
+        contract = _contract(registry=False)
+        contract["name"] = "Alarms {{ env.K2_UNSET_VARIABLE }}"
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+        assert (
+            main(["--provider", "kafka", "plan", str(path), "--out", str(tmp_path / "p.json")]) == 0
+        )

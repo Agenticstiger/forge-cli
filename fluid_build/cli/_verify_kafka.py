@@ -199,7 +199,8 @@ def read_registered(
     ref = subject.ref
     blocked = [m for _severity, m in subject_findings(subject, stage="plan", environ=env)]
     if blocked:
-        raise Unavailable("error", "; ".join(blocked))
+        # The egress rules say this registry is not read from here: not checked, as before.
+        raise Unavailable("unsupported", "Not read: " + "; ".join(blocked))
     expected = registry_format(subject.format)
     if expected is None:
         raise Unavailable(
@@ -260,6 +261,9 @@ def verify_kafka_expose(
             expose_name, expose, contract=contract, environ=environ, open_client=open_client
         )
     except Unavailable as exc:
+        if exc.absent:
+            # Not registered yet: apply registers it, as ``fluid diff`` says.
+            return _unsupported(topic, "The topic's subject is not registered yet")
         if exc.status == "unsupported":
             return _unsupported(topic, str(exc))
         return {"status": "error", "target": topic, "error": str(exc)}

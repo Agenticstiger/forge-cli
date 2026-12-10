@@ -2140,6 +2140,19 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             }
             continue
 
+        from fluid_build.util.contract import declares_external_producer
+
+        if declares_external_producer(expose_config) and not _is_kafka_topic(
+            expose_config.get("binding")
+        ):
+            # ``producer: {kind: external}``: apply lands nothing for it, so there is nothing
+            # of forge-cli's to read. A Kafka topic still has its subject, read below.
+            results[expose_name] = {
+                "status": "unsupported",
+                "error": "Written outside forge-cli by its producer (producer: external)",
+            }
+            continue
+
         # Get format from either 'format' or 'binding.format'
         format_type = expose_config.get("format", "")
         if not format_type:

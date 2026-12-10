@@ -79,7 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid verify` and `fluid diff` read a Kafka topic's value subject from its Confluent registry (read
   only, the client the consumed-subject check uses; no Kafka client is a dependency) and compare its
   columns, types and nullability with `contract.schema`. A topic with no registry block is reported
-  as not checked, an unregistered subject as absent, an unreachable registry as an error. The
+  as not checked, an unregistered subject as absent in `fluid diff` and not checked in `fluid verify`,
+  an unreachable registry as an error. An expose marked `producer: {kind: external}` that is not a
+  Kafka topic is not checked. The
   registry credential (`SCHEMA_REGISTRY_API_KEY`, `SCHEMA_REGISTRY_API_SECRET`) goes only to the
   registry named in `SCHEMA_REGISTRY_REST_ENDPOINT`. The broker is not dialled: `fluid diff` and
   `fluid verify --state-drift` compare the topic's settings with the apply's refreshed state, so a
@@ -136,6 +138,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
   text, which says what the strategy needs and not which condition failed, so a contract cannot
   learn from the message whether an unrelated variable is set.
+- `fluid plan` no longer fails on a contract with an unset `{{ env.NAME }}` placeholder when the
+  plan-time schema check looks at it, and `fluid doctor` no longer counts a Kafka topic that names no
+  `binding.properties.topic` block as a cloud.
+- A key of `binding.properties.topic.config` must be a setting name, and the module writer escapes an
+  OpenTofu template in any mapping key as it does in a value: a key such as `${file(...)}` was
+  evaluated by `tofu` on the apply host. The topic block's limits (`partitions` of at least 1,
+  `replicationFactor`, `cleanupPolicy`, `key`) are held in code as well as in the 0.7.7 schema, a
+  Kafka retention reads a month or a year at its longest, and `KAFKA_SASL_MECHANISM` cannot be set
+  from a project `.env`.
 - `--provider kafka` and `--provider confluent` are accepted by `fluid apply`, `fluid plan`, `fluid diff`
   and `fluid verify`. The flag was checked against the provider registry only, so the second pass
   that creates a contract's topics (`fluid apply --provider kafka`) was refused as an unknown

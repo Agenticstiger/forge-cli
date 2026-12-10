@@ -392,6 +392,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # authority that vouches for them.
         "KAFKA_BOOTSTRAP_SERVERS",
         "KAFKA_ENABLE_TLS",
+        "KAFKA_SASL_MECHANISM",
         "KAFKA_SKIP_VERIFY",
         "KAFKA_CA_CERT",
         "KAFKA_CLIENT_CERT",

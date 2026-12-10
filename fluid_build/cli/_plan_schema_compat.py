@@ -63,9 +63,10 @@ def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) ->
     from ._apply_opentofu_engine import _tofu_env, resolve_state_target
     from .generate_iac import _resolve_provider
 
-    resolved = resolve_env_templates_in_contract(copy.deepcopy(dict(contract)))
+    # Decided on the contract as written, before any variable is read: a contract this check
+    # does not apply to must plan as it always did, whatever its placeholders.
     try:
-        provider = _resolve_provider(resolved, getattr(args, "provider", None) or "auto")
+        provider = _resolve_provider(contract, getattr(args, "provider", None) or "auto")
     except CLIError:
         return []
     plugin = get_iac_plugin(provider)
@@ -75,6 +76,13 @@ def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) ->
         or resolve_engine(None, provider) != "opentofu"
     ):
         return []
+    from .plan import _PLAN_EMIT_PURPOSE
+
+    # A variable this machine does not hold stays as written: a plan is read where the apply's
+    # variables may not be set.
+    resolved = resolve_env_templates_in_contract(
+        copy.deepcopy(dict(contract)), purpose=_PLAN_EMIT_PURPOSE, unset="defer"
+    )
     try:
         # The module's resources without the environment's refusals (no broker is needed).
         emit = getattr(plugin, "emit_offline", plugin.emit)
