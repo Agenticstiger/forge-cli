@@ -339,6 +339,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in), and `fluid diff` and `fluid verify` look there too. A state an earlier run left under the
   folder the command was typed in is not planned past: the run stops with `apply_state_in_start_folder`, which names both folders and the
   `mv` that moves it. `fluid apply plan.json` keeps its state beside the contract the plan was made for, the folder that plan used, and refuses a state left in the start folder the same way. A remote backend and a given `--workspace-dir` are unchanged.
+- A contract's `connection.s3.endpoint` must be a plain host (and port) and passes the same host check
+  as `AWS_ENDPOINT_URL[_S3]`; the region, from `connection.s3.region` or `binding.location.region`,
+  must be a region name (letters, digits and hyphens), because DuckDB builds the host from it; and an
+  Azure `account_name` must be a storage account name. A loopback, private or named endpoint (MinIO,
+  LocalStack, a compose service) is unchanged.
+  - **Upgrade note.** A contract-declared custom S3 endpoint is addressed by path (`url_style: path`,
+    set for you when the contract gives none). With `url_style: vhost` DuckDB connects to
+    `<bucket>.<endpoint>`, a host the check cannot see, so vhost is refused unless the endpoint is an
+    AWS host (`*.amazonaws.com`, `*.amazonaws.com.cn`). A store that accepts only virtual-host
+    addressing, such as Alibaba OSS, cannot be read through a contract-declared endpoint for now:
+    use path style where the store supports it. `url_style` is read in any letter case and passed to
+    DuckDB in lower case.
 
 ### Security
 

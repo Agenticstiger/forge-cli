@@ -122,6 +122,12 @@ def _build_create_secret(scheme: str, cfg: Dict[str, Any]) -> Optional[str]:
     }[scheme]
 
     parts: List[str] = []
+    endpoint = cfg.get("endpoint")
+    if scheme == "s3" and isinstance(endpoint, str) and endpoint.strip():
+        from fluid_build.providers._object_store_policy import _hostname
+
+        if cfg.get("url_style") is None and not _is_aws_host(_hostname(endpoint.strip())):
+            parts.append("URL_STYLE 'path'")  # a custom endpoint is addressed by path
     for key, value in cfg.items():
         validate_ident(key)
         if key not in allowed:
@@ -130,6 +136,9 @@ def _build_create_secret(scheme: str, cfg: Dict[str, Any]) -> Optional[str]:
             continue
         if key in _S3_BOOL_KEYS or isinstance(value, bool):
             parts.append(f"{key.upper()} {'true' if value else 'false'}")
+        elif key == "url_style":
+            # DuckDB reads the style case-sensitively; the check above reads it any case.
+            parts.append(f"URL_STYLE {quote_ansi_string_literal(str(value).lower())}")
         else:
             parts.append(f"{key.upper()} {quote_ansi_string_literal(str(value))}")
     if not parts:
@@ -141,18 +150,163 @@ def _build_create_secret(scheme: str, cfg: Dict[str, Any]) -> Optional[str]:
     )
 
 
+#: An S3 endpoint as DuckDB takes it: a host name or address, with an optional port. DuckDB
+#: pastes the text into ``http://<endpoint>/<bucket>/<key>`` unchecked (a scheme is not stripped),
+#: and its HTTP client then reads userinfo, percent-encoding and a path out of it, so only these
+#: characters are accepted.
+_S3_ENDPOINT = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9._-]*)(?::[0-9]{1,5})?/?")
+
+#: An AWS region name (``eu-north-1``, ``us-gov-west-1``). DuckDB builds ``s3.<region>.amazonaws.com``
+#: from it when no endpoint is set, so anything beyond these characters can move the host.
+_S3_REGION = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+#: An Azure storage account name. DuckDB builds ``<account>.blob.core.windows.net`` from it.
+_AZURE_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
+
+
+def refuse_unsafe_s3_region(region: Any) -> None:
+    """Refuse a region that is not a plain region name, before it reaches a secret."""
+    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
+
+    if region is None or region == "":
+        return  # none given: the secret names no region
+    if isinstance(region, str) and _S3_REGION.fullmatch(region):
+        return
+    raise ObjectStoreNotAllowedError(
+        what="an S3 region is not a plain region name",
+        why=(
+            "DuckDB builds the S3 host from the region, so a / @ . or % in it could point the "
+            "signed requests at another host."
+        ),
+        fix="Write the region as letters, digits and hyphens, such as eu-north-1.",
+        doc=doc_url(),
+    )
+
+
+def _is_aws_host(host: str) -> bool:
+    return host.lower().rstrip(".").endswith((".amazonaws.com", ".amazonaws.com.cn"))
+
+
+def _unsafe_endpoint_error(what: str, why: str, fix: str) -> Exception:
+    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
+
+    return ObjectStoreNotAllowedError(what=what, why=why, fix=fix, doc=doc_url())
+
+
+def _unplain_endpoint() -> Exception:
+    return _unsafe_endpoint_error(
+        "the connection.s3.endpoint is not a plain host name or address",
+        "DuckDB sends the signed requests to the text as written, and its HTTP client reads "
+        "a scheme, userinfo, percent-encoding and a path out of it.",
+        "Write the endpoint as text, host or host:port, such as minio:9000.",
+    )
+
+
+def _checked_s3_endpoint_host(endpoint: Any) -> Optional[str]:
+    """The host of a ``connection.s3.endpoint``, after the checks; ``None`` when none is set.
+
+    Raises when the endpoint is not text, is not a plain ``host[:port]``, or is a link-local or
+    cloud-metadata host (:func:`_refuse_metadata_host`, the rule that guards
+    ``AWS_ENDPOINT_URL[_S3]``). An unspecified address (0.0.0.0) is let through as before: it
+    reaches loopback, which stays allowed.
+    """
+    if endpoint is None or (isinstance(endpoint, str) and not endpoint.strip()):
+        return None
+    import ipaddress
+
+    from fluid_build.providers._object_store_policy import _hostname, _refuse_metadata_host
+
+    # Not ``str(endpoint)``: YAML reads ``endpoint: 2852039166`` as an integer, which DuckDB then
+    # reads as the address 169.254.169.254.
+    text = endpoint.strip() if isinstance(endpoint, str) else None
+    bare_v6 = False
+    if text is not None:
+        with contextlib.suppress(ValueError):
+            bare_v6 = isinstance(ipaddress.ip_address(text), ipaddress.IPv6Address)
+    if text is None or (not bare_v6 and _S3_ENDPOINT.fullmatch(text) is None):
+        raise _unplain_endpoint()
+    if text.startswith("["):
+        # A bracketed literal must be a canonical IPv6 address. ``_hostname`` cannot read a
+        # leading-zero one (``[::ffff:0169.254.169.254]``) and answers "", which the check below
+        # takes for no host, while DuckDB's resolver reads the octet as decimal.
+        inner = text[1 : text.find("]")] if "]" in text else ""
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            raise _unplain_endpoint() from None
+        host = inner
+    else:
+        # ``169.254.169.254.`` is the same host to an HTTP client; the resolver check wants no dot.
+        host = (text if bare_v6 else _hostname(text)).rstrip(".")
+    if not host:
+        raise _unplain_endpoint()  # no host read out of it: never a pass
+    with contextlib.suppress(ValueError):
+        if ipaddress.ip_address(host.strip("[]")).is_unspecified:
+            return host
+    _refuse_metadata_host(host, "the connection.s3.endpoint names the host")
+    return host
+
+
+def _refuse_unsafe_s3_block(cfg: Dict[str, Any]) -> None:
+    """Refuse a ``connection.s3`` block whose endpoint, region or addressing could aim a request
+    at another host.
+
+    The endpoint is the contract author's, and every ``s3://bucket/key`` read on the connection is
+    a GET to ``<endpoint>/<bucket>/<key>``, so it is held to the rule that holds the environment's
+    endpoint (:func:`_checked_s3_endpoint_host`). Loopback, private and
+    named hosts (MinIO, LocalStack, a compose service) stay allowed. With virtual-host addressing
+    the host is ``<bucket>.<endpoint>``, so a bucket named ``169.254.169.254`` under a wildcard-DNS
+    endpoint would reach metadata past the host check: a custom endpoint must use path style
+    (:func:`_build_create_secret` sets it when none is given). The region is held to a region name
+    (:func:`refuse_unsafe_s3_region`). Runs before the best-effort block of
+    :func:`_apply_object_store_secret`, so a refusal is never swallowed.
+    """
+    refuse_unsafe_s3_region(cfg.get("region"))
+    host = _checked_s3_endpoint_host(cfg.get("endpoint"))
+    style = cfg.get("url_style")
+    if style is not None and not (isinstance(style, str) and style.lower() in ("path", "vhost")):
+        raise _unsafe_endpoint_error(
+            "the connection.s3.url_style is not path or vhost",
+            "DuckDB takes only those two addressing styles.",
+            "Write url_style: path.",
+        )
+    if host is not None and not _is_aws_host(host) and str(style or "path").lower() != "path":
+        raise _unsafe_endpoint_error(
+            "the connection.s3.url_style is vhost on an endpoint that is not AWS's own",
+            "With virtual-host addressing DuckDB connects to <bucket>.<endpoint>, a host this "
+            "check does not see, and the bucket name is the contract's.",
+            "Write url_style: path (the default for a custom endpoint).",
+        )
+
+
+def _refuse_unsafe_azure_block(cfg: Dict[str, Any]) -> None:
+    """Refuse an Azure ``account_name`` that is not a storage account name: DuckDB builds the host from it."""
+    name = cfg.get("account_name")
+    if name is not None and not (isinstance(name, str) and _AZURE_ACCOUNT.fullmatch(name)):
+        raise _unsafe_endpoint_error(
+            "the connection.azure.account_name is not a storage account name",
+            "DuckDB builds the Azure host from the account name.",
+            "Write the account name as 3 to 24 lower-case letters and digits.",
+        )
+
+
 def _apply_object_store_secret(con: Any, ctx: RunContext) -> None:
     """Issue ``CREATE SECRET`` if the contract carries object-store credentials.
 
     Looks for ``connection.s3`` / ``connection.gcs`` / ``connection.azure``
     blocks. Best-effort: a missing/incompatible duckdb build logs a warning
-    and continues so the run can still proceed via env-var fallback.
+    and continues so the run can still proceed via env-var fallback. The one
+    exception is a metadata host as the S3 endpoint, which is refused.
     """
     raw = dict(ctx.source.connection.raw or {})
     for scheme in ("s3", "gcs", "azure"):
         cfg = raw.get(scheme)
         if not isinstance(cfg, dict):
             continue
+        if scheme == "s3":
+            _refuse_unsafe_s3_block(cfg)
+        elif scheme == "azure":
+            _refuse_unsafe_azure_block(cfg)
         try:
             stmt = _build_create_secret(scheme, cfg)
             if stmt is None:
@@ -296,6 +450,7 @@ def create_s3_credential_chain_secret(
     credentials the environment holds. That raises
     :class:`ObjectStoreEndpointError` instead.
     """
+    refuse_unsafe_s3_region(region)  # outside the best-effort block below: never swallowed
     endpoint = _s3_endpoint_override()
     parts = ["TYPE s3", "PROVIDER credential_chain"]
     if region:

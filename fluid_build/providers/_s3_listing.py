@@ -119,6 +119,7 @@ def list_s3_pattern(
         s3_listing=True,
     )
     try:
+        # One more than the cap, so a prefix over it is seen without reading the rest.
         rows = con.execute(
             f"SELECT file FROM glob({quote_ansi_string_literal(pattern)}) LIMIT {MAX_LISTED + 1}"
         )
