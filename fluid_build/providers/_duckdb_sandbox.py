@@ -1311,6 +1311,8 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
         return
     texts: List[str] = []
     unread = False
+    # The part of the parser that is idle without such a character reads every text as it is.
+    space_like = any(_is_space_like(ch) for ch in sql)
     for statement in statements:
         try:
             kind = statement.type.name
@@ -1323,6 +1325,8 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             raise _statement_refusal(kind)
         readable = text is not None and bool(text.strip())
         if readable:
+            if space_like:
+                _refuse_unstable_text(con, text or "")
             texts.append(text or "")
         else:
             unread = True
@@ -1347,7 +1351,7 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
         # A statement this DuckDB gives no text for (what a PIVOT is rewritten to, on 1.5.0): the
         # raw input is all there is to read, and a white-space-like character in it would join
         # a word to the name after it, so there is none to read it by.
-        if any(_is_space_like(ch) for ch in sql):
+        if space_like:
             raise _sandbox_error(
                 what="The SQL holds a Unicode space or format character this DuckDB cannot read past",
                 why=(
@@ -1371,6 +1375,36 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
                 "Write the query out as a SELECT, without query(), enable_logging(), "
                 "duckdb_secrets(), current_setting() and the like."
             ),
+        )
+
+
+def _refuse_unstable_text(con: Any, text: str) -> None:
+    """Refuse a statement whose text the parser reads differently the second time.
+
+    DuckDB 2.x runs a statement by parsing its text again, and a relation reads it again later;
+    the part of the parser that turns a Unicode space or a format character into a plain space
+    starts fresh each time, with its own idea of where a string or a comment ends. A text that
+    reads back as itself reads back as itself every time, so what the checks read is what runs. A
+    text that does not (a quote inside a block comment, an E string with an escaped quote, then
+    an invisible character in the next statement) could run as a different statement from the
+    one that was checked.
+    """
+    try:
+        again = con.extract_statements(text)
+    except Exception:  # noqa: BLE001 - a text DuckDB cannot read again is not one to trust
+        again = []
+    back = _statement_text(again[0]) if len(again) == 1 else None
+    if back is None or back.strip() != text.strip():
+        raise _sandbox_error(
+            what=(
+                "The SQL holds a Unicode space or format character that DuckDB reads "
+                "differently the second time"
+            ),
+            why=(
+                "The text of a statement changes when DuckDB reads it again, so the names it "
+                "calls cannot be checked."
+            ),
+            fix="Remove the character, or write it inside a quoted string.",
         )
 
 
