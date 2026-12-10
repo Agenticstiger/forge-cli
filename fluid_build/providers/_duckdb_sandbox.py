@@ -1348,17 +1348,21 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
         if kind == "MULTI" and not _multi_may_run(text or ""):
             raise _statement_refusal("MULTI")
     if unread:
-        # A statement this DuckDB gives no text for (what a PIVOT is rewritten to, on 1.5.0): the
-        # raw input is all there is to read, and a white-space-like character in it would join
-        # a word to the name after it, so there is none to read it by.
-        if space_like:
+        # A statement this DuckDB gives no text for (what a PIVOT without an IN list is rewritten
+        # to, on 1.5.x): the raw input is all there is to read, and a white-space-like character
+        # outside a string, a quoted name and a comment would join a word to the name after it.
+        # One inside them changes no token, so the raw read stays sound.
+        if _space_like_outside_inert_text(sql):
             raise _sandbox_error(
-                what="The SQL holds a Unicode space or format character this DuckDB cannot read past",
+                what="The SQL holds a Unicode space or format character outside a string",
                 why=(
                     "DuckDB reads it as white space but keeps it in the next token, and the text "
                     "of this statement is not available to read by."
                 ),
-                fix="Replace the character with an ordinary space, or remove it.",
+                fix=(
+                    "Replace the character with an ordinary space, or remove it; inside a "
+                    "string, a quoted name or a comment it is fine."
+                ),
             )
         texts.append(sql)
     # What the parser read of each statement: a Unicode space or an invisible format character
@@ -1408,12 +1412,36 @@ def _refuse_unstable_text(con: Any, text: str) -> None:
         )
 
 
-def _is_space_like(ch: str) -> bool:
-    """A character DuckDB's tokenizer reads as white space beyond ASCII: a Unicode space
-    separator, a zero-width space or joiner mark, or a byte order mark."""
-    if ord(ch) < 128:
+def _space_like_outside_inert_text(sql: str) -> bool:
+    """Whether ``sql`` holds a character of :func:`_is_space_like` outside every string constant,
+    quoted name and comment, as DuckDB's own tokens say (a token's text runs from its offset to
+    the next token's). Text that does not tokenize counts as holding one if it holds any."""
+    import duckdb
+
+    if not any(_is_space_like(ch) for ch in sql):
         return False
-    return unicodedata.category(ch) in ("Zs", "Cf") or ch in ("\u200b", "\u2060", "\ufeff")
+    try:
+        found = duckdb.tokenize(sql)
+    except Exception:  # noqa: BLE001 - text that cannot be read is judged as a whole
+        return True
+    data = sql.encode("utf-8")
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        end = found[index + 1][0] if index + 1 < len(found) else len(data)
+        text = data[offset:end].decode("utf-8", errors="replace")
+        if name in ("comment", "string_const") or text.lstrip()[:1] in ('"', "`"):
+            continue
+        if any(_is_space_like(ch) for ch in text):
+            return True
+    return False
+
+
+def _is_space_like(ch: str) -> bool:
+    """A non-ASCII character that may be read as white space by DuckDB's tokenizer or that is
+    invisible: a Unicode space separator, or a format character (zero-width space, word joiner,
+    byte order mark and the other invisible ones). A superset of what DuckDB strips, so the
+    refusals that use it fail closed."""
+    return ord(ch) >= 128 and unicodedata.category(ch) in ("Zs", "Cf")
 
 
 def confine_connection_sql(con: Any, sql: str) -> None:
