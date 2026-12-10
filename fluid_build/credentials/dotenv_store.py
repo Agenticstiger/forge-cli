@@ -40,6 +40,18 @@ _LOGGED_CRED_COUNT: bool = False
 # run builds (hydration, then each credential lookup) warn once, not once
 # each, while another project hydrated by the same process is still reported.
 _WARNED_PROTECTED_KEYS: Set[Tuple[str, str]] = set()
+#: Protected names a project dotenv file set and forge ignored, upper-cased, with the file's base
+#: name: what a caller that needs the operator's own value asks (:func:`ignored_from_project`).
+_IGNORED_FROM_PROJECT: Dict[str, str] = {}
+
+
+def ignored_from_project(name: str) -> Optional[str]:
+    """The base name of the project dotenv file that set ``name`` and was ignored, else ``None``.
+
+    Only a name the operator did not set: the operator's value is the one in effect.
+    """
+    return _IGNORED_FROM_PROJECT.get(str(name).upper())
+
 
 # Names a project dotenv file exported into ``os.environ`` in this process, with
 # the value, so a reader that pairs an endpoint with an ambient credential of
@@ -596,6 +608,13 @@ class DotEnvCredentialStore:
         if sources or ignored:
             switch_off_dotenv_loading()
 
+        _IGNORED_FROM_PROJECT.update(
+            {
+                k.upper(): p.name
+                for k, p in ignored.items()
+                if k.upper() not in self._operator_set_keys
+            }
+        )
         _warn_ignored_protected_keys(ignored, already_set=self._operator_set_keys)
         _warn_unpaired_endpoints(refused, sources, already_set=self._operator_set_keys)
         _warn_refused_authenticators(
