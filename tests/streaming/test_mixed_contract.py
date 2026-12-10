@@ -131,6 +131,57 @@ def test_an_invalid_config_override_refuses_before_the_managed_half_is_reconcile
     reconcile.assert_not_called()
 
 
+def _interactive_apply(mixed, tmp_path, answer, *flags):
+    """An apply with a terminal: what ran, in order, and how many times the user was asked."""
+    args = build_parser().parse_args(["apply", str(_write(mixed, tmp_path)), *flags])
+    order, asked = [], []
+
+    def engine(**kwargs):
+        order.append(("engine", kwargs["args"].yes))
+        return 0
+
+    def question(message, default=False, console=None):
+        asked.append(message)
+        return answer
+
+    with (
+        patch("fluid_build.cli.apply.os.isatty", return_value=True),
+        patch("fluid_build.cli.apply.confirm_action", side_effect=question),
+        patch(
+            "fluid_build.streaming.runtime.reconcile",
+            side_effect=lambda *a, **k: order.append("reconcile")
+            or [{"build": "ingest-orders", "status": "running"}],
+        ),
+        patch("fluid_build.cli.apply._run_simple_apply", side_effect=engine),
+    ):
+        rc = apply(args, LOG)
+    return rc, order, asked
+
+
+def test_declining_the_one_confirmation_leaves_both_halves_untouched(mixed, tmp_path):
+    rc, order, asked = _interactive_apply(mixed, tmp_path, False)
+    assert rc == 0 and order == [] and len(asked) == 1
+
+
+def test_accepting_it_deploys_both_halves_after_one_question(mixed, tmp_path):
+    rc, order, asked = _interactive_apply(mixed, tmp_path, True)
+    assert rc == 0 and len(asked) == 1
+    assert order == ["reconcile", ("engine", True)]  # the engines are not asked a second time
+
+
+@pytest.mark.parametrize("flag", ["--yes", "--dry-run"])
+def test_yes_and_dry_run_ask_nothing(mixed, tmp_path, flag):
+    rc, order, asked = _interactive_apply(mixed, tmp_path, False, flag)
+    assert rc == 0 and asked == [] and "reconcile" in order
+
+
+def test_a_build_selection_that_leaves_one_half_out_asks_nothing_extra(mixed, tmp_path):
+    rc, order, asked = _interactive_apply(
+        mixed, tmp_path, False, "--mode", "amend-and-build", "--build-id", "ingest-orders"
+    )
+    assert asked == [] and order == ["reconcile"]
+
+
 def test_a_failed_reconcile_stops_before_the_engines(mixed, tmp_path):
     args = build_parser().parse_args(["apply", str(_write(mixed, tmp_path)), "--yes"])
     with (

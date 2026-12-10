@@ -1654,6 +1654,45 @@ def _read_config_override(args: argparse.Namespace) -> Any:
         raise error from exc
 
 
+def _confirm_mixed_apply(args: argparse.Namespace, streaming: Any, logger: logging.Logger) -> bool:
+    """One confirmation before either half of a mixed contract is touched.
+
+    The managed builds and the engines each ask for nothing of their own once this has
+    been answered: a user who declines gets nothing deployed. Not asked with ``--yes``, a
+    dry run, no terminal, or a ``--build-id`` that leaves one half out (that half alone
+    runs as it always has). The managed half is applied first, as before: a managed job
+    reads a topic, and an engine's build reads its output, never the other way round.
+    """
+    selected = getattr(args, "build_id", None)
+    managed_ids = {artifact.build_id for artifact in streaming}
+    if selected is not None:
+        return True  # one half only: it asks for itself, or for nothing, as it always did
+    if args.yes or args.dry_run or not os.isatty(0):
+        return True
+    lines = [
+        f"  - managed Flink build {artifact.build_id} ({artifact.target}): deployed or replaced"
+        for artifact in streaming
+    ]
+    lines.append("  - every other build and expose of the contract: applied by its engine")
+    text = (
+        "This contract has managed Flink builds beside other work. One apply will:\n"
+        + "\n".join(lines)
+        + f"\n({len(managed_ids)} managed, then the rest; the engines' own preview is skipped.)"
+    )
+    if RICH_AVAILABLE:
+        console = Console()
+        console.print(f"\n{text}")
+        answered = confirm_action("\nProceed with both?", default=False, console=console)
+    else:
+        logger.info(text)
+        answered = input("Proceed with both? [y/N]: ").strip().lower() in ["y", "yes"]
+    if not answered:
+        logger.info("Operation cancelled: nothing was deployed or applied")
+        return False
+    args.yes = True  # asked once: the engines' own prompt must not ask a second time
+    return True
+
+
 def _apply_managed_half(
     args: argparse.Namespace,
     source_contract: Dict[str, Any],
@@ -2965,8 +3004,8 @@ def run(args, logger: logging.Logger) -> int:
 
     # A contract with a batch build or an expose of its own beside the managed builds:
     # the managed half is reconciled below, once the contract, build, data-loss and
-    # --config-override checks have passed (the engines' own confirmation prompt comes
-    # later), and the rest goes on through the engines as for any contract.
+    # --config-override checks have passed and the user has confirmed both halves once,
+    # and the rest goes on through the engines as for any contract.
     mixed = bool(streaming) and has_unmanaged_work(source_contract)
     if streaming:
         _gate_managed_plan_binding(verified_plan_data, streaming, mixed=mixed)
@@ -3053,6 +3092,8 @@ def run(args, logger: logging.Logger) -> int:
             # Read before the managed half starts: an invalid override must refuse the whole
             # apply, not follow a job that is already deployed.
             _read_config_override(args)
+        if not _confirm_mixed_apply(args, streaming, logger):
+            return 0  # declined: neither half was touched
         managed_rc = _apply_managed_half(
             args,
             source_contract,
