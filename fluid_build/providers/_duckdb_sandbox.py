@@ -2072,9 +2072,10 @@ _LINK_PROBLEMS = {
 _TOOL_LINK_HINTS: Tuple[Tuple[Callable[[Tuple[str, ...]], bool], str], ...] = (
     (
         lambda parts: ".terraform" in parts,
-        "A .terraform folder holds links when OpenTofu or Terraform runs with a shared plugin "
-        "cache: unset TF_PLUGIN_CACHE_DIR, or set TF_DATA_DIR to a folder outside the project, "
-        "then delete the folder and run init again.",
+        "A .terraform folder holds links when OpenTofu or Terraform installs providers from a "
+        "shared plugin cache or an unpacked local mirror (TF_PLUGIN_CACHE_DIR, plugin_cache_dir "
+        "or filesystem_mirror in the CLI configuration, -plugin-dir): set TF_DATA_DIR to a "
+        "folder outside the project, then delete the folder and run init again.",
     ),
     (
         lambda parts: "node_modules" in parts,
@@ -2083,22 +2084,25 @@ _TOOL_LINK_HINTS: Tuple[Tuple[Callable[[Tuple[str, ...]], bool], str], ...] = (
     ),
     (
         lambda parts: "dbt_packages" in parts,
-        "Keep a dbt local package inside the project (local: <a path inside the project>).",
+        "Keep a dbt local package inside the project and at least as many folders down as "
+        "dbt_packages/<name> (for example local: packages/<name>), or copy it in.",
     ),
     (
         lambda parts: any(p.startswith("bazel-") for p in parts),
         "Build Bazel with --symlink_prefix=/ (or that line in .bazelrc) so it makes no links.",
     ),
     (
-        lambda parts: bool({"result", ".direnv"} & set(parts)),
+        lambda parts: parts[-1:] == ("result",) or parts[-1].startswith("result-"),
         "Build with Nix using --no-link, or -o with a path outside the project.",
     ),
 )
 
 
-def _tool_link_hint(link: str) -> str:
+def _tool_link_hint(link: str, folder: str) -> str:
     """One sentence of advice when ``link`` sits on a path a build tool makes links on."""
-    parts = Path(link).parts
+    parts = Path(os.path.relpath(link, folder) if os.path.isabs(link) else link).parts
+    if not parts:
+        return ""
     for test, advice in _TOOL_LINK_HINTS:
         if test(parts):
             return " " + advice
@@ -2127,7 +2131,7 @@ def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSa
     else:
         fix = (
             f"Remove the link {link!r}, or replace it with a copy of what it leads to, or move "
-            "the contract to a folder that holds what it needs." + _tool_link_hint(link)
+            "the contract to a folder that holds what it needs." + _tool_link_hint(link, folder)
         )
         holder = "sits below the link" if kind == "above" else "holds the link"
     return _sandbox_error(

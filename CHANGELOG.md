@@ -30,12 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
     with a copy of what it leads to, or run the contract from a narrower folder. Links a tool makes
     have their own way round: keep `node_modules` outside the folder (for pnpm,
-    `--node-linker=hoisted`), keep a dbt local package inside the project (`local: <a path inside
-    the project>`), build Bazel with `--symlink_prefix=/` (or that line in `.bazelrc`), build with
-    Nix using `--no-link` or `-o` with a path outside the folder, and for OpenTofu or Terraform run
-    with `TF_PLUGIN_CACHE_DIR` unset, or `TF_DATA_DIR` set to a folder outside the project, then delete
-    the `.terraform` folder (forge keeps one under `.fluid/iac`) and run init again, when a shared
-    plugin cache made it hold links. A check reads at most
+    `--node-linker=hoisted`), keep a dbt local package inside the project and at least as many
+    folders down as `dbt_packages/<name>` (`local: packages/<name>`), build Bazel with
+    `--symlink_prefix=/` (or that line in `.bazelrc`), build with Nix using `--no-link` or `-o` with a
+    path outside the folder, and for OpenTofu or Terraform set `TF_DATA_DIR` to a folder outside the
+    project, then delete the `.terraform` folder (forge keeps one under `.fluid/iac`) and run init
+    again, when a shared plugin cache or an unpacked local mirror made it hold links. A check reads at
+    most
     250,000 directory entries in all (the folders it walks and the folders above them); the operator
     can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
     and going over it refuses the connection. A clean check stands for 15 seconds for the same

@@ -108,10 +108,10 @@ def test_a_remote_prefix_with_no_local_folder_adds_nothing_to_walk(shelf, monkey
     [
         ("infra/.terraform/providers/x", "TF_DATA_DIR"),
         ("web/node_modules/b", "--node-linker=hoisted"),
-        ("shop/dbt_packages/core", "local: <a path inside the project>"),
+        ("shop/dbt_packages/core", "local: packages/<name>"),
         ("bazel-out/k8-fastbuild", "--symlink_prefix=/"),
         ("result", "--no-link"),
-        (".direnv/flake", "--no-link"),
+        ("result-doc", "--no-link"),
     ],
 )
 def test_a_link_a_build_tool_makes_is_refused_with_the_way_around_it(shelf, link, said):
@@ -120,6 +120,13 @@ def test_a_link_a_build_tool_makes_is_refused_with_the_way_around_it(shelf, link
     os.symlink(shelf["vault"] / "inner", target)
     refused = _refused(shelf["stacks"])
     assert said in refused.fix
+
+
+def test_a_data_folder_named_result_gets_no_tool_advice(shelf):
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
+    (shelf["stacks"] / "result").mkdir()
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "result" / "latest")
+    assert "--no-link" not in _refused(shelf["stacks"]).fix
 
 
 def test_a_link_with_no_tool_behind_it_gets_the_plain_fix(shelf):
