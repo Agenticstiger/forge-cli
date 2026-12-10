@@ -177,7 +177,8 @@ class TestDiffAgreesWithApply:
         tofu = _Tofu(monkeypatch, doc=_plan_doc(tagged=False))
         report = _diff_state.check_state_drift(_contract(S3_ONLY), _args(contract), LOG)
         assert report.status == "error"
-        assert "apply_state_in_start_folder" in report.detail or "mkdir -p" in report.detail
+        assert "mkdir -p" in report.detail and "mv " in report.detail
+        assert str(start) in report.detail and "state backend" not in report.detail
         assert tofu.calls == []
 
     def test_diff_reads_the_state_once_it_is_where_the_apply_keeps_it(
@@ -199,12 +200,83 @@ class TestDiffAgreesWithApply:
         assert report.status == "not_checked"
 
 
-def test_the_runner_stays_unused_by_the_resolution(monkeypatch: pytest.MonkeyPatch, places) -> None:
-    """Resolving a state target never starts OpenTofu."""
-    _start, _project, contract = places
+class TestTheWholeFolderOfTheContractIsLookedAt:
+    def test_state_kept_without_an_environment_is_found_for_an_environment_run(
+        self, places
+    ) -> None:
+        start, _project, contract = places
+        _state_in(start)
+        with pytest.raises(CLIError) as caught:
+            _workdir(_args(contract, env="dev"))
+        assert caught.value.event == "apply_state_in_start_folder"
 
-    def _boom(*_a: Optional[Any], **_k: Optional[Any]) -> None:
-        raise AssertionError("tofu must not run while a state target is resolved")
+    def test_a_workspace_copy_of_the_state_counts(self, places) -> None:
+        start, _project, contract = places
+        copy = start / ".fluid" / "iac" / "aws" / safe_ident(CID) / "terraform.tfstate.d" / "blue"
+        copy.mkdir(parents=True)
+        (copy / "terraform.tfstate").write_text("{}", encoding="utf-8")
+        with pytest.raises(CLIError):
+            _workdir(_args(contract))
 
-    monkeypatch.setattr(runner, "tofu_init", _boom)
-    _workdir(_args(contract))
+    @pytest.mark.parametrize("target_exists", [False, True])
+    def test_the_printed_move_puts_the_state_where_the_next_run_finds_it(
+        self, places, target_exists: bool
+    ) -> None:
+        import subprocess
+
+        start, project, contract = places
+        _state_in(start)
+        if target_exists:  # a dry run or a failed apply left the folder, without state
+            (project / ".fluid" / "iac" / "aws" / safe_ident(CID)).mkdir(parents=True)
+        with pytest.raises(CLIError) as caught:
+            _workdir(_args(contract))
+        subprocess.run(["sh", "-c", caught.value.context["command"]], check=True)
+        got = _workdir(_args(contract)).resolve()
+        assert (got / "terraform.tfstate").is_file()
+
+    def test_a_path_with_a_space_is_quoted_in_the_move(self, tmp_path: Path, monkeypatch) -> None:
+        import subprocess
+
+        start = tmp_path / "start here"
+        project = tmp_path / "the project"
+        start.mkdir()
+        project.mkdir()
+        contract = _write(project, _contract(S3_ONLY))
+        _state_in(start)
+        monkeypatch.chdir(start)
+        with pytest.raises(CLIError) as caught:
+            _workdir(_args(contract))
+        subprocess.run(["sh", "-c", caught.value.context["command"]], check=True)
+        assert (_workdir(_args(contract)) / "terraform.tfstate").is_file()
+
+
+class TestASavedPlanFromAContractElsewhere:
+    def test_a_local_state_is_the_same_whatever_way_it_was_written_down(
+        self, places, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _start, project, _contract_file = places
+        absolute = f"local: {project}/.fluid/iac/aws/x/terraform.tfstate"
+        relative = "local: .fluid/iac/aws/x/terraform.tfstate"
+        assert not engine._same_state(absolute, relative)  # from the start folder
+        monkeypatch.chdir(project)
+        assert engine._same_state(absolute, relative)
+        assert not engine._same_state(absolute, "local: .fluid/iac/aws/y/terraform.tfstate")
+        assert not engine._same_state(
+            "remote: s3://a/b", "local: .fluid/iac/aws/x/terraform.tfstate"
+        )
+
+
+def test_a_working_directory_nothing_can_be_written_in_is_not_the_project(
+    places, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from fluid_build.util.project_location import project_directory
+
+    _start, project, contract = places
+    monkeypatch.chdir(project.parent)
+    below = str(Path("orders") / "contract.fluid.yaml")
+    assert Path(project_directory(below)).resolve() == project.parent.resolve()
+    real = os.access
+    monkeypatch.setattr(os, "access", lambda p, m, *a, **k: False if m == os.W_OK else real(p, m))
+    assert Path(project_directory(below)).resolve() == project.resolve()

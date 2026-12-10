@@ -1314,9 +1314,23 @@ def _unreadable_saved_plan(record: Mapping[str, Any]) -> CLIError:
     )
 
 
+def _same_state(recorded: Any, current: str) -> bool:
+    """Is ``recorded`` the state ``current`` names? A local state is its file, wherever it was
+    written down from: a plan made for a contract outside the working directory records it as an
+    absolute path, an apply run in that folder names it relative to it."""
+    if recorded == current:
+        return True
+    prefix = "local: "
+    if not (
+        isinstance(recorded, str) and recorded.startswith(prefix) and current.startswith(prefix)
+    ):
+        return False
+    return os.path.realpath(recorded[len(prefix) :]) == os.path.realpath(current[len(prefix) :])
+
+
 def _check_plan_target(record: Mapping[str, Any], provider: str, target: "StateTarget") -> None:
     """Refuse a saved plan made for another provider or another state than this apply's."""
-    if record.get("provider") == provider and record.get("state") == target.location:
+    if record.get("provider") == provider and _same_state(record.get("state"), target.location):
         return
     raise CLIError(
         1,
@@ -1825,12 +1839,42 @@ def _iac_root(args) -> Path:
         return Path(given)
     contract = getattr(args, "contract", None)
     if isinstance(contract, str) and contract.lower().endswith((".yaml", ".yml")):
-        from fluid_build.util.project_location import project_location
+        from fluid_build.util.project_location import project_directory
 
-        directory, _name = project_location(contract)
+        directory = project_directory(contract)
         if os.path.realpath(directory) != os.path.realpath(os.getcwd()):
             return Path(directory)
     return Path(".")
+
+
+def _holds_state(folder: Path) -> bool:
+    """Does ``folder`` (a contract's folder under ``.fluid/iac/<provider>``) hold local state?
+
+    ``terraform.tfstate``, a ``TF_WORKSPACE`` copy under ``terraform.tfstate.d``, or either of
+    those in an environment's folder below it. Nothing deeper is read: a ``.terraform`` folder
+    holds provider files, not state.
+    """
+
+    def _here(directory: Path) -> bool:
+        if (directory / LOCAL_STATE_FILE).is_file():
+            return True
+        workspaces = directory / (LOCAL_STATE_FILE + ".d")
+        try:
+            return workspaces.is_dir() and any(
+                (child / LOCAL_STATE_FILE).is_file() for child in workspaces.iterdir()
+            )
+        except OSError:
+            return False
+
+    if _here(folder):
+        return True
+    try:
+        return any(
+            child.is_dir() and child.name != ".terraform" and _here(child)
+            for child in folder.iterdir()
+        )
+    except OSError:
+        return False
 
 
 def _refuse_state_left_behind(args, root: Path, parts: Tuple[str, ...]) -> None:
@@ -1839,7 +1883,9 @@ def _refuse_state_left_behind(args, root: Path, parts: Tuple[str, ...]) -> None:
     Before the project folder was the contract's own for a contract outside the working
     directory, the state of ``fluid apply /abs/contract.fluid.yaml`` sat under the folder the
     command was typed in. A run now looks in the contract's folder, finds nothing, and would plan
-    to create every resource again; it stops and names the move instead.
+    to create every resource again; it stops and names the move instead. The whole folder of the
+    contract is looked at, whatever the environment of this run, so state kept without one is
+    found for ``--env`` too.
     """
     given = getattr(args, "workspace_dir", None)
     if given is not None and str(given) not in ("", "."):
@@ -1847,22 +1893,23 @@ def _refuse_state_left_behind(args, root: Path, parts: Tuple[str, ...]) -> None:
     started = Path(getattr(args, "_invocation_dir", None) or os.getcwd())
     if os.path.realpath(started) == os.path.realpath(root):
         return
-    old = started / ".fluid" / "iac" / Path(*parts)
-    new = root / ".fluid" / "iac" / Path(*parts)
-    if not (old / LOCAL_STATE_FILE).is_file() or (new / LOCAL_STATE_FILE).is_file():
+    unit = Path(".fluid") / "iac" / Path(*parts[:2])
+    old, new = started / unit, root / unit
+    if not _holds_state(old) or _holds_state(new):
         return
     old_dir = os.path.realpath(old)
-    new_dir = os.path.join(os.path.realpath(root), ".fluid", "iac", *parts)
-    command = f"mkdir -p {shlex.quote(os.path.dirname(new_dir))} && mv {shlex.quote(old_dir)} {shlex.quote(new_dir)}"
+    new_dir = os.path.join(os.path.realpath(root), *unit.parts)
+    command = (
+        f"mkdir -p {shlex.quote(new_dir)} && mv {shlex.quote(old_dir)}/* {shlex.quote(new_dir)}/"
+    )
     raise CLIError(
         1,
         "apply_state_in_start_folder",
         {
             "message": (
-                f"The local state of this contract is under {os.path.realpath(started)}, the folder "
-                f"this command was started in, and the contract's own folder "
-                f"{os.path.realpath(root)} holds none. forge keeps the state beside the contract, "
-                "so a plan from here would create every resource again. Move the state: " + command
+                f"This contract's local state is under {os.path.realpath(started)}, where the "
+                f"command was started, and {os.path.realpath(root)} holds none: a plan from "
+                "here would create every resource again. Move it: " + command
             ),
             "from": old_dir,
             "to": new_dir,
