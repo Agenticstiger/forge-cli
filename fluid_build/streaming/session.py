@@ -26,6 +26,7 @@ from fluid_build.streaming.gateway import GatewayClient
 from fluid_build.streaming.policy import (
     refuse_unless_catalog_targets_allowed,
     refuse_unless_contract_sql_allowed,
+    refuse_unless_dead_letter_allowed,
     refuse_unless_gateway_allowed,
     refuse_unless_source_hosts_allowed,
 )
@@ -83,10 +84,16 @@ def gateway_policy(
     compiled: tuple[tuple[Mapping[str, Any], FlinkArtifacts], ...],
     environ: Optional[Mapping[str, str]] = None,
 ) -> None:
-    """Which gateways this machine may send SQL to: asked for verify and diff as for apply."""
+    """Which gateways this machine may send SQL to, and which topic may take dead letters.
+
+    Asked for verify and diff as for apply, before any request is made.
+    """
     for build, artifact in compiled:
         refuse_unless_gateway_allowed(
             artifact.extra["gateway"], token_env=_token_env(build), environ=environ
+        )
+        refuse_unless_dead_letter_allowed(
+            managed_config(build) or {}, artifact.dead_letter_topic, environ
         )
 
 

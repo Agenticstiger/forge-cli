@@ -24,6 +24,7 @@ from fluid_build.streaming.policy import (
     catalog_request_guard,
     refuse_unless_catalog_targets_allowed,
     refuse_unless_contract_sql_allowed,
+    refuse_unless_dead_letter_allowed,
     refuse_unless_deployment_allowed,
     refuse_unless_source_hosts_allowed,
 )
@@ -215,6 +216,8 @@ def reconcile(
         )
         # The brokers and the Schema Registry the job connects to, by the same rule.
         refuse_unless_source_hosts_allowed(managed_config(build) or {})
+        # And the topic that takes the rows failing a column rule, when the build checks any.
+        refuse_unless_dead_letter_allowed(managed_config(build) or {}, artifact.dead_letter_topic)
     pending: list[tuple[FlinkArtifacts, Kubectl, dict[str, Any] | None]] = []
     for (_, artifact), client in zip(compiled, clients, strict=True):
         desired = artifact.resources[1]
@@ -485,6 +488,7 @@ def inspect_drift(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
     compiled = tuple(pair for pair in compiled if pair[1].target != "session")
     for build, artifact in compiled:
         client = _client(build)
+        refuse_unless_dead_letter_allowed(managed_config(build) or {}, artifact.dead_letter_topic)
         name = artifact.resources[1]["metadata"]["name"]
         current = client.get("flinkdeployment", name)
         if current is None:
@@ -540,6 +544,7 @@ def _verify_once(contract: Mapping[str, Any]) -> list[dict[str, Any]]:
         if cfg is None:
             raise StreamingError("Expected managed configuration")
         client = _client(build)
+        refuse_unless_dead_letter_allowed(cfg, artifact.dead_letter_topic)
         name = artifact.resources[1]["metadata"]["name"]
         current = client.get("flinkdeployment", name)
         if current is None or not ready(current, artifact):
