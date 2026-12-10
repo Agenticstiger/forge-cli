@@ -751,6 +751,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   maintenance task (those need the checkout, and the message names the build), or for another scheduler is
   refused with exit 2 before anything is written. The path is not covered by the image allowlist.
 
+### Added
+
+- `type: condition` for `exposes[].contract.dq.rules[]` (schema 0.7.7): a FLUID SQL/1 `check` that
+  each covered row satisfies, with `when` to say which rows are covered, a share of satisfying rows
+  (`threshold` from 0 to 1, default 1.0, and `operator` `>=`, `>`, `<=`, `<` or `==`) and an optional
+  `group`. A `group` names `by` columns (and `orderBy` columns), and up to 8 summaries (`count`,
+  `sum`, `min`, `max`, over the whole group or the rows `before` the row, with an optional
+  `filter`) that `check` reads by name. "Bookings of one room must not overlap in time" is a
+  running `max` of the earlier end over the rows before, and "at most one approved current version of
+  a document per key" is a `count` with a `filter`. The rule compiles to the counts an invariant
+  `check` makes, with the share as an exact band of violating percent, so nothing covered holds. A
+  group is the rows whose `by` and `orderBy` columns are all non-NULL; rows tied on every `orderBy`
+  column come in either order, so list enough columns to make the order total when the verdict
+  depends on it. `fluid validate` type-checks every text, refuses an unknown or non-scalar column, a
+  string `orderBy` column, `rows: before` without `orderBy`, `sum` over a non-number, a path through
+  a relationship inside a group rule, a clashing summary name and `!=`, and reports each under
+  `ERR_CONTRACT_DQ_CONDITION`. `fluid test` judges it on local DuckDB, BigQuery and Databricks, one
+  check row per rule (`rule_type: condition`) with the covered and satisfied counts, and lists it as
+  not executed, at its own severity, on Snowflake, AWS and with `--engine soda`. The typed dq engine
+  skips it, `fluid generate dbt-tests` and a Databricks dbt job write it as one test, the ODCS export
+  writes a `sql` rule, the SodaCL export lists it as not mapped, and a Lakeflow pipeline refuses it
+  by name. Window SQL is printed only from parsed trees and quoted, validated names, over the declared columns
+  the rule reads (never `*`). A rule that covers no row holds in the exported ODCS `sql` rule and in
+  the masking check too.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

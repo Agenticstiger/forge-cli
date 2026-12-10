@@ -956,6 +956,22 @@ files to learn:
   `judge_rules(..., table_of=, skip_on_error=)`: `table_of` maps an expose to a table the caller already
   quoted, and an unlisted expose is skipped (`no-table`); `skip_on_error` makes one failing query a
   skipped entry holding the error's class, never its text.
+- **A dq rule of `type: condition`** (`RFC-data-rules.md` 1.7; `data_rules/_condition.py`, `_lint.py`
+  `conditions`, `_compile.py` `conditions` and `_group_select`) is a FLUID SQL/1 `check` with a share
+  (`threshold`, `operator`, turned into an exact band of violating percent that holds when nothing is
+  covered) and an optional `group` (`by`, `orderBy`, up to 8 `count`/`sum`/`min`/`max` summaries over
+  `all` the group or the rows `before`, read by `check` as extra columns). It compiles to the same
+  counts as an invariant `check`, so `judge_rules`, `fluid test` (local DuckDB, BigQuery, Databricks;
+  Snowflake, AWS and `--engine soda` list it as not executed), the dbt bridge and the ODCS mapper take
+  it; the typed dq engine, `engines/dbt/_test_mapping.partition_rules` and the ODCS typed mapper skip
+  it so a rule is never reported twice. Rows that tie on every `orderBy` column come in either order:
+  list enough columns to make the order total when the verdict depends on it. Every group name is a
+  declared plain column (`validate_ident`, quoted by `fluid_sql.sql_name`) and every filter is printed
+  from its tree; the derived table lists the declared columns the rule reads, never `*`; `orderBy`, `min`
+  and `max` take no floating-point column; strings group and compare by the engine's collation
+  (PostgreSQL's `min` and `max` use `COLLATE "C"`); a vacuous band's measure meets the band, for
+  the ODCS `sql` rule and the masking check alike; a lint refusal is `ERR_CONTRACT_DQ_CONDITION`. Pins:
+  `tests/data_rules/test_dq_condition_*.py`, `tests/cli/test_fluid_test_dq_condition.py`.
 - **References.** `util/column_reference.py` splits the label at the last dot; the head is read against
   the workspace's products (`interpretations`), and two readings are refused. The local resolver
   (`build_runners/_reference_files.choose_expose`) filters candidates by `unreadable_reason`, which looks

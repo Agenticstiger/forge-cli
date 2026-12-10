@@ -593,6 +593,55 @@ semantics:
 
 A column with two sources is a validation error that names both. A format is not a source: on a column that one of these fills, `identifierFormat` only checks the values, and FLUX's identifier scheme generates only columns with no other source.
 
+### 1.7 The dq condition: a check with a share, over a row and its group
+
+`exposes[].contract.dq.rules[]` takes one more `type`, `condition`. It is the invariant `check` under the `dq` block, with the dq vocabulary for the share and for the severity, and an optional `group` that lets the check read values summarized over the rows of the row's group. One language (FLUID SQL/1), one set of words (`check`, `when`), one compiler: a condition compiles to the same covered and violating counts as an invariant `check`, and every consumer of those counts takes it.
+
+```yaml
+dq:
+  rules:
+    - id: bookings_do_not_overlap
+      type: condition
+      severity: error                       # info | warn | error | critical, as every dq rule
+      description: Bookings of one room must not overlap in time.
+      group:
+        by: [room_id]
+        orderBy: [booked_from, booked_to]
+        summaries:
+          earlier_end: {function: max, column: booked_to, rows: before}
+      check: "earlier_end IS NULL OR booked_from >= earlier_end"
+    - id: one_approved_current_per_key
+      type: condition
+      severity: error
+      group:
+        by: [doc_key]
+        summaries:
+          approved_current: {function: count, filter: "status = 'APPROVED' AND is_current"}
+      when: "status = 'APPROVED' AND is_current"
+      check: "approved_current <= 1"
+    - id: refund_within_booking             # the row form: no group
+      type: condition
+      severity: warn
+      check: "refunded_minutes <= booked_minutes AND (refund_class <> 'NONE' OR refunded_minutes = 0)"
+      threshold: 0.995                      # default 1.0; operator default >=
+```
+
+**Share.** The covered rows are the rows `when` is TRUE for (every member row without `when`). A covered row satisfies the rule when `check` is TRUE; FALSE and NULL violate it (§1.5). The rule holds when the satisfied share of the covered rows meets `threshold` with `operator`, one of `>=`, `>`, `<=`, `<`, `==`. The default is every covered row (`threshold: 1.0`, `>=`). `!=` is refused: no band says "differs from". When no row is covered, the rule holds, and the check row says so (`holds vacuously: no row was covered`), under every operator. The exported ODCS `sql` rule of a table with no covered row returns a value that meets the band exactly as `fluid test` does, which can lie outside 0 to 100 (for example -1 or the bound plus 1), and the rule's ODCS description says so. The threshold is read from its text as an exact decimal, from 0 to 1, and is turned into the band of §1.4 on violating percent: a satisfied share `S >= T` is a violating percent at most `100 * (1 - T)` (`mustBeLessOrEqualTo`), `>` is `mustBeLessThan`, `<=` is `mustBeGreaterOrEqualTo`, `<` is `mustBeGreaterThan` and `==` is `mustBe`. That percentage has at most 15 significant digits.
+
+**Group.** `by` names 1 to 6 columns, `orderBy` up to 6, and `summaries` 1 to 8 named values. The member rows of a group are the rows whose `by` and `orderBy` columns are all non-NULL, and that agree on `by`. Every other row is in no group and is not judged (the dependency rule of §1.3: a NULL key is not covered). A summary is `{function: count | sum | min | max, column?, filter?, rows?: all | before}`, with the words of `invariants[].aggregate`:
+
+- `count` counts the member rows of the group for which `filter` is TRUE (all of them without `filter`); `sum`, `min` and `max` aggregate `column` over those rows, and are NULL when there is none (SQL's null rules).
+- `rows: all` (the default) reads the whole group, the row itself included. `rows: before` reads the rows that sort earlier in `orderBy`, ascending, and the row itself is excluded. It needs `orderBy`.
+- A summary has the type of its function: `count` a number of scale 0, `sum` its column's number type, `min` and `max` their column's type. `check` reads the summaries by name as extra columns of the row, so FLUID SQL/1 itself is unchanged. `when` and every `filter` read the row's columns only. A summary name is a letter and then at most 62 letters, digits or underscores (63 characters, what PostgreSQL keeps), never the name of a column of the expose, and unique (names are compared as Unicode NFC, without case).
+
+**Ties.** Rows that tie on every `orderBy` column come in either order, so each of them may or may not count as `before` the other, and the engines may differ. A verdict that depends on it needs enough `orderBy` columns to make the order total (the overlap rule above lists `booked_to` after `booked_from`). `fluid validate` says so in a note whenever a summary reads `rows: before`. A running maximum, as in the example, sees every earlier range, not only the previous one, so a long booking that covers several later ones fails each of them; ranges that only touch (the end of one equal to the start of the next) satisfy `>=`.
+
+**What is refused** by `fluid validate`, each with a pointer: a `check` that is missing or outside FLUID SQL/1; `check`, `when` or `group` on another type; `selector` or `window` on a condition; a `threshold` outside 0 to 1 or with more than 15 significant digits in the violating percent; `!=`; a `group` without `by`; a column of `by`, `orderBy` or a summary, or a name in a text, that is not a column of the expose; a column that is not a plain scalar (no FLUID SQL/1 type, a name that is not a plain identifier, a floating-point `by` column); a string `orderBy` column (its order depends on the engine's collation) and a floating-point `orderBy` column, `min` or `max` (engines put NaN first or last); `rows: before` without `orderBy`; `sum` over a non-number; a path through a relationship inside a group rule; a summary name that clashes; more of anything than the caps; an `id` that is not a letter followed by letters, digits and underscores (at most 128 characters), or that another rule uses.
+
+**Where it runs.** `fluid test` judges a condition on local DuckDB, BigQuery and Databricks, as it does an invariant; each check row has `rule_type` `condition`, the label `Condition rule '<id>' on '<expose>'` and the counts, for example `998 of 1000 covered row(s) satisfy it`. Snowflake (on hold), AWS and `--engine soda` list the rule as not executed at its own severity. The typed dq engine never reads it, so a rule is never reported twice. The dbt bridge writes one `fluid_rule` test (severity `critical` and `error` fail, `warn` and `info` warn), and so does a Databricks dbt job; the ODCS exporter writes a `sql` rule with the band (`warn` as `warning`), whose query reports, for a table with no covered row, a number that meets the band, so a reader that only compares the value with the bound holds the rule as `fluid test` does; the SodaCL exporter lists it as not mapped; a Lakeflow pipeline refuses it by name. The masking and distortion check (`fluid mask`, a landing with a distortion plan) measures conditions with the invariants, through the same compiled rules, and refuses records that break one that held on the source. FLUX does not read the `dq` block: a condition that a simulation should honour is declared as an invariant.
+
+**The SQL.** A group rule reads one derived table, the member rows with their summaries as window values (`COUNT`, `SUM`, `MIN` or `MAX`, with the filter written as `CASE WHEN f THEN x END` inside the aggregate, over `PARTITION BY` the `by` columns and, for `before`, `ORDER BY` the `orderBy` columns with `ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`), and the counts query reads that table as `t`. Every column name is a declared plain identifier quoted by the dialect, and every filter is printed from its syntax tree. The derived table lists the declared columns the rule reads and its summaries, never `*`, so a physical column the contract does not declare cannot take a summary's name or reach the rule. Strings group and compare by the engine's own collation (PostgreSQL's `min` and `max` use `COLLATE "C"`). Nothing else in the contract reaches the SQL.
+
 ---
 
 ## Consumer impact matrix (v1 of this RFC)
@@ -603,6 +652,7 @@ A column with two sources is a validation error that names both. A format is not
 | `derive` and `expr` | ✓ | as for `check`, plus the target exists, types match, its scale fits, it is not a float, no cycle, one source | generated test: `NOT (c IS NOT DISTINCT FROM v)` | property `transformLogic` and `transformSourceObjects`, plus a `sql` rule | informational | sets the column |
 | `derive` and `aggregate` | ✓ | `from` and `via` point here, `function` and `column` agree | generated test over a grouped join | schema-level `sql` rule | informational | sets the parent's column from its children |
 | `dependency` | ✓ | columns exist and are disjoint, `bothWays` takes one a side | generated test: g3 count per direction | schema-level `sql` rule | informational | one value per key; a bijection for `bothWays` |
+| dq `condition` (§1.7) | ✓ | as for `check`, plus the share, the group and its summaries | generated test: the same `fluid_rule` test, severity `critical` and `error` fail | schema-level `sql` rule with the band of violating percent | informational | does not read `dq` |
 | shares | ✓ | one operator, values that fit the unit | the threshold, in rows or percent | operator and `unit`, copied | informational | generates within the band and checks against it |
 | `identifierFormat` | ✓ | mask grammar, string column, no overlap, foreign-key format | regex test through an adapter-dispatched macro | `logicalTypeOptions.pattern`, plus an `invalidValues` rule with `arguments.pattern` | informational | unique values by keyed permutation; prefix weights stay in FLUX |
 | `placeholders` | ✓ | string column, values and prefixes not empty | generated test, only when bounded | one `sql` rule that counts placeholder rows, values and prefixes together, when bounded; a `text` rule otherwise, since an ODCS `library` or `sql` rule needs an operator | informational | generates at FLUX's rates, lists them in the evidence pack, and refuses them under strictness |
@@ -642,6 +692,7 @@ Errors (any one fails `fluid validate`):
 14. Placeholders on a column that is not a string, or an empty value or prefix.
 15. A `sharedColumns` entry that names a key column, or a column missing on either end, or columns of different types.
 16. A `sharedAttribute` group with no owner, two candidates, two paths, one expose twice, or mixed types.
+17. A dq rule of `type: condition` (§1.7) with a `check`, `when` or summary `filter` outside FLUID SQL/1 or naming something that is not a column, a share outside 0 to 1 or `!=`, a `group` whose columns, order, summaries or caps do not fit, or an `id` another rule uses. They are reported under the code `ERR_CONTRACT_DQ_CONDITION`. A note says that rows tied on every `orderBy` column come in either order when a summary reads `rows: before`.
 
 Notes, reported and never failing:
 
