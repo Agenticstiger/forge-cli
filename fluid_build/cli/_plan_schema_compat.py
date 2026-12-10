@@ -51,6 +51,8 @@ def check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> Lis
     for verdict in verdicts:
         what = "compatible" if verdict.result == "compatible" else "not checked here"
         lines.append(f"Schema registry: subject {verdict.subject!r} {what}: {verdict.detail}")
+        if verdict.warning:
+            lines.append(f"Warning: subject {verdict.subject!r}: {verdict.warning}")
     return lines
 
 

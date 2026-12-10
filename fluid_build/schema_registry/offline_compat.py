@@ -50,6 +50,8 @@ class Verdict:
     result: str
     detail: str = ""
     errors: List[str] = field(default_factory=list)
+    #: What forge's rules pass and the registry may still refuse (see :func:`_open_object_warning`).
+    warning: str = ""
 
     def record(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"subject": self.subject, "result": self.result}
@@ -177,6 +179,7 @@ def check_plan(shown: Mapping[str, Any]) -> List[Verdict]:
             ):
                 continue  # the same columns, however the registry spells them
             errors = _changes(subject, before, after, mode)
+            warning = "" if errors else _open_object_warning(before, after, mode)
         except Exception as exc:  # noqa: BLE001 - an unreadable schema is the registry's to judge
             verdicts.append(
                 Verdict(
@@ -196,8 +199,38 @@ def check_plan(shown: Mapping[str, Any]) -> List[Verdict]:
             if mode.endswith("_TRANSITIVE")
             else "compatible with the previous version"
         )
-        verdicts.append(Verdict(subject, mode, "compatible", note))
+        verdicts.append(Verdict(subject, mode, "compatible", note, warning=warning))
     return verdicts
+
+
+def _open_object_warning(before: Mapping[str, Any], after: Mapping[str, Any], mode: str) -> str:
+    """A warning for a JSON Schema change that forge's reader rules pass and the registry's
+    rules for an open content model may refuse.
+
+    forge reads a JSON subject as its columns: a column added is readable by the new schema, a
+    column removed no longer read. Confluent's JSON Schema checker also asks what an object
+    that is open (no ``additionalProperties: false``) allows: a property added to it is a
+    FORWARD-compatible change only, and one removed from it a BACKWARD-compatible change only.
+    So a BACKWARD subject gets a warning for a column added, a FORWARD one for a column removed,
+    and FULL for either; Avro has no such case.
+    """
+    data_format = str(after.get("format") or "").upper()
+    if data_format != "JSON":
+        return ""
+    old = {str(c["name"]) for c in _columns(str(before["schema"]), data_format)}
+    new = {str(c["name"]) for c in _columns(str(after["schema"]), data_format)}
+    changed = []
+    if mode in _BACKWARD and new - old:
+        changed.append(f"added {', '.join(repr(n) for n in sorted(new - old))}")
+    if mode in _FORWARD and old - new:
+        changed.append(f"removed {', '.join(repr(n) for n in sorted(old - new))}")
+    if not changed:
+        return ""
+    return (
+        f"the schema {' and '.join(changed)} on an object that is open to other properties; "
+        "the registry's JSON Schema rules decide for an open object and may refuse it where "
+        "forge's rules pass it: run `fluid plan` against the registry (tofu plan) to confirm"
+    )
 
 
 def errors_of(verdicts: List[Verdict]) -> List[str]:

@@ -73,8 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and it fails with `plan_schema_registry_failed` naming the column. A transitive mode is checked
   against the previous version only: the registry judges the older ones when the schema is
   registered. Without OpenTofu or a state, `fluid plan` goes on, and the registry still decides at
-  apply. JSON Schema subjects follow forge's reader rules, which are looser than the registry's for a
-  property added to an open object, so the registry can still refuse what plan accepted.
+  apply. JSON Schema subjects follow forge's reader rules, which are looser than the registry's for an
+  object that is open to other properties (a property added under BACKWARD, removed under FORWARD):
+  plan passes the change with a warning, and the registry decides when it registers the schema.
 - `fluid verify` and `fluid diff` read a Kafka topic's value subject from its Confluent registry (read
   only, the client the consumed-subject check uses; no Kafka client is a dependency) and compare its
   columns, types and nullability with `contract.schema`. A topic with no registry block is reported

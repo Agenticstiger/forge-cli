@@ -361,7 +361,8 @@ class TestPlanCommand:
         lines = _plan_schema_compat.check(
             self._contract(wider), self._args(tmp_path), logging.getLogger("t")
         )
-        assert len(lines) == 1 and "compatible" in lines[0] and SUBJECT in lines[0]
+        assert "compatible" in lines[0] and SUBJECT in lines[0]
+        assert len(lines) == 2 and lines[1].startswith("Warning:")  # a JSON property added
 
     def test_no_working_directory_means_no_state_and_the_plan_goes_on(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
@@ -409,3 +410,74 @@ class TestPlanCommand:
             )
             == []
         )
+
+
+class TestOpenObjectWarning:
+    """forge's reader rules pass some JSON changes the registry's open-object rules refuse."""
+
+    def _json_plan(self, old: Any, new: Any, mode: str) -> Dict[str, Any]:
+        plan = _plan(old, new, compatibility=mode)
+        for change in plan["resource_changes"]:
+            if change["type"] == "confluent_schema":
+                assert change["change"]["after"]["format"] == "JSON"
+        return plan
+
+    def test_a_property_added_under_backward_is_passed_with_a_warning(self) -> None:
+        plan = self._json_plan(
+            COLUMNS,
+            _with(COLUMNS, {"name": "severity", "type": "string", "required": False}),
+            "BACKWARD",
+        )
+        (verdict,) = check_plan(plan)
+        assert verdict.result == "compatible"
+        assert "'severity'" in verdict.warning and "open" in verdict.warning
+        assert "tofu plan" in verdict.warning
+
+    def test_a_property_removed_under_forward_is_passed_with_a_warning(self) -> None:
+        plan = self._json_plan(COLUMNS, _without(COLUMNS, "note"), "FORWARD")
+        (verdict,) = check_plan(plan)
+        assert verdict.result == "compatible"
+        assert "removed 'note'" in verdict.warning
+
+    def test_full_warns_for_either_direction(self) -> None:
+        added = self._json_plan(
+            COLUMNS,
+            _with(COLUMNS, {"name": "severity", "type": "string", "required": False}),
+            "FULL",
+        )
+        removed = self._json_plan(COLUMNS, _without(COLUMNS, "note"), "FULL")
+        assert check_plan(added)[0].warning and check_plan(removed)[0].warning
+
+    def test_a_removal_under_backward_and_an_addition_under_forward_need_no_warning(self) -> None:
+        removed = self._json_plan(COLUMNS, _without(COLUMNS, "note"), "BACKWARD")
+        added = self._json_plan(
+            COLUMNS,
+            _with(COLUMNS, {"name": "severity", "type": "string", "required": False}),
+            "FORWARD",
+        )
+        assert check_plan(removed)[0].warning == ""
+        assert check_plan(added)[0].warning == ""
+
+    def test_a_refusal_carries_no_warning(self) -> None:
+        plan = self._json_plan(
+            COLUMNS,
+            _with(COLUMNS, {"name": "severity", "type": "string", "required": True}),
+            "BACKWARD",
+        )
+        (verdict,) = check_plan(plan)
+        assert verdict.result == "incompatible" and verdict.warning == ""
+
+    def test_fluid_plan_prints_the_warning_beside_the_pass(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fluid_build.cli import _plan_schema_compat
+
+        wider = _with(COLUMNS, {"name": "severity", "type": "string", "required": False})
+        built = _plan(COLUMNS, wider, compatibility="BACKWARD")
+        harness = TestPlanCommand()
+        harness._workdir(tmp_path, harness._contract(wider))
+        harness._state(monkeypatch, _state_of(built))
+        lines = _plan_schema_compat.check(
+            harness._contract(wider), harness._args(tmp_path), logging.getLogger("t")
+        )
+        assert any(line.startswith("Warning:") and "open" in line for line in lines)
