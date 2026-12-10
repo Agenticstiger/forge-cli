@@ -61,9 +61,14 @@ def default_directory(environ: Optional[Mapping[str, str]] = None) -> Optional[s
     return None if root is None else os.path.join(str(root), "fluid", "jax")
 
 
+def _can_check_privacy() -> bool:
+    """Whether this platform has the user ids and modes the private-directory checks read."""
+    return os.name == "posix"
+
+
 def _refusal(path: str) -> Optional[str]:
     """Why ``path`` cannot hold a trusted cache, or ``None`` after creating and checking it."""
-    if os.name != "posix":
+    if not _can_check_privacy():
         return "this platform cannot check that a directory is private to the user"
     if os.getuid() == 0:  # before any directory is made: sudo must not leave root-owned ones
         return "a run as root would trust a directory under a user's home"

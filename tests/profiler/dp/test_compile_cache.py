@@ -218,7 +218,7 @@ def test_a_file_in_place_of_the_directory_is_refused(fake_jax, cache_home):
 
 
 def test_a_platform_that_cannot_check_is_refused(fake_jax, cache_home, monkeypatch, caplog):
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(compile_cache, "_can_check_privacy", lambda: False)
     with caplog.at_level("WARNING"):
         assert compile_cache.configure() is None
     assert "cannot check" in caplog.text
