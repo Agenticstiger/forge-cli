@@ -38,7 +38,7 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
     folder = tmp_path / "club"
     (folder / "runtime" / "out").mkdir(parents=True)
     (folder / "members.csv").write_text(
-        "member_id,name,email\n1,Ada,ada@library.example\n2,Bo,bo@library.example\n",
+        "member_id,name,email\n1,Alder,alder.library\n2,Birch,birch.library\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(folder)
@@ -199,7 +199,7 @@ def test_a_statement_that_does_not_parse_is_left_to_the_parser(work):
         ("SELECT 1 AS n", [(1,)]),
         (
             "SELECT * FROM read_csv('members.csv') ORDER BY member_id",
-            [(1, "Ada", "ada@library.example"), (2, "Bo", "bo@library.example")],
+            [(1, "Alder", "alder.library"), (2, "Birch", "birch.library")],
         ),
         ("CREATE TABLE t AS SELECT 5 AS n; SELECT * FROM t", [(5,)]),
         (
