@@ -263,6 +263,12 @@ def test_the_names_agree_with_the_modules_that_read_them() -> None:
         "FLUID_ACTOR_SPONSOR",
         "FLUID_ACTOR_MODEL",
         "fluid_actor_id",
+        # the masking salts and keys: the operator's, never a project file's
+        "FLUID_PII_HASH_SECRET",
+        "FLUID_PII_TOKENIZATION_KEY",
+        "FLUID_PII_ENCRYPTION_SECRET_KEY",
+        "FLUID_PII_MEMBERS_SALT",
+        "fluid_pii_members_salt",
     ],
 )
 def test_protected(name: str) -> None:

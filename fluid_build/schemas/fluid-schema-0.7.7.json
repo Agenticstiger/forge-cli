@@ -2436,14 +2436,14 @@
                     "properties": {
                       "saltEnv": {
                         "type": "string",
-                        "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
+                        "pattern": "^FLUID_PII_[A-Z0-9_]{1,118}$",
                         "default": "FLUID_PII_HASH_SECRET",
-                        "description": "NEW in v0.7.6: hash only. The environment variable holding the salt, at least 16 bytes. Unset or empty, the build is refused: an unsalted SHA-256 of a phone number is reversed by enumerating the numbering plan."
+                        "description": "NEW in v0.7.6: hash only. The environment variable holding the salt, at least 16 bytes. From 0.7.7 the name must start with FLUID_PII_ (for example FLUID_PII_MEMBERS_SALT); any other variable is refused, since the environment also holds the operator's other credentials. Unset, empty or too short, the build is refused, and the refusal does not say which: an unsalted SHA-256 of a phone number is reversed by enumerating the numbering plan."
                       },
                       "keyEnv": {
                         "type": "string",
-                        "pattern": "^[A-Z_][A-Z0-9_]{0,127}$",
-                        "description": "NEW in v0.7.6: tokenize and encrypt. The environment variable holding the key. tokenize defaults to FLUID_PII_TOKENIZATION_KEY and needs at least 32 bytes; encrypt defaults to FLUID_PII_ENCRYPTION_SECRET_KEY and needs the base64 of a 16, 24 or 32-byte AES key (openssl rand -base64 32). Unset or empty, the build is refused."
+                        "pattern": "^FLUID_PII_[A-Z0-9_]{1,118}$",
+                        "description": "NEW in v0.7.6: tokenize and encrypt. The environment variable holding the key. From 0.7.7 the name must start with FLUID_PII_ (for example FLUID_PII_MEMBERS_KEY); any other variable is refused, since the environment also holds the operator's other credentials. tokenize defaults to FLUID_PII_TOKENIZATION_KEY and needs at least 32 bytes; encrypt defaults to FLUID_PII_ENCRYPTION_SECRET_KEY and needs the base64 of a 16, 24 or 32-byte AES key (openssl rand -base64 32). Unset, empty or unusable, the build is refused, and the refusal does not say which."
                       },
                       "keepFirst": {
                         "type": "integer",

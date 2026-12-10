@@ -205,7 +205,8 @@ _REGISTRY: List[_SettingSpec] = [
         key="FLUID_PII_TOKENIZATION_KEY",
         description="HMAC key used by the tokenize_pii pre-land hook. "
         "Set this to make tokens stable across runs (so you can join / "
-        "dedup on tokenized values).",
+        "dedup on tokenized values). Export it in the shell, CI or the secrets file: "
+        "a project .env cannot set it.",
         default=None,
         category="security",
     ),
