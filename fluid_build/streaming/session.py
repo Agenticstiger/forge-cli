@@ -18,7 +18,7 @@ import contextlib
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from fluid_build.streaming._apply_lock import LockBusy, exclusive
 from fluid_build.streaming.compiler import FlinkArtifacts, managed_config
@@ -256,6 +256,11 @@ def _submit_one(
                     if mode == "create-only":
                         raise StreamingError(f"Managed Flink job {prefix} already exists")
                     if job.get("job name") == artifact.extra["jobName"]:
+                        if _pending_savepoint(store, product, artifact.build_id) is not None:
+                            # An upgrade started this job and its apply ended before it wrote
+                            # the final record: settle it, so a later loss of the job does not
+                            # restore from a savepoint older than the job's own state.
+                            _record(store, product, artifact, started, str(job["job id"]), None)
                         return {
                             "build": artifact.build_id,
                             "status": "unchanged",
@@ -268,28 +273,40 @@ def _submit_one(
                     # Checked before anything is stopped: an untested Flink is refused with
                     # the old job still running.
                     key = _restore_key(client)
-                    path = _stop_with_savepoint(client, handle, job)
-                    # In the record before the new job starts: if it never does, the path
-                    # is not lost, and the next apply restores from it.
-                    _record(
-                        store,
-                        product,
-                        artifact,
-                        started,
-                        str(job["job id"]),
-                        path,
-                        state="stopped-for-upgrade",
-                    )
+
+                    def remember(saved: str) -> None:
+                        # In the record as soon as the cluster has named it, before anything
+                        # else can fail: the next apply restores from it.
+                        _record(
+                            store,
+                            product,
+                            artifact,
+                            started,
+                            str(job["job id"]),
+                            saved,
+                            state="stopped-for-upgrade",
+                        )
+
+                    path = _stop_with_savepoint(client, handle, job, remember)
                     restore = (key, path)
                 else:
                     _prepare(client, handle, artifact)
                     pending = _pending_savepoint(store, product, artifact.build_id)
                     if pending is not None:
                         restore = (_restore_key(client), pending)
-                job_id = _submit_statements(client, handle, artifact, restore)
-                jobs = _wait_until_running(
-                    client, handle, prefix, job_id, time.monotonic() + timeout_seconds
-                )
+                try:
+                    job_id = _submit_statements(client, handle, artifact, restore)
+                    jobs = _wait_until_running(
+                        client, handle, prefix, job_id, time.monotonic() + timeout_seconds
+                    )
+                except StreamingError as exc:
+                    if restore is None:
+                        raise
+                    raise StreamingError(
+                        f"{exc}. It was started from the savepoint {restore[1]}, which stays in "
+                        "the build's latest run record under .fluid/runs, so the next apply restores "
+                        "from it again; to start from nothing instead, remove that record"
+                    ) from exc
                 if len(jobs) > 1:
                     ids = ", ".join(sorted(str(j.get("job id")) for j in jobs))
                     raise StreamingError(
@@ -298,7 +315,9 @@ def _submit_one(
                     )
             finally:
                 client.close_session(handle)
-    record = _record(store, product, artifact, started, job_id, restore[1] if restore else None)
+        # Still under the build's lock: another apply must not read the stopped-for-upgrade
+        # record of this one, or write its own, before this one is final.
+        record = _record(store, product, artifact, started, job_id, restore[1] if restore else None)
     report = current_apply_run()
     if report is not None:
         report.record_build(build_id=artifact.build_id, status="succeeded", run=record)
@@ -373,8 +392,17 @@ def _submit_statements(
     return job_id
 
 
-def _stop_with_savepoint(client: GatewayClient, handle: str, job: Mapping[str, Any]) -> str:
-    """Stop ``job`` with a savepoint and return its path; no path means the job is not replaced."""
+def _stop_with_savepoint(
+    client: GatewayClient,
+    handle: str,
+    job: Mapping[str, Any],
+    remember: Optional[Callable[[str], None]] = None,
+) -> str:
+    """Stop ``job`` with a savepoint and return its path; no path means the job is not replaced.
+
+    ``remember`` is called with the path the moment the cluster has given it, before the
+    checks that can still fail, so a failure after the stop does not lose the savepoint.
+    """
     job_id = str(job.get("job id"))
     if not _JOB_ID.match(job_id):  # it goes into a statement: only 32 hex digits do
         raise StreamingError("The gateway listed a job whose id is not 32 hex digits")
@@ -382,12 +410,18 @@ def _stop_with_savepoint(client: GatewayClient, handle: str, job: Mapping[str, A
     path = result.rows[0][0] if result.rows and result.rows[0] else None
     if not isinstance(path, str) or not _SAVEPOINT.match(path):
         raise StreamingError(
-            f"Stopping job {job_id} returned no savepoint path, so no new job was started. "
-            "Check that the cluster has a savepoint directory set"
+            f"Stopping job {job_id} returned no savepoint path that is safe to restore from"
+            f"{f' (it returned {path!r})' if isinstance(path, str) else ''}, so no new job was "
+            "started. Check that the cluster has a savepoint directory set, and read the "
+            "savepoint of this job there before applying again"
         )
+    if remember is not None:
+        remember(path)
     still = [j for j in _active_jobs(client, handle, str(job.get("job name")).rsplit(":", 1)[0])]
     if any(j.get("job id") == job_id for j in still):
-        raise StreamingError(f"Job {job_id} is still running after its stop; nothing was started")
+        raise StreamingError(
+            f"Job {job_id} is still running after its stop (savepoint {path}); nothing was started"
+        )
     return path
 
 

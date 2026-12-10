@@ -437,3 +437,55 @@ def test_diff_from_the_cli_names_the_session_source_and_what_it_read(
     args = build_parser().parse_args(["diff", str(source), "--out", str(out), "--no-live"])
     with pytest.raises(CLIError, match="flink_diff_requires_live|gateway"):
         args.func(args, LOG)
+
+
+def _latest_record(tmp_path):
+    runs = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    return json.loads(runs[-1].read_text())["facets"]["flink_session"]
+
+
+def test_a_savepoint_the_cluster_gave_is_recorded_even_when_the_stop_check_then_fails(
+    session, gateway, tmp_path
+):
+    """The old job is stopped on the cluster: its savepoint must outlive a failure after it."""
+    _old_job(session, gateway)
+    gateway.stop_leaves_job_running = True
+    with pytest.raises(StreamingError, match="still running after its stop"):
+        _apply(session, tmp_path)
+    saved = _latest_record(tmp_path)
+    assert saved["state"] == "stopped-for-upgrade"
+    assert saved["savepoint_path"] == "s3://flink-state/savepoints/savepoint-1"
+
+
+def test_an_apply_that_finds_its_own_job_running_settles_an_upgrade_left_open(
+    session, gateway, tmp_path
+):
+    """An upgrade whose apply ended before the final record: the job is running, so settle it."""
+    _old_job(session, gateway)
+    gateway.insert_status = "RUNNING"
+    gateway.stopped.clear()
+    (first,) = _apply(session, tmp_path)
+    # Put the record back as the interrupted apply left it.
+    runs = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    record = json.loads(runs[-1].read_text())
+    record["facets"]["flink_session"]["state"] = "stopped-for-upgrade"
+    record["facets"]["flink_session"]["savepoint_path"] = "s3://flink-state/savepoints/savepoint-1"
+    runs[-1].write_text(json.dumps(record))
+    (again,) = _apply(session, tmp_path)
+    assert again["status"] == "unchanged" and again["jobId"] == first["jobId"]
+    assert _latest_record(tmp_path)["state"] == "running"
+    # So losing the job later is a fresh start, not a restore from the old savepoint.
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    (third,) = _apply(session, tmp_path)
+    assert third["status"] == "running"
+    assert gateway.jobs[-1]["restored_from"] == {}
+
+
+def test_a_restore_that_fails_names_the_savepoint_and_how_to_leave_it(session, gateway, tmp_path):
+    _old_job(session, gateway)
+    gateway.insert_status = "FAILED"
+    with pytest.raises(StreamingError) as failed:
+        _apply(session, tmp_path)
+    text = str(failed.value)
+    assert "s3://flink-state/savepoints/savepoint-1" in text and "remove that record" in text

@@ -38,6 +38,8 @@ class FakeGateway:
         #: What STOP JOB ... WITH SAVEPOINT gives back; None is a stop with no savepoint row.
         self.savepoint_path: str | None = "s3://flink-state/savepoints/savepoint-1"
         self.stopped: list[str] = []
+        #: A stop that answers with the savepoint but leaves the job listed as running.
+        self.stop_leaves_job_running = False
         #: What DESCRIBE returns: (name, type, null) per column, as Flink 1.20 prints them.
         self.describe_rows: list[tuple[str, str, bool]] = []
         self.flink_ready = True
@@ -121,7 +123,7 @@ class FakeGateway:
         if upper.startswith("STOP JOB"):
             job_id = re.findall(r"'([^']*)'", statement)[0]
             for job in self.jobs:
-                if job["id"] == job_id:
+                if job["id"] == job_id and not self.stop_leaves_job_running:
                     job["status"] = "FINISHED"
             self.stopped.append(job_id)
             rows = [[self.savepoint_path]] if self.savepoint_path else []
