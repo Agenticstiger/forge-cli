@@ -234,7 +234,7 @@ from typing import (
     Union,
 )
 
-from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._errors import FluidUserError, doc_url, user_error_text
 from fluid_build.util.location_scheme import lower_scheme
 
 from ._duckdb_compat import first_row, storage_compat_config
@@ -2882,7 +2882,7 @@ def sandbox_refusal_message(
     allow: DuckDBAllowlist, refused: BaseException, error: Optional[BaseException] = None
 ) -> str:
     """``error`` (else ``refused``) as text, ending with :func:`sandbox_refusal_hint` when it has one."""
-    text = str(error if error is not None else refused)
+    text = user_error_text(error if error is not None else refused)
     hint = sandbox_refusal_hint(allow, refused)
     return f"{text} {hint}" if hint else text
 

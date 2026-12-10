@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fluid_build._console import cprint
+from fluid_build._errors import user_error_text
 from fluid_build.observability.secret_redactor import redact_secret_text, redact_value
 from fluid_build.providers._duckdb_compat import (
     NO_ROWS_TO_WRITE,
@@ -539,7 +540,7 @@ class LocalProvider(BaseProvider):
             return actions
 
         except Exception as e:
-            self._log_error("local_plan_error", {"error": redact_secret_text(str(e))})
+            self._log_error("local_plan_error", {"error": redact_secret_text(user_error_text(e))})
             raise
 
     def apply(
@@ -692,7 +693,7 @@ class LocalProvider(BaseProvider):
                     # (``CAST('{{ env.X }}' AS INTEGER)`` echoes X's value), and the
                     # result is printed by the build runner and appended to
                     # ``runtime/out/local_apply_log.jsonl``: both get it redacted.
-                    error_text = redact_secret_text(str(e))
+                    error_text = redact_secret_text(user_error_text(e))
                     self._log_error(
                         "local_apply_action_error",
                         {"i": idx, "error": error_text, "action": redact_value(action)},
@@ -1245,7 +1246,7 @@ class LocalProvider(BaseProvider):
                 target, source, identity=identity, create_only=bool(action.get("create_only"))
             )
         except Exception as exc:
-            record(error=redact_secret_text(str(exc)))
+            record(error=redact_secret_text(user_error_text(exc)))
             raise
         record(result=result)
         rows = f"{result.rows} row" + ("" if result.rows == 1 else "s")
@@ -1328,7 +1329,7 @@ class LocalProvider(BaseProvider):
                 "local_load_data_error",
                 {
                     "i": idx,
-                    "error": redact_secret_text(str(e)),
+                    "error": redact_secret_text(user_error_text(e)),
                     "path": str(path),
                     "table": table_name,
                 },
@@ -1400,7 +1401,7 @@ class LocalProvider(BaseProvider):
                 "local_sql_error",
                 {
                     "i": idx,
-                    "error": redact_secret_text(str(e)),
+                    "error": redact_secret_text(user_error_text(e)),
                     "sql_preview": redacted_sql[:500],
                     "duration_ms": duration_ms(start_time),
                 },

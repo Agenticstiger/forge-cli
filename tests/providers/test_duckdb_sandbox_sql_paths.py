@@ -421,7 +421,8 @@ def test_the_local_sql_action_gives_the_refusal_of_a_path_as_it_is(tree):
     with pytest.raises(PermissionError) as refused:
         provider._run_sql_action(0, {"sql": "select 'lnk'", "preview": False})
     message = str(refused.value)
-    assert message == str(refused.value.__cause__)
+    # The refusal's own text, with its why and its fix: nothing the local provider adds.
+    assert message == refused.value.__cause__.detail()
     assert message.startswith("The SQL names the path 'lnk', which resolves outside")
     assert "DuckDB refused it" not in message
     assert "Declare the file" not in message

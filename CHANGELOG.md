@@ -246,6 +246,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to find a program in the contract's folder before the one in yours. The environment is put back after
   the run, as before; a directory the run itself puts first on `PATH` stays. A relative `TF_DATA_DIR`
   is not changed: OpenTofu resolves it from the folder of each stack.
+- A local apply reports a refused action with its remedy. The error text of a failed action was the
+  first line of the refusal only, so the sandbox's refusals (a `COPY` or another statement that writes a
+  file, a link that leads nowhere, a folder with more entries than the link walk takes) lost their `why`,
+  their `fix` and their code, including the name of `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES` that raises the
+  cap. The result and the log line now carry all of them, redacted like the rest of the output.
 
 ### Changed
 
