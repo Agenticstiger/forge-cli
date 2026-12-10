@@ -66,6 +66,9 @@ exposes:
       required: true
       sensitivity: pii
       semanticType: email
+      validationRules:
+      - type: regex
+        constraint: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
     - name: country
       type: VARCHAR
       description: Customer country
@@ -84,6 +87,9 @@ exposes:
     - name: rfm_score
       type: VARCHAR
       description: RFM score (e.g., 555 for top customers)
+      validationRules:
+      - type: regex
+        constraint: '^[1-5]{3}$'
     - name: customer_segment
       type: VARCHAR
       description: Customer segment (Champions, Loyal, At Risk, etc.)
