@@ -26,11 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   home) is never walked: where it holds a granted file, only its direct entries are looked at.
   - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
     or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
-    `node_modules/b -> ../../b` or a dbt local package, is one, and so are the `bazel-*` and
-    `result` links of a build tool; the `.terraform` folders forge keeps under `.fluid/iac` are
-    not walked) now fails with `DuckDBSandboxError`, in place of the
+    `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
     `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
-    with a copy of what it leads to, or run the contract from a narrower folder. A check reads at most
+    with a copy of what it leads to, or run the contract from a narrower folder. Links a tool makes
+    have their own way round: keep `node_modules` outside the folder (for pnpm,
+    `--node-linker=hoisted`), keep a dbt local package inside the project (`local: <a path inside
+    the project>`), build Bazel with `--symlink_prefix=/` (or that line in `.bazelrc`), build with
+    Nix using `--no-link` or `-o` with a path outside the folder, and for OpenTofu or Terraform run
+    with `TF_DATA_DIR` set to a folder outside the project, or delete the `.terraform` folder and run
+    init again, when a shared plugin cache made it hold links (the `.terraform` folders forge
+    itself keeps under `.fluid/iac` are not walked). A check reads at most
     250,000 directory entries in all (the folders it walks and the folders above them); the operator
     can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
     and going over it refuses the connection. A clean check stands for 15 seconds for the same

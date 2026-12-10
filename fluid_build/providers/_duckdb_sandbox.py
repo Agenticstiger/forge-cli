@@ -2059,6 +2059,44 @@ _LINK_PROBLEMS = {
 }
 
 
+#: What to do about a link a build tool makes, by the name of a folder on its path or of the
+#: link itself: ``(test on the parts of the path, advice)``.
+_TOOL_LINK_HINTS: Tuple[Tuple[Callable[[Tuple[str, ...]], bool], str], ...] = (
+    (
+        lambda parts: ".terraform" in parts,
+        "A .terraform folder holds links when OpenTofu or Terraform runs with a shared plugin "
+        "cache: set TF_DATA_DIR to a folder outside the project, or delete the folder and run "
+        "init again.",
+    ),
+    (
+        lambda parts: "node_modules" in parts,
+        "For a package manager's links, keep node_modules outside the contract's folder "
+        "(for pnpm, install with --node-linker=hoisted).",
+    ),
+    (
+        lambda parts: "dbt_packages" in parts,
+        "Keep a dbt local package inside the project (local: <a path inside the project>).",
+    ),
+    (
+        lambda parts: any(p.startswith("bazel-") for p in parts),
+        "Build Bazel with --symlink_prefix=/ (or that line in .bazelrc) so it makes no links.",
+    ),
+    (
+        lambda parts: bool({"result", ".direnv"} & set(parts)),
+        "Build with Nix using --no-link, or -o with a path outside the project.",
+    ),
+)
+
+
+def _tool_link_hint(link: str) -> str:
+    """One sentence of advice when ``link`` sits on a path a build tool makes links on."""
+    parts = Path(link).parts
+    for test, advice in _TOOL_LINK_HINTS:
+        if test(parts):
+            return " " + advice
+    return ""
+
+
 def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSandboxError:
     """The refusal for one link or folder (``kind``: a key of ``_LINK_PROBLEMS``, or entries)."""
     _log.warning("duckdb_sandbox_link_refused: kind=%s folder=%s link=%s", kind, folder, link)
@@ -2081,7 +2119,7 @@ def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSa
     else:
         fix = (
             f"Remove the link {link!r}, or replace it with a copy of what it leads to, or move "
-            "the contract to a folder that holds what it needs."
+            "the contract to a folder that holds what it needs." + _tool_link_hint(link)
         )
         holder = "sits below the link" if kind == "above" else "holds the link"
     return _sandbox_error(

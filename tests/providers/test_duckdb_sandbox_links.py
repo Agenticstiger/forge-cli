@@ -113,6 +113,48 @@ def test_the_plugin_cache_links_of_a_stack_under_dot_fluid_are_not_walked(shelf)
     _open(shelf["stacks"]).close()
 
 
+@pytest.mark.parametrize("tail", ["x.csv", "../x.csv", "../../../../x.csv"])
+def test_a_literal_path_through_a_link_in_the_skipped_folder_is_still_refused(shelf, tail):
+    """The folder is not walked, but the path the SQL names is read as the file system does."""
+    cache = shelf["base"] / "cache" / "aws"
+    cache.mkdir(parents=True)
+    (cache / "x.csv").write_text("n\n9\n", encoding="utf-8")
+    providers = shelf["stacks"] / ".fluid" / "iac" / "aws" / "p1" / ".terraform" / "providers"
+    providers.mkdir(parents=True)
+    os.symlink(cache, providers / "darwin_arm64")
+    con = _open(shelf["stacks"])
+    try:
+        sql = f"SELECT * FROM read_csv('{providers}/darwin_arm64/{tail}')"
+        with pytest.raises(DuckDBSandboxError):
+            sandbox.confine_connection_sql(con, sql)
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize(
+    ("link", "said"),
+    [
+        ("lab/.terraform/providers/x", "TF_DATA_DIR"),
+        ("web/node_modules/b", "--node-linker=hoisted"),
+        ("shop/dbt_packages/core", "local: <a path inside the project>"),
+        ("bazel-out/k8-fastbuild", "--symlink_prefix=/"),
+        ("result", "--no-link"),
+        (".direnv/flake", "--no-link"),
+    ],
+)
+def test_a_link_a_build_tool_makes_is_refused_with_the_way_around_it(shelf, link, said):
+    target = shelf["stacks"] / link
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(shelf["vault"] / "inner", target)
+    refused = _refused(shelf["stacks"])
+    assert said in refused.fix
+
+
+def test_a_link_with_no_tool_behind_it_gets_the_plain_fix(shelf):
+    os.symlink(shelf["vault"] / "inner", shelf["stacks"] / "annex")
+    assert "TF_DATA_DIR" not in _refused(shelf["stacks"]).fix
+
+
 def test_a_terraform_folder_elsewhere_is_walked(shelf):
     cache = shelf["base"] / "cache" / "aws"
     cache.mkdir(parents=True)
