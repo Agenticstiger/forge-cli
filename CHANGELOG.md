@@ -285,7 +285,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the
   install line of a generated pipeline (for `dlt[duckdb]` too) take `duckdb>=1.5.0,<3`, the
   sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
-  1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported.
+  1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported. DuckDB 2.x needs
+  Python 3.11 or newer, so Python 3.10 stays on DuckDB 1.5.x.
   - **Upgrade note.** This reverses the 0.47.0 pin below 2.0: forge and a package that needs
     DuckDB 2.x can share one environment again. A database file written on 2.x by default storage settings
     does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
@@ -320,8 +321,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `s3_url_compatibility_mode = true`, both before the configuration is locked. An S3 URL that
   holds a glob (`*`, `**`, `[..]`, `{a,b}`) is refused on DuckDB 1.5.x before anything runs, in
   contract SQL and in a declared location, in the `s3`, `s3a`, `s3n`, `gs`, `gcs` and `r2`
-  schemes. Upgrade: on DuckDB 2.x (Python 3.11 or newer) a glob reads as before; on 1.5.x, upgrade
-  DuckDB or name the objects one by one. An exact `s3://bucket/key` reads as before on both.
+  schemes. Upgrade: on DuckDB 2.x (Python 3.11 or newer) a glob reads as before. On 1.5.x (Python 3.10
+  stays there), a glob you write yourself, in SQL or in a declared location, is still refused: name
+  the objects one by one. A prefix forge reads itself, an upstream bound in `consumes[]` or a
+  partitioned table, is listed by forge and reads on both. An exact `s3://bucket/key` reads as
+  before on both.
 - A container or pod task of `fluid generate schedule` receives only the variable names passed with
   `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
   task.
