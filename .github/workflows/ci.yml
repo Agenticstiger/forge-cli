@@ -1044,6 +1044,7 @@ jobs:
             tests/output_ports/test_drivers_duckdb.py \
             tests/output_ports/test_duckdb_logging_gate.py \
             tests/output_ports/test_mcp_authz_row_filters.py \
+            tests/output_ports/test_mcp_duckdb_link_beside_bound_file.py \
             tests/output_ports/test_mcp_expose_boundary.py \
             tests/output_ports/test_mcp_policy_refs.py \
             tests/output_ports/test_mcp_row_filter_fence.py \
