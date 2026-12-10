@@ -380,6 +380,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   containers or pods, both need the same persisted `FLUID_USER_HOME`, or the check never holds
   (the generated GitHub, GitLab and Tekton pipelines run their stages in one job and are not
   affected).
+- forge resolves S3 credentials and holds them in a DuckDB secret. A connection that reads or lands
+  an S3 object loads the `httpfs` extension alone, and the `aws` extension is not loaded on any
+  connection that runs contract SQL: a set-up that loads it is refused. The keys come from
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), else from botocore's
+  chain (a profile, SSO, `credential_process`, web identity, container and instance credentials),
+  and go into a `TYPE s3` secret before the configuration is locked, scoped to the bucket where
+  the build names one. The
+  region is the binding's `location.region`, else `AWS_REGION`, `AWS_DEFAULT_REGION` or, with no
+  keys in the environment, the profile's. With no credentials found the secret is made without
+  keys and a read goes out unsigned; `AWS_ENDPOINT_URL[_S3]` is applied as before. A key
+  without its secret in the environment is skipped and the profile is read. botocore's own log
+  lines are held back while it resolves, and the resolved secret and token are masked in later
+  log lines. A project `.env` can no longer set `AWS_DATA_PATH`, `AWS_CSM_ENABLED`, `AWS_CSM_HOST`,
+  `AWS_CSM_PORT`, `AWS_CSM_CLIENT_ID`, `AWS_CREDENTIAL_FILE` or `AWS_LOGIN_CACHE_DIRECTORY`:
+  botocore reads its endpoint rules, its monitoring host and its credential stand-ins from them. `botocore` joins the `local` extra (the
+  `aws` extra had it) and is imported only when a secret is made, so `fluid --help` does not load
+  it. **Upgrade note:** the credentials are resolved once, when the connection opens, so a build
+  that runs past the lifetime of a session token reads with an expired one and fails as it does
+  with a token set by hand; there is no refresh and no flag for one. A host that gets its
+  credentials from a profile or a role needs botocore: `pip install 'data-product-forge[local]'`
+  or `[aws]`.
 
 ### Security
 

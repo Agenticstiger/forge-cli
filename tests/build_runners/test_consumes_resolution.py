@@ -41,6 +41,9 @@ from fluid_build.build_runners._embedded_sql_io import (
 )
 from fluid_build.build_runners.base import _execute_embedded_sql_build, run_builds_from_args
 
+pytestmark = pytest.mark.usefixtures("no_ambient_aws_identity")
+
+
 duckdb = pytest.importorskip("duckdb")
 
 BRONZE = "bronze.customer_subscriptions"
@@ -899,24 +902,24 @@ def no_endpoint(monkeypatch):
 
 
 def test_the_secret_follows_an_aws_endpoint_url_override(no_endpoint):
-    from fluid_build.build_runners.duckdb.runner import create_s3_credential_chain_secret
+    from fluid_build.build_runners.duckdb.runner import create_s3_secret
 
     no_endpoint.setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:5001")
     con = _Recorder()
-    assert create_s3_credential_chain_secret(con, region="eu-north-1", scope="s3://b", name="__t")
+    assert create_s3_secret(con, region="eu-north-1", scope="s3://b", name="__t")
     [sql] = con.statements
-    assert "PROVIDER credential_chain" in sql and "REGION 'eu-north-1'" in sql
+    assert "TYPE s3" in sql and "PROVIDER" not in sql and "REGION 'eu-north-1'" in sql
     assert "ENDPOINT '127.0.0.1:5001'" in sql and "USE_SSL false" in sql
     assert "URL_STYLE 'path'" in sql and "SCOPE 's3://b'" in sql
 
 
 def test_the_s3_specific_endpoint_wins_and_aws_hosts_keep_virtual_hosting(no_endpoint):
-    from fluid_build.build_runners.duckdb.runner import create_s3_credential_chain_secret
+    from fluid_build.build_runners.duckdb.runner import create_s3_secret
 
     no_endpoint.setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:5001")
     no_endpoint.setenv("AWS_ENDPOINT_URL_S3", "https://s3.eu-north-1.amazonaws.com")
     con = _Recorder()
-    create_s3_credential_chain_secret(con)
+    create_s3_secret(con)
     [sql] = con.statements
     assert "ENDPOINT 's3.eu-north-1.amazonaws.com'" in sql and "USE_SSL true" in sql
     assert "URL_STYLE" not in sql
@@ -931,13 +934,13 @@ def test_the_s3_specific_endpoint_wins_and_aws_hosts_keep_virtual_hosting(no_end
     ],
 )
 def test_an_endpoint_override_is_ignored_when_disabled_or_unusable(no_endpoint, value, ignore):
-    from fluid_build.build_runners.duckdb.runner import create_s3_credential_chain_secret
+    from fluid_build.build_runners.duckdb.runner import create_s3_secret
 
     no_endpoint.setenv("AWS_ENDPOINT_URL", value)
     if ignore:
         no_endpoint.setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", ignore)
     con = _Recorder()
-    create_s3_credential_chain_secret(con)
+    create_s3_secret(con)
     [sql] = con.statements
     assert "ENDPOINT" not in sql and "pw" not in sql
 
@@ -959,9 +962,8 @@ def test_the_acquisition_runner_destination_uses_the_same_override(no_endpoint, 
 def _duckdb_can_reach_s3() -> bool:
     try:
         con = duckdb.connect()
-        for ext in ("httpfs", "aws"):
-            con.execute(f"INSTALL {ext}")
-            con.execute(f"LOAD {ext}")
+        con.execute("INSTALL httpfs")
+        con.execute("LOAD httpfs")
         return True
     except Exception:  # noqa: BLE001 - no network and no cached extension
         return False
@@ -986,7 +988,7 @@ def s3_endpoint(monkeypatch) -> Iterator[str]:
     """
     pytest.importorskip("moto.server")
     if not _duckdb_can_reach_s3():
-        pytest.skip("duckdb httpfs/aws extensions unavailable")
+        pytest.skip("duckdb httpfs extension unavailable")
     import subprocess
     import sys
     import time
@@ -1265,7 +1267,7 @@ def test_each_bucket_gets_its_own_scoped_secret_and_region(no_endpoint):
     assert len(secrets) == 2
     assert "SCOPE 's3://lake-a'" in secrets[0] and "REGION 'eu-north-1'" in secrets[0]
     assert "SCOPE 's3://lake-b'" in secrets[1] and "REGION 'eu-west-1'" in secrets[1]
-    assert {"LOAD httpfs", "LOAD aws"} <= set(con.statements)
+    assert "LOAD httpfs" in set(con.statements) and "LOAD aws" not in set(con.statements)
 
 
 def test_an_explicit_input_naming_a_url_is_not_fetched(tmp_path):
@@ -1718,20 +1720,20 @@ def test_a_secret_that_fails_with_an_endpoint_override_raises(no_endpoint):
     from fluid_build.build_runners.duckdb.runner import (
         ObjectStoreEndpointError,
         attach_object_store,
-        create_s3_credential_chain_secret,
+        create_s3_secret,
     )
 
     no_endpoint.setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:5001")
     with pytest.raises(ObjectStoreEndpointError, match="AWS_ENDPOINT_URL"):
-        create_s3_credential_chain_secret(_SecretFails(), region="eu-north-1")
+        create_s3_secret(_SecretFails(), region="eu-north-1")
     with pytest.raises(ObjectStoreEndpointError):
         attach_object_store(_SecretFails(), "s3://lake/", region="eu-north-1", scope="s3://lake")
 
 
 def test_without_an_endpoint_override_a_failed_secret_is_still_best_effort(no_endpoint):
-    from fluid_build.build_runners.duckdb.runner import create_s3_credential_chain_secret
+    from fluid_build.build_runners.duckdb.runner import create_s3_secret
 
-    assert create_s3_credential_chain_secret(_SecretFails()) is False
+    assert create_s3_secret(_SecretFails()) is False
 
 
 # ── A provider error never echoes a resolved secret ─────────────────────

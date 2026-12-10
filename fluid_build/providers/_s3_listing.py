@@ -76,7 +76,7 @@ def _prepare(
 
     if authenticate is None:
         bucket = prefix[5:].split("/", 1)[0]
-        # Allow list, extensions and the credential-chain secret, as a contract connection gets.
+        # Allow list, extensions and the S3 secret, as a contract connection gets them.
         attach_object_store(con, prefix, region=region, scope=f"s3://{bucket}", name="__fluid_list")
         return
     for ext in _required_extensions("filesystem", prefix):
@@ -98,7 +98,7 @@ def list_s3_pattern(
 
     ``pattern`` is built by forge from a validated location and validated names: see
     :func:`_split_pattern` for what it may hold. ``authenticate`` replaces the default
-    credential-chain secret (a contract's own ``connection.s3`` block, say) and runs on the
+    S3 secret (a contract's own ``connection.s3`` block, say) and runs on the
     listing connection after its extensions are loaded.
     """
     prefix, _ = _split_pattern(pattern)

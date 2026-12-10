@@ -191,6 +191,11 @@ local = [
   # (duckdb/duckdb#17052), and the duckdb wheel lists numpy only under its
   # own `all` extra. The floor is the one pandas 2.2 already sets on 3.10.
   "numpy>=1.22.4",
+  # An S3 read signs with credentials forge resolves itself (providers/_s3_credentials.py):
+  # botocore's chain gives a profile, SSO, credential_process and instance credentials, which
+  # DuckDB's aws extension used to give and no connection that runs contract SQL loads now.
+  # Imported inside the resolver only, so the CLI's cold path never loads it.
+  "botocore>=1.40.61",
 ]
 
 # GCP provider (install only when needed)

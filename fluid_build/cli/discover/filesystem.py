@@ -46,7 +46,7 @@ def _normalize(uri: str) -> str:
     p = urlparse(uri)
     if p.scheme == "file":
         return p.path
-    # s3:// gs:// https:// pass through to DuckDB which loads httpfs / aws
+    # s3:// gs:// https:// pass through to DuckDB, which reads them with httpfs
     return uri
 
 

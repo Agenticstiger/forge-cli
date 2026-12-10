@@ -31,7 +31,7 @@ from fluid_build.build_runners.duckdb.runner import (  # noqa: E402
 
 from . import _duckdb_moto  # noqa: E402
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_ambient_aws_identity")]
 
 PRODUCT = "sales.orders"
 BUILD = "land"

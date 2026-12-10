@@ -22,7 +22,7 @@ pytest.importorskip("duckdb")
 from fluid_build.build_runners.duckdb import runner  # noqa: E402
 from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError  # noqa: E402
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_ambient_aws_identity")]
 
 
 class _Recorder:
@@ -179,7 +179,7 @@ def test_a_region_that_could_move_the_host_is_refused(region) -> None:
         runner._apply_object_store_secret(con, _region_ctx(region))
     assert con.statements == []
     with pytest.raises(ObjectStoreNotAllowedError, match="not a plain region name"):
-        runner.create_s3_credential_chain_secret(con, region=region)  # type: ignore[arg-type]
+        runner.create_s3_secret(con, region=region)  # type: ignore[arg-type]
     assert con.statements == []
 
 
@@ -189,7 +189,7 @@ def test_a_region_that_could_move_the_host_is_refused(region) -> None:
 def test_a_region_name_is_accepted(region) -> None:
     con = _Recorder()
     runner._apply_object_store_secret(con, _region_ctx(region))
-    runner.create_s3_credential_chain_secret(con, region=region)
+    runner.create_s3_secret(con, region=region)
     assert len(con.statements) == 2
 
 

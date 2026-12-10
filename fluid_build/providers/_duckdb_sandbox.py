@@ -2947,6 +2947,28 @@ def _clear_environment_credentials(
     _hold_proxy_in_a_secret(con, duckdb, loaded)
 
 
+def _aws_extension_refused() -> DuckDBSandboxError:
+    return _sandbox_error(
+        what="the DuckDB aws extension is loaded on a connection that runs contract SQL",
+        why=(
+            "The extension adds a table function that fills the S3 key settings from the AWS "
+            "chain, and a statement could then read them back. forge resolves S3 credentials "
+            "itself and holds them in a secret (providers/_s3_credentials.py), which needs "
+            "httpfs alone."
+        ),
+        fix="Load httpfs only, and make the credentials with create_s3_secret.",
+    )
+
+
+def _refuse_the_aws_extension(con: Any) -> None:
+    """Refuse a connection that has the ``aws`` extension loaded once its set-up has run."""
+    rows = con.execute(
+        "SELECT 1 FROM duckdb_extensions() WHERE loaded AND extension_name = 'aws'"
+    ).fetchall()
+    if rows:
+        raise _aws_extension_refused()
+
+
 def _confine_connection(
     con: Any,
     duckdb: Any,
@@ -2976,6 +2998,8 @@ def _confine_connection(
     con.execute("SET allow_community_extensions = false")
     for ext in extensions:
         name = validate_ident(str(ext))
+        if name.lower() == "aws":
+            raise _aws_extension_refused()
         try:
             con.execute(f"LOAD {name}")
         except duckdb.Error:
@@ -2983,6 +3007,7 @@ def _confine_connection(
             con.execute(f"LOAD {name}")
     if before_lock is not None:
         before_lock(con)
+    _refuse_the_aws_extension(con)
     # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
     # it is not installed, install) the extension on a connection that never reads a URL.
     loaded = frozenset(

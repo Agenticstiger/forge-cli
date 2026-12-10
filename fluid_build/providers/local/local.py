@@ -1557,7 +1557,7 @@ class LocalProvider(BaseProvider):
 
         Reuses the duckdb acquisition runner's own helper, so a build reads an
         upstream's objects, and lands its own, with the same extensions and the
-        same ambient-credential-chain secret that runner writes them with. One
+        same S3 secret (keys resolved from the ambient AWS chain) that runner writes them with. One
         secret per bucket, scoped to it, carrying that spec's ``region``.
         """
         buckets = _s3_bucket_regions(specs)
