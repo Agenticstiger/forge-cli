@@ -136,6 +136,24 @@ def mask_emitted(value: _T) -> _T:
     )
 
 
+def mask_stored_bytes(data: bytes) -> bytes:
+    """``data`` (a UTF-8 report) masked as a stored record is, for a file forge keeps or publishes.
+
+    A report a command wrote for the operator (:func:`mask_emitted`) keeps a registered value shorter
+    than 6 characters; the copy that goes into a release or a write-once receipt is the tool's own
+    to keep, so a value masked at any length. Bytes that are not UTF-8 text are returned as they
+    were; a text with nothing to mask is returned unchanged.
+    """
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    masked = redact_secret_text(text)
+    return data if masked == text else masked.encode("utf-8")
+
+
 def mask_url_passwords(value: _T) -> _T:
     """``value`` with only the password of a URL masked, in every string and key.
 
