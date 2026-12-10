@@ -433,9 +433,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             # `--provider` names an IaC cloud, not only a provider, for the commands that
             # run the OpenTofu engine (kafka and confluent have an IaC plugin and no
             # provider): accept both sets.
-            from fluid_build.iac.registry import IAC_PLUGINS
+            from fluid_build.iac.registry import known_iac_platforms
 
-            known_providers = sorted({*known_providers, *IAC_PLUGINS})
+            known_providers = sorted({*known_providers, *known_iac_platforms()})
         _validate_global_args(args, cli.logger, known_providers=known_providers)
         if retired:
             return 2

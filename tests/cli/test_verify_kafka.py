@@ -216,3 +216,62 @@ class TestDiff:
         result = self._inspect(_contract(registry=False))
         assert result.status == "not_checked"
         assert "registry" in (result.detail or "")
+
+
+class TestDiffCommand:
+    """``fluid diff`` of a cloud with no provider: the live read and the apply's state decide."""
+
+    def _write(self, tmp_path: Path, columns: Any = None) -> str:
+        import yaml
+
+        path = tmp_path / "contract.fluid.yaml"
+        path.write_text(yaml.safe_dump(_contract(columns), sort_keys=False), encoding="utf-8")
+        return str(path)
+
+    def test_a_state_file_does_not_turn_the_comparison_into_a_vacuous_pass(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fluid_build.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        FakeRegistry.text = _registered_text(COLUMNS[:2])  # the subject lost a column
+        contract = self._write(tmp_path)
+        baseline = tmp_path / "state.json"
+        baseline.write_text('{"results": []}', encoding="utf-8")
+        rc = main(
+            [
+                "--provider",
+                "kafka",
+                "diff",
+                contract,
+                "--state",
+                str(baseline),
+                "--exit-on-drift",
+                "--out",
+                str(tmp_path / "drift.json"),
+            ]
+        )
+        assert rc == 1
+        assert '"drift_source": "live"' in (tmp_path / "drift.json").read_text(encoding="utf-8")
+
+    def test_no_live_says_that_nothing_was_compared(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from fluid_build.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        contract = self._write(tmp_path)
+        rc = main(
+            [
+                "--provider",
+                "kafka",
+                "diff",
+                contract,
+                "--no-live",
+                "--out",
+                str(tmp_path / "o.json"),
+            ]
+        )
+        shown = capsys.readouterr()
+        assert rc == 0
+        assert "Nothing was compared" in shown.out + shown.err

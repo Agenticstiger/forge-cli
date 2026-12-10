@@ -247,7 +247,11 @@ def plan_against_state(
         found: Dict[str, Mapping[str, Any]] = {}
         for resource in state:
             values = resource.get("values") if isinstance(resource, Mapping) else None
-            if resource.get("type") == kind and isinstance(values, Mapping):
+            if (
+                isinstance(resource, Mapping)
+                and resource.get("type") == kind
+                and isinstance(values, Mapping)
+            ):
                 found[str(values.get("subject_name"))] = values
         return found
 
