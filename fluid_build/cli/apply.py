@@ -2873,6 +2873,8 @@ _EXECUTABLE_PATH_ENV_VAR = "PATH"
 #: The other lists of folders that programs the run starts search, read like ``PATH``: a relative or
 #: empty entry (an empty one is the working directory) becomes absolute from where it was typed.
 _SEARCH_PATH_ENV_VARS = ("PYTHONPATH", "NODE_PATH", "CLASSPATH")
+#: The ones of those whose reader skips an empty entry, so it stays empty.
+_EMPTY_ENTRY_IGNORED = ("NODE_PATH",)
 #: Everything ``_project_directory`` makes absolute and puts back.
 _RESTORED_ENV_VARS = (
     *_PATH_ENV_VARS,
@@ -2923,7 +2925,12 @@ def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> N
     for var in (_EXECUTABLE_PATH_ENV_VAR, *_SEARCH_PATH_ENV_VARS):
         if os.environ.get(var):
             os.environ[var] = os.pathsep.join(
-                _executable_dir(previous, part) for part in os.environ[var].split(os.pathsep)
+                (
+                    part
+                    if not part and var in _EMPTY_ENTRY_IGNORED
+                    else _executable_dir(previous, part)
+                )
+                for part in os.environ[var].split(os.pathsep)
             )
 
 

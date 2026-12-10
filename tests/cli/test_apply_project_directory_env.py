@@ -257,9 +257,11 @@ def test_the_search_path_of_a_program_the_run_starts_keeps_the_folder_it_was_typ
     monkeypatch.setenv(name, given)
     with _run(project):
         parts = os.environ[name].split(os.pathsep)
+        # An empty entry is the working directory, except for NODE_PATH, which skips it.
+        empty = "" if name == "NODE_PATH" else str(here)
         assert parts == [
             str(here / "libs"),
-            str(here),
+            empty,
             "/srv/two",
             os.path.abspath(str(here / ".." / "ops" / "libs")),
         ]
