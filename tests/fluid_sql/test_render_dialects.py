@@ -463,7 +463,8 @@ def test_exact_number_cast_per_dialect() -> None:
     """Every engine but BigQuery rounds a double to the scale in a CAST; a bare BIGNUMERIC cast
     keeps the binary expansion (0.29 is 0.28999999999999998...), so BigQuery rounds first. Its
     ROUND rounds half away from zero, an engine property like its other functions, and DuckDB's
-    cast to DECIMAL rounds half away from zero too, so the two agree on a tie."""
+    cast to DECIMAL rounds half away from zero too, so the two agree on an exact tie; a double
+    just off a tie, such as 2.675, casts to 2.68 on DuckDB and rounds to 2.67 here."""
     assert fs.exact_number_cast("bigquery", "x", 2) == "ROUND(CAST(x AS BIGNUMERIC), 2)"
     assert fs.exact_number_cast("bigquery", "x", 0) == "ROUND(CAST(x AS BIGNUMERIC), 0)"
     assert fs.exact_number_cast("bigquery", "x", 99) == "ROUND(CAST(x AS BIGNUMERIC), 38)"

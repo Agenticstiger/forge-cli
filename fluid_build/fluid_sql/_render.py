@@ -111,9 +111,8 @@ def exact_number_cast(dialect: str, sql: str, scale: Optional[int]) -> str:
     is ``None``. Every engine but BigQuery rounds a double to the scale in a ``CAST``; a bare
     BIGNUMERIC cast there keeps the double's binary expansion (``0.29`` becomes
     ``0.28999999999999998...``), so BigQuery rounds explicitly. ``ROUND`` there rounds half
-    away from zero, as BigQuery's other functions do. A value that sits on a tie in decimal
-    but not in binary (``2.675``, stored a little below) is not promised to round the way
-    another engine rounds it: the double decides, and engines differ in how they read it."""
+    away from zero, as BigQuery's other functions do, so the two agree on an exact tie; a
+    double just off a tie, such as ``2.675``, casts to 2.68 on DuckDB and rounds to 2.67 here."""
     if scale is not None and dialect == "bigquery":
         return (
             f"ROUND(CAST({sql} AS {exact_number_type(dialect, scale)}), {min(max(scale, 0), 38)})"
