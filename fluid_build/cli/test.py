@@ -1186,8 +1186,8 @@ def _invariant_rules_unmapped(contract: Dict[str, Any]) -> list:
     seen: set = set()
     out = []
     for key, rule in zip(rule_keys(rules), rules, strict=True):
-        if key in seen:
-            continue
+        if key in seen or rule.kind == "condition":
+            continue  # a condition is listed by the SodaCL exporter, as a dq rule
         seen.add(key)
         out.append(
             UnmappedRule(

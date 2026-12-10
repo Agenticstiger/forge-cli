@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from fluid_build.data_rules._condition import is_condition
 from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
 from fluid_build.util.column_reference import split_reference
@@ -878,6 +879,11 @@ def execute_quality_checks(
         description = rule.get("description", "")
         threshold = rule.get("threshold")
         operator = rule.get("operator", ">=")
+
+        if is_condition(rule):
+            # Judged with the declared rules about valid data (``quality_invariants``), which
+            # report it under its own id: reported here too it would read twice, or as unknown.
+            continue
 
         if rule_type == "expression":
             from .quality_expressions import check_expression

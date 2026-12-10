@@ -64,6 +64,7 @@ import re
 from collections.abc import Mapping, MutableMapping
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from fluid_build.data_rules._condition import is_condition
 from fluid_build.util.column_type import read_enum_list, write_enum_list
 
 from .base import (
@@ -315,6 +316,8 @@ def _attach_declared_quality(
     for rule in rules or []:
         if not isinstance(rule, Mapping):
             continue
+        if is_condition(rule):
+            continue  # a declared rule about valid data: data_rules.export writes its sql rule
         check, reason = _dq_rule_to_quality(rule)
         columns: List[str] = []
         if check is not None and rule.get("type") in _DQ_LIBRARY_METRICS:

@@ -5,7 +5,7 @@
 
 ``exposes[].contract.dq.rules[]`` (``$defs.dqRule``, closed in FLUID 0.7.x: ``id``, ``type``,
 ``selector``, ``threshold``, ``operator``, ``window``, ``severity``, ``description``, ``tags``,
-``labels``) says what must hold. :func:`read_rules` reads each rule once, into
+``labels``, and ``check``, ``when`` and ``group`` of a ``condition``) says what must hold. :func:`read_rules` reads each rule once, into
 :class:`DqCheck` values that say how, for whichever engine runs them (the Databricks dbt job
 first: ``iac/providers/databricks_dbt_tests.py``), and into a :class:`DqRefusal` for each rule
 no check can run as written. A rule is never skipped in silence.
@@ -35,6 +35,11 @@ How each rule type reads:
   ``<`` does not.
 * ``schema``: each contract column, or each selected one, exists with its declared type.
   Columns the contract does not declare are left alone (additive evolution).
+* ``condition``: refused here, with the reason. It is a FLUID SQL/1 predicate over a row and its
+  group, judged by ``fluid test`` with the declared rules about valid data
+  (``providers/quality_invariants.py``); a Databricks dbt job writes it as a test of its own
+  (``iac/providers/databricks_dbt_tests.py``), which takes this refusal as no refusal. A Lakeflow
+  pipeline has no expectation for it, so its refusal stands there.
 * ``anomaly_detection`` and ``drift_detection``, whatever the selector: refused. Databricks
   data quality monitoring learns an anomaly's bounds from the table's history
   (``iac/providers/databricks_quality.py``), which a check of the table as it stands cannot do.
@@ -60,6 +65,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build.data_rules._condition import is_condition
 from fluid_build.util.column_reference import split_reference
 
 #: ``dqRule.severity`` -> the level its checks run at.
@@ -325,7 +331,14 @@ class _Rule:
             "schema": self._schema,
         }.get(self.type)
         if reader is None:
-            if self.type in ("anomaly_detection", "drift_detection"):
+            if is_condition(self.rule):
+                self.refuse(
+                    "is a condition: a predicate over the row and its group, which no check "
+                    "here can run",
+                    "Check it with fluid test, or run the build as a dbt job (fluid apply writes "
+                    "it as a dbt test there).",
+                )
+            elif self.type in ("anomaly_detection", "drift_detection"):
                 self.refuse(
                     "has no check of the table as it stands here: an anomaly or a drift is "
                     "judged against the table's history",

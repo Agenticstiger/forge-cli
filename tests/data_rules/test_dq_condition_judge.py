@@ -26,7 +26,7 @@ pytestmark = pytest.mark.unit
 def _booking(n: int, booked: int = 60, refunded: int = 0, klass: str = "NONE") -> Dict[str, Any]:
     return {
         "booking_id": f"b{n}",
-        "room_id": "r1",
+        "room_id": "ra",
         "booked_minutes": booked,
         "refunded_minutes": refunded,
         "refund_class": klass,
@@ -177,10 +177,10 @@ def test_a_check_that_is_null_for_every_row_violates_every_row() -> None:
 
 def test_a_link_in_a_row_rule_reads_the_target_row() -> None:
     contract = _refund(check="room.capacity >= 4")
-    rooms = [{"room_id": "r1", "capacity": 6}, {"room_id": "r2", "capacity": 2}]
-    rows = [_booking(1), {**_booking(2), "room_id": "r2"}, {**_booking(3), "room_id": "r9"}]
+    rooms = [{"room_id": "ra", "capacity": 6}, {"room_id": "rb", "capacity": 2}]
+    rows = [_booking(1), {**_booking(2), "room_id": "rb"}, {**_booking(3), "room_id": "rz"}]
     verdict = _judge(contract, bookings=rows, rooms=rooms)["refund_within_booking"]
-    # r2 has too small a room; r9 has no room row (NULL violates)
+    # room rb is too small; room rz has no room row (NULL violates)
     assert (verdict["covered"], verdict["violating"], verdict["holds"]) == (3, 2, False)
 
 

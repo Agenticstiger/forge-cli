@@ -72,39 +72,39 @@ def counts(verdict: Dict[str, Any]) -> tuple:
 
 
 def test_bookings_that_follow_each_other_pass() -> None:
-    rows = [booking(1, "r1", at(9), at(10)), booking(2, "r1", at(11), at(12))]
+    rows = [booking(1, "ra", at(9), at(10)), booking(2, "ra", at(11), at(12))]
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (2, 0, True)
 
 
 def test_touching_ranges_pass() -> None:
-    rows = [booking(1, "r1", at(9), at(10)), booking(2, "r1", at(10), at(11))]
+    rows = [booking(1, "ra", at(9), at(10)), booking(2, "ra", at(10), at(11))]
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (2, 0, True)
 
 
 def test_ranges_that_overlap_fail_the_later_one() -> None:
-    rows = [booking(1, "r1", at(9), at(11)), booking(2, "r1", at(10), at(12))]
+    rows = [booking(1, "ra", at(9), at(11)), booking(2, "ra", at(10), at(12))]
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (2, 1, False)
 
 
 def test_a_range_that_covers_several_later_ranges_fails_each_of_them() -> None:
     rows = [
-        booking(1, "r1", at(9), at(17)),
-        booking(2, "r1", at(10), at(11)),
-        booking(3, "r1", at(12), at(13)),
-        booking(4, "r1", at(18), at(19)),
+        booking(1, "ra", at(9), at(17)),
+        booking(2, "ra", at(10), at(11)),
+        booking(3, "ra", at(12), at(13)),
+        booking(4, "ra", at(18), at(19)),
     ]
     # b2 and b3 both start before the running maximum end (17): not only the next row is seen
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (4, 2, False)
 
 
 def test_rooms_do_not_see_each_other() -> None:
-    rows = [booking(1, "r1", at(9), at(11)), booking(2, "r2", at(10), at(12))]
+    rows = [booking(1, "ra", at(9), at(11)), booking(2, "rb", at(10), at(12))]
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (2, 0, True)
 
 
 def test_a_row_with_a_null_key_is_in_no_group_and_is_not_judged() -> None:
     rows = [
-        booking(1, "r1", at(9), at(11)),
+        booking(1, "ra", at(9), at(11)),
         booking(2, None, at(10), at(12)),
         booking(3, None, at(10), at(12)),
     ]
@@ -113,18 +113,18 @@ def test_a_row_with_a_null_key_is_in_no_group_and_is_not_judged() -> None:
 
 @pytest.mark.parametrize("missing", ["booked_from", "booked_to"])
 def test_a_row_with_a_null_order_column_is_in_no_group(missing: str) -> None:
-    rows = [booking(1, "r1", at(9), at(11)), booking(2, "r1", at(10), at(12))]
+    rows = [booking(1, "ra", at(9), at(11)), booking(2, "ra", at(10), at(12))]
     rows[1][missing] = None
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (1, 0, True)
 
 
 def test_rows_tied_on_every_order_column_come_in_either_order_and_one_of_them_fails() -> None:
-    rows = [booking(1, "r1", at(9), at(11)), booking(2, "r1", at(9), at(11))]
+    rows = [booking(1, "ra", at(9), at(11)), booking(2, "ra", at(9), at(11))]
     assert counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) == (2, 1, False)
 
 
 def test_a_total_order_makes_the_verdict_repeatable() -> None:
-    rows = [booking(i, "r1", at(9), at(9 + i)) for i in range(1, 6)]
+    rows = [booking(i, "ra", at(9), at(9 + i)) for i in range(1, 6)]
     verdicts = {counts(judge(overlap_contract(), OVERLAP["id"], bookings=rows)) for _ in range(5)}
     assert verdicts == {(5, 4, False)}
 
@@ -264,10 +264,10 @@ def test_nothing_covered_holds() -> None:
 def test_a_threshold_tolerates_a_share_of_overlaps() -> None:
     start = datetime(2026, 3, 1, 8)
     rows = [
-        booking(i, "r1", start + timedelta(hours=2 * i), start + timedelta(hours=2 * i + 1))
+        booking(i, "ra", start + timedelta(hours=2 * i), start + timedelta(hours=2 * i + 1))
         for i in range(1, 100)
     ]
-    rows.append(booking(100, "r1", start + timedelta(hours=4), start + timedelta(hours=5)))
+    rows.append(booking(100, "ra", start + timedelta(hours=4), start + timedelta(hours=5)))
     # the last row repeats the range of the second: one overlap among a hundred rows
     assert counts(judge(overlap_contract(threshold=0.98), OVERLAP["id"], bookings=rows))[2]
     assert not judge(overlap_contract(threshold=1.0), OVERLAP["id"], bookings=rows)["holds"]
@@ -275,9 +275,9 @@ def test_a_threshold_tolerates_a_share_of_overlaps() -> None:
 
 def test_a_when_leaves_cancelled_bookings_out_of_the_judged_rows_not_out_of_the_group() -> None:
     rows = [
-        booking(1, "r1", at(9), at(11)),
-        booking(2, "r1", at(10), at(12), status="CANCELLED"),
-        booking(3, "r1", at(13), at(14)),
+        booking(1, "ra", at(9), at(11)),
+        booking(2, "ra", at(10), at(12), status="CANCELLED"),
+        booking(3, "ra", at(13), at(14)),
     ]
     contract = overlap_contract(when="status = 'ACTIVE'")
     # the cancelled booking still counts in the group: b3 (13-14) sees an earlier end of 12
@@ -359,12 +359,12 @@ def _run(group: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, An
 
 
 ROWS = [
-    booking(1, "r1", at(9), at(10), booked_minutes=60, fee=Decimal("10.50"), day=date(2026, 3, 1)),
+    booking(1, "ra", at(9), at(10), booked_minutes=60, fee=Decimal("10.50"), day=date(2026, 3, 1)),
     booking(
-        2, "r1", at(10), at(12), booked_minutes=120, fee=Decimal("20.00"), day=date(2026, 3, 2)
+        2, "ra", at(10), at(12), booked_minutes=120, fee=Decimal("20.00"), day=date(2026, 3, 2)
     ),
-    booking(3, "r1", at(13), at(14), booked_minutes=None, fee=None, day=None),
-    booking(4, "r2", at(9), at(10), booked_minutes=30, fee=Decimal("5.25"), day=date(2026, 3, 5)),
+    booking(3, "ra", at(13), at(14), booked_minutes=None, fee=None, day=None),
+    booking(4, "rb", at(9), at(10), booked_minutes=30, fee=Decimal("5.25"), day=date(2026, 3, 5)),
     booking(5, None, at(9), at(10), booked_minutes=999, fee=Decimal("1.00"), day=date(2026, 1, 1)),
 ]
 
@@ -432,9 +432,9 @@ def test_min_and_max_over_a_timestamp_a_date_and_a_number() -> None:
 
 def test_max_of_the_rows_before_is_a_running_maximum_not_the_previous_row() -> None:
     rows = [
-        booking(1, "r1", at(9), at(20)),
-        booking(2, "r1", at(10), at(11)),
-        booking(3, "r1", at(12), at(13)),
+        booking(1, "ra", at(9), at(20)),
+        booking(2, "ra", at(10), at(11)),
+        booking(3, "ra", at(12), at(13)),
     ]
     out = _by_id(
         _run(_group(earlier_end={"function": "max", "column": "booked_to", "rows": "before"}), rows)
@@ -444,8 +444,8 @@ def test_max_of_the_rows_before_is_a_running_maximum_not_the_previous_row() -> N
 
 def test_min_and_max_of_a_string_use_the_codepoint_order_on_duckdb() -> None:
     rows = [
-        booking(1, "r1", at(9), at(10), refund_class="b"),
-        booking(2, "r1", at(10), at(11), refund_class="B"),
+        booking(1, "ra", at(9), at(10), refund_class="b"),
+        booking(2, "ra", at(10), at(11), refund_class="B"),
     ]
     group = _group(lo={"function": "min", "column": "refund_class"})
     out = _by_id(_run(group, rows))
@@ -471,9 +471,9 @@ def test_a_group_with_no_order_has_one_value_per_group() -> None:
 
 def test_a_group_by_two_columns() -> None:
     rows = [
-        booking(1, "r1", at(9), at(10), status="ACTIVE"),
-        booking(2, "r1", at(9), at(10), status="HOLD"),
-        booking(3, "r1", at(9), at(10), status="ACTIVE"),
+        booking(1, "ra", at(9), at(10), status="ACTIVE"),
+        booking(2, "ra", at(9), at(10), status="HOLD"),
+        booking(3, "ra", at(9), at(10), status="ACTIVE"),
     ]
     group = {"by": ["room_id", "status"], "summaries": {"n": {"function": "count"}}}
     out = _by_id(_run(group, rows))
@@ -754,7 +754,7 @@ def test_a_hostile_rule_is_never_run_by_the_judge() -> None:
         group={"by": ['room_id" OR 1=1 --'], "summaries": {"n": {"function": "count"}}},
         check="n >= 0",
     )
-    con = duck(bookings=[booking(1, "r1", at(9), at(10))])
+    con = duck(bookings=[booking(1, "ra", at(9), at(10))])
     verdict = fs.judge_rules(con, contract, dialect="duckdb")[OVERLAP["id"]]
     assert verdict["skipped"] == "refused-by-validator"
 
@@ -785,7 +785,7 @@ def test_the_other_exposes_rules_still_run_beside_a_group_rule() -> None:
             bookings=[
                 booking(
                     1,
-                    "r1",
+                    "ra",
                     at(9),
                     at(10),
                     booked_minutes=60,
