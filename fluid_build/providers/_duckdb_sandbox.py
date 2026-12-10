@@ -1325,8 +1325,6 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             raise _statement_refusal(kind)
         readable = text is not None and bool(text.strip())
         if readable:
-            if space_like:
-                _refuse_unstable_text(con, text or "")
             texts.append(text or "")
         else:
             unread = True
@@ -1365,6 +1363,11 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
                 ),
             )
         texts.append(sql)
+    elif space_like:
+        # Every statement has its text: each must read back as itself (when one has none, the
+        # texts of the others are slices of what DuckDB rewrote and the raw input is read).
+        for text in texts:
+            _refuse_unstable_text(con, text)
     # What the parser read of each statement: a Unicode space or an invisible format character
     # outside a string or a quoted name is already a plain space there, so a name it joined to
     # the word before reads as the name it is.
