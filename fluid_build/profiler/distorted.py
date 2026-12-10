@@ -496,10 +496,10 @@ def _motion_of(node: Any, expose: str, moved: Mapping[Tuple[str, str], Tuple[str
             raise _NotPlain
         return None
     if isinstance(node, n.Coalesce):
-        found = [motion(each) for each in node.args]
-        if any(each != found[0] for each in found):
+        moves = [motion(each) for each in node.args]
+        if any(each != moves[0] for each in moves):
             raise _NotPlain
-        return found[0]
+        return moves[0]
     if any(motion(child) is not None for child in node.children()):
         raise _NotPlain
     return None
