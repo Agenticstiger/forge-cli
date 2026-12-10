@@ -132,3 +132,36 @@ class TestCacheStats:
         assert stats["total_entries"] == 1
         assert stats["total_size_bytes"] > 0
         assert stats["fresh_entries"] == 1
+
+
+class TestSchemaWrittenByAnEarlierTypeText:
+    """A provider's schema read can change the type text it writes (BigQuery now states a
+    NUMERIC column's precision and scale). A schema cached before is not compared against a
+    declaration it cannot answer: its entry is read as a miss."""
+
+    def test_an_entry_under_the_earlier_key_is_a_miss(self, tmp_path):
+        import hashlib
+
+        cache = ValidationCache(cache_dir=tmp_path, ttl=3600)
+        schema = ResourceSchema(
+            resource_type=ResourceType.TABLE,
+            fully_qualified_name="p.d.t",
+            fields=[FieldSchema(name="price", type="NUMERIC")],
+            row_count=1,
+        )
+        cache.set_schema("p.d.t", "gcp", schema)
+        (current,) = list(tmp_path.glob("*.json"))
+        earlier = tmp_path / f"{hashlib.sha256(b'gcp:p.d.t').hexdigest()}.json"
+        current.rename(earlier)
+        assert cache.get_schema("p.d.t", "gcp") is None
+
+    def test_an_entry_written_now_is_read_back(self, tmp_path):
+        cache = ValidationCache(cache_dir=tmp_path, ttl=3600)
+        schema = ResourceSchema(
+            resource_type=ResourceType.TABLE,
+            fully_qualified_name="p.d.t",
+            fields=[FieldSchema(name="price", type="NUMERIC(12,2)")],
+            row_count=1,
+        )
+        cache.set_schema("p.d.t", "gcp", schema)
+        assert [f.type for f in cache.get_schema("p.d.t", "gcp").fields] == ["NUMERIC(12,2)"]
