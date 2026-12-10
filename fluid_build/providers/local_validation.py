@@ -42,6 +42,7 @@ from fluid_build.util.binding_paths import (
     local_provider_landing,
     resolve_binding_path,
 )
+from fluid_build.util.env_templates import EnvTemplateError
 
 LOG = logging.getLogger("fluid.providers.local_validation")
 
@@ -88,6 +89,17 @@ def _build_duckdb_table_ref(schema_name: str, table_name: str) -> str:
     through :func:`quote_ansi_string_literal`.
     """
     return f'"{validate_ident(schema_name)}"."{validate_ident(table_name)}"'
+
+
+#: The files whose format stores no column types: DuckDB reads each column's type from its
+#: values, so a decimal comes back as DOUBLE (BIGINT when every value is a whole number).
+_INFERRED_FORMATS = {
+    ".csv": "csv",
+    ".tsv": "tsv",
+    ".json": "json",
+    ".jsonl": "json",
+    ".ndjson": "json",
+}
 
 
 class LocalValidationProvider(ValidationProvider):
@@ -310,7 +322,11 @@ class LocalValidationProvider(ValidationProvider):
 
         expected_fields = self._extract_expected_fields(contract_spec)
         if expected_fields:
-            schema_issues = self.compare_schemas(expected_fields, actual_schema.fields)
+            schema_issues = self.compare_schemas(
+                expected_fields,
+                actual_schema.fields,
+                inferred_from=self._inferred_format(contract_spec),
+            )
             issues.extend(schema_issues)
 
         if actual_schema.row_count == 0:
@@ -359,6 +375,24 @@ class LocalValidationProvider(ValidationProvider):
             if upper == standard or upper in variants:
                 return standard
         return upper
+
+    def stands_in_for_decimal(self, provider_type: str) -> bool:
+        """DuckDB reads a decimal from a CSV or JSON file as DOUBLE, or BIGINT for whole numbers."""
+        return self.normalize_type(provider_type) in ("DOUBLE", "BIGINT")
+
+    def _inferred_format(self, contract_spec: Dict[str, Any]) -> Optional[str]:
+        """``csv``, ``tsv`` or ``json`` when the expose's file stores no column types, else ``None``.
+
+        The file's own suffix decides, as :meth:`get_resource_schema` picks its reader by it,
+        so a schema served from the cache is judged the same way.
+        """
+        try:
+            path = self._resolve_path(contract_spec)
+        except EnvTemplateError:
+            # A schema served from the cache is judged without reading the file, and the path
+            # may name a variable this run does not set: no kind is known, so types are typed.
+            return None
+        return _INFERRED_FORMATS.get(Path(path).suffix.lower()) if path else None
 
     # ------------------------------------------------------------------
     # Helpers

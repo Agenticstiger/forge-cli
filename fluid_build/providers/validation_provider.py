@@ -201,24 +201,54 @@ class ValidationProvider(ABC):
         """
         return self.normalize_type(provider_type)
 
+    def stands_in_for_decimal(self, provider_type: str) -> bool:
+        """Whether the type the engine read from a file that stores no types (a CSV, a JSON
+        file) is a number a declared decimal can be read as. ``False`` unless the provider
+        reads such files."""
+        return False
+
     def compare_field_types(
-        self, expected: FieldSchema, actual: FieldSchema
+        self,
+        expected: FieldSchema,
+        actual: FieldSchema,
+        *,
+        inferred_from: Optional[str] = None,
     ) -> Optional[ValidationIssue]:
         """The issue between a declared field type and the type the engine reports, or
         ``None`` when they agree.
 
-        A decimal is compared by what each side states
-        (:func:`~fluid_build.util.type_table.type_shape`): precision and scale where both
-        state them, nothing where the declaration states none, and a note where the engine
-        states none. Any other pair compares as the provider's :meth:`normalize_type` names
-        them. An issue of severity ``warning`` or ``info`` is a type accepted with a note;
-        ``error`` is a mismatch.
+        A decimal or a string is compared by what each side states
+        (:func:`~fluid_build.util.type_table.type_shape`): precision, scale or length where
+        both state them, nothing where the declaration states none, and a note where the
+        engine states none. ``inferred_from`` names the kind of file the engine read the
+        types from when that format stores none (``csv``): a number then stands in for a
+        declared decimal, with a note naming what cannot be checked. Any other pair compares
+        as the provider's :meth:`normalize_type` names them. An issue of severity ``warning``
+        or ``info`` is a type accepted with a note; ``error`` is a mismatch.
         """
         wanted, found = type_shape(expected.type), type_shape(actual.type)
         if wanted is not None and found is not None and wanted.family == found.family:
             return self._compare_shapes(expected, actual, wanted, found)
         if self.normalize_type(expected.type) == self.normalize_reported_type(actual.type):
             return None
+        if (
+            inferred_from
+            and wanted is not None
+            and wanted.family == "decimal"
+            and self.stands_in_for_decimal(actual.type)
+        ):
+            if wanted.size is None:
+                return None  # a declaration that states no precision loses nothing
+            return self._type_issue(
+                "info",
+                expected,
+                actual,
+                f"Field '{expected.name}' is declared {expected.type} and read as "
+                f"{actual.type}: a {inferred_from} file has no decimal type, so its precision "
+                "and scale are not checked",
+                "Use a typed format such as parquet to have the declared precision and scale "
+                "checked",
+            )
         return self._type_issue(
             "error",
             expected,
@@ -299,7 +329,11 @@ class ValidationProvider(ABC):
         )
 
     def compare_schemas(
-        self, expected: List[FieldSchema], actual: List[FieldSchema]
+        self,
+        expected: List[FieldSchema],
+        actual: List[FieldSchema],
+        *,
+        inferred_from: Optional[str] = None,
     ) -> List[ValidationIssue]:
         """
         Compare expected and actual schemas, returning validation issues.
@@ -307,6 +341,8 @@ class ValidationProvider(ABC):
         Args:
             expected: Expected field schemas from contract
             actual: Actual field schemas from provider
+            inferred_from: The kind of file the actual types were read from, when that
+                format stores no types (see :meth:`compare_field_types`)
 
         Returns:
             List of validation issues found
@@ -336,7 +372,9 @@ class ValidationProvider(ABC):
                 actual_field = actual_map[field_name]
 
                 # Type mismatch
-                type_issue = self.compare_field_types(expected_field, actual_field)
+                type_issue = self.compare_field_types(
+                    expected_field, actual_field, inferred_from=inferred_from
+                )
                 if type_issue is not None:
                     issues.append(type_issue)
 

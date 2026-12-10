@@ -239,3 +239,54 @@ def test_a_longer_column_is_noted_not_failed(providers):
     (issue,) = _type_issues(providers["local"], "varchar(50)", "VARCHAR(255)")
     assert issue.severity == "info"
     assert "length is not enforced" in issue.message and "VARCHAR(255)" in issue.message
+
+
+# (declared, what DuckDB reads, the kind of file the types were read from, verdict)
+INFERRED_ROWS = [
+    # a file with no decimal type: a number stands in for the declared decimal, with a note
+    ("decimal(12,2)", "DOUBLE", "csv", "info"),
+    ("decimal(12,2)", "BIGINT", "csv", "info"),
+    ("decimal(12,2)", "FLOAT", "tsv", "info"),
+    ("numeric(18,4)", "DOUBLE", "json", "info"),
+    ("decimal(12,2)", "HUGEINT", "json", "info"),
+    # a declaration with no precision loses nothing
+    ("decimal", "DOUBLE", "csv", None),
+    ("decimal", "BIGINT", "csv", None),
+    ("numeric", "BIGINT", "tsv", None),
+    # another family stays a mismatch
+    ("decimal(12,2)", "VARCHAR", "csv", "error"),
+    ("decimal(12,2)", "DATE", "csv", "error"),
+    ("decimal(12,2)", "BOOLEAN", "csv", "error"),
+    ("decimal(12,2)", "TIMESTAMP", "json", "error"),
+    # a typed source states what it holds: a float or an integer is not a decimal
+    ("decimal(12,2)", "DOUBLE", None, "error"),
+    ("decimal(12,2)", "BIGINT", None, "error"),
+    ("decimal", "BIGINT", None, "error"),
+    # a decimal the reader does report is compared as usual
+    ("decimal(12,2)", "DECIMAL(12,2)", "csv", None),
+    ("decimal(12,2)", "DECIMAL(18,3)", "csv", "error"),
+]
+
+
+@pytest.mark.parametrize(
+    "declared, actual, inferred_from, verdict",
+    INFERRED_ROWS,
+    ids=[f"{d}->{a}:{i}" for d, a, i, _ in INFERRED_ROWS],
+)
+def test_a_file_with_no_decimal_type_lets_a_number_stand_in_for_a_declared_decimal(
+    providers, declared: str, actual: str, inferred_from: Optional[str], verdict: Optional[str]
+):
+    assert _verdict(providers["local"], declared, actual, inferred_from=inferred_from) == verdict
+
+
+def test_the_note_names_the_file_kind_and_the_loss(providers):
+    (issue,) = _type_issues(providers["local"], "decimal(12,2)", "DOUBLE", inferred_from="csv")
+    assert issue.severity == "info" and issue.category == "type_mismatch"
+    assert (issue.expected, issue.actual) == ("decimal(12,2)", "DOUBLE")
+    assert "csv file has no decimal type" in issue.message
+    assert "precision and scale are not checked" in issue.message
+
+
+def test_only_a_provider_that_reads_such_files_lets_a_number_stand_in(providers):
+    for other in ("bigquery", "aws", "snowflake"):
+        assert _verdict(providers[other], "decimal(12,2)", "DOUBLE", inferred_from="csv") == "error"
