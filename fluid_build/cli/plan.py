@@ -539,6 +539,11 @@ def run(args, logger: logging.Logger) -> int:
         from fluid_build.schema_registry.verify import attach_registry_checks
 
         plan = attach_registry_checks(plan, contract, provider=getattr(args, "provider", None))
+        # What the apply's state holds against the schema a Kafka topic's subject is about
+        # to get, under the subject's mode: from the state alone, no registry is read.
+        from fluid_build.cli import _plan_schema_compat
+
+        _plan_schema_compat.report(_plan_schema_compat.check(contract, args, logger))
         from fluid_build.iac.plan_packaging import apply_packaging_to_plan
 
         plan = apply_packaging_to_plan(plan, contract)

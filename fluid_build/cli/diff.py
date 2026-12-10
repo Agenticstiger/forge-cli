@@ -353,15 +353,24 @@ def run(args, logger: logging.Logger) -> int:
             binding_region = inferred_location.get("region")
         region_arg = getattr(args, "diff_region", None) or binding_region or _global_region(args)
 
-        provider = build_provider(provider_arg, project_arg, region_arg, logger)
+        # An IaC-only cloud (kafka, confluent) has no provider to plan with: its resources are
+        # what the state refresh below compares, and its schemas what the live pass reads.
+        provider = (
+            None
+            if _iac_only_cloud(provider_arg, logger)
+            else build_provider(provider_arg, project_arg, region_arg, logger)
+        )
 
         info(logger, "diff_planning", contract_kind=contract.get("kind", "unknown"))
         from fluid_build.iac.source import contract_source, source_contract_file
 
         # A planner that lists a build's local files reads them from the contract's
         # directory (iac/source.py).
-        with contract_source(source_contract_file(getattr(args, "contract", None))):
-            desired_actions = provider.plan(contract)
+        if provider is None:
+            desired_actions = []
+        else:
+            with contract_source(source_contract_file(getattr(args, "contract", None))):
+                desired_actions = provider.plan(contract)
 
         # Extract resource identifiers from desired state
         desired_resources = _extract_resource_ids(desired_actions)
@@ -586,6 +595,20 @@ def _load_last_applied(
         exposes=len(applied.get("exposes") or []),
     )
     return dict(applied)
+
+
+def _iac_only_cloud(name: Optional[str], logger: logging.Logger) -> bool:
+    """Whether ``name`` is a cloud with an OpenTofu plugin and no provider (``kafka``,
+    ``confluent``): ``fluid diff`` has no provider to plan with, and compares the state."""
+    if not name:
+        return False
+    from fluid_build import providers as registry
+    from fluid_build.iac import get_iac_plugin
+    from fluid_build.iac.provider_match import canonical_cloud
+
+    registry.discover_providers(logger)
+    cloud = canonical_cloud(str(name).strip().lower().replace("-", "_")) or ""
+    return bool(cloud) and cloud not in registry.PROVIDERS and get_iac_plugin(cloud) is not None
 
 
 def _compare_live(
