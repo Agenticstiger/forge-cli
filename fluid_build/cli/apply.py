@@ -2870,8 +2870,16 @@ _PATH_LIST_ENV_VARS = ("FLUID_DUCKDB_ALLOWED_DIRS", "KUBECONFIG", "SSL_CERT_DIR"
 #: project's own program where the operator meant the one in the folder they started in. A
 #: leading ``~`` is the operator's home, as the shells that start programs read it.
 _EXECUTABLE_PATH_ENV_VAR = "PATH"
+#: The other lists of folders that programs the run starts search, read like ``PATH``: a relative or
+#: empty entry (an empty one is the working directory) becomes absolute from where it was typed.
+_SEARCH_PATH_ENV_VARS = ("PYTHONPATH", "NODE_PATH", "CLASSPATH")
 #: Everything ``_project_directory`` makes absolute and puts back.
-_RESTORED_ENV_VARS = (*_PATH_ENV_VARS, *_PATH_LIST_ENV_VARS, _EXECUTABLE_PATH_ENV_VAR)
+_RESTORED_ENV_VARS = (
+    *_PATH_ENV_VARS,
+    *_PATH_LIST_ENV_VARS,
+    *_SEARCH_PATH_ENV_VARS,
+    _EXECUTABLE_PATH_ENV_VAR,
+)
 #: The namespace field that holds the folder ``fluid apply`` was started in (set by
 #: ``_project_directory``, not an option: read by name so a stage-field scan skips it).
 _INVOCATION_DIR = "_invocation_dir"
@@ -2912,11 +2920,11 @@ def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> N
                 _typed_path(previous, part) if part else part
                 for part in os.environ[var].split(os.pathsep)
             )
-    if os.environ.get(_EXECUTABLE_PATH_ENV_VAR):
-        os.environ[_EXECUTABLE_PATH_ENV_VAR] = os.pathsep.join(
-            _executable_dir(previous, part)
-            for part in os.environ[_EXECUTABLE_PATH_ENV_VAR].split(os.pathsep)
-        )
+    for var in (_EXECUTABLE_PATH_ENV_VAR, *_SEARCH_PATH_ENV_VARS):
+        if os.environ.get(var):
+            os.environ[var] = os.pathsep.join(
+                _executable_dir(previous, part) for part in os.environ[var].split(os.pathsep)
+            )
 
 
 def _restore_executable_path(saved_env: Dict[str, str], applied: Optional[str]) -> None:

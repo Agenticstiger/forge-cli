@@ -246,3 +246,32 @@ def test_an_empty_path_stays_empty(
     with _run(project):
         assert os.environ["PATH"] == ""
     assert os.environ["PATH"] == ""
+
+
+@pytest.mark.parametrize("name", ["PYTHONPATH", "NODE_PATH", "CLASSPATH"])
+def test_the_search_path_of_a_program_the_run_starts_keeps_the_folder_it_was_typed_in(
+    folders: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    project, here = folders
+    given = os.pathsep.join(["libs", "", "/srv/two", "../ops/libs"])
+    monkeypatch.setenv(name, given)
+    with _run(project):
+        parts = os.environ[name].split(os.pathsep)
+        assert parts == [
+            str(here / "libs"),
+            str(here),
+            "/srv/two",
+            os.path.abspath(str(here / ".." / "ops" / "libs")),
+        ]
+    assert os.environ[name] == given
+
+
+@pytest.mark.parametrize("name", ["PYTHONPATH", "NODE_PATH", "CLASSPATH"])
+def test_an_unset_search_path_stays_unset(
+    folders: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    project, _ = folders
+    monkeypatch.delenv(name, raising=False)
+    with _run(project):
+        assert name not in os.environ
+    assert name not in os.environ
