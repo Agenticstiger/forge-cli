@@ -106,6 +106,19 @@ def exact_number_type(dialect: str, scale: Optional[int]) -> str:
     return f"{name}(38, {scale})"
 
 
+def exact_number_cast(dialect: str, sql: str, scale: Optional[int]) -> str:
+    """``sql`` cast to the exact decimal of ``scale`` digits, or to the double when ``scale``
+    is ``None``. Every engine but BigQuery rounds a double to the scale in a ``CAST``; a bare
+    BIGNUMERIC cast there keeps the double's binary expansion (``0.29`` becomes
+    ``0.28999999999999998...``), so BigQuery rounds explicitly. ``ROUND`` there rounds half
+    away from zero, as BigQuery's other functions do."""
+    if scale is not None and dialect == "bigquery":
+        return (
+            f"ROUND(CAST({sql} AS {exact_number_type(dialect, scale)}), {min(max(scale, 0), 38)})"
+        )
+    return f"CAST({sql} AS {exact_number_type(dialect, scale)})"
+
+
 def number_literal(dialect: str, text: str) -> str:
     """An exact number literal: BigQuery reads ``1.15`` as FLOAT64, which turns NUMERIC
     arithmetic binary, so a fraction is ``BIGNUMERIC '1.15'`` there."""
@@ -306,23 +319,23 @@ class _Renderer:
         ]
         if not numbers:
             return [self.value(node) for node in nodes]
-        target = self.number_type(numbers)
+        scale = self.number_scale(numbers)
         return [
             (
-                f"CAST({self.value(node)} AS {target})"
+                exact_number_cast(self.dialect, self.value(node), scale)
                 if t is None or t.kind == NUMBER
                 else self.value(node)
             )
             for node, t in zip(nodes, types, strict=True)
         ]
 
-    def number_type(self, nodes: List[n.Node]) -> str:
-        """The exact type for the largest effective scale of ``nodes``, or the double when
-        one of them is unbounded (approximate in the engine either way)."""
+    def number_scale(self, nodes: List[n.Node]) -> Optional[int]:
+        """The largest effective scale of ``nodes``, or ``None`` (the double) when one of them
+        is unbounded (approximate in the engine either way)."""
         scales = [self.effective_scale(node) for node in nodes]
         if any(scale is None for scale in scales):
-            return exact_number_type(self.dialect, None)
-        return exact_number_type(self.dialect, max(scale or 0 for scale in scales))
+            return None
+        return max(scale or 0 for scale in scales)
 
     def effective_scale(self, node: n.Node) -> Optional[int]:
         """The most digits after the point a value of the number ``node`` can hold, or ``None``
@@ -391,10 +404,9 @@ class _Renderer:
             return f"(-{self.value(node.operand)})"
         if isinstance(node, n.Arith):
             if node.op == "/":
-                return (
-                    f"(CAST({self.value(node.left)} AS {self.exact_type(node.left)}) "
-                    f"/ NULLIF({self.value(node.right)}, 0))"
-                )
+                scale = self.exact_scale(node.left)
+                dividend = exact_number_cast(self.dialect, self.value(node.left), scale)
+                return f"({dividend} / NULLIF({self.value(node.right)}, 0))"
             return f"({self.value(node.left)} {node.op} {self.value(node.right)})"
         if isinstance(node, n.Case):
             values = [then for _when, then in node.whens]
@@ -424,23 +436,24 @@ class _Renderer:
         own = self.types.get(id(node))
         if own is None or own.kind != NUMBER:
             return [self.value(value) for value in values]
-        target = self.number_type([node])
-        return [f"CAST({self.value(value)} AS {target})" for value in values]
+        scale = self.number_scale([node])
+        return [exact_number_cast(self.dialect, self.value(value), scale) for value in values]
 
-    def exact_type(self, node: n.Node) -> str:
-        """The engine's exact type for a dividend: a decimal of its scale, or the double
-        when its scale is unbounded (it is a float or a quotient already). An engine's
-        quotient scale depends on its dividend's, so the dividend keeps up to 18 places of
-        its static scale even where its value holds fewer (20 integer digits remain)."""
+    def exact_scale(self, node: n.Node) -> Optional[int]:
+        """The scale of the engine's exact type for a dividend: a decimal of its scale, or
+        ``None`` (the double) when its scale is unbounded (it is a float or a quotient
+        already). An engine's quotient scale depends on its dividend's, so the dividend keeps
+        up to 18 places of its static scale even where its value holds fewer (20 integer
+        digits remain)."""
         sql_type = self.types.get(id(node))
         held = self.effective_scale(node)
         if sql_type is None or sql_type.kind != NUMBER or held is None:
-            return exact_number_type(self.dialect, None)
+            return None
         assert sql_type.scale is not None  # held is not None, so the static scale is bounded
         scale = max(held, min(sql_type.scale, 18))
         if self.dialect == "athena":
             scale = max(scale, 18)  # Trino divides at the larger operand scale
-        return exact_number_type(self.dialect, scale)
+        return scale
 
     def round(self, node: n.Round) -> str:
         value = self.value(node.arg)

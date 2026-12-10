@@ -265,7 +265,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compatibility mode, so a glob in contract SQL or in a declared S3 location is still refused on
   1.5.x. An upstream prefix with no object under it is refused before the SQL runs, on every DuckDB.
 - `fluid test` judges numeric invariants on BigQuery: the exact-number cast no longer carries a type
-  parameter, which BigQuery refuses.
+  parameter, which BigQuery refuses, and a floating-point value is rounded to the scale first, as the
+  other engines cast it.
 
 ### Changed
 

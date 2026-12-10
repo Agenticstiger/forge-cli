@@ -844,10 +844,60 @@ def test_no_bigquery_cast_carries_a_type_parameter() -> None:
         assert rule.status == EXECUTABLE, (rule_id, rule.reason)
         sql = "\n".join((rule.counts(table), rule.measure(table)))
         assert not parameterized.search(sql), (rule_id, sql)
-        assert "AS BIGNUMERIC)" in sql, (rule_id, sql)
+        assert "ROUND(CAST(" in sql and not re.search(r"AS BIGNUMERIC\)(?!, \d+\))", sql), (
+            rule_id,
+            sql,
+        )
 
 
 def test_a_percent_share_stays_in_the_double_on_bigquery() -> None:
     rule = {r.id: r for r in compile_rules(_billing(), dialect="bigquery")}["due_after_issue"]
     sql = rule.measure(lambda e: fs.sql_name("bigquery", e))
     assert "AS FLOAT64)" in sql and "BIGNUMERIC" not in sql, sql
+
+
+def _aggregate_comparison(dialect: str, rule_id: str) -> str:
+    rules = {r.id: r for r in compile_rules(_bigquery_numeric_contract(), dialect=dialect)}
+    sql = rules[rule_id].counts(lambda e: fs.sql_name(dialect, e))
+    start = sql.index("(NOT (") + len("(NOT (")
+    return sql[start : sql.index(" THEN 1 END)")]
+
+
+def test_an_aggregate_comparison_rounds_both_sides_on_bigquery() -> None:
+    """BigQuery's bare BIGNUMERIC cast keeps a double's binary expansion, so both sides are
+    rounded to the comparison's scale (its ROUND rounds half away from zero, as DuckDB's cast
+    to DECIMAL does)."""
+    assert _aggregate_comparison("bigquery", "counted") == (
+        "ROUND(CAST(`t`.`line_count` AS BIGNUMERIC), 0) IS NOT DISTINCT FROM "
+        "ROUND(CAST(COALESCE(`s`.`fluid_summary`, 0) AS BIGNUMERIC), 0)))"
+    )
+    assert _aggregate_comparison("bigquery", "summed") == (
+        "ROUND(CAST(`t`.`sum_total` AS BIGNUMERIC), 2) IS NOT DISTINCT FROM "
+        "ROUND(CAST(`s`.`fluid_summary` AS BIGNUMERIC), 2)))"
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "name"),
+    [
+        ("duckdb", "DECIMAL"),
+        ("snowflake", "NUMBER"),
+        ("databricks", "DECIMAL"),
+        ("postgres", "NUMERIC"),
+        ("athena", "DECIMAL"),
+    ],
+)
+def test_an_aggregate_comparison_casts_as_before_on_the_other_engines(
+    dialect: str, name: str
+) -> None:
+    q = lambda c: fs.sql_name(dialect, c)  # noqa: E731
+    counted = (
+        f"CAST({q('t')}.{q('line_count')} AS {name}(38, 0)) IS NOT DISTINCT FROM "
+        f"CAST(COALESCE({q('s')}.{q('fluid_summary')}, 0) AS {name}(38, 0))))"
+    )
+    summed = (
+        f"CAST({q('t')}.{q('sum_total')} AS {name}(38, 2)) IS NOT DISTINCT FROM "
+        f"CAST({q('s')}.{q('fluid_summary')} AS {name}(38, 2))))"
+    )
+    assert _aggregate_comparison(dialect, "counted") == counted
+    assert _aggregate_comparison(dialect, "summed") == summed
