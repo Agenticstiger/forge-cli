@@ -2844,9 +2844,34 @@ _PATH_ENV_VARS = (
     "FLUID_VAULT_JWT_FILE",
     "FLUID_RUN_SECRETS_FILE",
     "FLUID_AUDIT_ROOT",
+    # What ``tofu`` and the clients and SDKs the runners start read: its provider cache, the cloud
+    # CLIs' and Docker's configuration folders, the CA bundles of the HTTP, Node and git clients,
+    # and the PostgreSQL client's password and service files. ``TF_DATA_DIR`` is left as typed: a
+    # relative one is OpenTofu's to resolve from the folder of each stack it runs in.
+    "TF_PLUGIN_CACHE_DIR",
+    "CLOUDSDK_CONFIG",
+    "DOCKER_CONFIG",
+    "AZURE_CONFIG_DIR",
+    "AZURE_FEDERATED_TOKEN_FILE",
+    "KUBE_CONFIG_PATH",
+    "CURL_CA_BUNDLE",
+    "AWS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "NETRC",
+    "PGPASSFILE",
+    "PGSERVICEFILE",
 )
 #: The same, a list separated by ``os.pathsep``.
-_PATH_LIST_ENV_VARS = ("FLUID_DUCKDB_ALLOWED_DIRS",)
+_PATH_LIST_ENV_VARS = ("FLUID_DUCKDB_ALLOWED_DIRS", "KUBECONFIG", "SSL_CERT_DIR")
+#: ``PATH``, whose relative and empty entries (an empty one is the working directory) are made
+#: absolute too: after the run moves into the contract's folder they would otherwise find the
+#: project's own program where the operator meant the one in the folder they started in. A
+#: leading ``~`` is the operator's home, as the shells that start programs read it.
+_EXECUTABLE_PATH_ENV_VAR = "PATH"
+#: Everything ``_project_directory`` makes absolute and puts back.
+_RESTORED_ENV_VARS = (*_PATH_ENV_VARS, *_PATH_LIST_ENV_VARS, _EXECUTABLE_PATH_ENV_VAR)
 #: The namespace field that holds the folder ``fluid apply`` was started in (set by
 #: ``_project_directory``, not an option: read by name so a stage-field scan skips it).
 _INVOCATION_DIR = "_invocation_dir"
@@ -2856,6 +2881,13 @@ def _typed_path(previous: str, value: str) -> str:
     """``value`` as an absolute path from the folder it was typed in (``~`` is the operator's home,
     as every reader of these variables expands it)."""
     return os.path.abspath(os.path.join(previous, os.path.expanduser(value)))
+
+
+def _executable_dir(previous: str, part: str) -> str:
+    """A ``PATH`` entry as an absolute directory from ``previous`` (``~`` is the operator's home)."""
+    if part.startswith("~"):
+        part = os.path.expanduser(part)
+    return part if os.path.isabs(part) else os.path.abspath(os.path.join(previous, part))
 
 
 def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> None:
@@ -2880,16 +2912,48 @@ def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> N
                 _typed_path(previous, part) if part else part
                 for part in os.environ[var].split(os.pathsep)
             )
+    if os.environ.get(_EXECUTABLE_PATH_ENV_VAR):
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = os.pathsep.join(
+            _executable_dir(previous, part)
+            for part in os.environ[_EXECUTABLE_PATH_ENV_VAR].split(os.pathsep)
+        )
+
+
+def _restore_executable_path(saved_env: Dict[str, str], applied: Optional[str]) -> None:
+    """Put ``PATH`` back, keeping what the run added in front of it.
+
+    The run may put a directory first (``ensure_opentofu`` does, for the ``tofu`` it installed),
+    and a later stage of the same process still needs it: that front part stays, and the part this
+    function made absolute (``applied``) goes back to what the operator typed, and so does what the
+    run added after it. A ``PATH`` the run replaced outright, or set when there was none, is the
+    run's own and stays.
+    """
+    if _EXECUTABLE_PATH_ENV_VAR not in saved_env:
+        return  # unset before the run: nothing of ours to take out, and the run's own stays
+    current = os.environ.get(_EXECUTABLE_PATH_ENV_VAR)
+    typed = saved_env[_EXECUTABLE_PATH_ENV_VAR]
+    if current == applied:
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = typed
+    elif current and applied and current.endswith(applied):
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = current[: -len(applied)] + typed
+    elif current and applied and current.startswith(applied):
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = typed + current[len(applied) :]
 
 
 def _restore_state(
-    args: Any, kept: Dict[str, Any], saved_env: Dict[str, str], previous: str
+    args: Any,
+    kept: Dict[str, Any],
+    saved_env: Dict[str, str],
+    previous: str,
+    applied_path: Optional[str] = None,
 ) -> None:
     """Put the environment, the working directory and the arguments back as they were."""
     # The environment first: it cannot fail, and a restore that raises further down must not
     # leave the absolute paths in the process.
-    for var in (*_PATH_ENV_VARS, *_PATH_LIST_ENV_VARS):
-        if var in saved_env:
+    for var in _RESTORED_ENV_VARS:
+        if var == _EXECUTABLE_PATH_ENV_VAR:
+            _restore_executable_path(saved_env, applied_path)
+        elif var in saved_env:
             os.environ[var] = saved_env[var]
         else:
             os.environ.pop(var, None)
@@ -2938,10 +3002,9 @@ def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
         yield
         return
     kept = dict(vars(args))
-    saved_env = {
-        var: os.environ[var] for var in (*_PATH_ENV_VARS, *_PATH_LIST_ENV_VARS) if var in os.environ
-    }
+    saved_env = {var: os.environ[var] for var in _RESTORED_ENV_VARS if var in os.environ}
     previous = os.getcwd()
+    applied_path: Optional[str] = None
     try:
         os.chdir(directory)
     except OSError as exc:
@@ -2952,12 +3015,13 @@ def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
         return
     try:
         _absolutise_typed_paths(args, kept, previous)
+        applied_path = os.environ.get(_EXECUTABLE_PATH_ENV_VAR)
         args.contract = name
         setattr(args, _INVOCATION_DIR, previous)
         logger.info("apply: running in %s (the contract's directory)", directory)
         yield
     finally:
-        _restore_state(args, kept, saved_env, previous)
+        _restore_state(args, kept, saved_env, previous, applied_path)
 
 
 @_traced_stage("apply")
