@@ -754,9 +754,8 @@ def _warn_short_environ_value(name: str) -> None:
     _warn_once(
         f"short-environ:{name.upper()}",
         "%s holds a value shorter than %d characters: it is not masked in printed output or in "
-        "--out and --report files, and where forge masks it (log records, what it stores) a value "
-        "that is also a plain word may stay. Use a longer credential for anything but a local "
-        "emulator.",
+        "--out and --report files (log records and what forge stores still mask it). Use a longer "
+        "credential for anything but a local emulator.",
         name,
         _MIN_REGISTERED_SECRET_LEN,
     )

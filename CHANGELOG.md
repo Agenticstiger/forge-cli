@@ -54,9 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `FLUID_PII_*` variable (they are the operator's masking and distortion secrets, whatever their
   last word): the placeholder stays as written, with the existing warning. The copies of the stage
   and verify reports that a release or a receipt keeps are masked at any length, so they can differ
-  from the files under `runtime/`. A contract written by `fluid import` or `fluid init --discover` follows
-  the same rule (with `PGPASSWORD=dev`, a common local default, every `dev` of an environment name
-  and every `device_id` no longer reads `***REDACTED***`); a password inside a URI is masked by
+  from the files under `runtime/`. A contract written by `fluid import` follows the same rule (with
+  `PGPASSWORD=dev`, a common local default, every `dev` of an environment name and every `device_id`
+  no longer reads `***REDACTED***`), and so do the location and driver-error text `fluid init
+  --discover` prints (its contracts never held masked text); a password inside a URI is masked by
   position at any length. What forge keeps on its own (run records, `outcome["error"]`, receipts, the
   validation history, log records, the rows of a results table, the preview panel's transcript, the
   apply hook, the LLM error text, the Iceberg sink validation and the auth log lines) still masks a
