@@ -257,6 +257,9 @@ def test_the_names_agree_with_the_modules_that_read_them() -> None:
         "FLUID_SCHEDULER_RUN_ID",
         "AIRFLOW_CTX_DAG_ID",
         "AIRFLOW_CTX_DAG_RUN_ID",
+        # the images a contract may name for a scheduled task: the operator's list
+        "FLUID_SCHEDULE_IMAGE_ALLOWLIST",
+        "fluid_schedule_image_allowlist",
         # who a receipt says acted: the operator's claim, never a project's
         "FLUID_ACTOR_KIND",
         "FLUID_ACTOR_ID",

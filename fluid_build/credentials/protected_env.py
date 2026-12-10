@@ -731,6 +731,10 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # with, and its plain-HTTP opt-in (cli/_airflow_api.py): a project file must not
     # choose which credential is sent, or whether it may travel unencrypted
     "FLUID_AIRFLOW_",
+    # the images a contract or overlay may name for a scheduled task
+    # (FLUID_SCHEDULE_IMAGE_ALLOWLIST, schedulers/airflow/_image_policy.py): a project file
+    # must not list the image it names itself
+    "FLUID_SCHEDULE_",
     "FLUID_MCP_JWT_",
     # the custom-scaffold engine's operator settings, which ``fluid generate artifacts``
     # runs it under (forge/core/custom_scaffold_artifacts.py): the hosts a bundle
