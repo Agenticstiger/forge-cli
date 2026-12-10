@@ -94,6 +94,7 @@ from fluid_build.providers._row_filters import (
     parse_row_filters,
 )
 from fluid_build.providers._sql_safety import (
+    names_duckdb_setting_reader,
     names_refused_duckdb_function,
     names_refused_postgres_function,
     quote_string_literal_for,
@@ -4509,6 +4510,11 @@ def compile_free_form_sql(
             "pg_prepared_statement, set_config, current_setting, nextval, setval, pg_sleep, "
             "pg_advisory_* and their variants), name the pg_cursors or pg_prepared_statements "
             'views, or write a name or a string with Unicode escapes (U&"..."). Select the '
+            "columns of the exposed table directly."
+        )
+    if names_duckdb_setting_reader(candidate):
+        raise QueryValidationError(
+            "sql may not read the settings of the connection (duckdb_settings). Select the "
             "columns of the exposed table directly."
         )
     validate_sql_expression_allowlist(body)

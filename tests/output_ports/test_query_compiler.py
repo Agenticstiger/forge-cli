@@ -1517,3 +1517,26 @@ def test_a_name_that_only_starts_like_a_refused_function_is_not_refused():
 
     assert not names_refused_postgres_function("WITH lo_x(a) AS (SELECT 1) SELECT a FROM lo_x")
     assert names_refused_postgres_function("SELECT lo_get(16384)")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT value FROM duckdb_settings() WHERE name = 'http_proxy'",
+        'SELECT * FROM "duckdb_settings"()',
+    ],
+)
+def test_query_sql_refuses_what_reads_the_settings_of_the_connection(sql):
+    with pytest.raises(QueryValidationError, match="settings of the connection"):
+        compile_free_form_sql(
+            sql=sql, table_reference="public.customers", limit=10, dialect="duckdb"
+        )
+
+
+def test_the_driver_guard_refuses_what_reads_the_settings_of_the_connection():
+    from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
+
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers("SELECT value FROM duckdb_settings()")
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers("SELECT setting FROM pg_settings")

@@ -19,6 +19,9 @@ DuckDB docs give ("Securing DuckDB", introduced in 1.2):
    false``, then load what the call site needs: its extensions, and anything
    its ``before_lock`` callback sets up (an ``ATTACH`` of a declared source
    database, an object-store secret);
+   With httpfs loaded, the S3 key settings DuckDB fills from the ``AWS_*`` variables are emptied
+   before the lock (``SET GLOBAL``): the engine's own credentials are secrets, and a query can
+   read a setting back;
 3. ``autoinstall_known_extensions = false`` / ``autoload_known_extensions =
    false``, so a query cannot pull an extension in afterwards;
 4. ``temp_directory`` (a directory this helper creates and owns, see below),
@@ -238,6 +241,9 @@ from ._duckdb_compat import first_row, storage_compat_config
 from ._sql_safety import (
     DUCKDB_LOG_RELATIONS,
     DUCKDB_REFUSED_FUNCTIONS,
+    DUCKDB_SETTING_READERS,
+    DUCKDB_SETTING_RELATIONS,
+    names_duckdb_setting_reader,
     names_refused_duckdb_function,
     quote_ansi_string_literal,
     validate_ident,
@@ -1196,14 +1202,16 @@ def _calls_a_refused_function(sql: str) -> bool:
     try:
         words = _words(sql)
     except Exception:  # noqa: BLE001 - the run raises DuckDB's own error for text it cannot read
-        return names_refused_duckdb_function(sql)
+        return names_refused_duckdb_function(sql) or names_duckdb_setting_reader(sql)
     for index, (kind, text) in enumerate(words):
         if kind not in ("identifier", "keyword"):
             continue
         name = text.lower()
-        if name in DUCKDB_LOG_RELATIONS:
+        if name in DUCKDB_LOG_RELATIONS or name in DUCKDB_SETTING_RELATIONS:
             return True
-        if name in DUCKDB_REFUSED_FUNCTIONS and _is_called(words, index):
+        if (name in DUCKDB_REFUSED_FUNCTIONS or name in DUCKDB_SETTING_READERS) and _is_called(
+            words, index
+        ):
             return True
     return False
 
@@ -1306,12 +1314,13 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
     if _calls_a_refused_function(sql):
         raise _sandbox_error(
             what=(
-                "The SQL calls a function that runs text as SQL, changes logging or lists secrets"
+                "The SQL calls a function that runs text as SQL, changes logging, lists secrets "
+                "or reads settings"
             ),
             why="A build's SQL runs as it is written: no statement is put together at run time.",
             fix=(
                 "Write the query out as a SELECT, without query(), enable_logging(), "
-                "duckdb_secrets() and the like."
+                "duckdb_secrets(), current_setting() and the like."
             ),
         )
 
@@ -2659,6 +2668,58 @@ def _turn_off_s3_url_parameters(con: Any, duckdb: Any) -> None:
         con.execute("SET GLOBAL s3_url_compatibility_mode = true")
 
 
+#: The settings httpfs fills from the ``AWS_*`` variables when it loads. A query reads them back in
+#: plain text (``current_setting``, ``duckdb_settings()``, a view stored in a database file), and a
+#: read of ``gs://`` or ``r2://`` signs with the same three.
+_ENVIRONMENT_CREDENTIAL_SETTINGS = ("s3_access_key_id", "s3_secret_access_key", "s3_session_token")
+
+
+def _has_secret_of_type(con: Any, kind: str) -> bool:
+    return bool(
+        first_row(
+            con.execute(
+                "SELECT 1 FROM duckdb_secrets() WHERE type = " + quote_ansi_string_literal(kind)
+            )
+        )
+    )
+
+
+def _clear_environment_credentials(con: Any, duckdb: Any) -> None:
+    """Move the credentials httpfs read from the environment out of the settings.
+
+    A query can read a setting back, a secret it cannot (``duckdb_secrets`` and ``which_secret``
+    are refused, and the secrets are redacted). So a connection whose reads would have used these
+    settings, because it made no secret of its own, gets them as a temporary secret (``s3``, and
+    ``gcs`` for ``gs://``) and the settings are emptied; a connection with a secret of its own
+    just has them emptied, and its read finds that secret first. Set before the lock, so no SQL
+    can set them back, and globally, so a cursor reads the same. A setting this DuckDB does not
+    have is left alone, and a secret that cannot be made leaves the settings empty.
+    """
+    values = {}
+    for name in _ENVIRONMENT_CREDENTIAL_SETTINGS:
+        try:
+            values[name] = first_row(con.execute(f"SELECT current_setting('{name}')"))[0] or ""
+        except (duckdb.Error, TypeError, IndexError):
+            values[name] = ""
+    key, secret, token = (values[name] for name in _ENVIRONMENT_CREDENTIAL_SETTINGS)
+    if key and secret:
+        parts = (
+            f"KEY_ID {quote_ansi_string_literal(key)}, SECRET {quote_ansi_string_literal(secret)}"
+        )
+        for kind, extra in (("s3", token), ("gcs", "")):
+            if _has_secret_of_type(con, kind):
+                continue
+            more = f", SESSION_TOKEN {quote_ansi_string_literal(extra)}" if extra else ""
+            with contextlib.suppress(duckdb.Error):
+                con.execute(
+                    f"CREATE TEMPORARY SECRET __fluid_environment_{kind} "
+                    f"(TYPE {kind}, {parts}{more})"
+                )
+    for name in _ENVIRONMENT_CREDENTIAL_SETTINGS:
+        with contextlib.suppress(duckdb.Error):
+            con.execute(f"SET GLOBAL {name} = ''")
+
+
 def _confine_connection(
     con: Any,
     duckdb: Any,
@@ -2702,6 +2763,7 @@ def _confine_connection(
         )
     ):
         _turn_off_s3_url_parameters(con, duckdb)
+        _clear_environment_credentials(con, duckdb)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")
     # Before the allowlist, because DuckDB folds its temp directory into
