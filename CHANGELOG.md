@@ -351,6 +351,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     addressing, such as Alibaba OSS, cannot be read through a contract-declared endpoint for now:
     use path style where the store supports it. `url_style` is read in any letter case and passed to
     DuckDB in lower case.
+- An `http(s)` location and `AWS_ENDPOINT_URL[_S3]` are read as written when the host is checked: a host
+  with a `%` escape, a backslash, a control character, a space or non-ASCII text, or no host at all, is refused, and `host.`
+  is checked as `host`. A host written as plain ASCII, including `localhost`, a private address and a
+  compose service name, is unchanged.
 
 ### Security
 

@@ -125,9 +125,33 @@ def _hostname(url: str) -> str:
         return ""
 
 
+#: What an http(s) authority may not hold: a resolver and DuckDB's HTTP client read ``%xx``,
+#: a backslash and non-ASCII text out of a host in ways ``urlparse`` does not, so the host that
+#: is checked could differ from the host that is called.
+_AUTHORITY_REFUSED = re.compile(r"[%\\\x00-\x20\x7f]|[^\x00-\x7f]")
+
+
+def _refuse_odd_authority(url: str, what: str) -> None:
+    """Refuse an http(s) URL whose authority holds ``%``, a backslash, a control character,
+    a space or non-ASCII text, before its host is read."""
+    rest = url.split("://", 1)[1] if "://" in url else url
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    # No host in it (``http:///host/x``): a client reads the next path segment as the host.
+    host_part = authority.rsplit("@", 1)[-1]
+    if _AUTHORITY_REFUSED.search(authority) or host_part == "" or host_part.startswith(":"):
+        raise ObjectStoreNotAllowedError(
+            what=f"{what} is not written as a plain host",
+            why="A % escape, a backslash, a space or non-ASCII text in the host is read one way "
+            "by the check and another by the HTTP client.",
+            fix="Write the host as plain ASCII, such as minio.internal:9000.",
+            doc=doc_url(),
+        )
+
+
 def _refuse_metadata_host(host: str, what: str) -> None:
     from fluid_build._net import _hostname_is_link_local
 
+    host = host.rstrip(".")  # ``host.`` is the same host to an HTTP client
     try:
         link_local = bool(host) and _hostname_is_link_local(host.strip("[]"))
     except (UnicodeError, ValueError):
@@ -152,6 +176,7 @@ def _refuse_metadata_endpoints() -> None:
     for var in _ENDPOINT_ENV_VARS:
         raw = os.environ.get(var, "").strip()
         if raw:
+            _refuse_odd_authority(raw, f"the endpoint {var}")
             _refuse_metadata_host(_hostname(raw), f"the endpoint {var} names the host")
 
 
@@ -226,6 +251,7 @@ def check_object_store_location(location: Optional[str]) -> None:
     bucket = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
     _refuse_metadata_endpoints()
     if scheme in ("http", "https"):
+        _refuse_odd_authority(location, "the location")
         _refuse_metadata_host(_hostname(location), "the location's host")
     if scheme not in _OBJECT_STORE_SCHEMES:
         return
