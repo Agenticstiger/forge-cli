@@ -167,6 +167,22 @@ def test_a_statement_kind_the_enum_does_not_know_is_refused(work):
     assert _refused(work, "UPDATE EXTENSIONS").fix
 
 
+@pytest.mark.skipif(
+    duckdb_version(duckdb) < (2, 0, 0), reason="a backtick-quoted name parses on DuckDB 2 only"
+)
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM `query`('SELECT 1')",
+        "SELECT * FROM main.`query`('SELECT 1')",
+        "SELECT * FROM `duckdb_logs`",
+        "SELECT * FROM `enable_logging` (storage = 'file')",
+    ],
+)
+def test_a_backtick_quoted_refused_name_is_refused(work, sql):
+    assert _refused(work, sql).fix
+
+
 def test_a_statement_that_does_not_parse_is_left_to_the_parser(work):
     con = _connect(work)
     try:

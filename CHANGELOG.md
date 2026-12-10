@@ -28,16 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
     `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
     `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
-    with a copy of what it leads to, or run the contract from a narrower folder. A listing stops at
-    250,000 entries; the operator can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a
-    project's `.env` cannot set. A clean check stands for 15 seconds for the same folders. A link
-    another process creates after the check is not looked for.
+    with a copy of what it leads to, or run the contract from a narrower folder. A check reads at most
+    250,000 directory entries in all (the folders it walks and the folders above them); the operator
+    can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
+    and going over it refuses the connection. A clean check stands for 15 seconds for the same
+    folders. A link another process creates after the check is not looked for, and a link outside
+    the folders the check lists is not followed.
 
 - **A build's SQL holds only the statements it needs.** The SQL of a local build, of a contract test
   and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
   `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
   either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
-  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
+  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` (a
+  `PRAGMA` that only reads is a query and runs) and
   every other kind are refused with the fix, as is a call to `query()` or `enable_logging()`,
   whether or not the build writes a masked expose.
   Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
@@ -46,10 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     files with `read_csv` or `read_parquet` in a `SELECT`, or `INSERT INTO t SELECT * FROM
     read_csv(...)`, and declare an extra output as another expose.
 
-- **A declared path that goes up from a link is refused.** A contract path such as
-  `alias/../b.csv`, where `alias` is a link, names one place from the folder the link sits in and
-  another from where it leads. It is now refused with the fix, on every DuckDB version, before any
-  connection opens.
+- **A declared path that goes up from a link is refused.** A contract path that goes up from a
+  folder link, such as `alias/../b.csv` where `alias` is a link, is now refused with the fix, on
+  every DuckDB version, before any connection opens.
   - **Upgrade note.** Declare the place the link leads to (`data/b.csv`).
 
 ### Changed
@@ -59,8 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
   1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported.
   - **Upgrade note.** This reverses the 0.47.0 pin below 2.0: forge and a package that needs
-    DuckDB 2.x in the same environment, such as `flux-sim-engine` with its `sql` or `calibrate`
-    extra, share one environment again. A database file written on 2.x by default storage settings
+    DuckDB 2.x in the same environment, such as the simulator's `sql` or `calibrate` extra, share
+    one environment again. A database file written on 2.x by default storage settings
     does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
 
 ## [0.47.0] — 2026-12-09

@@ -950,8 +950,7 @@ def test_a_declared_path_is_confined_where_it_opens(tmp_path, declared):
 
 @pytest.mark.parametrize("declared", ["alias/../b.csv", "alias/sub/../../b.csv", "alias/../*.csv"])
 def test_a_declared_path_that_goes_up_from_a_link_is_refused_with_the_fix(tmp_path, declared):
-    """One rule on every DuckDB version: a ``..`` after a link names one place from the
-    folder the link sits in and another from where it leads, so it is refused."""
+    """One rule on every DuckDB version: a declared path that goes up from a link is refused."""
     root = tmp_path / "ws"
     (root / "data" / "sub").mkdir(parents=True)
     (root / "data" / "b.csv").write_text("a\n1\n", encoding="utf-8")

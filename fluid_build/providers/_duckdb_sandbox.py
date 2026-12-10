@@ -48,14 +48,15 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
 * DuckDB 1.5 and 2.x are supported (``duckdb>=1.5.0,<3``). A path a contract declares is
   confined here as it is opened too (:func:`_confine_as_opened`).
 * A folder the connection may use is checked for links before the connection opens
-  (:func:`_refuse_escaping_links`). Each folder granted whole, and the directory of each
-  single file granted, is listed without following links; the connection is refused when a link inside leads to a directory outside every
+  (:func:`_refuse_escaping_links`). Each folder granted whole is listed without following
+  links (and the directory of each single file granted, when the contract's SQL is about to
+  run, in :func:`confine_connection_sql`); the connection is refused when a link inside leads to a directory outside every
   allowed folder, leads to a directory higher up than the link itself (a link must lead at
   least as many names down as it sits below its folder), or leads to nothing it can name.
   The folders above each allowed folder are listed too, and a link among their entries that
   leads outside to a place holding a path like the allowed folder's own is refused. A link
-  to a file is not refused: a read or write of a file outside the allowed folders is
-  refused whatever links lead to it. A folder that can be entered but not listed is
+  to a file is not refused, and a link outside the folders the check lists is not
+  followed. A folder that can be entered but not listed is
   refused. The listing reads directory entries only, never a file, and stops at
   :data:`LINK_WALK_MAX_ENTRIES_ENV` entries (:data:`LINK_WALK_DEFAULT_MAX_ENTRIES` by
   default). Contract SQL cannot create a
@@ -580,8 +581,8 @@ def _refuse_dot_dot_after_link(written: str, declared: str) -> None:
     """Raise when ``written`` goes up with ``..`` from a link.
 
     Read name by name, the way the text is written: a ``..`` that follows a name that is a
-    link (or a junction) names one place from the link's own folder and another from where the
-    link leads, on every DuckDB version. The refusal names the path as declared.
+    link (or a junction) is refused, on every DuckDB version. The refusal names the path as
+    declared.
     """
     here = ""
     for part in Path(written).parts:
@@ -589,8 +590,7 @@ def _refuse_dot_dot_after_link(written: str, declared: str) -> None:
             if os.path.islink(here) or _is_junction_path(here):
                 raise _sandbox_error(
                     what=f"The contract declares {declared!r}, which goes up with '..' from a link",
-                    why="A path that goes up from a link names one place from the folder the "
-                    "link sits in and another from the place it leads to.",
+                    why="A contract path may not go up from a link.",
                     fix="Declare the place the link leads to, without '..' after it.",
                 )
             here = os.path.dirname(here)
@@ -1115,9 +1115,9 @@ def _word(kind: str, text: str) -> Tuple[str, str]:
     """One token as ``(kind, text)``: a name without its quotes, an operator by its first
     character."""
     if kind in ("identifier", "keyword"):
-        quoted = re.match(r'"((?:[^"]|"")*)"', text)
+        quoted = re.match(r'"((?:[^"]|"")*)"', text) or re.match(r"`((?:[^`]|``)*)`", text)
         if quoted:
-            return "identifier", quoted.group(1).replace('""', '"')
+            return "identifier", quoted.group(1).replace('""', '"').replace("``", "`")
         word = re.match(r"[\w$]*", text)
         return kind, word.group(0) if word else ""
     return ("operator", text[:1]) if kind == "operator" else (kind, text)
@@ -2180,6 +2180,14 @@ def _entries(
     return found
 
 
+def _is_plain_dir(entry: "os.DirEntry[str]") -> bool:
+    """Whether ``entry`` is a directory that is not a link; one that cannot be told is not."""
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
 def _walk_folder(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> None:
     """Refuse the first link under ``folder`` that :func:`_link_kind` objects to."""
     pending = [(folder, 0)]
@@ -2190,7 +2198,7 @@ def _walk_folder(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> 
                 kind = _link_kind(entry.path, depth + 1, folders)
                 if kind is not None:
                     raise _link_refusal(kind, folder, os.path.relpath(entry.path, folder))
-            elif entry.is_dir(follow_symlinks=False):
+            elif _is_plain_dir(entry):
                 pending.append((entry.path, depth + 1))
 
 
