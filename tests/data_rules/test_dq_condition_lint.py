@@ -263,6 +263,12 @@ def test_a_column_with_a_name_that_is_not_a_plain_identifier_is_refused() -> Non
     _expect(contract, f"{OVERLAP_AT}/group/by/0", "not a plain identifier")
 
 
+def test_a_floating_point_by_column_is_refused() -> None:
+    contract = library()
+    _group(contract)["by"] = ["ratio"]
+    _expect(contract, f"{OVERLAP_AT}/group/by/0", "floating-point")
+
+
 def test_a_string_orderby_column_is_refused() -> None:
     contract = library()
     _group(contract)["orderBy"] = ["status"]
@@ -318,7 +324,7 @@ def test_a_number_date_or_timestamp_orderby_column_is_accepted(column: str) -> N
 
 def test_more_than_the_caps_is_refused() -> None:
     contract = library()
-    names = ["booking_id", "room_id", "status", "refund_class", "day", "fee", "ratio"]
+    names = ["booking_id", "room_id", "status", "refund_class", "day", "fee", "attendee_ok"]
     _group(contract)["by"] = names
     found = _errors(contract)
     assert [f.pointer for f in found] == [f"{OVERLAP_AT}/group/by"]

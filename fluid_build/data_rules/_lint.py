@@ -519,6 +519,15 @@ class _Lint:
                 continue
             if not self.plain_identifier(name, here, point):
                 continue
+            if not ordered and column.type.is_float:
+                self.error(
+                    here,
+                    point,
+                    f"{cond.shown(name)} is a floating-point column: rows are not grouped by an inexact "
+                    "number, which engines do not partition alike",
+                    "group by a decimal, integer, string, date or timestamp column",
+                )
+                continue
             if ordered and column.type.is_float:
                 self.error(
                     here,
