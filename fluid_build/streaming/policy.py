@@ -71,6 +71,12 @@ NAMESPACE_ALLOWLIST_ENV = "FLUID_FLINK_NAMESPACE_ALLOWLIST"
 IMAGE_ALLOWLIST_ENV = "FLUID_FLINK_IMAGE_ALLOWLIST"
 SERVICE_ACCOUNT_ALLOWLIST_ENV = "FLUID_FLINK_SERVICE_ACCOUNT_ALLOWLIST"
 SECRET_ALLOWLIST_ENV = "FLUID_FLINK_SECRET_ALLOWLIST"  # pragma: allowlist secret - a name
+GATEWAY_ALLOWLIST_ENV = "FLUID_FLINK_GATEWAY_ALLOWLIST"
+#: The topics a build's dead letters may be written to, as ``kafka-write:<host:port>/<topic>``
+#: for each broker the build lists (the entry the Spark runner's list takes for the same
+#: write). A contract names the topic, and the job's credentials may write any topic of the
+#: cluster it reads, so which one takes failing rows is the operator's call.
+TARGET_ALLOWLIST_ENV = "FLUID_FLINK_TARGET_ALLOWLIST"
 
 _OPERATOR_ONLY = (
     "in the OPERATOR environment (a shell or CI variable, not a project .env, which "
@@ -456,6 +462,46 @@ def refuse_unless_source_hosts_allowed(
         refuse_unless_catalog_host_allowed(registry, role="Schema Registry", environ=environ)
 
 
+def refuse_unless_dead_letter_allowed(
+    cfg: Mapping[str, Any], topic: Optional[str], environ: Optional[Mapping[str, str]] = None
+) -> None:
+    """Raise unless the operator lists the dead-letter ``topic`` on every broker the job reads.
+
+    A build that sends the rows failing a column rule to a topic writes there with the
+    job's own credentials, on the cluster it reads, so a contract could otherwise write
+    into any topic of it. Asked before any request is made (apply, verify and diff). No
+    topic (a build that checks no rule) needs no entry.
+
+    Raises:
+        FlinkPolicyError: an entry is missing.
+    """
+    if not topic:
+        return
+    from fluid_build.spark.compiler import dead_letter_write_entries
+
+    source = cfg.get("source")
+    servers = source.get("bootstrapServers") if isinstance(source, Mapping) else None
+    entries = dead_letter_write_entries({"bootstrapServers": servers or ""}, topic)
+    listed = _entries(TARGET_ALLOWLIST_ENV, environ)
+    missing = [entry for entry in entries if entry not in listed]
+    if not missing and entries:
+        return
+    suggestion = ",".join([*listed, *missing])
+    raise FlinkPolicyError(
+        what=f"the managed Flink build writes dead letters to topic {topic!r}, which the operator has not listed",
+        why=(
+            f"{', '.join(missing) or topic} is not in {TARGET_ALLOWLIST_ENV}. The job writes "
+            "the topic its contract names, on the cluster it reads, with its own credentials, "
+            "so a contract could write into another team's topic there. An unset list allows none."
+        ),
+        fix=(
+            f"If this topic is the product's, list it {_OPERATOR_ONLY}: "
+            f'export {TARGET_ALLOWLIST_ENV}="{suggestion}"'
+        ),
+        doc=doc_url(),
+    )
+
+
 def refuse_unless_contract_sql_allowed(
     product_id: Any, build: Mapping[str, Any], environ: Optional[Mapping[str, str]] = None
 ) -> None:
@@ -497,3 +543,54 @@ def refuse_unless_contract_sql_allowed(
         ),
         doc=doc_url(),
     )
+
+
+def refuse_unless_gateway_allowed(
+    url: str, *, token_env: Optional[str] = None, environ: Optional[Mapping[str, str]] = None
+) -> None:
+    """Raise unless the operator lets this machine run SQL on the Flink gateway at ``url``.
+
+    The contract names the gateway, and a gateway runs whatever SQL it is sent on the
+    cluster behind it, so which cluster a contract may use is the operator's call:
+    deny unless the host (or ``host:port``) is in ``FLUID_FLINK_GATEWAY_ALLOWLIST``. A
+    loopback gateway, which is this machine, needs no entry as long as no token is sent
+    to it. A link-local or cloud-metadata address is refused whatever the list says. A
+    token is sent only to a listed host, and only when the variable holding it is also
+    paired with that host (``NAME@host`` in the secret-reference allowlist). Raised
+    before any request is made, so a dry run, verify and diff are covered as apply is.
+    """
+    verdict = host_verdict(url, environ=environ, operator_supplied=True)
+    host = urlsplit(url).hostname or ""
+    if verdict is not None:
+        why = (
+            "it is link-local, unspecified or a known cloud metadata endpoint, which no "
+            "Flink gateway is, and no allowlist entry permits it"
+            if verdict.code == "link-local"
+            else "it is not an http or https URL with a host"
+        )
+        raise FlinkPolicyError(
+            what=f"the managed Flink session target would send SQL to {host or url!r}",
+            why=why,
+            fix="Name the gateway of the cluster that runs this job in parameters.flink.session.gateway.",
+            doc=doc_url(),
+        )
+    port = urlsplit(url).port
+    entries = [e.lower() for e in _entries(GATEWAY_ALLOWLIST_ENV, environ)]
+    listed = host.lower() in entries or (port is not None and f"{host.lower()}:{port}" in entries)
+    if not listed and (token_env or not is_loopback(host)):
+        suggestion = ",".join([*_entries(GATEWAY_ALLOWLIST_ENV, environ), host])
+        raise FlinkPolicyError(
+            what=f"the managed Flink session target would send SQL to gateway {host!r}",
+            why=(
+                "the contract names the gateway, and a gateway runs any SQL it is sent on its "
+                "cluster, so which clusters a contract may use is the operator's decision. "
+                "A loopback gateway needs no entry unless a token is sent to it."
+            ),
+            fix=(
+                f"If this is intended, set it {_OPERATOR_ONLY}: "
+                f'export {GATEWAY_ALLOWLIST_ENV}="{suggestion}" (a host, or host:port).'
+            ),
+            doc=doc_url(),
+        )
+    if token_env:
+        refuse_unless_catalog_secret_allowed(token_env, url, environ=environ, pod_side=True)

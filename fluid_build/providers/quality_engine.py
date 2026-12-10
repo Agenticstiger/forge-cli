@@ -18,18 +18,23 @@ from __future__ import annotations
 
 import datetime
 import logging
-import math
 import numbers
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from fractions import Fraction
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.column_type import read_enum_list, split_type_params
+
+# Re-exported (``as`` names them for the type checker): the engine's own callers, the exporters
+# and the profiler import these from here.
+from fluid_build.util.quality_rule_readers import column_constraint as column_constraint
+from fluid_build.util.quality_rule_readers import extract_valid_values as extract_valid_values
+from fluid_build.util.quality_rule_readers import parse_range as parse_range
+from fluid_build.util.quality_rule_readers import parse_range_exact as parse_range_exact
 
 LOG = logging.getLogger("fluid.providers.quality_engine")
 
@@ -318,25 +323,6 @@ def _value_kind(value: Any) -> str:
     return type(value).__name__.lower()
 
 
-def _column_constraint(columns: Any, name: str, kind: str) -> Optional[str]:
-    """The ``constraint`` of the first ``validationRules[]`` entry of ``kind`` on
-    the contract column called ``name`` (case-insensitive), if any."""
-    if not isinstance(columns, (list, tuple)) or not isinstance(name, str):
-        return None
-    for col in columns:
-        if not isinstance(col, dict) or str(col.get("name", "")).lower() != name.lower():
-            continue
-        for entry in col.get("validationRules") or []:
-            if not isinstance(entry, dict):
-                continue
-            if str(entry.get("type") or "").strip().lower() != kind:
-                continue
-            constraint = entry.get("constraint")
-            if isinstance(constraint, str) and constraint.strip():
-                return constraint.strip()
-    return None
-
-
 def expose_columns(expose: Any) -> List[Dict[str, Any]]:
     """The expose's declared columns (``contract.schema``, else ``schema``)."""
     if not isinstance(expose, dict):
@@ -371,54 +357,6 @@ def extract_reference(rule: Dict[str, Any], columns: Any = None) -> Optional[Tup
     return None
 
 
-_NUMBER = r"-?\d+(?:\.\d+)?"
-_RANGE_BETWEEN = re.compile(rf"^\s*between\s+({_NUMBER})\s+and\s+({_NUMBER})\s*$", re.IGNORECASE)
-_RANGE_BOUND = re.compile(rf"^\s*(>=|<=|>|<)\s*({_NUMBER})\s*$")
-_RANGE_AND = re.compile(r"\s+and\s+", re.IGNORECASE)
-
-
-#: The longest number an exact range bound is read from: a longer text is not a bound
-#: anyone wrote, and ``Fraction`` refuses an integer past 4,300 digits.
-_MOST_RANGE_DIGITS = 1000
-
-
-def _range_parts(constraint: Any) -> List[Tuple[str, str]]:
-    """A ``range`` validationRule as ``(operator, number text)`` pairs; ``[]`` for anything else."""
-    if not isinstance(constraint, str):
-        return []
-    m = _RANGE_BETWEEN.match(constraint)
-    if m:
-        return [(">=", m.group(1)), ("<=", m.group(2))]
-    parts = []
-    for part in _RANGE_AND.split(constraint.strip()):
-        m = _RANGE_BOUND.match(part)
-        if not m:
-            return []
-        parts.append((m.group(1), m.group(2)))
-    return parts
-
-
-def parse_range(constraint: Any) -> List[Tuple[str, float]]:
-    """The bounds of a ``range`` validationRule: ``">= 0"``, ``">= 0 and <= 100"``
-    or ``"between 0 and 100"`` (``[]`` for anything else)."""
-    bounds = [(operator, float(text)) for operator, text in _range_parts(constraint)]
-    # A bound too large for a float would reach SQL as ``inf``: not a number.
-    return bounds if all(math.isfinite(n) for _, n in bounds) else []
-
-
-def parse_range_exact(constraint: Any) -> List[Tuple[str, Fraction]]:
-    """:func:`parse_range`'s bounds as exact numbers, for a reader that must not round them.
-
-    ``fluid profile`` cuts a declared range into bins (``profiler/defaults.py``), and a
-    float would move an edge. ``[]`` for anything :func:`parse_range` does not read, and
-    for a number longer than :data:`_MOST_RANGE_DIGITS`.
-    """
-    parts = _range_parts(constraint)
-    if any(len(text) > _MOST_RANGE_DIGITS for _, text in parts):
-        return []
-    return [(operator, Fraction(text)) for operator, text in parts]
-
-
 @dataclass(frozen=True)
 class ValueDomain:
     """What a valid value of one column is: the rule's own value list, or else
@@ -438,11 +376,11 @@ def value_domain(rule: Dict[str, Any], columns: Any = None, column: Optional[str
     if listed:
         return ValueDomain(values=tuple(listed))
     name = sub.get("selector") or ""
-    enum = _column_constraint(columns, name, "enum")
+    enum = column_constraint(columns, name, "enum")
     return ValueDomain(
         values=tuple(read_enum_list(enum, "|,")) if enum else (),
         pattern=extract_value_pattern(sub, columns),
-        bounds=tuple(parse_range(_column_constraint(columns, name, "range"))),
+        bounds=tuple(parse_range(column_constraint(columns, name, "range"))),
         reference=extract_reference(sub, columns),
     )
 
@@ -484,7 +422,7 @@ def extract_value_pattern(rule: Dict[str, Any], columns: Any = None) -> Optional
     validationRule is then what "a valid value" means
     (``country_code: ^[A-Z]{2}$``).
     """
-    return _column_constraint(columns, rule.get("selector") or "", "regex")
+    return column_constraint(columns, rule.get("selector") or "", "regex")
 
 
 @dataclass
@@ -763,39 +701,6 @@ def _parse_duration_seconds(value: str) -> Optional[int]:
 #: *same* parser the native engine uses, so a window the native engine accepts
 #: can never be silently reinterpreted (or dropped) by the Soda engine.
 parse_duration_seconds = _parse_duration_seconds
-
-
-def extract_valid_values(rule: Dict[str, Any], columns: Any = None) -> List[str]:
-    """Allowed values for a ``validity`` / ``valid_values`` rule.
-
-    ``$defs.dqRule`` is ``additionalProperties: false`` and has no
-    ``validValues`` key, so schema-valid contracts declare the list inside
-    the description: ``"COLUMN valid values: A, B, C."``. An explicit
-    ``validValues`` list still wins when present (hand-written files).
-
-    With ``columns`` (the expose's ``contract.schema``), a rule that names no
-    values takes them from its column's own ``enum`` validationRule
-    (``constraint: "GOOD | ESTIMATED | SUSPECT"``, ``|`` or ``,`` separated):
-    that is where a contract already declares them, and where the industry
-    packs do.
-
-    Shared by the native engine and the SodaCL exporter so the two cannot
-    disagree about which values a rule allows.
-    """
-    explicit = rule.get("validValues") or []
-    if explicit:
-        return [str(v) for v in explicit]
-    description = rule.get("description") or ""
-    if isinstance(description, str) and " valid values:" in description.lower():
-        m = re.search(r"valid values:\s*([^.]+)", description, re.IGNORECASE)
-        if m:
-            values = [v.strip() for v in m.group(1).split(",") if v.strip()]
-            if values:
-                return values
-    enum = _column_constraint(columns, rule.get("selector") or "", "enum")
-    if enum:
-        return read_enum_list(enum, "|,")
-    return []
 
 
 def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str]]:

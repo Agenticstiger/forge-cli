@@ -335,11 +335,11 @@ def _key_projection(key: PartitionKey, column: Mapping[str, Any]) -> Any:
 def _integer_range(column: Mapping[str, Any]) -> Optional[Tuple[int, int]]:
     """The inclusive ``(low, high)`` of the column's ``range`` rule, when it has both
     bounds and they are whole numbers."""
-    from ...providers.quality_engine import _column_constraint, parse_range
+    from ...providers.quality_engine import column_constraint, parse_range
 
     low: List[float] = []
     high: List[float] = []
-    for op, value in parse_range(_column_constraint([column], str(column.get("name")), "range")):
+    for op, value in parse_range(column_constraint([column], str(column.get("name")), "range")):
         if op in (">=", ">"):
             low.append(value + 1 if op == ">" else value)
         elif op in ("<=", "<"):
@@ -353,13 +353,13 @@ def _integer_range(column: Mapping[str, Any]) -> Optional[Tuple[int, int]]:
 
 
 def _enum_values(column: Mapping[str, Any]) -> List[str]:
-    from ...providers.quality_engine import _column_constraint
+    from ...providers.quality_engine import column_constraint
     from ...util.column_type import read_enum_list, split_type_params
 
     base, params = split_type_params(str(column.get("type") or ""))
     if base.lower() == "enum" and params:
         return read_enum_list(params, ",")
-    constraint = _column_constraint([column], str(column.get("name")), "enum")
+    constraint = column_constraint([column], str(column.get("name")), "enum")
     return read_enum_list(constraint, "|,") if constraint else []
 
 

@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Generate reviewable, deterministic Flink SQL and operator resources."""
+"""Generate reviewable, deterministic Flink SQL and the resources or scripts that run it."""
 
 from __future__ import annotations
 
@@ -9,16 +9,57 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 
 def register_subcommand(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    parser = subparsers.add_parser("flink", help="Compile managed Flink SQL and operator resources")
+    parser = subparsers.add_parser(
+        "flink", help="Compile managed Flink SQL and the resources or scripts of its target"
+    )
     parser.add_argument("contract")
     parser.add_argument("--out", "-o", default="runtime/flink")
     parser.add_argument("--env")
     parser.set_defaults(generate_sub="flink", func=run)
+
+
+def _write_session(output: Path, artifact: Any) -> dict[str, Any]:
+    """A session build as one file per statement and one script for ``sql-client.sh -f``.
+
+    The build id is a safe path part (the compiler refuses any other), and the script holds
+    the job's name and settings, never a token: the gateway's own is not in the statements.
+    """
+    directory = output / "session" / artifact.build_id
+    directory.mkdir(parents=True, exist_ok=True)
+    names = []
+    for index, statement in enumerate(artifact.statements):
+        head = statement.lstrip().upper()
+        kind = "insert" if head.startswith(("INSERT", "EXECUTE STATEMENT SET")) else "setup"
+        name = f"{index:02d}-{kind}.sql"
+        (directory / name).write_text(statement + ";\n", encoding="utf-8")
+        names.append(name)
+    job_name = artifact.extra["jobName"]
+    lines = [f"SET {_quote('pipeline.name')} = {_quote(job_name)};"]
+    lines += [f"SET {_quote(key)} = {_quote(value)};" for key, value in artifact.settings]
+    (directory / "submit.sql").write_text(
+        "\n".join(lines) + "\n\n" + artifact.sql, encoding="utf-8"
+    )
+    return {
+        "build": artifact.build_id,
+        "digest": artifact.digest,
+        "target": "session",
+        "jobName": job_name,
+        "gateway": artifact.extra["gateway"],
+        "statements": [f"session/{artifact.build_id}/{name}" for name in names],
+        "script": f"session/{artifact.build_id}/submit.sql",
+    }
+
+
+def _quote(value: str) -> str:
+    from fluid_build.providers._sql_safety import quote_ansi_string_literal
+
+    return quote_ansi_string_literal(value)
 
 
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
@@ -52,6 +93,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     output.mkdir(parents=True, exist_ok=True)
     manifest = []
     for artifact in artifacts:
+        if artifact.target == "session":
+            manifest.append(_write_session(output, artifact))
+            continue
         # Resource names are validated DNS labels, unlike arbitrary build IDs.
         metadata = artifact.resources[1]["metadata"]
         (output / metadata["namespace"]).mkdir(exist_ok=True)

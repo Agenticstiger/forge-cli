@@ -210,6 +210,14 @@ def test_widening_casts_use_spark_type_names():
     )
 
 
+def test_container_widening_casts_use_spark_type_names():
+    mapping = {"columns": [{"name": "scores", "from": "scores"}]}
+    source = {"scores": col("scores", "array", element={"type": "int"})}
+    target = [col("scores", "array", element={"type": "long"})]
+    sql = spark(mapping, target, schema=[*VALUE, source["scores"]])
+    assert "CAST(`src`.`scores` AS ARRAY<BIGINT>) AS `scores`" in sql
+
+
 def test_the_same_mapping_still_compiles_to_flink_when_no_dialect_is_named():
     mapping = {"columns": [{"name": "order.id", "from": "event_id"}]}
     target = parse_fields(
