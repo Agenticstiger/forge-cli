@@ -27,7 +27,6 @@ from fluid_build.cli import generate_schedule
 from fluid_build.cli._common import CLIError
 from fluid_build.schedulers.airflow import _container, fluid_apply
 from tests.cli._schedule_dag_fixtures import (
-    DEMO_CONTRACT,
     DEMO_CONTRACT_PATH,
     write_project,
 )

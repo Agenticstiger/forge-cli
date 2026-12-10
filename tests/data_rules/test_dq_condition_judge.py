@@ -18,7 +18,7 @@ pytest.importorskip("duckdb")
 
 from fluid_build import fluid_sql as fs  # noqa: E402
 
-from ._condition_support import BOOKINGS, REFUND, VERSIONS, duck, library, rules_of  # noqa: E402
+from ._condition_support import BOOKINGS, REFUND, VERSIONS, duck, library  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

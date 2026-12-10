@@ -34,7 +34,6 @@ import os
 import socket
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from ...schema_registry.produced import cloud_bound
 from ...schema_registry.reference import RegistryShapeError, produced_subjects
 from ..base import UnsupportedBindingError
 from ..importer import ImportBlock
