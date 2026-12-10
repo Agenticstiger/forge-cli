@@ -174,7 +174,7 @@ class _Workspace:
             "SCHEMA_REGISTRY_REST_ENDPOINT": ENDPOINT,
             # A registry without authentication ignores these; the provider only needs them set.
             "SCHEMA_REGISTRY_ID": "lsrc-fluid-ci",
-            "SCHEMA_REGISTRY_API_KEY": "fluid-ci-key",
+            "SCHEMA_REGISTRY_API_KEY": "fluid-ci-key",  # pragma: allowlist secret
             "SCHEMA_REGISTRY_API_SECRET": "fluid-ci-secret",  # pragma: allowlist secret
         }.items():
             monkeypatch.setenv(name, value)

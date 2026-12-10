@@ -203,3 +203,25 @@ class TestTheConfigMap:
         assert not is_kafka_topic(confluent["binding"])
         assert not is_kafka_topic(table["binding"])
         assert list(topic_specs(_contract(confluent, table))) == []
+
+
+def test_a_topic_name_with_a_final_newline_is_not_a_kafka_topic_name() -> None:
+    """``$`` matches before a final newline: ``demo.alarms\\n`` would have passed the grammar."""
+    from fluid_build.iac.kafka_topics import topic_findings
+
+    contract = {
+        "exposes": [
+            {
+                "exposeId": "alarms",
+                "kind": "topic",
+                "binding": {
+                    "platform": "kafka",
+                    "format": "kafka_topic",
+                    "location": {"topic": "demo.alarms\n"},
+                    "properties": {"topic": {"partitions": 3}},
+                },
+            }
+        ]
+    }
+    errors, _warnings, _notes = topic_findings(contract)
+    assert any("is not a Kafka topic name" in message for message in errors)

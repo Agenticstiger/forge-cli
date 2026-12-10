@@ -22,7 +22,7 @@ from .naming import safe_ident
 
 #: A topic name as Kafka allows it: at most 249 characters of letters, digits, ``.``, ``_``
 #: and ``-``, and neither ``.`` nor ``..``.
-_NAME = re.compile(r"^[A-Za-z0-9._-]{1,249}$")
+_NAME = re.compile(r"[A-Za-z0-9._-]{1,249}")
 
 #: The settings ``binding.properties.topic`` types: a ``config`` entry may not set them.
 TYPED_CONFIG_KEYS = ("partitions", "replication.factor", "cleanup.policy", "retention.ms")
@@ -96,7 +96,7 @@ def retention_ms(expose: Mapping[str, Any]) -> Optional[int]:
     lifecycle = _mapping(expose.get("lifecycle"))
     if lifecycle.get("expire") is not True or not lifecycle.get("retention"):
         return None
-    from .providers.databricks_retention import iso_duration_seconds
+    from ..util.iso_duration import iso_duration_seconds
 
     return iso_duration_seconds(lifecycle["retention"]) * 1000
 
@@ -187,7 +187,7 @@ def _name_findings(
     spec: TopicSpec, errors: List[str], seen: Dict[str, str], folded: Dict[str, str], where: str
 ) -> None:
     """The topic name's grammar, and one resource per topic."""
-    if not spec.name or spec.name in (".", "..") or not _NAME.match(spec.name):
+    if not spec.name or spec.name in (".", "..") or not _NAME.fullmatch(spec.name):
         errors.append(
             f"{where}.location.topic: {spec.name!r} is not a Kafka topic name. A name is 1 to "
             "249 characters of letters, digits, '.', '_' and '-', and not '.' or '..'."
