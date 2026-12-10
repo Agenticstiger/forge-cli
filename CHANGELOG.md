@@ -208,13 +208,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owner's review file marks these entries: `columnDistanceFrom` is `family` with the family's
   `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
   their two keys.
-- **A failed AIM selection in `fluid profile --privacy-unit` names the method and the way out.**
-  On some wide tables with many levels, OpenDP's AIM stops while it chooses the cliques, and the
-  release was refused as `profile_release_selection_failed (OpenDPException)` with no way
-  forward. The refusal now says which method failed (`choosing the cliques with aim failed`) and,
-  for AIM, that `--clique-method mst` runs on the same budget (it scores lower than AIM on the
-  NIST CRC benchmark). OpenDP's own text is still never printed. The cause of the AIM stop is not
-  yet identified, so AIM itself is unchanged. No privacy parameter changes.
 - The OpenTofu module writer escapes a template in a mapping key as it did in a value. OpenTofu's
   JSON syntax reads a property name as a string expression, so a key that came from contract text
   (a tag or label name, a parameter name) holding `${file(...)}` or a `%{ for ... }` directive was
@@ -263,7 +256,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   addressing style in the binding, in the credential secret, or in `AWS_ENDPOINT_URL[_S3]` and `AWS_REGION`.
 - The workflows behind the required checks (`ci.yml`, `codeql.yml`) also run on `merge_group`
   events, so a merge queue can be switched on in the repository settings without a code change.
-  `fluid verify` scopes its object-store credential to the object's own prefix instead of the whole
+- `fluid verify` scopes its object-store credential to the object's own prefix instead of the whole
   bucket.
 - **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the
   install line of a generated pipeline (for `dlt[duckdb]` too) take `duckdb>=1.5.0,<3`, the
