@@ -676,6 +676,29 @@ _DBT_UNBOUND_PLANS: Dict[str, Dict[str, _Registered]] = {
     ),
 }
 
+_QUALITY_NOT_RUN = (
+    "validate notes the quality rules a cloud expose has that fluid test does not run"
+)
+
+
+def _quality_not_run(*rules: Tuple[int, int, str]) -> Tuple[_Registered, ...]:
+    """``validate`` of a contract whose quality rules sit on a platform ``fluid test`` runs none of
+    them on: one note per rule, in ``notes`` between ``warnings`` and ``validation_time``."""
+    lines = [
+        f"exposes[{expose}].contract.quality[{index}] ({name}): `fluid test` never runs this "
+        "expression on aws; it reports the rule as not executed at its severity."
+        for expose, index, name in rules
+    ]
+    body = ",\n".join(f"    {json.dumps(line)}" for line in lines)
+    return (
+        _Registered(
+            _QUALITY_NOT_RUN,
+            '  "warnings": [],\n  "validation_time"',
+            f'  "warnings": [],\n  "notes": [\n{body}\n  ],\n  "validation_time"',
+        ),
+    )
+
+
 _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
     # ── plan: a dbt build whose project is not beside the contract (2 contracts x 3 outputs) ──
     **{
@@ -694,6 +717,36 @@ _REGISTERED_DIFFERENCES: Dict[Tuple[str, str, str], Tuple[_Registered, ...]] = {
     ),
     ("examples/bitcoin-price-api-declarative-part-c/contract.fluid.yaml", "plan", "stdout"): (
         _Registered(_MASKING_NOTED, _PLAN_BANNER, f"\nNote: {_MASKING_NOTE}\n" + _PLAN_BANNER),
+    ),
+    # ── the quality rules of an AWS example, which `fluid test` does not run there (5) ──
+    (
+        "examples/aws-glue-data-lake/contract-database.fluid.yaml",
+        "validate",
+        "stdout",
+    ): _quality_not_run(
+        (0, 0, "total_amount_positive"),
+        (0, 1, "quantity_positive"),
+        (0, 2, "order_date_not_future"),
+    ),
+    (
+        "examples/aws-glue-data-lake/contract-iceberg.fluid.yaml",
+        "validate",
+        "stdout",
+    ): _quality_not_run((0, 0, "total_amount_check"), (0, 1, "valid_currency")),
+    ("examples/aws-iceberg-lakehouse/contract.fluid.yaml", "validate", "stdout"): _quality_not_run(
+        (0, 0, "total_matches_lines"),
+        (0, 1, "valid_currency"),
+        (0, 2, "non_negative_quantity"),
+    ),
+    ("examples/aws-medallion-lake/contract.fluid.yaml", "validate", "stdout"): _quality_not_run(
+        (1, 0, "value_is_finite"),
+        (1, 1, "known_metric"),
+        (1, 2, "reading_time_not_future"),
+    ),
+    ("examples/aws-s3-glue-athena/contract.fluid.yaml", "validate", "stdout"): _quality_not_run(
+        (0, 0, "event_id_present"),
+        (0, 1, "event_time_not_future"),
+        (0, 2, "known_device_type"),
     ),
     # ── odcs.yaml (11) ──
     ("examples/customer360/contract.fluid.yaml", "odcs", "odcs.yaml"): (
@@ -1340,6 +1393,11 @@ _INTENTIONAL_CHANGES: Dict[str, Tuple[str, str, str]] = {
         r"binds each dbt build's project files",
         "tests/cli/test_plan_dbt_project_binding.py",
         r"^test_the_plan_says_what_it_bound",
+    ),
+    _QUALITY_NOT_RUN: (
+        r"`fluid validate` adds one note per `contract\.quality\[\]` rule",
+        "tests/cli/test_fluid_test_declared_rules_text.py",
+        r"^test_validate_notes_where_a_quality_rule_runs",
     ),
     _MASKING_NOTED: (
         r"`fluid validate` notes, and `fluid plan` prints",

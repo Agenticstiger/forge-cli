@@ -1133,7 +1133,7 @@ def test_each_bucket_gets_its_own_scoped_secret_and_region(no_endpoint):
     LocalProvider(project="local", region="local")._attach_object_stores(
         con,
         [
-            {"path": "s3://lake-a/bronze/x/*.parquet", "region": "eu-north-1"},
+            {"path": "s3://lake-a/bronze/x/x.parquet", "region": "eu-north-1"},
             {"path": "s3://lake-b/silver/y/y.parquet", "format": "parquet", "region": "eu-west-1"},
             {"path": "/local/file.parquet"},
         ],
