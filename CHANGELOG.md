@@ -325,6 +325,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folder link, such as `alias/../b.csv` where `alias` is a link, is now refused with the fix, on
   every DuckDB version, before any connection opens.
   - **Upgrade note.** Declare the place the link leads to (`data/b.csv`).
+- **A build's SQL does not create, drop or list a secret.** `CREATE SECRET` and `DROP SECRET`, in
+  every spelling (`OR REPLACE`, `TEMPORARY`, `PERSISTENT`, in a statement list), and a call to
+  `duckdb_secrets()` or `which_secret()` are refused with the fix on the SQL of a local build, a
+  contract test and a quality rule. The engine sets up the credentials and endpoints a run reads
+  from before the connection locks, and they stay redacted.
+  - **Upgrade note.** The credentials and the endpoint of an object store come from the
+    environment's AWS settings (the credential chain and `AWS_ENDPOINT_URL_S3`), set by the
+    operator, in place of a secret created in SQL.
 
 ## [0.47.0] — 2026-12-09
 

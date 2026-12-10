@@ -31,10 +31,14 @@ _SAFE_EXPR_CHARS = re.compile(r"^[A-Za-z0-9_\s().,<>=!'+\-*/%|&\"`:\[\]]+\Z")
 #: ``query('SEL' || 'ECT * FROM enable_' || 'logging()')``, never shows in the text a
 #: check here reads. Refused as a call, in any case, quoted (``"`` or a backtick, which
 #: DuckDB 2.0 reads as an identifier quote) or schema-qualified; a column
-#: that only shares a name (``enable_logging``, ``query``) is not a call.
+#: that only shares a name (``enable_logging``, ``query``) is not a call. And the functions
+#: that list the connection's secrets (``duckdb_secrets``, ``which_secret``): the engine's own
+#: credentials are set up for the run, and their key id, endpoint and scope are not for a
+#: query to read.
 DUCKDB_REFUSED_FUNCTIONS = frozenset(
     {
         "disable_logging",
+        "duckdb_secrets",
         "enable_logging",
         # a built-in table macro over query_table (DuckDB 1.5 and 2.0): it reads
         # any relation whose name is assembled at run time
@@ -43,6 +47,7 @@ DUCKDB_REFUSED_FUNCTIONS = frozenset(
         "query",
         "query_table",
         "truncate_duckdb_logs",
+        "which_secret",
         "write_log",
     }
 )
