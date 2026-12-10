@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # A merge queue tests each queued pull request on its own ref; without this trigger the
+  # queue would wait for checks that never start. The queue itself is a repository setting.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -67,12 +71,13 @@ jobs:
       # ADDS is the job; auditing history is a separate, deliberate exercise.
       - name: Secret scan (detect-secrets on changed files)
         env:
-          # Empty on a push build; set on pull_request. Used instead of a
+          # Empty on a push build; set on pull_request and, from the queue's base, on a
+          # merge group. Used instead of a
           # symbolic ref because actions/checkout fetches SHALLOW (depth 1),
           # so `origin/main` simply does not exist in the runner's clone and
           # `git diff origin/main...HEAD` fails outright — which is what broke
           # the first version of this step.
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           if [ -z "${BASE_SHA}" ]; then
@@ -1328,14 +1333,22 @@ jobs:
   dependency-review:
     name: Dependency Review
     runs-on: ubuntu-latest
-    # Only meaningful on PRs — the action diffs the dependency graph
-    # between the base and head refs.
-    if: github.event_name == 'pull_request'
+    # Only meaningful on PRs and merge groups: the action diffs the dependency graph
+    # between the base and head refs, which a merge group names in its own event.
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Dependency review
+        if: github.event_name == 'pull_request'
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           fail-on-severity: high
+      - name: Dependency review (merge group)
+        if: github.event_name == 'merge_group'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          fail-on-severity: high
+          base-ref: ${{ github.event.merge_group.base_sha }}
+          head-ref: ${{ github.event.merge_group.head_sha }}
