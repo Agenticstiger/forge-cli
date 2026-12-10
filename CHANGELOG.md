@@ -738,6 +738,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host, such as `acme/tool`, names `docker.io/acme/tool` as Docker reads it; a private registry needs a dot, a
   port or the name `localhost`. A project `.env` cannot set the variable. A `--task-*` flag that no scheduled build uses, a block on a build with no task and two
   runners in one DAG file are refused with exit 2 before either command writes or clears anything.
+- A scheduled build can apply from a sealed release instead of a checkout: `taskRunner.release` (or
+  `--task-release DIR`, which beats it) names the absolute path of the release inside the image, for the kinds
+  `container` and `kubernetes`. The apply task then runs `fluid apply <release> --env E --mode amend-and-build
+  --build-id B --yes`, and one verify task, `fluid runs verify-release <release>`, runs before it; how the
+  release gets into the image is the operator's. The release task runs `fluid apply RELEASE_DIR` (shipped in
+  the same release) with `--ensure-opentofu`: for a sealed or offline run, bake OpenTofu into the image;
+  otherwise the task downloads the pinned, checksum-verified version at run time. Every build of a DAG that
+  applies a release must run in the same runner with the same release, and a bash build beside one is refused.
+  `--task-verify-release` alone still only verifies first, and a
+  verify folder that differs from the release is refused. A release with kind bash, with a keepalive or
+  maintenance task (those need the checkout, and the message names the build), or for another scheduler is
+  refused with exit 2 before anything is written. The path is not covered by the image allowlist.
 
 ## [0.47.0] — 2026-12-09
 
