@@ -750,6 +750,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verify folder that differs from the release is refused. A release with kind bash, with a keepalive or
   maintenance task (those need the checkout, and the message names the build), or for another scheduler is
   refused with exit 2 before anything is written. The path is not covered by the image allowlist.
+- `fluid apply RELEASE_DIR --env <env>` applies from a sealed release (`fluid ship --release-dir`)
+  in a working folder that holds no checkout. The release must verify as intact before anything
+  is read from it, and its environment must be `--env`. `release.json`, `plan.json` and
+  `bundle.tgz` are each read once, and are the bytes the verification hashed, under the identity
+  digest recomputed from the identity; the run uses those bytes and never opens the release again.
+  Only builds whose code the release carries may run: inline SQL on the local engine, and dbt
+  builds whose project the bundle packs; every other kind, and any kind not known, is refused with
+  the build id and kind (or engine) named. A plan made for another mode is refused before
+  anything is written. The bundle is unpacked with `tarfile`'s `data` filter (Python 3.10.12,
+  3.11.4, 3.12 or later, no fallback) after every member is checked (regular files and folders
+  only, allowed names, no duplicate or lookalike names, at most as many members as `fluid bundle`
+  writes, 64 MiB a file and 256 MiB in all; a bundle with SQL or OpenAPI fragments under
+  `sources/sql/` or `sources/openapi/` is refused), into `.fluid/release/<manifest digest>/` of
+  the working folder, and checked against its MANIFEST. `.fluid`, `.fluid/release` and a reused
+  folder must be the user's own, must not be links and must not be writable by their group or by
+  others, and a stop signal removes the partial folder (exit 143), as the next run removes those
+  of runs that no longer exist and have not been written to for 15 minutes. The run reads the verified copies of `plan.json` and `bundle.tgz`
+  kept there, read again against the verified bytes just before, the plan binding and the
+  bundle's environment are checked before anything is unpacked, the dbt project check runs in the
+  working folder before it is renamed, and `runtime/`, `.fluid/` and what the
+  builds write stay in the working folder, which a container must mount. A folder that is already
+  there is reused only when it holds the same files. `--dry-run` verifies, checks the kinds, the
+  members, the plan's mode, its digests and the bundle's environment, and unpacks and writes
+  nothing. A refusal leaves nothing applied and no folder under `.fluid/release/`. A dbt project's code runs unsandboxed (a model hook can
+  write anywhere the user can) and inline SQL is sandboxed. `verify-release` proves a release is
+  self-consistent, not who made it: a release can be re-sealed as intact without any key, so
+  apply releases only from a source you trust (signed releases are a later piece). A dbt build
+  whose DuckDB file is not named in the contract keeps it in the release folder, which apply says
+  in one line: name a path in the contract to keep the database across releases. dbt always
+  runs with `--no-partial-parse` from a release and, before it starts, its parse cache, manifests
+  and compiled and run folders are removed from `target/` (never following a link), so a cache
+  left in a reused folder cannot replace the release's models; the rest of `target/`, the default
+  database included, is kept. That database is the user's own state: what it holds, persisted
+  macros included, can change what the models compute. A reused folder also refuses a file that
+  has a second name elsewhere, and a project that moves `target-path` or `log-path` says that it
+  may not.
 
 ### Added
 

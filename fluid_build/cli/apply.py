@@ -624,9 +624,12 @@ def register(subparsers: argparse._SubParsersAction):
         nargs="?",
         default=None,
         help=(
-            "Path to contract.fluid.yaml or execution plan JSON file. "
-            "When omitted, auto-finds ``contract.fluid.yaml`` in the "
-            "current directory."
+            "Path to contract.fluid.yaml, a plan JSON file, or a sealed release "
+            "directory (needs --env). Omitted: ./contract.fluid.yaml. A release's dbt "
+            "project code runs unsandboxed (a model hook can write anywhere you "
+            "can); inline SQL is sandboxed. verify-release proves a release is "
+            "self-consistent, not who made it: apply releases only from a source "
+            "you trust."
         ),
     )
     p.add_argument("--env", help="Environment overlay (dev, staging, prod, etc.)")
@@ -701,10 +704,7 @@ def register(subparsers: argparse._SubParsersAction):
         "--no-verify-federation",
         action="store_true",
         default=False,
-        help=(
-            "Skip the federated-consumes upstream-digest gate (DR escape "
-            "hatch). Logged at WARNING for audit."
-        ),
+        help="Skip the federated-consumes upstream-digest gate (DR escape hatch).",
     )
 
     execution_group_tofu = mode_group
@@ -715,8 +715,7 @@ def register(subparsers: argparse._SubParsersAction):
         help=(
             "If the `tofu` binary is missing, provision a pinned, SHA-256-"
             "verified OpenTofu build (no root / gpg needed) before the cloud "
-            "apply. `fluid generate ci` bakes this into the apply stage so "
-            "generated pipelines work on any runner."
+            "apply; `fluid generate ci` bakes this in."
         ),
     )
 
@@ -765,19 +764,17 @@ def register(subparsers: argparse._SubParsersAction):
         "--force-pattern-drift",
         action="store_true",
         help=(
-            "Override apply-time plugin hooks that detect drift (e.g. a "
-            "scaffold-bundle digest mismatch). Use with care — drift normally "
-            "means the inputs have changed and a fresh generate is needed."
+            "Override apply-time hooks that detect drift (e.g. a scaffold-bundle "
+            "digest mismatch); drift normally means a fresh generate is needed."
         ),
     )
     safety_group.add_argument(
         "--allow-skipped-builds",
         action="store_true",
         help=(
-            "Exit 0 from a build-augmented mode even when every build was "
-            "skipped (missing dbt project / driver script). Without this the "
-            "apply exits 1, because DDL-only success on an empty table is a "
-            "broken deployment reported green."
+            "Exit 0 in a build mode even when every build was skipped (missing "
+            "dbt project or driver script); otherwise exit 1, as DDL-only "
+            "success on an empty table is a broken deployment."
         ),
     )
 

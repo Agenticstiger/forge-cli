@@ -437,6 +437,74 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "apply_release_not_intact": (
+        [
+            "The release is not the one release.json describes (a file changed, is missing or "
+            + "is linked), or it could not be read, so nothing was unpacked or applied",
+            "Run 'fluid runs verify-release <release dir>' for every problem, then seal the "
+            + "release again with 'fluid ship --release-dir' or restore the files",
+        ],
+        None,
+    ),
+    "apply_release_env_mismatch": (
+        [
+            "A release is sealed for one environment; pass that environment as --env",
+            "To apply to another environment, seal a release for it with "
+            + "'fluid ship --env <env> --release-dir <dir>'",
+        ],
+        None,
+    ),
+    "apply_release_build_kind_not_supported": (
+        [
+            "A release runs only builds whose code it carries: inline SQL on the local "
+            + "engine, and dbt builds whose project the bundle packs. A Python script, an "
+            + "acquisition (Meltano, dlt, Airbyte, DuckDB, Debezium, Kafka Connect), a Spark or "
+            + "Flink job, SQL for a warehouse and any other kind read files a release does not "
+            + "hold, so none of them runs from one",
+            "Apply those builds from the checkout ('fluid apply <contract> --mode "
+            + "amend-and-build'), or move them to a contract of their own",
+        ],
+        None,
+    ),
+    "apply_release_archive_refused": (
+        [
+            "The release's bundle holds something fluid apply does not unpack (a link, a "
+            + "device, a name that leaves its folder or is outside the allowed ones, a "
+            + "duplicate, too many or too large files), is not the bundle its MANIFEST lists, "
+            + "or the folder .fluid/release/<digest> already holds other files. A folder it "
+            + "unpacks into (.fluid, .fluid/release, or a reused <digest> folder) that is a "
+            + "link, belongs to another user or can be written to by its group or by others "
+            + "is refused too. Nothing was applied and no partial folder is left",
+            "Seal the release again from a clean checkout; if .fluid/release/<digest> holds "
+            + "other files, move it away (it is never overwritten or merged into); for a "
+            + "folder others can write to, run 'chmod go-w' on it",
+        ],
+        None,
+    ),
+    "apply_release_python_too_old": (
+        [
+            "Unpacking a release needs the extraction filter of PEP 706 in the standard "
+            + "library's tarfile, and there is no fallback",
+            "Run fluid on Python 3.10.12, 3.11.4, 3.12 or later",
+        ],
+        None,
+    ),
+    "apply_release_input_conflict": (
+        [
+            "A release holds its own plan and bundle, and its binding is always checked: "
+            + "do not combine it with --bundle or --no-verify-plan-binding",
+            "Pass the release directory alone, or apply a plan and a bundle directly",
+        ],
+        None,
+    ),
+    "apply_release_plan_unsupported": (
+        [
+            "The release holds no plan, or a plan that binds a saved OpenTofu plan, which a "
+            + "release does not carry",
+            "Seal a release that includes its plan with 'fluid ship --release-dir'",
+        ],
+        None,
+    ),
     "apply_spark_rollback_unsafe": (
         [
             "The release moved the stream's checkpoint (properties.stream.checkpoint) and the "
