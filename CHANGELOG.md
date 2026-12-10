@@ -786,9 +786,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   macros included, can change what the models compute. A reused folder also refuses a file that
   has a second name elsewhere, and a project that moves `target-path` or `log-path` says that it
   may not.
-
-### Added
-
 - `type: condition` for `exposes[].contract.dq.rules[]` (schema 0.7.7): a FLUID SQL/1 `check` that
   each covered row satisfies, with `when` to say which rows are covered, a share of satisfying rows
   (`threshold` from 0 to 1, default 1.0, and `operator` `>=`, `>`, `<=`, `<` or `==`) and an optional
