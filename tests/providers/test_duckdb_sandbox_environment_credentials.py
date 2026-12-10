@@ -67,6 +67,11 @@ def _connect_httpfs(path: str = ":memory:", **kwargs: Any) -> Any:
         "show s3_secret_access_key",
         "SELECT * FROM (SHOW threads)",
         "SELECT 1; SHOW http_proxy",
+        "INSERT INTO t SHOW http_proxy",
+        "SELECT 'a' AS http_proxy UNION BY NAME SHOW http_proxy",
+        "SELECT * FROM (SUMMARIZE SHOW http_proxy)",
+        "CREATE TEMP TABLE x AS SUMMARIZE SHOW http_proxy",
+        "SUMMARIZE SHOW http_proxy",
         "SELECT 'x' UNION ALL SHOW http_proxy",
         "SELECT 1 EXCEPT SHOW http_proxy",
         "CREATE TABLE t AS SHOW http_proxy",
@@ -98,9 +103,25 @@ def test_a_show_in_a_cte_is_refused_where_the_parser_takes_it() -> None:
         con.close()
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id AS show FROM public.customers",
+        "SELECT id FROM public.customers WHERE note = '(show me)'",
+        "SELECT t.show FROM t",
+        "SELECT 1 AS show",
+        'SELECT "show" FROM t',
+        "SELECT 1 /* (show */",
+        "SELECT id FROM public.customers -- (show",
+    ],
+)
+def test_a_plain_use_of_the_word_is_not_a_show_query(sql: str) -> None:
+    assert not names_duckdb_setting_reader(sql)
+    assert not _calls_a_refused_function(sql)
+
+
 def test_a_column_that_shares_the_name_is_not_a_call() -> None:
     assert not names_duckdb_setting_reader("SELECT current_setting FROM t")
-    assert not names_duckdb_setting_reader("SELECT show FROM t")
     assert not names_duckdb_setting_reader("SELECT 'SHOW x' AS note")
     assert not names_duckdb_setting_reader('SELECT sum("show" * 2) FROM t')
     con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
@@ -393,3 +414,55 @@ def test_a_secret_scoped_to_one_bucket_does_not_stand_in_for_the_whole_scheme(
         assert names == sorted(names) and names[-1].startswith("zz_fluid_environment_")
     finally:
         con.close()
+
+
+def test_a_connection_with_no_extension_has_no_proxy_address_in_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    address = "http://beds:proxy-pass-value@127.0.0.1:3128"  # pragma: allowlist secret
+    monkeypatch.setenv("HTTP_PROXY", address)
+    monkeypatch.setenv("http_proxy", address)
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
+    try:
+        assert con.execute("SELECT current_setting('http_proxy')").fetchall() in (
+            [("",)],
+            [(None,)],
+        )
+        assert "proxy-pass-value" not in repr(
+            con.execute("SELECT * FROM duckdb_secrets()").fetchall()
+        )
+        for sql in (
+            "INSERT INTO t SHOW http_proxy",
+            "SELECT * FROM (SUMMARIZE SHOW http_proxy)",
+            "SUMMARIZE SHOW http_proxy",
+        ):
+            with pytest.raises((DuckDBSandboxError, duckdb.ParserException)):
+                query_relation(con, sql)
+    finally:
+        con.close()
+
+
+def test_a_proxy_address_that_cannot_be_read_is_dropped_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fluid_build.providers import _duckdb_sandbox
+
+    warned: list = []
+    monkeypatch.setattr(_duckdb_sandbox._log, "warning", lambda *a, **k: warned.append(a))
+    monkeypatch.setenv("HTTP_PROXY", "http://[broken")
+    monkeypatch.setenv("http_proxy", "http://[broken")
+    plain = duckdb.connect()
+    try:
+        if not plain.execute("SELECT current_setting('http_proxy')").fetchone()[0]:
+            pytest.skip("this DuckDB does not take its proxy from the environment")
+    finally:
+        plain.close()
+    con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none())
+    try:
+        assert con.execute("SELECT current_setting('http_proxy')").fetchall() in (
+            [("",)],
+            [(None,)],
+        )
+    finally:
+        con.close()
+    assert warned and "duckdb_proxy_not_held" in warned[0][0] and "broken" not in repr(warned)

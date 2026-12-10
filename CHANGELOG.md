@@ -242,8 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files it already made absolute, a relative `TF_PLUGIN_CACHE_DIR`, `KUBECONFIG`,
   `CLOUDSDK_CONFIG`, `DOCKER_CONFIG`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `PGPASSFILE`,
   `PGSERVICEFILE`, `AZURE_CONFIG_DIR` and the like now means the folder you started in. So do the relative
-  and empty entries of `PATH`, `PYTHONPATH`, `NODE_PATH` and `CLASSPATH` (an empty one is the
-  working directory), which would otherwise have started
+  and empty entries of `PATH`, `PYTHONPATH` and `CLASSPATH` (an empty one is the
+  working directory), and the relative entries of `NODE_PATH`, which would otherwise have started
   to find a program in the contract's folder before the one in yours. The environment is put back after
   the run, as before; a directory the run itself puts first on `PATH` stays. A relative `TF_DATA_DIR`
   is not changed: OpenTofu resolves it from the folder of each stack.

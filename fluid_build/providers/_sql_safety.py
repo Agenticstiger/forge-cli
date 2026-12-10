@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence, Tuple
 
 # The whole-string allowlists in this module end in ``\Z``, not ``$``. Python's
 # ``$`` also matches just before a trailing newline, so ``validate_ident`` used
@@ -73,16 +73,64 @@ DUCKDB_SETTING_RELATIONS = frozenset({"pg_settings"})
 _DUCKDB_SETTING_READER_RE = re.compile(
     r"(?is)\b(?:" + "|".join(sorted(DUCKDB_SETTING_READERS)) + r')["`]?\s*\('
     r"|\b(?:" + "|".join(sorted(DUCKDB_SETTING_RELATIONS)) + r")\b"
-    # ``SHOW <setting>`` (DuckDB 2.x reads it as a query) as a statement or a subquery
-    r"|(?:^|[;(]|\b(?:union|all|except|intersect|as|table|distinct)\b)"
-    r"(?:\s|/\*.*?\*/|--[^\n]*(?:\n|$))*show\b"
 )
+
+#: Words that can follow ``AS`` when it names a column: ``SELECT 1 AS show FROM t``.
+_AFTER_AN_ALIAS = frozenset(
+    {
+        "from", "where", "group", "order", "limit", "union", "except", "intersect", "having",
+        "window", "qualify", "offset", "fetch", "join", "left", "right", "inner", "full", "cross",
+        "natural", "using", "on", "for", "into", "returning",
+    }
+)  # fmt: skip
+
+#: A string, a quoted name or a comment, which ``SHOW`` in the text of is not a query.
+_INERT_TEXT_RE = re.compile(
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`(?:[^`]|``)*`|--[^\n]*|/\*.*?\*/", re.DOTALL
+)
+_WORD_OR_MARK_RE = re.compile(r"[A-Za-z_][\w$]*|\S")
+
+
+def show_opens_a_query(tokens: Sequence[Tuple[bool, str]]) -> bool:
+    """Whether the words of an SQL text hold a ``SHOW`` query.
+
+    ``tokens`` is ``(is_a_word, text)`` for each token, comments left out, with a string or a
+    quoted name given as ``(False, ...)``. ``SHOW`` is a reserved word of DuckDB: on 2.x ``SHOW
+    <name>`` is a query that returns a setting's value, wherever a query may stand (after ``;``,
+    ``(``, ``UNION``, ``AS``, ``INSERT INTO t``, ``SUMMARIZE`` ...). So every ``show`` is refused
+    except one after a dot (``t.show``) and an alias (``AS show`` followed by the end, a mark or
+    a word that can follow a column name). The first word of a token is read, as the tokenizer
+    may join ``SHOW`` and the name after it into one token when a no-break space lies between.
+    """
+    for index, (is_word, text) in enumerate(tokens):
+        parts = text.split() if is_word else []
+        if not parts or parts[0].lower() != "show":
+            continue
+        if len(parts) > 1:
+            return True
+        before = tokens[index - 1] if index else (False, ";")
+        if not before[0] and before[1] == ".":
+            continue
+        if before[0] and before[1].lower() == "as":
+            after = tokens[index + 1] if index + 1 < len(tokens) else (False, ";")
+            if not after[0] or after[1].lower() in _AFTER_AN_ALIAS:
+                continue
+        return True
+    return False
 
 
 def names_duckdb_setting_reader(sql: str) -> bool:
     """Whether ``sql`` calls one of :data:`DUCKDB_SETTING_READERS`, names one of
-    :data:`DUCKDB_SETTING_RELATIONS` or starts a statement or a subquery with ``SHOW``."""
-    return _DUCKDB_SETTING_READER_RE.search(sql) is not None
+    :data:`DUCKDB_SETTING_RELATIONS` or holds a ``SHOW`` query (:func:`show_opens_a_query`).
+
+    Read from the text alone, with strings, quoted names and comments taken out first.
+    """
+    if _DUCKDB_SETTING_READER_RE.search(sql) is not None:
+        return True
+    bare = _INERT_TEXT_RE.sub(" ", sql)
+    return show_opens_a_query(
+        [(m[0].isalpha() or m[0] == "_", m) for m in _WORD_OR_MARK_RE.findall(bare)]
+    )
 
 
 def names_refused_duckdb_function(sql: str) -> bool:

@@ -247,6 +247,7 @@ from ._sql_safety import (
     names_duckdb_setting_reader,
     names_refused_duckdb_function,
     quote_ansi_string_literal,
+    show_opens_a_query,
     validate_ident,
 )
 
@@ -1220,51 +1221,19 @@ def _calls_a_refused_function(sql: str) -> bool:
     return False
 
 
-#: Words after which ``show`` opens a query (a statement, a set operation, a ``CREATE ... AS`` or a
-#: table macro body) rather than naming a column or an alias.
-_BEFORE_A_SHOW = frozenset({"union", "all", "except", "intersect", "distinct", "as", "table"})
-#: Words and marks that can follow an alias: ``SELECT 1 AS show FROM t``.
-_AFTER_AN_ALIAS = frozenset(
-    {
-        "from", "where", "group", "order", "limit", "union", "except", "intersect", "having",
-        "window", "qualify", "offset", "fetch", "join", "left", "right", "inner", "full", "cross",
-        "natural", "using", "on", "for", "into", "returning",
-    }
-)  # fmt: skip
-
-
 def _names_show(sql: str) -> bool:
-    """Whether ``sql`` has a ``SHOW`` query: the word ``SHOW`` opening a statement or a subquery,
-    after ``;``, ``(``, ``UNION``, ``AS`` and the like. DuckDB 2.x reads ``SHOW <name>`` as a query
-    that returns a setting's value. ``show`` as an alias (``AS show``), after a dot (``t.show``),
-    quoted, or in a string or a comment is a plain name and is left alone. The first word of a
-    token is read, as the tokenizer may join ``SHOW`` and the name after it into one token when a
-    no-break space lies between them."""
-    # An operator is read by its first character: DuckDB 1.5 puts a comment after it in its token.
-    tokens = [(kind, text[:1] if kind == "operator" else text) for kind, text in _raw_tokens(sql)]
-    for index, (kind, text) in enumerate(tokens):
-        if kind not in ("keyword", "identifier") or not text or text[0] in '"`':
-            continue
-        parts = text.split()
-        if not parts or parts[0].lower() != "show":
-            continue
-        if len(parts) > 1:
-            return True  # ``SHOW name`` read as one token
-        before = tokens[index - 1] if index else ("operator", ";")
-        before_text = before[1].lower()
-        after = tokens[index + 1] if index + 1 < len(tokens) else ("operator", ";")
-        if before_text == ".":
-            continue
-        opens = before[0] == "operator" and before_text in ("(", ";")
-        opens = opens or (before[0] in ("keyword", "identifier") and before_text in _BEFORE_A_SHOW)
-        if not opens:
-            continue
-        if before_text == "as" and (after[0] == "operator" or after[1].lower() in _AFTER_AN_ALIAS):
-            continue  # ``AS show`` names a column
-        if after[0] == "operator" and after[1] in (")", ",", ";"):
-            continue  # ``(show)`` is a column
-        return True
-    return False
+    """Whether ``sql`` holds a ``SHOW`` query, read from DuckDB's own tokens
+    (:func:`~fluid_build.providers._sql_safety.show_opens_a_query` holds the rule). A quoted
+    name, a string and a comment are not words; an operator is read by its first character, as
+    DuckDB 1.5 puts a comment after it in its token."""
+    tokens = [
+        (
+            kind in ("keyword", "identifier") and text[:1] not in ('"', "`"),
+            text[:1] if kind == "operator" else text,
+        )
+        for kind, text in _raw_tokens(sql)
+    ]
+    return show_opens_a_query(tokens)
 
 
 def _is_called(words: List[Tuple[str, str]], index: int) -> bool:
@@ -2811,7 +2780,11 @@ def _hold_proxy_in_a_secret(con: Any, duckdb: Any, loaded: FrozenSet[str]) -> No
                     f"{', '.join(fields)})"
                 )
         except (duckdb.Error, ValueError):
-            pass  # a proxy that cannot be held is dropped, not left readable
+            # A proxy that cannot be held is dropped, not left readable; the address is not logged.
+            _log.warning(
+                "duckdb_proxy_not_held: the proxy address in the environment could not be read, "
+                "so reads on this connection go out without it"
+            )
     for name in (*names, *_PROXY_CREDENTIAL_SETTINGS):
         with contextlib.suppress(duckdb.Error):
             con.execute(f"SET GLOBAL {name} = ''")
@@ -2909,8 +2882,7 @@ def _confine_connection(
     )
     if "httpfs" in loaded:
         _turn_off_s3_url_parameters(con, duckdb, s3_listing=s3_listing)
-    if loaded:
-        _clear_environment_credentials(con, duckdb, loaded)
+    _clear_environment_credentials(con, duckdb, loaded)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")
     # Before the allowlist, because DuckDB folds its temp directory into
