@@ -1654,7 +1654,9 @@ def _read_config_override(args: argparse.Namespace) -> Any:
         raise error from exc
 
 
-def _confirm_mixed_apply(args: argparse.Namespace, streaming: Any, logger: logging.Logger) -> bool:
+def _confirm_mixed_apply(
+    args: argparse.Namespace, streaming: Any, resolved_mode: Any, logger: logging.Logger
+) -> bool:
     """One confirmation before either half of a mixed contract is touched.
 
     The managed builds and the engines each ask for nothing of their own once this has
@@ -1665,7 +1667,7 @@ def _confirm_mixed_apply(args: argparse.Namespace, streaming: Any, logger: loggi
     """
     selected = getattr(args, "build_id", None)
     managed_ids = {artifact.build_id for artifact in streaming}
-    if selected is not None:
+    if selected:
         return True  # one half only: it asks for itself, or for nothing, as it always did
     if args.yes or args.dry_run or not os.isatty(0):
         return True
@@ -1674,6 +1676,15 @@ def _confirm_mixed_apply(args: argparse.Namespace, streaming: Any, logger: loggi
         for artifact in streaming
     ]
     lines.append("  - every other build and expose of the contract: applied by its engine")
+    from fluid_build.forge.core.apply_modes import ApplyMode, is_destructive
+
+    if isinstance(resolved_mode, ApplyMode) and is_destructive(resolved_mode):
+        # The engine's own preview, which names the tables it drops, is skipped once this is
+        # answered, so the risk is said here.
+        lines.append(
+            f"  WARNING: --mode {resolved_mode.value} can drop or replace the tables the "
+            "engines write; the managed builds are not affected"
+        )
     text = (
         "This contract has managed Flink builds beside other work. One apply will:\n"
         + "\n".join(lines)
@@ -3092,7 +3103,7 @@ def run(args, logger: logging.Logger) -> int:
             # Read before the managed half starts: an invalid override must refuse the whole
             # apply, not follow a job that is already deployed.
             _read_config_override(args)
-        if not _confirm_mixed_apply(args, streaming, logger):
+        if not _confirm_mixed_apply(args, streaming, resolved_mode, logger):
             return 0  # declined: neither half was touched
         managed_rc = _apply_managed_half(
             args,

@@ -468,3 +468,24 @@ def test_plan_tofu_hands_the_emitter_the_batch_half_as_apply_does(mixed, tmp_pat
         b.get("properties", {}).get("parameters", {}).get("flink") for b in handed["builds"]
     )
     assert "orders" not in {e.get("exposeId") for e in handed["exposes"] if isinstance(e, dict)}
+
+
+def test_a_destructive_mode_is_named_in_the_one_confirmation(mixed, tmp_path, capsys):
+    seen = []
+    args = build_parser().parse_args(
+        ["apply", str(_write(mixed, tmp_path)), "--mode", "replace", "--allow-data-loss"]
+    )
+
+    def question(message, default=False, console=None):
+        return False
+
+    with (
+        patch("fluid_build.cli.apply.os.isatty", return_value=True),
+        patch("fluid_build.cli.apply.confirm_action", side_effect=question),
+        patch("fluid_build.cli.apply.Console") as console,
+        patch("fluid_build.streaming.runtime.reconcile") as reconcile,
+    ):
+        console.return_value.print.side_effect = lambda text="", *a, **k: seen.append(str(text))
+        assert apply(args, LOG) == 0
+    reconcile.assert_not_called()
+    assert any("--mode replace can drop or replace" in text for text in seen)
