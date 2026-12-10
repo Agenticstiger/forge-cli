@@ -64,6 +64,32 @@ def test_a_not_ready_result_is_polled_until_it_is_ready(gateway):
     assert rows == [{"job id": JOB, "job name": "n", "status": "RUNNING"}]
 
 
+def test_a_query_that_is_still_running_is_waited_for_not_given_up_on(gateway, monkeypatch):
+    """A running batch query answers with a PAYLOAD page that holds no rows, many times over."""
+    from fluid_build.streaming import gateway as module
+
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    gateway.empty_pages = 500
+    gateway.on("SELECT", columns=["n"], rows=[[7]])
+    with GatewayClient(gateway.url) as client:
+        rows = client.rows(client.open_session("forge"), "SELECT COUNT(*) AS n FROM t")
+    assert rows == [{"n": 7}]
+
+
+def test_a_query_that_never_answers_is_given_up_on_at_the_deadline(gateway, monkeypatch):
+    from fluid_build.streaming import gateway as module
+
+    clock = iter(range(0, 10_000))
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    gateway.empty_pages = 10**6
+    gateway.on("SELECT", columns=["n"], rows=[[7]])
+    with GatewayClient(gateway.url, statement_deadline=300) as client:
+        handle = client.open_session("forge")
+        with pytest.raises(GatewayError, match="not ready before the deadline"):
+            client.rows(handle, "SELECT COUNT(*) AS n FROM t")
+
+
 def test_an_error_status_is_reported_without_the_servers_text(gateway):
     gateway.fail_statement = lambda statement: "BOOM" in statement
     with GatewayClient(gateway.url) as client:

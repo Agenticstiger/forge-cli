@@ -208,7 +208,8 @@ class GatewayClient:
         job_id: Optional[str] = None
         token = 0
         deadline = time.monotonic() + self.statement_deadline
-        for _ in range(_MAX_PAGES):
+        pages = empty = 0
+        while pages < _MAX_PAGES:
             page = self._call(
                 "GET",
                 f"{base}/operations/{operation}/result/{token}",
@@ -220,15 +221,25 @@ class GatewayClient:
             payload = page.get("results") or {}
             if not columns and payload.get("columns"):
                 columns = tuple(str(c.get("name")) for c in payload["columns"])
-            for row in payload.get("data") or []:
+            data = payload.get("data") or []
+            for row in data:
                 rows.append(tuple(row.get("fields") or ()))
             if kind == "EOS":
                 break
-            if kind == "NOT_READY":
+            if kind == "NOT_READY" or (kind == "PAYLOAD" and not data):
+                # A query that is still running answers with pages that hold no rows (a batch
+                # SELECT over a table does for as long as its job takes): wait for it, up to the
+                # deadline, instead of counting the pages. A page with rows is what _MAX_PAGES
+                # bounds.
                 if time.monotonic() >= deadline:
                     raise GatewayError("A statement's result was not ready before the deadline")
-                time.sleep(0.2)
+                empty += 1
+                if kind == "NOT_READY" or empty > 3:  # a result that is empty for good ends at once
+                    time.sleep(0.2)
+                if kind == "PAYLOAD":
+                    token += 1
                 continue
+            pages += 1
             token += 1
         else:
             raise GatewayError("A statement's result had more pages than this client reads")

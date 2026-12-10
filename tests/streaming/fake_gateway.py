@@ -26,6 +26,9 @@ class FakeGateway:
         self.closed: list[str] = []
         self.handlers: list[tuple[Callable[[str], bool], Callable[[str], dict]]] = []
         self.not_ready_polls = 0
+        #: Result pages that come back as a PAYLOAD with no rows before the rows do, as a query
+        #: that is still running answers (a batch SELECT over a table).
+        self.empty_pages = 0
         self.fail_statement: Callable[[str], bool] = lambda statement: False
         #: Jobs the cluster holds: dicts with "id", "name", "status". An INSERT adds one.
         self.jobs: list[dict[str, Any]] = []
@@ -181,7 +184,14 @@ class FakeGateway:
                     operation["pages"] += 1
                     return 200, {"resultType": "NOT_READY", "nextResultUri": None}
                 answer = operation["answer"]
-                if token == 0:
+                if token < self.empty_pages:
+                    columns = [{"name": c} for c in answer.get("columns", [])]
+                    return 200, {
+                        "resultType": "PAYLOAD",
+                        "results": {"columns": columns, "data": []},
+                        "nextResultUri": f"/v3/x/result/{token + 1}",
+                    }
+                if token == self.empty_pages:
                     columns = [{"name": c} for c in answer.get("columns", [])]
                     data = [{"kind": "INSERT", "fields": list(r)} for r in answer.get("rows", [])]
                     page = {
