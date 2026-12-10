@@ -1183,13 +1183,22 @@ def _is_secret_holding_key(key: Any) -> bool:
     return _NON_ALNUM_RE.sub("", str(key).lower()) not in _AMBIGUOUS_KEY_NAMES
 
 
+#: Variables the operator keeps for a masking or distortion rule: its salt, key or secret
+#: (``FLUID_PII_MEMBERS_KEY``, ``FLUID_DISTORTION_GYM``). A name in these namespaces is the
+#: operator's whatever its last word is, so a contract's ``{{ env.NAME }}`` never renders one into a
+#: file, state or catalog: ``is_sensitive_key_name`` says yes, and the template resolver leaves it
+#: as written.
+_OPERATOR_SECRET_PREFIXES = ("fluid_pii_", "fluid_distortion_")
+
+
 def _is_sensitive_key(key: Any) -> bool:
     if not isinstance(key, str):
         return False
     # ``x-api-key`` and ``routing-key`` are read as ``x_api_key`` and ``routing_key``.
     lowered = key.lower().replace("-", "_")
     return (
-        any(part in lowered for part in _SENSITIVE_KEY_PARTS)
+        lowered.startswith(_OPERATOR_SECRET_PREFIXES)
+        or any(part in lowered for part in _SENSITIVE_KEY_PARTS)
         or _NON_ALNUM_RE.sub("", lowered) in _SENSITIVE_KEY_NAMES
         or not _SENSITIVE_KEY_WORDS.isdisjoint(_NON_ALNUM_RE.split(lowered))
     )
