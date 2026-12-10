@@ -848,6 +848,25 @@ def test_the_text_of_the_release_holds_no_en_or_em_dash():
         assert chr(0x2013) not in text and chr(0x2014) not in text, path
 
 
+def test_a_selection_that_chooses_no_clique_says_so_and_names_the_way_out(
+    workspace, registry, monkeypatch, capsys
+):
+    run.stub_selection(monkeypatch, chosen=())
+    assert main(_argv()) == 0
+    out = " ".join(_out(capsys).split())
+    assert "Cliques chosen with AIM: none." in out
+    assert "WARNING: choosing the cliques with AIM chose none" in out
+    assert "spends a new privacy loss" in out
+    assert "one-way marginals only" in out and "--clique-method mst" in out
+    stored = json.loads((workspace / "rec.json").read_text(encoding="utf-8"))
+    assert stored["selection"]["cliques"] == []
+
+
+def test_a_selection_that_chooses_cliques_prints_no_warning(workspace, registry, selected, capsys):
+    assert main(_argv()) == 0
+    assert "WARNING: choosing the cliques" not in _out(capsys)
+
+
 # ---- with the real selection ---------------------------------------------------------------------
 
 
