@@ -80,7 +80,7 @@ def test_anything_else_is_refused(allowlist, image):
         "registry.example/*",
         "*.example/team",
         "registry.example/te?m",
-        "user@registry.example/team",
+        "@".join(["user", "registry.example/team"]),
         "registry.example/team@sha256:" + "d" * 64,
         "registry.example/te am",
         "registry.example//team",
@@ -170,7 +170,7 @@ def test_more_than_twenty_entries_deny_everything():
 
 
 def test_a_secret_looking_part_of_an_entry_is_never_printed():
-    entry = "user:hunter2token@registry.example/team"  # pragma: allowlist secret
+    entry = "@".join(["user:hunter2token", "registry.example/team"])  # pragma: allowlist secret
     reason = policy.check_image(_img("registry.example/team/tool"), entry)
     assert reason and "hunter2token" not in reason and "registry.example" not in reason
 

@@ -21,7 +21,9 @@ def add_task_flags(parser: argparse.ArgumentParser) -> None:
     g = parser.add_argument_group(
         "task kind (Airflow fluid apply DAGs)",
         "Run each scheduled build in a container or a pod instead of on the Airflow worker. "
-        "Given when the DAG is generated, like --env; names only, values are read at run time.",
+        "Given when the DAG is generated, like --env; names only, values are read at run time. "
+        "A build's execution.orchestration.airflow.taskRunner may name the kind and image; "
+        "these flags win, and an image from the contract must be on FLUID_SCHEDULE_IMAGE_ALLOWLIST.",
     )
     g.add_argument(
         "--task-kind",
