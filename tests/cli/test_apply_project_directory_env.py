@@ -277,3 +277,14 @@ def test_an_unset_search_path_stays_unset(
     with _run(project):
         assert name not in os.environ
     assert name not in os.environ
+
+
+@pytest.mark.parametrize("name", ["PYTHONPATH", "NODE_PATH", "CLASSPATH"])
+def test_a_leading_tilde_in_a_search_path_is_a_name_not_the_home_folder(
+    folders: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    project, here = folders
+    monkeypatch.setenv(name, "~libs")
+    with _run(project):
+        assert os.environ[name] == str(here / "~libs")
+    assert os.environ[name] == "~libs"

@@ -2893,9 +2893,11 @@ def _typed_path(previous: str, value: str) -> str:
     return os.path.abspath(os.path.join(previous, os.path.expanduser(value)))
 
 
-def _executable_dir(previous: str, part: str) -> str:
-    """A ``PATH`` entry as an absolute directory from ``previous`` (``~`` is the operator's home)."""
-    if part.startswith("~"):
+def _executable_dir(previous: str, part: str, *, expand_home: bool = True) -> str:
+    """A search path entry as an absolute directory from ``previous``. A leading ``~`` is the
+    operator's home for ``PATH``, as the shells that start programs read it, and a name like any
+    other for the lists that Python, Node and Java read."""
+    if expand_home and part.startswith("~"):
         part = os.path.expanduser(part)
     return part if os.path.isabs(part) else os.path.abspath(os.path.join(previous, part))
 
