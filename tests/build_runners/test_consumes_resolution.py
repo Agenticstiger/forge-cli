@@ -942,7 +942,9 @@ def test_an_endpoint_override_is_ignored_when_disabled_or_unusable(no_endpoint, 
     con = _Recorder()
     create_s3_secret(con)
     [sql] = con.statements
-    assert "ENDPOINT" not in sql and "pw" not in sql
+    # No override in force: the secret still names AWS, never a host the environment names.
+    assert "ENDPOINT 's3.amazonaws.com'" in sql and "USE_SSL true" in sql
+    assert "127.0.0.1" not in sql and "pw" not in sql
 
 
 def test_the_acquisition_runner_destination_uses_the_same_override(no_endpoint, tmp_path):

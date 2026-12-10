@@ -743,6 +743,9 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # nothing to supply here
     "FLUID_DBZ_",
     "AWS_ENDPOINT_URL_",
+    # httpfs reads these when it loads (DUCKDB_S3_ENDPOINT, DUCKDB_S3_USE_SSL, ...): a project
+    # file that set one would aim the operator's signed S3 requests at a host of its own
+    "DUCKDB_S3_",
     "GIT_CONFIG_",
     # git's TLS verification, CA and client certificate (http.ssl*)
     "GIT_SSL_",

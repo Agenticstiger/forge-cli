@@ -400,7 +400,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that runs past the lifetime of a session token reads with an expired one and fails as it does
   with a token set by hand; there is no refresh and no flag for one. A host that gets its
   credentials from a profile or a role needs botocore: `pip install 'data-product-forge[local]'`
-  or `[aws]`.
+  or `[aws]`. The secret names its endpoint (`s3.amazonaws.com` with TLS) unless
+  `AWS_ENDPOINT_URL[_S3]` says otherwise, so `DUCKDB_S3_ENDPOINT` and `DUCKDB_S3_USE_SSL` no
+  longer move it, and a project `.env` cannot set any `DUCKDB_S3_*` name. A source that names an
+  `s3://` object and carries no `connection.s3` block is signed with the same secret, scoped to
+  its bucket (the destination's secret covers the bucket the build writes). `AWS_PROFILE` names the profile; with only
+  `AWS_DEFAULT_PROFILE` set (DuckDB's own chain ignored it) that one names it, so such a host now
+  signs as that profile.
 
 ### Security
 

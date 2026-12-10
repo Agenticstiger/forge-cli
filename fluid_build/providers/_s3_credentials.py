@@ -12,15 +12,15 @@ Sources, first match wins:
 
 1. ``AWS_ACCESS_KEY_ID`` and ``AWS_SECRET_ACCESS_KEY`` (and ``AWS_SESSION_TOKEN``);
 2. botocore's own chain, when botocore is installed: a shared-credentials or config profile
-   (``AWS_PROFILE``), SSO, ``credential_process``, web identity, container and instance
-   credentials.
+   (``AWS_PROFILE``; with only ``AWS_DEFAULT_PROFILE`` set it names the profile too, which DuckDB's own chain ignored), SSO,
+   ``credential_process``, web identity, container and instance credentials.
 
 botocore runs in forge's own process, so what it logs is held back while it resolves (its debug
 lines carry the body of an STS or SSO answer), and the resolved secret and token are registered
 with the log redactor. A pair of keys with one half missing is skipped, as the AWS SDKs skip it,
-and the rest of the chain is read. The values are fixed at resolution: a build that runs past the lifetime of a session token reads
-with an expired one, as it would with a token set by hand. ``botocore`` is imported inside the
-function, so the cold path of the CLI never loads it.
+and the rest of the chain is read. The values are fixed at resolution: a build that runs past the
+lifetime of a session token reads with an expired one, as it would with a token set by hand.
+``botocore`` is imported inside the function, so the cold path of the CLI never loads it.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, Optional, Tuple
@@ -106,18 +107,42 @@ def _warn_botocore_missing() -> None:
             "role here, and reading them needs botocore: install data-product-forge[local] "
             "(or [aws])"
         )
+    else:
+        # An instance role names no variable and no file: all there is to go on is that no key
+        # was found, and a host with no credentials at all reads public buckets this way.
+        _log.info(
+            "s3_credentials_not_found: no AWS keys in the environment, and botocore is not "
+            "installed, so profiles, SSO and instance roles are not read "
+            "(data-product-forge[local])"
+        )
+
+
+_quiet_lock = threading.Lock()
+_quiet_depth = 0
+_quiet_saved = logging.NOTSET
 
 
 @contextlib.contextmanager
 def _botocore_quiet() -> Iterator[None]:
-    """Hold botocore's own log lines back: its debug output carries STS and SSO answers."""
+    """Hold botocore's own log lines back: its debug output carries STS and SSO answers.
+
+    Threads may resolve at once: the level is saved by the first to enter and restored by the
+    last to leave.
+    """
+    global _quiet_depth, _quiet_saved
     logger = logging.getLogger("botocore")
-    saved = logger.level
-    logger.setLevel(logging.WARNING)
+    with _quiet_lock:
+        if _quiet_depth == 0:
+            _quiet_saved = logger.level
+            logger.setLevel(logging.WARNING)
+        _quiet_depth += 1
     try:
         yield
     finally:
-        logger.setLevel(saved)
+        with _quiet_lock:
+            _quiet_depth -= 1
+            if _quiet_depth == 0:
+                logger.setLevel(_quiet_saved)
 
 
 def _from_botocore() -> Tuple[Optional[Tuple[str, str, Optional[str]]], Optional[str]]:
@@ -130,7 +155,10 @@ def _from_botocore() -> Tuple[Optional[Tuple[str, str, Optional[str]]], Optional
     region: Optional[str] = None
     with _botocore_quiet():
         try:
-            session = Session()
+            # AWS_PROFILE names the profile, as DuckDB's chain and the OpenTofu provider read it;
+            # botocore alone would let a stale AWS_DEFAULT_PROFILE win.
+            profile = os.environ.get("AWS_PROFILE", "").strip() or None
+            session = Session(profile=profile)
             region = session.get_config_variable("region") or None
         except Exception as exc:  # noqa: BLE001 - botocore raises its own hierarchy
             _log.warning("s3_credentials_not_resolved: botocore failed (%s)", type(exc).__name__)
@@ -168,8 +196,31 @@ _NOTHING_FOUND_FOR_S = 30.0
 _nothing_found: Dict[Tuple[Tuple[str, str], ...], Tuple[float, Optional[str]]] = {}
 
 
+def _file_stamp(path: str) -> str:
+    """A file's mtime and size; a directory's entries' (an in-place rewrite leaves its own alone)."""
+    try:
+        target = os.path.expanduser(path)
+        if os.path.isdir(target):
+            with os.scandir(target) as entries:
+                return ";".join(
+                    f"{e.name}:{e.stat().st_mtime_ns}:{e.stat().st_size}"
+                    for e in sorted(entries, key=lambda e: e.name)[:64]
+                )
+        stat = os.stat(target)
+    except OSError:
+        return ""
+    return f"{stat.st_mtime_ns}:{stat.st_size}"
+
+
 def _environment_key() -> Tuple[Tuple[str, str], ...]:
-    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("AWS_")))
+    """What a lookup depends on: the AWS variables and the files it reads (`aws sso login` writes one)."""
+    files = (
+        os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or "~/.aws/credentials",
+        os.environ.get("AWS_CONFIG_FILE") or "~/.aws/config",
+        "~/.aws/sso/cache",
+    )
+    stamps = tuple((f"file:{path}", _file_stamp(path)) for path in files)
+    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("AWS_"))) + stamps
 
 
 def resolve_s3_credentials() -> S3Credentials:

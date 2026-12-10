@@ -364,6 +364,42 @@ def _apply_destination_secret(con: Any, ctx: RunContext, dest_uri: str) -> None:
     create_s3_secret(con, region=_destination_region(ctx))
 
 
+def _bucket_of(location: Any) -> Optional[str]:
+    text = lower_scheme(location) if isinstance(location, str) else ""
+    if not text.startswith("s3://"):
+        return None
+    return text[len("s3://") :].split("/", 1)[0] or None
+
+
+def _apply_source_secrets(con: Any, ctx: RunContext, dest_uri: Optional[str]) -> None:
+    """Sign the reads of an ``s3://`` source with the credentials forge resolves.
+
+    The reads of a source that names an S3 object and carries no ``connection.s3`` block used to
+    be signed by the credential chain the DuckDB ``aws`` extension set up on load. That extension
+    is never loaded now, so each source bucket gets a secret scoped to it (the destination's
+    secret covers every ``s3://`` URL, with the binding's region, and keeps the bucket it writes).
+    The source is what the allow list checked: its URI, or its streams when there is no URI.
+    """
+    raw = dict(ctx.source.connection.raw or {})
+    if isinstance(raw.get("s3"), dict):
+        return
+    uri = ctx.source.connection.uri
+    locations = [uri] if uri else list(ctx.source.streams or [])
+    written = _bucket_of(dest_uri)
+    buckets: List[str] = []
+    for location in locations:
+        bucket = _bucket_of(location)
+        if bucket and bucket != written and bucket not in buckets:
+            buckets.append(bucket)
+    for n, bucket in enumerate(buckets):
+        # The trailing slash: a scope is a string prefix on DuckDB 1.5, and ``s3://garden`` would
+        # also answer for ``s3://garden-evil``.
+        create_s3_secret(con, scope=f"s3://{bucket}/", name=f"__fluid_src_{n}")
+
+
+#: Where an S3 secret sends its requests when no override is in force.
+_AWS_S3_ENDPOINT = "s3.amazonaws.com"
+
 #: The AWS SDKs' endpoint-override variables, the service-specific one first
 #: (AWS SDKs and Tools reference guide, "Service-specific endpoints").
 _S3_ENDPOINT_ENV_VARS = ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL")
@@ -473,7 +509,12 @@ def create_s3_secret(
         # runs before any data moves. The neighbouring CREATE SECRET path was
         # already hardened against exactly this.
         parts.append(f"REGION {quote_ansi_string_literal(str(chosen))}")
-    parts.extend(endpoint)
+    # The endpoint is always named: left out, DuckDB takes it from the DUCKDB_S3_ENDPOINT and
+    # DUCKDB_S3_USE_SSL variables httpfs reads when it loads, and the keys would go wherever
+    # they point. Only AWS_ENDPOINT_URL[_S3] (the operator's, as the SDKs read it) moves it.
+    parts.extend(
+        endpoint or [f"ENDPOINT {quote_ansi_string_literal(_AWS_S3_ENDPOINT)}", "USE_SSL true"]
+    )
     if scope:
         parts.append(f"SCOPE {quote_ansi_string_literal(str(scope))}")
     failure = None
@@ -1764,6 +1805,7 @@ class DuckdbRunner:
         _apply_object_store_secret(con, ctx)
         if dest_uri:
             _apply_destination_secret(con, ctx, dest_uri)
+        _apply_source_secrets(con, ctx, dest_uri)
         self._attach_external_databases(con, ctx)
 
     def _attach_external_databases(self, con: Any, ctx: RunContext) -> None:
