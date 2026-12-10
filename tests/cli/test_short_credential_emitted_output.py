@@ -263,3 +263,35 @@ def test_the_opentofu_failure_text_keeps_the_word_of_a_short_value(
     error = _apply_failure(result, ".")
 
     assert f"column {SHORT} is missing" in str(error.__dict__)
+
+
+def test_a_credential_variable_with_a_short_value_draws_one_warning_that_names_it_not_the_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    sr.forget_known_secrets()
+    sr._warned.clear()
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SHORT)
+    with caplog.at_level(logging.WARNING, logger="fluid.observability.redaction"):
+        sr.register_secrets_from_environ()
+        sr.register_secrets_from_environ()  # a second registration is not a second warning
+
+    lines = [r.getMessage() for r in caplog.records if "AWS_SECRET_ACCESS_KEY" in r.getMessage()]
+    assert len(lines) == 1
+    assert SHORT not in lines[0].replace("AWS_SECRET_ACCESS_KEY", "")
+    assert "6 characters" in lines[0] and "printed output" in lines[0] and "--out" in lines[0]
+
+
+def test_a_credential_variable_with_a_long_value_draws_no_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    sr.forget_known_secrets()
+    sr._warned.clear()
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", LONG)
+    with caplog.at_level(logging.WARNING, logger="fluid.observability.redaction"):
+        sr.register_secrets_from_environ()
+
+    assert not [r for r in caplog.records if "AWS_SECRET_ACCESS_KEY" in r.getMessage()]

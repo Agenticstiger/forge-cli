@@ -739,7 +739,26 @@ def register_secrets_from_environ(environ: Mapping[str, str] | None = None) -> i
             continue
         # the name vouches for the value: kept at any length
         accepted += int(register_secret(value, credential_key=True))
+        if isinstance(value, str) and value.strip() and len(value) < _MIN_REGISTERED_SECRET_LEN:
+            _warn_short_environ_value(name)
     return accepted
+
+
+def _warn_short_environ_value(name: str) -> None:
+    """One warning per variable that holds a credential shorter than the printed rule's floor.
+
+    Such a value (``AWS_SECRET_ACCESS_KEY=test`` for a local emulator) is masked in log records and
+    in what forge keeps, but not in printed output and not in the files ``--out`` and ``--report``
+    write, where it is a common word more often than a secret. Names the variable, never the value.
+    """
+    _warn_once(
+        f"short-environ:{name.upper()}",
+        "%s holds a value shorter than %d characters: it is masked in log records and in what "
+        "forge stores, but not in printed output or in --out and --report files. Use a longer "
+        "credential for anything but a local emulator.",
+        name,
+        _MIN_REGISTERED_SECRET_LEN,
+    )
 
 
 def forget_known_secrets() -> None:
