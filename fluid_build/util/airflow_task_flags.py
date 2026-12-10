@@ -52,7 +52,8 @@ def add_task_flags(parser: argparse.ArgumentParser) -> None:
         metavar="NAME",
         help=(
             "A variable NAME to pass to the task, besides the ones the contract reads "
-            "(repeatable). Never a name that starts AIRFLOW."
+            "(repeatable). Never a name that starts AIRFLOW. A task receives only the names "
+            "given here, so pass FLUID_OBJECT_STORE_ALLOWLIST to keep an allow list in force."
         ),
     )
     g.add_argument("--task-namespace", default=None, help="kubernetes: the pod's namespace.")

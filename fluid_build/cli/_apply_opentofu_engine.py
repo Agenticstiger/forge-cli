@@ -1810,6 +1810,67 @@ class StateTarget:
 LOCAL_STATE_FILE = "terraform.tfstate"
 
 
+def _iac_root(args) -> Path:
+    """The folder whose ``.fluid/iac`` holds the apply's local state.
+
+    ``--workspace-dir`` when it names a folder. Otherwise the project folder, which is what
+    ``fluid apply`` runs in: the working directory for a contract at or below it, the contract's
+    own folder for one anywhere else (``util.project_location``, as ``fluid ship`` and ``fluid
+    apply`` choose it). ``fluid diff`` and ``fluid verify`` run where they are started, so they
+    ask the same question of the contract path they were given, and read the state ``fluid apply``
+    wrote wherever it was started.
+    """
+    given = getattr(args, "workspace_dir", None)
+    if given is not None and str(given) not in ("", "."):
+        return Path(given)
+    contract = getattr(args, "contract", None)
+    if isinstance(contract, str) and contract.lower().endswith((".yaml", ".yml")):
+        from fluid_build.util.project_location import project_location
+
+        directory, _name = project_location(contract)
+        if os.path.realpath(directory) != os.path.realpath(os.getcwd()):
+            return Path(directory)
+    return Path(".")
+
+
+def _refuse_state_left_behind(args, root: Path, parts: Tuple[str, ...]) -> None:
+    """Refuse a run that would not find the local state an earlier run left where it was started.
+
+    Before the project folder was the contract's own for a contract outside the working
+    directory, the state of ``fluid apply /abs/contract.fluid.yaml`` sat under the folder the
+    command was typed in. A run now looks in the contract's folder, finds nothing, and would plan
+    to create every resource again; it stops and names the move instead.
+    """
+    given = getattr(args, "workspace_dir", None)
+    if given is not None and str(given) not in ("", "."):
+        return  # the operator named the folder: that is where the state is
+    started = Path(getattr(args, "_invocation_dir", None) or os.getcwd())
+    if os.path.realpath(started) == os.path.realpath(root):
+        return
+    old = started / ".fluid" / "iac" / Path(*parts)
+    new = root / ".fluid" / "iac" / Path(*parts)
+    if not (old / LOCAL_STATE_FILE).is_file() or (new / LOCAL_STATE_FILE).is_file():
+        return
+    old_dir = os.path.realpath(old)
+    new_dir = os.path.join(os.path.realpath(root), ".fluid", "iac", *parts)
+    command = f"mkdir -p {shlex.quote(os.path.dirname(new_dir))} && mv {shlex.quote(old_dir)} {shlex.quote(new_dir)}"
+    raise CLIError(
+        1,
+        "apply_state_in_start_folder",
+        {
+            "message": (
+                f"The local state of this contract is under {os.path.realpath(started)}, the folder "
+                f"this command was started in, and the contract's own folder "
+                f"{os.path.realpath(root)} holds none. forge keeps the state beside the contract, "
+                "so a plan from here would create every resource again. Move the state: " + command
+            ),
+            "from": old_dir,
+            "to": new_dir,
+            "command": command,
+        },
+    )
+
+
 def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> StateTarget:
     """The workdir and backend ``fluid apply`` uses for ``contract``.
 
@@ -1864,15 +1925,11 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     # state, so applying contract B never plans to destroy contract A's
     # resources (they share the provider but not the state). An environment owns its
     # own directory inside the contract's, for the same reason.
-    workdir = (
-        Path(getattr(args, "workspace_dir", None) or ".")
-        / ".fluid"
-        / "iac"
-        / provider
-        / safe_ident(contract.get("id") or "contract")
-    )
-    if env is not None:
-        workdir = workdir / env
+    root = _iac_root(args)
+    parts = (provider, safe_ident(contract.get("id") or "contract"), *((env,) if env else ()))
+    workdir = root / ".fluid" / "iac" / Path(*parts)
+    if backend is None:
+        _refuse_state_left_behind(args, root, parts)
     encryption, migrate = _state_encryption(args)
     return StateTarget(
         workdir=workdir,

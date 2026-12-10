@@ -298,6 +298,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract SQL and in a declared location, in the `s3`, `s3a`, `s3n`, `gs`, `gcs` and `r2`
   schemes. Upgrade: on DuckDB 2.x (Python 3.11 or newer) a glob reads as before; on 1.5.x, upgrade
   DuckDB or name the objects one by one. An exact `s3://bucket/key` reads as before on both.
+- A container or pod task of `fluid generate schedule` receives only the variable names passed with
+  `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
+  task.
+- **Upgrade note, local OpenTofu state.** `fluid apply /path/to/contract.fluid.yaml` from another
+  folder now keeps its state beside the contract (it kept it under the folder the command was typed
+  in), and `fluid diff` and `fluid verify` look there too. A state an earlier run left under the
+  folder the command was typed in is not planned past: the run stops with `apply_state_in_start_folder`, which names both folders and the
+  `mv` that moves it. A remote backend and a given `--workspace-dir` are unchanged.
 
 ### Security
 
