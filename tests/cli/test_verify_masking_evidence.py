@@ -290,9 +290,10 @@ def test_an_unusable_product_id_or_an_oversized_record_is_not_read(tmp_path: Pat
 
     now = {"sha256": "0" * 64, "bytes": 1}
     for product in ("a/b", "..", "a\x00b", ""):
-        assert vm._find_record(product, "loans", tmp_path / "f", tmp_path, now) is None
+        landed = vm.LandedFile(product, "loans", tmp_path / "f", tmp_path)
+        assert vm._find_record(landed, now) is None
 
     runs = tmp_path / ".fluid" / "runs" / PRODUCT / BUILD / "runs"
     runs.mkdir(parents=True)
     (runs / "big.json").write_text(" " * (vm._MAX_RECORD_BYTES + 1) + "{}", encoding="utf-8")
-    assert vm._find_record(PRODUCT, "loans", tmp_path / "f", tmp_path, now) is None
+    assert vm._find_record(vm.LandedFile(PRODUCT, "loans", tmp_path / "f", tmp_path), now) is None

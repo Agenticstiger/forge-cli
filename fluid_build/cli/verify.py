@@ -1169,25 +1169,9 @@ def _verify_local_file(
     contract. That is what lets ``--strict`` fail on the one-column
     placeholder an ``amend`` apply lands, which it used to downgrade.
     """
-    from fluid_build.util.binding_paths import (
-        asks_local_provider_for_iceberg,
-        local_provider_landing,
-        resolve_binding_path,
-    )
-
-    # Resolve the file path from binding.location.path or location.path.
     binding = expose_config.get("binding") or {}
     loc = binding.get("location") or expose_config.get("location") or {}
-    file_path_str = loc.get("path") or expose_config.get("path") or ""
-    # A local Iceberg expose: what can be read here is the Parquet file its publish sent.
-    iceberg = asks_local_provider_for_iceberg(binding)
-    if iceberg and not file_path_str:
-        from fluid_build.providers.local.iceberg_publish import landing_file
-
-        file_path_str = landing_file(expose_config)
-    file_path_str = resolve_binding_path(file_path_str, anchor_dir)
-    if iceberg and file_path_str:
-        file_path_str = local_provider_landing(file_path_str, binding.get("format"))[0]
+    file_path_str, iceberg = _declared_output_path(expose_config, anchor_dir)
 
     if not file_path_str:
         return {
@@ -1244,17 +1228,13 @@ def _verify_local_file(
     dimensions: Dict[str, Any] = {
         "schema_structure": _local_structure_dimension(expose_config, actual_columns)
     }
-    if masking is not None and not remote:
-        # A scale, shift or permute leaves nothing to see in the data: the run record of the
-        # landing vouches for it, when it holds this file's digest.
-        from fluid_build.cli._verify_masking import apply_run_record
-
-        masking = apply_run_record(
+    if not remote:
+        masking = _masking_with_run_record(
             masking,
-            product_id=product_id,
-            expose_id=str(expose_config.get("exposeId") or expose_name),
-            file_path=file_path,
-            workdir=anchor_dir if anchor_dir is not None else Path.cwd(),
+            product_id,
+            str(expose_config.get("exposeId") or expose_name),
+            file_path,
+            anchor_dir,
         )
     if masking is not None:
         dimensions["masking"] = masking
@@ -1285,6 +1265,49 @@ def _verify_local_file(
         "dimensions": dimensions,
         "severity": _local_file_severity(dimensions["schema_structure"], masking),
     }
+
+
+def _declared_output_path(
+    expose_config: Dict[str, Any], anchor_dir: Optional[Path]
+) -> Tuple[Any, bool]:
+    """``(path, is_local_iceberg)``: the file a local expose's binding names, anchored at the
+    contract's directory; for a local Iceberg expose, the Parquet file its publish sent."""
+    from fluid_build.util.binding_paths import (
+        asks_local_provider_for_iceberg,
+        local_provider_landing,
+        resolve_binding_path,
+    )
+
+    binding = expose_config.get("binding") or {}
+    loc = binding.get("location") or expose_config.get("location") or {}
+    path = loc.get("path") or expose_config.get("path") or ""
+    iceberg = asks_local_provider_for_iceberg(binding)
+    if iceberg and not path:
+        from fluid_build.providers.local.iceberg_publish import landing_file
+
+        path = landing_file(expose_config)
+    path = resolve_binding_path(path, anchor_dir)
+    if iceberg and path:
+        path = local_provider_landing(path, binding.get("format"))[0]
+    return path, bool(iceberg)
+
+
+def _masking_with_run_record(
+    masking: Optional[Dict[str, Any]],
+    product_id: Optional[str],
+    expose_id: str,
+    file_path: Path,
+    anchor_dir: Optional[Path],
+) -> Optional[Dict[str, Any]]:
+    """The masking dimension of a local file with each scale, shift or permute that the run record
+    of the landing vouches for marked as applied: they leave nothing to see in the data, so the
+    record counts when it holds this file's digest (``_verify_masking.apply_run_record``)."""
+    if masking is None:
+        return None
+    from fluid_build.cli._verify_masking import LandedFile, apply_run_record
+
+    workdir = anchor_dir if anchor_dir is not None else Path.cwd()
+    return apply_run_record(masking, LandedFile(product_id, expose_id, file_path, workdir))
 
 
 def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:

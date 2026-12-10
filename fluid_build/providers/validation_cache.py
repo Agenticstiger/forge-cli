@@ -12,7 +12,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from fluid_build.providers.validation_provider import ResourceSchema, ValidationResult
 from fluid_build.util.masked_values import mask_stored
@@ -243,29 +243,31 @@ class ValidationResultHistory:
         self._key_file = self.history_dir / "validation-history.key"
         self._ensure_history_dir()
 
+    def _read_join_key(self) -> Optional[bytes]:
+        """The key file's bytes, or ``None`` when there is none (yet) or it cannot be read."""
+        try:
+            data = self._key_file.read_bytes()
+        except OSError:
+            return None
+        return data if len(data) >= 32 else None
+
     def _join_secret(self) -> Optional[bytes]:
         """The history's own random key (owner-only file), made on first use; ``None`` when it can
         be neither read nor made, and records then join on their text alone."""
         import os
         import secrets
 
-        try:
-            data = self._key_file.read_bytes()
-            if len(data) >= 32:
-                return data
-        except OSError:
-            pass
+        data = self._read_join_key()
+        if data is not None:
+            return data
         try:
             fd = os.open(self._key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
-            try:
-                return self._key_file.read_bytes() or None
-            except OSError:
-                return None
+            return self._read_join_key()  # another process made it first
         except OSError:
             return None
+        data = secrets.token_bytes(32)
         with os.fdopen(fd, "wb") as handle:
-            data = secrets.token_bytes(32)
             handle.write(data)
         return data
 
@@ -344,6 +346,28 @@ class ValidationResultHistory:
         recent_lines = lines[-limit:] if len(lines) > limit else lines
         return [json.loads(line) for line in recent_lines]
 
+    def _matcher(self, contract_path: str, resource_name: str) -> Callable[[Dict[str, Any]], bool]:
+        """Whether a record is the history of ``contract_path`` and ``resource_name``: its digests
+        equal the query's (written by this version, whatever was registered at the time), or its
+        text is the query as written (written while a value was unknown) or as masked now
+        (written while it was known)."""
+        secret = self._join_secret()
+        wanted = (
+            (_join_key(contract_path, secret), _join_key(resource_name, secret))
+            if secret is not None
+            else None
+        )
+        keys = mask_stored({"contract": contract_path, "resource": resource_name})
+        contract_forms = {contract_path, keys["contract"]}
+        resource_forms = {resource_name, keys["resource"]}
+
+        def same(record: Dict[str, Any]) -> bool:
+            if wanted is not None and "contract_key" in record:
+                return (record["contract_key"], record.get("resource_key")) == wanted
+            return record["contract"] in contract_forms and record["resource"] in resource_forms
+
+        return same
+
     def detect_drift(
         self, contract_path: str, resource_name: str, lookback: int = 5
     ) -> Dict[str, Any]:
@@ -365,29 +389,14 @@ class ValidationResultHistory:
         # A record is the same history as the query when its digests equal the query's (written by
         # this version, whatever was registered at the time), or its text is the query as written
         # (written while the value was unknown) or as masked now (written while it was known).
-        secret = self._join_secret()
-        wanted = (
-            (_join_key(contract_path, secret), _join_key(resource_name, secret))
-            if secret is not None
-            else None
-        )
-        keys = mask_stored({"contract": contract_path, "resource": resource_name})
-        contract_forms = {contract_path, keys["contract"]}
-        resource_forms = {resource_name, keys["resource"]}
+        same_history = self._matcher(contract_path, resource_name)
 
         # Find relevant validations
         relevant_validations = []
         with self.history_file.open("r", encoding="utf-8") as f:
             for line in f:
                 record = json.loads(line)
-                if wanted is not None and "contract_key" in record:
-                    same = (record["contract_key"], record.get("resource_key")) == wanted
-                else:
-                    same = (
-                        record["contract"] in contract_forms
-                        and record["resource"] in resource_forms
-                    )
-                if same:
+                if same_history(record):
                     relevant_validations.append(record)
 
         if len(relevant_validations) < 2:

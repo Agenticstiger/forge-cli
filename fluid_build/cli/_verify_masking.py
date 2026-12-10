@@ -42,6 +42,7 @@ and RE2J alike.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import quote_ansi_string_literal
@@ -399,60 +400,79 @@ def _record_lists_file(record: Mapping[str, Any], file_path: Any, workdir: Any, 
     return False
 
 
-def _find_record(
-    product_id: str, expose_id: str, file_path: Any, workdir: Any, now: Any
-) -> Optional[Tuple[str, Mapping[str, Any]]]:
-    """``(run id, facets.masking.columns)`` of the newest run record that vouches for the file.
+@dataclasses.dataclass(frozen=True)
+class LandedFile:
+    """The file a masking dimension is read from, and where its run records are."""
 
-    The record must be of a run that succeeded and replaced the file (``full_refresh``: a file an
-    append run left holds earlier runs' rows, written under whatever rules those runs had), name this
-    expose in ``facets.masking``, and list this file with its current digest and size.
-    """
+    product_id: Optional[str]
+    expose_id: str
+    path: Any
+    workdir: Any
+
+
+def _record_paths(landed: LandedFile) -> List[Any]:
+    """The newest run records of the product, newest first; none for an id that is not a folder."""
     from pathlib import Path
 
+    product_id = landed.product_id or ""
     if not product_id or any(c in product_id for c in "/\\\x00") or product_id in (".", ".."):
-        return None
-    base = Path(workdir) / ".fluid" / "runs" / product_id
+        return []
+    base = Path(landed.workdir) / ".fluid" / "runs" / product_id
     try:
-        records = sorted(base.glob("*/runs/*.json"), key=lambda p: p.name, reverse=True)
+        found = sorted(base.glob("*/runs/*.json"), key=lambda p: p.name, reverse=True)
     except (OSError, ValueError):
-        return None
+        return []
+    return found[:_MAX_RECORDS_READ]
+
+
+def _read_record(path: Any) -> Optional[Dict[str, Any]]:
+    """The run record at ``path`` when it is a JSON object of a size forge writes."""
     import json
 
-    for path in records[:_MAX_RECORDS_READ]:
-        try:
-            if path.stat().st_size > _MAX_RECORD_BYTES:
-                continue
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            continue
-        facets = record.get("facets") if isinstance(record, dict) else None
-        if not isinstance(facets, dict) or record.get("state") != "succeeded":
-            continue
-        landed, masking = facets.get("landed"), facets.get("masking")
-        if not isinstance(landed, dict) or not isinstance(masking, dict):
-            continue
-        if landed.get("mode") != "full_refresh" or masking.get("expose") != expose_id:
-            continue
-        columns = masking.get("columns")
-        try:
-            lists_it = isinstance(columns, dict) and _record_lists_file(
-                record, file_path, workdir, now
-            )
-        except (OSError, ValueError, RuntimeError):
-            continue  # a path in the record that cannot be resolved vouches for nothing
-        if lists_it and isinstance(columns, dict):
+    try:
+        if path.stat().st_size > _MAX_RECORD_BYTES:
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _vouching_columns(record: Mapping[str, Any], landed: LandedFile, now: Any) -> Any:
+    """``facets.masking.columns`` of ``record`` when it is of a run that succeeded and replaced the
+    file (``full_refresh``: a file an append run left holds earlier runs' rows, written under
+    whatever rules those runs had), names this expose and lists this file with its current digest
+    and size; else ``None``."""
+    facets = record.get("facets")
+    if not isinstance(facets, dict) or record.get("state") != "succeeded":
+        return None
+    placed, masking = facets.get("landed"), facets.get("masking")
+    if not isinstance(placed, dict) or not isinstance(masking, dict):
+        return None
+    if placed.get("mode") != "full_refresh" or masking.get("expose") != landed.expose_id:
+        return None
+    columns = masking.get("columns")
+    if not isinstance(columns, dict):
+        return None
+    try:
+        lists_it = _record_lists_file(record, landed.path, landed.workdir, now)
+    except (OSError, ValueError, RuntimeError):
+        return None  # a path in the record that cannot be resolved vouches for nothing
+    return columns if lists_it else None
+
+
+def _find_record(landed: LandedFile, now: Any) -> Optional[Tuple[str, Mapping[str, Any]]]:
+    """``(run id, facets.masking.columns)`` of the newest run record that vouches for the file."""
+    for path in _record_paths(landed):
+        record = _read_record(path)
+        columns = _vouching_columns(record, landed, now) if record is not None else None
+        if columns is not None and record is not None:
             return str(record.get("run_id") or path.stem), columns
     return None
 
 
 def apply_run_record(
-    masking: Optional[Dict[str, Any]],
-    *,
-    product_id: Optional[str],
-    expose_id: str,
-    file_path: Any,
-    workdir: Any,
+    masking: Optional[Dict[str, Any]], landed: LandedFile
 ) -> Optional[Dict[str, Any]]:
     """``masking`` with each rule the data cannot show marked as applied when the run record of
     the landing says so for this very file.
@@ -465,14 +485,14 @@ def apply_run_record(
     """
     if not masking or not any(_needs_record(e) for e in masking.get("columns") or []):
         return masking
-    if not product_id:
+    if not landed.product_id:
         return masking
     from fluid_build.build_runners._landed_files import file_digest
 
-    now = file_digest(file_path)
+    now = file_digest(landed.path)
     if now is None:
         return masking
-    found = _find_record(product_id, expose_id, file_path, workdir, now)
+    found = _find_record(landed, now)
     if found is None:
         return masking
     run_id, columns = found
