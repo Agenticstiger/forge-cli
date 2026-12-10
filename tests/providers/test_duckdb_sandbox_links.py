@@ -106,7 +106,7 @@ def test_a_remote_prefix_with_no_local_folder_adds_nothing_to_walk(shelf, monkey
 @pytest.mark.parametrize(
     ("link", "said"),
     [
-        ("lab/.terraform/providers/x", "TF_DATA_DIR"),
+        ("infra/.terraform/providers/x", "TF_DATA_DIR"),
         ("web/node_modules/b", "--node-linker=hoisted"),
         ("shop/dbt_packages/core", "local: <a path inside the project>"),
         ("bazel-out/k8-fastbuild", "--symlink_prefix=/"),
