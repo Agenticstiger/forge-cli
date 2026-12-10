@@ -17,7 +17,8 @@ def report_verdict(report: Mapping[str, Any]) -> Tuple[bool, str]:
     A pass has no error and no mismatch, checked at least one output port (a report that
     verified nothing proves nothing), left no port unverified when ``--require-every-port``
     was asked for, and carries no drift in the optional ``reconcile``, ``state_drift`` or
-    ``reconcile_lineage`` sections. The check reads the report, not the exit code, so a
+    ``reconcile_lineage`` sections, and no managed Flink build in the optional ``streaming`` list
+    that could not be verified. The check reads the report, not the exit code, so a
     ``--warn-only`` run that downgraded drift to a warning is not a pass. A summary that
     lacks one of the counts ``fluid verify`` always writes is not a verify report.
     """
@@ -60,6 +61,13 @@ def report_verdict(report: Mapping[str, Any]) -> Tuple[bool, str]:
     if isinstance(state, Mapping) and state.get("status") == "error":
         # verify fails such a run ("state could not be refreshed"), and has_drift is false.
         return False, "state drift could not refresh the apply's state"
+    managed = report.get("streaming")
+    if isinstance(managed, list):
+        # A contract that mixes managed Flink builds with other work: the managed half's
+        # evidence sits beside the summary, which counts the other exposes only.
+        failed = [e for e in managed if isinstance(e, Mapping) and e.get("status") == "error"]
+        if failed:
+            return False, f"{len(failed)} managed Flink build(s) could not be verified"
     lineage = report.get("reconcile_lineage")
     if isinstance(lineage, Mapping) and lineage.get("has_critical_drift"):
         return False, "reconcile lineage found critical drift"
