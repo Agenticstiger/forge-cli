@@ -19,7 +19,9 @@ from fluid_build.streaming.compiler import (
 
 #: The digest of examples/flink-iceberg before the compiler was split into a neutral half
 #: and a target. A digest names the ConfigMap, so a change here redeploys every job.
-EXAMPLE_OPERATOR_DIGEST = "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"
+EXAMPLE_OPERATOR_DIGEST = (
+    "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"  # pragma: allowlist secret
+)
 
 
 def test_the_example_keeps_its_operator_digest_and_plan_action(contract):

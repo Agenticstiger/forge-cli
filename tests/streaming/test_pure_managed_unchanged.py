@@ -20,7 +20,9 @@ from fluid_build.cli.apply import run as apply
 from fluid_build.cli.plan import run as plan
 
 LOG = logging.getLogger("test")
-DIGEST = "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"
+DIGEST = (
+    "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"  # pragma: allowlist secret
+)
 
 
 def _source(contract, tmp_path):

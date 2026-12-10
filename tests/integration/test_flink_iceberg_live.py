@@ -316,9 +316,9 @@ print("PASS: 200 unique records; five nested structs, nulls, empty containers, e
                 network,
                 # S3Mock answers without the checksum headers newer clients expect.
                 "-e",
-                "AWS_RESPONSE_CHECKSUM_VALIDATION=when_required",
+                "AWS_RESPONSE_CHECKSUM_VALIDATION=when_required",  # pragma: allowlist secret
                 "-e",
-                "AWS_REQUEST_CHECKSUM_CALCULATION=when_required",
+                "AWS_REQUEST_CHECKSUM_CALCULATION=when_required",  # pragma: allowlist secret
                 "python:3.11-slim",
                 "sh",
                 "-ec",

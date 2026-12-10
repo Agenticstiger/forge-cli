@@ -569,16 +569,22 @@ def test_the_examples_bytes_are_what_they_were_before_rules_existed(contract):
     from tests.streaming.test_session_target import to_session
 
     (operator,) = compile_contract(copy.deepcopy(contract))
-    assert operator.digest == "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"
+    assert (
+        operator.digest
+        == "2760a0773de8c4efe5fa50cfad792eaf77fcfae74586947187d84a038a346eed"  # pragma: allowlist secret
+    )  # pragma: allowlist secret
     assert hashlib.sha256("\n".join(operator.statements).encode()).hexdigest() == (
-        "68d61cde94f7d186ec3aacdccca17953c86f5738918e5e71867dd25bdc9442ad"
+        "68d61cde94f7d186ec3aacdccca17953c86f5738918e5e71867dd25bdc9442ad"  # pragma: allowlist secret
     )
     properties = operator.resources[0]["data"]["job.properties"]
     assert hashlib.sha256(properties.encode()).hexdigest() == (
-        "1a0cb7fe38b44f04665778c8c6d074b45ea1544d380f9ad5853d1bf8eeeb7927"
+        "1a0cb7fe38b44f04665778c8c6d074b45ea1544d380f9ad5853d1bf8eeeb7927"  # pragma: allowlist secret
     )
     (session,) = compile_contract(to_session(copy.deepcopy(contract)))
-    assert session.digest == "d07bc4afc117c4797badcd2160fa9f292fe01c24a434553e79b6e1c79fecf171"
+    assert (
+        session.digest
+        == "d07bc4afc117c4797badcd2160fa9f292fe01c24a434553e79b6e1c79fecf171"  # pragma: allowlist secret
+    )  # pragma: allowlist secret
 
 
 def test_a_rule_id_with_a_comma_is_refused_because_the_dead_letter_lists_ids_by_comma(contract):
