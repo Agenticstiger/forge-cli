@@ -466,3 +466,25 @@ def test_a_proxy_address_that_cannot_be_read_is_dropped_with_a_warning(
     finally:
         con.close()
     assert warned and "duckdb_proxy_not_held" in warned[0][0] and "broken" not in repr(warned)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 " + "/**/" * 10_000,
+        "SELECT 1 " + "/*" * 10_000,
+        "SELECT " + "/* a " * 20_000,
+        "SELECT " + "/* " * 40_000,
+        "SELECT " + "'a" * 10_000,
+        "SELECT " + '"a' * 10_000,
+        "SELECT 1 " + "--x" * 10_000,
+        "SELECT " + "(" * 20_000,
+        "SELECT " + "a " * 50_000,
+    ],
+)
+def test_the_text_check_reads_a_long_run_of_marks_in_linear_time(sql: str) -> None:
+    import time
+
+    started = time.monotonic()
+    names_duckdb_setting_reader(sql)
+    assert time.monotonic() - started < 1.0

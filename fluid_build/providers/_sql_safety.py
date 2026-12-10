@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 # The whole-string allowlists in this module end in ``\Z``, not ``$``. Python's
 # ``$`` also matches just before a trailing newline, so ``validate_ident`` used
@@ -84,11 +84,45 @@ _AFTER_AN_ALIAS = frozenset(
     }
 )  # fmt: skip
 
-#: A string, a quoted name or a comment, which ``SHOW`` in the text of is not a query.
-_INERT_TEXT_RE = re.compile(
-    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`(?:[^`]|``)*`|--[^\n]*|/\*.*?\*/", re.DOTALL
-)
 _WORD_OR_MARK_RE = re.compile(r"[A-Za-z_][\w$]*|\S")
+
+
+def _without_inert_text(sql: str) -> str:
+    """``sql`` with its strings, quoted names and comments replaced by a space.
+
+    One pass with ``str.find``, so a long run of comment marks or an unterminated string or
+    comment costs the length of the text and no more (a pattern for the same job backtracks).
+    """
+    out: List[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c == "-" and sql.startswith("--", i):
+            end = sql.find("\n", i)
+            i = n if end < 0 else end
+            out.append(" ")
+        elif c == "/" and sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        elif c in "'\"`":
+            j = i + 1
+            while True:
+                end = sql.find(c, j)
+                if end < 0:
+                    j = n
+                    break
+                if sql.startswith(c, end + 1):  # a doubled quote is a quote in the text
+                    j = end + 2
+                    continue
+                j = end + 1
+                break
+            i = j
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def show_opens_a_query(tokens: Sequence[Tuple[bool, str]]) -> bool:
@@ -127,7 +161,7 @@ def names_duckdb_setting_reader(sql: str) -> bool:
     """
     if _DUCKDB_SETTING_READER_RE.search(sql) is not None:
         return True
-    bare = _INERT_TEXT_RE.sub(" ", sql)
+    bare = _without_inert_text(sql)
     return show_opens_a_query(
         [(m[0].isalpha() or m[0] == "_", m) for m in _WORD_OR_MARK_RE.findall(bare)]
     )

@@ -1202,8 +1202,9 @@ def _calls_a_refused_function(sql: str) -> bool:
     :func:`names_refused_duckdb_function` when the text cannot be tokenized.
     """
     try:
-        words = _words(sql)
-        shows = _names_show(sql)
+        raw = _raw_tokens(sql)
+        words = [_word(name, text) for name, text in raw]
+        shows = _names_show(raw)
     except Exception:  # noqa: BLE001 - the run raises DuckDB's own error for text it cannot read
         return names_refused_duckdb_function(sql) or names_duckdb_setting_reader(sql)
     if shows:
@@ -1221,8 +1222,8 @@ def _calls_a_refused_function(sql: str) -> bool:
     return False
 
 
-def _names_show(sql: str) -> bool:
-    """Whether ``sql`` holds a ``SHOW`` query, read from DuckDB's own tokens
+def _names_show(raw: List[Tuple[str, str]]) -> bool:
+    """Whether the tokens ``raw`` of a statement hold a ``SHOW`` query, read from DuckDB's own tokens
     (:func:`~fluid_build.providers._sql_safety.show_opens_a_query` holds the rule). A quoted
     name, a string and a comment are not words; an operator is read by its first character, as
     DuckDB 1.5 puts a comment after it in its token."""
@@ -1231,7 +1232,7 @@ def _names_show(sql: str) -> bool:
             kind in ("keyword", "identifier") and text[:1] not in ('"', "`"),
             text[:1] if kind == "operator" else text,
         )
-        for kind, text in _raw_tokens(sql)
+        for kind, text in raw
     ]
     return show_opens_a_query(tokens)
 
@@ -2725,7 +2726,9 @@ def _has_secret_for_scope(con: Any, scope: str) -> bool:
 
 #: The name the secrets made from the environment start with. It sorts after the names forge's own
 #: secrets take (DuckDB 1.5.x lets the lower name win when two secrets of one type answer for a
-#: scope), so a secret forge made for a bucket is always the one a read finds first.
+#: scope), so a secret forge made for a bucket is the one a read finds first there. DuckDB 2.0 does
+#: not break such a tie by name, and 2.0 does not fill the object store key settings from the
+#: environment, so no connection of that line makes the second secret.
 ENVIRONMENT_SECRET_PREFIX = "zz_fluid_environment_"  # pragma: allowlist secret
 
 #: The settings DuckDB fills from the proxy variables, with a proxy address that can carry a
@@ -2783,7 +2786,7 @@ def _hold_proxy_in_a_secret(con: Any, duckdb: Any, loaded: FrozenSet[str]) -> No
             # A proxy that cannot be held is dropped, not left readable; the address is not logged.
             _log.warning(
                 "duckdb_proxy_not_held: the proxy address in the environment could not be read, "
-                "so reads on this connection go out without it"
+                "so reads on this connection go out without the settings' copy of it"
             )
     for name in (*names, *_PROXY_CREDENTIAL_SETTINGS):
         with contextlib.suppress(duckdb.Error):
