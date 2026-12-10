@@ -968,6 +968,7 @@ jobs:
             tests/providers/test_duckdb_sandbox_links.py \
             tests/providers/test_duckdb_sandbox_junction.py \
             tests/providers/test_duckdb_sandbox_statements.py \
+            tests/providers/test_duckdb_sandbox_secret_statements.py \
             tests/providers/test_duckdb_sandbox_sql_paths.py \
             tests/providers/test_duckdb_sandbox_spill.py \
             tests/providers/test_duckdb_sandbox_remote_prefix.py \

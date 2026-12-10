@@ -1099,23 +1099,35 @@ _MULTI_FIRST_WORDS = frozenset(
 )
 
 
+def _raw_tokens(sql: str) -> List[Tuple[str, str]]:
+    """``(kind, text)`` for each token of ``sql``, comments left out, as DuckDB's own tokenizer
+    reads it (``kind``: identifier, keyword, string_const, numeric_const, operator).
+
+    The tokenizer reports UTF-8 byte offsets, so the text is cut from the encoded bytes: a
+    character outside ASCII before a token (in a comment, a string, an alias) does not move it.
+    Raises ``duckdb.Error`` when the text cannot be tokenized.
+    """
+    import duckdb
+
+    found = duckdb.tokenize(sql)
+    data = sql.encode("utf-8")
+    out: List[Tuple[str, str]] = []
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        if name == "comment":
+            continue
+        end = found[index + 1][0] if index + 1 < len(found) else len(data)
+        out.append((name, data[offset:end].decode("utf-8", errors="replace").strip()))
+    return out
+
+
 def _words(sql: str) -> List[Tuple[str, str]]:
     """``(kind, text)`` for each token of ``sql``, comments left out, as DuckDB's own
     tokenizer reads it (``kind``: identifier, keyword, string, number, operator).
 
     Raises ``duckdb.Error`` when the text cannot be tokenized.
     """
-    import duckdb
-
-    found = duckdb.tokenize(sql)
-    out: List[Tuple[str, str]] = []
-    for index, (offset, kind) in enumerate(found):
-        name = getattr(kind, "name", str(kind))
-        if name == "comment":
-            continue
-        end = found[index + 1][0] if index + 1 < len(found) else len(sql)
-        out.append(_word(name, sql[offset:end].strip()))
-    return out
+    return [_word(name, text) for name, text in _raw_tokens(sql)]
 
 
 def _word(kind: str, text: str) -> Tuple[str, str]:
@@ -1174,13 +1186,31 @@ def _multi_may_run(query: str) -> bool:
     return bool(words) and words[0][1].upper() in _MULTI_FIRST_WORDS
 
 
+def _names_a_secret(query: str) -> bool:
+    """Whether the statement ``query`` is ``CREATE [OR REPLACE] [TEMP[ORARY]|PERSISTENT] SECRET``
+    or ``DROP [TEMP[ORARY]|PERSISTENT] SECRET``, read from DuckDB's own tokens (so case and
+    comments do not matter, and ``CREATE TABLE secret`` is not one)."""
+    try:
+        words = [text.lower() for kind, text in _words(query) if kind in ("identifier", "keyword")]
+    except Exception:  # noqa: BLE001 - text that cannot be tokenized is refused by the caller
+        return True
+    if not words or words[0] not in ("create", "drop"):
+        return False
+    for word in words[1:]:
+        if word in ("or", "replace", "temp", "temporary", "persistent"):
+            continue
+        return word == "secret"
+    return False
+
+
 def _refuse_file_writing_statements(con: Any, sql: str) -> None:
     """Raise for ``sql`` that holds a statement kind a build's SQL may not hold.
 
     Every statement is read before any runs, by the connection's own parser, and its kind
     must be one of :data:`_ALLOWED_STATEMENT_KINDS`: ``COPY`` is refused in both directions,
     ``ATTACH`` outright, so no file is written or opened by a statement of its own. A call to a
-    function that runs text as SQL or switches on logging is refused too (the names of
+    function that runs text as SQL, switches on logging or lists the connection's secrets is
+    refused too (the names of
     :data:`fluid_build.providers._sql_safety.DUCKDB_REFUSED_FUNCTIONS`). SQL that does not
     parse is left to the run, which refuses it before any statement runs.
     """
@@ -1197,13 +1227,29 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             continue  # DuckDB 1.5 brackets what a PIVOT is rewritten to; the text has none
         if kind not in _ALLOWED_STATEMENT_KINDS:
             raise _statement_refusal(kind)
+        if kind in ("CREATE", "DROP", "MULTI") and _names_a_secret(statement.query):
+            raise _sandbox_error(
+                what="The SQL creates or drops a secret",
+                why="The engine sets up the credentials a run needs; a build's SQL does not.",
+                fix=(
+                    "Remove the CREATE SECRET or DROP SECRET statement. The credentials and "
+                    "the endpoint of an object store come from the environment's AWS "
+                    "settings (the credential chain and AWS_ENDPOINT_URL_S3), set by the "
+                    "operator."
+                ),
+            )
         if kind == "MULTI" and not _multi_may_run(statement.query):
             raise _statement_refusal("MULTI")
     if _calls_a_refused_function(sql):
         raise _sandbox_error(
-            what="The SQL calls a function that runs text as SQL or changes logging",
+            what=(
+                "The SQL calls a function that runs text as SQL, changes logging or lists secrets"
+            ),
             why="A build's SQL runs as it is written: no statement is put together at run time.",
-            fix="Write the query out as a SELECT, without query(), enable_logging() and the like.",
+            fix=(
+                "Write the query out as a SELECT, without query(), enable_logging(), "
+                "duckdb_secrets() and the like."
+            ),
         )
 
 
