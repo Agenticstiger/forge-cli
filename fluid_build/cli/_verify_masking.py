@@ -424,7 +424,7 @@ def _find_record(
             if path.stat().st_size > _MAX_RECORD_BYTES:
                 continue
             record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         facets = record.get("facets") if isinstance(record, dict) else None
         if not isinstance(facets, dict) or record.get("state") != "succeeded":
@@ -435,7 +435,13 @@ def _find_record(
         if landed.get("mode") != "full_refresh" or masking.get("expose") != expose_id:
             continue
         columns = masking.get("columns")
-        if isinstance(columns, dict) and _record_lists_file(record, file_path, workdir, now):
+        try:
+            lists_it = isinstance(columns, dict) and _record_lists_file(
+                record, file_path, workdir, now
+            )
+        except (OSError, ValueError, RuntimeError):
+            continue  # a path in the record that cannot be resolved vouches for nothing
+        if lists_it:
             return str(record.get("run_id") or path.stem), columns
     return None
 
@@ -584,6 +590,8 @@ def note_unchecked(
         what = "masking"
     elif _permute_passed(masking.get("columns") or []):
         what = "permute"
+    elif any(e.get("status") == "info" for e in masking.get("columns") or []):
+        what = "a scale or shift rule"
     else:
         return severity
     return {**severity, "reason": f"The other checks passed; {what} is not checkable from the data"}
