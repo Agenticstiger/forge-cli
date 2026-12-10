@@ -944,7 +944,7 @@ def _statement_set(inserts: tuple[str, ...]) -> str:
 
 
 #: What a product id and a build id may hold to be part of a job name and a file name.
-_JOB_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_JOB_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
 class SessionTarget:

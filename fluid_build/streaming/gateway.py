@@ -29,8 +29,8 @@ from fluid_build.streaming.runtime import StreamingError
 #: The REST versions this client speaks, newest first. The gateway offers its own list.
 _VERSIONS = ("v3", "v2", "v1")
 _TERMINAL = {"FINISHED", "ERROR", "CANCELED", "CLOSED", "TIMEOUT"}
-_HANDLE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
-_JOB_ID = re.compile(r"^[0-9a-f]{32}$")
+_HANDLE = re.compile(r"^[0-9a-fA-F-]{8,64}\Z")
+_JOB_ID = re.compile(r"^[0-9a-f]{32}\Z")
 #: Pages of one result: a statement of this lane returns a few rows.
 _MAX_PAGES = 200
 
@@ -54,7 +54,7 @@ class GatewayClient:
 
     url: str
     token_env: Optional[str] = None
-    environ: Optional[Mapping[str, str]] = None
+    environ: Optional[Mapping[str, str]] = field(default=None, repr=False)  # may hold the token
     timeout: float = 30.0
     #: How long a statement may take to finish. A submit is quick; a DDL on a busy catalog is not.
     statement_deadline: float = 120.0

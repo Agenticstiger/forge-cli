@@ -586,7 +586,9 @@ def _diff_managed_half(args, contract: Dict[str, Any], logger: logging.Logger) -
         results = inspect_drift(contract)
     except StreamingError as exc:
         block.update(checked=False, reason=f"inspection failed: {exc}", builds=[])
-        cprint(f"Managed Flink: not checked ({exc})", markup=False)
+        from fluid_build.cli.console import cprint_literal
+
+        cprint_literal(f"Managed Flink: not checked ({exc})")
         return {
             "block": block,
             "has_drift": False,

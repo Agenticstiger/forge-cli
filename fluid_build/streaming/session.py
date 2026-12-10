@@ -65,8 +65,8 @@ _RESTORE_KEYS = {
     (1, 19): "execution.savepoint.path",
     (1, 20): "execution.state-recovery.path",
 }
-_JOB_ID = re.compile(r"^[0-9a-f]{32}$")
-_SAVEPOINT = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:/[^\s'\"\\]+$")
+_JOB_ID = re.compile(r"^[0-9a-f]{32}\Z")
+_SAVEPOINT = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:/[^\s'\"\\]+\Z")
 
 
 def _restore_key(client: GatewayClient) -> str:
