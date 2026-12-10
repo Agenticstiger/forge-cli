@@ -940,10 +940,12 @@ def _refuse_object_store_url_parameters(sql: str) -> None:
     from ._object_store_policy import (
         ObjectStoreNotAllowedError,
         is_object_store_url,
+        refuse_s3_glob,
         shown_location,
     )
 
     for literal in _sql_literals(sql):
+        refuse_s3_glob(literal)
         if ("?" in literal or "#" in literal) and is_object_store_url(literal):
             raise ObjectStoreNotAllowedError(
                 what=f"the SQL names the object-store URL {shown_location(literal)!r} with a query",
@@ -2606,6 +2608,20 @@ def secure_duckdb_connect(
     return con
 
 
+def _turn_off_s3_url_parameters(con: Any, duckdb: Any) -> None:
+    """Make DuckDB read an S3 URL as a name, never as a name plus per-request settings.
+
+    DuckDB 2.x has a setting that switches the ``?s3_endpoint=...`` form off; 1.5.x has none,
+    and its ``s3_url_compatibility_mode`` reads ``?``, ``#``, ``*``, ``[..]`` and ``{a,b}`` as
+    part of the key. Set before the lock, so no SQL can set it back; called only once httpfs is
+    loaded.
+    """
+    if duckdb_version(duckdb) >= (2, 0, 0):
+        con.execute("SET s3_enable_deprecated_url_parameters = false")
+    else:
+        con.execute("SET s3_url_compatibility_mode = true")
+
+
 def _confine_connection(
     con: Any,
     duckdb: Any,
@@ -2641,6 +2657,12 @@ def _confine_connection(
             con.execute(f"LOAD {name}")
     if before_lock is not None:
         before_lock(con)
+    # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
+    # it is not installed, install) the extension on a connection that never reads a URL.
+    if con.execute(
+        "SELECT 1 FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND loaded"
+    ).fetchone():
+        _turn_off_s3_url_parameters(con, duckdb)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")
     # Before the allowlist, because DuckDB folds its temp directory into

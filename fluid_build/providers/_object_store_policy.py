@@ -66,6 +66,9 @@ _OBJECT_STORE_SCHEMES = frozenset(
     {"s3", "s3a", "s3n", "gs", "gcs", "azure", "az", "abfs", "abfss", "r2"}
 )
 _BUCKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: The schemes DuckDB reads through its S3 file system, and what it expands as a glob there.
+_S3_FAMILY = frozenset({"s3", "s3a", "s3n", "gs", "gcs", "r2"})
+_GLOB_RE = re.compile(r"\*|\[[^\]]*\]|\{[^}]*,[^}]*\}")
 
 
 @dataclass
@@ -167,6 +170,36 @@ def _warn_unset_once() -> None:
         )
 
 
+def _duckdb_expands_s3_globs() -> bool:
+    """Whether the installed DuckDB expands a glob in an S3 URL once URL parameters are off.
+
+    DuckDB 2.x does; on 1.5.x the sandbox turns on ``s3_url_compatibility_mode``, which reads
+    ``*``, ``[..]`` and ``{a,b}`` literally. A DuckDB that is missing, or whose version cannot
+    be read, refuses nothing here.
+    """
+    try:
+        import duckdb
+    except ImportError:
+        return True
+    match = re.match(r"^(\d+)\.", str(getattr(duckdb, "__version__", "")))
+    return match is None or int(match.group(1)) >= 2
+
+
+def refuse_s3_glob(location: Optional[str]) -> None:
+    """Refuse an S3 URL that holds a glob (``*``, ``**``, ``[..]``, ``{a,b}``) on DuckDB 1.5.x."""
+    scheme = url_scheme(location)
+    if scheme not in _S3_FAMILY or location is None:
+        return
+    if _GLOB_RE.search(location[len(scheme) + 3 :]) is None or _duckdb_expands_s3_globs():
+        return
+    raise ObjectStoreNotAllowedError(
+        what=f"the location {shown_location(location)!r} names objects with a glob",
+        why="S3 globs need DuckDB 2.x (Python 3.11 or newer) with this forge version.",
+        fix="Upgrade DuckDB, or name the objects one by one.",
+        doc=doc_url(),
+    )
+
+
 def is_object_store_url(location: Optional[str]) -> bool:
     """Whether ``location`` is ``scheme://...`` for an object-store scheme (any case)."""
     return url_scheme(location) in _OBJECT_STORE_SCHEMES
@@ -181,6 +214,7 @@ def check_object_store_location(location: Optional[str]) -> None:
     scheme = url_scheme(location)
     if scheme is None or location is None:
         return
+    refuse_s3_glob(location)
     rest = location[len(scheme) + 3 :]
     bucket = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
     _refuse_metadata_endpoints()
