@@ -330,7 +330,7 @@ def test_a_digest_of_a_history_key_is_not_rewritten_by_a_registered_value(
     from fluid_build.providers.validation_cache import ValidationResultHistory, _join_key
 
     history = ValidationResultHistory(history_dir=tmp_path)
-    digest = _join_key("/work/c.yaml")
+    digest = _join_key("/work/c.yaml", history._join_secret())
     sr.forget_known_secrets()
     sr.register_secret(digest[10:16])  # a value that happens to sit inside the digest
     for _ in range(2):
@@ -344,7 +344,45 @@ def test_a_digest_of_a_history_key_is_not_rewritten_by_a_registered_value(
 def test_a_history_digest_holds_no_uri_password(tmp_path: Path) -> None:
     from fluid_build.providers.validation_cache import _join_key
 
-    assert _join_key("postgres://alice:pw@db/sales") == _join_key("postgres://alice:other@db/sales")
+    key = b"k" * 32  # pragma: allowlist secret
+    first = "postgres://alice:pw@db/sales"  # pragma: allowlist secret
+    second = "postgres://alice:other@db/sales"  # pragma: allowlist secret
+    assert _join_key(first, key) == _join_key(second, key)
+
+
+def test_a_history_digest_cannot_confirm_a_guess_at_a_masked_value(tmp_path: Path) -> None:
+    """The digest is keyed with a key only the history's owner reads, so a plain SHA-256 of a
+    guessed path does not match it."""
+    import hashlib
+    import stat
+
+    from fluid_build.providers.validation_cache import ValidationResultHistory
+
+    history = ValidationResultHistory(history_dir=tmp_path)
+    _record(history, f"{SHORT}/c.yaml", "garden")
+
+    stored = history.history_file.read_text(encoding="utf-8")
+    assert hashlib.sha256(f"{SHORT}/c.yaml".encode()).hexdigest() not in stored
+    assert stat.S_IMODE(history._key_file.stat().st_mode) == 0o600
+
+
+def test_a_stored_json_report_stays_json_when_it_holds_a_key_value_shaped_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fluid_build.util.masked_values import mask_stored_bytes
+
+    _register(monkeypatch, SHORT)
+    raw = (
+        '{"note": "token=abc123 and secret_key: missing", "path": "%s/loans.csv"}\n' % SHORT
+    ).encode()
+
+    masked = mask_stored_bytes(raw)
+
+    document = json_loads(masked.decode("utf-8"))
+    assert SHORT not in document["path"] and document["note"].startswith("token=")
+    assert masked.endswith(b"\n")
+    clean = b'{"id": "garden"}\n'
+    assert mask_stored_bytes(clean) is clean
 
 
 def test_a_value_passed_for_one_call_is_masked_at_any_length_under_the_printed_rule(

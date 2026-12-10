@@ -141,17 +141,29 @@ def mask_stored_bytes(data: bytes) -> bytes:
 
     A report a command wrote for the operator (:func:`mask_emitted`) keeps a registered value shorter
     than 6 characters; the copy that goes into a release or a write-once receipt is the tool's own
-    to keep, so a value masked at any length. Bytes that are not UTF-8 text are returned as they
-    were; a text with nothing to mask is returned unchanged.
+    to keep, so a value masked at any length. A JSON document is masked string by string
+    (:func:`mask_stored`) and written again only when something changed: a ``key=value`` mask over
+    the whole text would take a closing quote and the document would no longer parse. Other text
+    (an HTML report) is masked as one text. Bytes that are not UTF-8 are returned as they were.
     """
+    import json
+
     from fluid_build.observability.secret_redactor import redact_secret_text
 
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
-    masked = redact_secret_text(text)
-    return data if masked == text else masked.encode("utf-8")
+    try:
+        document = json.loads(text)
+    except ValueError:
+        masked_text = redact_secret_text(text)
+        return data if masked_text == text else masked_text.encode("utf-8")
+    masked = mask_stored(document)
+    if masked == document:
+        return data
+    tail = "\n" if text.endswith("\n") else ""
+    return (json.dumps(masked, indent=2, ensure_ascii=False, default=str) + tail).encode("utf-8")
 
 
 def mask_url_passwords(value: _T) -> _T:

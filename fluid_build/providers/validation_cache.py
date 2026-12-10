@@ -204,14 +204,21 @@ class ValidationCache:
         }
 
 
-def _join_key(text: Any) -> str:
-    """The SHA-256 of ``text`` as written: a key to join history records on that does not depend on
-    which credential values were registered when the record was written."""
+def _join_key(text: Any, key: bytes) -> str:
+    """The HMAC-SHA256 of ``text`` under the history's own key: a key to join records on that does
+    not depend on which credential values were registered when a record was written.
+
+    Keyed, because a record's text is masked and a plain digest beside it would let anyone who reads
+    the file confirm a guess at the value the mask hides. A password in a URI is masked by position
+    first, so the digest never holds one either.
+    """
+    import hmac
+
     from fluid_build.observability.secret_redactor import _redact_url_userinfo
 
-    # A password in a URI is masked by position first (no registry needed), so the digest never
-    # holds a credential that could be confirmed offline.
-    return hashlib.sha256(_redact_url_userinfo(str(text)).encode("utf-8")).hexdigest()
+    return hmac.new(
+        key, _redact_url_userinfo(str(text)).encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 class ValidationResultHistory:
@@ -233,7 +240,34 @@ class ValidationResultHistory:
 
         self.history_dir = Path(history_dir)
         self.history_file = self.history_dir / "validation-history.jsonl"
+        self._key_file = self.history_dir / "validation-history.key"
         self._ensure_history_dir()
+
+    def _join_secret(self) -> Optional[bytes]:
+        """The history's own random key (owner-only file), made on first use; ``None`` when it can
+        be neither read nor made, and records then join on their text alone."""
+        import os
+        import secrets
+
+        try:
+            data = self._key_file.read_bytes()
+            if len(data) >= 32:
+                return data
+        except OSError:
+            pass
+        try:
+            fd = os.open(self._key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            try:
+                return self._key_file.read_bytes() or None
+            except OSError:
+                return None
+        except OSError:
+            return None
+        with os.fdopen(fd, "wb") as handle:
+            data = secrets.token_bytes(32)
+            handle.write(data)
+        return data
 
     def _ensure_history_dir(self):
         """Create history directory if it doesn't exist"""
@@ -277,8 +311,10 @@ class ValidationResultHistory:
                 # value can rewrite a digest. The text above is masked as the record is, so which
                 # values were registered when it was written decides how it reads; the digests do
                 # not, and a URI's password is out of them (``_join_key``).
-                masked["contract_key"] = _join_key(contract_path)
-                masked["resource_key"] = _join_key(result.resource_name)
+                secret = self._join_secret()
+                if secret is not None:
+                    masked["contract_key"] = _join_key(contract_path, secret)
+                    masked["resource_key"] = _join_key(result.resource_name, secret)
                 f.write(json.dumps(masked) + "\n")
         except Exception as e:
             # Log but don't fail validation if history recording fails
@@ -329,7 +365,12 @@ class ValidationResultHistory:
         # A record is the same history as the query when its digests equal the query's (written by
         # this version, whatever was registered at the time), or its text is the query as written
         # (written while the value was unknown) or as masked now (written while it was known).
-        wanted = (_join_key(contract_path), _join_key(resource_name))
+        secret = self._join_secret()
+        wanted = (
+            (_join_key(contract_path, secret), _join_key(resource_name, secret))
+            if secret is not None
+            else None
+        )
         keys = mask_stored({"contract": contract_path, "resource": resource_name})
         contract_forms = {contract_path, keys["contract"]}
         resource_forms = {resource_name, keys["resource"]}
@@ -339,7 +380,7 @@ class ValidationResultHistory:
         with self.history_file.open("r", encoding="utf-8") as f:
             for line in f:
                 record = json.loads(line)
-                if "contract_key" in record:
+                if wanted is not None and "contract_key" in record:
                     same = (record["contract_key"], record.get("resource_key")) == wanted
                 else:
                     same = (

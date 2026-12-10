@@ -21,7 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not a local file (an object store, BigQuery, Athena) still fail `--strict`. Drift, freshness
   and the nothing-verified failure are unchanged. Upgrade: rebuild once with this release so the
   record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
-  these rules. This closes the 0.47.0 known issue of the same name. The record and the file live on
+  these rules. In the verify report a rule vouched for by the record has `status: pass` and an
+  `evidence` object (`source`, `run_id`) where it read `info`, its expose counts under `match`
+  instead of `not_checkable`, and a mixed expose whose scale or shift stays unchecked now says so in
+  `severity.reason` ("The other checks passed; a scale or shift rule is not checkable from the
+  data"). This closes the 0.47.0 known issue of the same name. The record and the file live on
   the same disk, so this is evidence that forge wrote that file, not proof against someone who can
   edit both. The record names a rule's strategy and column, not its parameters or its secret, so
   verify cannot tell a file landed under other settings of the same rule; that, a table in an
@@ -46,7 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`diff`, `verify`, `validate`, `odcs`, `validate-artifacts`, the `test` JUnit and text output, the
   apply, OpenTofu, discover, auth, Airflow, Spark reconcile and scaffold error lines), masks a
   registered credential value only at 6 characters or more, as the console already did; a longer
-  value is masked everywhere. A contract written by `fluid import` or `fluid init --discover` follows
+  value is masked everywhere. A contract's `{{ env.NAME }}` no longer renders a `FLUID_DISTORTION_*`
+  or `FLUID_PII_*` variable (they are the operator's masking and distortion secrets, whatever their
+  last word): the placeholder stays as written, with the existing warning. The copies of the stage
+  and verify reports that a release or a receipt keeps are masked at any length, so they can differ
+  from the files under `runtime/`. A contract written by `fluid import` or `fluid init --discover` follows
   the same rule (with `PGPASSWORD=dev`, a common local default, every `dev` of an environment name
   and every `device_id` no longer reads `***REDACTED***`); a password inside a URI is masked by
   position at any length. What forge keeps on its own (run records, `outcome["error"]`, receipts, the
@@ -59,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stores for good are masked at any length: the stage reports `fluid ship --release-to` copies into a
   release, and the report `fluid runs receipt record --report` puts in the write-once store.
 - **The validation history joins on a key that does not depend on what was registered.** Records
-  now carry `contract_key` and `resource_key` (SHA-256 of the path and the resource name) and
+  now carry `contract_key` and `resource_key` (an HMAC-SHA256 of the path and the resource name
+  under a random key kept in `validation-history.key` beside the history, owner-only) and
   `detect_drift` matches on them, so a history written before a short credential value was set
   and read after it (or the other way) reports its drift instead of "Insufficient historical
   data". Records without the keys match as before, on the text as written or as masked now.
