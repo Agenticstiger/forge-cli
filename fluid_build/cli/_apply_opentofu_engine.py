@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.cli.console import cprint, cprint_literal
-from fluid_build.iac import build_module, get_iac_plugin, runner, target_identity
+from fluid_build.iac import build_module, data_dir, get_iac_plugin, runner, target_identity
 from fluid_build.iac.backend import (
     STATE_BACKEND_ENV,
     backend_location,
@@ -288,7 +288,8 @@ def _tables_through_import_blocks(
                 "error": "the tables to adopt could not be released from state for their "
                 "import blocks: " + _tail(released.stderr or released.stdout, 200),
                 "remediation": [
-                    f"tofu -chdir={shlex.quote(eng.workdir)} state rm " + " ".join(addresses),
+                    f"{data_dir.hand_command(eng.workdir, eng.env)} state rm "
+                    + " ".join(addresses),
                     "then re-run",
                 ],
             },
@@ -489,7 +490,7 @@ def _open_engine(
         str(workdir),
         backend=backend is not None,
         env=env,
-        reconfigure=recorded_legacy_backend(target),
+        reconfigure=recorded_legacy_backend(target, env),
     )
     if not init.ok:
         raise _encryption_failure(init.stderr or init.stdout) or CLIError(
@@ -607,7 +608,7 @@ def _drop_trashed(eng: _Engine, logger: logging.Logger, *, dry_run: bool) -> Non
             },
         )
         err.suggestions = list(err.suggestions) + [
-            f"Run tofu -chdir={shlex.quote(eng.workdir)} state rm {' '.join(trashed)}, "
+            f"Run {data_dir.hand_command(eng.workdir, eng.env)} state rm {' '.join(trashed)}, "
             "then fluid apply again"
         ]
         raise err
@@ -1184,7 +1185,7 @@ def _refuse_unreleased_imports(eng: _Engine, adopted: List[Any]) -> None:
                 "error": "brownfield adoption imported resources the plan could not release "
                 "from state again: " + ", ".join(held),
                 "remediation": [
-                    f"tofu -chdir={shlex.quote(eng.workdir)} state rm " + " ".join(held),
+                    f"{data_dir.hand_command(eng.workdir, eng.env)} state rm " + " ".join(held),
                     "then re-run `fluid plan --tofu`",
                 ],
             },
@@ -2042,8 +2043,9 @@ def _state_encryption(args) -> Tuple[Optional[StateEncryption], bool]:
     return encryption, migrate
 
 
-def recorded_legacy_backend(target: StateTarget) -> bool:
-    """True when the workdir's ``.terraform/`` recorded a backend this run is moving from:
+def recorded_legacy_backend(target: StateTarget, env: Optional[Mapping[str, str]] = None) -> bool:
+    """True when the workdir's data directory (``iac/data_dir.py``) recorded a backend this run is
+    moving from:
     the pre-provider key, or, for an environment, a key kept without it, which a dry run
     that read it leaves recorded.
 
@@ -2052,7 +2054,7 @@ def recorded_legacy_backend(target: StateTarget) -> bool:
     moves the state, so nothing is left behind.
     """
     return any(
-        records_backend(target.workdir, block)
+        records_backend(target.workdir, block, env)
         for block in (target.legacy_backend, *target.old_backends)
         if block
     )
@@ -2953,7 +2955,7 @@ def _hand_back(
     cprint(
         f"  ⚠️  {count} adopted resource(s) stay in state, though nothing was applied: "
         + ", ".join(imports.addresses)
-        + f". To leave them unmanaged: tofu -chdir={workdir} state rm "
+        + f". To leave them unmanaged: {data_dir.hand_command(workdir, env)} state rm "
         + " ".join(imports.addresses)
     )
 

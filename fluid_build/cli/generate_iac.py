@@ -258,7 +258,8 @@ def _validate_with_tofu(out_dir: str, plugin: Any = None) -> None:
 
     ``tofu validate`` needs the provider schemas, so ``init`` (provider
     download, no backend) runs first — registry network access is required
-    on the first run; later runs reuse the cached ``.terraform`` directory.
+    on the first run; later runs reuse the OpenTofu data directory forge keeps for
+    this folder outside it (``iac/data_dir.py``).
     Raises ``CLIError`` when ``tofu`` is absent or either step fails, so
     ``--validate`` is a usable CI gate. ``tofu`` gets the allowlisted
     environment for ``plugin`` (``iac/credentials.py``), as an apply does.

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- forge now keeps OpenTofu's data directory (`.terraform`: the installed providers and the recorded
+  backend) outside the project. When `TF_DATA_DIR` is not set, every `tofu` that forge runs gets
+  `<user cache>/fluid/tofu-data/<short sha256 of the workdir's real path>` (the user cache is
+  `$XDG_CACHE_HOME`, else `~/.cache`), so the same workdir always uses the same directory. A shared
+  plugin cache (`TF_PLUGIN_CACHE_DIR`) therefore no longer leaves directory links under
+  `.fluid/iac/**/.terraform`, which the local DuckDB link walk refuses. A `TF_DATA_DIR` you set is
+  used as it is. `tofu init` already runs before every plan and apply, so a pipeline that plans and
+  applies in separate jobs needs nothing new. A `tofu` command that forge prints for you to run by
+  hand now starts with `TF_DATA_DIR=<that directory>`.
+  - Upgrade: a workdir an older release initialised keeps its recorded backend (the S3 state
+    settings): forge copies that one file into the new directory before the first `init`, so the
+    first run decides as the last one would have. After that `init` succeeds, forge removes the old
+    `.fluid/iac/**/.terraform` (its provider links are not followed) and logs
+    `tofu_old_data_dir_removed`; nothing needs deleting by hand. A `.terraform` in a folder you named
+    yourself (for example `fluid generate iac --out`) is left as it is.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

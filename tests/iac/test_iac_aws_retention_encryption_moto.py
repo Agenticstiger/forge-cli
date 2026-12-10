@@ -43,7 +43,7 @@ from unittest import mock
 import pytest
 
 from fluid_build.cli._verify_storage_policy import storage_policy
-from fluid_build.iac import build_module, get_iac_plugin, runner
+from fluid_build.iac import build_module, data_dir, get_iac_plugin, runner
 from fluid_build.iac.credentials import build_tofu_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.aws, pytest.mark.provider]
@@ -167,10 +167,12 @@ def _contract(
 
 
 def _tofu(workdir: Path, env: Dict[str, str], *args: str) -> "subprocess.CompletedProcess[str]":
+    # The data directory forge's own runner gives this workdir, so this ``init`` and the
+    # runner's ``import`` (``_adopt_existing``) share one.
     return subprocess.run(
         [str(runner.tofu_path()), *args],
         cwd=workdir,
-        env=env,
+        env=data_dir.env_for(workdir, env),
         capture_output=True,
         text=True,
         timeout=600,

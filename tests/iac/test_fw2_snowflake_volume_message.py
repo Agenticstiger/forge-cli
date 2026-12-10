@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 import pytest
 
+from fluid_build.iac import data_dir
 from fluid_build.iac.catalog_moves import (
     CatalogMoveError,
     detect_catalog_moves,
@@ -81,7 +82,7 @@ def test_the_current_release_s_own_volume_is_still_blocked():
     assert detect_catalog_moves(plugin, _AFTER, [SF_TABLE, VOLUME]) == (VOLUME,)
     exc = _blocked(_AFTER, [SF_TABLE, VOLUME])
     assert exc.addresses == (VOLUME,)
-    assert exc.remediation == (f"tofu -chdir={WORKDIR} state rm {VOLUME}",)
+    assert exc.remediation == (f"{data_dir.hand_command(WORKDIR)} state rm {VOLUME}",)
 
 
 def test_the_message_does_not_say_an_earlier_release_created_it():
@@ -111,7 +112,7 @@ def test_the_message_names_both_causes_before_the_exposes():
 def test_the_remediation_is_kept():
     message = str(_blocked(_AFTER, [SF_TABLE, VOLUME]))
 
-    assert f"  tofu -chdir={WORKDIR} state rm {VOLUME}" in message
+    assert f"  {data_dir.hand_command(WORKDIR)} state rm {VOLUME}" in message
     assert "the resources stay in Snowflake" in message
     assert "DROP EXTERNAL VOLUME" in message
 

@@ -157,7 +157,11 @@ def test_every_helper_hands_tofu_the_environment_it_was_given(
     fn(str(tmp_path), env={"ONLY": "this"}, **kwargs)
     assert children, f"{name} started no tofu"
     for child in children:
-        assert child.kwargs["env"] == {"ONLY": "this"}
+        env = dict(child.kwargs["env"])
+        # forge adds the one OpenTofu setting that keeps the data outside the project
+        # (``iac/data_dir.py``); nothing else of this process's environment comes along.
+        assert env.pop("TF_DATA_DIR")
+        assert env == {"ONLY": "this"}
 
 
 # ── every call in fluid_build/ passes env= ───────────────────────────────────

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
+from . import data_dir
 from .credentials import TOFU_WRAPPER_ENV_NAMES
 from .s3_endpoint import (
     DEFAULT_REGION,
@@ -199,10 +200,12 @@ def _run(
         )
     tofu = _require_tofu()
     timeout = _resolve_timeout()
+    # OpenTofu's data directory (providers, the recorded backend) goes outside the project
+    # unless the operator named one: see ``iac/data_dir.py``.
     child = subprocess.Popen(
         [tofu, *args],
         cwd=workdir,
-        env=dict(env),
+        env=data_dir.env_for(workdir, env),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -245,14 +248,18 @@ def _run(
 
 
 def _same_store(
-    workdir: str, config: Mapping[str, Any], *, with_region: bool = True
+    workdir: str,
+    config: Mapping[str, Any],
+    *,
+    env: Mapping[str, str],
+    with_region: bool = True,
 ) -> Optional[Mapping[str, Any]]:
     """The S3 backend config ``workdir`` recorded, when it is this module's own: the same
     bucket and key, and the same region when the module names one (``with_region``). ``None``
     for a workdir that recorded no backend, another kind, or another bucket, key or region."""
     from .state_migration import recorded_backend
 
-    recorded = recorded_backend(Path(workdir))
+    recorded = recorded_backend(Path(workdir), env)
     if not recorded or set(recorded) != {"s3"}:
         return None
     have = recorded["s3"] or {}
@@ -260,7 +267,9 @@ def _same_store(
     return have if all(have.get(k) == config.get(k) for k in fields) else None
 
 
-def _needs_reconfigure(workdir: str, config: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool:
+def _needs_reconfigure(
+    workdir: str, config: Mapping[str, Any], wanted: Mapping[str, Any], *, env: Mapping[str, str]
+) -> bool:
     """True when ``workdir`` was initialised on this same S3 state with other values than the
     ``-backend-config`` ones ``wanted`` (``use_lockfile``, the S3-compatible store's switches, a
     default region), or still holds one of the switches or the default region that is no longer
@@ -270,7 +279,7 @@ def _needs_reconfigure(workdir: str, config: Mapping[str, Any], wanted: Mapping[
     only for the state this module names (:func:`_same_store`): a recorded backend that differs
     in bucket, key or region is left to tofu's own error, never repointed.
     """
-    have = _same_store(workdir, config)
+    have = _same_store(workdir, config, env=env)
     if have is None:
         return False
     if any(have.get(key) != value for key, value in wanted.items()):
@@ -282,14 +291,16 @@ def _needs_reconfigure(workdir: str, config: Mapping[str, Any], wanted: Mapping[
     return bool(stale) or default_region_dropped
 
 
-def _drops_saved_lockfile(workdir: str, config: Mapping[str, Any]) -> bool:
+def _drops_saved_lockfile(
+    workdir: str, config: Mapping[str, Any], *, env: Mapping[str, str]
+) -> bool:
     """True when ``workdir`` saved ``use_lockfile=true`` for this same bucket and key.
 
     With no ``-backend-config`` override tofu reuses that saved partial config, so
     an opt-out (or a tofu we will not pass the flag to) needs ``-reconfigure`` to
     drop it. Same bucket and key, so no state moves.
     """
-    have = _same_store(workdir, config, with_region=False)
+    have = _same_store(workdir, config, env=env, with_region=False)
     return have is not None and have.get("use_lockfile") is True
 
 
@@ -386,8 +397,8 @@ def _s3_backend_args(workdir: str, *, env: Mapping[str, str], force_copy: bool =
     wanted.update(init_settings(endpoint, config.get("region"), env))
     args = flags_for(wanted)
     if not force_copy and (
-        _needs_reconfigure(workdir, config, wanted)
-        or (not lockfile and _drops_saved_lockfile(workdir, config))
+        _needs_reconfigure(workdir, config, wanted, env=env)
+        or (not lockfile and _drops_saved_lockfile(workdir, config, env=env))
     ):
         args.append("-reconfigure")
     return _S3Init(
@@ -412,7 +423,7 @@ def tofu_init(
     """``tofu init`` — install providers (and initialise the backend).
 
     ``reconfigure`` passes ``-reconfigure``: take the module's backend as
-    given and ignore the one ``.terraform/`` recorded, moving no state.
+    given and ignore the one the data directory recorded, moving no state.
     ``force_copy`` passes ``-force-copy``, which implies ``-migrate-state``:
     copy the recorded backend's state into the module's backend without a
     prompt, overwriting whatever the destination holds (OpenTofu
@@ -426,6 +437,8 @@ def tofu_init(
     if not backend:
         args.append("-backend=false")
     else:
+        # A record an older release left in the workdir comes along once, before anything reads it.
+        data_dir.import_old_record(workdir, env)
         try:
             s3 = _s3_backend_args(workdir, env=env, force_copy=force_copy)
         except S3EndpointError as exc:
@@ -438,6 +451,18 @@ def tofu_init(
     if plugin_dir:
         args.append(f"-plugin-dir={plugin_dir}")
     result = _run(args, workdir=workdir, env=env, command="init")
+    if result.ok and data_dir.remove_old_data_dir(workdir, env):
+        logger.info(
+            json.dumps(
+                {
+                    "event": "tofu_old_data_dir_removed",
+                    "message": "An older release kept OpenTofu's data in this workdir's "
+                    ".terraform folder. forge now keeps it outside the project, so the old "
+                    "folder (and any provider links in it) was removed.",
+                    "workdir": str(workdir),
+                }
+            )
+        )
     if s3.s3 and result.ok and write_fingerprint(workdir, s3.endpoint, s3.bucket, s3.key):
         if not s3.recorded:
             logger.info(

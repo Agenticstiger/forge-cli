@@ -36,6 +36,7 @@ from typing import Any, Dict
 
 import pytest
 
+from fluid_build.iac import data_dir
 from fluid_build.iac.transition import (
     CONTAINER_RESOURCE_TYPES,
     OwnershipTransition,
@@ -152,18 +153,21 @@ class TestOwnedToReferenced:
             guard_ownership_transitions(
                 _contract(SHARED), OWNED_STATE, workdir="/w/.fluid/iac/aws/telemetry_sdp"
             )
+        hand = data_dir.hand_command("/w/.fluid/iac/aws/telemetry_sdp")
+        assert hand.endswith("tofu -chdir=/w/.fluid/iac/aws/telemetry_sdp")
         assert excinfo.value.remediation == (
-            "tofu -chdir=/w/.fluid/iac/aws/telemetry_sdp state rm "
-            "aws_s3_bucket.telemetry_sdp_acme_iot_lake",
-            "tofu -chdir=/w/.fluid/iac/aws/telemetry_sdp state rm "
-            "aws_glue_catalog_database.telemetry_sdp_iot_pool",
+            f"{hand} state rm aws_s3_bucket.telemetry_sdp_acme_iot_lake",
+            f"{hand} state rm aws_glue_catalog_database.telemetry_sdp_iot_pool",
         )
 
     def test_the_message_carries_the_commands_and_says_data_is_safe(self):
         with pytest.raises(PackagingTransitionError) as excinfo:
             guard_ownership_transitions(_contract(SHARED), OWNED_STATE, workdir="/w")
         message = str(excinfo.value)
-        assert "tofu -chdir=/w state rm aws_s3_bucket.telemetry_sdp_acme_iot_lake" in message
+        assert (
+            f"{data_dir.hand_command('/w')} state rm aws_s3_bucket.telemetry_sdp_acme_iot_lake"
+            in message
+        )
         assert "ZERO bytes" in message
         assert "DESTROY" in message
 
@@ -172,7 +176,9 @@ class TestOwnedToReferenced:
             (OwnershipTransition('aws_s3_bucket.foo["prod"]', "bucket", "owned", "referenced"),),
             workdir="/w",
         )
-        assert commands == ("tofu -chdir=/w state rm 'aws_s3_bucket.foo[\"prod\"]'",)
+        assert commands == (
+            f"{data_dir.hand_command('/w')} state rm 'aws_s3_bucket.foo[\"prod\"]'",
+        )
 
     def test_workdir_is_optional(self):
         commands = state_rm_commands(

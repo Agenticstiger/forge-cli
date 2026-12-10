@@ -33,6 +33,7 @@ import argparse
 import contextlib
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, Iterator
@@ -42,7 +43,7 @@ import yaml
 
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
-from fluid_build.iac import get_iac_plugin, runner
+from fluid_build.iac import data_dir, get_iac_plugin, runner
 from fluid_build.iac import state_migration as mig
 from fluid_build.iac.credentials import backend_clouds, build_tofu_env
 
@@ -233,8 +234,10 @@ def test_the_old_state_moves_and_the_plan_after_it_changes_nothing(
     assert old["resources"], "the old release's apply wrote no resources"
     assert _AWS_KEY not in _keys(moto)
     if wipe_workdir:
-        # A CI workspace is wiped after every run: no .terraform/ records the
-        # old key, and the move still has to happen.
+        # A CI workspace is wiped after every run, and so is its cache: no data directory
+        # records the old key, and the move still has to happen.
+        for main in (tmp_path / ".fluid").rglob("main.tf.json"):
+            shutil.rmtree(data_dir.data_dir_for(main.parent, os.environ), ignore_errors=True)
         shutil.rmtree(tmp_path / ".fluid")
     capsys.readouterr()
 
@@ -419,7 +422,7 @@ def test_a_workdir_kept_from_before_the_lockfile_upgrades_in_place(moto, tmp_pat
 
     after = _object(moto, _LEGACY_KEY)
     assert _addresses(after) == _addresses(before)
-    (workdir,) = [p.parent.parent for p in tmp_path.rglob(".terraform/terraform.tfstate")]
+    (workdir,) = [p.parent for p in tmp_path.rglob("main.tf.json") if ".fluid" in p.parts]
     assert mig.recorded_backend(workdir)["s3"]["use_lockfile"] is True
 
 
@@ -430,7 +433,7 @@ def test_the_opt_out_takes_effect_on_a_workdir_that_had_locking_on(moto, tmp_pat
     _apply_as_the_old_release(contract, tmp_path)
     before = _object(moto, _LEGACY_KEY)
     assert before["resources"]
-    (workdir,) = [p.parent.parent for p in tmp_path.rglob(".terraform/terraform.tfstate")]
+    (workdir,) = [p.parent for p in tmp_path.rglob("main.tf.json") if ".fluid" in p.parts]
     assert mig.recorded_backend(workdir)["s3"]["use_lockfile"] is True
 
     monkeypatch.setenv("FLUID_TOFU_S3_LOCKFILE", "0")
