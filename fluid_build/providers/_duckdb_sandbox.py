@@ -1152,12 +1152,17 @@ def _calls_a_refused_function(sql: str) -> bool:
         name = text.lower()
         if name in DUCKDB_LOG_RELATIONS:
             return True
-        if name in DUCKDB_REFUSED_FUNCTIONS:
-            following = words[index + 1] if index + 1 < len(words) else ("", "")
-            before = words[index - 1][1].lower() if index else ""
-            if following == ("operator", "(") and before not in _NAMES_A_THING:
-                return True
+        if name in DUCKDB_REFUSED_FUNCTIONS and _is_called(words, index):
+            return True
     return False
+
+
+def _is_called(words: List[Tuple[str, str]], index: int) -> bool:
+    """Whether the name at ``index`` is followed by ``(`` and is not the name of a thing being
+    made or filled (:data:`_NAMES_A_THING`)."""
+    following = words[index + 1] if index + 1 < len(words) else ("", "")
+    before = words[index - 1][1].lower() if index else ""
+    return following == ("operator", "(") and before not in _NAMES_A_THING
 
 
 def _multi_may_run(query: str) -> bool:

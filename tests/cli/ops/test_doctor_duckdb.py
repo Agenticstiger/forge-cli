@@ -44,19 +44,11 @@ def test_a_missing_duckdb_is_told_the_supported_range(monkeypatch: pytest.Monkey
     assert "duckdb>=1.5,<3" in result.fix
 
 
-def test_a_duckdb_newer_than_the_sandbox_supports_is_told_the_range(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("version", ["3.0.0", "1.4.3"])
+def test_a_duckdb_outside_the_supported_range_is_told_the_range(
+    monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
-    result = _check(monkeypatch, types.SimpleNamespace(__version__="3.0.0"))
-
-    assert result.severity is not Severity.OK
-    assert "duckdb>=1.5,<3" in result.fix
-
-
-def test_a_duckdb_older_than_the_sandbox_supports_is_told_the_range(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    result = _check(monkeypatch, types.SimpleNamespace(__version__="1.4.3"))
+    result = _check(monkeypatch, types.SimpleNamespace(__version__=version))
 
     assert result.severity is not Severity.OK
     assert "duckdb>=1.5,<3" in result.fix
