@@ -1687,6 +1687,13 @@ _GCP_NO_VERIFIER = "no-verifier"
 _OBJECT_STORE_PLATFORMS = {"aws", "azure"}
 
 
+def _is_kafka_topic(binding: Any) -> bool:
+    """A ``platform: kafka`` topic: read through its registry subject (``_verify_kafka``)."""
+    from fluid_build.cli._verify_kafka import is_kafka_topic_binding
+
+    return is_kafka_topic_binding(binding)
+
+
 def _is_object_store_binding(binding: Optional[Dict[str, Any]]) -> bool:
     """True when the binding writes to object storage rather than to disk.
 
@@ -2162,6 +2169,14 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     contract=contract,
                     reference_only=reference_only,
                 )
+        elif _is_kafka_topic(expose_config.get("binding")):
+            # The schema the topic's registry subject holds, read over the registry's REST
+            # API: forge has no Kafka client, and the broker is compared by --state-drift.
+            from fluid_build.cli._verify_kafka import verify_kafka_expose
+
+            results[expose_name] = verify_kafka_expose(
+                expose_name, expose_config, contract=contract
+            )
         elif format_type == "bigquery_table" or gcp_kind == _GCP_BIGQUERY:
             # Get properties from either 'properties' or 'binding.location'
             properties = expose_config.get("properties", {})
@@ -2478,6 +2493,16 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         dimensions = result.get("dimensions", {})
         metadata = result.get("metadata", {})
         unchecked_masking.extend(_masking_unchecked_rules(expose_name, result))
+
+        if result.get("kind") == "kafka_topic":
+            from fluid_build.cli._verify_kafka import render as _render_kafka
+
+            _render_kafka(result)
+            _tally = _count_verify_result(expose_name, status, severity, downgraded_drift)
+            match_count += _tally[0]
+            mismatch_count += _tally[1]
+            critical_mismatch_count += _tally[2]
+            continue
 
         if result.get("kind") == "local_file":
             _render_local_file_result(result, bool(getattr(args, "show_diffs", False)))
