@@ -33,7 +33,10 @@ def _free_text(text: str) -> str:
     """The repository's own free-text redaction of ``text``."""
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return redact_secret_text(text)
+    # The text is read by the person who runs the import and lands in the contract they write: a
+    # registered value shorter than 6 characters (``PGPASSWORD=dev``) stays, or every ``dev`` of
+    # an environment name and every ``device_id`` would read ``***REDACTED***``.
+    return redact_secret_text(text, short_values=False)
 
 
 def safe_text(text: Any, limit: int = 200) -> str:

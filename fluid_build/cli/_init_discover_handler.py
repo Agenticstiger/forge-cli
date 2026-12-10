@@ -329,7 +329,10 @@ def _message(exc: BaseException) -> str:
 def _masked(text: str, uri: str, view: _UriView) -> str:
     """``text`` from a driver, with every copy of what the display of ``uri`` hides masked."""
     text = _mask_password_fields(_mask_uri_copies(text, uri, view), view.hidden)
-    return redact_secret_text(text, extra_secrets=view.secrets, short_values=False)
+    # What the URI itself hides (its password, at any length) is masked wherever a driver echoes
+    # it; only the registry's short values follow the printed rule.
+    text = redact_secret_text(text, extra_secrets=view.secrets)
+    return redact_secret_text(text, short_values=False)
 
 
 # A formatted traceback shows at most this many sub-exceptions of an exception
@@ -529,7 +532,10 @@ def _inspect_location(location: str) -> _UriView:
     colon = _location_scheme_end(location)
     if colon < 0:
         return _UriView(
-            safe=redact_secret_text(location), secrets=(), ambiguous=False, rendered=location
+            safe=redact_secret_text(location, short_values=False),
+            secrets=(),
+            ambiguous=False,
+            rendered=location,
         )
     marks = [_SHOWN] * len(location)
     found: List[Tuple[str, int]] = []
@@ -607,7 +613,7 @@ def _view(
     for literal in secrets:
         register_secret(literal)
     return _UriView(
-        safe=redact_secret_text(safe),
+        safe=redact_secret_text(safe, short_values=False),
         secrets=secrets,
         ambiguous=ambiguous,
         marks=tuple(marks),

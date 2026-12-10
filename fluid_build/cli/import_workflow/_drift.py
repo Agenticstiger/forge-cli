@@ -470,7 +470,7 @@ def _display(value: Any, limit: int = 160) -> str:
     text = value if isinstance(value, str) else _canonical_json(_plain(value))
     if len(text) > MAX_DISPLAYED:
         return f"<{len(text):,} characters, not shown>"
-    return redact_secret_text(safe_text(text, limit))
+    return redact_secret_text(safe_text(text, limit), short_values=False)
 
 
 def read_baseline(path: Path) -> Optional[Dict[str, Any]]:
