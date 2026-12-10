@@ -234,6 +234,8 @@ from fluid_build._errors import FluidUserError, doc_url
 
 from ._duckdb_compat import storage_compat_config
 from ._sql_safety import (
+    DUCKDB_LOG_RELATIONS,
+    DUCKDB_REFUSED_FUNCTIONS,
     names_refused_duckdb_function,
     quote_ansi_string_literal,
     validate_ident,
@@ -248,6 +250,9 @@ PathLike = Union[str, "os.PathLike[str]"]
 
 #: Oldest DuckDB whose ``allowed_directories`` resolves ``./..`` and symlinks.
 MIN_DUCKDB_VERSION: Tuple[int, int, int] = (1, 5, 0)
+
+#: The first DuckDB major that is not supported yet: forge-cli has not been run on it.
+UNSUPPORTED_FROM_DUCKDB_VERSION: Tuple[int, int, int] = (3, 0, 0)
 
 #: The install spec for the supported range, as every install hint names it.
 SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<3"
@@ -1078,6 +1083,75 @@ def _statement_refusal(kind: str) -> DuckDBSandboxError:
     )
 
 
+#: The words a statement of kind ``MULTI`` (DuckDB 2: a ``PIVOT`` without an ``IN`` list, in
+#: any statement) may begin with. ``COPY (... PIVOT ...) TO`` and ``EXPLAIN ANALYZE ...`` are
+#: ``MULTI`` too, so the kind alone does not say what it does.
+_MULTI_FIRST_WORDS = frozenset(
+    {"SELECT", "WITH", "FROM", "VALUES", "PIVOT", "UNPIVOT", "CREATE", "INSERT", "UPDATE"}
+    | {"DELETE", "DROP", "("}
+)
+
+
+def _words(sql: str) -> List[Tuple[str, str]]:
+    """``(kind, text)`` for each token of ``sql``, comments left out, as DuckDB's own
+    tokenizer reads it (``kind``: identifier, keyword, string, number, operator).
+
+    Raises ``duckdb.Error`` when the text cannot be tokenized.
+    """
+    import duckdb
+
+    found = duckdb.tokenize(sql)
+    out: List[Tuple[str, str]] = []
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        if name == "comment":
+            continue
+        end = found[index + 1][0] if index + 1 < len(found) else len(sql)
+        text = sql[offset:end].strip()
+        if name in ("identifier", "keyword"):
+            quoted = re.match(r'"((?:[^"]|"")*)"', text)
+            word = quoted.group(1).replace('""', '"') if quoted else re.match(r"[\w$]*", text)[0]  # type: ignore[index]
+            out.append(("keyword" if name == "keyword" and not quoted else "identifier", word))
+        elif name == "operator":
+            out.append(("operator", text[:1]))
+        else:
+            out.append((name, text))
+    return out
+
+
+def _calls_a_refused_function(sql: str) -> bool:
+    """Whether ``sql`` names one of the refused functions (called) or log relations.
+
+    Read from DuckDB's own tokens, so a comment between the name and ``(`` hides nothing, and a
+    name inside a string or a comment is not a call. Falls back to the text pattern of
+    :func:`names_refused_duckdb_function` when the text cannot be tokenized.
+    """
+    try:
+        words = _words(sql)
+    except Exception:  # noqa: BLE001 - the run raises DuckDB's own error for text it cannot read
+        return names_refused_duckdb_function(sql)
+    for index, (kind, text) in enumerate(words):
+        if kind not in ("identifier", "keyword"):
+            continue
+        name = text.lower()
+        if name in DUCKDB_LOG_RELATIONS:
+            return True
+        if name in DUCKDB_REFUSED_FUNCTIONS:
+            following = words[index + 1] if index + 1 < len(words) else ("", "")
+            if following == ("operator", "("):
+                return True
+    return False
+
+
+def _multi_may_run(query: str) -> bool:
+    """Whether a statement of kind ``MULTI`` begins with a word a build's SQL may begin with."""
+    try:
+        words = _words(query)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(words) and words[0][1].upper() in _MULTI_FIRST_WORDS
+
+
 def _refuse_file_writing_statements(con: Any, sql: str) -> None:
     """Raise for ``sql`` that holds a statement kind a build's SQL may not hold.
 
@@ -1101,7 +1175,9 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             continue  # DuckDB 1.5 brackets what a PIVOT is rewritten to; the text has none
         if kind not in _ALLOWED_STATEMENT_KINDS:
             raise _statement_refusal(kind)
-    if names_refused_duckdb_function(sql):
+        if kind == "MULTI" and not _multi_may_run(statement.query):
+            raise _statement_refusal("MULTI")
+    if _calls_a_refused_function(sql):
         raise _sandbox_error(
             what="The SQL calls a function that runs text as SQL or changes logging",
             why="A build's SQL runs as it is written: no statement is put together at run time.",
@@ -1493,6 +1569,12 @@ def _require_supported(module: Any) -> Tuple[int, int, int]:
                 "'<dir>/./../' or a symlink, so contract SQL could read any file on "
                 "this host."
             ),
+            fix=f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
+        )
+    if version >= UNSUPPORTED_FROM_DUCKDB_VERSION:
+        raise _sandbox_error(
+            what=f"DuckDB 3.x or later is not supported yet: install {SUPPORTED_DUCKDB_SPEC}",
+            why="This release of forge-cli works with DuckDB 1.5 and 2.x.",
             fix=f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
         )
     return version
@@ -1944,8 +2026,8 @@ def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSa
     if kind == "entries":
         return _sandbox_error(
             what=(
-                f"The folder {folder!r} holds more than {limit} entries, too many to check "
-                "for links before a connection opens"
+                f"The folders this connection may use hold more than {limit} entries (it stopped "
+                f"in {folder!r}), too many to check for links before a connection opens"
             ),
             why="Every folder a connection may use is checked for links that lead out of it.",
             fix=(
@@ -2549,6 +2631,7 @@ __all__ = [
     "LINK_WALK_MAX_ENTRIES_ENV",
     "MIN_DUCKDB_VERSION",
     "SUPPORTED_DUCKDB_SPEC",
+    "UNSUPPORTED_FROM_DUCKDB_VERSION",
     "OPERATOR_DIRS_ENV",
     "SPILL_DIR_PREFIX",
     "DuckDBAllowlist",

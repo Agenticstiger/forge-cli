@@ -37,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
   `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
   either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
-  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN` and every other kind are refused with the fix,
-  as is a call to `query()` or `enable_logging()`, whether or not the build writes a masked expose.
+  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
+  every other kind are refused with the fix, as is a call to `query()` or `enable_logging()`,
+  whether or not the build writes a masked expose.
   Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
   to the masked expose.
   - **Upgrade note.** SQL that used `COPY` or `ATTACH` now gets a refusal that names the fix: read

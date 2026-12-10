@@ -1798,8 +1798,17 @@ def test_a_duckdb_older_than_the_floor_is_refused(version, monkeypatch):
         secure_duckdb_connect(allow=DuckDBAllowlist.none())
 
 
+@pytest.mark.parametrize("version", ["3.0.0", "3.1.0", "10.2.3"])
+def test_duckdb_3_and_later_are_refused_with_the_supported_range(version, monkeypatch):
+    monkeypatch.setattr(duckdb, "__version__", version, raising=False)
+    with pytest.raises(DuckDBSandboxError) as refused:
+        secure_duckdb_connect(allow=DuckDBAllowlist.none())
+    assert "DuckDB 3.x or later is not supported yet" in refused.value.what
+    assert sandbox.SUPPORTED_DUCKDB_SPEC in refused.value.fix
+
+
 @pytest.mark.parametrize("version", ["2.0.0", "2.0.1", "2.1.0", "2.0.0rc1"])
-def test_duckdb_2_and_later_are_accepted(version, monkeypatch):
+def test_duckdb_2_is_accepted(version, monkeypatch):
     monkeypatch.setattr(duckdb, "__version__", version, raising=False)
     assert sandbox._require_supported(duckdb) == tuple(
         int(n) for n in re.match(r"\d+\.\d+\.\d+", version).group(0).split(".")

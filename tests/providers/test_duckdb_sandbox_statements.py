@@ -123,6 +123,15 @@ COPY_TEXT = f"COPY (SELECT 1 AS n) TO ''{SIDE}''"  # as it reads inside a quoted
         "SELECT json_execute_serialized_sql('{}')",
         "SELECT * FROM histogram_values(t, n)",
         "SELECT * FROM duckdb_logs",
+        # a statement DuckDB 2 reads as one of kind MULTI says what it does by its first word
+        f"COPY (PIVOT sales ON k USING sum(n)) TO '{SIDE}'",
+        f"/* c */ COPY (WITH p AS (PIVOT sales ON k USING sum(n)) SELECT * FROM p) TO '{SIDE}'",
+        "EXPLAIN ANALYZE PIVOT sales ON k USING sum(n)",
+        "SET VARIABLE v = (PIVOT sales ON k USING sum(n))",
+        # a comment between the name and its bracket hides nothing
+        f"SELECT * FROM query/**/('{COPY_TEXT}')",
+        f"SELECT * FROM query -- c\n('{COPY_TEXT}')",
+        "SELECT * FROM enable_logging/**/(storage = 'file')",
     ],
 )
 def test_a_statement_a_build_may_not_hold_is_refused_before_any_statement_runs(work, sql):
@@ -195,6 +204,19 @@ def test_a_statement_that_does_not_parse_is_left_to_the_parser(work):
 )
 def test_reading_statements_run_as_before(work, sql, rows):
     assert _runs(work, sql) == rows
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 'enable_logging(' AS s",
+        "SELECT 'query(x)' AS s",
+        "-- avoid query() here\nSELECT 1 AS n",
+        "/* enable_logging( */ SELECT 1 AS n",
+    ],
+)
+def test_a_refused_name_inside_a_string_or_a_comment_is_not_a_call(work, sql):
+    assert _runs(work, sql)
 
 
 def test_a_pivot_without_an_in_list_runs(work):
