@@ -9,7 +9,7 @@ checkout the worker holds. A task of kind ``container`` (DockerOperator) or ``ku
 and ``fluid``, so the worker needs neither.
 
 The kind and its settings are given when the DAG is generated, like ``--env`` and
-``--contract-path``. Only the kind and the image may also come from a build's
+``--contract-path``. Only the kind, the image and the release may also come from a build's
 ``execution.orchestration.airflow.taskRunner`` (or an overlay, for a per-environment digest);
 the namespace, the secret, the service account, the user and the variable names are the
 operator's deployment and stay flags. A flag beats the contract, which beats the default (bash),
@@ -18,6 +18,10 @@ and an image the contract names must be on the operator's ``FLUID_SCHEDULE_IMAGE
 artifacts``; :func:`add_task_flags` adds them, :func:`task_runner_from_args` reads them for one
 build and :func:`task_plan_from_args` for the whole contract.
 
+* With a release (``--task-release``, or ``taskRunner.release``: an absolute path inside the
+  image) the apply task runs ``fluid apply <release> ...`` from that sealed release, not from a
+  checkout, and the verify task of ``fluid runs verify-release <release>`` runs before it. A
+  keepalive or maintenance task needs the checkout, so a release with one is refused.
 * The image is named by digest (``name@sha256:<64 hex>``): a tag moves. A tag alone is refused,
   with no way around it.
 * Only NAMES are written into the DAG file. A Docker task gets the values from the worker's
@@ -73,6 +77,8 @@ IMAGE_NOT_ALLOWED = "generate_schedule_task_image_not_allowed"
 TASK_KIND_NOT_SUPPORTED = "generate_schedule_task_kind_not_supported"
 TASK_KIND_NOTHING_TO_SCHEDULE = "generate_schedule_task_kind_nothing_to_schedule"
 TASK_FLAGS_WITHOUT_SCHEDULE = "generate_artifacts_task_flags_without_schedule"
+#: A DAG that runs a sealed release has a build that would run from the worker's checkout.
+TASK_RELEASE_WITH_CHECKOUT_BUILD = "generate_schedule_task_release_with_checkout_build"
 #: What a refusal shows of a contract's value, or of a build id: the start of it.
 _SHOWN = 80
 _SHOWN_NAMES = 5
@@ -84,6 +90,8 @@ _MAX_SUBDOMAIN = 253
 _MAX_PATH = 512
 _DOCKER_TEMPLATE_EXT = (".sh", ".bash", ".env")
 
+_TASK_CONTRACT_LINE = 'TASK_CONTRACT = TASK_PROJECT_DIR + "/" + CONTRACT_PATH\n'
+
 #: dest, flag, for each flag but ``--task-kind``.
 _FLAGS: Tuple[Tuple[str, str], ...] = (
     ("task_image", "--task-image"),
@@ -93,6 +101,7 @@ _FLAGS: Tuple[Tuple[str, str], ...] = (
     ("task_secret", "--task-secret"),
     ("task_service_account", "--task-service-account"),
     ("task_verify_release", "--task-verify-release"),
+    ("task_release", "--task-release"),
     ("task_run_as_user", "--task-run-as-user"),
 )
 _KUBERNETES_ONLY = ("--task-namespace", "--task-secret", "--task-service-account")
@@ -122,11 +131,26 @@ def _clip(text: str, limit: int = _SHOWN) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+def _escaped(char: str) -> str:
+    return repr(char)[1:-1].encode("ascii", "backslashreplace").decode("ascii")
+
+
 def _shown(value: Any) -> str:
     """A contract's value as a refusal shows it: never more than :data:`_SHOWN` characters, so
     a message stays small whatever the contract holds. A container shows only what it is."""
     if isinstance(value, str):
-        return repr(value[:_SHOWN]) + ("..." if len(value) > _SHOWN else "")
+        # Every character that is not printable ASCII is written as an escape, so a lookalike
+        # (a Cyrillic letter, a fullwidth slash) or an invisible one (a bidi override, a
+        # zero-width space) never reads as the plain character. The escaped text is what is
+        # bounded, and it is never cut inside an escape.
+        out, size = [], 0
+        for char in value:
+            piece = "\\'" if char == "'" else _escaped(char)
+            if size + len(piece) > _SHOWN:
+                return "'" + "".join(out) + "'..."
+            out.append(piece)
+            size += len(piece)
+        return "'" + "".join(out) + "'"
     if value is None or isinstance(value, (bool, int, float)):
         try:
             return _clip(repr(value))
@@ -144,11 +168,11 @@ def _names(names: Sequence[str]) -> str:
 
 def _path(raw: Any, flag: str) -> str:
     if not isinstance(raw, str) or not raw.startswith("/") or len(raw) > _MAX_PATH:
-        _refuse(f"{flag} must be an absolute POSIX path inside the image, not {raw!r}")
+        _refuse(f"{flag} must be an absolute POSIX path inside the image, not {_shown(raw)}")
     parts = [p for p in str(raw).split("/") if p not in ("", ".")]
     if not parts or not all(_PATH_SEGMENT_RE.fullmatch(p) for p in parts):
         _refuse(
-            f"{flag} {raw!r} may only hold segments of [A-Za-z0-9_.-] that do not start "
+            f"{flag} {_shown(raw)} may only hold segments of [A-Za-z0-9_.-] that do not start "
             "with '.' or '-'"
         )
     return "/" + "/".join(parts)
@@ -202,7 +226,20 @@ class TaskRunner:
     secret: Optional[str] = field(default=None, repr=False)  # a Secret's name, never a value
     service_account: Optional[str] = None
     verify_release: Optional[str] = None
+    #: The sealed release the apply tasks run from (``fluid apply <release>``); it implies the
+    #: verify task, so :attr:`verify_release` stays ``None`` beside it.
+    release: Optional[str] = None
+    #: Where :attr:`release` was set: ``--task-release`` or ``taskRunner.release``. A refusal
+    #: names it so the reader drops the right one; it never changes what the runner is.
+    release_source: Optional[str] = field(default=None, compare=False, repr=False)
     run_as_user: Optional[int] = None
+
+    @property
+    def verify_constant(self) -> Optional[str]:
+        """The DAG constant the verify task reads, ``None`` when there is no verify task."""
+        if self.release:
+            return "TASK_RELEASE"
+        return "TASK_VERIFY_RELEASE" if self.verify_release else None
 
     # -- the names -----------------------------------------------------------------------------
 
@@ -232,7 +269,7 @@ class TaskRunner:
         """
         if self.kind != "container":
             return
-        for value in [*values, self.verify_release or ""]:
+        for value in [*values, self.verify_release or "", self.release or ""]:
             if value.endswith(_DOCKER_TEMPLATE_EXT):
                 _refuse(
                     f"{value!r} ends in {value[value.rindex('.'):]}: a Docker task would read "
@@ -276,18 +313,22 @@ class TaskRunner:
         from fluid_build.observability.run_id import SCHEDULER_JOB_ENV, SCHEDULER_RUN_ID_ENV
         from fluid_build.providers.common.codegen_utils import py_str_literal as lit
 
+        # A task that applies a release reads no project contract.
+        contract_line = "" if self.release else _TASK_CONTRACT_LINE
         out = (
             f"TASK_IMAGE = {lit(self.image)}\n"
             f"TASK_PROJECT_DIR = {lit(self.project_dir)}\n"
             f"TASK_ENV_NAMES = {lit(' '.join(names))}\n"
-            'TASK_CONTRACT = TASK_PROJECT_DIR + "/" + CONTRACT_PATH\n'
+            f"{contract_line}"
             'TASK_ENV_ARGS = ["--env", FLUID_ENV_NAME] if FLUID_ENV_NAME else []\n'
             "TASK_RUN_ENV = {\n"
             f"    {lit(SCHEDULER_JOB_ENV)}: {lit(_JINJA_DAG_ID)},\n"
             f"    {lit(SCHEDULER_RUN_ID_ENV)}: {lit(_JINJA_RUN_ID)},\n"
             "}\n"
         )
-        if self.verify_release:
+        if self.release:
+            out += f"TASK_RELEASE = {lit(self.release)}\n"
+        elif self.verify_release:
             out += f"TASK_VERIFY_RELEASE = {lit(self.verify_release)}\n"
         if self.run_as_user:
             out += f"TASK_RUN_AS_USER = {int(self.run_as_user)}\n"
@@ -457,9 +498,19 @@ class TaskRunner:
             f"- {package} is installed where Airflow parses this file and where it runs",
             f"  the tasks (each task is a {kind}), on Airflow 2.9 or later (tested with the",
             "  providers' releases for 2.10 and 3.4).",
-            "- TASK_IMAGE (pinned by digest) holds the product checkout at TASK_PROJECT_DIR and",
-            "  `fluid` as its entrypoint. The checkout is the one the pipeline ran from.",
         ]
+        if self.release:
+            lines += [
+                "- TASK_IMAGE (pinned by digest) holds the sealed release at TASK_RELEASE and",
+                "  `fluid` as its entrypoint. The release is the one the pipeline sealed; how it",
+                "  got into the image (baked in or mounted) is up to the operator. TASK_PROJECT_DIR",
+                "  is the working folder, where run state is written.",
+            ]
+        else:
+            lines += [
+                "- TASK_IMAGE (pinned by digest) holds the product checkout at TASK_PROJECT_DIR and",
+                "  `fluid` as its entrypoint. The checkout is the one the pipeline ran from.",
+            ]
         if self.kind == "container":
             lines += [
                 "- The Docker daemon is reachable from the worker (it is root-equivalent there).",
@@ -525,11 +576,12 @@ def task_runner_from_args(
     kind_label = "--task-kind" if from_flag else f"{where}.kind"
     if kind == "bash":
         if declared is not None:
-            if declared.get("image"):
-                _refuse(
-                    f"{where}.image only applies with kind container or kubernetes; "
-                    "the default bash task runs fluid on the Airflow worker"
-                )
+            for field_name in ("image", "release"):
+                if declared.get(field_name):
+                    _refuse(
+                        f"{where}.{field_name} only applies with kind container or kubernetes; "
+                        "the default bash task runs fluid on the Airflow worker"
+                    )
             return None
         if given:
             _refuse(
@@ -579,6 +631,17 @@ def task_runner_from_args(
         if getattr(args, "task_service_account", None):
             service_account = _dns(args.task_service_account, "--task-service-account", label=False)
     verify = getattr(args, "task_verify_release", None)
+    verify_path = _path(verify, "--task-verify-release") if verify else None
+    flag_release = getattr(args, "task_release", None)
+    release_raw = flag_release if flag_release is not None else (declared or {}).get("release")
+    release_label = "--task-release" if flag_release is not None else f"{where}.release"
+    release = _path(release_raw, release_label) if release_raw is not None else None
+    if release and verify_path and release != verify_path:
+        _refuse(
+            f"{release_label} {release} and --task-verify-release {verify_path} name two "
+            "different folders: a release is verified where it is applied from. Drop "
+            "--task-verify-release, or name the release's folder"
+        )
     run_as_user = _uid(getattr(args, "task_run_as_user", None))
     project_dir = getattr(args, "task_project_dir", None) or DEFAULT_PROJECT_DIR
     return TaskRunner(
@@ -589,7 +652,13 @@ def task_runner_from_args(
         namespace=namespace,
         secret=secret,
         service_account=service_account,
-        verify_release=_path(verify, "--task-verify-release") if verify else None,
+        verify_release=None if release else verify_path,
+        release=release,
+        release_source=(
+            ("--task-release" if flag_release is not None else "taskRunner.release")
+            if release
+            else None
+        ),
         run_as_user=run_as_user,
     )
 
@@ -597,7 +666,7 @@ def task_runner_from_args(
 #: The ``taskRunner`` fields a contract may carry. The rest of a runner (namespace, Secret,
 #: service account, user, variable names) chooses which cluster object the task gets its
 #: credentials from: the operator's, so they stay ``--task-*`` flags.
-_CONTRACT_FIELDS = ("kind", "image")
+_CONTRACT_FIELDS = ("kind", "image", "release")
 
 
 @dataclass(frozen=True)
@@ -671,11 +740,11 @@ def declared_task_runners(contract: Any) -> Dict[str, Dict[str, Any]]:
         where = f"builds[{_clip(build_id)}] taskRunner"
         block = airflow["taskRunner"]
         if not isinstance(block, Mapping):
-            _refuse(f"{where} must be a mapping of kind and image")
+            _refuse(f"{where} must be a mapping of kind, image and release")
         extra = sorted(str(k) for k in block if k not in _CONTRACT_FIELDS)
         if extra:
             _refuse(
-                f"{where} holds {_names(extra)}: only kind and image "
+                f"{where} holds {_names(extra)}: only kind, image and release "
                 "come from the contract; the namespace, Secret, service account, user and "
                 "variable names are --task-* flags"
             )
@@ -685,6 +754,8 @@ def declared_task_runners(contract: Any) -> Dict[str, Dict[str, Any]]:
             _refuse(f"{where}.kind {_shown(block['kind'])} is not one of {', '.join(TASK_KINDS)}")
         if "image" in block and not isinstance(block["image"], str):
             _refuse(f"{where}.image must be a string, not {_shown(block['image'])}")
+        if "release" in block and not isinstance(block["release"], str):
+            _refuse(f"{where}.release must be a string, not {_shown(block['release'])}")
         out[build_id] = dict(block)
     return out
 
@@ -694,6 +765,7 @@ def declared_task_runners(contract: Any) -> Dict[str, Dict[str, Any]]:
 #: its checkout, so none of them may be given while one does.
 _RUNNER_ONLY = (
     "--task-verify-release",
+    "--task-release",
     "--task-env",
     "--task-run-as-user",
     "--task-namespace",
@@ -811,6 +883,8 @@ def _check_against_dags(
                 "DAG and name different task runners: one DAG file holds one image, so give them "
                 "one runner (or let a build with its own image have its own schedule)"
             )
+    _refuse_a_release_for_a_checkout_task(plan, dags)
+    _refuse_a_checkout_build_in_a_release_dag(plan, dags)
     only = [f for f in given if f in _RUNNER_ONLY]
     if only and stays_bash:
         _refuse(
@@ -820,6 +894,57 @@ def _check_against_dags(
             "give every scheduled build a runner (a taskRunner block, or --task-kind), or drop "
             "the flags"
         )
+
+
+def release_needs_the_checkout(dag: Any, build_id: str) -> str:
+    """The refusal of a release for a keepalive or maintenance task, which needs the checkout."""
+    if dag.maintains is not None:
+        what = f"the maintenance of table {_clip(str(dag.maintains))}"
+        mode = "--mode maintain"
+        if build_id:
+            what += f" (build {_clip(build_id)})"
+    else:
+        what = f"the keepalive of build {_clip(build_id)}"
+        mode = "--mode reconcile"
+    return (
+        f"{what} runs `fluid apply {mode}`, which needs the project checkout that a sealed "
+        "release does not hold, and its task runner names a release (taskRunner.release or "
+        "--task-release): drop the release, or run the build without it"
+    )
+
+
+def _refuse_a_release_for_a_checkout_task(plan: TaskPlan, dags: Sequence[Any]) -> None:
+    for dag in dags:
+        if not (dag.keepalive or dag.maintains is not None):
+            continue
+        for task in dag.tasks:
+            runner = plan.runner_for(task.build_id)
+            if runner is not None and runner.release:
+                _refuse(release_needs_the_checkout(dag, task.build_id))
+
+
+def _refuse_a_checkout_build_in_a_release_dag(plan: TaskPlan, dags: Sequence[Any]) -> None:
+    """One DAG runs its builds from one place: when a build of it applies a sealed release, a
+    build that runs in the worker's checkout would share the DAG with it, and the release's
+    verify task would gate a build that is not from the release."""
+    for dag in dags:
+        runners = [plan.runner_for(t.build_id) for t in dag.tasks]
+        if not any(r is not None and r.release for r in runners):
+            continue
+        outside = [
+            t.build_id or dag.key
+            for t, r in zip(dag.tasks, runners, strict=True)
+            if r is None or not r.release
+        ]
+        if outside:
+            _refuse_code(
+                TASK_RELEASE_WITH_CHECKOUT_BUILD,
+                f"a build of this DAG applies a sealed release (taskRunner.release or "
+                f"--task-release), and build {_names(outside)} would run from the Airflow "
+                "worker's checkout or from another image in the same DAG: every build of a DAG "
+                "that applies a release must run in the same runner with the same release. "
+                "Give those builds the same taskRunner block, or drop the release",
+            )
 
 
 def _refuse_no_apply_dags(plan: TaskPlan, contract: Dict[str, Any], engine: Optional[str]) -> Any:
@@ -861,9 +986,9 @@ def _refuse_no_apply_dags(plan: TaskPlan, contract: Dict[str, Any], engine: Opti
     )
 
 
-def verify_command() -> str:
-    """The source of the verify task's argument list."""
-    return '["runs", "verify-release", TASK_VERIFY_RELEASE]'
+def verify_command(constant: str = "TASK_VERIFY_RELEASE") -> str:
+    """The source of the verify task's argument list; ``constant`` holds the release's path."""
+    return f'["runs", "verify-release", {constant}]'
 
 
 def apply_command(
@@ -872,12 +997,14 @@ def apply_command(
     *,
     ensure_tofu: bool,
     expose_expr: Optional[str] = None,
+    release: bool = False,
 ) -> str:
     """The source of a build task's argument list.
 
     ``args`` is the mode part (``--mode amend-and-build``, :data:`KEEPALIVE_APPLY_ARGS`, ...);
     ``build_expr`` is the Python expression of the ``--build-id`` value, or ``""`` for none;
-    ``expose_expr`` that of ``--expose-id`` (a maintenance task).
+    ``expose_expr`` that of ``--expose-id`` (a maintenance task). With ``release`` the task
+    applies the sealed release at ``TASK_RELEASE`` instead of the contract in the checkout.
     """
     from fluid_build.providers.common.codegen_utils import py_str_literal as lit
 
@@ -889,7 +1016,8 @@ def apply_command(
     words.append(lit("--yes"))
     if ensure_tofu:
         words.append(lit("--ensure-opentofu"))
-    return '["apply", TASK_CONTRACT, *TASK_ENV_ARGS, ' + ", ".join(words) + "]"
+    source = "TASK_RELEASE" if release else "TASK_CONTRACT"
+    return f'["apply", {source}, *TASK_ENV_ARGS, ' + ", ".join(words) + "]"
 
 
 __all__ = [

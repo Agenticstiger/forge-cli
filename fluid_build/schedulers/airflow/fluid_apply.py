@@ -1938,7 +1938,12 @@ def _container_task(
     elif keepalive:
         command = _container.apply_command(KEEPALIVE_APPLY_ARGS, build_expr, ensure_tofu=False)
     else:
-        command = _container.apply_command(("--mode", APPLY_MODE), build_expr, ensure_tofu=True)
+        command = _container.apply_command(
+            ("--mode", APPLY_MODE),
+            build_expr,
+            ensure_tofu=True,
+            release=bool(runner.release),
+        )
     return runner.task(
         head=head,
         task_id=task_id,
@@ -2055,14 +2060,22 @@ def _container_run(dag: ScheduledDag, runner: _container.TaskRunner) -> str:
         build = '"$BUILD_ID"' if len(dag.tasks) == 1 else "<task_id>"
         tail = f"--mode {APPLY_MODE} --build-id {build} --yes --ensure-opentofu"
         what = "runs one build" if len(dag.tasks) == 1 else "runs one build each"
+    applied = '"$TASK_RELEASE"' if runner.release else '"$TASK_PROJECT_DIR/$CONTRACT_PATH"'
     text = (
         f"Every run {what} in a container started from TASK_IMAGE ({operator}), with the\n"
         "constants below filled in (`--env` is left out when FLUID_ENV_NAME is empty):\n"
         "\n"
-        '    fluid apply "$TASK_PROJECT_DIR/$CONTRACT_PATH" --env "$FLUID_ENV_NAME" \\\\\n'
+        f'    fluid apply {applied} --env "$FLUID_ENV_NAME" \\\\\n'
         f"        {tail}\n"
     )
-    if runner.verify_release:
+    if runner.release:
+        text += (
+            "\nIt applies the sealed release at TASK_RELEASE, not a checkout. First the task\n"
+            "fluid_verify_release runs `fluid runs verify-release $TASK_RELEASE`: a release that\n"
+            "is not intact fails the run. `fluid apply` verifies the release again before it\n"
+            "changes anything.\n"
+        )
+    elif runner.verify_release:
         text += (
             "\nBefore any of them, the task fluid_verify_release runs\n"
             "`fluid runs verify-release $TASK_VERIFY_RELEASE`: a release that is not intact\n"
@@ -2144,26 +2157,34 @@ def _schedule_constants(dag: ScheduledDag) -> str:
 
 
 def _verify_task(dag: ScheduledDag, runner: _container.TaskRunner, product_id: str) -> str:
-    """The ``--task-verify-release`` task and its edges to the DAG's first tasks."""
+    """The verify task (``--task-verify-release``, or the release's) and its edges to the DAG's
+    first tasks."""
     lit = py_str_literal
+    name = (
+        (runner.release_source or "taskRunner.release")
+        if runner.release
+        else ("--task-verify-release")
+    )
+    # The flag, or the contract field: a refusal names the one that set the value.
+    drop = f"Drop {name}" + (" from the builds' taskRunner blocks" if name[0] != "-" else "")
     early = [t.build_id for t in dag.tasks if t.trigger_rule in ("all_done", "always")]
     if early:
         # Airflow starts such a task whatever its upstream did, so a failed verify would not
         # stop it: refuse rather than promise a gate the DAG cannot keep.
         raise ScheduleRenderError(
-            f"--task-verify-release cannot gate {', '.join(map(repr, early))}: a dependency "
+            f"{name} cannot gate {', '.join(map(repr, early))}: a dependency "
             "condition of completion or always starts a build whatever the verify task does. "
-            "Drop --task-verify-release, or give those dependencies the condition success"
+            f"{drop}, or give those dependencies the condition success"
         )
     if any(t.build_id == "fluid_verify_release" for t in dag.tasks):
         raise ScheduleRenderError(
-            "a build is named fluid_verify_release, the task id --task-verify-release uses: "
-            "rename the build or drop the flag"
+            f"a build is named fluid_verify_release, the task id {name} uses: "
+            f"rename the build or {drop[0].lower()}{drop[1:]}"
         )
     source = runner.task(
         head="    verify_release = ",
         task_id='"fluid_verify_release"',
-        command=_container.verify_command(),
+        command=_container.verify_command(runner.verify_constant or "TASK_VERIFY_RELEASE"),
         extra="        retries=0,\n        execution_timeout=timedelta(seconds=600),\n",
         timeout_s=600,
         pod_name=_container.pod_name_for(product_id, "verify-release"),
@@ -2185,7 +2206,7 @@ def _dag_tasks(
     """The DAG's ``default_args`` entries and the source of its tasks and edges.
 
     ``bash_builds`` are the builds of a DAG with a ``runner`` that still run as BashOperators."""
-    verify = _verify_task(dag, runner, product_id) if runner and runner.verify_release else ""
+    verify = _verify_task(dag, runner, product_id) if runner and runner.verify_constant else ""
     if len(dag.tasks) == 1:
         task = dag.tasks[0]
         default_args = (
@@ -2241,6 +2262,11 @@ def render_scheduled_dag(
         else RenderedAlerts()
     )
     if runner is not None:
+        if runner.release and (dag.keepalive or dag.maintains is not None):
+            # The planner refuses it first; this holds for a runner handed in without a plan.
+            raise ScheduleRenderError(
+                _container.release_needs_the_checkout(dag, dag.tasks[0].build_id)
+            )
         runner.check_template_free(
             [contract_path, env or "", dag.maintains or "", *(t.build_id for t in dag.tasks)]
         )
