@@ -654,10 +654,9 @@ def declared_task_runners(contract: Any) -> Dict[str, Dict[str, Any]]:
     top = contract.get("orchestration")
     top_airflow = top.get("airflow") if isinstance(top, Mapping) else None
     if isinstance(top_airflow, Mapping) and "taskRunner" in top_airflow:
-        _refuse(
-            "orchestration.airflow.taskRunner is not read: a task runner is a field of a build, "
-            "builds[].execution.orchestration.airflow.taskRunner"
-        )
+        from fluid_build.util.airflow_task_flags import MISPLACED_TASK_RUNNER
+
+        _refuse(MISPLACED_TASK_RUNNER)
     out: Dict[str, Dict[str, Any]] = {}
     builds = contract.get("builds")
     for build in builds if isinstance(builds, list) else []:

@@ -88,3 +88,38 @@ def test_validate_accepts_a_good_block_and_flags_a_bad_one(tmp_path):
     bad = _validate(tmp_path, {"kind": "swarm", "image": IMAGE})
     assert good == _validate(tmp_path, None)
     assert bad != good
+
+
+def _top_level(block: Dict[str, Any]) -> Dict[str, Any]:
+    doc = _contract(None)
+    doc["orchestration"] = {"engine": "airflow", "airflow": {"taskRunner": block}}
+    return doc
+
+
+def test_validate_refuses_a_top_level_block_with_the_generators_message():
+    from fluid_build.util.airflow_task_flags import MISPLACED_TASK_RUNNER
+
+    result = FluidSchemaManager().validate_contract(
+        _top_level({"kind": "container", "image": IMAGE}),
+        schema_version="0.7.7",
+        offline_only=True,
+    )
+    hits = [e for e in result.errors if MISPLACED_TASK_RUNNER in e]
+    assert hits
+    assert not result.is_valid
+
+
+def test_the_same_block_under_a_build_still_validates():
+    result = FluidSchemaManager().validate_contract(
+        _contract({"kind": "container", "image": IMAGE}), schema_version="0.7.7", offline_only=True
+    )
+    assert result.is_valid
+
+
+def test_the_generator_refuses_it_with_the_same_text():
+    from fluid_build.schedulers.airflow import _container, fluid_apply
+    from fluid_build.util.airflow_task_flags import MISPLACED_TASK_RUNNER
+
+    with pytest.raises(fluid_apply.ScheduleRenderError) as caught:
+        _container.declared_task_runners(_top_level({"kind": "bash"}))
+    assert MISPLACED_TASK_RUNNER in str(caught.value)

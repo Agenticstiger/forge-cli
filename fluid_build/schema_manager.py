@@ -1315,6 +1315,7 @@ class FluidSchemaManager:
             # the markers it can read and skips every other shape.
             valid = self._validate_producer(contract, result) and valid
             valid = self._validate_kafka_topics(contract, result) and valid
+            valid = self._validate_task_runner_placement(contract, result) and valid
             self._warn_unexecuted_dq_rules(contract, result)
             self._warn_unenforced_topic_grants(contract, result)
         except Exception as e:
@@ -1323,6 +1324,24 @@ class FluidSchemaManager:
             )
             return False
         return valid
+
+    def _validate_task_runner_placement(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """A ``taskRunner`` in the top-level ``orchestration.airflow``: an error, since only a
+        build's block is read (the schema def is shared, so it lets this one through)."""
+        from fluid_build.util.airflow_task_flags import MISPLACED_TASK_RUNNER
+
+        top = contract.get("orchestration")
+        airflow = top.get("airflow") if isinstance(top, dict) else None
+        if not isinstance(airflow, dict) or "taskRunner" not in airflow:
+            return True
+        result.add_error(
+            MISPLACED_TASK_RUNNER,
+            event="contract_task_runner_misplaced",
+            pointer="/orchestration/airflow/taskRunner",
+        )
+        return False
 
     def _validate_managed_streaming(
         self, contract: Dict[str, Any], result: ValidationResult

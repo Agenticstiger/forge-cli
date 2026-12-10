@@ -1617,6 +1617,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_task_runner_misplaced": (
+        [
+            "Move the block to the build it is for: "
+            + "builds[].execution.orchestration.airflow.taskRunner",
+        ],
+        "validate",
+    ),
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
@@ -1976,6 +1983,10 @@ _EXAMPLES: Dict[str, str] = {
     "contract_topic_grant_not_enforced": (
         "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
         "    permissions: [read]\n"
+    ),
+    "contract_task_runner_misplaced": (
+        "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
+        "      airflow:\n        taskRunner:\n          kind: bash\n"
     ),
     "contract_dq_rule_not_executed": (
         "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"

@@ -91,3 +91,10 @@ def add_task_flags(parser: argparse.ArgumentParser) -> None:
             "build tasks; a release that is not intact fails the run."
         ),
     )
+
+
+#: What validate and the generator both say about a taskRunner outside a build.
+MISPLACED_TASK_RUNNER = (
+    "orchestration.airflow.taskRunner is not read: a task runner is a field of a build, "
+    "builds[].execution.orchestration.airflow.taskRunner"
+)
