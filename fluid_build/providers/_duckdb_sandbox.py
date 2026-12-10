@@ -223,6 +223,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -1201,8 +1202,11 @@ def _calls_a_refused_function(sql: str) -> bool:
     """
     try:
         words = _words(sql)
+        shows = _names_show(sql)
     except Exception:  # noqa: BLE001 - the run raises DuckDB's own error for text it cannot read
         return names_refused_duckdb_function(sql) or names_duckdb_setting_reader(sql)
+    if shows:
+        return True
     for index, (kind, text) in enumerate(words):
         if kind not in ("identifier", "keyword"):
             continue
@@ -1213,6 +1217,53 @@ def _calls_a_refused_function(sql: str) -> bool:
             words, index
         ):
             return True
+    return False
+
+
+#: Words after which ``show`` opens a query (a statement, a set operation, a ``CREATE ... AS`` or a
+#: table macro body) rather than naming a column or an alias.
+_BEFORE_A_SHOW = frozenset({"union", "all", "except", "intersect", "distinct", "as", "table"})
+#: Words and marks that can follow an alias: ``SELECT 1 AS show FROM t``.
+_AFTER_AN_ALIAS = frozenset(
+    {
+        "from", "where", "group", "order", "limit", "union", "except", "intersect", "having",
+        "window", "qualify", "offset", "fetch", "join", "left", "right", "inner", "full", "cross",
+        "natural", "using", "on", "for", "into", "returning",
+    }
+)  # fmt: skip
+
+
+def _names_show(sql: str) -> bool:
+    """Whether ``sql`` has a ``SHOW`` query: the word ``SHOW`` opening a statement or a subquery,
+    after ``;``, ``(``, ``UNION``, ``AS`` and the like. DuckDB 2.x reads ``SHOW <name>`` as a query
+    that returns a setting's value. ``show`` as an alias (``AS show``), after a dot (``t.show``),
+    quoted, or in a string or a comment is a plain name and is left alone. The first word of a
+    token is read, as the tokenizer may join ``SHOW`` and the name after it into one token when a
+    no-break space lies between them."""
+    # An operator is read by its first character: DuckDB 1.5 puts a comment after it in its token.
+    tokens = [(kind, text[:1] if kind == "operator" else text) for kind, text in _raw_tokens(sql)]
+    for index, (kind, text) in enumerate(tokens):
+        if kind not in ("keyword", "identifier") or not text or text[0] in '"`':
+            continue
+        parts = text.split()
+        if not parts or parts[0].lower() != "show":
+            continue
+        if len(parts) > 1:
+            return True  # ``SHOW name`` read as one token
+        before = tokens[index - 1] if index else ("operator", ";")
+        before_text = before[1].lower()
+        after = tokens[index + 1] if index + 1 < len(tokens) else ("operator", ";")
+        if before_text == ".":
+            continue
+        opens = before[0] == "operator" and before_text in ("(", ";")
+        opens = opens or (before[0] in ("keyword", "identifier") and before_text in _BEFORE_A_SHOW)
+        if not opens:
+            continue
+        if before_text == "as" and (after[0] == "operator" or after[1].lower() in _AFTER_AN_ALIAS):
+            continue  # ``AS show`` names a column
+        if after[0] == "operator" and after[1] in (")", ",", ";"):
+            continue  # ``(show)`` is a column
+        return True
     return False
 
 
@@ -2691,40 +2742,124 @@ def _has_secret_of_type(con: Any, kind: str) -> bool:
     )
 
 
-def _clear_environment_credentials(con: Any, duckdb: Any) -> None:
+def _has_secret_for_scope(con: Any, scope: str) -> bool:
+    return bool(
+        first_row(
+            con.execute(
+                "SELECT 1 FROM duckdb_secrets() WHERE list_contains(scope, "
+                + quote_ansi_string_literal(scope)
+                + ")"
+            )
+        )
+    )
+
+
+#: The name the secrets made from the environment start with. It sorts after the names forge's own
+#: secrets take (DuckDB 1.5.x lets the lower name win when two secrets of one type answer for a
+#: scope), so a secret forge made for a bucket is always the one a read finds first.
+ENVIRONMENT_SECRET_PREFIX = "zz_fluid_environment_"  # pragma: allowlist secret
+
+#: The settings DuckDB fills from the proxy variables, with a proxy address that can carry a
+#: user name and password.
+_PROXY_CREDENTIAL_SETTINGS = ("http_proxy_username", "http_proxy_password")
+
+
+def _setting_text(con: Any, duckdb: Any, name: str) -> str:
+    try:
+        row = first_row(con.execute(f"SELECT current_setting('{name}')"))
+    except duckdb.Error:
+        return ""
+    return str(row[0]) if row and row[0] else ""
+
+
+def _hold_proxy_in_a_secret(con: Any, duckdb: Any, loaded: FrozenSet[str]) -> None:
+    """Move the proxy DuckDB took from the environment out of the settings into an ``http`` secret.
+
+    The address can hold a user name and a password, and a setting is readable where a secret is
+    not. A proxied read keeps its proxy through the secret. A connection that made an ``http``
+    secret of its own keeps that one, and the settings are emptied all the same.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    # ``azure_http_proxy`` only where azure is loaded: naming one of an extension's settings
+    # otherwise makes DuckDB load it.
+    names = ("http_proxy", *(("azure_http_proxy",) if "azure" in loaded else ()))
+    address = next((v for v in (_setting_text(con, duckdb, n) for n in names) if v), "")
+    user = _setting_text(con, duckdb, "http_proxy_username")
+    password = _setting_text(con, duckdb, "http_proxy_password")
+    if (address or user or password) and not _has_secret_of_type(con, "http"):
+        try:
+            parts = urlsplit(address if "//" in address else "//" + address)
+            host = parts.hostname or ""
+            if address and host:
+                shown = f"{host}:{parts.port}" if parts.port else host
+                if ":" in host:  # an IPv6 literal
+                    shown = f"[{host}]:{parts.port}" if parts.port else f"[{host}]"
+                fields = [f"HTTP_PROXY {quote_ansi_string_literal(shown)}"]
+                if parts.username or user:
+                    fields.append(
+                        "HTTP_PROXY_USERNAME "
+                        + quote_ansi_string_literal(unquote(parts.username or user))
+                    )
+                if parts.password or password:
+                    fields.append(
+                        "HTTP_PROXY_PASSWORD "
+                        + quote_ansi_string_literal(unquote(parts.password or password))
+                    )
+                con.execute(
+                    f"CREATE TEMPORARY SECRET {ENVIRONMENT_SECRET_PREFIX}http (TYPE http, "
+                    f"{', '.join(fields)})"
+                )
+        except (duckdb.Error, ValueError):
+            pass  # a proxy that cannot be held is dropped, not left readable
+    for name in (*names, *_PROXY_CREDENTIAL_SETTINGS):
+        with contextlib.suppress(duckdb.Error):
+            con.execute(f"SET GLOBAL {name} = ''")
+
+
+def _clear_environment_credentials(
+    con: Any, duckdb: Any, loaded: FrozenSet[str] = frozenset({"httpfs"})
+) -> None:
     """Move the credentials httpfs read from the environment out of the settings.
 
     A query can read a setting back, a secret it cannot (``duckdb_secrets`` and ``which_secret``
     are refused, and the secrets are redacted). So a connection whose reads would have used these
     settings, because it made no secret of its own, gets them as a temporary secret (``s3``, and
-    ``gcs`` for ``gs://``) and the settings are emptied; a connection with a secret of its own
-    just has them emptied, and its read finds that secret first. Set before the lock, so no SQL
-    can set them back, and globally, so a cursor reads the same. A setting this DuckDB does not
-    have is left alone, and a secret that cannot be made leaves the settings empty.
+    ``gcs`` for ``gs://``, and ``s3`` scoped to ``r2://``) and the settings are emptied; a
+    connection with a secret of its own just has them emptied, and its read finds that secret
+    first. The proxy settings are held the same way (:func:`_hold_proxy_in_a_secret`). Set before
+    the lock, so no SQL can set them back, and globally, so a cursor reads the same. A setting
+    this DuckDB does not have is left alone, and a secret that cannot be made leaves the settings
+    empty.
     """
-    values = {}
-    for name in _ENVIRONMENT_CREDENTIAL_SETTINGS:
-        try:
-            values[name] = first_row(con.execute(f"SELECT current_setting('{name}')"))[0] or ""
-        except (duckdb.Error, TypeError, IndexError):
-            values[name] = ""
+    values = {
+        name: _setting_text(con, duckdb, name) if "httpfs" in loaded else ""
+        for name in _ENVIRONMENT_CREDENTIAL_SETTINGS
+    }
     key, secret, token = (values[name] for name in _ENVIRONMENT_CREDENTIAL_SETTINGS)
     if key and secret:
         parts = (
             f"KEY_ID {quote_ansi_string_literal(key)}, SECRET {quote_ansi_string_literal(secret)}"
         )
-        for kind, extra in (("s3", token), ("gcs", "")):
-            if _has_secret_of_type(con, kind):
+        more = f", SESSION_TOKEN {quote_ansi_string_literal(token)}" if token else ""
+        # ``(type, scope the secret answers for, scope clause, extra fields)``: an environment secret
+        # is made unless one of the connection's own answers for that scope without a bucket
+        # (a secret scoped to one bucket leaves ``s3a://`` and the rest of the scheme without one).
+        for kind, covers, scope, extra in (
+            ("s3", "s3://", "", more),
+            ("gcs", "gs://", "", ""),
+            ("s3", "r2://", "r2://", more),
+        ):
+            if _has_secret_for_scope(con, covers):
                 continue
-            more = f", SESSION_TOKEN {quote_ansi_string_literal(extra)}" if extra else ""
+            name = ENVIRONMENT_SECRET_PREFIX + (scope[:-3] if scope else kind)
+            scoped = f", SCOPE {quote_ansi_string_literal(scope)}" if scope else ""
             with contextlib.suppress(duckdb.Error):
-                con.execute(
-                    f"CREATE TEMPORARY SECRET __fluid_environment_{kind} "
-                    f"(TYPE {kind}, {parts}{more})"
-                )
-    for name in _ENVIRONMENT_CREDENTIAL_SETTINGS:
+                con.execute(f"CREATE TEMPORARY SECRET {name} (TYPE {kind}, {parts}{extra}{scoped})")
+    for name in _ENVIRONMENT_CREDENTIAL_SETTINGS if "httpfs" in loaded else ():
         with contextlib.suppress(duckdb.Error):
             con.execute(f"SET GLOBAL {name} = ''")
+    _hold_proxy_in_a_secret(con, duckdb, loaded)
 
 
 def _confine_connection(
@@ -2765,13 +2900,17 @@ def _confine_connection(
         before_lock(con)
     # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
     # it is not installed, install) the extension on a connection that never reads a URL.
-    if first_row(
-        con.execute(
-            "SELECT 1 FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND loaded LIMIT 1"
-        )
-    ):
+    loaded = frozenset(
+        str(row[0])
+        for row in con.execute(
+            "SELECT extension_name FROM duckdb_extensions() "
+            "WHERE loaded AND extension_name IN ('httpfs', 'azure')"
+        ).fetchall()
+    )
+    if "httpfs" in loaded:
         _turn_off_s3_url_parameters(con, duckdb, s3_listing=s3_listing)
-        _clear_environment_credentials(con, duckdb)
+    if loaded:
+        _clear_environment_credentials(con, duckdb, loaded)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")
     # Before the allowlist, because DuckDB folds its temp directory into

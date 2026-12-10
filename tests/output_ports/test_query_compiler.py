@@ -1524,6 +1524,8 @@ def test_a_name_that_only_starts_like_a_refused_function_is_not_refused():
     [
         "SELECT value FROM duckdb_settings() WHERE name = 'http_proxy'",
         'SELECT * FROM "duckdb_settings"()',
+        "SELECT * FROM (SHOW http_proxy)",
+        "SELECT 1 FROM (SELECT 1) AS a WHERE EXISTS (SHOW threads)",
     ],
 )
 def test_query_sql_refuses_what_reads_the_settings_of_the_connection(sql):
@@ -1540,3 +1542,5 @@ def test_the_driver_guard_refuses_what_reads_the_settings_of_the_connection():
         guard_against_injection_markers("SELECT value FROM duckdb_settings()")
     with pytest.raises(ValueError, match="settings of the connection"):
         guard_against_injection_markers("SELECT setting FROM pg_settings")
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers("SELECT * FROM (SHOW http_proxy)")

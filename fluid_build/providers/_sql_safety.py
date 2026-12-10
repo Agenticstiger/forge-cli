@@ -61,24 +61,27 @@ _DUCKDB_REFUSED_RE = re.compile(
 )
 
 
-#: The functions that read the settings of a DuckDB connection: a setting can hold a value that
+#: The functions that read the settings or the credentials of a DuckDB connection: a setting can hold a value that
 #: was handed to the process (a proxy address with its password in it). Kept apart from
 #: :data:`DUCKDB_REFUSED_FUNCTIONS`, whose refusal says "logging": ``current_setting`` is also a
 #: Postgres function, with a refusal of its own.
-DUCKDB_SETTING_READERS = frozenset({"current_setting", "duckdb_settings"})
+DUCKDB_SETTING_READERS = frozenset({"current_setting", "duckdb_settings", "load_aws_credentials"})
 
 #: The built-in view over ``duckdb_settings()``, refused by name, called or not.
 DUCKDB_SETTING_RELATIONS = frozenset({"pg_settings"})
 
 _DUCKDB_SETTING_READER_RE = re.compile(
-    r"(?i)\b(?:" + "|".join(sorted(DUCKDB_SETTING_READERS)) + r')["`]?\s*\('
+    r"(?is)\b(?:" + "|".join(sorted(DUCKDB_SETTING_READERS)) + r')["`]?\s*\('
     r"|\b(?:" + "|".join(sorted(DUCKDB_SETTING_RELATIONS)) + r")\b"
+    # ``SHOW <setting>`` (DuckDB 2.x reads it as a query) as a statement or a subquery
+    r"|(?:^|[;(]|\b(?:union|all|except|intersect|as|table|distinct)\b)"
+    r"(?:\s|/\*.*?\*/|--[^\n]*(?:\n|$))*show\b"
 )
 
 
 def names_duckdb_setting_reader(sql: str) -> bool:
-    """Whether ``sql`` calls one of :data:`DUCKDB_SETTING_READERS` or names one of
-    :data:`DUCKDB_SETTING_RELATIONS`."""
+    """Whether ``sql`` calls one of :data:`DUCKDB_SETTING_READERS`, names one of
+    :data:`DUCKDB_SETTING_RELATIONS` or starts a statement or a subquery with ``SHOW``."""
     return _DUCKDB_SETTING_READER_RE.search(sql) is not None
 
 

@@ -242,7 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files it already made absolute, a relative `TF_PLUGIN_CACHE_DIR`, `KUBECONFIG`,
   `CLOUDSDK_CONFIG`, `DOCKER_CONFIG`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `PGPASSFILE`,
   `PGSERVICEFILE`, `AZURE_CONFIG_DIR` and the like now means the folder you started in. So do the relative
-  and empty entries of `PATH` (an empty one is the working directory), which would otherwise have started
+  and empty entries of `PATH`, `PYTHONPATH`, `NODE_PATH` and `CLASSPATH` (an empty one is the
+  working directory), which would otherwise have started
   to find a program in the contract's folder before the one in yours. The environment is put back after
   the run, as before; a directory the run itself puts first on `PATH` stays. A relative `TF_DATA_DIR`
   is not changed: OpenTofu resolves it from the folder of each stack.
@@ -330,10 +331,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A container or pod task of `fluid generate schedule` receives only the variable names passed with
   `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
   task.
-- SQL in a build can no longer read the settings of its DuckDB connection (`current_setting`,
-  `duckdb_settings()`, `pg_settings`), and the object store keys a connection takes from the
-  environment are held as a secret, not a setting. The credentials the engine sets up for a run are
-  unchanged.
+- SQL in a build, and the MCP output port's free-form query and its driver guard, can no longer
+  read the settings of a DuckDB connection (`current_setting`, `duckdb_settings()`, `pg_settings`,
+  `SHOW`, `load_aws_credentials()`). The object store keys and the proxy a connection takes from
+  the environment are held as a secret, not a setting (proxied and `r2://` reads work as before).
+  The credentials the engine sets up for a run are unchanged.
 - **Upgrade note, local OpenTofu state.** `fluid apply /path/to/contract.fluid.yaml` from another
   folder now keeps its state beside the contract (it kept it under the folder the command was typed
   in), and `fluid diff` and `fluid verify` look there too. A state an earlier run left under the
