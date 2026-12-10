@@ -664,7 +664,7 @@ def run(args, logger: logging.Logger) -> int:
         # here, as for ``cost_estimate``) so planDigest covers the saved plan's
         # sha256 and an approval of plan.json is an approval of the exact `tofu apply`.
         if getattr(args, "tofu", False):
-            plan[_TOFU_PLAN_FIELD] = _plan_tofu(contract, pure_streaming, args, logger)
+            plan[_TOFU_PLAN_FIELD] = _plan_tofu(rest, pure_streaming, args, logger)
             plan = inject_digests(plan, bundle_path=bundle_path, force=True)
 
         # Write plan to file (idempotent - only if changed)

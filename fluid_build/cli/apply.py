@@ -1640,6 +1640,20 @@ def _gate_managed_plan_binding(
         )
 
 
+def _read_config_override(args: argparse.Namespace) -> Any:
+    """``--config-override`` as JSON; an invalid text is a refusal with exit code 2."""
+    try:
+        return json.loads(args.config_override)
+    except json.JSONDecodeError as exc:
+        error = CLIError(
+            2,
+            "invalid_config_override",
+            {"error": str(exc), "config_override": args.config_override},
+        )
+        error.message = "Invalid --config-override JSON"
+        raise error from exc
+
+
 def _apply_managed_half(
     args: argparse.Namespace,
     source_contract: Dict[str, Any],
@@ -2950,8 +2964,9 @@ def run(args, logger: logging.Logger) -> int:
     from fluid_build.streaming.compiler import has_unmanaged_work
 
     # A contract with a batch build or an expose of its own beside the managed builds:
-    # the managed half is reconciled below, once the other half's gates have passed,
-    # and the rest goes on through the engines as for any contract.
+    # the managed half is reconciled below, once the contract, build, data-loss and
+    # --config-override checks have passed (the engines' own confirmation prompt comes
+    # later), and the rest goes on through the engines as for any contract.
     mixed = bool(streaming) and has_unmanaged_work(source_contract)
     if streaming:
         _gate_managed_plan_binding(verified_plan_data, streaming, mixed=mixed)
@@ -3034,6 +3049,10 @@ def run(args, logger: logging.Logger) -> int:
     # Warn-only, on every engine (OpenTofu, the build modes, the native engine).
     _warn_on_federated_consumes_drift(args, source_contract, logger)
     if mixed:
+        if getattr(args, "config_override", None):
+            # Read before the managed half starts: an invalid override must refuse the whole
+            # apply, not follow a job that is already deployed.
+            _read_config_override(args)
         managed_rc = _apply_managed_half(
             args,
             source_contract,
@@ -3276,17 +3295,7 @@ def run(args, logger: logging.Logger) -> int:
 
         # Apply configuration overrides
         if args.config_override:
-            try:
-                override_config = json.loads(args.config_override)
-            except json.JSONDecodeError as exc:
-                error = CLIError(
-                    2,
-                    "invalid_config_override",
-                    {"error": str(exc), "config_override": args.config_override},
-                )
-                error.message = "Invalid --config-override JSON"
-                raise error from exc
-            contract.update(override_config)
+            contract.update(_read_config_override(args))
 
         # NOTE: the data-loss safety gate (``check_data_loss_gate``) used to
         # live here. It was hoisted to run BEFORE the apply-engine dispatch

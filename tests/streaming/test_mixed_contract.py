@@ -121,6 +121,18 @@ def test_apply_reconciles_the_managed_half_then_runs_the_engines(mixed, tmp_path
     assert reconcile.call_args.kwargs["build_id"] is None
 
 
+def test_an_invalid_config_override_refuses_before_the_managed_half_is_reconciled(
+    mixed, tmp_path
+):
+    argv = ["apply", str(_write(mixed, tmp_path)), "--yes", "--config-override", "{not json"]
+    args = build_parser().parse_args(argv)
+    with patch("fluid_build.streaming.runtime.reconcile") as reconcile:
+        with pytest.raises(CLIError) as refused:
+            apply(args, LOG)
+    assert refused.value.event == "invalid_config_override"
+    reconcile.assert_not_called()
+
+
 def test_a_failed_reconcile_stops_before_the_engines(mixed, tmp_path):
     args = build_parser().parse_args(["apply", str(_write(mixed, tmp_path)), "--yes"])
     with (
@@ -386,3 +398,24 @@ def test_generate_iac_reads_the_cloud_of_the_batch_half_not_the_managed_table(mi
     text = (out / "main.tf.json").read_text()
     assert "google_bigquery_table" in text
     assert "aws_" not in text and "iceberg-rest" not in text
+
+
+def test_plan_tofu_hands_the_emitter_the_batch_half_as_apply_does(mixed, tmp_path):
+    """A saved OpenTofu plan must not hold the table a managed job creates and commits."""
+    from fluid_build.cli import plan as plan_cli
+
+    seen = []
+
+    def fake(contract, pure_streaming, args, logger):
+        seen.append(contract)
+        return {"skipped": True}
+
+    source = _write(mixed, tmp_path)
+    argv = ["plan", str(source), "--out", str(tmp_path / "p.json"), "--tofu", "--mode", "dry-run"]
+    with patch.object(plan_cli, "_plan_tofu", fake):
+        assert plan(build_parser().parse_args(argv), LOG) == 0
+    (handed,) = seen
+    assert not any(
+        b.get("properties", {}).get("parameters", {}).get("flink") for b in handed["builds"]
+    )
+    assert "orders" not in {e.get("exposeId") for e in handed["exposes"] if isinstance(e, dict)}
