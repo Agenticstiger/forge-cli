@@ -223,3 +223,12 @@ def test_an_object_named_like_a_pattern_is_not_handed_to_a_reader(name: str) -> 
     assert refuse_unreadable_names(["s3://b/p/order_date=2024-01-05/x_0.parquet"]) == [
         "s3://b/p/order_date=2024-01-05/x_0.parquet"
     ]
+
+
+@pytest.mark.emulated
+def test_an_upper_case_scheme_lists_like_a_lower_case_one(moto_s3) -> None:
+    endpoint, s3 = moto_s3
+    _put(s3, "case/a.parquet")
+    assert list_s3_pattern(
+        f"S3://{BUCKET}/case/*.parquet", authenticate=_authenticate(endpoint)
+    ) == [f"s3://{BUCKET}/case/a.parquet"]

@@ -99,6 +99,9 @@ def list_s3_pattern(
     listing connection after its extensions are loaded.
     """
     prefix, _ = _split_pattern(pattern)
+    # One spelling for the grant (``_remote`` lowercases the scheme) and the listing.
+    pattern = "s3://" + pattern[5:]
+    prefix = "s3://" + prefix[5:]
     from ._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
     from ._object_store_policy import check_object_store_location
 
@@ -114,7 +117,7 @@ def list_s3_pattern(
     )
     try:
         rows = con.execute(f"SELECT file FROM glob({quote_ansi_string_literal(pattern)})")
-        names = sorted(str(row[0]) for row in rows.fetchall())
+        names = sorted(str(row[0]) for row in rows.fetchmany(MAX_LISTED + 1))
     finally:
         con.close()
     if len(names) > MAX_LISTED:
