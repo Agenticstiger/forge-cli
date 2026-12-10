@@ -267,6 +267,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid test` judges numeric invariants on BigQuery: the exact-number cast no longer carries a type
   parameter, which BigQuery refuses, and a floating-point value is rounded to the scale first, as the
   other engines cast it.
+- A local Iceberg expose that a DuckDB acquisition build, a dbt build or a script build lands is
+  published into its REST catalogue table by `fluid apply --mode amend-and-build`, as the expose of a
+  SQL build is. Before, only a SQL build's file reached the catalogue: these builds landed the
+  Parquet file, `fluid validate --strict`, `fluid ship` and `fluid verify --strict` all passed, and
+  the table was never written. The publish follows the build through the same writer: the same
+  refusals at validate, plan and apply, the same pairing rule for the catalogue host, the same
+  identity stamp on the table and the same run record, kept under `<build id>.publish` so a dbt or
+  acquisition check never reads it as the build's own record. The catalogue is asked before the build
+  runs, and a build that ran but did not write the file during that run fails instead of publishing
+  an earlier file (an incremental DuckDB run that landed no rows leaves the table as it is). The
+  file is read only from where a SQL build's output may go: inside the contract's folder, its
+  workspace or a folder `FLUID_DUCKDB_ALLOWED_DIRS` lists, links followed, checked before the build
+  runs and again before the file is read. `fluid verify` fails an expose with no recorded publish
+  and names `--mode amend-and-build`.
+  **Upgrade note:** such a binding must name a `binding.location.path` ending in `.parquet` or `.pq`,
+  the file the build writes. A dlt, Airbyte or Meltano build lands no single file, so a local Iceberg
+  expose it writes is now refused where it used to pass unpublished.
 
 ### Changed
 

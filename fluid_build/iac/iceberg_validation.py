@@ -95,13 +95,17 @@ def _check_local(contract: Mapping[str, Any], errors: List[str]) -> None:
     through an Iceberg REST catalogue (``providers.local.iceberg_publish``). Where
     the writer cannot, a file would stand in for the table: the emitters stay quiet
     about it, so the validator says it, as for the cloud kinds below. Only an
-    expose a build the local planner runs writes is refused: a Spark build on
+    expose a build the local planner runs, or a build runner that lands its Parquet
+    file (DuckDB acquisition, dbt, a script), writes is refused: a Spark build on
     ``runtime: local`` writes its Iceberg table through its catalogue, and a
     streaming sink's runner lands its own, so both stay valid
     (``planner.local_iceberg_exposes``).
     """
     from fluid_build.providers.local.iceberg_publish import local_refusals
-    from fluid_build.providers.local.planner import local_iceberg_exposes
+    from fluid_build.providers.local.planner import (
+        local_iceberg_exposes,
+        runner_landing_refusals,
+    )
     from fluid_build.util.contract import get_expose_id
 
     writes = local_iceberg_exposes(contract)
@@ -111,6 +115,13 @@ def _check_local(contract: Mapping[str, Any], errors: List[str]) -> None:
         errors.append(
             f"exposes[{position}].binding.format: the local provider cannot write format "
             f"{str(binding.get('format') or '').strip()} (expose {str(get_expose_id(expose))!r}). "
+            f"{why} {fix}"
+        )
+    # A runner lands the file its build writes, and no file where it lands none.
+    for position, expose, build, (why, fix) in runner_landing_refusals(contract):
+        errors.append(
+            f"exposes[{position}].binding.location.path: build {str(build.get('id'))!r} cannot "
+            f"land the file for the Iceberg table of expose {str(get_expose_id(expose))!r}. "
             f"{why} {fix}"
         )
 

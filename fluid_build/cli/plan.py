@@ -1202,11 +1202,19 @@ def _gate_contract_for_plan_or_apply(
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
     """Refuse an Iceberg expose the local provider writes and cannot publish."""
     # Function-local: the local planner is off the ``fluid --help`` cold path.
-    from fluid_build.providers.local.planner import local_iceberg_plan_error, local_iceberg_refused
+    from fluid_build.providers.local.planner import (
+        local_iceberg_landing_error,
+        local_iceberg_plan_error,
+        local_iceberg_refused,
+        runner_landing_refusals,
+    )
 
     found = local_iceberg_refused(contract)
     if found:
         _raise_local_refusal("local_iceberg_unsupported", local_iceberg_plan_error(found))
+    unlanded = runner_landing_refusals(contract)
+    if unlanded:
+        _raise_local_refusal("local_iceberg_unsupported", local_iceberg_landing_error(unlanded))
 
 
 def _raise_local_refusal(code: str, exc: Any) -> None:

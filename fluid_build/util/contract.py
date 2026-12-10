@@ -403,6 +403,14 @@ def is_continuous_build(build: Mapping[str, Any]) -> bool:
     return trigger_type_of(build) == "continuous"
 
 
+def runtime_platform(build: Mapping[str, Any]) -> str:
+    """The build's ``execution.runtime.platform``, lower-cased; ``""`` when it names none."""
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    return platform.strip().lower() if isinstance(platform, str) else ""
+
+
 def is_databricks_job_build(build: Mapping[str, Any]) -> bool:
     """True when a dbt build runs in a Databricks workspace as a job: its engine is
     ``dbt`` or ``dbt-<adapter>`` and ``execution.runtime.platform`` is ``databricks``.
@@ -414,10 +422,7 @@ def is_databricks_job_build(build: Mapping[str, Any]) -> bool:
     name = engine.strip().lower()
     if name != "dbt" and not name.startswith("dbt-"):
         return False
-    execution = build.get("execution")
-    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
-    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
-    return isinstance(platform, str) and platform.strip().lower() == "databricks"
+    return runtime_platform(build) == "databricks"
 
 
 def is_duckdb_acquisition_build(build: Mapping[str, Any]) -> bool:

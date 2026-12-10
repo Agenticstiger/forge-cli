@@ -1215,6 +1215,23 @@ class LocalProvider(BaseProvider):
                     extras={"exposeIds": [target.expose_id]},
                 ) from None
 
+    def preflight_landed(self, actions: List[Dict[str, Any]]) -> None:
+        """Ask the catalogue of each publish of ``actions`` whether it would run, before the
+        build runner that lands their files does (:meth:`_preflight_publishes`)."""
+        self._preflight_publishes(actions)
+
+    def publish_landed(
+        self, actions: List[Dict[str, Any]], landed: Iterable[str]
+    ) -> List[Dict[str, Any]]:
+        """Run the ``iceberg_publish`` actions of the files a build runner landed.
+
+        The publish of :meth:`apply`, for a file the provider did not write itself: ``landed``
+        are the files the caller has shown this run wrote, and a publish reads no other
+        (:meth:`_run_publish_action`). A failed publish is recorded and raised.
+        """
+        self._written_files = {os.path.abspath(path) for path in landed}
+        return [self._execute_action(idx, action) for idx, action in enumerate(actions)]
+
     def _run_publish_action(self, idx: int, action: Dict[str, Any]) -> Dict[str, Any]:
         """Replace the rows of one Iceberg table with the file this run wrote for it.
 
@@ -1244,6 +1261,7 @@ class LocalProvider(BaseProvider):
             target,
             started_at=started_at,
             source=source,
+            landed_by=action.get("landed_by"),
         )
         try:
             result = iceberg_publish.iceberg_writer().publish(

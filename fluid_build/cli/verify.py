@@ -1098,10 +1098,12 @@ def _object_error_text(exc: BaseException) -> str:
 
 
 def _unpublished_table(
-    expose_config: Dict[str, Any], anchor_dir: Optional[Path]
+    expose_config: Dict[str, Any], anchor_dir: Optional[Path], *, needs_build: bool = False
 ) -> Optional[Dict[str, Any]]:
     """The failure of an Iceberg expose whose landed file is not what the table holds
-    (its last publish failed, or sent another file, or none is recorded), else ``None``."""
+    (its last publish failed, or sent another file, or none is recorded), else ``None``.
+
+    ``needs_build``: a build runner lands the file, so only a build mode publishes it."""
     from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
 
     if not asks_local_provider_for_iceberg(expose_config.get("binding")):
@@ -1117,7 +1119,10 @@ def _unpublished_table(
         return None
     return {
         "status": "error",
-        "error": f"{state[1]}. Run fluid apply, then verify again.",
+        "error": (
+            f"{state[1]}. Run fluid apply{' --mode amend-and-build' if needs_build else ''}, "
+            "then verify again."
+        ),
         "exists": False,
     }
 
@@ -1142,12 +1147,30 @@ def _unpublishable_reason(contract: Dict[str, Any], expose_config: Dict[str, Any
     if not asks_local_provider_for_iceberg(expose_config.get("binding")):
         return ""
     from fluid_build.providers.local.iceberg_publish import local_refusal
-    from fluid_build.providers.local.planner import local_iceberg_exposes
+    from fluid_build.providers.local.planner import local_iceberg_exposes, runner_landing_refusals
 
     if not any(expose_config is e for _, e in local_iceberg_exposes(contract)):
         return ""
     refusal = local_refusal(expose_config)
-    return f"{refusal[0]} {refusal[1]}" if refusal else ""
+    if refusal:
+        return f"{refusal[0]} {refusal[1]}"
+    for _position, expose, _build, (why, fix) in runner_landing_refusals(contract):
+        if expose is expose_config:
+            return f"{why} {fix}"
+    return ""
+
+
+def _landed_by_a_runner(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> bool:
+    """Whether a build runner lands the file of this local Iceberg expose, so that it is
+    published by a build mode of ``fluid apply`` and not by the default one."""
+    from fluid_build.providers.local.planner import runner_landed_exposes
+
+    return any(
+        expose_config is expose
+        for build in contract.get("builds") or []
+        if isinstance(build, dict)
+        for expose in runner_landed_exposes(contract, build)
+    )
 
 
 def _published_locally(contract: Dict[str, Any], expose_config: Dict[str, Any]) -> bool:
@@ -2592,7 +2615,9 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             # column presence, and basic readability without requiring cloud
             # credentials.
             results[expose_name] = _unpublished_table(
-                expose_config, anchor_dir
+                expose_config,
+                anchor_dir,
+                needs_build=_landed_by_a_runner(contract, expose_config),
             ) or _verify_local_file(
                 expose_name=expose_name,
                 expose_config=expose_config,

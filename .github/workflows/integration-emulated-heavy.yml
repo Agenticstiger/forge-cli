@@ -422,13 +422,14 @@ jobs:
           cache: pip
 
       # The sink tests need only the base install. The local publish test runs
-      # `fluid apply` itself, which takes the `local` and `iceberg` extras.
-      # Every stack is driven through `docker compose` and urllib; the pytest
-      # plugin is the one pyproject.toml configures.
+      # `fluid apply` itself, which takes the `local` and `iceberg` extras, and
+      # its dbt row runs a real dbt-duckdb build (the pins the dbt runner installs
+      # in its own container). Every stack is driven through `docker compose` and
+      # urllib; the pytest plugin is the one pyproject.toml configures.
       - name: Install fluid-build
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[local,iceberg]" "pytest>=7.4" "pytest-timeout>=2.3"
+          python -m pip install -e ".[local,iceberg]" "dbt-core==1.11.17" "dbt-duckdb==1.11.1" "pytest>=7.4" "pytest-timeout>=2.3"
 
       - name: Restore the Iceberg sink plugin
         id: plugin-cache

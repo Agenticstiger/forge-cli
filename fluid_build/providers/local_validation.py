@@ -412,7 +412,9 @@ class LocalValidationProvider(ValidationProvider):
             path="exposes[].binding",
             expected="the file published into the table",
             actual=state[0],
-            suggestion="Run fluid apply.",
+            suggestion=(
+                "Run fluid apply, with --mode amend-and-build when a build runner lands the file."
+            ),
         )
 
     @staticmethod
