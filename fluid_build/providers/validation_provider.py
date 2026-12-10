@@ -11,7 +11,7 @@ enabling extensible validation across different cloud platforms and data systems
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.util.type_table import TypeShape, type_shape
 
@@ -114,6 +114,11 @@ class ValidationProvider(ABC):
     #: compares them (Databricks: a bare decimal is ``decimal(10,0)``, a varchar is a string,
     #: as apply creates them) is already exact by name, and keeps that comparison.
     compares_by_shape: bool = True
+
+    #: The precision and scale a decimal type has when its column states none, by the type's
+    #: name in upper case (BigQuery's plain NUMERIC is ``(38, 9)``). A declaration equal to them
+    #: is no note.
+    implicit_decimals: Dict[str, Tuple[int, int]] = {}
 
     def __init__(self, config: Dict[str, Any]):
         """
@@ -276,6 +281,11 @@ class ValidationProvider(ABC):
         if wanted.family == "string":
             return self._compare_lengths(expected, actual, wanted, found)
         if found.size is None:
+            if self.implicit_decimals.get(actual.type.strip().upper()) == (
+                wanted.size,
+                wanted.scale,
+            ):
+                return None  # the declaration is what the column holds
             if not self.reports_type_parameters:
                 return None
             return self._type_issue(

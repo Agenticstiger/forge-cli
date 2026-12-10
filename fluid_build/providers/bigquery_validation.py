@@ -120,6 +120,10 @@ def _field_type_text(field: Any) -> str:
 class BigQueryValidationProvider(ValidationProvider):
     """Validation provider for Google Cloud BigQuery"""
 
+    # The default precision and scale of a column that states none (the "Data types" page:
+    # NUMERIC has 38 digits and a scale of 9, BIGNUMERIC 76 digits and a scale of 38).
+    implicit_decimals = {"NUMERIC": (38, 9), "BIGNUMERIC": (76, 38)}
+
     # Type mapping from BigQuery types to standard types
     TYPE_MAPPINGS = {
         "STRING": ["VARCHAR", "CHAR", "TEXT"],

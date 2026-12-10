@@ -83,30 +83,36 @@ def test_a_column_is_read_with_the_precision_scale_and_length_it_states(
 
 
 @pytest.mark.parametrize(
-    "arguments, declared, severity",
+    "field_type, arguments, declared, severity",
     [
-        ({"precision": 12, "scale": 2}, "decimal(12,2)", None),
-        ({"precision": 12, "scale": 2}, "numeric(12,2)", None),
-        ({"precision": 12, "scale": 2}, "decimal", None),
-        ({"precision": 12, "scale": 2}, "decimal(10,2)", "error"),
-        ({"precision": 12, "scale": 2}, "decimal(12,3)", "error"),
-        ({"precision": 12, "scale": None}, "decimal(12)", None),
-        ({"precision": None, "scale": None}, "decimal(12,2)", "warning"),
-        ({"precision": None, "scale": None}, "decimal", None),
-        ({"precision": None, "scale": None}, "numeric", None),
+        ("NUMERIC", {"precision": 12, "scale": 2}, "decimal(12,2)", None),
+        ("NUMERIC", {"precision": 12, "scale": 2}, "numeric(12,2)", None),
+        ("NUMERIC", {"precision": 12, "scale": 2}, "decimal", None),
+        ("NUMERIC", {"precision": 12, "scale": 2}, "decimal(10,2)", "error"),
+        ("NUMERIC", {"precision": 12, "scale": 2}, "decimal(12,3)", "error"),
+        ("NUMERIC", {"precision": 12, "scale": None}, "decimal(12)", None),
+        ("NUMERIC", {"precision": None, "scale": None}, "decimal(12,2)", "warning"),
+        ("NUMERIC", {"precision": None, "scale": None}, "decimal", None),
+        ("NUMERIC", {"precision": None, "scale": None}, "numeric", None),
+        # NUMERIC with no arguments is NUMERIC(38,9), BIGNUMERIC is BIGNUMERIC(76,38)
+        ("NUMERIC", {}, "decimal(38,9)", None),
+        ("NUMERIC", {}, "numeric(38,9)", None),
+        ("NUMERIC", {}, "decimal(38,10)", "warning"),
+        ("NUMERIC", {}, "decimal(12,2)", "warning"),
+        ("BIGNUMERIC", {}, "decimal(76,38)", None),
+        ("BIGNUMERIC", {}, "bignumeric(76,38)", None),
+        ("BIGNUMERIC", {}, "decimal(40,10)", "warning"),
+        ("BIGNUMERIC", {"precision": 40, "scale": 10}, "decimal(40,10)", None),
+        ("BIGNUMERIC", {"precision": 40, "scale": 10}, "decimal(40,9)", "error"),
+        # a float column is not a decimal
+        ("FLOAT", {}, "decimal(12,2)", "error"),
     ],
 )
-def test_a_declared_decimal_is_compared_with_the_numeric_column_it_describes(
-    arguments: dict, declared: str, severity: Optional[str]
+def test_a_declared_decimal_is_compared_with_the_column_it_describes(
+    field_type: str, arguments: dict, declared: str, severity: Optional[str]
 ):
-    issues = _type_issues(_provider(_field("price", "NUMERIC", **arguments)), ("price", declared))
+    issues = _type_issues(_provider(_field("price", field_type, **arguments)), ("price", declared))
     assert [i.severity for i in issues] == ([severity] if severity else [])
-
-
-def test_a_bignumeric_column_is_compared_the_same_way():
-    provider = _provider(_field("price", "BIGNUMERIC", precision=40, scale=10))
-    assert _type_issues(provider, ("price", "decimal(40,10)")) == []
-    assert [i.severity for i in _type_issues(provider, ("price", "decimal(40,9)"))] == ["error"]
 
 
 @pytest.mark.parametrize(
@@ -127,11 +133,6 @@ def test_a_declared_string_length_is_compared_with_the_string_column(
         _provider(_field("title", "STRING", max_length=max_length)), ("title", declared)
     )
     assert [i.severity for i in issues] == ([severity] if severity else [])
-
-
-def test_a_float_column_is_not_a_declared_decimal():
-    issues = _type_issues(_provider(_field("price", "FLOAT")), ("price", "decimal(12,2)"))
-    assert [i.severity for i in issues] == ["error"]
 
 
 def test_a_numeric_column_still_satisfies_a_declared_float_as_it_did():
