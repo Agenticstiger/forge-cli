@@ -223,7 +223,9 @@ class ValidationProvider(ABC):
     ) -> Optional[ValidationIssue]:
         """Two types of one family, by the arguments each states."""
         if wanted.size is None:
-            return None  # a declaration that states no precision matches any decimal
+            return None  # a declaration that states no precision or length matches any
+        if wanted.family == "string":
+            return self._compare_lengths(expected, actual, wanted, found)
         if found.size is None:
             if not self.reports_type_parameters:
                 return None
@@ -245,6 +247,32 @@ class ValidationProvider(ABC):
             f"Field '{expected.name}' has incorrect precision or scale",
             f"Change the column to {expected.type}, "
             f"or declare the type the table holds ({actual.type})",
+        )
+
+    def _compare_lengths(
+        self, expected: FieldSchema, actual: FieldSchema, wanted: TypeShape, found: TypeShape
+    ) -> Optional[ValidationIssue]:
+        """A declared string length against the length the engine reports, if it does."""
+        if found.size == wanted.size:
+            return None
+        if found.size is None and not self.reports_type_parameters:
+            return None
+        if found.size is not None and found.size < wanted.size:
+            return self._type_issue(
+                "error",
+                expected,
+                actual,
+                f"Field '{expected.name}' is shorter than the contract declares",
+                f"Widen the column to {expected.type}, or declare {actual.type}",
+            )
+        holds = "reports no length" if found.size is None else f"allows {actual.type}"
+        return self._type_issue(
+            "info",
+            expected,
+            actual,
+            f"Field '{expected.name}' is declared {expected.type} but the table {holds}, "
+            "so the declared length is not enforced",
+            f"Declare the column as {expected.type} if the length must hold",
         )
 
     @staticmethod

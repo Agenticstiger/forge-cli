@@ -594,9 +594,9 @@ def split_parameterized(fluid_type: str) -> Tuple[str, Optional[str]]:
 class TypeShape(NamedTuple):
     """What a column type states about itself: its family and its arguments.
 
-    ``size`` is a decimal's precision and ``scale`` its scale. A type that states none has
-    both as ``None``; a decimal that states only a precision has a scale of 0, as in every
-    engine.
+    ``size`` is a decimal's precision or a string's length, and ``scale`` a decimal's scale.
+    A type that states none has both as ``None``; a decimal that states only a precision has
+    a scale of 0, as in every engine.
     """
 
     family: str
@@ -606,29 +606,51 @@ class TypeShape(NamedTuple):
 
 # ``money`` takes no arguments, so it is left out of the names a decimal's arguments are read for.
 _EXACT_DECIMAL_TYPES = _DECIMAL_TYPES - {"money"}
+# The character types: the length types without the binary ones.
+_STRING_TYPES = _LENGTH_TYPES - {"binary", "varbinary", "bytes", "blob", "bytea", "raw"}
+# A string's length: digits and nothing else (``max`` is read as no length). A length is exact
+# to this many significant digits; ``param_number``'s default caps a precision at four.
+_LENGTH_ARGS_RE = re.compile(r"[0-9]+", re.ASCII)
+_LENGTH_DIGITS = 12
 
 
 def type_shape(fluid_type: Any) -> Optional[TypeShape]:
-    """The :class:`TypeShape` of a decimal type, whether a contract declares it
-    (``numeric(12,2)``) or an engine reports it (``DECIMAL(12,2)``), else ``None``.
+    """The :class:`TypeShape` of a decimal or a string type, whether a contract declares it
+    (``numeric(12,2)``, ``varchar(255)``) or an engine reports it (``DECIMAL(12,2)``,
+    ``VARCHAR``), else ``None``.
 
-    ``None`` also stands for a decimal whose arguments are not a precision and an optional
-    scale in digits: a comparison then leaves it to the provider's own type table, as before.
+    ``None`` also stands for a decimal or a string whose arguments are not what its family
+    takes (a precision and an optional scale in digits, a length in digits or ``max``): a
+    comparison then leaves it to the provider's own type table, as before.
 
     Reading the arguments once, here, lets a comparison put a declaration and a report side
     by side by what each states. alembic's ``compare_type`` and datacontract-cli's physical
     type check compare arguments the same way: only where they are stated, a missing scale
     as 0, and the names ``numeric`` and ``decimal`` as one type.
     """
+    # A type is plain printable ASCII. ``str.strip`` also drops control characters and other
+    # Unicode whitespace (``\x1c``, ``\x85``), which would otherwise let text that is not a type
+    # read as one, and carry that text into a message.
+    if not isinstance(fluid_type, str) or not (fluid_type.isascii() and fluid_type.isprintable()):
+        return None
     base, args = split_parameterized(fluid_type)
-    if base.lower() not in _EXACT_DECIMAL_TYPES:
-        return None
-    if args is None:
-        return TypeShape("decimal")
-    match = _DECIMAL_ARGS_RE.fullmatch(args)
-    if match is None:
-        return None
-    return TypeShape("decimal", param_number(match.group(1)), param_number(match.group(2) or "0"))
+    name = base.lower()
+    if name in _EXACT_DECIMAL_TYPES:
+        if args is None:
+            return TypeShape("decimal")
+        match = _DECIMAL_ARGS_RE.fullmatch(args)
+        if match is None:
+            return None
+        return TypeShape(
+            "decimal", param_number(match.group(1)), param_number(match.group(2) or "0")
+        )
+    if name in _STRING_TYPES:
+        if args is None or args.lower() == "max":
+            return TypeShape("string")
+        if _LENGTH_ARGS_RE.fullmatch(args) is None:
+            return None
+        return TypeShape("string", param_number(args, _LENGTH_DIGITS))
+    return None
 
 
 def _chains(table: Mapping[str, str]) -> bool:

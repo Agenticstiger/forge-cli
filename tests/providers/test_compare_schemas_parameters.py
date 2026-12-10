@@ -153,3 +153,89 @@ def test_the_other_checks_of_a_field_still_run_next_to_the_type_rules(providers)
         ("missing_field", "error"),
         ("mode_mismatch", "warning"),
     ]
+
+
+# (provider, declared, what the engine reports, verdict)
+STRING_ROWS = [
+    # the engine reports no length: a pass, with a note that the length is not enforced
+    ("local", "varchar(255)", "VARCHAR", "info"),
+    ("local", "char(10)", "VARCHAR", "info"),
+    ("bigquery", "varchar(255)", "STRING", "info"),
+    ("aws", "varchar(255)", "STRING", "info"),
+    ("snowflake", "varchar(255)", "TEXT", None),
+    # the same length
+    ("local", "varchar(255)", "VARCHAR(255)", None),
+    ("aws", "varchar(255)", "VARCHAR(255)", None),
+    ("aws", "char(10)", "CHAR(10)", None),
+    ("aws", "char(10)", "VARCHAR(10)", None),
+    ("bigquery", "varchar(10)", "STRING(10)", None),
+    # a longer column holds what the declaration allows: a pass, with a note
+    ("local", "varchar(50)", "VARCHAR(255)", "info"),
+    ("bigquery", "varchar(50)", "STRING(255)", "info"),
+    # a shorter column cannot
+    ("local", "varchar(255)", "VARCHAR(100)", "error"),
+    ("bigquery", "varchar(50)", "STRING(10)", "error"),
+    ("aws", "varchar(255)", "VARCHAR(100)", "error"),
+    # a declaration that states no length matches any string
+    ("local", "string", "VARCHAR(10)", None),
+    ("local", "varchar", "VARCHAR(10)", None),
+    ("bigquery", "string", "STRING(10)", None),
+    ("bigquery", "text", "STRING(10)", None),
+    ("local", "varchar(max)", "VARCHAR", None),
+    # another type family stays a mismatch
+    ("local", "varchar(255)", "BIGINT", "error"),
+    ("local", "varchar(255)", "DECIMAL(12,2)", "error"),
+    ("local", "varchar(255)", "DATE", "error"),
+    ("bigquery", "varchar(255)", "INTEGER", "error"),
+    ("snowflake", "varchar(255)", "NUMBER", "error"),
+    ("aws", "varchar(255)", "BIGINT", "error"),
+    ("local", "bigint", "VARCHAR(10)", "error"),
+    # a length past 10000 is still its own length
+    ("local", "varchar(20000)", "STRING(10001)", "error"),
+    ("local", "varchar(1000000)", "STRING(20000)", "error"),
+    ("aws", "varchar(65535)", "VARCHAR(65535)", None),
+    ("aws", "varchar(20000)", "VARCHAR(65535)", "info"),
+    ("local", "varchar(99999)", "VARCHAR(10000)", "error"),
+    # text that is not plain printable ASCII is not read as a type's arguments
+    ("local", "varchar(\x0b5)", "VARCHAR(5)", "error"),
+    ("local", "decimal(12,\x1c2)", "DECIMAL(12,2)", "error"),
+    ("local", "decimal(12,2)\n", "DECIMAL(12,2)", "error"),
+    # what passed before still passes
+    ("local", "string", "VARCHAR", None),
+    ("bigquery", "string", "STRING", None),
+    ("snowflake", "varchar", "TEXT", None),
+    ("aws", "text", "STRING", None),
+]
+
+
+@pytest.mark.parametrize(
+    "provider_name, declared, actual, verdict",
+    STRING_ROWS,
+    ids=[f"{p}:{d}->{a}" for p, d, a, _ in STRING_ROWS],
+)
+def test_a_declared_string_length_is_compared_by_what_each_side_states(
+    providers, provider_name: str, declared: str, actual: str, verdict: Optional[str]
+):
+    assert _verdict(providers[provider_name], declared, actual) == verdict
+
+
+def test_a_shorter_column_names_both_types_and_the_length(providers):
+    (issue,) = _type_issues(providers["local"], "varchar(255)", "VARCHAR(100)")
+    assert issue.severity == "error" and issue.category == "type_mismatch"
+    assert issue.path == "fields.price.type"
+    assert (issue.expected, issue.actual) == ("varchar(255)", "VARCHAR(100)")
+    assert "shorter" in issue.message
+    assert "varchar(255)" in (issue.suggestion or "")
+
+
+def test_a_column_that_reports_no_length_is_noted_not_failed(providers):
+    (issue,) = _type_issues(providers["local"], "varchar(255)", "VARCHAR")
+    assert issue.severity == "info" and issue.category == "type_mismatch"
+    assert (issue.expected, issue.actual) == ("varchar(255)", "VARCHAR")
+    assert "length is not enforced" in issue.message
+
+
+def test_a_longer_column_is_noted_not_failed(providers):
+    (issue,) = _type_issues(providers["local"], "varchar(50)", "VARCHAR(255)")
+    assert issue.severity == "info"
+    assert "length is not enforced" in issue.message and "VARCHAR(255)" in issue.message
