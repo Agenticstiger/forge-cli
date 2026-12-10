@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
   every other kind are refused with the fix (a `PRAGMA` that only reads, such as
   `PRAGMA table_info('t')`, runs on DuckDB 1.5 and is refused on 2.x: use `DESCRIBE` or `SHOW`), as
-  is a call to `query()`, `histogram_values()` or `enable_logging()`, whether or not the build
+  is a call to a function that runs text as SQL or switches on logging (such as `query()`,
+  `histogram_values()` or `enable_logging()`), whether or not the build
   writes a masked expose.
   Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
   to the masked expose.
@@ -69,8 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
   1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported.
   - **Upgrade note.** This reverses the 0.47.0 pin below 2.0: forge and a package that needs
-    DuckDB 2.x in the same environment, such as the simulator's `sql` or `calibrate` extra, share
-    one environment again. A database file written on 2.x by default storage settings
+    DuckDB 2.x can share one environment again. A database file written on 2.x by default storage settings
     does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
 
 ## [0.47.0] — 2026-12-09
