@@ -1,0 +1,90 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``builds[].execution.orchestration.airflow.taskRunner``: the schema rows and ``fluid validate``."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pytest
+import yaml
+
+from fluid_build.cli import main
+from fluid_build.schema_manager import FluidSchemaManager
+from tests.cli._schedule_dag_fixtures import DEMO_CONTRACT
+
+pytestmark = pytest.mark.unit
+
+DIGEST = "sha256:" + "b" * 64
+IMAGE = f"registry.example/library/loans@{DIGEST}"
+
+
+def _contract(task_runner: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    doc = copy.deepcopy(yaml.safe_load(DEMO_CONTRACT))
+    doc["fluidVersion"] = "0.7.7"
+    doc["builds"][0]["properties"]["source"]["connection"].pop("password")
+    if task_runner is not None:
+        doc["builds"][0]["execution"]["orchestration"] = {
+            "engine": "airflow",
+            "airflow": {"taskRunner": task_runner},
+        }
+    return doc
+
+
+def _errors(task_runner: Optional[Dict[str, Any]]) -> List[str]:
+    result = FluidSchemaManager().validate_contract(
+        _contract(task_runner), schema_version="0.7.7", offline_only=True
+    )
+    return [e for e in result.errors if "taskRunner" in e]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        None,
+        {"kind": "bash"},
+        {"kind": "container", "image": IMAGE},
+        {"kind": "kubernetes", "image": IMAGE},
+    ],
+)
+def test_a_good_block_is_accepted(block):
+    assert _errors(block) == []
+
+
+@pytest.mark.parametrize(
+    "block, word",
+    [
+        ({"kind": "swarm", "image": IMAGE}, "swarm"),
+        ({"kind": "container", "image": IMAGE, "namespace": "reading-room"}, "namespace"),
+        ({"kind": "container", "image": "registry.example/library/loans:1.2"}, "match"),
+        ({"kind": "container", "image": "registry.example/library/loans@sha256:abc"}, "match"),
+        ({"kind": "container", "image": IMAGE.upper()}, "match"),
+        ({"kind": "container", "image": 7}, "string"),
+        ({"image": IMAGE}, "taskRunner"),
+        ({"kind": "bash", "image": IMAGE}, "taskRunner"),
+    ],
+)
+def test_a_bad_block_is_refused(block, word):
+    errors = _errors(block)
+    assert errors, block
+    assert any(word in e for e in errors), errors
+
+
+def test_the_schema_does_not_know_a_release_key_yet():
+    assert _errors({"kind": "container", "image": IMAGE, "release": "/release"})
+
+
+def _validate(tmp_path: Path, block: Optional[Dict[str, Any]]) -> int:
+    path = tmp_path / "contract.fluid.yaml"
+    path.write_text(yaml.safe_dump(_contract(block), sort_keys=False), encoding="utf-8")
+    return int(main(["validate", str(path), "--offline"]))
+
+
+def test_validate_accepts_a_good_block_and_flags_a_bad_one(tmp_path):
+    good = _validate(tmp_path, {"kind": "container", "image": IMAGE})
+    bad = _validate(tmp_path, {"kind": "swarm", "image": IMAGE})
+    assert good == _validate(tmp_path, None)
+    assert bad != good

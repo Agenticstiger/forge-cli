@@ -7169,6 +7169,46 @@
             }
           }
         },
+        "taskRunner": {
+          "type": "object",
+          "description": "NEW in v0.7.7 (preview): Where this build's scheduled `fluid apply` task runs when `fluid generate schedule` (or `generate artifacts --emit schedule`) writes an Airflow DAG: `bash` (default) on the Airflow worker, `container` in a DockerOperator, `kubernetes` in a KubernetesPodOperator. `image` is the image that holds the checkout and `fluid`, pinned by digest (`name@sha256:<64 hex>`); a tag is refused. Read per build, so one DAG file set may mix kinds. A `--task-kind` or `--task-image` flag beats this block, and `--task-kind bash` turns it off. An image named here must be listed in the operator's FLUID_SCHEDULE_IMAGE_ALLOWLIST (deny unless listed); `--task-image` is exempt. The namespace, Secret, service account, user and variable names are never read from the contract: they stay `--task-*` flags, and `kubernetes` still needs `--task-namespace`. Only the Airflow `fluid apply` DAGs read it; generating for another scheduler is refused. An overlay may set a per-environment digest.",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "bash",
+                "container",
+                "kubernetes"
+              ],
+              "default": "bash"
+            },
+            "image": {
+              "type": "string",
+              "maxLength": 255,
+              "pattern": "^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?/)?[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}(?![\\s\\S])",
+              "description": "The image, by digest: name@sha256:<64 lowercase hex>. The operator's allowlist matches the registry path, not the digest, so whoever can push to a listed path can have a contract run that image."
+            }
+          },
+          "if": {
+            "required": [
+              "image"
+            ]
+          },
+          "then": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "container",
+                  "kubernetes"
+                ]
+              }
+            }
+          }
+        },
         "taskDefaults": {
           "type": "object",
           "description": "Default configuration for all tasks (can be overridden per task)",
