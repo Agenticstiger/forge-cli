@@ -228,7 +228,7 @@ def test_a_dry_run_dials_nothing_but_the_policy_still_runs(session, gateway, tmp
     (result,) = reconcile(session, mode="dry-run", dry_run=True, workspace=tmp_path)
     assert result["status"] == "planned" and gateway.requests == []
     managed = session["builds"][0]["properties"]["parameters"]["flink"]
-    managed["session"]["gateway"] = "http://gw.lab.example:8083"
+    managed["session"]["gateway"] = "http://gw.garden.example:8083"
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("dialled"))
     with pytest.raises(FlinkPolicyError) as refused:
         reconcile(session, mode="dry-run", dry_run=True, workspace=tmp_path)
@@ -303,7 +303,7 @@ def test_apply_from_the_cli_names_the_allowlist_for_an_unlisted_gateway(
 ):
     monkeypatch.chdir(tmp_path)
     managed = session["builds"][0]["properties"]["parameters"]["flink"]
-    managed["session"]["gateway"] = "http://gw.lab.example:8083"
+    managed["session"]["gateway"] = "http://gw.garden.example:8083"
     with pytest.raises(FlinkPolicyError) as refused:
         _cli(session, tmp_path)
     assert GATEWAY_ALLOWLIST_ENV in refused.value.fix
@@ -389,7 +389,7 @@ def test_verify_and_diff_refuse_an_unlisted_gateway_before_a_request(
     from fluid_build.streaming.runtime import inspect_drift, verify
 
     managed = session["builds"][0]["properties"]["parameters"]["flink"]
-    managed["session"]["gateway"] = "http://gw.lab.example:8083"
+    managed["session"]["gateway"] = "http://gw.garden.example:8083"
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("dialled"))
     with pytest.raises(FlinkPolicyError):
         verify(session, timeout_seconds=0)

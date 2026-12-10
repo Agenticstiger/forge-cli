@@ -108,7 +108,7 @@ class GatewayClient:
             timeout=self.timeout,
             headers=headers,
             # The allowlist was asked above, by name; this hook is the link-local and
-            # metadata refusal, on the address the request is pinned to.
+            # metadata refusal, on the address the connection is pinned to.
             event_hooks={"request": [guard]},
         )
 

@@ -14,7 +14,7 @@ from fluid_build.cli import build_parser
 from fluid_build.streaming.compiler import compile_contract, managed_config, validation_errors
 
 LOG = logging.getLogger("test")
-GATEWAY = "http://flink-gateway.lab.example:8083"
+GATEWAY = "http://flink-gateway.garden.example:8083"
 
 
 def to_session(contract, **session):
@@ -112,7 +112,7 @@ def test_bad_session_configuration_is_refused_with_the_fix(contract, mutate, mat
 
 def test_a_token_over_https_compiles_and_the_token_name_is_in_the_plan_not_its_value(contract):
     to_session(contract, auth={"tokenEnv": "GATEWAY_TOKEN"})
-    managed_config(contract["builds"][0])["session"]["gateway"] = "https://gw.lab.example"
+    managed_config(contract["builds"][0])["session"]["gateway"] = "https://gw.garden.example"
     (artifact,) = compile_contract(contract)
     assert artifact.extra["tokenEnv"] == "GATEWAY_TOKEN"
     assert "GATEWAY_TOKEN" not in artifact.sql

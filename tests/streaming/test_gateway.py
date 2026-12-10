@@ -144,18 +144,18 @@ def test_an_unlisted_gateway_is_refused_before_a_socket_opens(monkeypatch):
 
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("dialled"))
     with pytest.raises(FlinkPolicyError) as refused:
-        GatewayClient("http://flink-gateway.lab.example:8083")
+        GatewayClient("http://flink-gateway.garden.example:8083")
     assert GATEWAY_ALLOWLIST_ENV in refused.value.fix
 
 
 def test_a_listed_gateway_passes_by_host_or_host_and_port(monkeypatch):
-    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.lab.example, other.lab.example:9000")
-    refuse_unless_gateway_allowed("http://gw.lab.example:8083")
-    refuse_unless_gateway_allowed("http://other.lab.example:9000")
+    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.garden.example, other.garden.example:9000")
+    refuse_unless_gateway_allowed("http://gw.garden.example:8083")
+    refuse_unless_gateway_allowed("http://other.garden.example:9000")
     with pytest.raises(FlinkPolicyError):
-        refuse_unless_gateway_allowed("http://other.lab.example:8083")
+        refuse_unless_gateway_allowed("http://other.garden.example:8083")
     with pytest.raises(FlinkPolicyError):
-        refuse_unless_gateway_allowed("http://evil.gw.lab.example:8083")  # no suffix match
+        refuse_unless_gateway_allowed("http://evil.gw.garden.example:8083")  # no suffix match
 
 
 @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
@@ -175,11 +175,11 @@ def test_a_metadata_address_is_refused_even_when_listed(monkeypatch, host):
 
 
 def test_a_token_goes_only_to_a_listed_host_paired_with_the_variable(monkeypatch):
-    url = "https://gw.lab.example"
-    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.lab.example")
+    url = "https://gw.garden.example"
+    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.garden.example")
     with pytest.raises(FlinkPolicyError, match="GW_TOKEN"):  # listed, but not paired
         refuse_unless_gateway_allowed(url, token_env="GW_TOKEN")
-    monkeypatch.setenv("FLUID_ACQUISITION_SECRET_REF_ALLOWLIST", "GW_TOKEN@gw.lab.example")
+    monkeypatch.setenv("FLUID_ACQUISITION_SECRET_REF_ALLOWLIST", "GW_TOKEN@gw.garden.example")
     refuse_unless_gateway_allowed(url, token_env="GW_TOKEN")
 
 
@@ -194,11 +194,11 @@ def test_a_token_is_read_only_after_the_policy_and_sent_as_a_bearer_header(monke
 
 
 def test_an_unset_token_variable_is_named_not_guessed(monkeypatch):
-    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.lab.example")
-    monkeypatch.setenv("FLUID_ACQUISITION_SECRET_REF_ALLOWLIST", "GW_TOKEN@gw.lab.example")
+    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.garden.example")
+    monkeypatch.setenv("FLUID_ACQUISITION_SECRET_REF_ALLOWLIST", "GW_TOKEN@gw.garden.example")
     monkeypatch.delenv("GW_TOKEN", raising=False)
     with pytest.raises(GatewayError, match="GW_TOKEN"):
-        GatewayClient("https://gw.lab.example", token_env="GW_TOKEN")
+        GatewayClient("https://gw.garden.example", token_env="GW_TOKEN")
 
 
 def _answers(address):
@@ -210,20 +210,20 @@ def _answers(address):
 def test_a_listed_name_that_resolves_to_a_metadata_address_is_refused(monkeypatch):
     import socket
 
-    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.lab.example")
+    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.garden.example")
     monkeypatch.setattr(socket, "getaddrinfo", _answers("169.254.169.254"))
     with pytest.raises(FlinkPolicyError) as refused:
-        GatewayClient("http://gw.lab.example:8083")
+        GatewayClient("http://gw.garden.example:8083")
     assert "no allowlist entry permits it" in refused.value.why
 
 
 def test_a_name_that_is_rebound_to_a_metadata_address_is_refused_when_the_request_goes_out(
     monkeypatch,
 ):
-    """Listed and clean when checked; the address the request is pinned to decides."""
+    """Listed and clean when checked; the address the connection is pinned to decides."""
     import socket
 
-    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.lab.example")
+    monkeypatch.setenv(GATEWAY_ALLOWLIST_ENV, "gw.garden.example")
     state = {"address": "10.0.0.5"}
 
     def lookup(*args, **kwargs):
@@ -231,7 +231,7 @@ def test_a_name_that_is_rebound_to_a_metadata_address_is_refused_when_the_reques
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("dialled"))
-    with GatewayClient("http://gw.lab.example:8083") as client:
+    with GatewayClient("http://gw.garden.example:8083") as client:
         state["address"] = "169.254.169.254"  # the record changed after the checks
         with pytest.raises(FlinkPolicyError) as refused:
             client.negotiate()
