@@ -227,8 +227,12 @@ def test_a_refusal_is_logged_as_a_named_event(shelf, caplog):
 
 
 def test_a_connection_with_no_folder_walks_nothing(monkeypatch):
-    def boom(*args, **kwargs):  # pragma: no cover - must not be reached
-        raise AssertionError("a folder was walked")
+    real_scandir = os.scandir
+
+    def boom(path=".", *args, **kwargs):
+        if isinstance(path, int):  # a clean-up of a temp folder lists by descriptor
+            return real_scandir(path)
+        raise AssertionError("a folder was walked")  # pragma: no cover - must not be reached
 
     monkeypatch.setattr(os, "scandir", boom)
     secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none()).close()
@@ -238,8 +242,9 @@ def test_nested_folders_are_walked_once(shelf, monkeypatch):
     seen = []
     real_scandir = os.scandir
 
-    def counting(path):
-        seen.append(os.fspath(path))
+    def counting(path="."):
+        if not isinstance(path, int):  # a clean-up of a temp folder lists by descriptor
+            seen.append(os.fspath(path))
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", counting)
@@ -485,8 +490,9 @@ def _count_listings(monkeypatch) -> list:
     seen: list = []
     real_scandir = os.scandir
 
-    def counting(path):
-        seen.append(os.fspath(path))
+    def counting(path="."):
+        if not isinstance(path, int):  # a clean-up of a temp folder lists by descriptor
+            seen.append(os.fspath(path))
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", counting)
