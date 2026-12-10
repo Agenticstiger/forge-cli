@@ -280,3 +280,92 @@ def test_a_working_directory_nothing_can_be_written_in_is_not_the_project(
     real = os.access
     monkeypatch.setattr(os, "access", lambda p, m, *a, **k: False if m == os.W_OK else real(p, m))
     assert Path(project_directory(below)).resolve() == project.resolve()
+
+
+class TestAnApplyOfASavedPlan:
+    """``fluid apply plan.json`` keeps its state where the plan that made it did."""
+
+    @staticmethod
+    def _plan(source: Path) -> Dict[str, Any]:
+        return {"contract_metadata": {"source_path": str(source)}}
+
+    @staticmethod
+    def _apply_args(plan_file: Path, plan: Dict[str, Any], **extra: Any) -> argparse.Namespace:
+        args = _args(plan_file, **extra)
+        engine._name_planned_project(args, plan)
+        return args
+
+    def test_it_keeps_its_state_beside_the_contract_the_plan_was_made_for(self, places) -> None:
+        start, project, contract = places
+        args = self._apply_args(start / "plan.json", self._plan(contract))
+        assert _workdir(args) == project / ".fluid" / "iac" / "aws" / safe_ident(CID)
+
+    def test_it_is_the_folder_a_plan_made_from_the_contract_used(self, places) -> None:
+        start, project, contract = places
+        planned = engine.resolve_state_target(_args(contract), {"id": CID}, "aws")
+        applied = engine.resolve_state_target(
+            self._apply_args(start / "plan.json", self._plan(contract)), {"id": CID}, "aws"
+        )
+        assert applied.workdir.resolve() == planned.workdir.resolve()
+        engine._check_plan_target({"provider": "aws", "state": planned.location}, "aws", applied)
+
+    def test_a_state_left_in_the_start_folder_is_refused(self, places) -> None:
+        start, _project, contract = places
+        _state_in(start)
+        args = self._apply_args(start / "plan.json", self._plan(contract))
+        with pytest.raises(CLIError) as caught:
+            _workdir(args)
+        assert caught.value.event == "apply_state_in_start_folder"
+
+    def test_after_the_move_it_finds_the_state(self, places) -> None:
+        start, project, contract = places
+        moved = _state_in(project)
+        args = self._apply_args(start / "plan.json", self._plan(contract))
+        assert _workdir(args) == moved
+
+    def test_a_contract_below_the_working_directory_keeps_the_working_directory(
+        self, places, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _start, project, contract = places
+        monkeypatch.chdir(project.parent)
+        args = self._apply_args(project.parent / "plan.json", self._plan(contract))
+        assert getattr(args, "planned_project_dir", None) is None
+        assert _workdir(args) == Path(".") / ".fluid" / "iac" / "aws" / safe_ident(CID)
+
+    def test_a_source_that_is_gone_keeps_the_working_directory(self, places) -> None:
+        start, project, _contract = places
+        args = self._apply_args(start / "plan.json", self._plan(project / "gone.fluid.yaml"))
+        assert getattr(args, "planned_project_dir", None) is None
+        assert _workdir(args) == Path(".") / ".fluid" / "iac" / "aws" / safe_ident(CID)
+
+    def test_a_given_workspace_dir_wins(self, places, tmp_path: Path) -> None:
+        start, _project, contract = places
+        chosen = tmp_path / "chosen"
+        args = self._apply_args(start / "plan.json", self._plan(contract), workspace_dir=chosen)
+        assert _workdir(args) == chosen / ".fluid" / "iac" / "aws" / safe_ident(CID)
+
+    def test_a_contract_input_names_no_planned_project(self, places) -> None:
+        _start, _project, contract = places
+        args = _args(contract)
+        engine._name_planned_project(args, None)
+        assert args.planned_project_dir is None
+
+    def test_the_apply_names_the_planned_project_before_it_opens_the_engine(
+        self, places, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        start, project, contract = places
+
+        class _Stop(Exception):
+            pass
+
+        def _stop(*_a: Any, **_k: Any) -> None:
+            raise _Stop
+
+        plan = self._plan(contract)
+        monkeypatch.setattr(engine, "_verify_plan_binding_for_opentofu", lambda *_a, **_k: plan)
+        monkeypatch.setattr(engine, "_bound_tofu_plan", lambda *_a, **_k: None)
+        monkeypatch.setattr(engine, "_open_engine", _stop)
+        args = _args(start / "plan.json")
+        with pytest.raises(_Stop):
+            engine._apply_via_opentofu(args, LOG, None)
+        assert Path(args.planned_project_dir).resolve() == project

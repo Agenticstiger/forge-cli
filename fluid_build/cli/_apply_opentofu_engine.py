@@ -161,6 +161,7 @@ def _apply_via_opentofu(
     # OpenTofu path matches the native path's stage-7 guarantee.
     plan_data = _verify_plan_binding_for_opentofu(args, logger)
     _name_planned_env(args, plan_data)
+    _name_planned_project(args, plan_data)
     # A plan.json from ``fluid plan --tofu`` binds a saved OpenTofu plan: read
     # once and checked here, before init, and those bytes are what is applied.
     bound = _bound_tofu_plan(args, plan_data, logger)
@@ -1761,6 +1762,34 @@ def _name_planned_env(args, plan_data: Optional[Mapping[str, Any]]) -> None:
     args.planned_env = _plan_env(dict(plan_data)) if plan_data else None
 
 
+def _name_planned_project(args, plan_data: Optional[Mapping[str, Any]]) -> None:
+    """Keep the folder of the project a verified ``plan.json`` was made for, as the root of the
+    local state (:func:`_iac_root`), or nothing for any other input.
+
+    A plan names its source contract (``contract_metadata``, under ``planDigest``), and the plan
+    that made it kept its state in that contract's project folder: an apply of the plan reads
+    the same state wherever it is typed, as ``fluid apply <contract>`` does. A source the plan
+    names that is gone (the plan was made on another checkout) leaves the working directory.
+    """
+    args.planned_project_dir = None
+    if not plan_data:
+        return
+    from fluid_build._contract_loader import resolve_source_contract
+    from fluid_build.util.project_location import project_directory
+
+    try:
+        source = resolve_source_contract(str(args.contract), plan_data=dict(plan_data))[0]
+    except (
+        Exception
+    ):  # noqa: BLE001 - a plan that records no usable source keeps the working directory
+        return
+    if source is None or not source.is_file():
+        return
+    directory = project_directory(str(source))
+    if os.path.realpath(directory) != os.path.realpath(os.getcwd()):
+        args.planned_project_dir = directory
+
+
 def _module_addresses(module_text: str) -> List[str]:
     """``type.name`` of every resource the emitted module declares."""
     try:
@@ -1837,6 +1866,9 @@ def _iac_root(args) -> Path:
     given = getattr(args, "workspace_dir", None)
     if given is not None and str(given) not in ("", "."):
         return Path(given)
+    planned = getattr(args, "planned_project_dir", None)
+    if isinstance(planned, str) and planned:
+        return Path(planned)
     contract = getattr(args, "contract", None)
     if isinstance(contract, str) and contract.lower().endswith((".yaml", ".yml")):
         from fluid_build.util.project_location import project_directory
