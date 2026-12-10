@@ -256,7 +256,8 @@ def _submit_one(
                     if mode == "create-only":
                         raise StreamingError(f"Managed Flink job {prefix} already exists")
                     if job.get("job name") == artifact.extra["jobName"]:
-                        if _pending_savepoint(store, product, artifact.build_id) is not None:
+                        running_now = str(job.get("status", "")).upper() == "RUNNING"
+                        if running_now and _pending_savepoint(store, product, artifact.build_id):
                             # An upgrade started this job and its apply ended before it wrote
                             # the final record: settle it, so a later loss of the job does not
                             # restore from a savepoint older than the job's own state.

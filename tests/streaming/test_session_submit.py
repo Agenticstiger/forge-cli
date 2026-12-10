@@ -488,3 +488,19 @@ def test_a_restore_that_fails_names_the_savepoint_and_how_to_leave_it(session, g
         _apply(session, tmp_path)
     text = str(failed.value)
     assert "s3://flink-state/savepoints/savepoint-1" in text and "remove that record" in text
+
+
+def test_a_job_that_is_not_running_yet_leaves_the_upgrade_record_open(session, gateway, tmp_path):
+    """Settling is for a job that is RUNNING: one still restoring may yet fail."""
+    _old_job(session, gateway)
+    _apply(session, tmp_path)
+    runs = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    record = json.loads(runs[-1].read_text())
+    record["facets"]["flink_session"]["state"] = "stopped-for-upgrade"
+    record["facets"]["flink_session"]["savepoint_path"] = "s3://flink-state/savepoints/savepoint-1"
+    runs[-1].write_text(json.dumps(record))
+    for job in gateway.jobs:
+        if job["status"] == "RUNNING":
+            job["status"] = "RESTARTING"
+    _apply(session, tmp_path)
+    assert _latest_record(tmp_path)["state"] == "stopped-for-upgrade"

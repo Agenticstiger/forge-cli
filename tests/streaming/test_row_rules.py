@@ -663,3 +663,12 @@ def test_a_classified_contract_cannot_send_whole_rows_to_a_topic(contract, label
         compile_contract(routed(contract))
     contract["metadata"]["classification"] = "internal"
     assert compile_contract(routed(contract))[0].dead_letter_topic == TOPIC
+
+
+def test_two_value_rules_of_one_type_on_a_column_are_named_by_their_place(contract):
+    column(contract, "event_id")["validationRules"] = [
+        {"type": "regex", "constraint": r"^evt-"},
+        {"type": "regex", "constraint": r"\d$"},
+    ]
+    dead = inserts(routed(contract))[1]
+    assert "THEN 'event_id.regex[0]' END" in dead and "THEN 'event_id.regex[1]' END" in dead

@@ -242,11 +242,8 @@ class CompiledRule:
     rule: DeclaredRule
     predicate: "n.Node"
     sql: str
-
-    @property
-    def id(self) -> str:
-        """What the dead letter's ``rule_ids`` names this rule by."""
-        return dead_letter_id(self.rule)
+    #: What the dead letter's ``rule_ids`` names this rule by (see :func:`dead_letter_id`).
+    id: str
 
 
 def _placeholder_column(rule: DeclaredRule, schema: Any) -> str | None:
@@ -268,12 +265,15 @@ def _placeholder_column(rule: DeclaredRule, schema: Any) -> str | None:
     return None
 
 
-def dead_letter_id(rule: DeclaredRule) -> str:
+def dead_letter_id(rule: DeclaredRule, *, indexed: bool = False) -> str:
     """The name a failing row carries for ``rule``: the rule's own id, told apart from another
     column's rule of the same kind (``amount.range``, ``score.range``) and an unnamed entry
-    from another list's (``expose.#0``)."""
+    from another list's (``expose.#0``). A column that holds two ``validationRules`` of one
+    type (they have no id to rename) names each by its place: ``amount.regex[1]``."""
     if rule.column:
-        return f"{rule.column}.{rule.rule_id}"
+        name = f"{rule.column}.{rule.rule_id}"
+        place = re.search(r"validationRules\[(\d+)\]$", rule.path) if indexed else None
+        return f"{name}[{place.group(1)}]" if place else name
     return f"{rule.where}.{rule.rule_id}" if rule.rule_id.startswith("#") else rule.rule_id
 
 
@@ -322,6 +322,7 @@ def plan_rules(
     compiled: list[CompiledRule] = []
     refused: list[tuple[DeclaredRule, str]] = []
     taken: set[str] = set()
+    kinds = [dead_letter_id(r) for r in declared.blocking if r.where == "validation"]
     for rule in declared.blocking:
         try:
             if unroutable is not None:
@@ -332,7 +333,7 @@ def plan_rules(
                     f"the column {exempt} declares placeholders, which the contract exempts "
                     "from its value checks, and the job does not read them"
                 )
-            name = dead_letter_id(rule)
+            name = dead_letter_id(rule, indexed=kinds.count(dead_letter_id(rule)) > 1)
             if "," in name:
                 # The dead letter lists the failed rule ids as one comma-separated text.
                 raise flink_sql.Unsupported("its id holds a comma, which the rule_ids list uses")
@@ -341,7 +342,7 @@ def plan_rules(
                     f"another rule is named {name!r} too, and a failing row names its rules by id"
                 )
             node = _predicate_of(rule, model, schema)
-            compiled.append(CompiledRule(rule, node, flink_sql.print_predicate(node, model)))
+            compiled.append(CompiledRule(rule, node, flink_sql.print_predicate(node, model), name))
             taken.add(name)
         except (flink_sql.Unsupported, ValueError) as exc:
             refused.append((rule, str(exc)))
@@ -758,7 +759,7 @@ def without_rules(schema: Any) -> Any:
     A rule the job does not enforce changes nothing the job does, so adding, editing or
     removing one must not roll the deployment. Everything else is kept as written: an empty
     ``quality`` or ``validationRules`` is no rule, and a build that wrote one before rules
-    could compile keeps the bytes it had.
+    could compile keeps the bytes it had (so going between an empty list and none rolls it).
     """
     if isinstance(schema, list):
         return [without_rules(item) for item in schema]
