@@ -10,6 +10,8 @@ build's prefix are refused and nothing is stopped: which of them is right is not
 tool to guess.
 
 A run record is read back only if this machine wrote it (``fluid_build.util.record_trust``).
+Before an old job is stopped for an upgrade a ``stop-requested`` record is written, so a stop
+that is not confirmed is not forgotten: the next apply refuses until it is dealt with.
 
 Nothing here dials the gateway before the operator's policy has passed for every build.
 """
@@ -47,18 +49,24 @@ LOG = logging.getLogger(__name__)
 #: A job in any of these states is over; every other state is a job that holds the table.
 _OVER = {"FINISHED", "CANCELED", "FAILED"}
 _RECORD_BYTES = 1 << 20  # a run record is a few hundred bytes; more is not one of ours
-_LOCK_SECONDS = 900
-_PENDING_STATES = ("stopped-for-upgrade",)
+_STATUS = re.compile(r"^[A-Z_]{2,16}\Z")
+#: How long ``STOP JOB ... WITH SAVEPOINT`` may take. A large state needs far longer than the
+#: gateway's generic statement deadline, and a stop that is given up on is not a stop that failed.
+_STOP_DEADLINE = 900.0
+_PENDING_STATES = ("stopped-for-upgrade", "stop-requested")
 #: In every signed record, so that no other signed document (the mark) can pass for one.
 _RECORD_KIND = "flink-session-run"
 
 
 @contextlib.contextmanager
-def _build_lock(store: Any, product: str, build_id: str) -> Iterator[None]:
-    """The apply lock of one build: a file under its run directory, made with O_EXCL."""
+def _build_lock(store: Any, product: str, build_id: str, lease_seconds: float) -> Iterator[None]:
+    """The apply lock of one build: a file under its run directory, made with O_EXCL.
+
+    The lease is never renewed, so it must outlast everything one apply may legitimately do.
+    """
     path = store._build_dir(product, build_id) / "apply.lock"
     try:
-        with exclusive(path, _LOCK_SECONDS):
+        with exclusive(path, lease_seconds):
             yield
     except LockBusy as busy:
         raise StreamingError(
@@ -74,6 +82,15 @@ def _gateway_id(gateway: str) -> str:
     parts = urlsplit(gateway.strip())
     canonical = f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _lease_seconds(artifact: FlinkArtifacts, timeout_seconds: float) -> float:
+    """The longest one apply can take: the stop and the wait for its result, every other
+    statement and its result, and the wait for the new job to run."""
+    # SHOW JOBS, DESCRIBE, the name, the settings, the restore key
+    statements = len(artifact.statements) + len(artifact.settings) + 6
+    each = 2 * GatewayClient.statement_deadline
+    return 2 * _STOP_DEADLINE + statements * each + timeout_seconds + 60.0
 
 
 def _scope(product: str, build_id: str) -> str:
@@ -166,16 +183,23 @@ def preflight(
         refuse_unless_source_hosts_allowed(cfg, environ=environ)
 
 
-def _active_jobs(client: GatewayClient, handle: str, prefix: str) -> list[dict[str, Any]]:
-    """The jobs of this build that are not over, by name; the rest of the cluster is not read."""
+def _build_jobs(client: GatewayClient, handle: str, prefix: str) -> list[dict[str, Any]]:
+    """Every job of this build, over or not, by name; the rest of the cluster is not read."""
     found = []
     for row in client.rows(handle, "SHOW JOBS"):
         name = str(row.get("job name", ""))
-        if (name == prefix or name.startswith(prefix + ":")) and (
-            str(row.get("status", "")).upper() not in _OVER
-        ):
+        if name == prefix or name.startswith(prefix + ":"):
             found.append(row)
     return found
+
+
+def _is_over(job: Mapping[str, Any]) -> bool:
+    return str(job.get("status", "")).upper() in _OVER
+
+
+def _active_jobs(client: GatewayClient, handle: str, prefix: str) -> list[dict[str, Any]]:
+    """The jobs of this build that are not over, by name."""
+    return [row for row in _build_jobs(client, handle, prefix) if not _is_over(row)]
 
 
 def _wait_until_running(
@@ -205,12 +229,16 @@ def _record(
     savepoint: Optional[str],
     *,
     state: str = "running",
+    job_name: Optional[str] = None,
+    require_mark: bool = False,
 ) -> dict[str, Any]:
     """The run record: where, which job, which plan, and the savepoint when there was one.
 
-    ``state`` is ``running``, or ``stopped-for-upgrade``: the old job is stopped with its
-    savepoint in this record and the new one is not running yet, so the next apply restores
-    from it. Never the SQL, never a token. The record carries this machine's check (see
+    ``state`` is ``running``; ``stop-requested``, written before the old job's stop is sent
+    (``job_id`` and ``job_name`` are the old job's), so that a stop that is not confirmed is not
+    forgotten; or ``stopped-for-upgrade``: the old job is stopped with its savepoint in this
+    record and the new one is not running yet, so the next apply restores from it. Never the
+    SQL, never a token. The record carries this machine's check (see
     :mod:`fluid_build.util.record_trust`), which is what lets a later apply believe it.
     """
     from urllib.parse import urlsplit
@@ -240,7 +268,7 @@ def _record(
                 "product": product,
                 "build": artifact.build_id,
                 "job_id": job_id,
-                "job_name": artifact.extra["jobName"],
+                "job_name": job_name or artifact.extra["jobName"],
                 "prefix": artifact.extra["jobNamePrefix"],
                 "digest": artifact.digest,
                 "savepoint_path": savepoint,
@@ -260,6 +288,14 @@ def _record(
     except (OSError, record_trust.RecordTrustError) as exc:
         LOG.warning("The latest-record mark could not be kept (%s)", type(exc).__name__)
     if not kept:
+        if require_mark:  # nothing has been changed yet: take the record back and refuse
+            with contextlib.suppress(OSError):
+                store._run_record_path(product, artifact.build_id, run_id).unlink()
+            raise StreamingError(
+                "The mark of the latest run record could not be kept (the trust folder under "
+                "FLUID_USER_HOME is locked or cannot be written), so the stop was not sent. "
+                "Nothing was changed; apply again, or point FLUID_USER_HOME at a writable folder"
+            )
         from fluid_build._console import warning
 
         warning(
@@ -332,13 +368,14 @@ def _submit_one(
         )
     # One apply at a time per build on this machine, across the look at what runs and the
     # submit. Two machines can still race; the check after the submit catches that.
-    with _build_lock(store, product, artifact.build_id):
+    with _build_lock(store, product, artifact.build_id, _lease_seconds(artifact, timeout_seconds)):
         with GatewayClient(
             artifact.extra["gateway"], token_env=token_env, environ=environ
         ) as client:
             handle = client.open_session(f"forge:{product}/{artifact.build_id}")
             try:
-                running = _active_jobs(client, handle, prefix)
+                build_jobs = _build_jobs(client, handle, prefix)
+                running = [j for j in build_jobs if not _is_over(j)]
                 if len(running) > 1:
                     ids = ", ".join(sorted(str(j.get("job id")) for j in running))
                     raise StreamingError(
@@ -354,8 +391,9 @@ def _submit_one(
                         running_now = str(job.get("status", "")).upper() == "RUNNING"
                         if running_now and _pending(store, product, artifact, refuse=False):
                             # An upgrade started this job and its apply ended before it wrote
-                            # the final record: settle it, so a later loss of the job does not
-                            # restore from a savepoint older than the job's own state.
+                            # the final record (or a stop was never confirmed and the job is
+                            # here): settle it, so a later loss of the job does not restore
+                            # from a savepoint older than the job's own state.
                             _record(store, product, artifact, started, str(job["job id"]), None)
                         return {
                             "build": artifact.build_id,
@@ -383,7 +421,9 @@ def _submit_one(
                                 f"The job{shown} is stopped and no new job was started: its "
                                 "savepoint's path holds text that a run record would mask, so "
                                 "it is not shown here and not recorded. The stop wrote the "
-                                "savepoint into the cluster's savepoint directory. "
+                                "savepoint into the cluster's savepoint directory. The "
+                                "stop-requested run record stays, and the next apply refuses "
+                                "until it is dealt with. "
                                 + _manual_route(
                                     artifact,
                                     where="Read the savepoint's path in the cluster's savepoint "
@@ -408,11 +448,38 @@ def _submit_one(
                                 f"was started. {_manual_route(artifact, saved)}"
                             ) from None
 
-                    path = _stop_with_savepoint(client, handle, job, remember)
+                    def requested() -> Path:
+                        # Before the stop is sent: a stop that is not confirmed is not forgotten.
+                        record = _record(
+                            store,
+                            product,
+                            artifact,
+                            started,
+                            str(job["job id"]),
+                            None,
+                            state="stop-requested",
+                            job_name=str(job.get("job name")),
+                            require_mark=True,
+                        )
+                        return Path(
+                            store._run_record_path(product, artifact.build_id, record["run_id"])
+                        )
+
+                    path = _stop_with_savepoint(client, handle, job, artifact, remember, requested)
                     restore = (key, path)
                 else:
                     # Before anything is created: a record that is not this machine's refuses.
                     pending = _pending(store, product, artifact)
+                    if pending is not None and pending.savepoint is None:
+                        raise StreamingError(
+                            f"A stop of job {pending.job_id} of build {product}/{artifact.build_id} "
+                            f"was requested by an earlier apply and never confirmed (run record "
+                            f"{ascii(str(pending.path))}). The cluster may have written a "
+                            "savepoint for it in its savepoint directory, and no new job was "
+                            f"started without it. {_manual_route(artifact)}"
+                        )
+                    if pending is None:
+                        _warn_if_ended_jobs(store, product, artifact, build_jobs)
                     _prepare(client, handle, artifact)
                     if pending is not None:
                         restore = (_restore_key(client), str(pending.savepoint))
@@ -518,17 +585,52 @@ def _stop_with_savepoint(
     client: GatewayClient,
     handle: str,
     job: Mapping[str, Any],
+    artifact: FlinkArtifacts,
     remember: Optional[Callable[[str], bool]] = None,
+    requested: Optional[Callable[[], Path]] = None,
 ) -> str:
     """Stop ``job`` with a savepoint and return its path; no path means the job is not replaced.
 
+    ``requested`` writes the ``stop-requested`` record and is called before the stop is sent.
     ``remember`` is called with the path the moment the cluster has given it, before the
     checks that can still fail, so a failure after the stop does not lose the savepoint.
+    A stop that is not confirmed (the deadline, or a gateway error) may still finish on the
+    cluster: it is reported as such and the ``stop-requested`` record stays.
     """
     job_id = str(job.get("job id"))
     if not _JOB_ID.match(job_id):  # it goes into a statement: only 32 hex digits do
         raise StreamingError("The gateway listed a job whose id is not 32 hex digits")
-    result = client.execute(handle, f"STOP JOB {_quote(job_id)} WITH SAVEPOINT")
+    marker = requested() if requested is not None else None
+    prefix = str(job.get("job name")).rsplit(":", 1)[0]
+    try:
+        result = client.execute(
+            handle, f"STOP JOB {_quote(job_id)} WITH SAVEPOINT", deadline=_STOP_DEADLINE
+        )
+    except StreamingError as exc:
+        alive = False
+        try:
+            alive = any(j.get("job id") == job_id for j in _active_jobs(client, handle, prefix))
+            now = "the job is still running" if alive else "the job is not running any more"
+        except StreamingError:
+            now = "the job could not be looked up again"
+        kept = f"The run record {ascii(str(marker))} was kept. " if marker else ""
+        if alive:
+            advice = (
+                "A job that is still running was not stopped, so the next apply takes the "
+                "upgrade path again and nothing else is needed; if the stop does finish first, "
+                f"the next apply refuses and names that record. {kept}"
+            )
+        else:
+            advice = (
+                "The stop may have completed, and the cluster may still finish it and write a "
+                f"savepoint that forge has no record of. {kept}The next apply refuses while it "
+                "is the newest record. Find the savepoint in the cluster's savepoint directory. "
+                f"{_manual_route(artifact)}. "
+            )
+        raise StreamingError(
+            f"The stop of job {job_id} was not confirmed ({exc}); {now}. {advice}"
+            "No new job was started"
+        ) from None
     path = result.rows[0][0] if result.rows and result.rows[0] else None
     if not isinstance(path, str) or not _SAVEPOINT.match(path):
         raise StreamingError(
@@ -537,14 +639,69 @@ def _stop_with_savepoint(
             "started. Check that the cluster has a savepoint directory set, and read the "
             "savepoint of this job there before applying again"
         )
-    if remember is not None:
-        remember(path)
-    still = [j for j in _active_jobs(client, handle, str(job.get("job name")).rsplit(":", 1)[0])]
+    recorded = remember(path) if remember is not None else False
+    if marker is not None and recorded:  # the savepoint is in a newer, signed record
+        marker.unlink(missing_ok=True)
+    still = _active_jobs(client, handle, prefix)
     if any(j.get("job id") == job_id for j in still):
         raise StreamingError(
             f"Job {job_id} is still running after its stop (savepoint {path}); nothing was started"
         )
     return path
+
+
+def _warn_if_ended_jobs(
+    store: Any, product: str, artifact: FlinkArtifacts, build_jobs: list[dict[str, Any]]
+) -> None:
+    """Say so when a new job starts without the state a record of this machine should give it.
+
+    Always a warning, never a refusal. A mark says this machine signed a record for the build,
+    but no record that counts (the same test as ``_pending``) is left, or the newest is older
+    than the mark: a record of this machine is missing. Or there is no mark and no record, and
+    the gateway lists an ended job of the build: a savepoint an interrupted upgrade took is not
+    known here.
+    """
+    from fluid_build._console import warning
+
+    build_id = artifact.build_id
+    mark = record_trust.latest(_scope(product, build_id))
+    counted = None
+    for path, record in _records_newest_first(store, product, build_id):
+        facet = _facet(record)
+        if (
+            facet is not None
+            and _counts(path, record)
+            and _mismatch(facet, product, artifact) is None
+        ):
+            counted = record
+            break
+    behind = counted is not None and mark is not None and str(counted.get("run_id")) < mark
+    if mark is not None and (counted is None or behind):
+        warning(
+            f"Build {product}/{build_id}: a run record of this machine for it is missing "
+            "(it was deleted or replaced, or another checkout of this contract on this machine "
+            "applied the build later). The new job starts WITHOUT restored state: its offsets "
+            "and aggregates start over. If an upgrade of this build was interrupted, restore by "
+            "hand from the savepoint in the cluster's savepoint directory"
+        )
+        return
+    if counted is not None:
+        return
+    ended = [j for j in build_jobs if _is_over(j)]
+    if not ended:
+        return
+    last = max(ended, key=lambda j: str(j.get("start time", "")))
+    job_id, status = str(last.get("job id")), str(last.get("status"))
+    # What the gateway says is shown only when it has the shape of a job id and a status.
+    what = f"{job_id} ({status})" if _JOB_ID.match(job_id) and _STATUS.match(status) else "one"
+    more = f" and {len(ended) - 1} more" if len(ended) > 1 else ""
+    warning(
+        f"Build {product}/{build_id} has no run record from this machine, and the gateway "
+        f"lists an ended job of it: {what}{more}. The new job starts WITHOUT restored state: "
+        "its offsets and aggregates start over. If an upgrade of this build was interrupted, "
+        "restore by hand from the savepoint in the cluster's savepoint directory (the machine "
+        "that took it, if it still exists, holds the record of it)"
+    )
 
 
 def _counts(path: Path, record: Any) -> bool:
@@ -598,11 +755,15 @@ def _records_newest_first(store: Any, product: str, build_id: str) -> Iterator[t
 
 @dataclass(frozen=True)
 class _Pending:
-    """What the last record this machine wrote says is unfinished: the savepoint an upgrade took."""
+    """What the last record this machine wrote says is unfinished.
+
+    ``savepoint`` is the path an upgrade took (``stopped-for-upgrade``); it is ``None`` for a
+    ``stop-requested`` record, a stop whose outcome is not known.
+    """
 
     path: Path
     job_id: str
-    savepoint: str
+    savepoint: Optional[str]
 
 
 def _manual_route(
@@ -706,6 +867,8 @@ def _pending(
             )
         saved = facet.get("savepoint_path")
         job_id = str(facet.get("job_id"))
+        if state == "stop-requested":
+            return _Pending(path, job_id, None)
         if isinstance(saved, str) and _SAVEPOINT.match(saved):
             return _Pending(path, job_id, saved)
         return None

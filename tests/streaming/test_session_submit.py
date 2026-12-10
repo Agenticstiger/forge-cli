@@ -994,3 +994,339 @@ def test_a_signed_record_of_the_right_kind_without_a_facet_is_skipped_by_that_al
     (result,) = _apply(session, tmp_path)
     assert result["status"] == "running"
     assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+
+
+# --- a stop that may have finished must not lose its savepoint ---------------------------
+
+
+@pytest.fixture
+def slow_stop(gateway, monkeypatch):
+    """The cluster takes the stop but never reports it finished, and forge's deadline is short."""
+    from fluid_build.streaming import session as session_module
+
+    monkeypatch.setattr(session_module, "_STOP_DEADLINE", 0.5)
+    gateway.hang_statement = lambda statement: statement.startswith("STOP")
+
+
+def _unconfirmed_stop(session, gateway, tmp_path):
+    old = _old_job(session, gateway)
+    with pytest.raises(StreamingError) as failed:
+        _apply(session, tmp_path)
+    gateway.hang_statement = lambda statement: False
+    return old, failed.value
+
+
+def _markers(tmp_path):
+    runs = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    return [(r, json.loads(r.read_text())["facets"]["flink_session"]) for r in runs]
+
+
+def test_the_stop_has_a_deadline_of_its_own_and_other_statements_keep_theirs():
+    from fluid_build.streaming import session as session_module
+    from fluid_build.streaming.gateway import GatewayClient
+
+    assert session_module._STOP_DEADLINE == 900.0
+    assert GatewayClient("http://127.0.0.1:1").statement_deadline == 120.0
+
+
+def test_a_stop_that_may_have_finished_leaves_a_record_and_says_where_to_look(
+    session, gateway, tmp_path, slow_stop
+):
+    old, error = _unconfirmed_stop(session, gateway, tmp_path)
+    ((path, facet),) = _markers(tmp_path)
+    assert facet["state"] == "stop-requested" and facet["job_id"] == old["id"]
+    assert facet["gateway_id"] and facet["prefix"] == _job_name(session).rsplit(":", 1)[0]
+    text = str(error)
+    assert "may have completed" in text and path.name in text and old["id"] in text
+    assert "savepoint directory" in text
+    assert not [s for s in gateway.statements if s.startswith("INSERT")]
+
+
+def test_the_marker_is_on_disk_before_the_stop_is_sent(session, gateway, tmp_path):
+    seen = []
+
+    def look(statement):
+        if statement.startswith("STOP"):
+            seen.append([f["state"] for _, f in _markers(tmp_path)])
+        return False
+
+    gateway.fail_statement = look
+    _old_job(session, gateway)
+    _apply(session, tmp_path)
+    assert seen == [["stop-requested"]]
+
+
+def test_a_stop_the_gateway_fails_keeps_the_marker_too(session, gateway, tmp_path):
+    _old_job(session, gateway)
+    gateway.fail_statement = lambda statement: statement.startswith("STOP")
+    with pytest.raises(StreamingError, match="may have completed"):
+        _apply(session, tmp_path)
+    assert [f["state"] for _, f in _markers(tmp_path)] == ["stop-requested"]
+
+
+def test_the_next_apply_refuses_while_the_marker_is_the_newest_record(
+    session, gateway, tmp_path, slow_stop
+):
+    old, _ = _unconfirmed_stop(session, gateway, tmp_path)
+    ((path, _),) = _markers(tmp_path)
+    before = len(gateway.statements)
+    with pytest.raises(StreamingError) as refused:
+        _apply(session, tmp_path)
+    text = str(refused.value)
+    assert path.name in text and old["id"] in text and "delete that record" in text
+    assert not [s for s in gateway.statements[before:] if s.startswith(("INSERT", "STOP", "SET"))]
+
+
+def test_deleting_the_marker_lets_the_apply_continue(session, gateway, tmp_path, slow_stop):
+    _unconfirmed_stop(session, gateway, tmp_path)
+    ((path, _),) = _markers(tmp_path)
+    path.unlink()
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and _restored(gateway) == {}
+
+
+def test_a_marker_next_to_a_running_job_of_the_same_name_is_settled(
+    session, gateway, tmp_path, slow_stop
+):
+    _unconfirmed_stop(session, gateway, tmp_path)
+    gateway.jobs.append({"id": "d" * 32, "name": _job_name(session), "status": "RUNNING"})
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "unchanged"
+    assert [f["state"] for _, f in _markers(tmp_path)] == ["stop-requested", "running"]
+    # Settled: losing the job later is not met by the old marker.
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    (again,) = _apply(session, tmp_path)
+    assert again["status"] == "running"
+
+
+def test_an_untrusted_marker_is_refused_like_an_untrusted_upgrade_record(
+    session, gateway, tmp_path, slow_stop
+):
+    _unconfirmed_stop(session, gateway, tmp_path)
+    ((path, _),) = _markers(tmp_path)
+    _plant(tmp_path, "zzz-untrusted.json", path, signed=False)
+    path.unlink()
+    with pytest.raises(StreamingError, match="did not write"):
+        _apply(session, tmp_path)
+
+
+def test_a_completed_upgrade_is_not_met_by_its_own_marker(session, gateway, tmp_path):
+    _old_job(session, gateway)
+    _apply(session, tmp_path)
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    (result,) = _apply(session, tmp_path)  # the final record is newer than the marker
+    assert result["status"] == "running"
+
+
+# --- a machine with no record of its own ---------------------------------------------------
+
+
+def _ended_job(session, gateway, status="FINISHED"):
+    prefix = _job_name(session).rsplit(":", 1)[0]
+    job = {"id": "e" * 32, "name": f"{prefix}:0000", "status": status}
+    gateway.jobs.append(job)
+    return job
+
+
+def test_a_first_apply_that_finds_an_ended_job_of_the_build_warns_and_goes_on(
+    session, gateway, tmp_path, capsys
+):
+    _ended_job(session, gateway, "FINISHED")
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and _restored(gateway) == {}
+    out = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    assert "e" * 32 in out and "FINISHED" in out
+    assert "WITHOUT restored state" in out and "offsets and aggregates start over" in out
+    assert "savepoint directory" in out and "machine that took it" in out
+
+
+def test_no_warning_without_an_ended_job_or_when_this_machine_has_a_record(
+    session, gateway, tmp_path, capsys
+):
+    _apply(session, tmp_path)
+    assert "WITHOUT" not in capsys.readouterr().out
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    _apply(session, tmp_path)  # an ended job, but this machine's own record is there
+    assert "WITHOUT" not in (lambda c: c.out + c.err)(capsys.readouterr())
+
+
+def test_the_apply_lock_outlasts_a_stop_and_the_wait_for_its_result(
+    session, gateway, tmp_path, monkeypatch
+):
+    from fluid_build.streaming import session as session_module
+
+    leases = []
+    real = session_module.exclusive
+
+    def recording(path, lease):
+        leases.append(lease)
+        return real(path, lease)
+
+    monkeypatch.setattr(session_module, "exclusive", recording)
+    _apply(session, tmp_path, timeout_seconds=7)
+    (lease,) = leases
+    # The stop, and as long again for its result, then the new job's wait: the lease is not renewed.
+    assert lease >= 2 * session_module._STOP_DEADLINE + 7
+
+
+def test_a_stop_that_did_not_take_effect_says_the_next_apply_takes_the_upgrade_path_again(
+    session, gateway, tmp_path, slow_stop
+):
+    old = _old_job(session, gateway)
+    gateway.stop_leaves_job_running = True
+    with pytest.raises(StreamingError) as failed:
+        _apply(session, tmp_path)
+    text = str(failed.value)
+    assert "still running" in text and "upgrade path again" in text
+    assert "savepoint directory" not in text and "pipeline.name" not in text
+    assert old["status"] == "RUNNING"
+    gateway.hang_statement = lambda statement: False
+    gateway.stop_leaves_job_running = False
+    (result,) = _apply(session, tmp_path)  # the stale marker next to a running job is no obstacle
+    assert result["status"] == "running"
+
+
+def test_the_warning_shows_what_the_gateway_said_only_when_it_has_the_shape(
+    session, gateway, tmp_path, capsys
+):
+    prefix = _job_name(session).rsplit(":", 1)[0]
+    # The gateway client reads the first row's id itself; the next rows reach the warning as they are.
+    gateway.jobs.append({"id": "b" * 32, "name": "forge:other/x:0000", "status": "FINISHED"})
+    gateway.jobs.append({"id": "not a job id", "name": f"{prefix}:0000", "status": "canceled"})
+    _apply(session, tmp_path)
+    out = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    assert "WITHOUT restored state" in out
+    assert "not a job id" not in out and "canceled" not in out
+
+
+def test_a_record_of_another_build_does_not_silence_the_warning(session, gateway, tmp_path, capsys):
+    _apply(session, tmp_path)
+    (record,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    _rewrite(record, build="other-build")  # signed by this machine, but not for this build
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    capsys.readouterr()
+    _apply(session, tmp_path)
+    assert "run record of this machine for it is missing" in " ".join(
+        capsys.readouterr().out.split()
+    )
+
+
+def test_a_copy_under_another_name_does_not_silence_the_warning(session, gateway, tmp_path, capsys):
+    _apply(session, tmp_path)
+    (record,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    (record.parent / "zzz-copy.json").write_text(record.read_text())
+    record.unlink()
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    capsys.readouterr()
+    _apply(session, tmp_path)
+    assert "run record of this machine for it is missing" in " ".join(
+        capsys.readouterr().out.split()
+    )
+
+
+def test_deleting_the_newest_record_warns_that_a_newer_one_is_missing(
+    session, gateway, tmp_path, capsys
+):
+    _apply(session, tmp_path)  # an ordinary record of a running job
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    pending.unlink()
+    capsys.readouterr()
+    (result,) = _apply(session, tmp_path)  # the older ordinary record decides: no refusal
+    out = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    assert result["status"] == "running" and _restored(gateway) == {}
+    assert "run record of this machine for it is missing" in out and "WITHOUT restored state" in out
+
+
+def test_no_run_records_left_while_the_mark_remains_warns_and_does_not_refuse(
+    session, gateway, tmp_path, capsys
+):
+    _interrupted_upgrade(session, gateway, tmp_path)
+    shutil.rmtree(tmp_path / ".fluid")
+    capsys.readouterr()
+    (result,) = _apply(session, tmp_path)
+    out = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    assert result["status"] == "running" and _restored(gateway) == {}
+    assert "run record of this machine for it is missing" in out and "WITHOUT restored state" in out
+
+
+def _mark_lock(fluid_home, product="commerce.nested-events", build="ingest-orders"):
+    from fluid_build.streaming.session import _scope
+    from fluid_build.util import record_trust
+
+    sign({})  # makes the trust folder
+    mark = record_trust._mark_path(fluid_home / "trust", _scope(product, build))
+    return mark.with_name(f".{mark.name}.lock")
+
+
+def test_a_stop_is_not_sent_when_the_mark_of_its_record_cannot_be_kept(
+    session, gateway, tmp_path, fluid_home, monkeypatch
+):
+    from fluid_build.util import record_trust
+
+    monkeypatch.setattr(record_trust, "_LOCK_WAIT", 0.2)
+    _mark_lock(fluid_home).write_text("")  # another writer holds the mark's lock
+    _old_job(session, gateway)
+    with pytest.raises(StreamingError, match="FLUID_USER_HOME"):
+        _apply(session, tmp_path)
+    assert gateway.stopped == [] and not _runs(tmp_path)  # the record was taken back
+
+
+def test_a_later_record_whose_mark_is_not_kept_warns_loudly(
+    session, gateway, tmp_path, monkeypatch, capsys
+):
+    from fluid_build.util import record_trust
+
+    monkeypatch.setattr(record_trust, "remember_latest", lambda scope, run_id: False)
+    (result,) = _apply(session, tmp_path)
+    out = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    assert result["status"] == "running"
+    assert "mark of the latest run record" in out and "could not be kept" in out
+
+
+def test_a_leftover_lock_dated_in_the_future_does_not_stop_the_marks(
+    session, gateway, tmp_path, fluid_home, monkeypatch
+):
+    from fluid_build.util import record_trust
+
+    monkeypatch.setattr(record_trust, "_LOCK_WAIT", 0.2)
+    lock = _mark_lock(fluid_home)
+    lock.write_text("")
+    future = time.time() + 3600
+    os.utime(lock, (future, future))
+    _old_job(session, gateway)
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    from fluid_build.streaming.session import _scope
+
+    assert (
+        record_trust.latest(_scope("commerce.nested-events", "ingest-orders"))
+        == _runs(tmp_path)[-1].stem
+    )
+
+
+def test_a_stopped_record_that_went_out_unsigned_does_not_take_the_marker_with_it(
+    session, gateway, tmp_path, monkeypatch
+):
+    from fluid_build.util import record_trust
+
+    real = record_trust.sign
+
+    def unsigned_when_stopped(record):
+        signed = real(record)
+        facet = ((record.get("facets") or {}).get("flink_session")) or {}
+        if facet.get("state") == "stopped-for-upgrade":
+            signed.pop("trust", None)
+        return signed
+
+    monkeypatch.setattr(record_trust, "sign", unsigned_when_stopped)
+    _old_job(session, gateway)
+    _apply(session, tmp_path)
+    states = [f["state"] for _, f in _markers(tmp_path)]
+    assert "stop-requested" in states and "stopped-for-upgrade" in states

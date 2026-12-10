@@ -181,15 +181,20 @@ class GatewayClient:
         except GatewayError:
             pass
 
-    def execute(self, handle: str, statement: str) -> Result:
-        """Run one statement in the session and return what it produced."""
+    def execute(self, handle: str, statement: str, *, deadline: Optional[float] = None) -> Result:
+        """Run one statement in the session and return what it produced.
+
+        ``deadline`` is how long this statement may take, in seconds; the client's
+        ``statement_deadline`` when not given.
+        """
+        limit = self.statement_deadline if deadline is None else deadline
         base = f"/{self.negotiate()}/sessions/{handle}"
         operation = self._call("POST", f"{base}/statements", body={"statement": statement}).get(
             "operationHandle"
         )
         if not isinstance(operation, str) or not _HANDLE.match(operation):
             raise GatewayError("The Flink gateway returned no usable operation handle")
-        deadline = time.monotonic() + self.statement_deadline
+        deadline = time.monotonic() + limit
         while True:
             status = self._call("GET", f"{base}/operations/{operation}/status").get("status")
             if status in _TERMINAL:
@@ -200,14 +205,14 @@ class GatewayClient:
         if status != "FINISHED":
             # The reason is the server's text, which may quote the statement: not repeated.
             raise GatewayError(f"A statement ended {status}; read the gateway's log for why")
-        return self._result(base, operation)
+        return self._result(base, operation, limit)
 
-    def _result(self, base: str, operation: str) -> Result:
+    def _result(self, base: str, operation: str, limit: float) -> Result:
         columns: tuple[str, ...] = ()
         rows: list[tuple[Any, ...]] = []
         job_id: Optional[str] = None
         token = 0
-        deadline = time.monotonic() + self.statement_deadline
+        deadline = time.monotonic() + limit
         pages = empty = 0
         while pages < _MAX_PAGES:
             page = self._call(

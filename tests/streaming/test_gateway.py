@@ -236,3 +236,15 @@ def test_a_name_that_is_rebound_to_a_metadata_address_is_refused_when_the_reques
         with pytest.raises(FlinkPolicyError) as refused:
             client.negotiate()
     assert "link-local" in refused.value.why
+
+
+def test_a_statement_may_be_given_its_own_deadline_and_the_default_is_unchanged(gateway):
+    gateway.hang_statement = lambda statement: statement.startswith("STOP")
+    with GatewayClient(gateway.url) as client:
+        assert client.statement_deadline == 120.0
+        handle = client.open_session("forge")
+        try:
+            with pytest.raises(GatewayError, match="before the deadline"):
+                client.execute(handle, f"STOP JOB '{JOB}' WITH SAVEPOINT", deadline=0.4)
+        finally:
+            client.close_session(handle)

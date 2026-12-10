@@ -30,6 +30,8 @@ class FakeGateway:
         #: that is still running answers (a batch SELECT over a table).
         self.empty_pages = 0
         self.fail_statement: Callable[[str], bool] = lambda statement: False
+        #: A statement the gateway has run but never reports as finished (a stop of a big state).
+        self.hang_statement: Callable[[str], bool] = lambda statement: False
         #: Jobs the cluster holds: dicts with "id", "name", "status". An INSERT adds one.
         self.jobs: list[dict[str, Any]] = []
         #: Settings a session was given (``SET 'k' = 'v'``), by session handle.
@@ -172,6 +174,7 @@ class FakeGateway:
             self._operations[operation] = {
                 "answer": answer,
                 "error": self.fail_statement(statement),
+                "hang": self.hang_statement(statement),
                 "polls": 0,
                 "pages": 0,
             }
@@ -179,6 +182,8 @@ class FakeGateway:
         if len(rest) >= 5 and rest[2] == "operations":
             operation = self._operations[rest[3]]
             if rest[4] == "status":
+                if operation["hang"]:
+                    return 200, {"status": "RUNNING"}
                 return 200, {"status": "ERROR" if operation["error"] else "FINISHED"}
             if rest[4] == "result":
                 token = int(rest[5])
