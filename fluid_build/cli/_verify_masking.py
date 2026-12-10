@@ -441,7 +441,7 @@ def _find_record(
             )
         except (OSError, ValueError, RuntimeError):
             continue  # a path in the record that cannot be resolved vouches for nothing
-        if lists_it:
+        if lists_it and isinstance(columns, dict):
             return str(record.get("run_id") or path.stem), columns
     return None
 
