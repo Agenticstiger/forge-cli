@@ -207,7 +207,11 @@ class ValidationCache:
 def _join_key(text: Any) -> str:
     """The SHA-256 of ``text`` as written: a key to join history records on that does not depend on
     which credential values were registered when the record was written."""
-    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+    from fluid_build.observability.secret_redactor import _redact_url_userinfo
+
+    # A password in a URI is masked by position first (no registry needed), so the digest never
+    # holds a credential that could be confirmed offline.
+    return hashlib.sha256(_redact_url_userinfo(str(text)).encode("utf-8")).hexdigest()
 
 
 class ValidationResultHistory:
@@ -251,11 +255,6 @@ class ValidationResultHistory:
             "contract": contract_path,
             "provider": provider,
             "resource": result.resource_name,
-            # What :meth:`detect_drift` joins on. The text above is masked as the record is, so
-            # which registered values were known when it was written decides how it reads;
-            # the digests do not, and hold nothing a reader could guess a credential from.
-            "contract_key": _join_key(contract_path),
-            "resource_key": _join_key(result.resource_name),
             "success": result.success,
             "error_count": len([i for i in result.issues if i.severity == "error"]),
             "warning_count": len([i for i in result.issues if i.severity == "warning"]),
@@ -273,7 +272,14 @@ class ValidationResultHistory:
         # Append to history file. The record stays on disk, and quotes the contract.
         try:
             with self.history_file.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(mask_stored(record)) + "\n")
+                masked = mask_stored(record)
+                # What :meth:`detect_drift` joins on, added after the masking so no registered
+                # value can rewrite a digest. The text above is masked as the record is, so which
+                # values were registered when it was written decides how it reads; the digests do
+                # not, and a URI's password is out of them (``_join_key``).
+                masked["contract_key"] = _join_key(contract_path)
+                masked["resource_key"] = _join_key(result.resource_name)
+                f.write(json.dumps(masked) + "\n")
         except Exception as e:
             # Log but don't fail validation if history recording fails
             import logging

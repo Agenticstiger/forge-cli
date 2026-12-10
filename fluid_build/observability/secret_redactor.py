@@ -753,9 +753,10 @@ def _warn_short_environ_value(name: str) -> None:
     """
     _warn_once(
         f"short-environ:{name.upper()}",
-        "%s holds a value shorter than %d characters: it is masked in log records and in what "
-        "forge stores, but not in printed output or in --out and --report files. Use a longer "
-        "credential for anything but a local emulator.",
+        "%s holds a value shorter than %d characters: it is not masked in printed output or in "
+        "--out and --report files, and where forge masks it (log records, what it stores) a value "
+        "that is also a plain word may stay. Use a longer credential for anything but a local "
+        "emulator.",
         name,
         _MIN_REGISTERED_SECRET_LEN,
     )
@@ -825,18 +826,22 @@ def _redact_known_values(
 ) -> str:
     """:func:`redact_known_values` on one reading of the text."""
     candidates: tuple[str, ...] = _known_secrets
+    passed: frozenset[str] = frozenset()
     if extra:
         # What a caller passes it holds as a credential, so a short one counts too.
         accepted = [
             s for s in (_acceptable_secret(e, credential_key=True) for e in extra) if s is not None
         ]
         if accepted:
+            passed = frozenset(accepted)
             candidates = tuple(sorted(set(candidates).union(accepted), key=lambda s: (-len(s), s)))
     if not candidates:
         return text
     forms = [(secret, len(secret) < _MIN_REGISTERED_SECRET_LEN) for secret in candidates]
     if not short_values:
-        forms = [form for form in forms if not form[1]]
+        # Only the registry's short values follow the printed rule: a value the caller passed
+        # for this call (a URI's password) is masked at any length.
+        forms = [form for form in forms if not form[1] or form[0] in passed]
         if not forms:
             return text
     if "%" in text or "+" in text:
@@ -1206,7 +1211,8 @@ def _is_secret_holding_key(key: Any) -> bool:
 #: (``FLUID_PII_MEMBERS_KEY``, ``FLUID_DISTORTION_GYM``). A name in these namespaces is the
 #: operator's whatever its last word is, so a contract's ``{{ env.NAME }}`` never renders one into a
 #: file, state or catalog: ``is_sensitive_key_name`` says yes, and the template resolver leaves it
-#: as written.
+#: as written. Not part of ``_is_sensitive_key``: a mapping key under these names is not a value the
+#: log layer must blank.
 _OPERATOR_SECRET_PREFIXES = ("fluid_pii_", "fluid_distortion_")
 
 
@@ -1216,8 +1222,7 @@ def _is_sensitive_key(key: Any) -> bool:
     # ``x-api-key`` and ``routing-key`` are read as ``x_api_key`` and ``routing_key``.
     lowered = key.lower().replace("-", "_")
     return (
-        lowered.startswith(_OPERATOR_SECRET_PREFIXES)
-        or any(part in lowered for part in _SENSITIVE_KEY_PARTS)
+        any(part in lowered for part in _SENSITIVE_KEY_PARTS)
         or _NON_ALNUM_RE.sub("", lowered) in _SENSITIVE_KEY_NAMES
         or not _SENSITIVE_KEY_WORDS.isdisjoint(_NON_ALNUM_RE.split(lowered))
     )
@@ -1231,7 +1236,9 @@ def is_sensitive_key_name(name: str) -> bool:
     ``cli/_common.py``) stay in lock-step with the redactor's view of what
     counts as sensitive.
     """
-    return _is_sensitive_key(name)
+    return _is_sensitive_key(name) or str(name).lower().replace("-", "_").startswith(
+        _OPERATOR_SECRET_PREFIXES
+    )
 
 
 def redact_value(value: Any, *, short_values: bool = True) -> Any:

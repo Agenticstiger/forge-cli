@@ -295,3 +295,69 @@ def test_a_credential_variable_with_a_long_value_draws_no_warning(
         sr.register_secrets_from_environ()
 
     assert not [r for r in caplog.records if "AWS_SECRET_ACCESS_KEY" in r.getMessage()]
+
+
+def test_the_copy_of_a_report_that_is_published_masks_a_short_value_the_report_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage report keeps a short value for its reader; the release's copy is the tool's own."""
+    from fluid_build.cli._ship_release import _copy_report
+    from fluid_build.util.masked_values import mask_stored_bytes
+
+    _register(monkeypatch, SHORT)
+    source = tmp_path / "verify-report.json"
+    source.write_text('{"path": "%s/loans.csv"}' % SHORT, encoding="utf-8")
+    published = tmp_path / "release" / "reports" / "verify-report.json"
+    monkeypatch.setattr("fluid_build.cli._ship_release._refuse_inside_only", lambda _p: None)
+
+    _copy_report(source, published)
+
+    assert SHORT in source.read_text(encoding="utf-8")  # what the operator reads
+    assert SHORT not in published.read_text(encoding="utf-8")
+    assert json_loads(published.read_text(encoding="utf-8"))["path"].endswith("/loans.csv")
+    assert mask_stored_bytes(b"\xff\xfe") == b"\xff\xfe"  # not text: untouched
+
+
+def json_loads(text: str) -> Any:
+    import json
+
+    return json.loads(text)
+
+
+def test_a_digest_of_a_history_key_is_not_rewritten_by_a_registered_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.providers.validation_cache import ValidationResultHistory, _join_key
+
+    history = ValidationResultHistory(history_dir=tmp_path)
+    digest = _join_key("/work/c.yaml")
+    sr.forget_known_secrets()
+    sr.register_secret(digest[10:16])  # a value that happens to sit inside the digest
+    for _ in range(2):
+        _record(history, "/work/c.yaml", "garden")
+
+    assert history.detect_drift("/work/c.yaml", "garden")["message"] != (
+        "Insufficient historical data"
+    )
+
+
+def test_a_history_digest_holds_no_uri_password(tmp_path: Path) -> None:
+    from fluid_build.providers.validation_cache import _join_key
+
+    assert _join_key("postgres://alice:pw@db/sales") == _join_key("postgres://alice:other@db/sales")
+
+
+def test_a_value_passed_for_one_call_is_masked_at_any_length_under_the_printed_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register(monkeypatch, SHORT)
+    text = f"column {SHORT} and the uri password pw1 failed"
+
+    shown = sr.redact_secret_text(text, extra_secrets=["pw1"], short_values=False)
+
+    assert SHORT in shown and "pw1" not in shown
+
+
+def test_the_operator_namespaces_are_sensitive_names_but_not_sensitive_keys() -> None:
+    assert sr.is_sensitive_key_name("FLUID_PII_STRICT")
+    assert sr.collect_secret_values({"FLUID_PII_STRICT": "true", "FLUID_DISTORTION_ON": "1"}) == ()
