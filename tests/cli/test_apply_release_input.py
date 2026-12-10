@@ -599,3 +599,42 @@ def test_the_apply_gate_for_a_released_dbt_project_checks_the_unpacked_bytes(
         reset_bound_projects(token)
     assert err.value.event == "apply_plan_digest_bundle_mismatch"
     assert "models/orders.sql" in str(err.value.context)
+
+
+def test_a_packed_file_dbt_never_reads_fails_the_dbt_project_check(
+    work: Path, tmp_path: Path
+) -> None:
+    """A bundle can list a ``profiles.yml`` in a dbt tree (the member check allows plain names
+    there). The project check reads a tree as dbt does, which never takes that file, so the
+    tree it finds is not the packed one: the release step refuses it, before the run writes
+    ``runtime/`` or its run id."""
+    path = tmp_path / "rel2"
+    packed = {**DBT_FILES, "profiles.yml": b"orders_dbt: {}\n"}
+    seal(
+        path,
+        _contract(DBT_BUILD),
+        projects={"orders": packed},
+        plan_fields={"mode": "amend-and-build"},
+    )
+    refused = _refused(path, "--mode", "amend-and-build")
+    assert refused.event == "apply_plan_digest_bundle_mismatch"
+    assert "profiles.yml" in str(refused.context)
+    _nothing_applied(work, unpacked=True)
+
+
+def test_two_builds_that_share_a_repository_with_different_projects_are_refused(
+    work: Path, tmp_path: Path
+) -> None:
+    other = {**DBT_FILES, "models/orders.sql": b"select 2 as id\n"}
+    second = {**DBT_BUILD, "id": "orders_again"}
+    path = tmp_path / "rel2"
+    seal(
+        path,
+        _contract(DBT_BUILD, second),
+        projects={"orders": dict(DBT_FILES), "orders_again": other},
+    )
+    refused = _refused(path)
+    assert refused.event == "apply_release_archive_refused"
+    assert "share the dbt folder" in str(refused.context)
+    _nothing_applied(work, unpacked=True)
+    assert list((work / ".fluid" / "release").iterdir()) == []
