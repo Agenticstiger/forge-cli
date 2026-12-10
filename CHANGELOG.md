@@ -722,6 +722,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registry named in `SCHEMA_REGISTRY_REST_ENDPOINT`. The broker is not dialled: `fluid diff` and
   `fluid verify --state-drift` compare the topic's settings with the apply's refreshed state, so a
   setting changed by hand shows as drift.
+- A build can name where its scheduled `fluid apply` runs: `builds[].execution.orchestration.airflow.taskRunner`
+  takes a `kind` (`bash`, the default, `container` or `kubernetes`) and an `image` pinned by digest, and an
+  overlay can set a different digest per environment. `fluid generate schedule` and `fluid generate artifacts
+  --emit schedule` read it per build, so one set of DAG files can mix kinds (one DAG file holds one image). A
+  `--task-kind` or `--task-image` flag beats the contract field by field and `--task-kind bash` turns it off;
+  the namespace, Secret, service account, user and variable names stay `--task-*` flags, and a pod named by the
+  contract still needs `--task-namespace`. A contract that declares a `taskRunner` and is generated for another
+  scheduler is refused with `generate_schedule_task_kind_not_supported`, never ignored. Upgrade note: an image
+  that a contract or overlay names must match an entry of the operator's `FLUID_SCHEDULE_IMAGE_ALLOWLIST`
+  (comma separated `host[:port]/path` entries, matched by whole path components, nothing allowed when it is
+  unset or malformed), or the run exits 2 with `generate_schedule_task_image_not_allowed`; an image given with
+  `--task-image` is the operator's own and needs no entry. The list matches the registry path, not the
+  digest: whoever can push to a listed path can have a contract run that image. A project `.env` cannot
+  set the variable. A `--task-*` flag that no scheduled build uses, a block on a build with no task and two
+  runners in one DAG file are refused with exit 2 before either command writes or clears anything.
 
 ## [0.47.0] — 2026-12-09
 
