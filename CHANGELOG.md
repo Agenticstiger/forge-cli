@@ -23,7 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
   these rules. This closes the 0.47.0 known issue of the same name. The record and the file live on
   the same disk, so this is evidence that forge wrote that file, not proof against someone who can
-  edit both.
+  edit both. The record names a rule's strategy and column, not its parameters or its secret, so
+  verify cannot tell a file landed under other settings of the same rule; that, a table in an
+  object store or warehouse, and an append run's file are not checked by the record (they stay
+  unchecked, never green).
 
 - **A dbt-duckdb database path is no longer refused for holding a common word that is also a
   credential's value.** The check that keeps a credential out of the path (it is printed in dbt's
@@ -52,7 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value at any length. A credential variable that holds a value under 6 characters now draws one
   warning per process that names the variable (never the value) and says it is not masked in printed
   output or in `--out` and `--report` files; use a longer credential for anything but a local
-  emulator. The 6-character floor is the console's own, unchanged.
+  emulator. The 6-character floor is the console's own, unchanged. The copies forge publishes or
+  stores for good are masked at any length: the stage reports `fluid ship --release-to` copies into a
+  release, and the report `fluid runs receipt record --report` puts in the write-once store.
 - **The validation history joins on a key that does not depend on what was registered.** Records
   now carry `contract_key` and `resource_key` (SHA-256 of the path and the resource name) and
   `detect_drift` matches on them, so a history written before a short credential value was set
