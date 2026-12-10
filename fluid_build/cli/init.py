@@ -1276,7 +1276,7 @@ def init_local_db(project_dir: Path, provider: str, logger: logging.Logger):
     except ImportError:
         if RICH_AVAILABLE:
             console.print(
-                "[yellow]⚠️  DuckDB not installed (pip install 'duckdb>=1.5,<2')[/yellow]"
+                "[yellow]⚠️  DuckDB not installed (pip install 'duckdb>=1.5,<3')[/yellow]"
             )
     except Exception as e:
         error(logger, "db_init_failed", error=str(e))

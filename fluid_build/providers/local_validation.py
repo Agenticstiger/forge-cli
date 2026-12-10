@@ -117,7 +117,7 @@ class LocalValidationProvider(ValidationProvider):
                 self._duckdb = duckdb
             except ImportError:
                 raise RuntimeError(
-                    "duckdb is required for local validation. Install with: pip install 'duckdb>=1.5,<2'"
+                    "duckdb is required for local validation. Install with: pip install 'duckdb>=1.5,<3'"
                 )
         return self._duckdb
 
