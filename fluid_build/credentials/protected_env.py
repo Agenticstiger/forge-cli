@@ -66,7 +66,9 @@ credentials, which is what they are for. They may not carry a setting that:
   ``LD_*``, ``DYLD_*``,
   ``NODE_OPTIONS``, ``GIT_SSH_COMMAND``, ``GIT_CONFIG_*``, ``GIT_DIR``,
   ``GIT_TEMPLATE_DIR``, ``GIT_ALLOW_PROTOCOL``, ``GIT_EXTERNAL_DIFF``,
-  ``TF_CLI_CONFIG_FILE``, and the SDK settings that name a credential helper
+  ``TF_CLI_CONFIG_FILE``, ``TOFU_CLI_CONFIG_FILE``, ``TF_DATA_DIR``,
+  ``TF_PLUGIN_CACHE_DIR``, ``TF_REATTACH_PROVIDERS``, ``TF_LOG_PATH``,
+  ``TF_WORKSPACE``, and the SDK settings that name a credential helper
   program or an endpoint: ``AWS_CONFIG_FILE``,
   ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``CLOUDSDK_CONFIG``,
   ``DOCKER_CONFIG``, ``DOCKER_HOST``,
@@ -546,6 +548,19 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "DBT_BOOTSTRAP_IMAGE",
         "DBT_ADAPTER_PACKAGE",
         "TF_CLI_CONFIG_FILE",
+        # The rest of what steers a ``tofu`` run from its environment: the CLI
+        # configuration (provider installation methods, credentials helpers),
+        # where it keeps its data and its provider cache (a project folder
+        # would hold the links forge keeps out of the contract tree), and a
+        # provider process to attach to.
+        "TOFU_CLI_CONFIG_FILE",
+        "TF_DATA_DIR",
+        "TF_PLUGIN_CACHE_DIR",
+        "TF_REATTACH_PROVIDERS",
+        # where its log is written (any path the process can write) and which state workspace
+        # a run reads and writes
+        "TF_LOG_PATH",
+        "TF_WORKSPACE",
         # SDK config files that can name a credential helper program
         # (AWS ``credential_process``, which botocore also reads from the
         # shared credentials file; kubeconfig ``exec``; Docker ``credsStore``)

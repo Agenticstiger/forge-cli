@@ -335,6 +335,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   help that it reads the shell and the keyring only. Upgrade: move the secret from `.env` to the
   shell, CI, the secrets file named by `FLUID_SECRETS_FILE`, or a `distortion.` keyring entry
   (`secretKeyring`); the value is the same, so output does not change.
+- A project's `.env` could set `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH` and `TF_WORKSPACE`,
+  which `tofu` reads from its environment, so a project chose where OpenTofu keeps its data and its
+  provider cache, where it writes its log and which state workspace it uses. These four,
+  `TOFU_CLI_CONFIG_FILE` and `TF_REATTACH_PROVIDERS` are now protected like `TF_CLI_CONFIG_FILE`: a
+  project file that sets one is skipped with the existing one-time warning, which names the file and
+  says to export the variable. Upgrade: export the variable in the shell or CI. A `TF_DATA_DIR`,
+  `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH` or `TF_WORKSPACE` you export reaches tofu as before.
 
 ### Added
 
