@@ -399,7 +399,7 @@ def _build_neutral(
     refuse_unenforced(declared, plan, dead_letter)
     rules = plan.compiled
     if rules:
-        _check_dead_letter(bid, target_expose, props, stream, fields)
+        _check_dead_letter(bid, contract, target_expose, props, stream, fields, dead_letter)
     registry = source.get("schemaRegistryUrl")
     if stream.uses_registry:
         if not registry:
@@ -585,18 +585,33 @@ def _build_neutral(
 
 def _check_dead_letter(
     bid: str,
+    contract: Mapping[str, Any],
     target_expose: Mapping[str, Any],
     props: Mapping[str, Any],
     stream: Any,
     fields: tuple[tuple[str, LogicalType], ...],
+    dead_letter: Any,
 ) -> None:
     """What a dead letter may carry: nothing sensitive, and no name the job writes itself."""
+    if dead_letter is not None and dead_letter.topic == stream.topic:
+        raise ValueError(
+            f"Flink build {bid}: the dead letter topic {stream.topic!r} is the topic the job "
+            "reads, so a failing row would be read again as a new record; name another topic"
+        )
     clash = sorted({name for name, _ in fields} | set(stream.columns), key=str.casefold)
     reserved = [name for name in clash if name.casefold() in _RESERVED_NAMES]
     if reserved:
         raise ValueError(
             f"Flink build {bid}: a build that checks column rules reads the topic, partition and "
             f"offset of each record as {sorted(_RESERVED_NAMES)}; rename the column {reserved[0]}"
+        )
+    metadata = contract.get("metadata")
+    stated = metadata.get("classification") if isinstance(metadata, Mapping) else None
+    if str(stated).strip().lower() in ("confidential", "restricted"):
+        raise ValueError(
+            f"Flink build {bid}: a dead letter holds the whole row that failed a rule, and the "
+            f"contract is classified {str(stated).strip().lower()}, so the topic would hold "
+            "every column in the clear. Declare the rule on an expose a batch build writes"
         )
     contract_schema = (target_expose.get("contract") or {}).get("schema")
     stream_spec = props.get("stream")
@@ -632,7 +647,7 @@ def _route_failing_rows(
     names = ", ".join(f"`{name}`" for name, _ in fields)
     passes = " AND ".join(rule.sql for rule in rules)
     failed = ", ".join(
-        f"CASE WHEN NOT ({rule.sql}) THEN {quote_ansi_string_literal(rule.rule.rule_id)} END"
+        f"CASE WHEN NOT ({rule.sql}) THEN {quote_ansi_string_literal(rule.id)} END"
         for rule in rules
     )
     options = {
@@ -686,7 +701,7 @@ class NeutralBuild:
 
     def digest_rules(self) -> list[dict[str, str]]:
         """The enforced rules as the digest covers them: id, where declared, and the SQL."""
-        return [{"id": r.rule.rule_id, "path": r.rule.path, "sql": r.sql} for r in self.rules]
+        return [{"id": r.id, "path": r.rule.path, "sql": r.sql} for r in self.rules]
 
 
 @dataclass(frozen=True)

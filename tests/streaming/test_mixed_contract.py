@@ -121,9 +121,7 @@ def test_apply_reconciles_the_managed_half_then_runs_the_engines(mixed, tmp_path
     assert reconcile.call_args.kwargs["build_id"] is None
 
 
-def test_an_invalid_config_override_refuses_before_the_managed_half_is_reconciled(
-    mixed, tmp_path
-):
+def test_an_invalid_config_override_refuses_before_the_managed_half_is_reconciled(mixed, tmp_path):
     argv = ["apply", str(_write(mixed, tmp_path)), "--yes", "--config-override", "{not json"]
     args = build_parser().parse_args(argv)
     with patch("fluid_build.streaming.runtime.reconcile") as reconcile:

@@ -270,9 +270,9 @@ def _prove_routing(stack: Stack, *, table: str, topic: str, dead: str, job_id: s
     by_rule = {}
     for record in records:
         by_rule.setdefault(record["rule_ids"], []).append(record)
-    assert sorted(by_rule) == ["not-thirteen", "regex"]
+    assert sorted(by_rule) == ["event_id.regex", "not-thirteen"]
     assert [r["record"]["event_id"] for r in by_rule["not-thirteen"]] == ["evt-13"]
-    assert sorted(r["record"]["event_id"] for r in by_rule["regex"]) == sorted(
+    assert sorted(r["record"]["event_id"] for r in by_rule["event_id.regex"]) == sorted(
         f"bad-{i}" for i in range(BAD)
     )
     for record in records:

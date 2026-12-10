@@ -53,7 +53,7 @@ def test_an_enum_rule_is_a_where_on_the_table_and_its_complement_on_the_dead_let
     where = "((`event_id` IS NULL) OR COALESCE((`event_id` IN ('a', 'b')), FALSE))"
     assert good.endswith(f"FROM `forge_rows`\nWHERE {where}")
     assert dead.endswith(f"FROM `forge_rows`\nWHERE NOT ({where})")
-    assert "CASE WHEN NOT (" + where + ") THEN 'enum' END" in dead
+    assert "CASE WHEN NOT (" + where + ") THEN 'event_id.enum' END" in dead
 
 
 def test_a_value_with_a_quote_is_escaped(contract):
@@ -452,6 +452,11 @@ def test_a_dead_letter_key_managed_flink_does_not_honour_is_refused_with_the_rea
         ({"sensitivity": "pii"}, "event_id (sensitivity: pii)"),
         ({"tags": ["pii-email"]}, "event_id (tag pii-email)"),
         ({"tags": ["confidential"]}, "event_id (tag confidential)"),
+        ({"tags": ["PII"]}, "event_id (tag PII)"),
+        ({"tags": [" Personal-Data "]}, "event_id (tag  Personal-Data )"),
+        ({"tags": ["PHI"]}, "event_id (tag PHI)"),
+        ({"tags": ["sensitive"]}, "event_id (tag sensitive)"),
+        ({"tags": ["Pii-Email"]}, "event_id (tag Pii-Email)"),
     ],
 )
 def test_a_dead_letter_on_a_sensitive_column_is_refused(contract, mark, where):
@@ -530,7 +535,7 @@ def test_only_a_build_that_checks_rules_names_the_newer_artifact_version(
         )
     )
     assert f'"artifactVersion":"{old}"' in seen[0] and '"rules"' not in seen[0]
-    assert f'"artifactVersion":"{new}"' in seen[1] and '"rules":[{"id":"enum"' in seen[1]
+    assert f'"artifactVersion":"{new}"' in seen[1] and '"rules":[{"id":"event_id.enum"' in seen[1]
 
 
 def test_generate_flink_names_a_statement_set_an_insert_file(contract, tmp_path):
@@ -574,3 +579,81 @@ def test_the_examples_bytes_are_what_they_were_before_rules_existed(contract):
     )
     (session,) = compile_contract(to_session(copy.deepcopy(contract)))
     assert session.digest == "d07bc4afc117c4797badcd2160fa9f292fe01c24a434553e79b6e1c79fecf171"
+
+
+def test_a_rule_id_with_a_comma_is_refused_because_the_dead_letter_lists_ids_by_comma(contract):
+    column(contract, "event_id")["quality"] = [
+        {**library("invalidValues", "error", arguments={"validValues": ["a"]}), "id": "a,b"}
+    ]
+    with pytest.raises(ValueError, match="its id holds a comma"):
+        compile_contract(routed(contract))
+
+
+def test_a_failing_row_names_the_column_whose_rule_it_failed(contract):
+    add_column(contract, "amount", "int")
+    add_column(contract, "score", "int")
+    column(contract, "amount")["validationRules"] = [{"type": "range", "constraint": ">= 0"}]
+    column(contract, "score")["validationRules"] = [{"type": "range", "constraint": ">= 0"}]
+    dead = inserts(routed(contract))[1]
+    assert "THEN 'amount.range' END" in dead and "THEN 'score.range' END" in dead
+
+
+def test_two_rules_a_failing_row_could_not_tell_apart_are_refused(contract):
+    column(contract, "event_id")["quality"] = [
+        {**library("invalidValues", "error", arguments={"validValues": ["a"]}), "id": "same"},
+        {**library("invalidValues", "error", arguments={"validValues": ["b"]}), "id": "same"},
+    ]
+    with pytest.raises(ValueError, match="another rule is named 'event_id.same' too"):
+        compile_contract(routed(contract))
+
+
+def test_a_percent_threshold_is_not_zero_tolerance(contract):
+    column(contract, "event_id")["quality"] = [
+        library("nullValues", "error", mustBeLessThan=1, unit="percent")
+    ]
+    with pytest.raises(ValueError, match="its unit is 'percent'"):
+        compile_contract(routed(contract))
+    column(contract, "event_id")["quality"] = [
+        library("nullValues", "error", mustBeLessThan=1, unit="rows")
+    ]
+    assert compile_contract(routed(contract))[0].dead_letter_topic == TOPIC
+
+
+def test_the_dead_letter_may_not_be_the_topic_the_job_reads(contract):
+    column(contract, "event_id")["validationRules"] = [{"type": "enum", "constraint": "a"}]
+    source = contract["builds"][0]["properties"]["stream"]["topic"]
+    with pytest.raises(ValueError, match="is the topic the job reads"):
+        compile_contract(routed(contract, topic=source))
+
+
+def test_an_empty_rule_list_stays_in_the_schema_a_digest_covers_and_a_rule_does_not():
+    """A build that wrote ``quality: []`` before rules could compile keeps the bytes it had."""
+    from fluid_build.streaming.rules import without_rules
+
+    schema = [
+        {"name": "a", "quality": [], "validationRules": None, "type": "string"},
+        {"name": "b", "quality": [{"id": "r"}], "validationRules": [{"type": "enum"}]},
+    ]
+    assert without_rules(schema) == [
+        {"name": "a", "quality": [], "validationRules": None, "type": "string"},
+        {"name": "b"},
+    ]
+
+
+def test_a_column_with_placeholders_has_its_value_rules_refused(contract):
+    """A placeholder is exempt from the column's checks; the job reads none of it."""
+    col = column(contract, "event_id")
+    col["placeholders"] = {"prefixes": ["TBD_"]}
+    col["validationRules"] = [{"type": "regex", "constraint": r"^evt-\d+$"}]
+    with pytest.raises(ValueError, match="event_id declares placeholders"):
+        compile_contract(routed(contract))
+
+
+@pytest.mark.parametrize("label", ["confidential", "Restricted"])
+def test_a_classified_contract_cannot_send_whole_rows_to_a_topic(contract, label):
+    column(contract, "event_id")["validationRules"] = [{"type": "enum", "constraint": "a"}]
+    contract.setdefault("metadata", {})["classification"] = label
+    with pytest.raises(ValueError, match="the topic would hold every column in the clear"):
+        compile_contract(routed(contract))
+    contract["metadata"]["classification"] = "internal"
+    assert compile_contract(routed(contract))[0].dead_letter_topic == TOPIC

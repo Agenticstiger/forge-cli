@@ -244,6 +244,39 @@ class CompiledRule:
     predicate: "n.Node"
     sql: str
 
+    @property
+    def id(self) -> str:
+        """What the dead letter's ``rule_ids`` names this rule by."""
+        return dead_letter_id(self.rule)
+
+
+def _placeholder_column(rule: DeclaredRule, schema: Any) -> str | None:
+    """The column a rule judges, when that column declares ``placeholders``."""
+    item = rule.item
+    name = rule.column
+    if name is None and rule.where == "dq" and isinstance(item, Mapping):
+        selector = item.get("selector")
+        name = selector if isinstance(selector, str) else None
+    if name is None or not isinstance(schema, list):
+        return None
+    for column in schema:
+        if (
+            isinstance(column, Mapping)
+            and column.get("name") == name
+            and column.get("placeholders")
+        ):
+            return name
+    return None
+
+
+def dead_letter_id(rule: DeclaredRule) -> str:
+    """The name a failing row carries for ``rule``: the rule's own id, told apart from another
+    column's rule of the same kind (``amount.range``, ``score.range``) and an unnamed entry
+    from another list's (``expose.#0``)."""
+    if rule.column:
+        return f"{rule.column}.{rule.rule_id}"
+    return f"{rule.where}.{rule.rule_id}" if rule.rule_id.startswith("#") else rule.rule_id
+
 
 @dataclass(frozen=True)
 class RulePlan:
@@ -289,12 +322,28 @@ def plan_rules(
     model = flink_sql.column_model(fields)
     compiled: list[CompiledRule] = []
     refused: list[tuple[DeclaredRule, str]] = []
+    taken: set[str] = set()
     for rule in declared.blocking:
         try:
             if unroutable is not None:
                 raise flink_sql.Unsupported(unroutable)
+            exempt = _placeholder_column(rule, schema)
+            if exempt:
+                raise flink_sql.Unsupported(
+                    f"the column {exempt} declares placeholders, which the contract exempts "
+                    "from its value checks, and the job does not read them"
+                )
+            name = dead_letter_id(rule)
+            if "," in name:
+                # The dead letter lists the failed rule ids as one comma-separated text.
+                raise flink_sql.Unsupported("its id holds a comma, which the rule_ids list uses")
+            if name in taken:
+                raise flink_sql.Unsupported(
+                    f"another rule is named {name!r} too, and a failing row names its rules by id"
+                )
             node = _predicate_of(rule, model, schema)
             compiled.append(CompiledRule(rule, node, flink_sql.print_predicate(node, model)))
+            taken.add(name)
         except (flink_sql.Unsupported, ValueError) as exc:
             refused.append((rule, str(exc)))
     return RulePlan(tuple(compiled), tuple(refused))
@@ -339,6 +388,12 @@ def _row_level(item: Mapping[str, Any]) -> None:
     """Refuse a threshold other than zero: a share or a count of rows is not one row's."""
     from fluid_build.streaming import flink_sql
 
+    unit = item.get("unit")
+    if unit is not None and str(unit).strip().lower() != "rows":
+        # `mustBeLessThan: 1` is zero rows, but one percent of them when the unit says percent.
+        raise flink_sql.Unsupported(
+            f"its unit is {unit!r}, and a share of rows cannot be judged one row at a time"
+        )
     operators = [k for k in item if isinstance(k, str) and k.startswith(("mustBe", "mustNotBe"))]
     for key in operators:
         value = item[key]
@@ -525,7 +580,8 @@ def sensitive_columns(columns: Any, where: str) -> list[str]:
             found.append(f"{path} (sensitivity: {level})")
         tags = node.get("tags")
         for tag in tags if isinstance(tags, list) else []:
-            if isinstance(tag, str) and (tag in _SENSITIVE_TAGS or tag.startswith("pii-")):
+            kind = tag.strip().lower() if isinstance(tag, str) else ""
+            if kind in _SENSITIVE_TAGS or kind.startswith("pii-"):
                 found.append(f"{path} (tag {tag})")
         for key in _NESTED:
             if node.get(key) is not None:
@@ -701,7 +757,9 @@ def without_rules(schema: Any) -> Any:
     """The column list with its rules taken out, as the digest of a job should read it.
 
     A rule the job does not enforce changes nothing the job does, so adding, editing or
-    removing one must not roll the deployment. Everything else is kept as written.
+    removing one must not roll the deployment. Everything else is kept as written: an empty
+    ``quality`` or ``validationRules`` is no rule, and a build that wrote one before rules
+    could compile keeps the bytes it had.
     """
     if isinstance(schema, list):
         return [without_rules(item) for item in schema]
@@ -709,6 +767,6 @@ def without_rules(schema: Any) -> Any:
         return {
             key: without_rules(value)
             for key, value in schema.items()
-            if key not in ("quality", "validationRules")
+            if not (key in ("quality", "validationRules") and value)
         }
     return schema
