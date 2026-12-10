@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from fluid_build.streaming.compiler import compile_contract
+from fluid_build.streaming.gateway import GatewayClient
 from fluid_build.streaming.types import columns_sql
 
 _LOG = logging.getLogger(__name__)
@@ -52,6 +53,37 @@ def _wait_json(url, predicate, timeout=120):
             pass
         time.sleep(1)
     raise AssertionError(f"Fixture did not become ready: {url}; last response: {last}")
+
+
+_CATALOG = (
+    "CREATE CATALOG `lake` WITH ('type'='iceberg','catalog-type'='rest',"
+    "'uri'='http://iceberg-rest:8181','io-impl'='org.apache.iceberg.aws.s3.S3FileIO',"
+    "'warehouse'='s3://warehouse/','s3.endpoint'='http://s3:9090',"
+    "'s3.path-style-access'='true','client.region'='us-east-1')"
+)
+
+
+def _items_by_event(gateway_url, want, timeout=150):
+    """``{event_id: items}`` of ``commerce.orders``, read by Flink SQL through the gateway.
+
+    The cluster that wrote the table reads the NULL, the empty array and the elements back
+    as they were written. (The read-back below uses pyiceberg for every other column, and
+    pyiceberg 0.10.0 and 0.11.1 return a NULL ``array<row>`` as ``[]`` (apache/iceberg-python#3833,
+    fixed on its main branch after 0.12.0), so it cannot judge that column.)
+    """
+    deadline = time.monotonic() + timeout
+    with GatewayClient(gateway_url) as client:
+        handle = client.open_session("items")
+        try:
+            client.execute(handle, "SET 'execution.runtime-mode' = 'batch'")
+            client.execute(handle, _CATALOG)
+            while True:
+                rows = client.rows(handle, "SELECT event_id, items FROM `lake`.`commerce`.`orders`")
+                if len(rows) >= want or time.monotonic() > deadline:
+                    return {row["event_id"]: row["items"] for row in rows}
+                time.sleep(2)
+        finally:
+            client.close_session(handle)
 
 
 def test_generated_flink_job_preserves_nested_values_after_task_restart(tmp_path):
@@ -218,6 +250,16 @@ def test_generated_flink_job_preserves_nested_values_after_task_restart(tmp_path
             "orders",
             input="\n".join(json.dumps(e) for e in more) + "\n",
         )
+        gateway_port = compose("port", "sql-gateway", "8083").rsplit(":", 1)[1]
+        stored = _items_by_event(f"http://127.0.0.1:{gateway_port}", 200)
+        # Exact: a NULL array is NULL in the table, an empty one is empty, and every one of
+        # the 16 NULLs and the empty arrays the events carry is where it was sent.
+        sent = {e["event_id"]: e["items"] for e in events + more}
+        assert {k: v for k, v in stored.items() if v is None} == {
+            k: None for k, v in sent.items() if v is None
+        } and sum(v is None for v in sent.values()) == 16
+        assert {k for k, v in stored.items() if v == []} == {k for k, v in sent.items() if v == []}
+        null_items = sorted(k for k, v in stored.items() if v is None)
         readback = """
 import time
 import json
@@ -246,11 +288,13 @@ for event in expected:
 for row in rows:
     if row["attributes"] is not None:
         row["attributes"] = dict(row["attributes"])
-# Known: a null array column lands as an empty array in the table (the cause, the Iceberg
-# writer or the reader used here, is not settled). Everything else must match exactly.
-for event in expected:
-    if event["items"] is None:
-        event["items"] = []
+# pyiceberg returns a NULL array<row> as [] (apache/iceberg-python#3833, fixed on main, not in
+# 0.12.0): the table holds the NULL, as the gateway read in the test shows. Pin what this reader
+# does, so a release that fixes it fails here and the pin is deleted with this block.
+for row in rows:
+    if row["event_id"] in NULL_ITEMS:
+        assert row["items"] == [], ("pyiceberg now returns the NULL: drop this block", row)
+        row["items"] = None
 got = sorted(rows, key=lambda x: x["event_id"])
 want = sorted(expected, key=lambda x: x["event_id"])
 for have, wanted in zip(got, want):
@@ -260,6 +304,7 @@ print("PASS: 200 unique records; five nested structs, nulls, empty containers, e
         # A separate statement: black 24 (ci.yml) and black 26 (the dev extra)
         # disagree on how to wrap a call made on a triple-quoted string.
         readback = readback.replace("EXPECTED_EVENTS", repr(json.dumps(events + more)))
+        readback = readback.replace("NULL_ITEMS", repr(set(null_items)))
         network = project + "_default"
         result = subprocess.run(
             [
