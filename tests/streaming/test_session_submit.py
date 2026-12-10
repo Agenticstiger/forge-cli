@@ -6,7 +6,6 @@
 import json
 import logging
 import socket
-import uuid
 
 import pytest
 import yaml

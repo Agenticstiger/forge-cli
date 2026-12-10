@@ -10,7 +10,6 @@ import logging
 import pytest
 import yaml
 
-from fluid_build._contract_loader import CLIError
 from fluid_build.cli import build_parser
 from fluid_build.streaming.compiler import compile_contract, managed_config, validation_errors
 
