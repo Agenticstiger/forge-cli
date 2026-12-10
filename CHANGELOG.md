@@ -240,6 +240,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed (`choosing the cliques with aim failed`) and, for AIM, that `--clique-method mst` runs
   on the same budget and scores lower on the NIST CRC benchmark. OpenDP's own text is still never
   printed.
+- The sqlglot floor is 30.23, not 30.1. The profiler's consumer-query check names
+  `TokenType.NATIONAL_RAW_STRING`, which sqlglot defines from 30.23, so an install that held an older
+  sqlglot (the constraint allowed 30.1 and up) failed every consumer-query profile with an
+  `AttributeError`. The sqlglot-floor CI job runs the profiler's consumer-query tests on the floor, and
+  a test checks every `TokenType` member forge names against the installed sqlglot.
 
 ### Changed
 
