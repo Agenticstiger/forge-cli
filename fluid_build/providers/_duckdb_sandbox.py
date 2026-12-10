@@ -1168,7 +1168,12 @@ def _raw_tokens(sql: str) -> List[Tuple[str, str]]:
         if name == "comment":
             continue
         end = found[index + 1][0] if index + 1 < len(found) else len(data)
-        out.append((name, data[offset:end].decode("utf-8", errors="replace").strip()))
+        text = data[offset:end].decode("utf-8", errors="replace").strip()
+        if name in ("identifier", "keyword") and text[:1] not in ('"', "`"):
+            text = _without_format_characters(
+                text
+            )  # the check before this refuses them; belt and braces
+        out.append((name, text))
     return out
 
 
@@ -1242,6 +1247,57 @@ def _names_show(raw: List[Tuple[str, str]]) -> bool:
     return show_opens_a_query(tokens)
 
 
+def _is_format_character(ch: str) -> bool:
+    return unicodedata.category(ch) == "Cf"
+
+
+def _without_format_characters(text: str) -> str:
+    return "".join(ch for ch in text if not _is_format_character(ch))
+
+
+def _after_the_closing_mark(text: str) -> str:
+    """What follows the closing delimiter of a string or a quoted name token (``'..'``,
+    ``E'..'``, ``"..''``, ``$tag$..$tag$``): the token's own text, which DuckDB may extend with
+    the white space or the comment after it."""
+    dollar = re.match(r"\$\w*\$", text)
+    if dollar:
+        mark = dollar.group(0)
+        end = text.rfind(mark)
+        return text[end + len(mark) :] if end >= len(mark) else ""
+    for quote in ("'", '"', "`"):
+        if quote in text:
+            return text[text.rfind(quote) + 1 :]
+    return text
+
+
+def _holds_format_character(sql: str) -> bool:
+    """Whether ``sql`` holds a Unicode format character (category ``Cf``) outside a string constant,
+    a quoted name and a comment, as DuckDB's own tokens say (every form of string it reads:
+    ``'..'``, ``E'..'``, ``$$..$$`` and ``$tag$..$tag$`` included, with no second model of them).
+    Text that does not tokenize is judged by any such character it holds."""
+    import duckdb
+
+    if not any(_is_format_character(ch) for ch in sql):
+        return False
+    try:
+        found = duckdb.tokenize(sql)
+    except Exception:  # noqa: BLE001 - text that cannot be read is judged as a whole
+        return True
+    data = sql.encode("utf-8")
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        if name == "comment":
+            continue
+        end = found[index + 1][0] if index + 1 < len(found) else len(data)
+        text = data[offset:end].decode("utf-8", errors="replace")
+        if name == "string_const" or text.lstrip()[:1] in ('"', "`"):
+            text = _after_the_closing_mark(text.lstrip())
+        text = without_inert_text(text)  # a comment DuckDB 1.5 keeps in the token
+        if any(_is_format_character(ch) for ch in text):
+            return True
+    return False
+
+
 def _refuse_format_characters(sql: str) -> None:
     """Refuse ``sql`` that holds an invisible Unicode format character (category ``Cf``, such as
     U+200B, U+2060 or U+FEFF) outside a string, a quoted name or a comment.
@@ -1251,7 +1307,7 @@ def _refuse_format_characters(sql: str) -> None:
     cannot be told from the text, so the statement is refused before any token is read. A format
     character inside a string, a quoted name or a comment changes nothing and is left alone.
     """
-    if any(unicodedata.category(ch) == "Cf" for ch in without_inert_text(sql)):
+    if _holds_format_character(sql):
         raise _sandbox_error(
             what="The SQL holds an invisible Unicode format character outside a string",
             why=(

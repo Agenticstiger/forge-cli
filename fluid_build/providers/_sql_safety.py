@@ -166,7 +166,10 @@ def names_duckdb_setting_reader(sql: str, *, show: bool = True) -> bool:
     """Whether ``sql`` calls one of :data:`DUCKDB_SETTING_READERS`, names one of
     :data:`DUCKDB_SETTING_RELATIONS` or holds a ``SHOW`` query (:func:`show_opens_a_query`).
 
-    Read from the text alone, with strings, quoted names and comments taken out first. ``show``
+    Read from the text alone, with strings, quoted names and comments taken out first. That
+    reading knows the quotes of standard SQL and not DuckDB's dollar quotes or ``E'..'`` strings,
+    so a text this reads differently from DuckDB is covered by the allowlist of the callers and,
+    on a sandboxed connection, by the sandbox's own check of DuckDB's tokens. ``show``
     is False for a text another engine runs, where ``show`` is an ordinary column name.
     """
     if _DUCKDB_SETTING_READER_RE.search(sql) is not None:
