@@ -461,18 +461,38 @@ def _vouching_columns(record: Mapping[str, Any], landed: LandedFile, now: Any) -
     return columns if lists_it else None
 
 
-def _find_record(landed: LandedFile, now: Any) -> Optional[Tuple[str, Mapping[str, Any]]]:
-    """``(run id, facets.masking.columns)`` of the newest run record that vouches for the file."""
+def _find_record(
+    landed: LandedFile, now: Any, untrusted: Optional[List[Tuple[str, bool]]] = None
+) -> Optional[Tuple[str, Mapping[str, Any]]]:
+    """``(run id, facets.masking.columns)`` of the newest run record that vouches for the file
+    and that this machine wrote (``fluid_build.util.record_trust``).
+
+    A record that would vouch for the file but carries no check of this machine's (another
+    machine's, an older release's, one that was edited or copied in) is skipped as if it were not
+    there; when none was trusted, ``(file name, carries a check)`` of each is in ``untrusted`` (a
+    list the caller passes) on return, and when a trusted one was found the list is left empty.
+    """
+    from fluid_build.util import record_trust
+
     for path in _record_paths(landed):
         record = _read_record(path)
         columns = _vouching_columns(record, landed, now) if record is not None else None
-        if columns is not None and record is not None:
-            return str(record.get("run_id") or path.stem), columns
+        if columns is None or record is None:
+            continue
+        if not record_trust.is_trusted(record):
+            if untrusted is not None:
+                untrusted.append((path.name, record_trust.FIELD in record))
+            continue
+        if untrusted is not None:
+            untrusted.clear()
+        return str(record.get("run_id") or path.stem), columns
     return None
 
 
 def apply_run_record(
-    masking: Optional[Dict[str, Any]], landed: LandedFile
+    masking: Optional[Dict[str, Any]],
+    landed: LandedFile,
+    untrusted: Optional[List[Tuple[str, bool]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """``masking`` with each rule the data cannot show marked as applied when the run record of
     the landing says so for this very file.
@@ -480,8 +500,12 @@ def apply_run_record(
     The record counts only when it lists the file with the SHA-256 and size it has now, so a file
     replaced after landing, an unmasked copy of the source and a landing with no record stay as
     they were: unchecked. The record also has to list the rule's column with its strategy.
-    This is evidence that the rule ran on this file, not proof against someone who can write the
-    record and the file.
+    The record must also be one this machine wrote (``fluid_build.util.record_trust``): a record
+    without this machine's check, such as another machine's, an older release's or one that was
+    edited or copied in, is read as no record at all; when no record was trusted and some were
+    found, ``(file name, carries a check)`` of each is in ``untrusted`` (a list the caller passes)
+    on return. This is evidence that the rule ran on this file, not proof
+    against someone who can write the record and the file and holds this machine's key.
     """
     if not masking or not any(_needs_record(e) for e in masking.get("columns") or []):
         return masking
@@ -492,7 +516,7 @@ def apply_run_record(
     now = file_digest(landed.path)
     if now is None:
         return masking
-    found = _find_record(landed, now)
+    found = _find_record(landed, now, untrusted)
     if found is None:
         return masking
     run_id, columns = found

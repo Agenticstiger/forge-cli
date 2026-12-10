@@ -18,6 +18,7 @@ Provides severity-based drift assessment with clear remediation guidance.
 import argparse
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -197,9 +198,11 @@ Use Cases:
             "that verified anything only reports its skips. --warn-only "
             "downgrades the nothing-verified failure. Also fails when a scale, shift or "
             "permute rule cannot be checked from the data, unless the run record of the "
-            "landing says the rule was applied to this very file (it must hold the file's "
-            "SHA-256 and size; a replaced file or a copy fails); --warn-only downgrades that "
-            "too, and VERIFY_STRICT=false does in a generated pipeline."
+            "landing says the rule was applied to this very file. The record counts only if "
+            "this machine's own apply wrote it (a record from another machine or an older "
+            "release is not used) and it holds the file's SHA-256 and size (a replaced file "
+            "or a copy fails); --warn-only downgrades that too, and VERIFY_STRICT=false does "
+            "in a generated pipeline."
         ),
     )
 
@@ -1329,7 +1332,46 @@ def _masking_with_run_record(
     from fluid_build.cli._verify_masking import LandedFile, apply_run_record
 
     workdir = anchor_dir if anchor_dir is not None else Path.cwd()
-    return apply_run_record(masking, LandedFile(product_id, expose_id, file_path, workdir))
+    untrusted: List[Tuple[str, bool]] = []
+    applied = apply_run_record(
+        masking, LandedFile(product_id, expose_id, file_path, workdir), untrusted
+    )
+    if untrusted:
+        _note_untrusted_run_record(untrusted)
+    return applied
+
+
+#: Whether this run has said that a run record was found and not used (once per run).
+_UNTRUSTED_RECORD_NOTED = False
+
+
+def _note_untrusted_run_record(found: List[Tuple[str, bool]]) -> None:
+    """Say once per verify run that a run record was found and is not used as evidence.
+
+    ``found`` is ``(file name, carries a check)`` of each such record. One that carries no check
+    (an older release's, or one written where no key could be kept) is said to carry none; one
+    whose check does not hold is said to be one this machine did not write. Only a file name is
+    named, and only when it is a plain one: it comes from a folder the operator may not have
+    made, so no path, no digest and nothing else of the record.
+    """
+    global _UNTRUSTED_RECORD_NOTED
+    if _UNTRUSTED_RECORD_NOTED:
+        return
+    _UNTRUSTED_RECORD_NOTED = True
+    checked = [name for name, has_check in found if has_check]
+    name = (checked or [n for n, _ in found])[0]
+    shown = f" ({name})" if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name) else ""
+    if checked:
+        warning(
+            f"A run record{shown} was found that this machine did not write; it is not used as "
+            "evidence that a masking rule was applied."
+        )
+    else:
+        warning(
+            f"A run record{shown} was found that carries no check from this machine; it is not "
+            "used as evidence that a masking rule was applied. Apply again on this machine to "
+            "write one."
+        )
 
 
 def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
@@ -2086,6 +2128,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # A contract with managed Flink builds beside other work is verified in two halves; the
     # managed half's result is kept here and the run ends with the worse of the two.
     managed_half: Dict[str, Any] = {}
+    global _UNTRUSTED_RECORD_NOTED
+    _UNTRUSTED_RECORD_NOTED = False
     rc = _run(args, logger, managed_half)
     return max(rc, int(managed_half.get("rc", 0)))
 

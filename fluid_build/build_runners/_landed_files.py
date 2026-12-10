@@ -6,12 +6,14 @@
 A ``scale``, ``shift`` or ``permute`` rule leaves no shape in the data, so a masked file and a copy
 of its source read alike. The run record says the rule was applied; this digest says which file
 that is. ``fluid verify`` accepts the record as evidence only for a file whose SHA-256 and size it
-holds, so a record that outlives a replaced file proves nothing.
+holds, so a record that outlives a replaced file proves nothing, and only if this machine wrote it
+(the record carries this machine's check, ``fluid_build.util.record_trust``), so a record that came
+with the project's files proves nothing either.
 
 The pattern is the subject of an in-toto statement (a name and a SHA-256 that the verifier
-recomputes from the file it holds). It is local evidence, not a signed attestation: it detects a
-file that was never masked or was replaced after landing, and it does not stop someone who can
-write both the record and the file.
+recomputes from the file it holds). It is local evidence, not a signed attestation for others: it
+detects a file that was never masked or was replaced after landing, and a record this machine did
+not write, and it does not stop someone who holds this machine's key.
 """
 
 from __future__ import annotations

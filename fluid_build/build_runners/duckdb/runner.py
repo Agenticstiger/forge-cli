@@ -3097,6 +3097,41 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     )
 
 
+_KEY_HOME_HINT = (
+    "`fluid verify` does not use a record without this machine's check as evidence for a "
+    "masking rule; set FLUID_USER_HOME to a folder this account can write (default ~/.fluid) "
+    "and apply again."
+)
+
+
+def _signed_if_it_lists_landed_files(record: Dict[str, Any]) -> Dict[str, Any]:
+    """``record`` with this machine's check when it lists the files the run landed.
+
+    ``fluid verify`` takes a masking rule that the data cannot show (scale, shift, permute) as
+    applied only from such a record (``facets.landed.files``), and only if this machine wrote it
+    (``fluid_build.util.record_trust``). The check is made over the record as the store will
+    keep it, so it is redacted here first (the store redacts again, which changes nothing). A
+    record that lists no files is not read that way and stays as it was.
+    """
+    facets = record.get("facets")
+    landed = facets.get("landed") if isinstance(facets, dict) else None
+    if not isinstance(landed, dict) or not landed.get("files"):
+        return record
+    from fluid_build.observability.secret_redactor import redact_value
+    from fluid_build.util import record_trust
+
+    try:
+        signed = record_trust.sign(redact_value(record))
+    except record_trust.RecordTrustError as exc:
+        LOG.warning("%s; this record is written without it. %s", exc, _KEY_HOME_HINT)
+        return record
+    if record_trust.FIELD not in signed:
+        LOG.warning(
+            "No key could be kept, so this record is written without it. %s", _KEY_HOME_HINT
+        )
+    return signed
+
+
 _REMOTE_URI_SCHEMES = ("s3://", "gs://", "gcs://", "azure://", "abfs://", "http://", "https://")
 
 
@@ -3797,7 +3832,12 @@ def execute_duckdb_build(
         ],
         "facets": result.facets,
     }
-    write_run_record(state_store=store, ctx=ctx, result=result, record_dict=duckdb_record)
+    write_run_record(
+        state_store=store,
+        ctx=ctx,
+        result=result,
+        record_dict=_signed_if_it_lists_landed_files(duckdb_record),
+    )
     # Terminal OpenLineage event (COMPLETE / FAIL / ABORT). duckdb cannot
     # use ``write_run_record_and_finalize`` because it has to persist the
     # record BEFORE raising ``PartialFailureError``, so it emits the same
