@@ -215,6 +215,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for AIM, that `--clique-method mst` runs on the same budget (it scores lower than AIM on the
   NIST CRC benchmark). OpenDP's own text is still never printed. The cause of the AIM stop is not
   yet identified, so AIM itself is unchanged. No privacy parameter changes.
+- The OpenTofu module writer escapes a template in a mapping key as it did in a value. OpenTofu's
+  JSON syntax reads a property name as a string expression, so a key that came from contract text
+  (a tag or label name, a parameter name) holding `${file(...)}` or a `%{ for ... }` directive was
+  evaluated by `tofu plan` on the machine that ran it. A normal key is written byte for byte as
+  before, so no module, digest or saved plan changes.
 
 ### Changed
 
