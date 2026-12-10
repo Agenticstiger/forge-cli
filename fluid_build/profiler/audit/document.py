@@ -34,6 +34,7 @@ __all__ = [
     "parse_threshold",
     "render",
     "round_strictly",
+    "with_interval",
 ]
 
 AT_MOST = "atMost"
@@ -109,6 +110,37 @@ def entry(
         "passesWhen": passes_when,
         "result": "passed" if passed else "failed",
     }
+
+
+def with_interval(
+    item: Mapping[str, Any],
+    *,
+    low: float,
+    high: float,
+    method: str,
+) -> Dict[str, Any]:
+    """*item* with ``interval`` and ``verdict`` added: new keys, no key of *item* changed.
+
+    ``interval`` is ``{level, method, low, high}``, the ends decimal text rounded outward (the
+    interval only widens) and never narrower than the stated value. ``verdict`` is ``passed``,
+    ``failed`` or ``inconclusive`` from where the interval lies against the threshold
+    (:func:`fluid_build.profiler.audit.intervals.verdict`); ``result`` stays the verdict of the
+    stated value alone, as before.
+    """
+    from . import intervals
+
+    value, threshold = Decimal(item["value"]), Decimal(item["threshold"])
+    lower, upper = intervals.stated(low, high)
+    lower, upper = min(lower, value), max(upper, value)
+    built = dict(item)
+    built["interval"] = {
+        "level": intervals.LEVEL,
+        "method": method,
+        "low": decimal_text(lower),
+        "high": decimal_text(upper),
+    }
+    built["verdict"] = intervals.verdict(lower, upper, threshold, str(item["passesWhen"]))
+    return built
 
 
 def render(entries: Sequence[Mapping[str, Any]]) -> bytes:

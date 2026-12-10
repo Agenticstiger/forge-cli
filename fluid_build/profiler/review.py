@@ -17,6 +17,9 @@ The file is never part of the profile, and anything that packs files refuses it
 
     {"insideOnly": true, "profileDigest": "sha256:...", "distances": [{"at", "relativeDistance"}]}
 
+An entry of a scaled column that published no figure to compare also holds ``columnDistance``
+and ``columnDistanceFrom`` (see :func:`build`).
+
 Standard library only: nothing here is imported by ``fluid --help``.
 """
 
@@ -76,21 +79,37 @@ def format_distance(distance: Fraction) -> str:
     return f"{scaled // 10**6}.{scaled % 10**6:06d}"
 
 
-def build(digest: str, distances: Mapping[str, Fraction]) -> bytes:
+def build(
+    digest: str,
+    distances: Mapping[str, Fraction],
+    basis: Optional[Mapping[str, Optional[Fraction]]] = None,
+) -> bytes:
     """The bytes of the review file for the profile with *digest*.
 
     ``{insideOnly: true, profileDigest, distances: [{at, relativeDistance}]}``, sorted by ``at``:
     no measured value, no released value and no factor. The distances are the owner's, for
     deciding whether the profile may be shared.
+
+    *basis* names the entries of a scaled column that published no figure to compare (a count
+    beside withheld sums): such an entry's own distance of ``0.000000`` is no sign that the
+    column was measured, so it also holds ``columnDistance``, the largest distance of the
+    column's family, with ``columnDistanceFrom`` ``"family"``, or ``"none"`` without a
+    ``columnDistance`` when nothing in the family could be compared. Entries not in *basis*
+    keep exactly the two keys.
     """
-    body = {
-        INSIDE_ONLY_KEY: True,
-        "profileDigest": digest,
-        "distances": [
-            {"at": at, "relativeDistance": format_distance(distance)}
-            for at, distance in sorted(distances.items())
-        ],
-    }
+    held = basis or {}
+    listed: List[Dict[str, str]] = []
+    for at, distance in sorted(distances.items()):
+        item = {"at": at, "relativeDistance": format_distance(distance)}
+        if at in held:
+            lent = held[at]
+            if lent is None:
+                item["columnDistanceFrom"] = "none"
+            else:
+                item["columnDistance"] = format_distance(lent)
+                item["columnDistanceFrom"] = "family"
+        listed.append(item)
+    body = {INSIDE_ONLY_KEY: True, "profileDigest": digest, "distances": listed}
     return (json.dumps(body, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
 
 

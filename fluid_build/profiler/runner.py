@@ -489,6 +489,12 @@ def column_domain(type_name: Any) -> Tuple[Optional[str], Optional[str]]:
     return None, "the type is not one fluid profile reads"
 
 
+def _number(digits: str) -> int:
+    """The integer *digits* spell, with a run of more than nine digits read as a billion: past
+    every bound a caller holds, and never a conversion of a very long string."""
+    return int(digits) if len(digits) <= 9 else 10**9
+
+
 def stated_scale(type_name: Any) -> Optional[int]:
     """The scale a FLUID column type states: 0 for an integer type, the scale of a decimal,
     numeric or number type (``decimal(10,2)`` is 2; ``decimal(10)`` is 0), else ``None``.
@@ -502,7 +508,7 @@ def stated_scale(type_name: Any) -> Optional[int]:
     if base not in _SCALED_TYPES:
         return None
     stated = re.fullmatch(r"[a-z]+\((\d+)(?:,(\d+))?\)", text)
-    return None if stated is None else int(stated.group(2) or 0)
+    return None if stated is None else _number(stated.group(2) or "0")
 
 
 def is_whole_number(type_name: Any) -> bool:
@@ -515,8 +521,40 @@ def is_whole_number(type_name: Any) -> bool:
     return stated_scale(type_name) == 0
 
 
-#: The largest scale a file's numbers are held at; a type that states more is read as stating none.
-_MOST_SCALE = 1000
+#: The largest scale a file's numbers are held at, which is the widest any database holds:
+#: 38 for Snowflake, Spark, Databricks and BigQuery, 76 for ClickHouse's Decimal256. A type that
+#: states more is refused. The reader's own bound (sources._MOST_DIGITS) stays as a backstop.
+_MOST_SCALE = 76
+
+
+def _precision_of(type_name: Any) -> Optional[int]:
+    """The precision a decimal, numeric or number type states, else ``None``."""
+    text = re.sub(r"\s+", "", str(type_name or "").lower())
+    stated = re.fullmatch(r"[a-z]+\((\d+)(?:,\d+)?\)", text)
+    return None if stated is None else _number(stated.group(1))
+
+
+def _refuse_unholdable_scale(expose_id: str, entry: Mapping[str, Any], scale: int) -> None:
+    """Refuse a scale above the precision, or above what a database holds: it is no scale a
+    file's numbers are held at, and a read would pad every whole number with that many zeros."""
+    precision = _precision_of(entry.get("type"))
+    if scale > _MOST_SCALE or (precision is not None and scale > precision):
+        limit = _MOST_SCALE if precision is None else min(precision, _MOST_SCALE)
+        reason = (
+            "whose scale is above its precision"
+            if precision is not None and scale > precision
+            else f"whose scale is more than a database holds (at most {_MOST_SCALE})"
+        )
+        raise ProfileError(
+            "profile_column_scale_refused",
+            f"exposes[{expose_id}] column {entry['name']!r} is typed "
+            f"{str(entry.get('type'))[:48]!r}, {reason} (at most {limit} here)",
+            {
+                "read": "nothing: no record was read",
+                "next": "declare a scale no larger than the precision and at most "
+                f"{_MOST_SCALE}",
+            },
+        )
 
 
 def column_scales(contract: Mapping[str, Any], expose_id: str) -> Dict[str, int]:
@@ -534,11 +572,17 @@ def column_scales(contract: Mapping[str, Any], expose_id: str) -> Dict[str, int]
     for entry in schema if isinstance(schema, list) else ():
         if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
             scale = stated_scale(entry.get("type"))
-            # a scale past the digits a number may write out (sources._MOST_DIGITS) is no
-            # scale a file's numbers are held at: its zeros would be allocated for every value
-            if scale is not None and scale <= _MOST_SCALE:
-                scales[entry["name"]] = scale
+            if scale is None:
+                continue
+            _refuse_unholdable_scale(expose_id, entry, scale)
+            scales[entry["name"]] = scale
     return scales
+
+
+def _check_scales(contract: Mapping[str, Any], exposes: Sequence[Any]) -> None:
+    """Refuse a scale no database holds in any of *exposes* before the first one is read."""
+    for each in exposes:
+        column_scales(contract, each.expose_id)
 
 
 def expose_ids(contract: Mapping[str, Any]) -> List[str]:
@@ -1441,9 +1485,7 @@ def _with_perturbed(result: ProfileResult) -> ProfileResult:
     merged = dict(result.distances.by_at)
     for at, distance in found.items():
         merged[at] = max(distance, merged.get(at, Fraction(0)))
-    return replace(
-        result, distances=distorted.Distances(by_at=merged, bands=result.distances.bands)
-    )
+    return replace(result, distances=replace(result.distances, by_at=merged))
 
 
 def _with_counts(
@@ -1457,7 +1499,7 @@ def _with_counts(
     merged = {
         at: max(found.by_at.get(at, Fraction(0)), counts.get(at, Fraction(0))) for at in listed
     }
-    return distorted.Distances(by_at=merged, bands=found.bands)
+    return replace(found, by_at=merged)
 
 
 def _measured_counts(
@@ -1635,6 +1677,7 @@ def _profile_once(
     limits = release.coarsening if release is not None and release.coarse else None
     reads: List[sources.SourceColumns] = []
     if reads_from is None:
+        _check_scales(contract, exposes)
         for exposed, plan in zip(exposes, plans, strict=True):
             with _timed(timings, "read", plan.expose_id):
                 history_plan = planned.history_plans.get(plan.expose_id)
@@ -2245,6 +2288,7 @@ class _RecordedReads(_ReadsFrom):
         cwd: Optional[Path],
     ) -> List[sources.SourceColumns]:
         found: List[sources.SourceColumns] = []
+        _check_scales(self.contract, exposes)
         for exposed, asked in zip(exposes, names, strict=True):
             have = self.records.get(exposed.expose_id)
             if have is None or not set(asked) <= set(have.values):
@@ -2316,6 +2360,7 @@ class _ExactReads(_ReadsFrom):
             self.prepared,
         )
         found: List[sources.SourceColumns] = []
+        _check_scales(self.contract, exposes)
         for exposed, asked in zip(exposes, names, strict=True):
             extra = sorted(self.prepared.reads.get(exposed.expose_id, frozenset()) - set(asked))
             self.records[exposed.expose_id] = sources.read_columns(

@@ -193,6 +193,10 @@ def _scaled_copies(variant: str, own_type: str, other_type: str) -> Dict[str, An
         ("DOUBLE", "DECIMAL(10,2)"),
         ("FLOAT", "DOUBLE"),
         ("DOUBLE", "FLOAT"),
+        ("FLOAT", "FLOAT(53)"),
+        ("FLOAT(53)", "FLOAT"),
+        ("FLOAT(24)", "FLOAT(25)"),
+        ("float(1)", "double precision"),
     ],
 )
 def test_scaled_copies_declared_with_different_types_refuse(variant, own, other):
@@ -210,7 +214,19 @@ def test_scaled_copies_declared_with_one_type_are_fine(variant):
 
 
 @pytest.mark.parametrize("variant", ["shared", "attribute"])
-@pytest.mark.parametrize(("own", "other"), [("DOUBLE", "DOUBLE"), ("DOUBLE", "float8")])
+@pytest.mark.parametrize(
+    ("own", "other"),
+    [
+        ("DOUBLE", "DOUBLE"),
+        ("DOUBLE", "float8"),
+        ("DOUBLE", "FLOAT(53)"),
+        ("float(25)", "DOUBLE PRECISION"),
+        ("FLOAT", "FLOAT(24)"),
+        ("FLOAT", "real"),
+        ("FLOAT(1)", "float4"),
+        ("float(" + "9" * 5000 + ")", "DOUBLE"),  # past int()'s digit limit: still 64 bits
+    ],
+)
 def test_scaled_copies_of_one_float_type_are_fine(variant, own, other):
     assert _plan(_scaled_copies(variant, own, other)) is not None
 

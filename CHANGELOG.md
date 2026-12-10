@@ -173,6 +173,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the marker and the document agree (an ODCS export of such a contract carries one more
   `fluidExtras` key, `defaultedVersion`). A version the contract states, and one from a document
   written by another tool, are kept.
+- **`fluid profile` refuses an older flux-stats before it reads a record.** The version check the
+  0.47.0 known issue asked for: `fluid profile` (and `fluid profile --rederive`) compares the
+  installed flux-stats with the floor the `[profile]` extra names (0.16) and, below it, stops with
+  `profile_statistics_unavailable`, the installed version, the floor and
+  `pip install -U 'data-product-forge[profile]'`. Nothing is read or written. A missing or
+  unreadable version passes, as before.
+- **A scaled copy declared `FLOAT(p)` is classed by the width the engine stores.** `FLOAT(p)` is
+  32 bits for `p` up to 24 and 64 bits above, as the SQL standard and DuckDB read it, so a `FLOAT`
+  copy and a `FLOAT(53)` copy of one fact are refused as two types, and `FLOAT(53)` and `DOUBLE`
+  are one. `real`, `float4`, `float8` and `double precision` are unchanged.
+- **`fluid profile` refuses a column type whose scale no database holds.** A type such as
+  `decimal(10, 999)` or `decimal(5, 50)` made every whole number of a JSON-lines source a
+  1000-digit `Decimal` held in memory for the run (about 2.7 GB at 5 million rows). A scale above
+  the precision, or above 76 (the widest any common engine holds; 38 for most), is now refused
+  before any record is read, naming the column (`profile_column_scale_refused`). A type that
+  stated a scale past 1000 used to be read as stating none; it is refused too. Scale 38 reads as
+  before.
+- **`fluid profile --consumer` and `fluid mcp output-port serve --consumer` refuse a 0.7.6
+  contract that sets `audience` or `clearance`.** Both fields belong to the 0.7.7 schema, and
+  `fluid validate` and `fluid plan` already refuse them on an older contract. The two commands
+  read the fields all the same and ran the clearance check, which the 0.47.0 notes allowed on
+  purpose. They now stop with the same declare-0.7.7 text before any record is read or the server
+  starts. A consumer that states neither field is served as before, and a 0.7.7 contract is
+  unchanged. To keep serving a consumer with a clearance, set the contract's `fluidVersion` to
+  0.7.7.
+- **A scaled column with no figure to compare is no longer banded `under2`.** In
+  `fluid profile --tier distorted`, a column whose value statistics the release withholds has no
+  quantity that the measured side publishes too, so its own distance was 0 and each of its entries
+  read `under2`, beside a column derived from it that could be several percent off. Such a column
+  now takes the band of the largest distance in its family (columns scaled by one factor), and
+  the farthest band, `5andOver`, when no column of the family has a figure to compare. The
+  document keeps one band on every entry of a scaled column, as the format requires. The
+  owner's review file marks these entries: `columnDistanceFrom` is `family` with the family's
+  `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
+  their two keys.
+- **A failed AIM selection in `fluid profile --privacy-unit` names the method and the way out.**
+  On some wide tables with many levels, OpenDP's AIM stops while it chooses the cliques, and the
+  release was refused as `profile_release_selection_failed (OpenDPException)` with no way
+  forward. The refusal now says which method failed (`choosing the cliques with aim failed`) and,
+  for AIM, that `--clique-method mst` runs on the same budget (it scores lower than AIM on the
+  NIST CRC benchmark). OpenDP's own text is still never printed. The cause of the AIM stop is not
+  yet identified, so AIM itself is unchanged. No privacy parameter changes.
 
 ### Changed
 
@@ -340,6 +382,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Upgrade note.** The credentials and the endpoint of an object store come from the
     environment's AWS settings (the credential chain and `AWS_ENDPOINT_URL_S3`), set by the
     operator, in place of a secret created in SQL.
+- **`fluid privacy-audit` states an interval and a verdict beside each figure.** Each entry gains
+  `interval` (`level` 0.95, `method`, `low`, `high`, rounded outward) and `verdict`. The exact
+  match has the exact Clopper-Pearson interval of its share of synthetic rows; the nearest-record
+  excess a percentile bootstrap over the sampled synthetic rows (fixed public seed, so a rerun
+  reads the same); the membership figure a Student t interval on the spread of SynthEval's five
+  repeats (no interval and no verdict when SynthEval reports no spread). `verdict` is `passed` or
+  `failed` when the whole interval lies on one side of the threshold and `inconclusive` when it
+  lies on both. `result` and every old key keep their meaning, and the thresholds are unchanged.
+  An interval covers the sampling of the synthetic rows (or the classifier's own randomness), not
+  the sampling of the training and holdout records or the 20,000-row cap.
+  The new keys are in the audits file only: a statement flux-stats 0.16 builds from that file
+  carries the seven earlier keys, and `result` as the stated value gives it. The width of an
+  interval shows the size of a table only roughly.
+  **Upgrade note:** `fluid privacy-audit` exits 3 when no check failed but a verdict is
+  `inconclusive`. A run that passed on the stated value alone, while its interval straddles the
+  threshold, used to exit 0 and now exits 3; exit 2 (a failed check) and 1 (refused) are
+  unchanged. More synthetic rows narrow every interval, and a larger holdout the distance checks. A threshold set below what
+  an interval of the table's size can reach (an exact-match threshold of 0, say) can no longer be
+  met: its verdict is `inconclusive` and the run exits 3; set the threshold the policy means.
+- **`fluid privacy-audit --related ROLE:EXPOSE=LOCATION` joins the privacy unit across the tables
+  the contract links.** With a `privacy.unit` in the contract, the exposes whose
+  `relationships[]` chain ends at the unit expose can be given for the `source` and the
+  `synthetic` role (the holdout records are compared by row), read as `--source` is; a database
+  table is named with `--table ROLE:EXPOSE=NAME`. **The exact match then counts entities, not rows:** one entity is a
+  row of the unit expose (every row sharing the value of `privacy.unit.key`, when it is set) with
+  the related rows that reach it, and a synthetic entity matches when its audited columns and the
+  sorted audited columns of each related expose equal a training entity's. The join columns are
+  read to join and are not compared, so a run that passed on them may now fail. The figure, its interval and its verdict keep their entry
+  and their keys; the interval is now over synthetic entities. The nearest-record and
+  membership-inference checks stay on the audited expose's own rows (the report says related
+  tables are not part of the distance checks). The audited expose defaults to the unit expose
+  when `--related` is given. A refusal names the case before any record is read:
+  `privacy_audit_related_*` (no unit, not related, unit location missing, role unused, repeated,
+  incomplete, chain incomplete, key column absent, invalid). **Upgrade note:** a contract whose
+  `privacy.unit` sets a `key` now has its exact match counted over entities grouped by that key
+  even without `--related` (an audit of another expose stays by row); a run with no
+  `--related` and no `unit.key` is unchanged. A join key that is text is read as a number only
+  when it is a plain one, so `007` and `7` are two keys.
 
 ## [0.47.0] — 2026-12-09
 
