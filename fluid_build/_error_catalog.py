@@ -2069,7 +2069,7 @@ _EXAMPLES: Dict[str, str] = {
     ),
     "contract_task_runner_misplaced": (
         "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
-        "      airflow:\n        taskRunner:\n          kind: bash\n"
+        "      airflow:\n        dagId: ingest_dag\n        taskRunner:\n          kind: bash\n"
     ),
     "contract_dq_rule_not_executed": (
         "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"
