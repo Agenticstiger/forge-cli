@@ -85,6 +85,43 @@ def test_a_folder_link_that_leads_outside_is_refused(shelf):
     assert "vault" not in f"{refused.what} {refused.why} {refused.fix}"
 
 
+def test_the_local_folder_a_remote_prefix_is_also_read_as_is_checked(shelf, monkeypatch):
+    """``s3://stacks/`` names the folder ``s3:/stacks`` below the working directory too."""
+    here = shelf["base"] / "branch"
+    (here / "s3:" / "stacks").mkdir(parents=True)
+    os.symlink(shelf["vault"] / "inner", here / "s3:" / "stacks" / "annex")
+    monkeypatch.chdir(here)
+    allow = DuckDBAllowlist.none().with_dirs(shelf["stacks"]).with_remote("s3://stacks/")
+    with pytest.raises(DuckDBSandboxError) as refused:
+        secure_duckdb_connect(":memory:", allow=allow).close()
+    assert "annex" in refused.value.what
+
+
+def test_a_remote_prefix_with_no_local_folder_adds_nothing_to_walk(shelf, monkeypatch):
+    monkeypatch.chdir(shelf["base"])
+    allow = DuckDBAllowlist.none().with_dirs(shelf["stacks"]).with_remote("s3://stacks/")
+    secure_duckdb_connect(":memory:", allow=allow).close()
+
+
+def test_the_plugin_cache_links_of_a_stack_under_dot_fluid_are_not_walked(shelf):
+    """With a shared plugin cache the stack's ``.terraform`` holds links forge made."""
+    cache = shelf["base"] / "cache" / "aws"
+    cache.mkdir(parents=True)
+    providers = shelf["stacks"] / ".fluid" / "iac" / "aws" / "p1" / ".terraform" / "providers"
+    providers.mkdir(parents=True)
+    os.symlink(cache, providers / "darwin_arm64")
+    _open(shelf["stacks"]).close()
+
+
+def test_a_terraform_folder_elsewhere_is_walked(shelf):
+    cache = shelf["base"] / "cache" / "aws"
+    cache.mkdir(parents=True)
+    providers = shelf["stacks"] / "stack" / ".terraform" / "providers"
+    providers.mkdir(parents=True)
+    os.symlink(cache, providers / "darwin_arm64")
+    assert "darwin_arm64" in _refused(shelf["stacks"]).what
+
+
 def test_a_folder_link_that_leads_outside_is_refused_deep_inside_the_folder(shelf):
     deep = shelf["stacks"] / "loans" / "2024"
     os.symlink(shelf["vault"], deep / "annex")
@@ -590,7 +627,7 @@ def test_a_big_folder_above_is_named_in_the_refusal_not_the_allowed_folder(shelf
 def test_a_name_the_file_system_cannot_hold_is_not_an_error_of_another_kind(shelf):
     allow = DuckDBAllowlist.none().with_dirs(shelf["stacks"])
     object.__setattr__(allow, "dirs", (*allow.dirs, "/x/a\x00b"))
-    sandbox._refuse_escaping_links(allow)  # the check skips it; it raises nothing of its own
+    sandbox._refuse_outward_links(allow)  # the check skips it; it raises nothing of its own
 
 
 def test_grants_that_differ_only_in_files_inside_a_walked_folder_share_one_check(

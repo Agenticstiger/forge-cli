@@ -21,7 +21,7 @@ import importlib
 import shutil
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 _DOC_BASE = "https://agenticstiger.github.io/forge_docs/cli/doctor.html"
 
@@ -82,7 +82,16 @@ def _check_python_module(
     module: str, scope: DoctorScope, *, severity_if_missing: Severity = Severity.WARN
 ) -> DoctorCheckResult:
     try:
-        importlib.import_module(module)
+        imported = importlib.import_module(module)
+        if module == "duckdb" and _duckdb_not_supported(imported):
+            from fluid_build.providers._duckdb_sandbox import SUPPORTED_DUCKDB_SPEC
+
+            return DoctorCheckResult(
+                name=f"python:{module}",
+                severity=severity_if_missing,
+                detail="this DuckDB is newer than the sandbox supports",
+                fix=f"`pip install '{SUPPORTED_DUCKDB_SPEC}'`",
+            )
         return DoctorCheckResult(
             name=f"python:{module}",
             severity=Severity.OK,
@@ -97,6 +106,17 @@ def _check_python_module(
             detail=f"module '{module}' import failed: {exc}",
             fix=f"`pip install {install}` or the matching extra",
         )
+
+
+def _duckdb_not_supported(module: Any) -> bool:
+    """Whether the imported ``duckdb`` is newer than the sandbox supports (3.0 or later)."""
+    from fluid_build.providers._duckdb_sandbox import UNSUPPORTED_FROM_DUCKDB_VERSION
+
+    try:
+        major = int(str(getattr(module, "__version__", "0")).split(".")[0])
+    except ValueError:
+        return False
+    return major >= UNSUPPORTED_FROM_DUCKDB_VERSION[0]
 
 
 def _check_binary(

@@ -48,7 +48,7 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
 * DuckDB 1.5 and 2.x are supported (``duckdb>=1.5.0,<3``). A path a contract declares is
   confined here as it is opened too (:func:`_confine_as_opened`).
 * A folder the connection may use is checked for links before the connection opens
-  (:func:`_refuse_escaping_links`). Each folder granted whole is listed without following
+  (:func:`_refuse_outward_links`). Each folder granted whole is listed without following
   links (and the directory of each single file granted, when the contract's SQL is about to
   run, in :func:`confine_connection_sql`); the connection is refused when a link inside leads to a directory outside every
   allowed folder, leads to a directory higher up than the link itself (a link must lead at
@@ -264,10 +264,10 @@ SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<3"
 OPERATOR_DIRS_ENV = "FLUID_DUCKDB_ALLOWED_DIRS"
 
 #: Operator-only: the most directory entries one connection's check for links may read
-#: (:func:`_refuse_escaping_links`). An environment variable, not a contract field.
+#: (:func:`_refuse_outward_links`). An environment variable, not a contract field.
 LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
 
-#: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: about two seconds of listing.
+#: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: a few seconds of listing.
 LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
 
 #: How long a clean check for links stands for the next connection on the same allowed
@@ -601,9 +601,16 @@ def _refuse_dot_dot_after_link(written: str, declared: str) -> None:
 
 
 def _is_junction_path(path: str) -> bool:
-    """Whether ``path`` is a Windows junction (Python 3.12 and later; else never)."""
+    """Whether ``path`` is a Windows junction."""
     reads = getattr(os.path, "isjunction", None)
-    return bool(reads(path)) if reads is not None else False
+    if reads is not None:
+        return bool(reads(path))
+    if not _ON_WINDOWS:
+        return False
+    try:  # before Python 3.12: the reparse tag of the path itself
+        return _reparse_tag_is_link(os.lstat(path).st_reparse_tag)  # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        return False
 
 
 def _is_within(real: str, root: str) -> bool:
@@ -1123,6 +1130,11 @@ def _word(kind: str, text: str) -> Tuple[str, str]:
     return ("operator", text[:1]) if kind == "operator" else (kind, text)
 
 
+#: A word after which a name is the name of something being made or filled, not a call:
+#: ``CREATE TABLE query (id INT)``, ``INSERT INTO query (id) ...``, ``WITH query (a) AS ...``.
+_NAMES_A_THING = frozenset({"table", "into", "view", "macro", "with", "exists", "recursive"})
+
+
 def _calls_a_refused_function(sql: str) -> bool:
     """Whether ``sql`` names one of the refused functions (called) or log relations.
 
@@ -1142,7 +1154,8 @@ def _calls_a_refused_function(sql: str) -> bool:
             return True
         if name in DUCKDB_REFUSED_FUNCTIONS:
             following = words[index + 1] if index + 1 < len(words) else ("", "")
-            if following == ("operator", "("):
+            before = words[index - 1][1].lower() if index else ""
+            if following == ("operator", "(") and before not in _NAMES_A_THING:
                 return True
     return False
 
@@ -1203,7 +1216,7 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     if allow is not None:
         # The directory of a single granted file is looked at now, not when the connection
         # opened: only the contract's SQL names paths of its own.
-        _refuse_escaping_links(allow, files=True)
+        _refuse_outward_links(allow, files=True)
         confine_sql_paths(sql, allow)
         _refuse_file_writing_statements(con, sql)
 
@@ -1968,6 +1981,7 @@ def _link_walk_plan(allow: "DuckDBAllowlist", *, files: bool) -> _WalkPlan:
     walked: List[str] = []
     shallow: Dict[str, List[str]] = {}
     candidates = [(d, None) for d in allow.dirs]
+    candidates += [(d, None) for d in _remote_prefix_folders(allow)]
     if files:
         candidates += [(os.path.dirname(p), os.path.basename(p)) for p in allow.paths]
     for directory, name in candidates:
@@ -1986,6 +2000,16 @@ def _link_walk_plan(allow: "DuckDBAllowlist", *, files: bool) -> _WalkPlan:
         tuple(folders),
         tuple((d, tuple(names)) for d, names in sorted(shallow.items())),
     )
+
+
+def _remote_prefix_folders(allow: "DuckDBAllowlist") -> Tuple[str, ...]:
+    """The local folder each remote prefix of ``allow`` is also read as, from the working
+    directory (``s3://bucket/`` as ``<cwd>/s3:/bucket``), which the connection may use too."""
+    try:
+        here = os.path.realpath(os.getcwd())
+    except OSError:  # a working directory that is gone
+        return ()
+    return tuple(os.path.normpath(os.path.join(here, p)) for p in allow.remote_prefixes)
 
 
 def _granted_folder(directory: str) -> Optional[Tuple[str, bool]]:
@@ -2086,8 +2110,7 @@ def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]
 
     The rule follows the links rule of ``tarfile``'s ``data`` filter (PEP 706) and the
     resolve-inside-a-root idea of Go's ``os.Root``: a link is judged by where it resolves,
-    never by its text. A link to a file is fine: nothing lies below it, and the sandbox
-    refuses to read or write a file outside the allowed folders whatever links lead to it. A
+    never by its text. A link to a file is fine: nothing lies below it. A
     link to a directory must lead inside a folder, at least ``depth`` names down. A link
     that leads to nothing yet is held to the same rule for the place it names, because a
     directory can be made there; one that leads to nothing it can name (a loop, a name too
@@ -2198,8 +2221,18 @@ def _walk_folder(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> 
                 kind = _link_kind(entry.path, depth + 1, folders)
                 if kind is not None:
                     raise _link_refusal(kind, folder, os.path.relpath(entry.path, folder))
-            elif _is_plain_dir(entry):
+            elif _is_plain_dir(entry) and not _is_plugin_cache(entry.path):
                 pending.append((entry.path, depth + 1))
+
+
+def _is_plugin_cache(path: str) -> bool:
+    """Whether ``path`` is the ``.terraform`` folder of a stack forge keeps under
+    ``.fluid/iac``: with a shared plugin cache its entries are links to the cache, which
+    forge makes and no contract's SQL reads."""
+    parts = Path(path).parts
+    return parts[-1:] == (".terraform",) and any(
+        parts[i : i + 2] == (".fluid", "iac") for i in range(len(parts) - 1)
+    )
 
 
 def _folders_above(folder: str) -> List[str]:
@@ -2309,7 +2342,7 @@ def _walk_broad(
                 raise _link_refusal("above", folder, os.path.relpath(entry.path, folder))
 
 
-#: When each allowed set last passed :func:`_refuse_escaping_links` (a refusal is never kept),
+#: When each allowed set last passed :func:`_refuse_outward_links` (a refusal is never kept),
 #: so the connections one run opens on that set check it once. Keyed twice: by the grants as
 #: given (cheap to look up), and by the folders they cover (so grants that differ only in the
 #: files they name inside a walked folder share one check).
@@ -2330,7 +2363,7 @@ def _is_clean(key: Tuple[Any, ...]) -> bool:
     return checked is not None and time.monotonic() - checked < LINK_CHECK_MEMO_SECONDS
 
 
-def _refuse_escaping_links(allow: "DuckDBAllowlist", *, files: bool = False) -> None:
+def _refuse_outward_links(allow: "DuckDBAllowlist", *, files: bool = False) -> None:
     """Refuse a connection whose folders hold a link that leads out of them, or to nothing.
 
     Walks each folder ``allow`` grants whole, never following a link and never opening a
@@ -2347,7 +2380,14 @@ def _refuse_escaping_links(allow: "DuckDBAllowlist", *, files: bool = False) -> 
     :data:`LINK_WALK_MAX_ENTRIES_ENV` allows.
     """
     limit = _link_walk_limit()
-    raw_key = ("grants", allow.dirs, allow.paths if files else (), files, limit)
+    raw_key = (
+        "grants",
+        allow.dirs,
+        allow.paths if files else (),
+        _remote_prefix_folders(allow),
+        files,
+        limit,
+    )
     if _is_clean(raw_key):
         return
     plan = _link_walk_plan(allow, files=files)
@@ -2404,7 +2444,7 @@ def secure_duckdb_connect(
     version = _require_supported(duckdb)
     _refuse_caller_spill_dir(config)
     # Before DuckDB is touched, and outside the open lock: one check per connection.
-    _refuse_escaping_links(allow)
+    _refuse_outward_links(allow)
     target = os.fspath(database)
     # A database file this creates stays readable by the oldest supported
     # DuckDB (see _duckdb_compat); a caller's own setting wins.

@@ -229,9 +229,11 @@ def test_reading_statements_run_as_before(work, sql, rows):
         "SELECT 'query(x)' AS s",
         "-- avoid query() here\nSELECT 1 AS n",
         "/* enable_logging( */ SELECT 1 AS n",
+        "CREATE TABLE query (id INTEGER); INSERT INTO query (id) VALUES (1); SELECT * FROM query",
+        "WITH query (n) AS (SELECT 2) SELECT * FROM query",
     ],
 )
-def test_a_refused_name_inside_a_string_or_a_comment_is_not_a_call(work, sql):
+def test_a_refused_name_that_is_not_a_call_is_not_refused(work, sql):
     assert _runs(work, sql)
 
 

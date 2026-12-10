@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   home) is never walked: where it holds a granted file, only its direct entries are looked at.
   - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
     or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
-    `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
+    `node_modules/b -> ../../b` or a dbt local package, is one, and so are the `bazel-*` and
+    `result` links of a build tool; the `.terraform` folders forge keeps under `.fluid/iac` are
+    not walked) now fails with `DuckDBSandboxError`, in place of the
     `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
     with a copy of what it leads to, or run the contract from a narrower folder. A check reads at most
     250,000 directory entries in all (the folders it walks and the folders above them); the operator
@@ -39,10 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
   `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
   either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
-  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` (a
-  `PRAGMA` that only reads is a query and runs) and
-  every other kind are refused with the fix, as is a call to `query()` or `enable_logging()`,
-  whether or not the build writes a masked expose.
+  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
+  every other kind are refused with the fix (a `PRAGMA` that only reads, such as
+  `PRAGMA table_info('t')`, runs on DuckDB 1.5 and is refused on 2.x: use `DESCRIBE` or `SHOW`), as
+  is a call to `query()`, `histogram_values()` or `enable_logging()`, whether or not the build
+  writes a masked expose.
   Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
   to the masked expose.
   - **Upgrade note.** SQL that used `COPY` or `ATTACH` now gets a refusal that names the fix: read

@@ -42,3 +42,12 @@ def test_a_missing_duckdb_is_told_the_supported_range(monkeypatch: pytest.Monkey
     result = doctor._check_python_module("duckdb", DoctorScope.INGESTION)
 
     assert "duckdb>=1.5,<3" in result.fix
+
+
+def test_a_duckdb_newer_than_the_sandbox_supports_is_told_the_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _check(monkeypatch, types.SimpleNamespace(__version__="3.0.0"))
+
+    assert result.severity is not Severity.OK
+    assert "duckdb>=1.5,<3" in result.fix
