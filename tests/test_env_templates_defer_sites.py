@@ -42,6 +42,10 @@ MODE_USERS = {
         "the plan may run where the apply's variables are not set, so an unset one is a "
         "warning there, and plan.json keeps the placeholder"
     ),
+    "cli/_plan_schema_compat.py": (
+        "fluid plan reads the apply's state against the module the contract emits, and may run "
+        "where the apply's variables are not set, so an unset one stays as written"
+    ),
     "_contract_loader.py": "defines the deferring resolver the callers above use",
     "cli/_common.py": (
         "the cost-attribution block of fluid plan and generate artifacts reads the contract as "

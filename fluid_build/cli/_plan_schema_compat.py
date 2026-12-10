@@ -60,7 +60,6 @@ def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) ->
     from fluid_build.iac import get_iac_plugin, resolve_engine, runner
     from fluid_build.schema_registry.offline_compat import check_plan, plan_against_state
 
-    from ._apply_opentofu_engine import _tofu_env, resolve_state_target
     from .generate_iac import _resolve_provider
 
     # Decided on the contract as written, before any variable is read: a contract this check
@@ -76,6 +75,8 @@ def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) ->
         or resolve_engine(None, provider) != "opentofu"
     ):
         return []
+    # Only for a contract the check applies to: a local contract never loads the OpenTofu engine.
+    from ._apply_opentofu_engine import _tofu_env, resolve_state_target
     from .plan import _PLAN_EMIT_PURPOSE
 
     # A variable this machine does not hold stays as written: a plan is read where the apply's
