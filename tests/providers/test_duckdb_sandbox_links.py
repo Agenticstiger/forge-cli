@@ -103,34 +103,6 @@ def test_a_remote_prefix_with_no_local_folder_adds_nothing_to_walk(shelf, monkey
     secure_duckdb_connect(":memory:", allow=allow).close()
 
 
-def test_the_plugin_cache_links_of_a_stack_under_dot_fluid_are_not_walked(shelf):
-    """With a shared plugin cache the stack's ``.terraform`` holds links forge made."""
-    cache = shelf["base"] / "cache" / "aws"
-    cache.mkdir(parents=True)
-    providers = shelf["stacks"] / ".fluid" / "iac" / "aws" / "p1" / ".terraform" / "providers"
-    providers.mkdir(parents=True)
-    os.symlink(cache, providers / "darwin_arm64")
-    _open(shelf["stacks"]).close()
-
-
-@pytest.mark.parametrize("tail", ["x.csv", "../x.csv", "../../../../x.csv"])
-def test_a_literal_path_through_a_link_in_the_skipped_folder_is_still_refused(shelf, tail):
-    """The folder is not walked, but the path the SQL names is read as the file system does."""
-    cache = shelf["base"] / "cache" / "aws"
-    cache.mkdir(parents=True)
-    (cache / "x.csv").write_text("n\n9\n", encoding="utf-8")
-    providers = shelf["stacks"] / ".fluid" / "iac" / "aws" / "p1" / ".terraform" / "providers"
-    providers.mkdir(parents=True)
-    os.symlink(cache, providers / "darwin_arm64")
-    con = _open(shelf["stacks"])
-    try:
-        sql = f"SELECT * FROM read_csv('{providers}/darwin_arm64/{tail}')"
-        with pytest.raises(DuckDBSandboxError):
-            sandbox.confine_connection_sql(con, sql)
-    finally:
-        con.close()
-
-
 @pytest.mark.parametrize(
     ("link", "said"),
     [
@@ -155,13 +127,15 @@ def test_a_link_with_no_tool_behind_it_gets_the_plain_fix(shelf):
     assert "TF_DATA_DIR" not in _refused(shelf["stacks"]).fix
 
 
-def test_a_terraform_folder_elsewhere_is_walked(shelf):
+def test_a_terraform_folder_under_dot_fluid_is_walked_like_any_other(shelf):
     cache = shelf["base"] / "cache" / "aws"
     cache.mkdir(parents=True)
-    providers = shelf["stacks"] / "stack" / ".terraform" / "providers"
+    providers = shelf["stacks"] / ".fluid" / "iac" / "aws" / "p1" / ".terraform" / "providers"
     providers.mkdir(parents=True)
     os.symlink(cache, providers / "darwin_arm64")
-    assert "darwin_arm64" in _refused(shelf["stacks"]).what
+    refused = _refused(shelf["stacks"])
+    assert "darwin_arm64" in refused.what
+    assert "TF_PLUGIN_CACHE_DIR" in refused.fix
 
 
 def test_a_folder_link_that_leads_outside_is_refused_deep_inside_the_folder(shelf):

@@ -89,7 +89,7 @@ def _check_python_module(
             return DoctorCheckResult(
                 name=f"python:{module}",
                 severity=severity_if_missing,
-                detail="this DuckDB is newer than the sandbox supports",
+                detail="this DuckDB is outside the range the sandbox supports",
                 fix=f"`pip install '{SUPPORTED_DUCKDB_SPEC}'`",
             )
         return DoctorCheckResult(
@@ -109,14 +109,19 @@ def _check_python_module(
 
 
 def _duckdb_not_supported(module: Any) -> bool:
-    """Whether the imported ``duckdb`` is newer than the sandbox supports (3.0 or later)."""
-    from fluid_build.providers._duckdb_sandbox import UNSUPPORTED_FROM_DUCKDB_VERSION
+    """Whether the imported ``duckdb`` is outside the range the sandbox supports."""
+    from fluid_build.providers._duckdb_sandbox import (
+        MIN_DUCKDB_VERSION,
+        UNSUPPORTED_FROM_DUCKDB_VERSION,
+        DuckDBSandboxError,
+        duckdb_version,
+    )
 
     try:
-        major = int(str(getattr(module, "__version__", "0")).split(".")[0])
-    except ValueError:
+        version = duckdb_version(module)
+    except DuckDBSandboxError:
         return False
-    return major >= UNSUPPORTED_FROM_DUCKDB_VERSION[0]
+    return not MIN_DUCKDB_VERSION <= version < UNSUPPORTED_FROM_DUCKDB_VERSION
 
 
 def _check_binary(

@@ -2065,8 +2065,8 @@ _TOOL_LINK_HINTS: Tuple[Tuple[Callable[[Tuple[str, ...]], bool], str], ...] = (
     (
         lambda parts: ".terraform" in parts,
         "A .terraform folder holds links when OpenTofu or Terraform runs with a shared plugin "
-        "cache: set TF_DATA_DIR to a folder outside the project, or delete the folder and run "
-        "init again.",
+        "cache: unset TF_PLUGIN_CACHE_DIR, or set TF_DATA_DIR to a folder outside the project, "
+        "then delete the folder and run init again.",
     ),
     (
         lambda parts: "node_modules" in parts,
@@ -2259,18 +2259,8 @@ def _walk_folder(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> 
                 kind = _link_kind(entry.path, depth + 1, folders)
                 if kind is not None:
                     raise _link_refusal(kind, folder, os.path.relpath(entry.path, folder))
-            elif _is_plain_dir(entry) and not _is_plugin_cache(entry.path):
+            elif _is_plain_dir(entry):
                 pending.append((entry.path, depth + 1))
-
-
-def _is_plugin_cache(path: str) -> bool:
-    """Whether ``path`` is the ``.terraform`` folder of a stack forge keeps under
-    ``.fluid/iac``: with a shared plugin cache its entries are links to the cache, which
-    forge makes and no contract's SQL reads."""
-    parts = Path(path).parts
-    return parts[-1:] == (".terraform",) and any(
-        parts[i : i + 2] == (".fluid", "iac") for i in range(len(parts) - 1)
-    )
 
 
 def _folders_above(folder: str) -> List[str]:

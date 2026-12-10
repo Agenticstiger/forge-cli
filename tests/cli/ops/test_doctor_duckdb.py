@@ -51,3 +51,12 @@ def test_a_duckdb_newer_than_the_sandbox_supports_is_told_the_range(
 
     assert result.severity is not Severity.OK
     assert "duckdb>=1.5,<3" in result.fix
+
+
+def test_a_duckdb_older_than_the_sandbox_supports_is_told_the_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _check(monkeypatch, types.SimpleNamespace(__version__="1.4.3"))
+
+    assert result.severity is not Severity.OK
+    assert "duckdb>=1.5,<3" in result.fix

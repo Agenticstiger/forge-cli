@@ -33,9 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `--node-linker=hoisted`), keep a dbt local package inside the project (`local: <a path inside
     the project>`), build Bazel with `--symlink_prefix=/` (or that line in `.bazelrc`), build with
     Nix using `--no-link` or `-o` with a path outside the folder, and for OpenTofu or Terraform run
-    with `TF_DATA_DIR` set to a folder outside the project, or delete the `.terraform` folder and run
-    init again, when a shared plugin cache made it hold links (the `.terraform` folders forge
-    itself keeps under `.fluid/iac` are not walked). A check reads at most
+    with `TF_PLUGIN_CACHE_DIR` unset, or `TF_DATA_DIR` set to a folder outside the project, then delete
+    the `.terraform` folder (forge keeps one under `.fluid/iac`) and run init again, when a shared
+    plugin cache made it hold links. A check reads at most
     250,000 directory entries in all (the folders it walks and the folders above them); the operator
     can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
     and going over it refuses the connection. A clean check stands for 15 seconds for the same
