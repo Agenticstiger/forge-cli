@@ -142,7 +142,9 @@ def test_a_terraform_folder_under_dot_fluid_is_walked_like_any_other(shelf):
     os.symlink(cache, providers / "darwin_arm64")
     refused = _refused(shelf["stacks"])
     assert "darwin_arm64" in refused.what
+    # forge's own workdir: the advice says forge keeps that data elsewhere now, not "set it yourself".
     assert "TF_PLUGIN_CACHE_DIR" in refused.fix
+    assert "removes the folder" in refused.fix and "set TF_DATA_DIR" not in refused.fix
 
 
 def test_a_folder_link_that_leads_outside_is_refused_deep_inside_the_folder(shelf):

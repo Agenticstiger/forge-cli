@@ -22,7 +22,7 @@ import pytest
 
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
-from fluid_build.iac import IAC_PLUGINS, runner
+from fluid_build.iac import IAC_PLUGINS, data_dir, runner
 from fluid_build.iac.providers import databricks_alerts as alerts
 
 from ._fake_databricks import FakeDatabricks
@@ -367,7 +367,7 @@ class TestTheDrop:
         )
         assert "\x1b" not in error and "\u2502" not in error
         assert refused.value.suggestions[-1] == (
-            f"Run tofu -chdir=/wd state rm {LOANS}, then fluid apply again"
+            f"Run {data_dir.hand_command('/wd', {'TF_IN_AUTOMATION': '1'})} state rm {LOANS}, then fluid apply again"
         )
         # The catalog names the way out; the command it points to is the last line.
         assert any("a role that may write the state" in s for s in refused.value.suggestions[:-1])

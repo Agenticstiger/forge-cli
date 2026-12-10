@@ -17,7 +17,7 @@ classifies the result with :mod:`fluid_build.iac.drift`. The user runs
 What the pass leaves as it found it: the apply's ``main.tf.json`` is put
 back, the saved plan is deleted (it holds every attribute value, secrets
 included), and nothing is imported or written to state. ``tofu init``
-refreshes ``.terraform/`` exactly as the apply's own init does.
+refreshes the OpenTofu data directory (``iac/data_dir.py``) exactly as the apply's own init does.
 
 When no state is reachable (no apply has run from here, a local contract,
 no ``tofu`` on PATH) the pass reports ``not_checked`` with the reason and
@@ -298,7 +298,7 @@ def _plan_and_classify(
             str(workdir),
             backend=target.backend is not None,
             env=env,
-            reconfigure=recorded_legacy_backend(target),
+            reconfigure=recorded_legacy_backend(target, env),
         )
         if not init.ok:
             return _error(

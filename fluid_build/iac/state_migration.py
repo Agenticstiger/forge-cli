@@ -34,8 +34,8 @@ provider step after its backend step recorded the old backend, and the state
 is pulled from exactly that recorded backend (checked, never assumed).
 Attribution needs the document, not the providers. Should a future OpenTofu
 not record the backend first, the probe falls back to a plain init, which
-may install, rather than fail. The apply's own ``.terraform/providers`` is
-never the plugin directory: with a plugin cache configured its entries link
+may install, rather than fail. The apply's own installed providers (its data
+directory's ``providers``, ``iac/data_dir.py``) are never the plugin directory: with a plugin cache configured its entries link
 into the cache, and an init reading them as a mirror broke the workdir
 (measured: "no package for hashicorp/aws 5.100.0 cached"). The copy itself,
 once per contract, installs what the old state names at the plugin's own
@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -120,7 +121,7 @@ from typing import (
     Tuple,
 )
 
-from . import runner
+from . import data_dir, runner
 from .backend import backend_location, is_shared_default
 
 #: The new key already holds state: it is used and nothing moves.
@@ -471,7 +472,8 @@ def _move_state(
     move_dir = tmp / "move"
     pins = plugin_pins(provider, state_sources(old.resources))
     _write_backend(move_dir, legacy, pins, encryption)
-    first = runner.tofu_init(str(move_dir), env=env)
+    move_env = data_dir.scratch_env(env, move_dir)
+    first = runner.tofu_init(str(move_dir), env=move_env)
     if not first.ok:
         raise StateMigrationError(
             "state_migration_failed",
@@ -479,7 +481,7 @@ def _move_state(
             + _tail(first.stderr or first.stdout),
         )
     _write_backend(move_dir, current, pins, encryption)
-    init = runner.tofu_init(str(move_dir), env=env, force_copy=True)
+    init = runner.tofu_init(str(move_dir), env=move_env, force_copy=True)
     if not init.ok:
         raise StateMigrationError(
             "state_migration_failed",
@@ -679,11 +681,12 @@ def refuse_undeclared_resources(
             _module_on(Path(workdir), found.legacy, scratch)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise _shared_unchecked(found, type(exc).__name__) from None
-        init = runner.tofu_init(str(scratch), env=env)
+        scratch_env = data_dir.scratch_env(env, scratch)
+        init = runner.tofu_init(str(scratch), env=scratch_env)
         if not init.ok:
             # Not what it printed: a diagnostic can quote the module.
             raise _shared_unchecked(found, f"`tofu init` exited {init.returncode}")
-        plan = runner.tofu_plan_check(str(scratch), env=env)
+        plan = runner.tofu_plan_check(str(scratch), env=scratch_env)
         if not plan.ok:
             raise _shared_unchecked(found, f"the read-only `tofu plan` exited {plan.returncode}")
         undeclared, replaced = runner.planned_removal_counts(plan)
@@ -868,6 +871,7 @@ def _record_answer(
     with tempfile.TemporaryDirectory(prefix="fluid-state-") as tmp:
         scratch = Path(tmp)
         _write_backend(scratch, current, encryption=encryption, outputs={_ANSWER_OUTPUT: owner})
+        env = data_dir.scratch_env(env, scratch)
         result = runner.tofu_init(str(scratch), env=env)
         if result.ok:
             result = runner.tofu_plan(str(scratch), env=env)
@@ -944,18 +948,20 @@ def _probe(
     empty.mkdir(parents=True, exist_ok=True)
     probe_dir = tmp / "legacy"
     _write_backend(probe_dir, backend, encryption=encryption)
-    init = runner.tofu_init(str(probe_dir), env=env, plugin_dir=str(empty))
-    if init.ok or records_backend(probe_dir, backend):
-        return _pull(probe_dir, env)
+    probe_env = data_dir.scratch_env(env, probe_dir)
+    init = runner.tofu_init(str(probe_dir), env=probe_env, plugin_dir=str(empty))
+    if init.ok or records_backend(probe_dir, backend, probe_env):
+        return _pull(probe_dir, probe_env)
     plain_dir = tmp / "legacy-plain"
     _write_backend(plain_dir, backend, encryption=encryption)
-    init = runner.tofu_init(str(plain_dir), env=env)
+    plain_env = data_dir.scratch_env(env, plain_dir)
+    init = runner.tofu_init(str(plain_dir), env=plain_env)
     if not init.ok:
         raise StateMigrationError(
             "state_migration_probe_failed",
             f"could not read {backend_location(backend)}: " + _tail(init.stderr or init.stdout),
         )
-    return _pull(plain_dir, env)
+    return _pull(plain_dir, plain_env)
 
 
 def read_state(workdir: Path, env: Mapping[str, str]) -> StateDoc:
@@ -1005,16 +1011,20 @@ def parse_state(text: str) -> StateDoc:
     )
 
 
-def recorded_backend(workdir: Path) -> Optional[Dict[str, Any]]:
+def recorded_backend(
+    workdir: Path, env: Optional[Mapping[str, str]] = None
+) -> Optional[Dict[str, Any]]:
     """The backend ``tofu init`` last recorded in ``workdir``, as ``{type: config}``.
 
-    ``.terraform/terraform.tfstate`` keeps it as ``{"backend": {"type": ...,
-    "config": {...}}}``. ``None`` when there is none or it cannot be read.
+    The data directory's ``terraform.tfstate`` keeps it as ``{"backend": {"type": ...,
+    "config": {...}}}``; the directory is :func:`.data_dir.data_dir_for` for ``env`` (this
+    process's environment when none is given), and a record an older release left in the workdir
+    is read when the new directory has none. ``None`` when there is none or it cannot be read.
     """
-    path = workdir / ".terraform" / "terraform.tfstate"
+    text = data_dir.record_text(workdir, os.environ if env is None else env)
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        doc = json.loads(text) if text is not None else None
+    except (ValueError, RecursionError):
         return None
     backend = doc.get("backend") if isinstance(doc, dict) else None
     if not isinstance(backend, dict) or not backend.get("type"):
@@ -1023,13 +1033,15 @@ def recorded_backend(workdir: Path) -> Optional[Dict[str, Any]]:
     return {str(backend["type"]): config}
 
 
-def records_backend(workdir: Path, backend: Mapping[str, Any]) -> bool:
+def records_backend(
+    workdir: Path, backend: Mapping[str, Any], env: Optional[Mapping[str, str]] = None
+) -> bool:
     """True when ``workdir``'s recorded backend is ``backend`` (bucket and key/prefix).
 
     Only the fields forge-cli writes are compared: OpenTofu records every
     backend attribute, most of them null.
     """
-    recorded = recorded_backend(workdir)
+    recorded = recorded_backend(workdir, env)
     if not recorded or set(recorded) != set(backend):
         return False
     (kind,) = tuple(backend)

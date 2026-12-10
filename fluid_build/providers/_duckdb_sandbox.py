@@ -2154,6 +2154,16 @@ _LINK_PROBLEMS = {
 #: link itself: ``(test on the parts of the path, advice)``.
 _TOOL_LINK_HINTS: Tuple[Tuple[Callable[[Tuple[str, ...]], bool], str], ...] = (
     (
+        # forge's own OpenTofu workdir (``.fluid/iac/<provider>/<contract>``): a release before
+        # ``iac/data_dir.py`` left its ``.terraform`` there; forge now keeps that data elsewhere.
+        lambda parts: ".terraform" in parts
+        and (".fluid", "iac") in zip(parts, parts[1:], strict=False),
+        "This .terraform folder is one an older forge left under .fluid/iac, with links to a "
+        "shared plugin cache (TF_PLUGIN_CACHE_DIR). forge now keeps OpenTofu's data outside the "
+        "project: run fluid plan or fluid apply once more, which removes the folder, or delete "
+        "it yourself.",
+    ),
+    (
         lambda parts: ".terraform" in parts,
         "A .terraform folder holds links when OpenTofu or Terraform installs providers from a "
         "shared plugin cache or an unpacked local mirror (TF_PLUGIN_CACHE_DIR, plugin_cache_dir "
