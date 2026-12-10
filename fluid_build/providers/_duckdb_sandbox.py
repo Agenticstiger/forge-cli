@@ -1107,16 +1107,20 @@ def _words(sql: str) -> List[Tuple[str, str]]:
         if name == "comment":
             continue
         end = found[index + 1][0] if index + 1 < len(found) else len(sql)
-        text = sql[offset:end].strip()
-        if name in ("identifier", "keyword"):
-            quoted = re.match(r'"((?:[^"]|"")*)"', text)
-            word = quoted.group(1).replace('""', '"') if quoted else re.match(r"[\w$]*", text)[0]  # type: ignore[index]
-            out.append(("keyword" if name == "keyword" and not quoted else "identifier", word))
-        elif name == "operator":
-            out.append(("operator", text[:1]))
-        else:
-            out.append((name, text))
+        out.append(_word(name, sql[offset:end].strip()))
     return out
+
+
+def _word(kind: str, text: str) -> Tuple[str, str]:
+    """One token as ``(kind, text)``: a name without its quotes, an operator by its first
+    character."""
+    if kind in ("identifier", "keyword"):
+        quoted = re.match(r'"((?:[^"]|"")*)"', text)
+        if quoted:
+            return "identifier", quoted.group(1).replace('""', '"')
+        word = re.match(r"[\w$]*", text)
+        return kind, word.group(0) if word else ""
+    return ("operator", text[:1]) if kind == "operator" else (kind, text)
 
 
 def _calls_a_refused_function(sql: str) -> bool:
@@ -1967,30 +1971,41 @@ def _link_walk_plan(allow: "DuckDBAllowlist", *, files: bool) -> _WalkPlan:
     if files:
         candidates += [(os.path.dirname(p), os.path.basename(p)) for p in allow.paths]
     for directory, name in candidates:
-        try:
-            real = os.path.realpath(directory)
-            if not os.path.isdir(real):
-                continue
-            broad = broad_root_reason(real) is not None
-        except (OSError, ValueError):  # a name the file system cannot hold: no folder to walk
+        found = _granted_folder(directory)
+        if found is None:
             continue
+        real, broad = found
         if real not in folders:
             folders.append(real)
-        if not broad:
-            if real not in walked:
-                walked.append(real)
-        elif name is not None:
+        if broad and name is not None:
             shallow.setdefault(real, []).append(name)
-    ordered = sorted(walked, key=lambda f: len(_fold(f)))
-    roots: List[str] = []
-    for folder in ordered:
-        if not any(_is_within(_fold(folder), _fold(root)) for root in roots):
-            roots.append(folder)
+        elif not broad and real not in walked:
+            walked.append(real)
     return _WalkPlan(
-        tuple(roots),
+        _outermost(walked),
         tuple(folders),
         tuple((d, tuple(names)) for d, names in sorted(shallow.items())),
     )
+
+
+def _granted_folder(directory: str) -> Optional[Tuple[str, bool]]:
+    """``(realpath, is_broad)`` of the folder ``directory``, or ``None`` when it is none."""
+    try:
+        real = os.path.realpath(directory)
+        if not os.path.isdir(real):
+            return None
+        return real, broad_root_reason(real) is not None
+    except (OSError, ValueError):  # a name the file system cannot hold: no folder to walk
+        return None
+
+
+def _outermost(folders: List[str]) -> Tuple[str, ...]:
+    """``folders`` without the ones inside another of them."""
+    roots: List[str] = []
+    for folder in sorted(folders, key=lambda f: len(_fold(f))):
+        if not any(_is_within(_fold(folder), _fold(root)) for root in roots):
+            roots.append(folder)
+    return tuple(roots)
 
 
 _LINK_PROBLEMS = {
@@ -2210,7 +2225,6 @@ def _reaches_a_like_path(
     target: str,
     level: int,
     folder: str,
-    above: List[str],
     folders: Tuple[str, ...],
     leaves: Tuple[str, ...] = ("",),
 ) -> bool:
@@ -2221,6 +2235,7 @@ def _reaches_a_like_path(
     ``level`` (and each one above it) to ``folder`` (and then one of ``leaves``) names a place
     that may exist; one that exists outside ``folders`` is what such a link would reach.
     """
+    above = _folders_above(folder)
     ups = os.path.dirname(target)
     for index in range(level - 1, len(above)):
         relative = os.path.relpath(folder, above[index])
@@ -2266,9 +2281,7 @@ def _walk_above(
     for level, ancestor in enumerate(above, start=1):
         for entry in _entries(ancestor, ancestor, budget, strict=False):
             target = _link_target_dir(entry)
-            if target is not None and _reaches_a_like_path(
-                target, level, folder, above, folders, leaves
-            ):
+            if target is not None and _reaches_a_like_path(target, level, folder, folders, leaves):
                 raise _link_refusal("above", folder, entry.path)
 
 
