@@ -1579,8 +1579,16 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     import copy as _copy
 
     logger.info("Loading pre-generated execution plan")
+    from fluid_build._contract_loader import applied_release
+
+    released = applied_release()
     try:
-        plan_data = read_json(args.contract)
+        if released is not None and released.reread is not None:
+            # ``fluid apply RELEASE_DIR``: the plan and bundle copies are read again against the
+            # verified bytes, and the plan is parsed from exactly those.
+            plan_data = json.loads(released.reread())
+        else:
+            plan_data = read_json(args.contract)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         # A typed exit 1, as before these gates moved here; letting it escape
         # made a truncated or non-UTF-8 plan.json an "unhandled exception".
@@ -1594,7 +1602,17 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
             {"path": str(args.contract), "error": "plan.json root is not an object"},
         )
     bundle_path = _resolve_bundle_path(plan_data, args, logger)
-    _verify_plan_digests(plan_data, args, logger, bundle_path=bundle_path)
+    try:
+        _verify_plan_digests(plan_data, args, logger, bundle_path=bundle_path)
+    except Exception as exc:
+        if released is None:
+            raise
+        from fluid_build.cli import _apply_release
+
+        if not isinstance(exc, _apply_release.UNREADABLE):
+            raise
+        # The bundle copy was replaced after it was pinned and no longer reads as an archive.
+        raise _apply_release.unreadable_copy("the unpacked release's bundle.tgz", exc) from None
     if bundle_path is not None and not getattr(args, "bundle", None):
         args.bundle = str(bundle_path)
     # The environment the plan was made for, now the bundle is known: the keys apply writes name
@@ -3013,6 +3031,14 @@ def _restore_state(
         setattr(args, key, value)
 
 
+def _is_release_directory(path: str) -> bool:
+    """A sealed release folder (it holds a ``release.json``) is an input, not a contract file,
+    whatever it is called: a folder named ``r.yaml`` does not move the run next to it."""
+    from fluid_build.forge.core.plan_digest import is_release_dir
+
+    return is_release_dir(path)
+
+
 @contextlib.contextmanager
 def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
     """Run in the contract's directory when that is not the working directory or below it.
@@ -3033,6 +3059,7 @@ def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
     if (
         not contract.lower().endswith((".yaml", ".yml"))
         or threading.current_thread() is not threading.main_thread()
+        or _is_release_directory(contract)
     ):
         yield
         return
@@ -3112,7 +3139,17 @@ def _run_in_project(args, logger: logging.Logger) -> int:
     # plan; ``--bundle`` is a ``.tgz``; ``--report`` / ``--state-file``
     # are write targets; ``--provider-config`` is an input file.
     from fluid_build.cli.security import validate_cli_path
+    from fluid_build.forge.core.plan_digest import is_release_dir
 
+    if is_release_dir(str(args.contract)):
+        # A sealed release: verified and unpacked first, then applied as its plan and bundle.
+        from fluid_build.cli import _apply_release
+
+        args.contract = str(validate_cli_path(args.contract, mode="read", file_type="release"))
+        placed = _apply_release.prepare(args, logger)
+        if placed is None:
+            return 0  # a dry run: verified and checked, nothing unpacked, nothing written
+        _apply_release.note(placed)
     args.contract = str(validate_cli_path(args.contract, mode="read", file_type="contract"))
     if getattr(args, "bundle", None):
         args.bundle = str(validate_cli_path(args.bundle, mode="read", file_type="bundle"))

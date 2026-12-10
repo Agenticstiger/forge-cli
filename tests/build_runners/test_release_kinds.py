@@ -171,3 +171,37 @@ def test_a_builds_field_that_is_not_a_list_is_refused() -> None:
     assert kinds.refused_builds({"builds": {"id": "x"}}, packed_dbt=set()) == [
         ("builds", "unknown")
     ]
+
+
+def test_the_packed_projects_are_not_asked_before_the_bundle_is_read() -> None:
+    contract = {"builds": [_build(id="orders", engine="dbt", repository="./dbt")]}
+    assert kinds.refused_builds(contract, packed_dbt=None) == []
+    contract["builds"].append(_build(id="script", engine="python"))
+    assert kinds.refused_builds(contract, packed_dbt=None) == [("script", "python")]
+
+
+def test_a_build_with_an_engine_nobody_runs_is_refused_by_that_engine() -> None:
+    contract = {"builds": [_build(id="q", engine="quantum-etl"), _build(id="s", engine="python")]}
+    assert kinds.refused_builds(contract, packed_dbt=set()) == [
+        ("q", "python (engine 'quantum-etl')"),
+        ("s", "python"),
+    ]
+
+
+@pytest.mark.parametrize("engine", [["a"], 3, {"x": 1}, True])
+def test_an_engine_that_is_not_text_is_named_unknown(engine: Any) -> None:
+    contract = {"builds": [_build(id="q", engine=engine)]}
+    assert kinds.refused_builds(contract, packed_dbt=set()) == [("q", "unknown")]
+
+
+def test_an_engine_is_cut_and_escaped_in_a_refusal() -> None:
+    long_engine = "x" * 5_000
+    ((_, shown),) = kinds.refused_builds(
+        {"builds": [_build(id="q", engine=long_engine)]}, packed_dbt=set()
+    )
+    assert shown == "python (engine '" + "x" * 80 + "')"
+    nasty = "a" + chr(10) + "b" + chr(27) + "[31m" + chr(0x202E)
+    ((_, shown),) = kinds.refused_builds(
+        {"builds": [_build(id="q", engine=nasty)]}, packed_dbt=set()
+    )
+    assert chr(10) not in shown and chr(27) not in shown and chr(0x202E) not in shown

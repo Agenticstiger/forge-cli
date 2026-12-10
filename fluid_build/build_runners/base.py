@@ -1735,10 +1735,10 @@ def run_builds_from_args(
         # ``source_contract_path`` follows it to the contract the bundle's
         # MANIFEST records, so a bundle-planned build lands its data where a
         # contract-planned one does (it used to anchor at ``runtime/``).
-        from fluid_build._contract_loader import resolve_source_contract
+        from fluid_build._contract_loader import applied_release, resolve_source_contract
 
         source_path_str = (plan_data.get("contract_metadata") or {}).get("source_path")
-        if source_path_str:
+        if source_path_str or applied_release() is not None:
             source_path, why = resolve_source_contract(contract_path, plan_data=plan_data)
             if source_path is not None:
                 LOG.info(f"Anchoring builds at source contract dir: {source_path.parent}")

@@ -22,7 +22,7 @@ predicates, so a build is named by the runner that would take it.
 
 from __future__ import annotations
 
-from typing import Any, FrozenSet, Iterable, List, Mapping, Set, Tuple
+from typing import Any, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
 #: The kinds a release may run. An allow list: a kind that is not here is refused.
 RELEASE_SAFE_KINDS: FrozenSet[str] = frozenset({"embedded-sql-local", "dbt"})
@@ -34,11 +34,12 @@ UNPACKED_DBT = "dbt (the bundle packs no project for it)"
 def build_kind(build: Any) -> str:
     """The kind of runner ``run_builds_from_args`` sends ``build`` to.
 
-    ``unknown`` for anything that is not a mapping. The kinds: ``lakeflow``, ``databricks-job``,
+    ``unknown`` for anything that is not a mapping, and for a build whose ``engine`` is not text
+    (the predicates below read it as text). The kinds: ``lakeflow``, ``databricks-job``,
     ``external``, ``continuous``, ``acquisition``, ``spark``, ``embedded-sql-local``,
     ``embedded-sql-<platform>``, ``dbt`` and ``python`` (the script runner, which also takes
     every build nothing else claims)."""
-    if not isinstance(build, Mapping):
+    if not isinstance(build, Mapping) or not isinstance(build.get("engine", ""), (str, type(None))):
         return "unknown"
     from fluid_build.build_runners import base
     from fluid_build.util.contract import (
@@ -76,27 +77,42 @@ def build_kind(build: Any) -> str:
 
 
 def refused_builds(
-    contract: Mapping[str, Any], *, packed_dbt: Iterable[str]
+    contract: Mapping[str, Any], *, packed_dbt: Optional[Iterable[str]]
 ) -> List[Tuple[str, str]]:
     """``[(build id, kind)]`` of the builds of ``contract`` that may not run from a release.
 
     ``packed_dbt`` is the ids of the builds whose dbt project the bundle packs: a dbt build
-    without one is refused too. A contract with no builds has nothing to refuse; a ``builds``
+    without one is refused too (``None``: the bundle has not been read yet, so that is not
+    asked). A contract with no builds has nothing to refuse; a ``builds``
     field that is not a list is refused."""
     builds = contract.get("builds")
     if builds is None:
         return []
     if not isinstance(builds, list):
         return [("builds", "unknown")]
-    packed: Set[str] = set(packed_dbt)
+    packed: Optional[Set[str]] = None if packed_dbt is None else set(packed_dbt)
     refused: List[Tuple[str, str]] = []
     for index, build in enumerate(builds):
         kind = build_kind(build)
         if kind not in RELEASE_SAFE_KINDS:
-            refused.append((_name(build, index), kind))
-        elif kind == "dbt" and _name(build, index) not in packed:
+            refused.append((_name(build, index), _shown_kind(build, kind)))
+        elif kind == "dbt" and packed is not None and _name(build, index) not in packed:
             refused.append((_name(build, index), UNPACKED_DBT))
     return refused
+
+
+#: Characters of a build's engine a refusal shows: a contract can name anything.
+_SHOWN_ENGINE_CHARS = 80
+
+
+def _shown_kind(build: Any, kind: str) -> str:
+    """``kind`` as a refusal names it. ``python`` is also what a build no runner claims is
+    sent to, so a build that names an engine of its own says which: the engine as written
+    (cut at 80 characters, escaped)."""
+    engine = build.get("engine") if isinstance(build, Mapping) else None
+    if kind != "python" or not isinstance(engine, str) or engine.strip().lower() in ("", "python"):
+        return kind
+    return f"{kind} (engine {engine[:_SHOWN_ENGINE_CHARS]!r})"
 
 
 def _name(build: Any, index: int) -> str:

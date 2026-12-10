@@ -39,9 +39,10 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 #: The bundle the running ``fluid apply plan.json --bundle B`` verified its plan
 #: against (the plan's bundle and packet digests matched it), or ``None``. A plan
@@ -53,19 +54,61 @@ _APPLIED_BUNDLE: contextvars.ContextVar[Optional[Path]] = contextvars.ContextVar
 )
 
 
+@dataclass(frozen=True)
+class AppliedRelease:
+    """A sealed release ``fluid apply RELEASE_DIR`` unpacked, for the run that applies it."""
+
+    #: The source contract of the run: a file in the workspace root, which need not exist. Its
+    #: folder is where relative binding paths, builds and their state anchor, so what a release
+    #: writes lands in the workspace, as it does for a contract applied from a checkout.
+    anchor: Path
+    #: The dbt project of each build the bundle packs, where the release was unpacked.
+    projects: Mapping[str, Path]
+    #: Reads the plan and bundle copies again against the bytes that were verified and returns
+    #: the plan's bytes (it raises when a copy changed); ``fluid apply`` parses its plan from
+    #: them, right before it reads the bundle. ``None``: the plan is read from its file.
+    reread: Optional[Callable[[], bytes]] = None
+
+
+#: The release the running ``fluid apply`` was given, or ``None``. Set by
+#: :func:`note_applied_release`, only inside :func:`applied_bundle_scope`.
+_APPLIED_RELEASE: contextvars.ContextVar[Optional[AppliedRelease]] = contextvars.ContextVar(
+    "fluid_applied_release", default=None
+)
+
+
 @contextlib.contextmanager
 def applied_bundle_scope() -> Iterator[None]:
-    """One ``fluid apply`` run: no verified bundle at its start, none after it returns."""
+    """One ``fluid apply`` run: no verified bundle and no release at its start, none after it
+    returns."""
     token = _APPLIED_BUNDLE.set(None)
+    release_token = _APPLIED_RELEASE.set(None)
     try:
         yield
     finally:
+        _APPLIED_RELEASE.reset(release_token)
         _APPLIED_BUNDLE.reset(token)
 
 
 def note_applied_bundle(bundle: Path) -> None:
     """The bundle this apply has just verified its plan against."""
     _APPLIED_BUNDLE.set(Path(bundle))
+
+
+def note_applied_release(
+    anchor: Path,
+    projects: Mapping[str, Path],
+    reread: Optional[Callable[[], bytes]] = None,
+) -> None:
+    """The release this apply unpacked: from here on every source contract is ``anchor``, and a
+    build's dbt project is the one in ``projects``. The path a plan or bundle records (the CI
+    job's checkout) is never read."""
+    _APPLIED_RELEASE.set(AppliedRelease(Path(anchor), dict(projects), reread))
+
+
+def applied_release() -> Optional[AppliedRelease]:
+    """The release the running ``fluid apply`` was given, or ``None``."""
+    return _APPLIED_RELEASE.get()
 
 
 class CLIError(Exception):
@@ -436,6 +479,9 @@ def resolve_source_contract(
     source contract X, which no longer exists"), so a fallback warning can
     say which check failed instead of claiming nothing was recorded.
     """
+    released = _APPLIED_RELEASE.get()
+    if released is not None:
+        return released.anchor, ""
     p = Path(path)
     if plan_data is not None:
         return _resolve_plan_source_contract(plan_data)
