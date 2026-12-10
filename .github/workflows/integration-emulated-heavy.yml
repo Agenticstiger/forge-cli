@@ -11,8 +11,9 @@
 #     real worker against a real Lakekeeper REST catalog. Keyless, in its
 #     own job (`lakekeeper-integration`).
 #   • Confluent schema registry: `fluid generate iac --provider confluent`
-#     applied by OpenTofu to cp-schema-registry on a KRaft Kafka. Keyless,
-#     in its own job (`confluent-schema-registry`).
+#     applied by OpenTofu to cp-schema-registry on a KRaft Kafka, and
+#     `fluid apply --provider kafka` creating topics on the same broker.
+#     Keyless, in its own job (`confluent-schema-registry`).
 #
 # WHY THIS LANE RUNS NIGHTLY, NOT ON A LABEL AND NOT PER MERGE
 # ------------------------------------------------------------
@@ -677,13 +678,18 @@ jobs:
           # Single-node KRaft, one process as broker and controller: the
           # settings of tests/integration/test_lakekeeper_kafka_connect_live.py.
           # The registry keeps its subjects in this broker's _schemas topic.
+          # The registry reaches the broker on the PLAINTEXT listener inside the network; the
+          # EXTERNAL one is the broker as seen from this runner, where `fluid apply` runs
+          # `tofu` (tests/integration/test_kafka_topic_live.py).
           docker run -d --name "$SR_KAFKA" --network "$SR_NETWORK" --network-alias kafka \
+            -p 127.0.0.1:29092:29092 \
             -e KAFKA_NODE_ID=1 \
             -e KAFKA_PROCESS_ROLES=broker,controller \
-            -e KAFKA_LISTENERS=PLAINTEXT://:19092,CONTROLLER://:9093 \
-            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:19092 \
+            -e KAFKA_LISTENERS=PLAINTEXT://:19092,EXTERNAL://:29092,CONTROLLER://:9093 \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:19092,EXTERNAL://127.0.0.1:29092 \
             -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
-            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT \
+            -e KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT \
             -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
             -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
             -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
@@ -728,18 +734,23 @@ jobs:
             exit 1
           }
 
-      - name: Run the Confluent schema registry live test
-        timeout-minutes: 15
+      # The broker's own tools, run in its container, read what `fluid apply --provider kafka`
+      # created (tests/integration/test_kafka_topic_live.py): no Kafka client is installed.
+      - name: Run the Confluent schema registry and Kafka topic live tests
+        timeout-minutes: 20
         env:
           FLUID_SR_LIVE_ENDPOINT: http://localhost:8081
-        run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py --junitxml=confluent-sr.xml
+          FLUID_KAFKA_LIVE_BOOTSTRAP: 127.0.0.1:29092
+          FLUID_KAFKA_LIVE_CONTAINER: ${{ env.SR_KAFKA }}
+        run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py tests/integration/test_kafka_topic_live.py --junitxml=confluent-sr.xml
 
       # pytest exits 0 on an all-skipped run. This does not.
       - name: Assert the lane actually exercised the registry
         if: always()
         run: |
           python scripts/ci/assert_lane_coverage.py confluent-sr.xml \
-            --require "Confluent schema registry=tests/integration/test_confluent_schema_registry_live.py"
+            --require "Confluent schema registry=tests/integration/test_confluent_schema_registry_live.py" \
+            --require "Kafka topics=tests/integration/test_kafka_topic_live.py"
 
       - name: Collect container logs on failure
         if: failure()
