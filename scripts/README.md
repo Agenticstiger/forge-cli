@@ -273,7 +273,7 @@ Ensure `fluid_build/__init__.py` exists and your package metadata (`pyproject.to
 Install it if you want the local smoke test:
 
 ```bash
-pip install 'duckdb>=1.5,<2'
+pip install 'duckdb>=1.5,<3'
 ```
 
 ---
@@ -353,7 +353,7 @@ diagnostics:
   image: python:3.11
   stage: test
   before_script:
-    - pip install . graphviz jq 'duckdb>=1.5,<2' google-cloud-bigquery google-auth
+    - pip install . graphviz jq 'duckdb>=1.5,<3' google-cloud-bigquery google-auth
   script:
     - PROVIDER=gcp PROJECT=$GCP_PROJECT REGION=$GCP_REGION ./scripts/diagnose.sh
   artifacts:

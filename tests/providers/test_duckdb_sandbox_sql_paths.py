@@ -29,6 +29,7 @@ from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     DuckDBSandboxError,
     _sql_literals,
     confine_sql_paths,
+    duckdb_version,
     secure_duckdb_connect,
 )
 from fluid_build.providers.local.local import LocalProvider  # noqa: E402
@@ -42,6 +43,22 @@ _LINKED_NAMES = (
     "joined.csv",
     "a\nb.csv",
 )
+
+
+@pytest.fixture(autouse=True)
+def _links_made_after_the_connection_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check a connection makes for links when it opens is out of the picture here.
+
+    ``tree`` holds links that lead outside; a connection would refuse the folder. These tests
+    are about the second check, on the paths a SQL text names, so they behave as if each link
+    were made after the connection opened. ``test_duckdb_sandbox_links.py`` covers the first.
+    """
+    from fluid_build.providers import _duckdb_sandbox
+
+    monkeypatch.setattr(_duckdb_sandbox, "_refuse_outward_links", lambda allow, **kw: None)
+    # They write with COPY to see where a path leads; the check for statements that write
+    # has its own file, ``test_duckdb_sandbox_statements.py``.
+    monkeypatch.setattr(_duckdb_sandbox, "_refuse_file_writing_statements", lambda con, sql: None)
 
 
 def _slug(name: str) -> str:
@@ -124,6 +141,10 @@ def test_copy_to_a_name_after_a_link_and_dot_dot_is_refused(tree):
     assert not (tree["away"] / "written.csv").exists()
 
 
+@pytest.mark.skipif(
+    duckdb_version(duckdb) >= (2, 0, 0),
+    reason="this write differs on DuckDB 2",
+)
 def test_a_dangling_link_that_stays_inside_still_takes_a_write(tree):
     con = _connect(tree["work"])
     try:

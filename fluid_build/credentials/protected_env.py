@@ -194,6 +194,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
     {
         # ── sandbox and confinement roots ────────────────────────────────
         "FLUID_DUCKDB_ALLOWED_DIRS",  # providers/_duckdb_sandbox.OPERATOR_DIRS_ENV
+        "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES",  # providers/_duckdb_sandbox.LINK_WALK_MAX_ENTRIES_ENV
         "FLUID_REF_ROOT",  # util/ref_confinement.REF_ROOT_ENV
         "FLUID_UPSTREAM_CONTRACTS",  # extra roots the DuckDB sandbox allows
         "FLUID_WORKSPACE_ROOT",

@@ -193,6 +193,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   events, so a merge queue can be switched on in the repository settings without a code change.
   `fluid verify` scopes its object-store credential to the object's own prefix instead of the whole
   bucket.
+- **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the
+  install line of a generated pipeline (for `dlt[duckdb]` too) take `duckdb>=1.5.0,<3`, the
+  sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
+  1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported.
+  - **Upgrade note.** This reverses the 0.47.0 pin below 2.0: forge and a package that needs
+    DuckDB 2.x can share one environment again. A database file written on 2.x by default storage settings
+    does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
 
 ### Security
 
@@ -266,6 +273,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then prints one warning saying so. Upgrade note: set it on any machine that runs contracts you did
   not write; a warning on stderr that you did not see before is this. An entry is a whole bucket,
   never a key prefix.
+- **The DuckDB sandbox refuses a folder whose links lead outside it or to nothing.** Before a
+  sandboxed connection opens, each folder it may read or write is listed, without following links
+  and without opening a file (a Windows junction counts as a link). The connection is refused, with
+  the link named as it sits below its folder and the fix, when a link inside leads to a directory
+  outside every allowed folder, leads to a folder higher up than the link itself (a link to a
+  directory must lead at least as many names down as it sits below its folder, so a link to the
+  root of another allowed folder is refused and one to a folder inside it is not), or leads to
+  nothing it can name. A link to a file, a link to a place inside that does not exist yet and is
+  deep enough, and a link into a place this process may not enter are not refused. The folders above
+  an allowed folder are listed too (their own entries only), and a link among them that leads
+  outside to a place holding a path like the allowed folder's own is refused. A folder that can be
+  entered but not listed is refused. When the contract's own SQL is about to run, the directory of
+  each single granted file is checked the same way. A broad folder (the file-system root, a home
+  directory or one that holds it, a system temp folder or one that holds it, another account's
+  home) is never walked: where it holds a granted file, only its direct entries are looked at.
+  - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
+    or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
+    `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
+    `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
+    with a copy of what it leads to, or run the contract from a narrower folder. Links a tool makes
+    have their own way round: keep `node_modules` outside the folder (for pnpm,
+    `--node-linker=hoisted`), keep a dbt local package inside the project and at least as many
+    folders down as `dbt_packages/<name>` (`local: packages/<name>`), build Bazel with
+    `--symlink_prefix=/` (or that line in `.bazelrc`), build with Nix using `--no-link` or `-o` with a
+    path outside the folder, and for OpenTofu or Terraform set `TF_DATA_DIR` to a folder outside the
+    project, then delete the `.terraform` folder (forge keeps one under `.fluid/iac`) and run init
+    again, when a shared plugin cache or an unpacked local mirror made it hold links. A check reads at
+    most
+    250,000 directory entries in all (the folders it walks and the folders above them); the operator
+    can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
+    and going over it refuses the connection. A clean check stands for 15 seconds for the same
+    folders. A link another process creates after the check is not looked for, and a link outside
+    the folders the check lists is not followed.
+- **A build's SQL holds only the statements it needs.** The SQL of a local build, of a contract test
+  and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
+  `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
+  either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
+  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
+  every other kind are refused with the fix (a `PRAGMA` that only reads, such as
+  `PRAGMA table_info('t')`, runs on DuckDB 1.5 and is refused on 2.x: use `DESCRIBE` or `SHOW`), as
+  is a call to a function that runs text as SQL or switches on logging (such as `query()`,
+  `histogram_values()` or `enable_logging()`), whether or not the build
+  writes a masked expose.
+  Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
+  to the masked expose.
+  - **Upgrade note.** SQL that used `COPY` or `ATTACH` now gets a refusal that names the fix: read
+    files with `read_csv` or `read_parquet` in a `SELECT`, or `INSERT INTO t SELECT * FROM
+    read_csv(...)`, and declare an extra output as another expose.
+- **A declared path that goes up from a link is refused.** A contract path that goes up from a
+  folder link, such as `alias/../b.csv` where `alias` is a link, is now refused with the fix, on
+  every DuckDB version, before any connection opens.
+  - **Upgrade note.** Declare the place the link leads to (`data/b.csv`).
 
 ## [0.47.0] — 2026-12-09
 
