@@ -957,6 +957,7 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_DAG_CONTRACT",
         "FLUID_DAG_CONTRACT_ENV",
         "FLUID_DAG_ENV",
+        "FLUID_DAG_ENV_PASSTHROUGH",  # read on the Airflow worker by the generated task
         "FLUID_DAG_EXPOSE_ID",
         "FLUID_DAG_RUN_TIMEOUT",
         "FLUID_ENV_NAME",

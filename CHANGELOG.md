@@ -66,6 +66,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `skip_on_error`; the entry's `error` holds the exception's class name, never its text).
   A connection with neither `cursor()` nor both `execute()` and `fetchall()` now raises a `TypeError`
   naming what it lacks before any query runs, where it failed midway with an `AttributeError`.
+- `fluid schedule-sync` to a `file://` destination (or a bare path) creates the destination folder
+  first, parents included, so the same command works with GNU rsync, which creates only the last
+  component, and with macOS's openrsync. Nothing is created under `--dry-run` or `--check-only`;
+  a destination that exists and is not a folder exits 2 before anything runs.
+- A failed push now says why. Each failed subprocess prints its exit code and the last 8 lines of its
+  output (at most 1,200 characters, control characters replaced) for every scheduler, and the closing
+  line names the exit code instead of pointing at logs that held nothing. Output is masked at capture,
+  so the console and `--report` never hold a token, a URL password or a bearer header; a git head in
+  `stdout_tail` is untouched.
+- An `ssh://` destination whose folder is missing is retried once with `--mkpath`, only when rsync
+  exits 3, 11 or 12 with a `mkdir ... No such file or directory` line for the destination and the local
+  rsync is GNU 3.2.3 or later. `--mkpath` is never passed up front, because a host with an older rsync
+  rejects it. Otherwise the output names the fix (create the folder on the host, or use rsync 3.2.3 or
+  later on both ends). The report marks a retried result with `retried_with_mkpath`; a failed result
+  may carry a `hint`.
 
 ### Changed
 
@@ -78,6 +93,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluid test --engine soda` lists every `quality[]` expression and every invariant as not checked,
   and exits non-zero, as it does for a dq rule with no SodaCL form.
 - `fluid test --help` says which engine reads which rules.
+
+### Security
+
+- A `--destination` written like rsync's `host:/path` (a `:` before the first `/`, no scheme) is
+  refused with exit 2 (`schedule_sync_destination_remote_without_scheme`): it was read as a local
+  path, which is now created, so the sync would have succeeded without reaching the host. Write
+  `ssh://user@host/path`; a local folder whose name holds a `:` is `./name:x`.
+- A `file://` destination that names a host (`file://dags`, `file://prod/opt/dags`) is refused with
+  exit 2 (`schedule_sync_destination_file_host`): the host was read as the first folder of a relative
+  path, which is now created. `file://localhost/path` and `file:///path` are the local path.
+- A password in an `ssh://` or `scp://` `--destination` is refused with exit 2
+  (`schedule_sync_destination_embedded_credentials`), also when a `/`, `?` or `#` in the password
+  cuts the host short: it was printed in the argv line and written to
+  `--report`. Use ssh keys or the agent. `git+ssh://` already refused it. A port in an `ssh://` or
+  `scp://` destination is refused the same way: rsync and scp read `host:2222:/path` as host `host`,
+  so it never reached the intended port. Set `Port` for the host in `~/.ssh/config`.
+
+### Added
+
+- `fluid generate schedule` and `fluid generate artifacts --emit schedule` take `--task-kind
+  container|kubernetes` to run each scheduled `fluid apply` in an image instead of on the Airflow
+  worker: a DockerOperator or a KubernetesPodOperator. The Airflow worker then needs neither the
+  checkout nor `fluid`. The settings are flags given when the DAG is generated, like `--env`,
+  because the image, the namespace and the secret differ per environment: `--task-image
+  <name>@sha256:<digest>` (a tag alone is refused, with no way around it), `--task-project-dir`
+  (default `/workspace`), `--task-env NAME` (repeatable, names only), `--task-namespace`,
+  `--task-secret`, `--task-service-account` and `--task-verify-release DIR`, which adds a task that
+  runs `fluid runs verify-release DIR` before the builds. Apply, keepalive, maintenance and
+  multi-build DAGs keep their tasks, order, trigger rules, outlets, pools and retries. The default
+  (`bash`) is unchanged byte for byte.
+  - Only variable names are written into the DAG file. A Docker task gets their values from the
+    worker's environment when it runs (the variables the contract reads, `--task-env` and
+    `FLUID_DAG_ENV_PASSTHROUGH`, never a name that starts `AIRFLOW`). A pod reads each from the
+    Secret `--task-secret` names, so no value reaches Airflow.
+  - Unlike the bash task, a container or pod task passes no `FLUID_*`, `AWS_*`, `GOOGLE_*` or other
+    variable it was not given by name: name each one the apply needs with `--task-env`
+    (`FLUID_STATE_BACKEND` and cloud credentials included), or the task starts without it. The
+    command prints the names it passes. The task kinds need Airflow 2.9 or later.
+  - A pod mounts no service-account token unless `--task-service-account` names one, drops every
+    capability and allows no privilege escalation. `--task-run-as-user UID` runs the container as
+    that numeric user and, on a pod, sets `runAsNonRoot`; without it a pod does not claim non-root,
+    because the kubelet refuses `runAsNonRoot` for an image whose `USER` is a name, as the published
+    image's (`fluid`) is.
+  - Apply tasks pass `--ensure-opentofu`: the published image has no `tofu`, so the pinned,
+    checksum-verified build is downloaded when none is on the path.
+  - The provider packages (`apache-airflow-providers-docker`,
+    `apache-airflow-providers-cncf-kubernetes`) must be installed where Airflow parses the file and
+    where it runs the tasks. A missing one is an import error that names it, and `fluid
+    schedule-sync --airflow-url` reports it. A `--task-*` flag that this contract's schedule cannot
+    honour (another scheduler, or `orchestration.tasks`) exits 2.
+  - The task runs the checkout baked into the image: no command applies from a sealed release alone
+    today.
 
 ## [0.47.0] — 2026-12-09
 

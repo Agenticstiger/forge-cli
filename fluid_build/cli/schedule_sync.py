@@ -87,10 +87,12 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -101,7 +103,9 @@ from urllib.parse import urlparse
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.auth import _sanitize_argv
 from fluid_build.cli.console import cprint
+from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.observability.tracing import traced_stage
+from fluid_build.util.release_record import clean
 
 COMMAND = "schedule-sync"
 logger = logging.getLogger(__name__)
@@ -493,6 +497,24 @@ def _validate_dags_dir(raw: str) -> Path:
     return path
 
 
+def _netloc_holds_password(parsed: Any) -> bool:
+    """True when an ssh or scp destination carries ``user:password@`` or a port.
+
+    A ``/``, ``?`` or ``#`` inside the password ends the netloc early, so ``parsed.password``
+    alone misses it: ``ssh://u:pa/ss@h/x`` has netloc ``u:pa``, and ``ssh://u:123/456@h/x`` has
+    netloc ``u:123``, which reads as a port. A port is refused too: rsync and scp read
+    ``host:2222:/path`` as host ``host``, so it never worked (set ``Port`` in ``~/.ssh/config``).
+    """
+    if parsed.password is not None:
+        return True
+    if parsed.netloc.rpartition("@")[2].endswith(":"):
+        return True  # ``host:`` with an empty port reads as rsync's daemon syntax (``host::``)
+    try:
+        return parsed.port is not None  # a port that is not a number raises ValueError
+    except ValueError:
+        return True
+
+
 def _validate_destination(raw: str, scheduler: str) -> Tuple[str, Optional[str]]:
     """Return ``(scheme, normalized)`` for airflow-family dispatch.
 
@@ -518,6 +540,22 @@ def _validate_destination(raw: str, scheduler: str) -> Tuple[str, Optional[str]]
 
     # Accept bare absolute / relative paths as file://
     if "://" not in raw:
+        # rsync reads ``host:/path`` as a remote when a ``:`` comes before the
+        # first ``/``. Resolved as a local path it would be created here and
+        # the sync would "succeed" without reaching the host (and a password
+        # in it would land in a folder name), so it is refused by name.
+        if ":" in raw.split("/", 1)[0]:
+            raise CLIError(
+                2,
+                "schedule_sync_destination_remote_without_scheme",
+                {
+                    "hint": (
+                        "a destination with ':' before its first '/' reads as host:/path; "
+                        "write ssh://user@host/path for a remote, or ./<name> for a local "
+                        "folder whose name holds a ':'"
+                    ),
+                },
+            )
         # Must be a path — resolve and coerce to file:// form so downstream
         # uses a consistent code path.
         local = Path(raw).resolve()
@@ -533,6 +571,23 @@ def _validate_destination(raw: str, scheduler: str) -> Tuple[str, Optional[str]]
                 "scheduler": scheduler,
                 "scheme": scheme,
                 "allowed": sorted(_AIRFLOW_URL_SCHEMES),
+            },
+        )
+
+    # A password in an ssh or scp destination would be printed in the argv
+    # line and written to ``--report`` (rsync's ``user:pw@host:/path`` form
+    # is not a URL, so no redactor reads it). Refuse it, as git+ssh does
+    # (:func:`_git_ssh_clone_url`). The error never echoes the destination.
+    if scheme in ("ssh", "scp") and _netloc_holds_password(parsed):
+        raise CLIError(
+            2,
+            "schedule_sync_destination_embedded_credentials",
+            {
+                "scheme": scheme,
+                "hint": (
+                    "use ssh keys or the ssh agent instead of a password in the destination, "
+                    "and set a non-default port as Port in ~/.ssh/config"
+                ),
             },
         )
 
@@ -571,6 +626,23 @@ def _validate_destination(raw: str, scheduler: str) -> Tuple[str, Optional[str]]
             "schedule_sync_destination_shell_metacharacter",
             {"raw": raw},
         )
+
+    if scheme == "file":
+        # ``file://<host>/path`` has an authority the dispatch would strip as part of the path
+        # (the root would become the relative ``<host>/path`` under the cwd, and be created).
+        if parsed.netloc not in ("", "localhost"):
+            raise CLIError(
+                2,
+                "schedule_sync_destination_file_host",
+                {
+                    "hint": (
+                        "a file:// destination takes a path (file:///opt/airflow/dags), not a "
+                        "host; use ssh://user@host/path for a remote folder"
+                    ),
+                },
+            )
+        if parsed.netloc:
+            return (scheme, "file://" + parsed.path)
 
     return (scheme, raw)
 
@@ -848,15 +920,169 @@ def _retire_argvs(
     return argvs
 
 
-def _run_units(argvs: List[List[str]], args: argparse.Namespace) -> List[Dict[str, Any]]:
-    """Run each argv in turn; stop at the first failure."""
+def _run_units(
+    argvs: List[List[str]], args: argparse.Namespace, *, retry_missing_folder: bool = False
+) -> List[Dict[str, Any]]:
+    """Run each argv in turn; stop at the first failure.
+
+    ``retry_missing_folder`` (the ssh rsync) re-runs a unit once with ``--mkpath``
+    when it failed because the destination folder is missing, see
+    :func:`_retry_with_mkpath`.
+    """
     results: List[Dict[str, Any]] = []
     for argv in argvs:
         result = _run_subprocess(argv, timeout=args.timeout, dry_run=args.dry_run)
+        if retry_missing_folder and result["exit_code"] != 0:
+            result = _retry_with_mkpath(argv, result, args)
         results.append(result)
         if result["exit_code"] != 0:
             break
     return results
+
+
+# -----------------------------------------------------------------------------
+# A destination folder that does not exist yet
+# -----------------------------------------------------------------------------
+#
+# rsync creates only the last component of its destination, so a root whose
+# parent is missing fails: GNU rsync exits 11 (3 or 12 on other versions) and
+# says ``mkdir "<path>" failed: No such file or directory (2)`` (rsync bug
+# 8162, the Red Hat knowledge base article on the same message). rsync 3.2.3
+# added ``--mkpath`` (rsync NEWS, 2020-08-06), a receiver option that an older
+# remote rejects, so it is never passed up front: a sync that works today must
+# keep working. It is the one retry of a failure that names the missing folder.
+# macOS's openrsync (``mkpath.c``, ISC) creates the parents itself and has no
+# ``--mkpath``. forge never runs ``mkdir`` on the remote: the path is operator
+# text, and the remote login shell would parse it (CVE-2020-15778 class).
+
+#: rsync's exit codes for a file or directory it could not create.
+_MISSING_FOLDER_EXIT_CODES = frozenset({3, 11, 12})
+
+_GNU_RSYNC_VERSION_RE = re.compile(r"^rsync\s+version\s+v?(\d+)\.(\d+)\.(\d+)")
+
+#: The first GNU rsync with ``--mkpath``.
+_MKPATH_MIN_VERSION = (3, 2, 3)
+
+
+def _ensure_local_root(root: Path) -> None:
+    """Create the local destination root (and its parents), once, before the copy.
+
+    GNU rsync does not create parents, openrsync does: the same command
+    must work on both, so Python makes the folder. A path that exists and
+    is not a folder is refused with nothing run.
+    """
+    if root.exists():
+        if not root.is_dir():
+            raise CLIError(
+                2,
+                "schedule_sync_destination_not_directory",
+                {"path": str(root), "hint": "the destination exists and is not a folder"},
+            )
+        return
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CLIError(
+            2,
+            "schedule_sync_destination_not_creatable",
+            {"path": str(root), "error": f"{type(exc).__name__}: {exc.strerror or exc}"},
+        ) from exc
+    cprint(f"[schedule-sync] created {root}", markup=False)
+
+
+@functools.lru_cache(maxsize=8)
+def _rsync_supports_mkpath(binary: str) -> bool:
+    """True for a GNU rsync of 3.2.3 or later, from ``rsync --version``'s first line.
+
+    openrsync, an unreadable answer and a probe that fails all say no.
+    """
+    try:
+        completed = subprocess.run(  # noqa: S603  # argv is a list, shell=False
+            [binary, "--version"],
+            shell=False,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    first = next((ln for ln in (completed.stdout or "").splitlines() if ln.strip()), "")
+    match = _GNU_RSYNC_VERSION_RE.match(first.strip())
+    if match is None:
+        return False
+    return tuple(int(part) for part in match.groups()) >= _MKPATH_MIN_VERSION
+
+
+def _remote_path_of(argv: List[str]) -> str:
+    """The path part of an rsync argv's ``user@host:/path`` destination."""
+    # The path always starts with "/", so ":/" is where it begins, whatever the host holds
+    # (an IPv6 literal or a port has colons too).
+    head, sep, tail = argv[-1].partition(":/")
+    return ("/" + tail).rstrip("/") if sep else ""
+
+
+#: The path rsync names in ``mkdir "<path>" failed``.
+_MKDIR_FAILURE_RE = re.compile(r'mkdir "([^"]+)" failed: No such file or directory')
+
+
+def _names_missing_folder(result: Dict[str, Any], remote_path: str) -> bool:
+    """True when ``result`` is the missing-destination-folder failure.
+
+    Exactly: exit 3, 11 or 12, and a stderr line ``mkdir "<path>" failed: No such file or
+    directory`` whose path is the destination or one of its parents (the root, or the root and
+    the product folder under it): the folder ``--mkpath`` would create. A line about any other
+    path never retries.
+    """
+    if result.get("exit_code") not in _MISSING_FOLDER_EXIT_CODES or not remote_path:
+        return False
+    for line in str(result.get("stderr_tail") or "").splitlines():
+        match = _MKDIR_FAILURE_RE.search(line)
+        if match is None:
+            continue
+        named = match.group(1).rstrip("/")
+        if named and (remote_path == named or remote_path.startswith(named + "/")):
+            return True
+    return False
+
+
+def _retry_with_mkpath(
+    argv: List[str], result: Dict[str, Any], args: argparse.Namespace
+) -> Dict[str, Any]:
+    """The result of ``argv`` re-run once with ``--mkpath``, or ``result`` with a hint.
+
+    Only for the missing-folder failure of a real run, and only with a local
+    rsync that has the option. A remote older than 3.2.3 rejects it and the
+    retry fails too; both ways the result names the fix.
+    """
+    remote_path = _remote_path_of(argv)
+    if args.dry_run or not _names_missing_folder(result, remote_path):
+        return result
+    fix = (
+        f"create {shlex.quote(remote_path)} on the host (ssh <host> mkdir -p "
+        f"{shlex.quote(remote_path)}), or use rsync 3.2.3 or later on both ends"
+    )
+    if not _rsync_supports_mkpath(argv[0]):
+        return {
+            **result,
+            "hint": f"the destination folder is missing and this rsync cannot create it: {fix}",
+        }
+    dashdash = argv.index("--")
+    retry = _run_subprocess(
+        [*argv[:dashdash], "--mkpath", *argv[dashdash:]],
+        timeout=args.timeout,
+        dry_run=False,
+    )
+    retry["retried_with_mkpath"] = True
+    retry["first_attempt"] = {
+        "exit_code": result.get("exit_code"),
+        "stderr_tail": result.get("stderr_tail"),
+    }
+    if retry["exit_code"] != 0 and re.search(
+        r"mkpath|unrecogni[sz]ed option|unknown option", str(retry.get("stderr_tail") or "")
+    ):
+        retry["hint"] = f"the host's rsync rejected --mkpath: {fix}"
+    return retry
 
 
 def _clamp_timeout(raw: int) -> int:
@@ -965,6 +1191,29 @@ def _parse_commit_author(value: str) -> Tuple[str, str]:
     return name, email
 
 
+#: The most of a subprocess's output a result keeps (after redaction).
+_TAIL_KEEP = 2048
+#: What a failed result prints: the last lines of its output, each cut, in all at most this.
+_FAILURE_LINES = 8
+_FAILURE_LINE_CHARS = 240
+_FAILURE_TOTAL_CHARS = 1200
+
+
+def _capture_tail(text: Any) -> str:
+    """The last ``_TAIL_KEEP`` characters of a subprocess's output, secrets masked.
+
+    The mask runs on the whole text before it is cut, so a secret the cut would
+    split is still seen. Every tail a result holds (and so every tail the
+    console prints and ``--report`` writes) goes through here: ssh, aws and
+    gsutil echo URLs and tokens in their error text.
+    """
+    if text is None:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    return redact_secret_text(str(text))[-_TAIL_KEEP:]
+
+
 def _run_subprocess(argv: List[str], *, timeout: int, dry_run: bool) -> Dict:
     """Execute ``argv`` with redacted logging and dry-run short-circuit.
 
@@ -1011,11 +1260,7 @@ def _run_subprocess(argv: List[str], *, timeout: int, dry_run: bool) -> Dict:
         return {
             "argv": redacted,
             "exit_code": 124,  # conventional "timeout" code
-            "stdout_tail": (
-                (exc.stdout or b"").decode("utf-8", "replace")[-2048:]
-                if isinstance(exc.stdout, bytes)
-                else (exc.stdout or "")[-2048:]
-            ),
+            "stdout_tail": _capture_tail(exc.stdout),
             "stderr_tail": f"timeout after {timeout}s",
             "duration_s": round(duration, 2),
             "dry_run": False,
@@ -1030,7 +1275,7 @@ def _run_subprocess(argv: List[str], *, timeout: int, dry_run: bool) -> Dict:
             "argv": redacted,
             "exit_code": 127,
             "stdout_tail": "",
-            "stderr_tail": f"{type(exc).__name__}: {exc}",
+            "stderr_tail": _capture_tail(f"{type(exc).__name__}: {exc}"),
             "duration_s": round(duration, 2),
             "dry_run": False,
         }
@@ -1039,8 +1284,8 @@ def _run_subprocess(argv: List[str], *, timeout: int, dry_run: bool) -> Dict:
     return {
         "argv": redacted,
         "exit_code": completed.returncode,
-        "stdout_tail": (completed.stdout or "")[-2048:],
-        "stderr_tail": (completed.stderr or "")[-2048:],
+        "stdout_tail": _capture_tail(completed.stdout),
+        "stderr_tail": _capture_tail(completed.stderr),
         "duration_s": round(duration, 2),
         "dry_run": False,
     }
@@ -1328,6 +1573,8 @@ def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
         # future change to _validate_destination that lets a leading-'-'
         # path slip through still doesn't smuggle an rsync option.
         root = local_dest.rstrip("/") + "/"
+        if not args.dry_run:
+            _ensure_local_root(Path(root))
         with tempfile.TemporaryDirectory(prefix="fluid-schedule-sync-empty-") as empty:
             # The DAGs an env's directory replaced, once each env's own
             # directory is in place (see _replaced_scopes).
@@ -1375,6 +1622,7 @@ def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
                 for source, suffix, delete in units
             ],
             args,
+            retry_missing_folder=True,
         )
     elif scheme == "scp":
         binary = _which_or_raise("scp")
@@ -1600,7 +1848,7 @@ def _run_subprocess_with_cwd(argv: List[str], *, cwd: str, timeout: int, dry_run
             "cwd": cwd,
             "exit_code": 127,
             "stdout_tail": "",
-            "stderr_tail": f"{type(exc).__name__}: {exc}",
+            "stderr_tail": _capture_tail(f"{type(exc).__name__}: {exc}"),
             "duration_s": round(duration, 2),
             "dry_run": False,
         }
@@ -1610,8 +1858,8 @@ def _run_subprocess_with_cwd(argv: List[str], *, cwd: str, timeout: int, dry_run
         "argv": redacted,
         "cwd": cwd,
         "exit_code": completed.returncode,
-        "stdout_tail": (completed.stdout or "")[-2048:],
-        "stderr_tail": (completed.stderr or "")[-2048:],
+        "stdout_tail": _capture_tail(completed.stdout),
+        "stderr_tail": _capture_tail(completed.stderr),
         "duration_s": round(duration, 2),
         "dry_run": False,
     }
@@ -1845,6 +2093,7 @@ def run(args, _logger: Optional[logging.Logger] = None) -> int:
     for r in results:
         if r.get("exit_code", 1) != 0:
             overall_exit = 1
+            _print_failure(r)
             logger.error(
                 "schedule_sync_subprocess_failed",
                 extra={
@@ -1893,10 +2142,44 @@ def run(args, _logger: Optional[logging.Logger] = None) -> int:
             airflow_report,
             check_only,
             planned=airflow_check is not None and args.dry_run,
+            failed_exit=next(
+                (r.get("exit_code") for r in results if r.get("exit_code", 1) != 0), None
+            ),
         ),
         markup=False,
     )
     return overall_exit
+
+
+def _failure_lines(result: Dict[str, Any]) -> List[str]:
+    """The last lines of a failed result's output: stderr, else stdout.
+
+    At most ``_FAILURE_LINES`` non-empty lines of ``_FAILURE_LINE_CHARS``
+    characters each, the earliest dropped first until the lot fits in
+    ``_FAILURE_TOTAL_CHARS``. Control characters are replaced
+    (:func:`clean`), so a tool's output cannot rewrite the terminal.
+    """
+    text = str(result.get("stderr_tail") or "").strip() or str(result.get("stdout_tail") or "")
+    lines = [
+        clean(line.strip(), _FAILURE_LINE_CHARS)
+        for line in text.replace("\r", "\n").splitlines()
+        if line.strip()
+    ][-_FAILURE_LINES:]
+    while lines and sum(len(line) for line in lines) > _FAILURE_TOTAL_CHARS:
+        lines.pop(0)
+    return lines
+
+
+def _print_failure(result: Dict[str, Any]) -> None:
+    """Print why one subprocess failed: its exit code, the tail of its output, a hint."""
+    argv = result.get("argv") or []
+    binary = clean(Path(str(argv[0])).name, 40) if argv else "subprocess"
+    cprint(f"[schedule-sync] ✘ {binary} exit {result.get('exit_code')}:", markup=False)
+    for line in _failure_lines(result):
+        cprint(f"[schedule-sync]   {line}", markup=False)
+    hint = result.get("hint")
+    if hint:
+        cprint(f"[schedule-sync]   hint: {clean(hint, 300)}", markup=False)
 
 
 def _pool_commands(dags_dir: Path) -> List[str]:
@@ -1937,8 +2220,14 @@ def _outcome_line(
     check_only: bool,
     *,
     planned: bool = False,
+    failed_exit: Optional[int] = None,
 ) -> str:
     """The stage's last line: the push, and the Airflow check when one ran."""
+    failed_with = (
+        f" (exit {failed_exit}; see the lines above)"
+        if failed_exit is not None
+        else " (see the lines above)"
+    )
     result = (airflow_report or {}).get("result")
     if overall_exit == 0 and planned:
         what = "nothing pushed" if check_only else f"{scheduler} sync planned"
@@ -1962,7 +2251,7 @@ def _outcome_line(
             else f"{scheduler} sync pushed, but the Airflow check failed"
         )
         return f"[schedule-sync] ✘ {what} (see above; the report's airflow_check block names each file)"
-    return f"[schedule-sync] ✘ {scheduler} sync failed (see logs for argv + stderr tail)"
+    return f"[schedule-sync] ✘ {scheduler} sync failed{failed_with}"
 
 
 def _airflow_flags_given(args: argparse.Namespace) -> bool:

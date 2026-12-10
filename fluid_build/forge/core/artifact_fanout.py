@@ -630,6 +630,7 @@ def _emit_schedule(
     env: Optional[str] = None,
     dag_contract_path: Optional[str] = None,
     warn_no_env: bool = False,
+    task_runner: Optional[Any] = None,
 ) -> List[Path]:
     """DAG/flow emission via ``generate schedule`` into ``<out>/schedule/<product-id>[__<env>]/``.
 
@@ -641,6 +642,8 @@ def _emit_schedule(
     contract (:func:`_load_schedule_contract`), when the caller has it.
     ``warn_no_env`` asks for a warning when ``fluid apply`` DAGs are rendered
     with no ``--env`` although the input may have been meant for one.
+    ``task_runner`` makes each ``fluid apply`` task a container or a pod
+    (``--task-kind``); a schedule that is not made of those DAGs refuses it.
     """
     from fluid_build.cli import generate_schedule
     from fluid_build.schedulers.airflow import fluid_apply
@@ -656,6 +659,13 @@ def _emit_schedule(
         raise FanoutError(f"cannot scope schedule artifacts: {exc}", key="schedule") from exc
 
     apply_dags = fluid_apply.uses_fluid_apply_dags(contract, engine=_orchestration_engine(contract))
+    if task_runner is not None and not apply_dags:
+        raise FanoutError(
+            f"--task-kind {task_runner.kind} sets how the Airflow fluid apply DAGs run their "
+            "builds, and this contract's schedule is not made of them (it names another "
+            "scheduler or declares orchestration.tasks): drop the --task-* flags",
+            key="schedule",
+        )
     if apply_dags and warn_no_env and env is None:
         logger.warning(
             "generate_artifacts_schedule_env_defaulted",
@@ -694,6 +704,7 @@ def _emit_schedule(
         env=overlay_env,
         dag_env=env,
         dag_contract_path=dag_contract_path,
+        task_runner=task_runner,
         scheduler=None,
         output=str(scope_dir),
         overwrite=True,
@@ -1194,6 +1205,8 @@ class _Inputs:
     contract_path: Optional[str]
     #: ``--allow-scaffold-on-change-request``: custom-scaffold runs on a change-request build.
     allow_scaffold_on_change_request: bool = False
+    #: The ``--task-*`` flags as a ``TaskRunner``: the schedule DAGs' tasks run in an image.
+    task_runner: Optional[Any] = None
 
 
 def _clear_outputs(out_dir: Path) -> None:
@@ -1226,6 +1239,7 @@ def _emit_key(key: str, subdir: Path, run: _Inputs, logger: logging.Logger) -> L
             overlay_env=run.overlay_env,
             env=run.env,
             dag_contract_path=run.dag_contract_path,
+            task_runner=run.task_runner,
             # A bundle does not say whether stage 1 used an overlay.
             warn_no_env=_is_tgz_input(run.source) or _declares_overlays(run.source),
         )
@@ -1264,6 +1278,7 @@ def run_fanout(
     contract_path: Optional[str] = None,
     source_path: Optional[Path] = None,
     allow_scaffold_on_change_request: bool = False,
+    task_runner: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Top-level orchestrator called from the ``generate-artifacts`` CLI.
 
@@ -1338,6 +1353,12 @@ def run_fanout(
         reference_only = _contract_is_reference_only(resolved_contract)
         emits = parse_emit_set(emit_raw, reference_only=reference_only, logger=logger)
 
+        if task_runner is not None and "schedule" not in emits:
+            raise FanoutError(
+                f"--task-kind {task_runner.kind} shapes the schedule DAGs, and --emit does not "
+                "include schedule: add schedule to --emit, or drop the --task-* flags",
+                key="schedule",
+            )
         schedule_contract: Optional[Dict[str, Any]] = None
         schedule_skip: Optional[str] = None
         if "schedule" in emits:
@@ -1349,6 +1370,13 @@ def run_fanout(
                 _load_contract(resolved_contract)
         if "schedule" in emits and schedule_skip is not None:
             logger.info(schedule_skip, extra={"hint": _SCHEDULE_SKIP_HINTS[schedule_skip]})
+            if task_runner is not None:
+                raise FanoutError(
+                    f"--task-kind {task_runner.kind} shapes the schedule DAGs, and none is "
+                    f"written for this contract ({_SCHEDULE_SKIP_HINTS[schedule_skip]}): drop "
+                    "the --task-* flags",
+                    key="schedule",
+                )
             emits = [k for k in emits if k != "schedule"]
 
         from fluid_build.forge.core import custom_scaffold_artifacts
@@ -1372,6 +1400,7 @@ def run_fanout(
             source_path=source_path,
             contract_path=contract_path,
             allow_scaffold_on_change_request=allow_scaffold_on_change_request,
+            task_runner=task_runner,
         )
         written: List[Path] = []
         for key in emits:
