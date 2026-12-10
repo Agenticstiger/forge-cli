@@ -50,12 +50,12 @@ class TestTheSettingIsMadeByVersion:
     def test_2x_turns_the_deprecated_parameters_off_and_nothing_else(self) -> None:
         con = _Con()
         _turn_off_s3_url_parameters(con, _Module("2.0.1"))
-        assert con.statements == ["SET s3_enable_deprecated_url_parameters = false"]
+        assert con.statements == ["SET GLOBAL s3_enable_deprecated_url_parameters = false"]
 
     def test_1_5_turns_compatibility_mode_on_and_never_tries_the_2x_setting(self) -> None:
         con = _Con()
         _turn_off_s3_url_parameters(con, _Module("1.5.6"))
-        assert con.statements == ["SET s3_url_compatibility_mode = true"]
+        assert con.statements == ["SET GLOBAL s3_url_compatibility_mode = true"]
 
 
 def _connect_httpfs(endpoint: str) -> Any:
@@ -180,6 +180,41 @@ class TestAGlobIsRefusedOnDuckDB15:
         policy.refuse_s3_glob(url)
         allow = DuckDBAllowlist.none().with_remote("s3://garden/")
         confine_sql_paths(f"SELECT * FROM read_csv('{url}')", allow)
+
+
+@pytest.mark.usefixtures("without_globs")
+class TestWhereAGlobIsRefused:
+    def test_a_pattern_in_a_string_is_text_when_no_remote_prefix_is_granted(self) -> None:
+        sql = "SELECT regexp_matches(uri, 's3://[a-z0-9-]+/.+') FROM t"
+        confine_sql_paths(sql, DuckDBAllowlist.none())
+        with pytest.raises(policy.ObjectStoreNotAllowedError):
+            confine_sql_paths(sql, DuckDBAllowlist.none().with_remote("s3://garden/"))
+
+    def test_a_query_string_is_refused_with_or_without_a_remote_prefix(self) -> None:
+        with pytest.raises(policy.ObjectStoreNotAllowedError):
+            confine_sql_paths("SELECT 's3://garden/k?versionId=3'", DuckDBAllowlist.none())
+
+    def test_a_declared_input_with_a_glob_is_refused_by_the_local_provider(self) -> None:
+        from fluid_build.providers.local.local import _s3_bucket_regions
+
+        with pytest.raises(policy.ObjectStoreNotAllowedError):
+            _s3_bucket_regions([{"path": "s3://garden/beds/*.parquet"}])
+        assert _s3_bucket_regions([{"path": "s3://garden/beds/a.parquet"}]) == {"garden": None}
+
+    def test_discovery_refuses_a_remote_glob_before_it_connects(self) -> None:
+        from fluid_build.cli.discover import filesystem
+
+        with pytest.raises(policy.ObjectStoreNotAllowedError):
+            filesystem._columns_for("s3://garden/beds/*.csv", "csv")
+
+
+class TestACursorReadsTheSameSetting:
+    def test_a_cursor_of_a_connection_with_httpfs_keeps_the_setting(self) -> None:
+        con = _connect(extensions=["httpfs"])
+        name = "s3_enable_deprecated_url_parameters" if IS_2X else "s3_url_compatibility_mode"
+        want = False if IS_2X else True
+        assert con.execute(f"SELECT current_setting('{name}')").fetchone()[0] is want
+        assert con.cursor().execute(f"SELECT current_setting('{name}')").fetchone()[0] is want
 
 
 class TestAGlobIsLeftAloneOnDuckDB2:

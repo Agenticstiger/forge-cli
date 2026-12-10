@@ -234,7 +234,7 @@ from typing import (
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.util.location_scheme import lower_scheme
 
-from ._duckdb_compat import storage_compat_config
+from ._duckdb_compat import first_row, storage_compat_config
 from ._sql_safety import (
     DUCKDB_LOG_RELATIONS,
     DUCKDB_REFUSED_FUNCTIONS,
@@ -928,7 +928,7 @@ def _sql_path_candidate(literal: str) -> str:
     return path
 
 
-def _refuse_object_store_url_parameters(sql: str) -> None:
+def _refuse_object_store_url_parameters(sql: str, *, globs: bool = True) -> None:
     """Refuse an object-store URL in ``sql`` that carries a query string or a fragment.
 
     DuckDB reads ``?s3_endpoint=...`` on such a URL as a setting of that one request, so the
@@ -945,7 +945,8 @@ def _refuse_object_store_url_parameters(sql: str) -> None:
     )
 
     for literal in _sql_literals(sql):
-        refuse_s3_glob(literal)
+        if globs:
+            refuse_s3_glob(literal)
         if ("?" in literal or "#" in literal) and is_object_store_url(literal):
             raise ObjectStoreNotAllowedError(
                 what=f"the SQL names the object-store URL {shown_location(literal)!r} with a query",
@@ -975,7 +976,9 @@ def confine_sql_paths(
     whether or not the link's target exists. The strings read are the single-quoted
     (``E'...'`` included), dollar-quoted and double-quoted literals of ``sql``.
     """
-    _refuse_object_store_url_parameters(sql)
+    # A glob in an S3 URL is only a problem when the SQL may read a remote prefix: with none
+    # granted, DuckDB refuses any object-store read, and a pattern in a string stays text.
+    _refuse_object_store_url_parameters(sql, globs=bool(allow.remote_prefixes))
     if not allow.dirs or not sql:
         return
     cwd = os.fspath(base) if base is not None else os.getcwd()
@@ -2623,13 +2626,13 @@ def _turn_off_s3_url_parameters(con: Any, duckdb: Any) -> None:
 
     DuckDB 2.x has a setting that switches the ``?s3_endpoint=...`` form off; 1.5.x has none,
     and its ``s3_url_compatibility_mode`` reads ``?``, ``#``, ``*``, ``[..]`` and ``{a,b}`` as
-    part of the key. Set before the lock, so no SQL can set it back; called only once httpfs is
-    loaded.
+    part of the key. Set before the lock, so no SQL can set it back, and globally, so a cursor of
+    the connection reads the same; called only once httpfs is loaded.
     """
     if duckdb_version(duckdb) >= (2, 0, 0):
-        con.execute("SET s3_enable_deprecated_url_parameters = false")
+        con.execute("SET GLOBAL s3_enable_deprecated_url_parameters = false")
     else:
-        con.execute("SET s3_url_compatibility_mode = true")
+        con.execute("SET GLOBAL s3_url_compatibility_mode = true")
 
 
 def _confine_connection(
@@ -2669,9 +2672,11 @@ def _confine_connection(
         before_lock(con)
     # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
     # it is not installed, install) the extension on a connection that never reads a URL.
-    if con.execute(
-        "SELECT 1 FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND loaded"
-    ).fetchone():
+    if first_row(
+        con.execute(
+            "SELECT 1 FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND loaded LIMIT 1"
+        )
+    ):
         _turn_off_s3_url_parameters(con, duckdb)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")

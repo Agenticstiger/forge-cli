@@ -219,6 +219,9 @@ def _s3_bucket_regions(specs: Iterable[Any]) -> Dict[str, Optional[str]]:
         raw = spec.get("path") if isinstance(spec, dict) else spec
         if not isinstance(raw, str) or not _is_s3_uri(raw):
             continue
+        from fluid_build.providers._object_store_policy import refuse_s3_glob
+
+        refuse_s3_glob(raw)
         bucket = raw.split("://", 1)[1].split("/", 1)[0]
         region = spec.get("region") if isinstance(spec, dict) else None
         if bucket and not buckets.get(bucket):
