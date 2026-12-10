@@ -258,8 +258,9 @@ def _warn_ignored_protected_keys(ignored: Dict[str, Path], already_set: FrozenSe
     one = len(new) == 1
     logger.warning(
         "Ignored %s from project dotenv files: %s. A project file may hold credentials, "
-        "but not settings that widen a sandbox, change authentication or trust, or "
-        "change where data and credentials are sent. If you meant to set %s, export "
+        "but not settings that widen a sandbox, change authentication or trust, "
+        "change where data and credentials are sent, or choose the salt or key of a masking or "
+        "distortion rule. If you meant to set %s, export "
         "%s in your shell or CI environment instead.",
         "1 setting" if one else f"{len(new)} settings",
         listed,

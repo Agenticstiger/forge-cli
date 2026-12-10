@@ -1183,6 +1183,15 @@ def _is_secret_holding_key(key: Any) -> bool:
     return _NON_ALNUM_RE.sub("", str(key).lower()) not in _AMBIGUOUS_KEY_NAMES
 
 
+#: Variables the operator keeps for a masking or distortion rule: its salt, key or secret
+#: (``FLUID_PII_MEMBERS_KEY``, ``FLUID_DISTORTION_GYM``). A name in these namespaces is the
+#: operator's whatever its last word is, so a contract's ``{{ env.NAME }}`` never renders one into a
+#: file, state or catalog: ``is_sensitive_key_name`` says yes, and the template resolver leaves it
+#: as written. Not part of ``_is_sensitive_key``: a mapping key under these names is not a value the
+#: log layer must blank.
+_OPERATOR_SECRET_PREFIXES = ("fluid_pii_", "fluid_distortion_")
+
+
 def _is_sensitive_key(key: Any) -> bool:
     if not isinstance(key, str):
         return False
@@ -1203,7 +1212,9 @@ def is_sensitive_key_name(name: str) -> bool:
     ``cli/_common.py``) stay in lock-step with the redactor's view of what
     counts as sensitive.
     """
-    return _is_sensitive_key(name)
+    return _is_sensitive_key(name) or str(name).lower().replace("-", "_").startswith(
+        _OPERATOR_SECRET_PREFIXES
+    )
 
 
 def redact_value(value: Any) -> Any:
