@@ -411,6 +411,61 @@ def _s3_backend_args(workdir: str, *, env: Mapping[str, str], force_copy: bool =
     )
 
 
+def _run_init(args: List[str], workdir: str, env: Mapping[str, str]) -> TofuResult:
+    """``tofu init`` with ``args``. A data directory that cannot be used fails the init with the
+    reason; a changed-backend refusal says which folder still holds the old record (a wiped
+    workspace does not clear it)."""
+    try:
+        # What an older release recorded in the workdir (the backend, the workspace) comes along
+        # once, before anything reads it; a directory that cannot be used fails here too.
+        data_dir.import_old_record(workdir, env)
+        result = _run(args, workdir=workdir, env=env, command="init")
+    except data_dir.DataDirError as exc:
+        return TofuResult(command="init", returncode=2, stdout="", stderr=str(exc), events=[])
+    if result.ok or "Backend configuration changed" not in (result.stderr or result.stdout or ""):
+        return result
+    hint = data_dir.reset_hint(workdir, env)
+    if not hint:
+        return result
+    return TofuResult(
+        command=result.command,
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=f"{result.stderr}\n{hint}",
+        events=result.events,
+    )
+
+
+def _after_good_init(workdir: str, env: Mapping[str, str], s3: _S3Init) -> None:
+    """What follows an ``init`` that worked: the older release's ``.terraform`` is removed from
+    forge's own workdir, and an S3 workdir records where its state was initialised."""
+    if data_dir.remove_old_data_dir(workdir, env):
+        logger.info(
+            json.dumps(
+                {
+                    "event": "tofu_old_data_dir_removed",
+                    "message": "An older release kept OpenTofu's data in this workdir's "
+                    ".terraform folder. forge now keeps it outside the project, so the old "
+                    "folder (and any provider links in it) was removed.",
+                    "workdir": str(workdir),
+                }
+            )
+        )
+    if not s3.s3 or not write_fingerprint(workdir, s3.endpoint, s3.bucket, s3.key) or s3.recorded:
+        return
+    logger.info(
+        json.dumps(
+            {
+                "event": "s3_endpoint_recorded",
+                "message": "This workdir now records where its S3 state is initialised "
+                "(s3-endpoint.json: the endpoint, when one is set, the bucket and the "
+                "key; no credential). A later run with another endpoint under the same "
+                "bucket and key is refused.",
+            }
+        )
+    )
+
+
 def tofu_init(
     workdir: str,
     *,
@@ -433,9 +488,6 @@ def tofu_init(
     (opentofu.org/docs/cli/commands/init), so nothing is downloaded.
     """
     args = ["init", "-input=false", "-no-color"]
-    # What an older release recorded in the workdir (the backend, the workspace) comes along once,
-    # before anything reads it.
-    data_dir.import_old_record(workdir, env)
     s3 = _S3Init([])
     if not backend:
         args.append("-backend=false")
@@ -451,45 +503,9 @@ def tofu_init(
         args.append("-force-copy")
     if plugin_dir:
         args.append(f"-plugin-dir={plugin_dir}")
-    try:
-        result = _run(args, workdir=workdir, env=env, command="init")
-    except data_dir.DataDirError as exc:
-        return TofuResult(command="init", returncode=2, stdout="", stderr=str(exc), events=[])
-    if not result.ok and "Backend configuration changed" in (result.stderr or result.stdout or ""):
-        hint = data_dir.reset_hint(workdir, env)
-        if hint:
-            result = TofuResult(
-                command=result.command,
-                returncode=result.returncode,
-                stdout=result.stdout,
-                stderr=f"{result.stderr}\n{hint}",
-                events=result.events,
-            )
-    if result.ok and data_dir.remove_old_data_dir(workdir, env):
-        logger.info(
-            json.dumps(
-                {
-                    "event": "tofu_old_data_dir_removed",
-                    "message": "An older release kept OpenTofu's data in this workdir's "
-                    ".terraform folder. forge now keeps it outside the project, so the old "
-                    "folder (and any provider links in it) was removed.",
-                    "workdir": str(workdir),
-                }
-            )
-        )
-    if s3.s3 and result.ok and write_fingerprint(workdir, s3.endpoint, s3.bucket, s3.key):
-        if not s3.recorded:
-            logger.info(
-                json.dumps(
-                    {
-                        "event": "s3_endpoint_recorded",
-                        "message": "This workdir now records where its S3 state is initialised "
-                        "(s3-endpoint.json: the endpoint, when one is set, the bucket and the "
-                        "key; no credential). A later run with another endpoint under the same "
-                        "bucket and key is refused.",
-                    }
-                )
-            )
+    result = _run_init(args, workdir, env)
+    if result.ok:
+        _after_good_init(workdir, env, s3)
     return result
 
 

@@ -315,11 +315,11 @@ def remove_old_data_dir(workdir: PathLike, env: Mapping[str, str]) -> bool:
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    if (
-        read_record_text(old / RECORD_NAME) is not None
-        and not (data_dir_for(workdir, env) / RECORD_NAME).is_file()
-    ):
-        return False
+    chosen = data_dir_for(workdir, env)
+    # Everything the old folder holds that the new one keeps must be there first.
+    for name in (RECORD_NAME, *_COMPANIONS):
+        if read_record_text(old / name) is not None and not (chosen / name).is_file():
+            return False
     try:
         shutil.rmtree(old)
     except OSError:

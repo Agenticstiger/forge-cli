@@ -488,6 +488,21 @@ class TestTheOldFolderIsRemoved:
         self._init(monkeypatch, mine)
         assert old.is_dir()
 
+    def test_an_old_record_and_an_unusable_directory_fail_the_init_without_a_traceback(
+        self, cache_root, workdir, monkeypatch
+    ):
+        self._old(workdir)
+        _record(workdir / ".terraform", S3)
+        chosen = data_dir.data_dir_for(workdir, {})
+        chosen.parent.mkdir(parents=True)
+        chosen.parent.chmod(0o777)
+        try:
+            result = self._init(monkeypatch, workdir)
+        finally:
+            chosen.parent.chmod(0o700)
+        assert not result.ok and "writable" in result.stderr
+        assert (workdir / ".terraform").is_dir()
+
     def test_a_failed_init_removes_nothing(self, cache_root, workdir, monkeypatch):
         old = self._old(workdir)
         self._init(monkeypatch, workdir, ok=False)
