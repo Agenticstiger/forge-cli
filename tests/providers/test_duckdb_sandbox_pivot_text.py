@@ -34,6 +34,15 @@ LEGIT = [
     .replace("ON k", 'ON "k' + ZW + '"')
     .format(v="'a'"),
     "CREATE TABLE p AS " + BASE.format(v="'São" + NB + "Paulo'"),
+    # a comment after a token (DuckDB 1.5 folds it into the span of the token before it)
+    "PIVOT (SELECT * FROM (VALUES ('a',1),('b',2)) t(k,v)) /* n" + NB + "x */ ON k USING sum(v)",
+    "PIVOT (SELECT * FROM (VALUES ('a',1),('b',2)) t(k,v)) /* n" + ZW + "x */ ON k USING sum(v)",
+    BASE.format(v="'a'") + " -- note" + NB + "x",
+    "PIVOT (SELECT * FROM (VALUES ('a',1),('b',2)) t(k,v)) -- n" + NB + "x\nON k USING sum(v)",
+    "CREATE TABLE p AS PIVOT (SELECT * FROM (VALUES ('a',1),('b',2)) t(k,v) /* "
+    + NB
+    + " */) ON k USING sum(v)",
+    "/* n" + NB + "x */ " + BASE.format(v="'a'"),
 ]
 
 BYPASS = [

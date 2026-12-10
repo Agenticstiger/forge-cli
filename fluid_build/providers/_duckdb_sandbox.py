@@ -1364,8 +1364,10 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             )
         texts.append(sql)
     elif space_like:
-        # Every statement has its text: each must read back as itself (when one has none, the
-        # texts of the others are slices of what DuckDB rewrote and the raw input is read).
+        # Every statement has its text: each must read back as itself. (When one has none, the
+        # texts of the others are SQL that DuckDB generated for a rewrite on 1.5.x, not the
+        # input, and not a fixed point; the engine parses the whole input once there, and the
+        # raw input is read.)
         for text in texts:
             _refuse_unstable_text(con, text)
     # What the parser read of each statement: a Unicode space or an invisible format character
@@ -1434,6 +1436,12 @@ def _space_like_outside_inert_text(sql: str) -> bool:
         text = data[offset:end].decode("utf-8", errors="replace")
         if name in ("comment", "string_const") or text.lstrip()[:1] in ('"', "`"):
             continue
+        # DuckDB 1.5 has no comment tokens: a comment is part of the span of the token before it.
+        # No operator or word contains a comment mark (the tokenizer ends it there), so what
+        # follows the first one in a span is comment text and white space.
+        cut = re.search(r"--|/\*", text)
+        if cut:
+            text = text[: cut.start()]
         if any(_is_space_like(ch) for ch in text):
             return True
     return False

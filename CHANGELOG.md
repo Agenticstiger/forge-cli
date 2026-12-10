@@ -334,6 +334,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A container or pod task of `fluid generate schedule` receives only the variable names passed with
   `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
   task.
+- Contract SQL for the local engine that holds a Unicode space or an invisible format character
+  (a no-break space, a zero-width space, a byte order mark) used as white space is refused when
+  DuckDB reads the statement differently the second time (a quote in a block comment, or an E
+  string with an escaped quote, before it), and, on DuckDB 1.5, in a PIVOT without an IN list.
+  In a string, a quoted name or a comment these characters are fine.
 - SQL in a build, and the MCP output port's free-form query and its driver guard, can no longer
   read the settings of a DuckDB connection (`current_setting`, `duckdb_settings()`, `pg_settings`,
   `SHOW`, `load_aws_credentials()`). The object store keys and the proxy a connection takes from
