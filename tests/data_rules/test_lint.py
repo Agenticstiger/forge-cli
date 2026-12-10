@@ -759,6 +759,12 @@ def test_the_date_of_a_local_zone_timestamp_is_noted_with_the_fix():
     assert "timestamp_ntz" in finding.fix and "UTC" in finding.fix
 
 
+@pytest.mark.parametrize("declared", ["timestamp(3)", "Timestamp", "timestamp without time zone"])
+def test_the_zone_note_reads_a_declaration_by_its_base_type(declared):
+    contract = _date_of_on("databricks", declared)
+    assert _pick(_lint(contract), "session time zone", "note")
+
+
 def test_the_note_is_given_once_per_column_however_often_the_date_is_taken():
     contract = _date_of_on("databricks")
     _invariant(contract, "invoices", "due_after_issue")[

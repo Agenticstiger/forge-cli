@@ -84,6 +84,11 @@ _FIXES = {
 #: date of a timestamp in the session's zone (``util/type_table.py``). BigQuery's TIMESTAMP is
 #: read in UTC unless a session sets another zone, so it is not listed.
 _SESSION_ZONE_DIALECTS = frozenset({"databricks"})
+#: The timestamp-without-zone types FLUID SQL/1 reads (``DATE(x)`` takes them) that the Databricks
+#: writer declares as TIMESTAMP; ``datetime`` and ``timestamp_ntz`` become TIMESTAMP_NTZ, which has
+#: no zone. Held here, not read from ``util/type_table.py``, so that table's BigQuery path (the IaC
+#: emitter) stays off the rules path; ``tests/data_rules/test_date_zone_types.py`` pins the two.
+_DATABRICKS_LOCAL_ZONE_TYPES = frozenset({"timestamp", "timestamp without time zone"})
 _GRAMMAR_FIX = (
     "write the rule in FLUID SQL/1 (RFC-data-rules.md section 2), or keep it in "
     "contract.quality[], where SQL outside the subset can go (the simulator reads FLUID SQL/1 only)"
@@ -375,8 +380,6 @@ class _Lint:
         dialect = platform_dialect(expose.raw)[0]
         if dialect not in _SESSION_ZONE_DIALECTS:
             return
-        from fluid_build.util import type_table  # light, and loaded only for these engines
-
         named: Set[str] = set()
         for node in n.walk(tree):
             if not isinstance(node, n.DateOf):
@@ -385,7 +388,10 @@ class _Lint:
                 column = expose.model.columns.get(part.name) if isinstance(part, n.Column) else None
                 if column is None or part.relationship is not None or part.name in named:
                     continue
-                if type_table.sql_type(column.declared, dialect) != "timestamp":
+                if (
+                    " ".join(str(column.declared).lower().split("(")[0].split())
+                    not in _DATABRICKS_LOCAL_ZONE_TYPES
+                ):
                     continue
                 named.add(part.name)
                 self.note(
