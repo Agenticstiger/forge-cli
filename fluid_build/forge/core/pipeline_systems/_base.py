@@ -41,7 +41,7 @@ PINNED_ACTIONS = {
     "actions/upload-artifact@v4": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",  # v4.6.2
     "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",  # v4.3.0
     "google/osv-scanner-action/osv-scanner-action@v2": "google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932",  # v2.7.1
-    "github/codeql-action/upload-sarif@v4": "github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934",  # v4.39.5
+    "github/codeql-action/upload-sarif@v4": "github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",  # v4.39.6
     "google-github-actions/auth@v3": "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093",  # v3.0.0
     "aws-actions/configure-aws-credentials@v6": "aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e",  # v6.3.2
     "anchore/sbom-action@v0": "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",  # v0.24.4

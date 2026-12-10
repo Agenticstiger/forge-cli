@@ -457,6 +457,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state and the registry subject instead.
 - The schema description of `properties.stream.deadLetter` says what managed Flink does with it (only `sink: topic`,
   for the rows that fail an error or critical column rule), where it said the key is refused there.
+- The generated GitHub Actions security add-on uploads with `github/codeql-action/upload-sarif`
+  v4.39.6 (it was v4.39.5), pinned to the commit the release tag points to.
 
 ### Security
 
