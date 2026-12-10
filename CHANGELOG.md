@@ -20,14 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment that runs the build (`FLUID_PII_MEMBERS_SALT` for `MEMBERS_SALT`). The name is not
   part of the derivation (only the secret's bytes), so the output stays the same. The contract
   digest changes, so a saved `plan.json` must be made again with `fluid plan`. Contracts on 0.7.6
-  and earlier are held to the same name rule by the build; their schemas are as published.
+  and earlier are held to the same name rule by the build, `fluid validate`, `fluid verify`'s
+  masking check, a local `fluid plan` and `fluid apply`, and `fluid mask`; their schemas are as
+  published. A contract's `{{ env.NAME }}` no longer renders a `FLUID_PII_*` or
+  `FLUID_DISTORTION_*` variable into a file, the apply state or a catalog (the placeholder stays
+  as written, with the existing warning). The run record names the variable, so it changes with a
+  rename; the landed values do not.
 - **Breaking: a project `.env` can no longer set a masking salt or key.** The `FLUID_PII_` prefix
   is protected like `FLUID_ACTOR_`: `fluid apply`, `fluid verify` and `fluid publish` skip
   `FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`, `FLUID_PII_ENCRYPTION_SECRET_KEY` and any
   `FLUID_PII_*` found in a project `.env`, with the existing one-time warning that names the file
   and says to export the variable. A key from the project's own file is known to whoever writes the
   project. Upgrade: set them in the shell or CI environment, or in the secrets file named by
-  `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too.
+  `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too. This includes the key of the
+  `tokenize_pii` preLand hook (`FLUID_PII_TOKENIZATION_KEY`): kept only in a project `.env`, it is
+  no longer loaded, the hook falls back to a random key for the run (its warning now says so), and
+  its tokens stop matching earlier runs until the key is exported.
 - An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
   text, which says what the strategy needs and not which condition failed, so a contract cannot
   learn from the message whether an unrelated variable is set.

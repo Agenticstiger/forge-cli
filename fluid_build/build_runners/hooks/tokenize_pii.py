@@ -76,7 +76,7 @@ def _resolve_default_key() -> bytes:
     # and there is no low-entropy secret to brute-force.
     LOG.warning(
         "tokenize_pii: %s not set; using an ephemeral random key. "
-        "Tokens will NOT be stable across runs — set this env var in the shell, CI or the "
+        "Tokens will NOT be stable across runs: set this env var in the shell, CI or the "
         "secrets file (a project .env cannot set it), or pass hmac_key=..., to make tokens "
         "stable for joins / dedup.",
         _TOKEN_KEY_ENV,
