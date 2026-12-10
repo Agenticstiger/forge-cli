@@ -268,7 +268,26 @@ def test_snowflake_lists_every_invariant_not_executed_naming_the_hold(
     assert checks["bed_is_tall"].severity == "warning"
 
 
-def test_a_provider_that_cannot_judge_lists_each_rule_by_id(tmp_path: Path) -> None:
+class _AwsWithNoInvariantCheck:
+    """An AWS validation provider with no way to judge invariants, for a run with no boto3."""
+
+    def __init__(self, config: Any) -> None:
+        self.config = config
+
+    def validate_connection(self) -> bool:
+        return True
+
+    def run_invariants(self, contract: Any) -> None:
+        return None
+
+
+def test_a_provider_that_cannot_judge_lists_each_rule_by_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.providers import aws_validation
+
+    monkeypatch.setattr(contract_validation, "AWS_VALIDATION_AVAILABLE", True)
+    monkeypatch.setattr(aws_validation, "AWSValidationProvider", _AwsWithNoInvariantCheck)
     contract = garden()
     for expose in contract["exposes"]:
         expose["binding"] = {"platform": "aws", "format": "glue_table", "location": {"path": "x"}}
