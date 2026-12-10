@@ -601,6 +601,34 @@ def _unpassed_quality_row(executed: List) -> tuple:
     )
 
 
+#: How many columns the Schema fields row names when types are accepted with a note.
+_NOTED_COLUMNS_SHOWN = 6
+
+
+def _noted_column(issue) -> str:
+    """The column a type issue is about, from its ``fields.<column>.type`` path."""
+    path = issue.path or ""
+    if path.startswith("fields.") and path.endswith(".type"):
+        return path[len("fields.") : -len(".type")]
+    return path
+
+
+def _schema_fields_detail(infos) -> str:
+    """The detail of a passing Schema fields row that has notes: the extra columns in the
+    table and, apart from them, the columns whose type was accepted with a note."""
+    extra = [i for i in infos if i.category == "extra_field"]
+    noted = [_noted_column(i) for i in infos if i.category == "type_mismatch"]
+    parts = []
+    if extra:
+        parts.append(f"{len(extra)} extra column(s) in the table")
+    if noted:
+        shown = ", ".join(noted[:_NOTED_COLUMNS_SHOWN])
+        if len(noted) > _NOTED_COLUMNS_SHOWN:
+            shown += f", and {len(noted) - _NOTED_COLUMNS_SHOWN} more"
+        parts.append(f"{len(noted)} type note(s): {shown}")
+    return f"All contract fields match ({'; '.join(parts)})" if parts else "All fields match"
+
+
 def _build_check_rows(report) -> List[tuple]:
     """Build ``(status, name, details)`` rows for the results table.
 
@@ -702,13 +730,7 @@ def _build_check_rows(report) -> List[tuple]:
     elif field_warns:
         rows.append((_WARN, "Schema fields", f"{len(field_warns)} warning(s)"))
     elif field_infos:
-        rows.append(
-            (
-                _PASS,
-                "Schema fields",
-                f"All contract fields match ({len(field_infos)} extra column(s) in the table)",
-            )
-        )
+        rows.append((_PASS, "Schema fields", _schema_fields_detail(field_infos)))
     else:
         rows.append((_PASS, "Schema fields", "All fields match"))
 
