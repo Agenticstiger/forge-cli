@@ -27,7 +27,11 @@ Errors, each failing ``fluid validate``:
 15. a ``sharedColumns`` entry naming a key column, a column missing on either
     end, or columns of different types;
 16. a ``sharedAttribute`` group with no owner, two candidates, two paths, one
-    expose twice, or mixed types.
+    expose twice, or mixed types;
+17. a dq rule of ``type: condition`` (``RFC-data-rules.md`` section 1.7) with a ``check``,
+    ``when`` or ``filter`` outside FLUID SQL/1 or reading a name that is not a column of the
+    expose (or a summary, in ``check``), a share outside 0 to 1 or ``!=``, or a ``group`` whose
+    ``by``, ``orderBy`` or summaries do not fit (reported under ``contract_dq_condition``).
 
 And notes, never failing: same-named columns on the two ends of a relationship
 that nothing relates; a ``/`` or float arithmetic (exact here, approximate in
@@ -50,8 +54,10 @@ from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
 from fluid_build.fluid_sql._types import NUMBER, ORDERABLE, STRING, decimal_hint
 from fluid_build.forge_datamodel.semantics_builder import nfc
+from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
+from . import _condition as cond
 from . import _masks
 from ._model import Expose, Relationship, as_dict, as_list, build, by_id
 
@@ -117,6 +123,8 @@ class Finding:
     fix: str = ""
     #: Whether the printed text repeats ``fix``: a refused text's message already says it.
     show_fix: bool = True
+    #: The error-catalogue event ``fluid validate`` reports the finding under.
+    event: str = "contract_data_rules"
 
     @property
     def text(self) -> str:
@@ -218,11 +226,14 @@ class _Lint:
         self.reach_cache: Dict[str, Set[str]] = {}
         #: Each shared attribute the lint accepts: its owner and every other member's route.
         self.routes: Dict[str, AttributeRoutes] = {}
+        #: The catalogue event the findings being made are reported under.
+        self.event = "contract_data_rules"
 
     def run(self) -> List[Finding]:
         self.ids()
         for expose in self.exposes:
             self.invariants(expose)
+            self.conditions(expose)
             self.columns(expose)
             self.relationships(expose)
         self.shared_attributes()
@@ -237,13 +248,13 @@ class _Lint:
     def error(
         self, label: str, path: Tuple[Any, ...], message: str, fix: str = "", show_fix: bool = True
     ) -> None:
-        self.findings.append(Finding("error", label, path, message, fix, show_fix))
+        self.findings.append(Finding("error", label, path, message, fix, show_fix, self.event))
 
     def warning(self, label: str, path: Tuple[Any, ...], message: str, fix: str = "") -> None:
-        self.findings.append(Finding("warning", label, path, message, fix))
+        self.findings.append(Finding("warning", label, path, message, fix, True, self.event))
 
     def note(self, label: str, path: Tuple[Any, ...], message: str, fix: str = "") -> None:
-        self.findings.append(Finding("note", label, path, message, fix))
+        self.findings.append(Finding("note", label, path, message, fix, True, self.event))
 
     def node(self, expose: Expose, relationship: Optional[str], column: str) -> Optional[Node]:
         if relationship is None:
@@ -276,7 +287,7 @@ class _Lint:
                     f"the id {rule_id!r} is also {other[0]}'s: ids are unique within the "
                     "contract, across exposes, dq.rules and contract.quality, because reports, "
                     "tests and ODCS rules are keyed by them",
-                    "give the invariant an id of its own",
+                    "give the rule an id of its own",
                 )
 
     def rule_ids(self) -> Dict[str, List[Tuple[str, Tuple[Any, ...], bool]]]:
@@ -286,10 +297,15 @@ class _Lint:
         groups: DefaultDict[str, List[Tuple[str, Tuple[Any, ...], bool]]] = defaultdict(list)
         for expose in self.exposes:
             contract = expose.contract
-            for rule in as_list(as_dict(contract.get("dq")).get("rules")):
+            for position, rule in enumerate(as_list(as_dict(contract.get("dq")).get("rules"))):
                 if isinstance(as_dict(rule).get("id"), str):
                     label = f"{expose.label}.contract.dq.rules[{rule['id']}]"
-                    groups[rule["id"]].append((label, (), False))
+                    if cond.is_condition(rule):
+                        # A condition is judged and keyed like an invariant: its clash is its own.
+                        at = ("exposes", expose.index, "contract", "dq", "rules", position, "id")
+                        groups[rule["id"]].append((label, at, True))
+                    else:
+                        groups[rule["id"]].append((label, (), False))
             for rule in as_list(contract.get("quality")):
                 if isinstance(as_dict(rule).get("rule"), str):
                     label = f"{expose.label}.contract.quality[{rule['rule']}]"
@@ -332,6 +348,368 @@ class _Lint:
             else:
                 self.dependency(expose, inv, label, path, inv_id or label)
             self.band(inv, label, path)
+
+    # -- dq rules of type condition (RFC-data-rules.md 1.7) ---------------------------
+
+    def conditions(self, expose: Expose) -> None:
+        """The dq rules of ``type: condition`` of an expose: the share, the group and the texts."""
+        rules = as_list(as_dict(expose.contract.get("dq")).get("rules"))
+        self.event = "contract_dq_condition"
+        try:
+            for j, rule in enumerate(rules):
+                if cond.is_condition(rule):
+                    self.condition(expose, j, rule)
+        finally:
+            self.event = "contract_data_rules"
+
+    def condition(self, expose: Expose, j: int, rule: Mapping[str, Any]) -> None:
+        raw_id = rule.get("id")
+        rule_id = raw_id if isinstance(raw_id, str) and cond.RULE_ID.match(raw_id) else ""
+        label = f"{expose.label}.contract.dq.rules[{rule_id or j}]"
+        path: Tuple[Any, ...] = ("exposes", expose.index, "contract", "dq", "rules", j)
+        if isinstance(raw_id, str) and not rule_id:
+            self.error(
+                f"{label}.id",
+                path + ("id",),
+                f"{cond.shown(raw_id)} is not a condition id: a letter, then letters, digits or "
+                f"underscores, at most {cond.MAX_ID} characters, because reports, tests and ODCS rules are keyed by it",
+                "give the condition an id such as bookings_do_not_overlap",
+            )
+        self.condition_share(rule, label, path)
+        group = rule.get("group")
+        grouped = "group" in rule
+        model = expose.model
+        if grouped:
+            model = self.condition_group(expose, group, label, path)
+        if "when" in rule:
+            checked = self.text(
+                expose, expose.model, rule["when"], fs.PREDICATE, label, path, "when"
+            )
+            if grouped:
+                self.no_links(checked, label, path, "when")
+        if "check" in rule:
+            checked = self.text(expose, model, rule["check"], fs.PREDICATE, label, path, "check")
+            if grouped:
+                self.no_links(checked, label, path, "check")
+            else:
+                self.note_related(expose, checked)
+
+    def condition_share(self, rule: Mapping[str, Any], label: str, path: Tuple[Any, ...]) -> None:
+        if "operator" in rule:
+            operator = rule["operator"]
+            if operator == "!=":
+                self.error(
+                    f"{label}.operator",
+                    path + ("operator",),
+                    "!= is not a share operator of a condition: no band says 'differs from'",
+                    "use one of >=, >, <=, <, == (to forbid a share, bound the satisfying share "
+                    "from above with <= or <)",
+                )
+            elif operator not in cond.OPERATORS:
+                self.error(
+                    f"{label}.operator",
+                    path + ("operator",),
+                    f"{cond.shown(operator)} is not a share operator of a condition: "
+                    f"{', '.join(cond.OPERATORS)}",
+                )
+        if "threshold" not in rule:
+            return
+        threshold = rule["threshold"]
+        if not _is_number(threshold):
+            return  # the schema reports it
+        where, at = f"{label}.threshold", path + ("threshold",)
+        percent = cond.violating_percent(threshold)
+        if percent is None:
+            self.error(
+                where,
+                at,
+                f"{threshold!r} is not a share from 0 to 1: the share of covered rows that "
+                "satisfy the check",
+                "write 1.0 for every covered row, 0.995 for 99.5 percent of them",
+            )
+        elif _significant_digits(threshold) > 15 or cond.band_digits(percent) > 15:
+            self.error(
+                where,
+                at,
+                f"{threshold!r} has more than 15 significant digits, in itself or in the "
+                f"percentage of violating rows it allows ({format(percent.normalize(), 'f')}), "
+                "so its text would not survive a round trip through a double",
+                "write a threshold of at most 15 significant digits",
+            )
+
+    def no_links(
+        self, checked: Optional[fs.Checked], label: str, path: Tuple[Any, ...], key: str
+    ) -> None:
+        """Refuse a path through a relationship in a text of a group rule."""
+        if checked is None or not any(relationship for relationship, _ in checked.reads):
+            return
+        self.error(
+            f"{label}.{key}",
+            path + (key,),
+            "reads a column through a relationship: a rule with a group reads the columns of "
+            "its own expose, and its summaries, only",
+            "read the column in an expose of its own, or copy it with sharedColumns",
+        )
+
+    def condition_group(
+        self, expose: Expose, group: Any, label: str, path: Tuple[Any, ...]
+    ) -> fs.Model:
+        """Check a condition's ``group``; the expose's model with its well-formed summaries as
+        extra typed columns, which is what ``check`` is read against."""
+        gpath, glabel = path + ("group",), f"{label}.group"
+        if not isinstance(group, Mapping):
+            return expose.model  # the schema reports it
+        self.group_columns(expose, group, "by", cond.MAX_BY, glabel, gpath, ordered=False)
+        self.group_columns(expose, group, "orderBy", cond.MAX_ORDER_BY, glabel, gpath, ordered=True)
+        if not group.get("by"):
+            self.error(
+                f"{glabel}.by",
+                gpath + ("by",),
+                "names no column to group by",
+                "name 1 to 6 columns: the rows that agree on all of them are one group",
+            )
+        self.group_summaries(expose, group, bool(group.get("orderBy")), glabel, gpath)
+        return cond.with_summaries(expose.model, group)[0]
+
+    def group_columns(
+        self,
+        expose: Expose,
+        group: Mapping[str, Any],
+        key: str,
+        cap: int,
+        label: str,
+        path: Tuple[Any, ...],
+        ordered: bool,
+    ) -> List[str]:
+        names = group.get(key)
+        if not isinstance(names, list):
+            return []
+        where, at = f"{label}.{key}", path + (key,)
+        if len(names) > cap:
+            self.error(where, at, f"names {len(names)} columns: at most {cap}")
+        seen: Set[str] = set()
+        good: List[str] = []
+        for position, raw in enumerate(names):
+            if not isinstance(raw, str):
+                continue  # the schema reports it
+            name = nfc(raw)
+            here, point = f"{where}[{position}]", at + (position,)
+            column = expose.model.columns.get(name)
+            if name in seen:
+                self.error(here, point, f"{cond.shown(name)} is named twice")
+                continue
+            seen.add(name)
+            if column is None:
+                self.error(
+                    here,
+                    point,
+                    f"{cond.shown(name)} is not a column of {expose.label}"
+                    + _hint(name, expose.model.columns),
+                    "name a column of the expose, spelled as contract.schema[].name spells it",
+                )
+                continue
+            if column.type is None:
+                self.error(
+                    here,
+                    point,
+                    f"{cond.shown(name)} ({column.declared or 'no type'}) has no FLUID SQL/1 type: a "
+                    "group reads plain scalar columns only",
+                    "name a column of a number, string, boolean, date or timestamp type",
+                )
+                continue
+            if not self.plain_identifier(name, here, point):
+                continue
+            if ordered and column.type.is_float:
+                self.error(
+                    here,
+                    point,
+                    f"{cond.shown(name)} is a floating-point column: engines order NaN differently, so "
+                    "orderBy takes no inexact number",
+                    "order by a decimal, integer, date or timestamp column",
+                )
+                continue
+            if ordered and column.type.type.kind not in cond.ORDER_KINDS:
+                self.error(
+                    here,
+                    point,
+                    f"{cond.shown(name)} is a {column.type.type.kind}: orderBy takes a number, date or "
+                    "timestamp column, because the order of strings depends on each engine's "
+                    "collation",
+                    "order by a number, date or timestamp column",
+                )
+                continue
+            good.append(name)
+        return good
+
+    def plain_identifier(self, name: str, where: str, at: Tuple[Any, ...]) -> bool:
+        """Whether ``name`` is a plain SQL identifier (the grammar ``validate_ident`` reads): a
+        column a group names is quoted by the engine's own rules and is also this plain."""
+        try:
+            validate_ident(name)
+        except ValueError:
+            self.error(
+                where,
+                at,
+                f"{cond.shown(name)} is not a plain identifier (letters, digits and underscores, not "
+                "starting with a digit): a group names plain columns only",
+                "rename the column in the expose, or group by another column",
+            )
+            return False
+        return True
+
+    def group_summaries(
+        self,
+        expose: Expose,
+        group: Mapping[str, Any],
+        ordered: bool,
+        label: str,
+        path: Tuple[Any, ...],
+    ) -> None:
+        summaries = group.get("summaries")
+        where, at = f"{label}.summaries", path + ("summaries",)
+        if not isinstance(summaries, Mapping):
+            return  # the schema reports it
+        if not summaries:
+            self.error(where, at, "names no summary", "declare 1 to 8 summaries")
+        if len(summaries) > cond.MAX_SUMMARIES:
+            self.error(where, at, f"names {len(summaries)} summaries: at most {cond.MAX_SUMMARIES}")
+        taken = {cond.folded(c) for c in expose.model.columns}
+        tied = False
+        for raw_name, spec in summaries.items():
+            if not isinstance(raw_name, str):
+                continue
+            shown, point = f"{where}[{cond.shown(raw_name)}]", at + (raw_name,)
+            name = nfc(raw_name)
+            if not cond.SUMMARY_NAME.match(name):
+                self.error(
+                    shown,
+                    point,
+                    f"{cond.shown(raw_name)} is not a summary name: a letter, then at most 62 letters, "
+                    "digits or underscores",
+                )
+            elif cond.folded(name) in taken:
+                self.error(
+                    shown,
+                    point,
+                    f"{cond.shown(raw_name)} is also a column or another summary (names are compared "
+                    "without case): a summary has a name of its own",
+                    "rename the summary",
+                )
+            taken.add(cond.folded(name))
+            if isinstance(spec, Mapping):
+                tied = self.group_summary(expose, spec, ordered, shown, point) or tied
+        if tied:
+            self.note(
+                where,
+                at,
+                "rows that tie on every orderBy column come in either order, so each of them "
+                "may or may not count as before the other",
+                "list enough orderBy columns to make the order total when the verdict depends "
+                "on it",
+            )
+
+    def group_summary(
+        self,
+        expose: Expose,
+        spec: Mapping[str, Any],
+        ordered: bool,
+        label: str,
+        path: Tuple[Any, ...],
+    ) -> bool:
+        """Check one summary; whether it reads the rows before the row."""
+        function = spec.get("function")
+        if function not in cond.FUNCTIONS:
+            self.error(
+                f"{label}.function",
+                path + ("function",),
+                f"{cond.shown(function)} is not a summary function: count, sum, min or max",
+            )
+        elif function == "count":
+            if spec.get("column") is not None:
+                self.error(
+                    f"{label}.column",
+                    path + ("column",),
+                    "count takes no column: it counts the rows for which filter is TRUE",
+                    "leave column out, or summarize it with sum, min or max",
+                )
+        else:
+            self.summary_column(expose, function, spec, label, path)
+        rows = spec.get("rows", "all")
+        if rows not in cond.ROWS:
+            self.error(
+                f"{label}.rows",
+                path + ("rows",),
+                f"{cond.shown(rows)} is not a row set: all (the whole group) or before",
+            )
+        elif rows == "before" and not ordered:
+            self.error(
+                f"{label}.rows",
+                path + ("rows",),
+                "before needs orderBy: the rows that sort earlier are the rows before",
+                "list the columns that order a group in orderBy",
+            )
+        if "filter" in spec:
+            checked = self.text(
+                expose, expose.model, spec["filter"], fs.PREDICATE, label, path, "filter"
+            )
+            self.no_links(checked, label, path, "filter")
+        return rows == "before"
+
+    def summary_column(
+        self,
+        expose: Expose,
+        function: str,
+        spec: Mapping[str, Any],
+        label: str,
+        path: Tuple[Any, ...],
+    ) -> None:
+        raw = spec.get("column")
+        where, at = f"{label}.column", path + ("column",)
+        if not isinstance(raw, str):
+            self.error(label, path, f"{function} needs a column of {expose.label} to summarize")
+            return
+        name = nfc(raw)
+        column = expose.model.columns.get(name)
+        if column is None:
+            self.error(
+                where,
+                at,
+                f"{cond.shown(name)} is not a column of {expose.label}"
+                + _hint(name, expose.model.columns),
+            )
+            return
+        if column.type is None:
+            self.error(
+                where,
+                at,
+                f"{column.name} ({column.declared}) has no FLUID SQL/1 type, so nothing can "
+                "summarize it" + decimal_hint(column.declared),
+            )
+            return
+        kind = column.type.type.kind
+        if function == "sum" and (kind != NUMBER or column.type.type.scale is None):
+            self.error(
+                where,
+                at,
+                f"sum takes a number of bounded scale; {column.name} is {column.declared}",
+                "sum a decimal(p,s) or integer column",
+            )
+        elif function in ("min", "max") and kind not in ORDERABLE:
+            self.error(
+                where,
+                at,
+                f"{function} takes a number, string, date or timestamp; {column.name} is a {kind}",
+            )
+        elif function in ("min", "max") and column.type.is_float:
+            self.error(
+                where,
+                at,
+                f"{function} takes no floating-point column: engines order NaN differently "
+                f"({column.name} is {column.declared})",
+                "summarize a decimal, integer, string, date or timestamp column",
+            )
+        else:
+            self.plain_identifier(name, where, at)
 
     def text(
         self,

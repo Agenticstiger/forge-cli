@@ -1831,6 +1831,21 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dq_condition": (
+        [
+            "Fix the dq rule of type condition the message names: check, when and every summary "
+            + "filter are FLUID SQL/1 over the expose's own columns, check may also read a "
+            + "summary by name, and a rule with a group reads no column through a relationship",
+            "group.by names 1 to 6 and group.orderBy up to 6 plain scalar columns of the "
+            + "expose (orderBy: a number, date or timestamp), and a summary is count, sum, min "
+            + "or max with at most 8 per group; a summary name is never a column, rows: before "
+            + "needs orderBy, and rows tied on every orderBy column come in either order, so "
+            + "list enough orderBy columns to make the order total",
+            "threshold is the share of covered rows that satisfy check, from 0 to 1, with "
+            + "operator >=, >, <=, < or == (never !=, no selector and no window)",
+        ],
+        "validate",
+    ),
     "contract_quality_expression": (
         [
             "`fluid test` runs a contract.quality[] expression on local DuckDB, BigQuery and "
@@ -2038,6 +2053,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
     "contract_data_rules": _VERBOSE,
+    "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
     "contract_privacy": _VERBOSE,

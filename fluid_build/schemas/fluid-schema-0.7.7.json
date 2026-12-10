@@ -2157,14 +2157,17 @@
             "accuracy",
             "schema",
             "anomaly_detection",
-            "drift_detection"
-          ]
+            "drift_detection",
+            "condition"
+          ],
+          "description": "The kind of rule. NEW in v0.7.7 (preview): condition, a FLUID SQL/1 predicate (check) that each covered row, or each row against the rows of its group, must satisfy, and a share of satisfying rows (threshold, operator) that must hold (RFC-data-rules.md section 1.7)."
         },
         "selector": {
           "type": "string"
         },
         "threshold": {
-          "type": "number"
+          "type": "number",
+          "description": "The bound the rule measures against. For a condition: the share of covered rows that satisfy check, from 0 to 1 (default 1.0: every covered row), read as an exact decimal from its text; the percentage of violating rows it allows (100 times 1 minus the threshold) has at most 15 significant digits."
         },
         "operator": {
           "type": "string",
@@ -2199,6 +2202,233 @@
         "labels": {
           "$ref": "#/$defs/labels",
           "description": "DQ rule labels for metadata and routing."
+        },
+        "check": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "NEW in v0.7.7 (preview): Only on type condition, and required there. A FLUID SQL/1 predicate over the row (and the summaries of group, by name): a covered row satisfies the rule when it is TRUE, and FALSE and NULL violate it."
+        },
+        "when": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "NEW in v0.7.7 (preview): Only on type condition. A FLUID SQL/1 predicate over the row (no summary name): the rows the rule covers, every row of a group without it. A row on which a compared value is NULL is covered and violates the rule; write when to leave such rows out."
+        },
+        "group": {
+          "$ref": "#/$defs/dqGroup"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "condition"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check"
+            ],
+            "properties": {
+              "id": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+                "maxLength": 128,
+                "description": "A condition id is a letter, then at most 127 letters, digits and underscores: reports, dbt tests and ODCS rules are keyed by it."
+              },
+              "threshold": {
+                "minimum": 0,
+                "maximum": 1
+              },
+              "operator": {
+                "enum": [
+                  ">=",
+                  ">",
+                  "<=",
+                  "<",
+                  "=="
+                ]
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "selector"
+                  ]
+                },
+                "description": "A condition names its columns in check, when and group, so selector is not allowed on it."
+              },
+              {
+                "not": {
+                  "required": [
+                    "window"
+                  ]
+                },
+                "description": "A condition has no time window, so window is not allowed on it."
+              }
+            ]
+          },
+          "else": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "check"
+                  ]
+                },
+                "description": "check is a field of type condition only."
+              },
+              {
+                "not": {
+                  "required": [
+                    "when"
+                  ]
+                },
+                "description": "when is a field of type condition only."
+              },
+              {
+                "not": {
+                  "required": [
+                    "group"
+                  ]
+                },
+                "description": "group is a field of type condition only."
+              }
+            ]
+          }
+        }
+      ],
+      "examples": [
+        {
+          "id": "bookings_do_not_overlap",
+          "type": "condition",
+          "severity": "error",
+          "group": {
+            "by": [
+              "room_id"
+            ],
+            "orderBy": [
+              "booked_from",
+              "booked_to"
+            ],
+            "summaries": {
+              "earlier_end": {
+                "function": "max",
+                "column": "booked_to",
+                "rows": "before"
+              }
+            }
+          },
+          "check": "earlier_end IS NULL OR booked_from >= earlier_end"
+        },
+        {
+          "id": "at_most_one_current_approved_version",
+          "type": "condition",
+          "severity": "error",
+          "group": {
+            "by": [
+              "doc_key"
+            ],
+            "summaries": {
+              "approved_current": {
+                "function": "count",
+                "filter": "status = 'APPROVED' AND is_current"
+              }
+            }
+          },
+          "when": "status = 'APPROVED' AND is_current",
+          "check": "approved_current <= 1"
+        },
+        {
+          "id": "refund_within_booking",
+          "type": "condition",
+          "severity": "warn",
+          "check": "refunded_minutes <= booked_minutes AND (refund_class <> 'NONE' OR refunded_minutes = 0)",
+          "threshold": 0.995
+        }
+      ]
+    },
+    "dqGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "summaries"
+      ],
+      "description": "NEW in v0.7.7 (preview): The groups a condition reads (RFC-data-rules.md section 1.7). The member rows of a group are the rows of the expose whose by and orderBy columns are all non-NULL and equal in by; any other row is in no group and is not judged. Each summary is computed for every row over the rows of its group, and check reads it by its name as a column of the row.",
+      "properties": {
+        "by": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "NEW in v0.7.7 (preview): The columns that make the group: rows that agree on all of them are one group. Plain scalar columns of the expose."
+        },
+        "orderBy": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "NEW in v0.7.7 (preview): The columns that order the rows of a group, ascending (number, date and timestamp columns). A summary with rows before reads the rows that sort earlier. Rows tied on every orderBy column come in either order, so a verdict that depends on it needs enough columns to make the order total."
+        },
+        "summaries": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 8,
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/dqSummary"
+          },
+          "description": "NEW in v0.7.7 (preview): The values check reads besides the row's own columns, by name. A name is a letter, then at most 63 letters, digits or underscores, and is never a column of the expose."
+        }
+      }
+    },
+    "dqSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "function"
+      ],
+      "description": "NEW in v0.7.7 (preview): One value over the rows of a group: SQL's aggregate, with SQL's null rules, over the group rows for which filter is TRUE. count has scale 0, sum its column's number type, min and max their column's type; sum, min and max of no row are NULL.",
+      "properties": {
+        "function": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum",
+            "min",
+            "max"
+          ]
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "NEW in v0.7.7 (preview): The column summarized: none for count, a number of bounded scale for sum, a number, string, date or timestamp column for min and max."
+        },
+        "filter": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "NEW in v0.7.7 (preview): A FLUID SQL/1 predicate over the group row (no summary name): only rows for which it is TRUE count. All rows count without it."
+        },
+        "rows": {
+          "type": "string",
+          "enum": [
+            "all",
+            "before"
+          ],
+          "default": "all",
+          "description": "NEW in v0.7.7 (preview): all reads the whole group, the row itself included. before reads the rows that sort earlier in orderBy, the row excluded, and needs orderBy; rows tied with the row on every orderBy column come in either order, so each of them may or may not count as before: list enough orderBy columns to make the order total when the verdict depends on it."
         }
       }
     },

@@ -2004,7 +2004,7 @@ def _report_findings(
         }.get(finding.severity, validation_result.add_note)
         add(
             finding.display,
-            event="contract_data_rules",
+            event=getattr(finding, "event", None) or "contract_data_rules",
             pointer=finding.pointer,
             fix=finding.fix or None,
         )
