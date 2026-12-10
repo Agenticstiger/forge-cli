@@ -934,6 +934,27 @@ files to learn:
   `test_state_shared_key_per_env_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and
   Databricks lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
 
+## Object-store allow list, project folder, scheme reading (2026-12-10)
+
+- `FLUID_OBJECT_STORE_ALLOWLIST` (`providers/_object_store_policy.py`) is the operator's list of
+  `scheme://bucket` entries a contract may open with the operator's credentials. It is checked at
+  the one place object stores are attached (`build_runners/duckdb/runner.py::attach_object_store`,
+  `_apply_destination_secret` and the source in `_load_extensions` for the acquisition landing), so
+  the DuckDB landing, the embedded-SQL build and `fluid verify` share it. Spark, dbt, Kafka Connect,
+  the local Iceberg publish, the Athena verify route and OpenTofu cloud applies do not read it yet. Unset means the contract chooses the bucket. Never add a second object-store attach
+  that skips `check_object_store_location`. Contract SQL goes through
+  `_duckdb_sandbox.py::_refuse_object_store_url_parameters`, which refuses a `?` or `#` on an
+  object-store URL always, list or no list.
+- URL schemes in a location are read by `util/location_scheme.py` (`url_scheme`, `lower_scheme`),
+  never by `startswith("s3://")`. A writer hands on one spelling (lower case).
+- `fluid apply` runs in the contract's folder when it is not under the working directory
+  (`cli/apply.py::_project_directory`, the rule is `util/project_location.py`, shared with
+  `fluid ship`). Paths the operator typed are made absolute first.
+- The local planner keys an expose named like an input table `<id>__expose` (the id stays in
+  `payload.expose_id`); a cycle left after the sort raises `plan_dependency_cycle`.
+- `ci.yml` and `codeql.yml` carry `merge_group`; `tests/test_ci_merge_group.py` keeps every
+  pull-request-only expression in step.
+
 ## Links
 
 - **Documentation**: [https://agenticstiger.github.io/forge_docs/](https://agenticstiger.github.io/forge_docs/)

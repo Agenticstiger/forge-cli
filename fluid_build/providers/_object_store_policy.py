@@ -23,6 +23,10 @@ nothing changes: the contract chooses the bucket, and the help of those commands
   host of a location nor as the endpoint an ``AWS_ENDPOINT_URL[_S3]`` override points the store at.
 * Unset, the first object-store location of a run prints one warning saying so.
 
+The grammar and the deny-unless-named shape follow ``secrets/policy.py`` and
+``FLUID_PLUGINS_ALLOWLIST``; no external tool offers a client-side bucket allow list (IAM bucket
+policies enforce on the server, which an ambient-credential client run cannot rely on).
+
 Stdlib only.
 """
 

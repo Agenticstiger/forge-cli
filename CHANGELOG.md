@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `FLUID_OBJECT_STORE_ALLOWLIST` (`s3://bucket,gs://bucket`, operator-only like every `*_ALLOWLIST`)
+  lists the object-store buckets a contract may open with your credentials. `fluid apply` and
+  `fluid verify` refuse any other bucket by name, before an extension is loaded, a credential secret
+  is created or a request is sent, for the DuckDB landing (source and destination), the embedded-SQL
+  build and `fluid verify`; a location with a query string, a fragment or userinfo is refused while
+  the list is set. Spark, dbt, Kafka Connect, the local Iceberg publish, the Athena verify route
+  and OpenTofu cloud applies do not read it yet. A link-local or cloud-metadata address (a
+  location's host, or an `AWS_ENDPOINT_URL[_S3]` override) is refused even when listed. Unset, the
+  contract chooses the bucket, which `fluid verify --help` says; the first object store a run opens
+  then prints one warning saying so. Upgrade note: set it on any machine that runs contracts you did
+  not write; a warning on stderr that you did not see before is this. An entry is a whole bucket,
+  never a key prefix.
+### Fixed
+
+- The quickstart (`fluid init --quickstart`) passes `fluid verify --strict` as generated: its
+  `high_value_customers` expose declares the four columns (`country`, `industry`, `rfm_score`,
+  `engagement_level`) that the stage filling it already wrote. A test now runs `validate`, `apply`
+  and `verify --strict` on every bundled template and on the quickstart.
+- An upper-case `S3://` location is read like `s3://` by every classifier (the local provider, the
+  DuckDB sandbox allowlist and the runner), so it lands in the object store instead of a folder named
+  `S3:`. A scheme the runner cannot write (`ftp://`) is refused with the fix instead of becoming a
+  folder.
+- `fluid apply` of a contract that is not under the working directory (an absolute path from another
+  folder, or from `/`) runs in the contract's folder, so `runtime/`, `.fluid/` and the contract's
+  relative files are read and written beside the contract and nothing is created in the working
+  directory. A contract below the working directory keeps it as the project root, as `fluid ship`
+  does. Upgrade note: a `--report`, `--bundle`, `--state-file` or `FLUID_SECRETS_FILE` you type is
+  still relative to where you typed it, and your own `.env` is still the one read; `.fluid/`
+  state, cursors and `runtime/` now sit beside such a contract, not in the folder you ran from. Only
+  a contract file on the main thread moves the run, so `fluid_build.engine` callers keep their
+  working directory.
+- An expose named like an input table of a build (a copy of that table) no longer makes the plan
+  cycle: its action has its own id (`<expose>__expose`), so every run gives the same result. A
+  dependency cycle left in a plan is now refused with a named error instead of running in the order
+  of a set, and so is a contract whose own names would take the new id as well; the error names
+  both and the fix. Upgrade note: a contract that only worked by luck, because the cycle happened
+  to run in a good order, now gets that typed refusal. Plans for the copy carry a new action id
+  (`fluid diff` still reports the expose by its own id), and a plan file made before the upgrade
+  still applies, because it holds the contract's actions, not the local planner's.
+- An ODCS export followed by an import gives a contract that states no version none: the export marks
+  the `1.0.0` it wrote because ODCS requires a version, and the import leaves the root `version` out
+  while the marker and the document agree (an ODCS export of such a contract carries one more
+  `fluidExtras` key, `defaultedVersion`). A version the contract states, and one from a document
+  written by another tool, are kept.
+
+### Changed
+
+- SQL in a contract may no longer name an object-store URL (`s3://`, `gs://`, `gcs://`, `r2://`,
+  `abfss://` and the like) with a query string or a fragment, with or without the allow list: `fluid apply`
+  refuses it by name. Upgrade note: write the URL as `scheme://bucket/key` and set the endpoint, region or
+  addressing style in the binding, in the credential secret, or in `AWS_ENDPOINT_URL[_S3]` and `AWS_REGION`.
+- The workflows behind the required checks (`ci.yml`, `codeql.yml`) also run on `merge_group`
+  events, so a merge queue can be switched on in the repository settings without a code change.
+  `fluid verify` scopes its object-store credential to the object's own prefix instead of the whole
+  bucket.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
