@@ -192,6 +192,15 @@ class ValidationProvider(ABC):
 
         return aliases.get(type_upper, type_upper)
 
+    def normalize_reported_type(self, provider_type: str) -> str:
+        """:meth:`normalize_type` for a type the engine reports.
+
+        A provider whose schema read writes a column's arguments into the type text
+        (BigQuery's ``NUMERIC(12,2)``) names the family of that text here, so a pair the
+        provider's type table lumps together still agrees.
+        """
+        return self.normalize_type(provider_type)
+
     def compare_field_types(
         self, expected: FieldSchema, actual: FieldSchema
     ) -> Optional[ValidationIssue]:
@@ -208,7 +217,7 @@ class ValidationProvider(ABC):
         wanted, found = type_shape(expected.type), type_shape(actual.type)
         if wanted is not None and found is not None and wanted.family == found.family:
             return self._compare_shapes(expected, actual, wanted, found)
-        if self.normalize_type(expected.type) == self.normalize_type(actual.type):
+        if self.normalize_type(expected.type) == self.normalize_reported_type(actual.type):
             return None
         return self._type_issue(
             "error",

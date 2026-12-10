@@ -306,11 +306,15 @@ def _google_sdk_stand_in() -> Dict[str, ModuleType]:
             field_type: str,
             mode: str = "NULLABLE",
             description: Optional[str] = None,
+            **arguments: Any,
         ) -> None:
             self.name = name
             self.field_type = field_type.upper()
             self.mode = mode
             self.description = description
+            # what the SDK states for a NUMERIC or a STRING column; None when it states none
+            for argument in ("precision", "scale", "max_length"):
+                setattr(self, argument, arguments.get(argument))
 
     class Client:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
@@ -409,7 +413,10 @@ def bigquery(monkeypatch, google_sdk):
             if state.error is not None:
                 raise state.error
             return SimpleNamespace(
-                schema=[SchemaField(name, typ) for name, typ in state.columns],
+                schema=[
+                    SchemaField(name, typ, **(arguments[0] if arguments else {}))
+                    for name, typ, *arguments in state.columns
+                ],
                 num_rows=1,
                 num_bytes=10,
                 modified=None,
@@ -921,6 +928,41 @@ def test_bigquery_legacy_type_spelling_is_not_drift(workspace, built_providers, 
 
     assert rc == 0
     assert _report(workspace / "diff.json")["live"]["exposes"][0]["status"] == "match"
+
+
+def test_bigquery_columns_that_state_their_arguments_are_not_drift(
+    workspace, built_providers, bigquery
+):
+    """``get_table`` states a decimal's precision and scale and a string's length, as apply
+    writes them; the comparison is by type, so a column read back with them is no drift, and
+    the same column declared as another type still is."""
+    schema = SCHEMA + [
+        {"name": "price", "type": "decimal(12,2)"},
+        {"name": "big", "type": "decimal(40,10)"},
+        {"name": "plain", "type": "decimal"},
+        {"name": "title", "type": "varchar(10)"},
+    ]
+    bigquery.columns = BQ_COLUMNS + [
+        ("price", "NUMERIC", {"precision": 12, "scale": 2}),
+        ("big", "BIGNUMERIC", {"precision": 40, "scale": 10}),
+        ("plain", "NUMERIC", {}),
+        ("title", "STRING", {"max_length": 10}),
+    ]
+    contract = _write_contract(workspace, _contract(GCP_BINDING, schema=schema))
+
+    rc, _ = _invoke(["diff", str(contract), "--out", "diff.json", "--exit-on-drift"])
+
+    assert rc == 0
+    assert _report(workspace / "diff.json")["live"]["exposes"][0]["status"] == "match"
+
+    retyped = [dict(c, type="string") if c["name"] == "price" else c for c in schema]
+    contract = _write_contract(workspace, _contract(GCP_BINDING, schema=retyped))
+
+    rc, _ = _invoke(["diff", str(contract), "--out", "retyped.json", "--exit-on-drift"])
+
+    (expose,) = _report(workspace / "retyped.json")["live"]["exposes"]
+    assert rc == 1
+    assert [(c["column"], c["reason"]) for c in expose["columns"]] == [("price", "type_mismatch")]
 
 
 def test_bigquery_table_not_created_yet_is_to_be_created(workspace, built_providers, bigquery):

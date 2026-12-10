@@ -521,7 +521,10 @@ def _bq_contract_key(value: str) -> Optional[str]:
 def _bq_target_key(value: str) -> Optional[str]:
     from .verify import _bq_canonical_type
 
-    return _bq_canonical_type(value) or None
+    # The live read states a column's precision, scale and length (``NUMERIC(12,2)``,
+    # ``STRING(10)``). The contract key is the bare name of the type apply creates, and this
+    # comparison is by type, so the key is the name as well.
+    return _bq_canonical_type(str(value or "").split("(", 1)[0]) or None
 
 
 # ---------------------------------------------------------------------------

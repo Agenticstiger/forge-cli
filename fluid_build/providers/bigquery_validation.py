@@ -100,6 +100,23 @@ def _build_bq_table_ref(fqn: str, default_project: Optional[str]) -> str:
     )
 
 
+def _field_type_text(field: Any) -> str:
+    """A schema field's type as the table states it: ``NUMERIC(12,2)`` for a decimal that
+    has a precision (and a scale, unless it is 0, which the API leaves out), ``STRING(10)``
+    for a string with a maximum length, else the bare type name. A field that states none
+    reads as its bare name, and so does a client's field with no such attributes."""
+    name = field.field_type
+    kind = str(name).upper()
+    precision = getattr(field, "precision", None)
+    if kind in ("NUMERIC", "BIGNUMERIC") and precision is not None:
+        scale = getattr(field, "scale", None)
+        return f"{name}({precision})" if scale is None else f"{name}({precision},{scale})"
+    max_length = getattr(field, "max_length", None)
+    if kind == "STRING" and max_length is not None:
+        return f"{name}({max_length})"
+    return name
+
+
 class BigQueryValidationProvider(ValidationProvider):
     """Validation provider for Google Cloud BigQuery"""
 
@@ -178,7 +195,7 @@ class BigQueryValidationProvider(ValidationProvider):
                 fields.append(
                     FieldSchema(
                         name=field.name,
-                        type=field.field_type,
+                        type=_field_type_text(field),
                         mode=field.mode,
                         description=field.description,
                     )
@@ -287,6 +304,16 @@ class BigQueryValidationProvider(ValidationProvider):
             issues=issues,
             schema=actual_schema,
         )
+
+    def normalize_reported_type(self, provider_type: str) -> str:
+        """Normalize a type the table reports, ``NUMERIC(12,2)`` or ``STRING(10)``, by its name.
+
+        ``get_resource_schema`` writes a column's precision, scale and length into the
+        type text for the comparison of declared arguments. The name alone is what this
+        provider's type table lumps (NUMERIC with FLOAT64), as it did before the read
+        carried them.
+        """
+        return self.normalize_type(provider_type.split("(", 1)[0].strip())
 
     def normalize_type(self, provider_type: str) -> str:
         """
