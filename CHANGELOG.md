@@ -734,8 +734,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (comma separated `host[:port]/path` entries, matched by whole path components, nothing allowed when it is
   unset or malformed), or the run exits 2 with `generate_schedule_task_image_not_allowed`; an image given with
   `--task-image` is the operator's own and needs no entry. The list matches the registry path, not the
-  digest: whoever can push to a listed path can have a contract run that image. A project `.env` cannot
-  set the variable. A `--task-*` flag that no scheduled build uses, a block on a build with no task and two
+  digest: whoever can push to a listed path can have a contract run that image. An entry without a registry
+  host, such as `acme/tool`, names `docker.io/acme/tool` as Docker reads it; a private registry needs a dot, a
+  port or the name `localhost`. A project `.env` cannot set the variable. A `--task-*` flag that no scheduled build uses, a block on a build with no task and two
   runners in one DAG file are refused with exit 2 before either command writes or clears anything.
 
 ## [0.47.0] — 2026-12-09
