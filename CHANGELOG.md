@@ -378,39 +378,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then prints one warning saying so. Upgrade note: set it on any machine that runs contracts you did
   not write; a warning on stderr that you did not see before is this. An entry is a whole bucket,
   never a key prefix.
-- **The DuckDB sandbox refuses a folder whose links lead outside it or to nothing.** Before a
-  sandboxed connection opens, each folder it may read or write is listed, without following links
-  and without opening a file (a Windows junction counts as a link). The connection is refused, with
-  the link named as it sits below its folder and the fix, when a link inside leads to a directory
-  outside every allowed folder, leads to a folder higher up than the link itself (a link to a
-  directory must lead at least as many names down as it sits below its folder, so a link to the
-  root of another allowed folder is refused and one to a folder inside it is not), or leads to
-  nothing it can name. A link to a file, a link to a place inside that does not exist yet and is
-  deep enough, and a link into a place this process may not enter are not refused. The folders above
-  an allowed folder are listed too (their own entries only), and a link among them that leads
-  outside to a place holding a path like the allowed folder's own is refused. A folder that can be
-  entered but not listed is refused. When the contract's own SQL is about to run, the directory of
-  each single granted file is checked the same way. A broad folder (the file-system root, a home
-  directory or one that holds it, a system temp folder or one that holds it, another account's
-  home) is never walked: where it holds a granted file, only its direct entries are looked at.
-  - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
-    or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
-    `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
-    `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
-    with a copy of what it leads to, or run the contract from a narrower folder. Links a tool makes
-    have their own way round: keep `node_modules` outside the folder (for pnpm,
-    `--node-linker=hoisted`), keep a dbt local package inside the project and at least as many
-    folders down as `dbt_packages/<name>` (`local: packages/<name>`), build Bazel with
-    `--symlink_prefix=/` (or that line in `.bazelrc`), build with Nix using `--no-link` or `-o` with a
-    path outside the folder, and for OpenTofu or Terraform set `TF_DATA_DIR` to a folder outside the
-    project, then delete the `.terraform` folder (forge keeps one under `.fluid/iac`) and run init
-    again, when a shared plugin cache or an unpacked local mirror made it hold links. A check reads at
-    most
-    250,000 directory entries in all (the folders it walks and the folders above them); the operator
-    can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
-    and going over it refuses the connection. A clean check stands for 15 seconds for the same
-    folders. A link another process creates after the check is not looked for, and a link outside
-    the folders the check lists is not followed.
 - **A build's SQL holds only the statements it needs.** The SQL of a local build, of a contract test
   and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
   `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
