@@ -94,7 +94,7 @@ _TAIL_BLOCKED_TOKENS = re.compile(
 )
 
 
-def guard_against_injection_markers(sql: str) -> None:
+def guard_against_injection_markers(sql: str, *, dialect: str = "duckdb") -> None:
     """Reject a rendered SQL statement that contains injection
     markers or banned body keywords.
 
@@ -115,7 +115,7 @@ def guard_against_injection_markers(sql: str) -> None:
             "runs a query given as text or changes the session, or that writes a name with "
             "Unicode escapes"
         )
-    if names_duckdb_setting_reader(sql):
+    if names_duckdb_setting_reader(sql, show=dialect == "duckdb"):
         raise ValueError("Refusing to execute statement that reads the settings of the connection")
     # The body is everything after the leading SELECT keyword, a name or a parenthesis
     # written against it included. The one body SELECT the compiler writes itself is the

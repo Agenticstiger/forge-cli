@@ -1544,3 +1544,52 @@ def test_the_driver_guard_refuses_what_reads_the_settings_of_the_connection():
         guard_against_injection_markers("SELECT setting FROM pg_settings")
     with pytest.raises(ValueError, match="settings of the connection"):
         guard_against_injection_markers("SELECT * FROM (SHOW http_proxy)")
+
+
+def _expose_with_a_column_named_show():
+    return make_expose(
+        columns=[
+            {"name": "customer_id", "type": "STRING"},
+            {"name": "show", "type": "STRING"},
+            {"name": "secret_note", "type": "STRING"},
+        ],
+        column_restrictions=[
+            {"principal": "*", "columns": ["secret_note"], "access": "deny"},
+        ],
+        semantics={
+            "name": "customer_profiles",
+            "measures": [
+                {"name": "customer_count", "agg": "count_distinct", "expr": "customer_id"}
+            ],
+            "dimensions": [{"name": "customer", "type": "categorical", "expr": "customer_id"}],
+            "metrics": [{"name": "customers", "type": "simple", "measure": "customer_count"}],
+        },
+    )
+
+
+def _governed_sql(dialect):
+    return compile_semantic_query(
+        expose=_expose_with_a_column_named_show(),
+        metric="customers",
+        dimensions=["customer"],
+        limit=5,
+        table_reference="customer_profiles",
+        dialect=dialect,
+        restricted_columns=("secret_note",),
+    ).sql
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "bigquery", "snowflake", "athena"])
+def test_a_governed_query_over_a_column_named_show_passes_the_driver_guard(dialect):
+    from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
+
+    sql = _governed_sql(dialect)
+    assert "show" in sql
+    guard_against_injection_markers(sql, dialect=dialect)
+
+
+def test_the_duckdb_driver_guard_refuses_the_word_in_a_projection_and_a_show_query():
+    from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
+
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers(_governed_sql("duckdb"), dialect="duckdb")

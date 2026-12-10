@@ -4512,7 +4512,7 @@ def compile_free_form_sql(
             'views, or write a name or a string with Unicode escapes (U&"..."). Select the '
             "columns of the exposed table directly."
         )
-    if names_duckdb_setting_reader(candidate):
+    if names_duckdb_setting_reader(candidate, show=dialect in (None, "duckdb")):
         raise QueryValidationError(
             "sql may not read the settings of the connection (duckdb_settings). Select the "
             "columns of the exposed table directly."

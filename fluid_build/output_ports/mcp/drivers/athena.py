@@ -161,7 +161,7 @@ class AthenaDriver(EngineDriver):
             lambda m: (ordered_indices.append(int(m.group(1))) or "?"),
             sql,
         )
-        guard_against_injection_markers(rendered)
+        guard_against_injection_markers(rendered, dialect="athena")
 
         # Athena requires string-form parameter values. Numeric / date
         # values get passed through ``str()`` because Athena's

@@ -153,14 +153,17 @@ def show_opens_a_query(tokens: Sequence[Tuple[bool, str]]) -> bool:
     return False
 
 
-def names_duckdb_setting_reader(sql: str) -> bool:
+def names_duckdb_setting_reader(sql: str, *, show: bool = True) -> bool:
     """Whether ``sql`` calls one of :data:`DUCKDB_SETTING_READERS`, names one of
     :data:`DUCKDB_SETTING_RELATIONS` or holds a ``SHOW`` query (:func:`show_opens_a_query`).
 
-    Read from the text alone, with strings, quoted names and comments taken out first.
+    Read from the text alone, with strings, quoted names and comments taken out first. ``show``
+    is False for a text another engine runs, where ``show`` is an ordinary column name.
     """
     if _DUCKDB_SETTING_READER_RE.search(sql) is not None:
         return True
+    if not show:
+        return False
     bare = _without_inert_text(sql)
     return show_opens_a_query(
         [(m[0].isalpha() or m[0] == "_", m) for m in _WORD_OR_MARK_RE.findall(bare)]
