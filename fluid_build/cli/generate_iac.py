@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from typing import Any, List
+from typing import Any, Dict, List
 
 from fluid_build._errors import FluidUserError
 from fluid_build.attribution.keys import command_environment, environment_scoped
@@ -100,6 +100,20 @@ def _run_from_generate(args, logger: logging.Logger) -> int:
     return run(args, logger)
 
 
+def _without_managed_flink(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """The module is the apply's: of the contract without managed Flink builds and their tables.
+
+    A managed job creates and commits its own Iceberg table, so a contract that holds
+    other work is emitted without both, as ``fluid apply`` hands it to OpenTofu.
+    """
+    from fluid_build.streaming.compiler import has_unmanaged_work, without_managed
+
+    try:
+        return without_managed(contract) if has_unmanaged_work(contract) else contract
+    except (ValueError, KeyError, TypeError):
+        return contract  # a malformed managed build is validate's to report
+
+
 @environment_scoped(command_environment)
 def run(args, logger: logging.Logger) -> int:
     contract_path = getattr(args, "contract", None)
@@ -110,6 +124,7 @@ def run(args, logger: logging.Logger) -> int:
     try:
         contract = load_contract_with_overlay(contract_path, getattr(args, "env", None), logger)
         contract = resolve_env_templates_in_contract(contract)
+        contract = _without_managed_flink(contract)
         # Packaging-modes PR1 (RFC-packaging-modes.md): resolve the packaging
         # block at the entry point. Read-only for now — the resolution is
         # computed (so an invalid `packaging` block fails fast with a typed
@@ -258,7 +273,8 @@ def _validate_with_tofu(out_dir: str, plugin: Any = None) -> None:
 
     ``tofu validate`` needs the provider schemas, so ``init`` (provider
     download, no backend) runs first — registry network access is required
-    on the first run; later runs reuse the cached ``.terraform`` directory.
+    on the first run; later runs reuse the OpenTofu data directory forge keeps for
+    this folder outside it (``iac/data_dir.py``).
     Raises ``CLIError`` when ``tofu`` is absent or either step fails, so
     ``--validate`` is a usable CI gate. ``tofu`` gets the allowlisted
     environment for ``plugin`` (``iac/credentials.py``), as an apply does.

@@ -382,9 +382,12 @@ def to_document(fluid: Mapping[str, Any], odcs: Mapping[str, Any]) -> Dict[str, 
 
     # The contract's own version has a root home only where the declared schema has
     # one (and the value suits it); everywhere else it rides in the bucket.
-    place_version(
-        doc, bucket, str(doc["fluidVersion"]), metadata.pop("version", None), work.get("version")
-    )
+    # Unless it is only the fallback the exporter wrote because the contract stated none.
+    fallback = work.pop("_defaulted_version", None)
+    stated = metadata.pop("version", None)
+    if not work.get("version") and fallback and stated == fallback:
+        stated = None
+    place_version(doc, bucket, str(doc["fluidVersion"]), stated, work.get("version"))
 
     # Remaining non-FLUID metadata keys (tenant, dataProduct, ...) → bucket.
     # Asked per declared version, because ``team`` has a home only from 0.7.6:

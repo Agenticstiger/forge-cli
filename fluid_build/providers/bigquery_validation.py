@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.quality_engine import (
+    QualityCheckResult,
     execute_quality_checks,
     expose_columns,
     quality_results_to_issues,
@@ -374,12 +375,35 @@ class BigQueryValidationProvider(ValidationProvider):
 
         return fields
 
+    def run_quality_results(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> Optional[List[Any]]:
+        """Every rule's result, passes included, so a report pairs each result with its own rule.
+        ``None`` when the table could not be named: the generic issue of
+        :meth:`run_quality_checks` then says so."""
+        out = self._quality(resource_spec, rules)
+        return out if out and all(isinstance(r, QualityCheckResult) for r in out) else None
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
         rules: List[Dict[str, Any]],
     ) -> List[ValidationIssue]:
         """Execute DQ rules against BigQuery via SQL."""
+        out = self._quality(resource_spec, rules)
+        if out and all(isinstance(r, QualityCheckResult) for r in out):
+            return quality_results_to_issues(out)
+        return out
+
+    def _quality(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> List[Any]:
+        """Execute DQ rules against BigQuery via SQL: every rule's ``QualityCheckResult``, or, when
+        the table cannot be named, the generic ``ValidationIssue`` for it."""
         fqn = self._extract_table_fqn(resource_spec)
         if not fqn:
             return [
@@ -418,5 +442,51 @@ class BigQueryValidationProvider(ValidationProvider):
             execute_fn=_exec,
             dialect="bigquery",
             columns=expose_columns(resource_spec),
+            expression_execute_fn=self._run_capped,
         )
-        return quality_results_to_issues(results)
+        return results
+
+    def _run_capped(self, sql: str) -> List[Any]:
+        """Run ``sql`` for a rule's contract-supplied expression or invariant: the job may bill
+        at most MAX_BYTES_BILLED (a larger job fails and nothing is charged) and runs at most
+        STATEMENT_TIMEOUT_SECONDS, both as BigQuery's own job settings."""
+        from fluid_build.providers.quality_expressions import (
+            MAX_BYTES_BILLED,
+            STATEMENT_TIMEOUT_SECONDS,
+        )
+
+        job_config = _self.bigquery.QueryJobConfig(
+            maximum_bytes_billed=MAX_BYTES_BILLED,
+            job_timeout_ms=int(STATEMENT_TIMEOUT_SECONDS * 1000),
+        )
+        job = self.client.query(sql, job_config=job_config)
+        return [tuple(row.values()) for row in job.result(timeout=STATEMENT_TIMEOUT_SECONDS)]
+
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """Judge the contract's rules about valid data in BigQuery: each expose bound to a
+        BigQuery table is that table (validated and quoted part by part); an expose bound
+        elsewhere has none, so a rule that reads it is listed as not executed."""
+        from fluid_build.providers import quality_invariants as qi
+
+        if not qi.declared_rules(contract):
+            return []
+        table_of: Dict[str, str] = {}
+        for expose in contract.get("exposes") or []:
+            if not isinstance(expose, dict) or not isinstance(expose.get("exposeId"), str):
+                continue
+            binding = expose.get("binding")
+            if not isinstance(binding, dict) or binding.get("platform") != "gcp":
+                continue
+            try:
+                fqn = self._extract_table_fqn(expose)
+                if not fqn:
+                    continue
+                table_of[expose["exposeId"]] = _build_bq_table_ref(fqn, self.project_id)
+            except (AttributeError, TypeError, ValueError):
+                continue  # an unsafe reference gets no table, so no query is written for it
+        return qi.judge(
+            qi.StatementConnection(self._run_capped),
+            contract,
+            dialect="bigquery",
+            table_of=table_of,
+        )

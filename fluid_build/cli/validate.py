@@ -1460,10 +1460,12 @@ def _run_contract_rules(
 
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
+        _quality_run_check(validation_result, contract)
         _consumer_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
+        _reference_check(validation_result, contract, args, logger)
         _authoring_lint_check(validation_result, contract, locate)
 
 
@@ -1829,6 +1831,128 @@ def _composition_check(
     except Exception as exc:  # pragma: no cover (defensive)
         if args.verbose:
             info(logger, f"Composition rule check skipped: {exc}")
+
+
+#: The platforms whose ``fluid test`` runs a ``contract.quality[]`` expression, by name.
+_QUALITY_RUNS_ON = {"local": "local DuckDB", "gcp": "BigQuery", "databricks": "Databricks"}
+
+
+def _quality_run_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """Where each ``exposes[].contract.quality[]`` rule runs, one note per rule.
+
+    ``fluid test`` runs the expression on local DuckDB, BigQuery and Databricks, behind a guard
+    that accepts one condition over the expose's columns with built-in functions only. On any
+    other platform it reports the rule as not executed at its severity, so a rule that can never
+    run there is a warning when its severity is error and a note otherwise, as for every rule that
+    cannot run. A warning fails only under --strict.
+    """
+    from fluid_build._validation_issues import json_pointer
+
+    exposes = contract.get("exposes")
+    for i, expose in enumerate(exposes if isinstance(exposes, list) else []):
+        contract_block = expose.get("contract") if isinstance(expose, Mapping) else None
+        entries = contract_block.get("quality") if isinstance(contract_block, Mapping) else None
+        if not isinstance(entries, list):
+            continue
+        binding = expose.get("binding")
+        platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
+        runs_on = _QUALITY_RUNS_ON.get(platform)
+        for j, entry in enumerate(entries):
+            entry = entry if isinstance(entry, Mapping) else {}
+            rule = entry.get("rule") if isinstance(entry.get("rule"), str) else f"quality[{j}]"
+            pointer = json_pointer(["exposes", i, "contract", "quality", j])
+            if runs_on is not None:
+                validation_result.add_note(
+                    f"exposes[{i}].contract.quality[{j}] ({rule}): `fluid test` runs this "
+                    f"expression on {runs_on}, as one condition over this expose's columns "
+                    "with built-in functions only; a NULL result fails the rule.",
+                    event="contract_quality_expression",
+                    pointer=pointer,
+                )
+                continue
+            where = platform or "a platform with no live check"
+            add = (
+                validation_result.add_warning
+                if entry.get("severity") == "error"
+                else validation_result.add_note
+            )
+            add(
+                f"exposes[{i}].contract.quality[{j}] ({rule}): `fluid test` never runs this "
+                f"expression on {where}; it reports the rule as not executed at its severity.",
+                event="contract_quality_expression",
+                pointer=pointer,
+                fix="Run the contract on local DuckDB, BigQuery or Databricks, or state the "
+                "check as a rule the platform's own tooling runs.",
+            )
+
+
+def _reference_check(
+    validation_result: ValidationResult, contract: Dict[str, Any], args: Any, logger: Any
+) -> None:
+    """Each ``labels.references`` a ``valid_values`` rule checks that ``fluid test`` could not
+    resolve in this workspace, as a warning.
+
+    ``<product id>.<column>`` names the product's one expose with the column that a local check
+    can open, and ``<product id>.<expose id>.<column>`` names the expose; a reference whose
+    upstream is declared twice, has no such expose, has two it cannot tell apart, or has none
+    it can open reads "not executed" in ``fluid test``. This reads the workspace as ``fluid test``
+    does (``fluid.workspace.yaml`` and ``FLUID_UPSTREAM_CONTRACTS``) and looks at no data and no
+    file. Quiet without a workspace: validating one contract alone is legitimate, and a
+    reference to a product in another repository is not an error. A warning fails only under
+    --strict.
+    """
+    try:
+        from fluid_build._validation_issues import json_pointer
+        from fluid_build.build_runners._reference_files import choose_expose, open_workspace
+        from fluid_build.providers.quality_engine import expose_columns, rule_references
+        from fluid_build.util.column_reference import split_reference
+
+        contract_path = getattr(args, "contract", None)
+        if not contract_path or not isinstance(contract.get("exposes"), list):
+            return
+        workspace = open_workspace(Path(contract_path).resolve().parent)
+        if not workspace.roots:
+            return
+        for i, expose in enumerate(contract["exposes"]):
+            if not isinstance(expose, Mapping):
+                continue
+            binding = expose.get("binding")
+            platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
+            if platform not in ("", "local"):
+                continue  # only the local check reads upstream files through the workspace
+            contract_block = expose.get("contract")
+            rules = (
+                contract_block.get("dq", {}).get("rules")
+                if isinstance(contract_block, Mapping)
+                and isinstance(contract_block.get("dq"), Mapping)
+                else None
+            )
+            columns = expose_columns(expose)
+            wanted = set(rule_references(rules if isinstance(rules, list) else [], columns))
+            for k, column in enumerate(columns):
+                labels = column.get("labels")
+                text = labels.get("references") if isinstance(labels, Mapping) else None
+                parsed = split_reference(text)
+                if parsed is None or parsed not in wanted:
+                    continue
+                try:
+                    choose_expose(workspace, parsed[0], parsed[1], env=getattr(args, "env", None))
+                except LookupError as exc:
+                    validation_result.add_warning(
+                        f"exposes[{i}] column {column.get('name')!r}: the reference {text!r} "
+                        f"cannot be resolved in this workspace, so `fluid test` reports its "
+                        f"rule as not executed: {exc}",
+                        event="contract_reference_unresolved",
+                        pointer=json_pointer(
+                            ["exposes", i, "contract", "schema", k, "labels", "references"]
+                        ),
+                        fix="Name the expose the column is in, as "
+                        "<product id>.<expose id>.<column>, or correct the product id and "
+                        "column; keep the upstream contract under the workspace root.",
+                    )
+    except Exception as exc:  # noqa: BLE001 - the contract is validated without this check
+        if getattr(args, "verbose", False):
+            info(logger, f"Reference check skipped: {type(exc).__name__}")
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
@@ -3728,9 +3852,9 @@ def _run_bundle_validation(
 
     # The report quotes the contract (a refused value, a pointer to a key): a pipe and a file
     # both read it masked.
-    from fluid_build.util.masked_values import mask_stored
+    from fluid_build.util.masked_values import mask_emitted
 
-    payload = mask_stored(report.to_dict()) if out_format == "json" or report_path else None
+    payload = mask_emitted(report.to_dict()) if out_format == "json" or report_path else None
     if out_format == "json":
         _cprint_json(json.dumps(payload, indent=2))
     elif quiet:

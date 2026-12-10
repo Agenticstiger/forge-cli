@@ -186,7 +186,9 @@ _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 def _clean(text: Any) -> str:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    return redact_secret_text(" ".join(_CONTROL.sub("", str(text or "")).split()))[:400]
+    return redact_secret_text(
+        " ".join(_CONTROL.sub("", str(text or "")).split()), short_values=False
+    )[:400]
 
 
 def wait_budget(env: Optional[Mapping[str, str]] = None) -> float:

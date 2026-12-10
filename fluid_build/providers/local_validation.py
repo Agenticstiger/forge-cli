@@ -24,6 +24,7 @@ from fluid_build.providers._duckdb_sandbox import (
 )
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.quality_engine import (
+    QualityCheckResult,
     execute_quality_checks,
     expose_columns,
     quality_results_to_issues,
@@ -43,6 +44,27 @@ from fluid_build.util.binding_paths import (
 )
 
 LOG = logging.getLogger("fluid.providers.local_validation")
+
+
+def _has_expressions(rules: List[Dict[str, Any]]) -> bool:
+    return any(isinstance(r, dict) and r.get("type") == "expression" for r in rules)
+
+
+def _expression_config(rules: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The DuckDB start-up options of a run that holds contract-supplied expressions: a memory
+    ceiling (set before the sandbox locks the configuration). Other runs keep today's."""
+    from fluid_build.providers.quality_expressions import DUCKDB_MEMORY_LIMIT
+
+    return {"memory_limit": DUCKDB_MEMORY_LIMIT} if _has_expressions(rules) else None
+
+
+def _timed(conn: Any, run: Any, rules: List[Dict[str, Any]]) -> Any:
+    """``run`` with a stop for the expression queries of ``rules``; ``None`` when it has none."""
+    if not _has_expressions(rules):
+        return None
+    from fluid_build.providers.quality_expressions import with_duckdb_timeout
+
+    return with_duckdb_timeout(conn, run)
 
 
 def _why(exc: BaseException) -> str:
@@ -117,12 +139,17 @@ class LocalValidationProvider(ValidationProvider):
                 self._duckdb = duckdb
             except ImportError:
                 raise RuntimeError(
-                    "duckdb is required for local validation. Install with: pip install 'duckdb>=1.5,<2'"
+                    "duckdb is required for local validation. Install with: pip install 'duckdb>=1.5,<3'"
                 )
         return self._duckdb
 
     def _connect(
-        self, database: str = ":memory:", *, allow: DuckDBAllowlist, read_only: bool = False
+        self,
+        database: str = ":memory:",
+        *,
+        allow: DuckDBAllowlist,
+        read_only: bool = False,
+        config: Optional[Dict[str, Any]] = None,
     ):
         """A sandboxed DuckDB confined to ``allow`` (see ``_duckdb_sandbox``).
 
@@ -131,7 +158,7 @@ class LocalValidationProvider(ValidationProvider):
         checks and nothing else.
         """
         self._get_duckdb()
-        return secure_duckdb_connect(database, allow=allow, read_only=read_only)
+        return secure_duckdb_connect(database, allow=allow, read_only=read_only, config=config)
 
     @property
     def provider_name(self) -> str:
@@ -478,12 +505,35 @@ class LocalValidationProvider(ValidationProvider):
 
         return allow, resolve
 
+    def run_quality_results(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> Optional[List[Any]]:
+        """Every rule's result, passes included, so a report pairs each result with its own
+        rule (ids that repeat, or hold a dot, stay apart). ``None`` when the file could not be
+        read at all: the generic issue of :meth:`run_quality_checks` then says so."""
+        out = self._quality(resource_spec, rules)
+        return out if out and all(isinstance(r, QualityCheckResult) for r in out) else None
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
         rules: List[Dict[str, Any]],
     ) -> List[ValidationIssue]:
         """Execute DQ rules against a local file via DuckDB."""
+        out = self._quality(resource_spec, rules)
+        if out and all(isinstance(r, QualityCheckResult) for r in out):
+            return quality_results_to_issues(out)
+        return out
+
+    def _quality(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> List[Any]:
+        """Execute DQ rules against a local file via DuckDB: every rule's ``QualityCheckResult``,
+        or, when the file cannot be read at all, the generic ``ValidationIssue`` for it."""
         file_path = self._resolve_path(resource_spec)
         if not file_path:
             return [
@@ -542,7 +592,9 @@ class LocalValidationProvider(ValidationProvider):
                     )
                 ]
             allow, resolver = self._with_references(DuckDBAllowlist.none(), resource_spec, rules)
-            conn = self._connect(abs_path, allow=allow, read_only=True)
+            conn = self._connect(
+                abs_path, allow=allow, read_only=True, config=_expression_config(rules)
+            )
             try:
 
                 def _exec(sql):
@@ -556,8 +608,9 @@ class LocalValidationProvider(ValidationProvider):
                     dialect="ansi",
                     columns=expose_columns(resource_spec),
                     resolve_reference=resolver,
+                    expression_execute_fn=_timed(conn, _exec, rules),
                 )
-                return quality_results_to_issues(results)
+                return results
             finally:
                 conn.close()
 
@@ -581,7 +634,7 @@ class LocalValidationProvider(ValidationProvider):
         allow, resolver = self._with_references(
             DuckDBAllowlist.none().with_paths(abs_path), resource_spec, rules
         )
-        conn = self._connect(allow=allow)
+        conn = self._connect(allow=allow, config=_expression_config(rules))
         try:
 
             def _exec(sql):
@@ -595,7 +648,90 @@ class LocalValidationProvider(ValidationProvider):
                 dialect="ansi",
                 columns=expose_columns(resource_spec),
                 resolve_reference=resolver,
+                expression_execute_fn=_timed(conn, _exec, rules),
             )
-            return quality_results_to_issues(results)
+            return results
+        finally:
+            conn.close()
+
+    #: The file formats the invariants check reads as one view each.
+    _VIEW_READERS = {
+        ".parquet": "read_parquet",
+        ".pq": "read_parquet",
+        ".csv": "read_csv_auto",
+        ".tsv": "read_csv_auto",
+        ".json": "read_json_auto",
+        ".jsonl": "read_json_auto",
+        ".ndjson": "read_json_auto",
+    }
+
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """Judge the contract's rules about valid data on DuckDB: one view per expose that is a
+        file this run can read, every such file on the sandbox allowlist and no other path.
+        An expose that is not a readable file (a DuckDB database, a missing file) has no view,
+        so a rule that reads it is listed as not executed."""
+        from fluid_build import fluid_sql as fs
+        from fluid_build.providers import quality_invariants as qi
+        from fluid_build.providers.quality_engine import QueryTimeout
+        from fluid_build.providers.quality_expressions import with_duckdb_timeout
+
+        if not qi.declared_rules(contract):
+            return []
+        files: Dict[str, tuple] = {}
+        for expose in contract.get("exposes") or []:
+            if not isinstance(expose, dict) or not isinstance(expose.get("exposeId"), str):
+                continue
+            binding = expose.get("binding")
+            if not isinstance(binding, dict) or binding.get("platform") != "local":
+                continue
+            try:
+                path = self._resolve_path(expose)
+                reader = self._VIEW_READERS.get(Path(path).suffix.lower()) if path else None
+                if reader and Path(path).is_file():
+                    files[expose["exposeId"]] = (str(Path(path).resolve()), reader)
+            except Exception:  # noqa: BLE001 - one odd expose has no view; the others still run
+                continue
+        # Each file is granted only inside the roots a contract may declare files in (the
+        # contract's directory or the workspace), as a reference check grants its upstream's file;
+        # a path outside them has no view, so a rule that reads it is not executed.
+        from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declaration_roots
+
+        within = declaration_roots(Path(self.base_dir).resolve())
+        allow = DuckDBAllowlist.none()
+        for expose_id, (path, reader) in list(files.items()):
+            try:
+                allow = allow.with_declared(path, within=within)
+            except (DuckDBSandboxError, OSError, ValueError):
+                del files[expose_id]
+        conn = self._connect(
+            ":memory:", allow=allow, config=_expression_config([{"type": "expression"}])
+        )
+        try:
+            table_of: Dict[str, str] = {}
+            duckdb = self._get_duckdb()
+            for expose_id, (path, reader) in files.items():
+                try:
+                    name = fs.sql_name("duckdb", expose_id)
+                    sql = (
+                        f"CREATE VIEW {name} AS "
+                        f"SELECT * FROM {reader}({quote_ansi_string_literal(path)})"
+                    )
+                    confine_connection_sql(conn, sql)
+                    # binding the view reads the file's header, so it is stopped like a query
+                    with_duckdb_timeout(conn, lambda text: conn.execute(text))(sql)
+                except (duckdb.Error, ValueError, QueryTimeout):
+                    continue  # no view: a rule that reads this expose is not executed
+                table_of[expose_id] = name
+
+            def run(statement: str) -> Any:
+                confine_connection_sql(conn, statement)
+                return conn.execute(statement).fetchall()
+
+            return qi.judge(
+                qi.StatementConnection(with_duckdb_timeout(conn, run)),
+                contract,
+                dialect="duckdb",
+                table_of=table_of,
+            )
         finally:
             conn.close()

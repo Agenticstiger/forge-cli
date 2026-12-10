@@ -1,6 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import ipaddress
 import socket
 from pathlib import Path
@@ -27,10 +28,50 @@ EXAMPLE_ALLOWLISTS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def fluid_home(tmp_path_factory, monkeypatch):
+    """The user's own state area (where the record key lives) is a scratch one."""
+    home = tmp_path_factory.mktemp("fluid-home")
+    monkeypatch.setenv("FLUID_USER_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def contract():
     root = Path(__file__).resolve().parents[2]
     return yaml.safe_load((root / "examples/flink-iceberg/contract.fluid.yaml").read_text())
+
+
+@pytest.fixture
+def mixed(contract):
+    """The example plus a batch build that writes a local parquet expose of its own.
+
+    A copy: ``contract`` stays the example, so a test can hold both.
+    """
+    contract = copy.deepcopy(contract)
+    contract["builds"].insert(
+        0,
+        {
+            "id": "alarms-daily",
+            "engine": "sql",
+            "pattern": "embedded-logic",
+            "outputs": ["alarms"],
+            "properties": {"language": "sql", "sql": "SELECT 1 AS id"},
+        },
+    )
+    contract["exposes"].append(
+        {
+            "exposeId": "alarms",
+            "kind": "table",
+            "binding": {
+                "platform": "local",
+                "format": "parquet",
+                "location": {"path": "out/alarms.parquet"},
+            },
+            "contract": {"schema": [{"name": "id", "type": "integer"}]},
+        }
+    )
+    return contract
 
 
 @pytest.fixture(autouse=True)

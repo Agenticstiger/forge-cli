@@ -496,23 +496,18 @@ def test_a_database_is_attached_read_only(monkeypatch, sqlite_db):
     assert sources.local_file(f"sqlite:///{sqlite_db}") == sqlite_db
 
 
-def test_a_type_that_states_a_scale_past_any_number_a_file_holds_states_none():
-    from fluid_build.profiler.runner import column_scales
+def test_a_type_that_states_a_scale_past_any_number_a_file_holds_is_refused():
+    from fluid_build.profiler.runner import ProfileError, column_scales
 
-    contract = {
-        "exposes": [
-            {
-                "exposeId": "loan",
-                "contract": {
-                    "schema": [
-                        {"name": "fine", "type": "decimal(10,2)"},
-                        {"name": "count", "type": "integer"},
-                        {"name": "huge", "type": "decimal(38,50000000)"},
-                        {"name": "bare", "type": "decimal"},
-                        {"name": "label", "type": "string"},
-                    ]
-                },
-            }
-        ]
-    }
-    assert column_scales(contract, "loan") == {"fine": 2, "count": 0}
+    def contract(*columns):
+        return {"exposes": [{"exposeId": "loan", "contract": {"schema": list(columns)}}]}
+
+    fine = [
+        {"name": "fine", "type": "decimal(10,2)"},
+        {"name": "count", "type": "integer"},
+        {"name": "bare", "type": "decimal"},
+        {"name": "label", "type": "string"},
+    ]
+    assert column_scales(contract(*fine), "loan") == {"fine": 2, "count": 0}
+    with pytest.raises(ProfileError, match="'huge'"):
+        column_scales(contract(*fine, {"name": "huge", "type": "decimal(38,50000000)"}), "loan")

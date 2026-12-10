@@ -33,7 +33,7 @@ import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fluid_build.cli.console import cprint, cprint_literal, literal_text, success, warning
 from fluid_build.cli.console import error as console_error
@@ -167,12 +167,13 @@ Examples:
         choices=["native", "soda"],
         default="native",
         help=(
-            "Quality-check engine. Both read the same rules from "
-            "exposes[].contract.dq.rules[]. 'native' (default) runs forge's "
-            "built-in quality gates. 'soda' renders those rules as SodaCL and "
+            "Quality-check engine. The native and Soda engines read "
+            "exposes[].contract.dq.rules[]; the native engine also runs "
+            "contract.quality[] and contract.invariants[]. 'native' (default) runs "
+            "forge's built-in quality gates. 'soda' renders the dq rules as SodaCL and "
             "shells out to a locally-installed `soda scan`; it exits non-zero "
-            "if any declared rule has no SodaCL equivalent, so a gate it "
-            "cannot run never reports green."
+            "if any declared rule has no SodaCL equivalent (quality[] and "
+            "invariants[] included), so a gate it cannot run never reports green."
         ),
     )
     p.add_argument(
@@ -587,6 +588,19 @@ def _output_rich(report, output_file: Optional[str] = None) -> None:
         cprint(f"Report saved to: {output_file}")
 
 
+def _unpassed_quality_row(executed: List) -> tuple:
+    """The "Quality tests" row when every failure is below warning severity: a rule that did not
+    run (or an info-severity failure) is never a pass."""
+    left = [c for c in executed if not c.passed]
+    shown = ", ".join(str(c.rule_id) for c in left[:5]) + (", ..." if len(left) > 5 else "")
+    return (
+        _WARN,
+        "Quality tests",
+        f"{len(left)} rule(s) not passed or not executed ({shown}); "
+        f"{len(executed) - len(left)} passed",
+    )
+
+
 def _build_check_rows(report) -> List[tuple]:
     """Build ``(status, name, details)`` rows for the results table.
 
@@ -731,6 +745,8 @@ def _build_check_rows(report) -> List[tuple]:
         rows.append((_FAIL, "Quality tests", detail))
     elif q_warns:
         rows.append((_WARN, "Quality tests", "; ".join(e.message for e in q_warns)))
+    elif any(not c.passed for c in executed):
+        rows.append(_unpassed_quality_row(executed))
     elif executed:
         rows.append((_PASS, "Quality tests", f"{len(executed)} rule(s) passed"))
     elif not data_checked:
@@ -1058,6 +1074,8 @@ def _run_soda_engine(
         return 1
 
     rendering = render_sodacl_document(contract)
+    # The Soda engine judges no invariant: each is listed as not checked, never skipped.
+    rendering.unmapped.extend(_invariant_rules_unmapped(contract))
 
     if rendering.declared == 0:
         # Genuinely nothing declared. Matches what `--engine native` does with
@@ -1135,7 +1153,9 @@ def _run_soda_engine(
         if result.raw_stderr:
             from fluid_build.observability.secret_redactor import redact_secret_text
 
-            cprint_literal(f"   soda stderr: {redact_secret_text(result.raw_stderr.strip())[:500]}")
+            cprint_literal(
+                f"   soda stderr: {redact_secret_text(result.raw_stderr.strip(), short_values=False)[:500]}"
+            )
 
     # Render in the requested format (re-use the existing --output flag). The report quotes
     # the contract's rules, so it is masked once before any renderer reads it.
@@ -1153,6 +1173,34 @@ def _run_soda_engine(
     if rendering.unmapped or unaccounted:
         return 1
     return 0 if result.ok else 1
+
+
+def _invariant_rules_unmapped(contract: Dict[str, Any]) -> list:
+    """Every rule about valid data the contract declares (``contract.invariants[]`` and the
+    column rules beside them), as a rule the Soda engine does not check."""
+    from ..data_rules._judge import rule_keys
+    from ..exporters.sodacl import UnmappedRule
+    from ..providers.quality_invariants import declared_rules
+
+    rules = declared_rules(contract)
+    seen: set = set()
+    out = []
+    for key, rule in zip(rule_keys(rules), rules, strict=True):
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            UnmappedRule(
+                expose=rule.expose,
+                rule_id=key,
+                rule_type="invariant",
+                reason=(
+                    "the Soda engine does not judge invariants; run `fluid test` without "
+                    "--engine soda"
+                ),
+            )
+        )
+    return out
 
 
 def _report_unmapped(unmapped) -> None:
@@ -1260,7 +1308,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         fail.set("type", "SodaCheckFailure")
         fail.set("message", name)
         if result.raw_stderr:
-            fail.text = redact_secret_text(result.raw_stderr.strip())[:2000]
+            fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
     if not result.ok and not result.failed_check_names:
         # The runner couldn't pull per-check names but the suite failed —
@@ -1272,7 +1320,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         fail.set("type", "SodaScanFailure")
         fail.set("message", f"return_code={result.return_code}")
         if result.raw_stderr:
-            fail.text = redact_secret_text(result.raw_stderr.strip())[:2000]
+            fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
     if output_file:
         ET.ElementTree(ts).write(output_file, encoding="unicode", xml_declaration=True)
@@ -1312,5 +1360,5 @@ def _emit_soda_text(result, datasource: str, rendering=None) -> None:
         # before showing it to the operator.
         from fluid_build.observability.secret_redactor import redact_secret_text
 
-        redacted = redact_secret_text(result.raw_stderr.strip())[:500]
+        redacted = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:500]
         cprint_literal(f"   soda stderr: {redacted}")

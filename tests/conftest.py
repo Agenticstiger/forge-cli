@@ -313,6 +313,36 @@ def _hermetic_saved_ai_config(monkeypatch, _empty_fluid_home):
         monkeypatch.setenv("FLUID_CONFIG", str(home / "config.yaml"))
 
 
+#: ``FLUID_USER_HOME`` as the test run was started with; a test that sets it differently has set
+#: its own home.
+_OUTER_USER_HOME = os.environ.get("FLUID_USER_HOME")
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_record_key(monkeypatch, _empty_fluid_home):
+    """No test keeps the key that signs run records in the developer's ``~/.fluid``.
+
+    A run that lands files under a masking rule signs its run record with a key made on first
+    use (``fluid_build.util.record_trust``). Whatever the environment says, the key folder is a
+    per-test one, so a test that runs such a build leaves nothing in the real home and an
+    exported ``FLUID_USER_HOME`` does not take it there. A test that sets ``FLUID_USER_HOME``
+    itself (to another value than the run started with) keeps the key folder that home names.
+    """
+    import uuid
+
+    from fluid_build.util import record_trust
+
+    real = record_trust._key_folder
+    scratch = _empty_fluid_home / uuid.uuid4().hex / "trust"
+
+    def key_folder():
+        if os.environ.get("FLUID_USER_HOME") != _OUTER_USER_HOME:
+            return real()
+        return scratch
+
+    monkeypatch.setattr(record_trust, "_key_folder", key_folder)
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_schema_cache(monkeypatch, _empty_fluid_home):
     """No test reads or writes the developer's ``~/.fluid/schema_cache``.
@@ -624,7 +654,7 @@ except ImportError:
 # One OpenTofu provider cache for the whole run (autouse, session-scoped): every
 # tofu-backed test links its provider from it instead of installing a copy of its
 # own. See tests/_infrastructure/tofu_cache.py.
-from tests._infrastructure.tofu_cache import tofu_plugin_cache  # noqa: E402, F401
+from tests._infrastructure.tofu_cache import tofu_data_home, tofu_plugin_cache  # noqa: E402, F401
 
 # Keyless emulator fixtures (moto / fakesnow) for the `emulated`-marked
 # provider integration tests. Optional dependency: the `test-emulators`

@@ -579,6 +579,7 @@ def _consumer_refusal(args: Any, contract: Any, expose_id: str) -> Optional[str]
         who = clearance.consumer(contract, name)
         if not clearance.declares_clearance(who):
             return None
+        clearance.require_schema(contract, who)
         decision = clearance.decide(contract, who, [expose_id], None)
     except clearance.ClearanceError as exc:
         return f"fluid mcp output-port serve: {exc.event}: {exc}.\n"

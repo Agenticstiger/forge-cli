@@ -38,9 +38,19 @@ services:
       CATALOG_S3_ENDPOINT: http://s3:9090
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
     ports: ["127.0.0.1:0:8181"]
+  # A new volume is owned by root and Flink runs as another user, so the savepoint directory
+  # is handed over once, before the cluster starts.
+  savepoints-init:
+    image: ${FLUID_FLINK_TEST_IMAGE:-forge-flink:test}
+    user: root
+    entrypoint: ["sh", "-c", "chown flink:flink /tmp/forge-savepoints"]
+    volumes: [savepoints:/tmp/forge-savepoints]
   jobmanager:
     image: ${FLUID_FLINK_TEST_IMAGE:-forge-flink:test}
     command: jobmanager
+    depends_on:
+      savepoints-init:
+        condition: service_completed_successfully
     environment: &flink-env
       AWS_ACCESS_KEY_ID: minioadmin
       AWS_SECRET_ACCESS_KEY: minioadmin # pragma: allowlist secret - disposable local fixture
@@ -52,13 +62,43 @@ services:
         execution.checkpointing.interval: 2s
         execution.checkpointing.mode: EXACTLY_ONCE
         state.checkpoints.dir: file:///tmp/forge-checkpoints
+        execution.checkpointing.savepoint-dir: file:///tmp/forge-savepoints
+        rest.address: jobmanager
         restart-strategy.type: fixed-delay
         restart-strategy.fixed-delay.attempts: 10
         restart-strategy.fixed-delay.delay: 1s
-    volumes: ["./job.properties:/etc/forge/job.properties:ro"]
+    volumes:
+      - "./job.properties:/etc/forge/job.properties:ro"
+      - savepoints:/tmp/forge-savepoints
     ports: ["127.0.0.1:0:8081"]
   taskmanager:
     image: ${FLUID_FLINK_TEST_IMAGE:-forge-flink:test}
     command: taskmanager
-    depends_on: [jobmanager]
+    depends_on:
+      jobmanager:
+        condition: service_started
+      savepoints-init:
+        condition: service_completed_successfully
     environment: *flink-env
+    volumes: [savepoints:/tmp/forge-savepoints]
+  # A SQL Gateway in front of the same cluster, for `management: session` builds. The
+  # savepoint directory is shared with the cluster, which is what lets a changed plan be
+  # stopped with a savepoint and restored.
+  sql-gateway:
+    image: ${FLUID_FLINK_TEST_IMAGE:-forge-flink:test}
+    command:
+      - bin/sql-gateway.sh
+      - start-foreground
+      - -Dsql-gateway.endpoint.rest.address=0.0.0.0
+      - -Dsql-gateway.endpoint.rest.port=8083
+    depends_on:
+      jobmanager:
+        condition: service_started
+      savepoints-init:
+        condition: service_completed_successfully
+    environment: *flink-env
+    volumes: [savepoints:/tmp/forge-savepoints]
+    # A fixed host port keeps the gateway URL across a restart; 0 lets Docker pick one.
+    ports: ["127.0.0.1:${FLUID_FLINK_GATEWAY_PORT:-0}:8083"]
+volumes:
+  savepoints:

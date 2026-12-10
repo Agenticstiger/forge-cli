@@ -15,8 +15,10 @@ for ``--membership``.
 
 What the command prints and writes follows the profile's rule: nothing that depends on the
 records leaves except the audit figures themselves, which are stated knowingly and rounded in
-the direction that makes a check stricter. No row count, sample size, value or seed appears
-in the output, a log or a refusal; a refusal names a column, a row number or a file.
+the direction that makes a check stricter. No row count, sample size, value or seed is
+printed or written as a number; a refusal names a column, a row number or a file. An interval
+is a figure of the audit, and its width shows the size of the table it came from only roughly
+(the upper end of an exact-match interval with no match is about 3.7 over the rows).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import logging
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 COMMAND = "privacy-audit"
 
@@ -66,8 +68,30 @@ entry's result is computed from the rounded value. A holdout that is mostly the 
 records is refused: the overlap is measured against the training table's own repetition, so a
 table with few distinct rows is not refused for it.
 
-Exit status: 0 when every check that ran passed, 1 when the audit was refused (nothing is
-written), 2 when a check failed (the file is still written: a failed check is stated).
+With a privacy.unit in the contract, --related ROLE:EXPOSE=LOCATION gives the records of an
+expose the contract links to the unit expose by relationships (declared on the child, naming
+the parent in `to`), and the exact match counts entities, not rows: one entity is one row of the
+unit expose (or, when privacy.unit.key is set, every row sharing that key value) with the
+related rows that reach it through the relationship columns. An entity is equal to a training
+entity when its own audited columns and the sorted audited columns of each related expose are
+equal. A unit key alone, without --related, groups the unit expose's rows the same way. The
+nearest-record and membership-inference checks stay on the audited expose's own rows: related
+tables are not part of the distance checks. The audited expose is the unit expose unless
+--expose names another; the join columns are read to join and are not part of the comparison.
+
+Each entry also states a 95% interval and a verdict. The exact match has the exact (Clopper-Pearson)
+interval of its share of synthetic rows. The nearest-record excess has a percentile bootstrap
+over the sampled synthetic rows, with a fixed public seed. The membership figure has a Student t
+interval on the spread of SynthEval's five repeats. An interval covers the sampling of the
+synthetic rows, or the classifier's own randomness; it does not cover the sampling of the
+training and holdout records or the 20,000-row cap. The verdict is passed or failed when the
+whole interval lies on one side of the threshold and inconclusive when it lies on both; the
+entry's result is still that of the stated value alone.
+
+Exit status: 0 when every check that ran passed and no verdict is inconclusive, 1 when the audit
+was refused (nothing is written), 2 when a check failed (the file is still written: a failed
+check is stated), 3 when no check failed but a verdict is inconclusive (its interval lies on
+both sides of the threshold, so the figure cannot say the check passed).
 """
 
 _EPILOG = """\
@@ -87,6 +111,16 @@ PASSES_WHEN: Dict[str, str] = {
 
 #: A ``--table`` that names the role it is for: ``source``, ``synthetic`` or ``holdout``.
 _ROLE_TABLE = re.compile(r"(source|synthetic|holdout)=(.+)\Z", re.DOTALL)
+
+#: A ``--table`` for a related expose: ``ROLE:EXPOSE=NAME``.
+_RELATED_TABLE = re.compile(r"(source|synthetic|holdout):([^=\s]+)=(.+)\Z", re.DOTALL)
+
+#: A ``--related``: ``ROLE:EXPOSE=LOCATION``.
+_RELATED = _RELATED_TABLE
+
+#: The roles whose tables are joined. The exact match compares the synthetic entities with the
+#: training ones; the holdout records are compared by the distance checks, on rows.
+_JOINED_ROLES = ("source", "synthetic")
 
 
 def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -142,7 +176,20 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         help=(
             "the table of records read from a database, as name or schema.name: bare for every "
             "database, or source=NAME (the training records), synthetic=NAME or holdout=NAME "
-            "for one of them; each at most once"
+            "for one of them; each at most once. A related expose's table is "
+            "ROLE:EXPOSE=NAME (a bare --table is never its table)"
+        ),
+    )
+    p.add_argument(
+        "--related",
+        action="append",
+        metavar="ROLE:EXPOSE=LOCATION",
+        help=(
+            "records of an expose related to the contract's privacy unit, for the source or the "
+            "synthetic role: where they live, written as --source is. Give each related expose "
+            "for both roles, and the unit expose for both roles (through --source and "
+            "--synthetic when it is the audited expose); repeatable. The exact match then "
+            "counts entities, not rows. The holdout records are compared by row"
         ),
     )
     p.add_argument(
@@ -256,7 +303,7 @@ def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
             },
         )
     thresholds = _thresholds(getattr(args, "threshold", None))
-    _, named_tables = _parse_tables(getattr(args, "table", None))
+    _, named_tables, _ = _parse_tables(getattr(args, "table", None))
     if getattr(args, "without_holdout", False):
         absent = [
             name
@@ -301,31 +348,50 @@ def _refuse_before_reading(args: argparse.Namespace) -> Dict[str, Decimal]:
     return thresholds
 
 
-def _parse_tables(given: Optional[Sequence[str]]) -> Tuple[Optional[str], Dict[str, str]]:
-    """The bare ``--table`` and the ``role=NAME`` ones. Refuses a role given twice."""
+def _repeated_table(which: str) -> Any:
+    return _refusal(
+        "privacy_audit_table_repeated",
+        f"{which} is given more than once",
+        {"read": "nothing: no record was read", "next": "give one --table per role"},
+    )
+
+
+def _add_related_table(related: Dict[Tuple[str, str], str], pair: Any) -> None:
+    """Record one ``role:expose=NAME``; refuses the same role and expose given twice."""
+    key = (pair.group(1), pair.group(2))
+    if key in related:
+        raise _repeated_table(f"a --table for the {key[0]}:{key[1]} records")
+    related[key] = pair.group(3)
+
+
+def _parse_tables(
+    given: Optional[Sequence[str]],
+) -> Tuple[Optional[str], Dict[str, str], Dict[Tuple[str, str], str]]:
+    """The bare ``--table``, the ``role=NAME`` ones and the ``role:expose=NAME`` ones. Refuses
+    a role (or a role and expose) given twice."""
     from fluid_build.profiler.audit import checks
 
     bare: Optional[str] = None
     named: Dict[str, str] = {}
+    related: Dict[Tuple[str, str], str] = {}
     for item in given or []:
+        pair = _RELATED_TABLE.match(item)
+        if pair:
+            _add_related_table(related, pair)
+            continue
         match = _ROLE_TABLE.match(item)
         role = match.group(1) if match else "bare"
         if (bare is not None and role == "bare") or role in named:
-            which = (
+            raise _repeated_table(
                 "a bare --table"
                 if role == "bare"
                 else f"a --table for the {checks._role(role)} records"
-            )
-            raise _refusal(
-                "privacy_audit_table_repeated",
-                f"{which} is given more than once",
-                {"read": "nothing: no record was read", "next": "give one --table per role"},
             )
         if match:
             named[role] = match.group(2)
         else:
             bare = item
-    return bare, named
+    return bare, named, related
 
 
 def _tables(given: Optional[Sequence[str]], located: Dict[str, str]) -> Dict[str, str]:
@@ -336,7 +402,7 @@ def _tables(given: Optional[Sequence[str]], located: Dict[str, str]) -> Dict[str
     from fluid_build.profiler import sources
     from fluid_build.profiler.audit import checks
 
-    bare, named = _parse_tables(given)
+    bare, named, _ = _parse_tables(given)
     in_database = {
         role: location.split("://", 1)[0].lower() in sources.DATABASE_SCHEMES
         for role, location in located.items()
@@ -371,6 +437,281 @@ def _tables(given: Optional[Sequence[str]], located: Dict[str, str]) -> Dict[str
         if name is not None:
             chosen[role] = str(name)
     return chosen
+
+
+def _in_database(location: str) -> bool:
+    from fluid_build.profiler import sources
+
+    return "://" in location and location.split("://", 1)[0].lower() in sources.DATABASE_SCHEMES
+
+
+def _related_tables(
+    given: Optional[Sequence[str]], related: Dict[Tuple[str, str], str]
+) -> Dict[Tuple[str, str], str]:
+    """The table of each related expose's records, from ``--table ROLE:EXPOSE=NAME``. A bare
+    ``--table`` is never a related table's. Refuses, naming the role and expose, records in a
+    database with no table and a table named for records that are a file or not given."""
+    from fluid_build.profiler.audit import checks
+
+    _, _, named = _parse_tables(given)
+    for role, expose_id in named:
+        if (role, expose_id) not in related:
+            raise checks.AuditRefused(
+                "privacy_audit_table_unused",
+                f"a table is named for the {role}:{expose_id} records, and --related gives none",
+                {"read": "nothing: no record was read", "next": "leave that --table out"},
+            )
+    chosen: Dict[Tuple[str, str], str] = {}
+    for (role, expose_id), location in related.items():
+        name = named.get((role, expose_id))
+        where = f"{role}:{expose_id}"
+        if _in_database(location) and name is None:
+            raise checks.AuditRefused(
+                "privacy_audit_table_missing",
+                f"the {where} records are in a database, and no table is named for them",
+                {
+                    "read": "nothing: no record was read",
+                    "next": f"name it with --table {where}=NAME",
+                },
+            )
+        if name is not None and not _in_database(location):
+            raise checks.AuditRefused(
+                "privacy_audit_table_unused",
+                f"a table is named for the {where} records, and they are a file, which is "
+                "one table",
+                {"read": "nothing: no record was read", "next": "leave that --table out"},
+            )
+        if name is not None:
+            chosen[(role, expose_id)] = name
+    return chosen
+
+
+def _parse_related(
+    given: Optional[Sequence[str]], roles: Sequence[str]
+) -> Dict[Tuple[str, str], str]:
+    """Each ``--related ROLE:EXPOSE=LOCATION`` as ``(role, exposeId)`` to its location. Refuses a
+    form that is not that, the same role and expose twice, and a role that is not joined
+    (``holdout``), before any record is read."""
+    found: Dict[Tuple[str, str], str] = {}
+    for item in given or []:
+        match = _RELATED.match(item)
+        if match is None:
+            raise _refusal(
+                "privacy_audit_related_invalid",
+                "--related is written ROLE:EXPOSE=LOCATION, with the role source, synthetic "
+                "or holdout",
+                {
+                    "read": "nothing: no record was read",
+                    "next": "write it as --related source:<exposeId>=<file or database URI>",
+                },
+            )
+        role, expose_id, location = match.group(1), match.group(2), match.group(3)
+        if (role, expose_id) in found:
+            raise _refusal(
+                "privacy_audit_related_repeated",
+                f"--related names the {role} records of exposes[{expose_id}] more than once",
+                {"read": "nothing: no record was read", "next": "give each role and expose once"},
+            )
+        if role not in roles:
+            raise _refusal(
+                "privacy_audit_related_role_unused",
+                f"--related names the {role} records of exposes[{expose_id}], and only the "
+                "source and synthetic records are joined",
+                {
+                    "read": "nothing: no record was read",
+                    "next": "leave it out: the holdout records are compared by row",
+                },
+            )
+        found[(role, expose_id)] = location
+    return found
+
+
+def _refuse_related(event: str, detail: str, next_step: str) -> Any:
+    from fluid_build.profiler.audit import checks
+
+    return checks.AuditRefused(
+        event, detail, {"read": "nothing: no record was read", "next": next_step}
+    )
+
+
+def _entity_plan(
+    contract: Any,
+    policy: Any,
+    expose_id: str,
+    related: Dict[Tuple[str, str], str],
+    roles: Sequence[str],
+) -> Any:
+    """The entity plan, or ``None`` when the exact match counts rows as it always did: the
+    contract names no unit, or it names one with no key and ``--related`` gives nothing. Refuses,
+    before any record is read, every way the exposes cannot be joined to the unit."""
+    from fluid_build.profiler.audit import entities
+
+    if policy is None or policy.unit_expose is None:
+        if related:
+            raise _refuse_related(
+                "privacy_audit_related_no_unit",
+                "--related joins records to the privacy unit, and the contract names no "
+                "privacy.unit",
+                "declare privacy.unit.expose in the contract, or leave --related out",
+            )
+        return None
+    if policy.unit_key is None and not related:
+        return None
+    unit = policy.unit_expose
+    if not related and expose_id != unit:
+        return None  # a unit key groups the unit expose's rows; another expose has none to group
+    declared = _declared_columns(contract)
+    if unit not in declared:
+        raise _refuse_related(
+            "privacy_audit_related_unit_missing",
+            f"privacy.unit.expose names exposes[{unit}], and the contract declares no such "
+            "expose with columns",
+            "name an expose of the contract",
+        )
+    given = {expose_id} | {each for _, each in related}
+    links = entities.plan_links(contract, unit)
+    _refuse_unrelated(given, unit, links)
+    _refuse_bad_locations(roles, expose_id, unit, related)
+    _refuse_incomplete_chain(given, roles, expose_id, unit, related, links)
+    plan = entities.Plan(unit, policy.unit_key, {each: links[each] for each in given - {unit}})
+    _refuse_undeclared_key_columns(plan, declared)
+    return plan
+
+
+def _declared_columns(contract: Any) -> Dict[str, Set[str]]:
+    """The column names each expose's ``contract.schema`` declares, by expose id."""
+    from fluid_build.policy._common import iter_exposes
+
+    declared: Dict[str, Set[str]] = {}
+    for each in iter_exposes(dict(contract)):
+        schema = (each.get("contract") or {}).get("schema") if isinstance(each, dict) else None
+        if isinstance(schema, list):
+            declared[str(each.get("exposeId"))] = {
+                str(entry.get("name")) for entry in schema if isinstance(entry, dict)
+            }
+    return declared
+
+
+def _refuse_unrelated(given: Set[str], unit: str, links: Dict[str, Any]) -> None:
+    for each in sorted(given):
+        if each != unit and each not in links:
+            raise _refuse_related(
+                "privacy_audit_related_not_related",
+                f"exposes[{each}] is not related to the unit expose exposes[{unit}] by a "
+                "relationship chain",
+                "declare a relationship on the child expose, or leave it out",
+            )
+
+
+def _refuse_bad_locations(
+    roles: Sequence[str],
+    expose_id: str,
+    unit: str,
+    related: Dict[Tuple[str, str], str],
+) -> None:
+    for role in roles:
+        if (role, expose_id) in related:
+            raise _refuse_related(
+                "privacy_audit_related_repeated",
+                f"the {role} records of exposes[{expose_id}] are given by --related and by "
+                "the flag of that role",
+                "give them once",
+            )
+        if unit != expose_id and (role, unit) not in related:
+            raise _refuse_related(
+                "privacy_audit_related_unit_location_missing",
+                f"no location is given for the {role} records of the unit expose "
+                f"exposes[{unit}]",
+                f"give --related {role}:{unit}=LOCATION",
+            )
+
+
+def _refuse_incomplete_chain(
+    given: Set[str],
+    roles: Sequence[str],
+    expose_id: str,
+    unit: str,
+    related: Dict[Tuple[str, str], str],
+    links: Dict[str, Any],
+) -> None:
+    for each in sorted(given):
+        for role in roles:
+            if each != expose_id and (role, each) not in related:
+                raise _refuse_related(
+                    "privacy_audit_related_incomplete",
+                    f"the {role} records of exposes[{each}] are not given",
+                    f"give --related {role}:{each}=LOCATION",
+                )
+        hop = each
+        while hop != unit:
+            hop = links[hop].parent
+            if hop not in given:
+                raise _refuse_related(
+                    "privacy_audit_related_chain_incomplete",
+                    f"exposes[{each}] reaches the unit expose through exposes[{hop}], whose "
+                    "records are not given",
+                    f"give exposes[{hop}] with --related for every role",
+                )
+
+
+def _refuse_undeclared_key_columns(plan: Any, declared: Dict[str, Set[str]]) -> None:
+    for each in plan.order:
+        for column in plan.join_columns(each):
+            if column not in declared.get(each, set()):
+                raise _refuse_related(
+                    "privacy_audit_related_key_column_absent",
+                    f"column {column!r} of exposes[{each}] is not a column its "
+                    "contract.schema declares",
+                    "name a declared column in the relationship or privacy.unit.key",
+                )
+
+
+def _read_entity_table(
+    contract: Any,
+    plan: Any,
+    expose_id: str,
+    role: str,
+    location: str,
+    table: Optional[str],
+    columns: Sequence[Any],
+) -> Tuple[Any, Any]:
+    """One table's prepared audit columns and, under a plan, its entity cells and join keys."""
+    from fluid_build.profiler import runner, sources
+    from fluid_build.profiler.audit import checks, entities
+
+    names = [column.name for column in columns]
+    extra = [] if plan is None else [c for c in plan.join_columns(expose_id) if c not in names]
+    try:
+        read = sources.read_columns(
+            location,
+            names + extra,
+            table=table,
+            scales=runner.column_scales(contract, expose_id),
+        )
+    except sources.SourceError as exc:
+        gone = [
+            column
+            for column in ([] if plan is None else plan.join_columns(expose_id))
+            if repr(column) in str(exc)
+        ]
+        if gone:
+            raise checks.AuditRefused(
+                "privacy_audit_related_key_column_absent",
+                f"column {gone[0]!r} is absent from the {checks._role(role)} records of "
+                f"exposes[{expose_id}]",
+                {"written": "nothing", "next": "give records that carry the join column"},
+            ) from None
+        raise sources.SourceError(f"the {checks._role(role)} records: {exc}") from None
+    prepared = checks.prepare_table(role, read, columns)
+    if plan is None:
+        return prepared, None
+    skip = set(plan.join_columns(expose_id))
+    picks = [index for index, column in enumerate(columns) if column.name not in skip]
+    join = {
+        column: [entities.join_key(value) for value in read.values[column]]
+        for column in plan.join_columns(expose_id)
+    }
+    return prepared, entities.Table(entities.cells_of(prepared.keys, picks, read.row_count), join)
 
 
 def _as_refusal(exc: Exception, located: Sequence[str]) -> Any:
@@ -461,6 +802,67 @@ def _refuse_weaker_than_policy(
             )
 
 
+def _read_all_tables(
+    contract: Any,
+    plan: Any,
+    expose_id: str,
+    columns: Sequence[Any],
+    located: Dict[str, str],
+    related: Dict[Tuple[str, str], str],
+    tables: Dict[str, str],
+    related_tables: Dict[Tuple[str, str], str],
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Each role's prepared audit columns for the audited expose, and under a plan the entity
+    cells and join keys of that expose and of every related one."""
+    from fluid_build.profiler.audit import checks
+
+    prepared: Dict[str, Any] = {}
+    joined: Dict[str, Dict[str, Any]] = {role: {} for role in located}
+    for role, location in located.items():
+        prepared[role], cells = _read_entity_table(
+            contract,
+            plan if role in _JOINED_ROLES else None,
+            expose_id,
+            role,
+            location,
+            tables.get(role),
+            columns,
+        )
+        if cells is not None:
+            joined[role][expose_id] = cells
+    if plan is not None:
+        for (role, other), location in related.items():
+            other_columns, _ = checks.audit_columns(contract, other)
+            _, cells = _read_entity_table(
+                contract,
+                plan,
+                other,
+                role,
+                location,
+                related_tables.get((role, other)),
+                other_columns,
+            )
+            joined[role][other] = cells
+    return prepared, joined
+
+
+def _out_name(out: Optional[str], expose_id: str) -> str:
+    """The ``--out`` given, else the file named for the expose; refuses an expose that cannot
+    name a file."""
+    from fluid_build.profiler import runner
+
+    given = out or (
+        f"{expose_id}.privacy-audit.json" if re.fullmatch(r"[A-Za-z0-9_.-]+", expose_id) else None
+    )
+    if given is None:
+        raise runner.ProfileError(
+            "profile_out_required",
+            f"{expose_id!r} cannot name a file",
+            {"next": "name the file with --out"},
+        )
+    return given
+
+
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     """Run the checks and write the entries; return the exit code."""
     thresholds = _refuse_before_reading(args)
@@ -477,13 +879,21 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     located = {"source": args.source, "synthetic": args.synthetic}
     if args.holdout:
         located["holdout"] = args.holdout
+    related = _parse_related(getattr(args, "related", None), _JOINED_ROLES)
     contract_path = validate_cli_path(args.contract, mode="read", file_type="contract")
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
     refuse_policy_overlay("privacy_audit", args.env, contract_path, contract, logger)
     _refuse_weaker_than_policy(contract, getattr(args, "threshold", None), thresholds)
     workspace = None
+    everywhere = [*located.values(), *related.values()]
     try:
-        expose_id = runner.resolve_expose_id(contract, args.expose_id)
+        from fluid_build.forge_datamodel.privacy_policy import read_policy
+
+        policy = read_policy(contract)
+        wanted = args.expose_id
+        if wanted is None and related and policy is not None and policy.unit_expose:
+            wanted = policy.unit_expose
+        expose_id = runner.resolve_expose_id(contract, wanted)
         columns, skipped = checks.audit_columns(contract, expose_id)
         if not columns:
             raise checks.AuditRefused(
@@ -491,48 +901,38 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 f"exposes[{expose_id}] has no column the audit reads",
                 {"read": "nothing: no record was read"},
             )
-        given = args.out or (
-            f"{expose_id}.privacy-audit.json"
-            if re.fullmatch(r"[A-Za-z0-9_.-]+", expose_id)
-            else None
-        )
-        if given is None:
-            raise runner.ProfileError(
-                "profile_out_required",
-                f"{expose_id!r} cannot name a file",
-                {"next": "name the file with --out"},
-            )
-        out = _out_path(given, expose_id, list(located.values()))
+        given = _out_name(args.out, expose_id)
+        out = _out_path(given, expose_id, everywhere)
         _refuse_out(out, contract_path)
+        plan = _entity_plan(contract, policy, expose_id, related, _JOINED_ROLES)
+        for each in dict.fromkeys([expose_id, *(other for _, other in related)]):
+            runner.column_scales(contract, each)  # a scale no database holds, before any read
         tables = _tables(args.table, located)
-        prepared = {}
-        names = [column.name for column in columns]
-        for role, location in located.items():
-            try:
-                read = sources.read_columns(
-                    location,
-                    names,
-                    table=tables.get(role),
-                    scales=runner.column_scales(contract, expose_id),
-                )
-            except sources.SourceError as exc:
-                raise sources.SourceError(f"the {checks._role(role)} records: {exc}") from None
-            prepared[role] = checks.prepare_table(role, read, columns)
-            del read
+        related_tables = _related_tables(args.table, related)
+        prepared, joined = _read_all_tables(
+            contract, plan, expose_id, columns, located, related, tables, related_tables
+        )
         workspace = checks.Workspace(
             columns, prepared["source"], prepared["synthetic"], prepared.get("holdout")
         )
-        entries = _run_checks(workspace, args, thresholds, document, membership)
+        entries = _run_checks(workspace, args, thresholds, document, membership, plan, joined)
         _write(out, document.render(entries))
     except (CLIError, FluidCLIError):
         raise
     except Exception as exc:  # noqa: BLE001 - named by type only, see _as_refusal
-        raise _as_refusal(exc, list(located.values())) from None
+        raise _as_refusal(exc, everywhere) from None
     finally:
         if workspace is not None:
             workspace.close()
-    _report(cprint_literal, expose_id, entries, columns, skipped, out, bool(args.holdout))
-    return 2 if any(each["result"] == "failed" for each in entries) else 0
+    _report(cprint_literal, expose_id, entries, columns, skipped, out, bool(args.holdout), plan)
+    return _exit_code(entries)
+
+
+def _exit_code(entries: Sequence[Dict[str, Any]]) -> int:
+    """2 when a check failed, 3 when one is inconclusive, else 0."""
+    if any(each["result"] == "failed" for each in entries):
+        return 2
+    return 3 if any(each.get("verdict") == "inconclusive" for each in entries) else 0
 
 
 def _refuse_out(out: Path, contract_path: Path) -> None:
@@ -565,6 +965,8 @@ def _run_checks(
     thresholds: Dict[str, Decimal],
     document: Any,
     membership: Any,
+    plan: Any = None,
+    joined: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Every check that can run, as audit entries."""
     from fractions import Fraction
@@ -574,44 +976,70 @@ def _run_checks(
     own = {"name": "data-product-forge", "version": __version__}
     workspace.require_holdout_large_enough()
     workspace.require_distinct_holdout()
+    from fluid_build.profiler.audit import intervals
+
+    if plan is None or joined is None:
+        hits, rows = workspace.exact_match_counts()
+    else:
+        from fluid_build.profiler.audit import entities
+
+        hits, rows = entities.exact_match_counts(plan, joined["source"], joined["synthetic"])
+    low, high = intervals.clopper_pearson(hits, rows)
     entries = [
-        document.entry(
-            "exact-match",
-            tool=own,
-            metric="exactMatchShare",
-            value=workspace.exact_match_share(),
-            threshold=thresholds["exact-match"],
-            passes_when=PASSES_WHEN["exact-match"],
+        document.with_interval(
+            document.entry(
+                "exact-match",
+                tool=own,
+                metric="exactMatchShare",
+                value=Fraction(hits, rows),
+                threshold=thresholds["exact-match"],
+                passes_when=PASSES_WHEN["exact-match"],
+            ),
+            low=low,
+            high=high,
+            method="clopper-pearson",
         )
     ]
     if workspace.has_holdout:
+        excess, (low, high) = workspace.closer_to_training_figure()
         entries.append(
-            document.entry(
-                "nearest-record",
-                tool=own,
-                metric="closerToTrainingExcess",
-                value=workspace.closer_to_training_excess(),
-                threshold=thresholds["nearest-record"],
-                passes_when=PASSES_WHEN["nearest-record"],
+            document.with_interval(
+                document.entry(
+                    "nearest-record",
+                    tool=own,
+                    metric="closerToTrainingExcess",
+                    value=excess,
+                    threshold=thresholds["nearest-record"],
+                    passes_when=PASSES_WHEN["nearest-record"],
+                ),
+                low=low,
+                high=high,
+                method="bootstrap-percentile",
             )
         )
     if args.membership:
         frames = workspace.sampled_frames()
-        macro_f1 = membership.membership_macro_f1(
+        macro_f1, spread = membership.membership_figure(
             frames["training"],
             frames["synthetic"],
             frames["holdout"],
             categorical=[each.name for each in workspace.columns if each.domain == "category"],
             numerical=[each.name for each in workspace.columns if each.domain != "category"],
         )
+        member = document.entry(
+            "membership-inference",
+            tool={"name": "syntheval", "version": membership.SYNTHEVAL_VERSION},
+            metric="miaMacroF1",
+            value=Fraction(macro_f1),
+            threshold=thresholds["membership-inference"],
+            passes_when=PASSES_WHEN["membership-inference"],
+        )
+        bounds = None if spread is None else intervals.t_interval(macro_f1, spread)
         entries.append(
-            document.entry(
-                "membership-inference",
-                tool={"name": "syntheval", "version": membership.SYNTHEVAL_VERSION},
-                metric="miaMacroF1",
-                value=Fraction(macro_f1),
-                threshold=thresholds["membership-inference"],
-                passes_when=PASSES_WHEN["membership-inference"],
+            member
+            if bounds is None
+            else document.with_interval(
+                member, low=bounds[0], high=bounds[1], method="student-t-4df"
             )
         )
     return entries
@@ -625,6 +1053,7 @@ def _report(
     skipped: Sequence[Tuple[str, str]],
     out: Path,
     holdout_given: bool,
+    plan: Any = None,
 ) -> None:
     """Print the audit's figures and what was not run: no count, no value, no seed."""
     say(f"privacy-audit: exposes[{expose_id}]")
@@ -634,6 +1063,12 @@ def _report(
             f"(passes when {'at most' if each['passesWhen'] == 'atMost' else 'at least'} "
             f"{each['threshold']}): {each['result']}"
         )
+        bounds = each.get("interval")
+        if bounds:
+            say(
+                f"    {int(float(bounds['level']) * 100)}% interval {bounds['low']} to "
+                f"{bounds['high']} ({bounds['method']}): {each['verdict']}"
+            )
     ran = {each["name"] for each in entries}
     if not holdout_given:
         say(
@@ -644,9 +1079,24 @@ def _report(
         say("  Not run: membership-inference (ask for it with --membership)")
     if "nearest-record" in ran:
         say("  The distance checks ran on a sample of at most 20,000 rows of each table.")
+    if plan is not None:
+        say(
+            "  exact-match counts entities, a unit with the rows related to it; related tables "
+            "are not part of the distance checks"
+        )
+        if plan.links:
+            say("  Related tables: " + ", ".join(sorted(plan.links)))
     say("  Audited columns: " + ", ".join(each.name for each in columns))
     for name, reason in skipped:
         say(f"  Not audited: column {name!r}: {reason}")
+    unsure = [each["name"] for each in entries if each.get("verdict") == "inconclusive"]
+    if unsure:
+        say(
+            "  Inconclusive: "
+            + ", ".join(unsure)
+            + " (the interval lies on both sides of the threshold: more synthetic rows "
+            "narrows every interval, and a larger holdout the distance checks)"
+        )
     failed = [each["name"] for each in entries if each["result"] == "failed"]
     if failed:
         say("  Failed: " + ", ".join(failed) + " (stated in the file, never dropped)")

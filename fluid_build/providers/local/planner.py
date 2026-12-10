@@ -796,14 +796,19 @@ def plan_actions(
             fmt = "parquet"
 
         declared_masking = _declared_masking(_ei["_raw"]) if source_table else None
+        # An expose named like an input table (or a consumed port) is a copy of that table:
+        # its action gets its own resource id, or it would replace the table's load in the
+        # plan and wait for itself.
+        action_id = _expose_action_id(expose_id, actions)
         actions.append(
             {
                 "op": "materialize",
                 "resource_type": "file",
-                "resource_id": expose_id,
+                "resource_id": action_id,
                 "depends_on": [source_table] if source_table else [],
                 "payload": {
                     "path": out_path,
+                    **_expose_id_payload(expose_id, action_id),
                     "format": fmt,
                     "source_table": source_table,
                     "schema": _ei["_schema"],
@@ -819,9 +824,9 @@ def plan_actions(
 
         # Track dependency
         if source_table:
-            dependencies[expose_id] = {source_table}
+            dependencies[action_id] = {source_table}
         else:
-            dependencies[expose_id] = set()
+            dependencies[action_id] = set()
 
     # ==================== 4. Topological Sort ====================
     # Order actions by dependencies
@@ -849,7 +854,12 @@ def plan_actions(
 
     # After everything that writes a file: each publish reads one of them.
     landed_files = {
-        str(a["resource_id"]): a["payload"]["path"]
+        str(a["payload"].get("expose_id") or a["resource_id"]): a["payload"]["path"]
+        for a in sorted_actions
+        if a.get("op") == "materialize"
+    }
+    landed_by_action = {
+        str(a["payload"].get("expose_id") or a["resource_id"]): a["resource_id"]
         for a in sorted_actions
         if a.get("op") == "materialize"
     }
@@ -862,6 +872,7 @@ def plan_actions(
                     contract=identity_contract if identity_contract is not None else contract,
                     build=build,
                     create_only=(mode or "").lower() == "create-only",
+                    after=landed_by_action[expose_id],
                 )
             )
 
@@ -1450,33 +1461,48 @@ def local_masking(
     return LocalMasking(position, expose, written_by, checked, refused)
 
 
+def _consumed_table_name(consume: Any) -> Optional[str]:
+    """The name of a ``consumes[]`` entry that names a file to load, else ``None``."""
+    if not isinstance(consume, Mapping):
+        return None
+    location = consume.get("location")
+    path = consume.get("path") or (location.get("path") if isinstance(location, Mapping) else None)
+    name = consume.get("id") or consume.get("name")
+    return str(name) if name and path else None
+
+
+def _input_item_name(item: Any) -> Optional[str]:
+    """The name of one ``parameters.inputs`` entry that names a file to load, else ``None``."""
+    if not isinstance(item, Mapping) or not item.get("path"):
+        return None
+    name = item.get("name") or item.get("id")
+    return str(name) if name else None
+
+
+def _build_input_names(build: Mapping[str, Any]) -> Set[str]:
+    """The names of the ``parameters.inputs`` files of a build this planner runs."""
+    params = (build.get("properties") or {}).get("parameters") or {}
+    return {n for n in map(_input_item_name, params.get("inputs") or []) if n}
+
+
+def _build_result_name(build: Mapping[str, Any]) -> Optional[str]:
+    """The table a single-stage build keeps its result in; ``None`` for a multi-stage build."""
+    if is_multi_stage_build(build):
+        return None
+    return str(build.get("output_table") or _result_table(build.get("id")))
+
+
 def _input_table_names(contract: Mapping[str, Any]) -> Set[str]:
     """The tables :func:`plan_actions` loads from files, or keeps as a build's result, that an
     expose of the same name is copied from (``_determine_source_table``, step 3)."""
-    names: Set[str] = set()
-    for consume in get_consumes(contract) or []:
-        if not isinstance(consume, Mapping):
-            continue
-        location = consume.get("location")
-        path = consume.get("path") or (
-            location.get("path") if isinstance(location, Mapping) else None
-        )
-        name = consume.get("id") or consume.get("name")
-        if name and path:
-            names.add(str(name))
+    names = {n for n in map(_consumed_table_name, get_consumes(contract) or []) if n}
     for build in get_builds(contract):
         if not isinstance(build, Mapping) or not _writes_locally(build):
             continue
-        params = (build.get("properties") or {}).get("parameters") or {}
-        for item in params.get("inputs") or []:
-            if (
-                isinstance(item, Mapping)
-                and item.get("path")
-                and (item.get("name") or item.get("id"))
-            ):
-                names.add(str(item.get("name") or item.get("id")))
-        if not is_multi_stage_build(build):
-            names.add(str(build.get("output_table") or _result_table(build.get("id"))))
+        names |= _build_input_names(build)
+        result = _build_result_name(build)
+        if result is not None:
+            names.add(result)
     return names
 
 
@@ -1671,6 +1697,7 @@ def publish_action(
     contract: Mapping[str, Any],
     build: Mapping[str, Any],
     create_only: bool = False,
+    after: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The action that publishes ``source``, the file landed for ``expose``, into its table.
 
@@ -1697,7 +1724,7 @@ def publish_action(
         "op": PUBLISH_OP,
         "resource_type": "iceberg_table",
         "resource_id": f"{expose_id}__iceberg",
-        "depends_on": [expose_id],
+        "depends_on": [after or expose_id],
         "payload": {
             "source": source,
             "target": target.to_fields(),
@@ -1760,6 +1787,37 @@ def _determine_source_table(
     return None
 
 
+def _expose_action_id(expose_id: Any, actions: Sequence[Mapping[str, Any]]) -> Any:
+    """The ``resource_id`` of an expose's materialize action: the expose id, or ``<id>__expose``
+    when an earlier action (an input table's load, a consumed port) already owns that id.
+
+    The second name is refused, naming both, when something already owns it too: a silent merge
+    of two actions is the failure this exists to end.
+    """
+    taken = {str(a.get("resource_id")): a for a in actions if a.get("resource_id")}
+    if str(expose_id) not in taken:
+        return expose_id
+    action_id = f"{expose_id}__expose"
+    if action_id in taken:
+        raise LocalPlanError(
+            what=(
+                f"the expose {str(expose_id)!r} has the same name as an input table of a build, "
+                f"and the name its copy would take, {action_id!r}, is in use as well"
+            ),
+            why="Two plan actions would share one id: one of them would never run.",
+            fix=f"Rename the expose {str(expose_id)!r}, or whatever is named {action_id!r}.",
+            doc=doc_url(),
+            code="plan_resource_id_collides",
+            extras={"name": str(expose_id), "other": action_id},
+        )
+    return action_id
+
+
+def _expose_id_payload(expose_id: Any, action_id: Any) -> Dict[str, str]:
+    """``{"expose_id": id}`` for an action whose id is not the expose's own."""
+    return {"expose_id": str(expose_id)} if action_id != expose_id else {}
+
+
 def _topological_sort(
     actions: List[Dict[str, Any]], dependencies: Dict[str, Set[str]], logger
 ) -> List[Dict[str, Any]]:
@@ -1771,7 +1829,7 @@ def _topological_sort(
     - Transformations before materialization
     - Dependencies before dependents
 
-    Handles cycles gracefully (breaks and logs warning).
+    A cycle is refused with a typed error naming its members.
     """
     # Build reverse mapping: resource_id -> action
     resource_to_action = {
@@ -1813,12 +1871,21 @@ def _topological_sort(
             if in_degree[neighbor] == 0:
                 queue.append(neighbor)
 
-    # Detect cycles
+    # A cycle has no order. Running its members "in some order" (the order of a set) is what
+    # gave one contract a different outcome on every run, so it is refused.
     if len(sorted_ids) != len(in_degree):
-        remaining = set(in_degree.keys()) - set(sorted_ids)
-        logger.warning(f"Dependency cycle detected involving: {remaining}")
-        # Add remaining nodes in arbitrary order
-        sorted_ids.extend(remaining)
+        remaining = sorted(set(in_degree.keys()) - set(sorted_ids), key=str)
+        raise LocalPlanError(
+            what=f"the plan has a dependency cycle through: {', '.join(map(str, remaining))}",
+            why=(
+                "Each of these actions waits for another one of them, so none can run first. "
+                "A build that reads the expose it writes is one way to get here."
+            ),
+            fix="Break the loop: a build must not read, directly or through its stages, what it writes.",
+            doc=doc_url(),
+            code="plan_dependency_cycle",
+            extras={"actions": [str(r) for r in remaining]},
+        )
 
     # Convert sorted IDs back to actions
     sorted_actions = []

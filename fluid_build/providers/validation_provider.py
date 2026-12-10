@@ -335,3 +335,12 @@ class ValidationProvider(ABC):
         list lets a report record what each passing rule measured, too.
         """
         return None
+
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """One ``QualityCheckResult`` for each rule about valid data the contract declares
+        (``contract.invariants[]`` and the column rules ``compile_rules`` writes), judged on
+        this platform's data.
+
+        ``None`` (the default) means this provider cannot judge them; ``fluid test`` then lists
+        each rule as not executed at its severity."""
+        return None

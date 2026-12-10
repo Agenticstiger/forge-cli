@@ -152,6 +152,9 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
             "contract.fluid.yaml (with a warning) for a bundle."
         ),
     )
+    from fluid_build.util.airflow_task_flags import add_task_flags
+
+    add_task_flags(p)
     p.add_argument(
         "--allow-scaffold-on-change-request",
         action="store_true",
@@ -220,6 +223,7 @@ def _run_from_generate(args: argparse.Namespace, logger: logging.Logger) -> int:
 @_traced_stage("generate_artifacts")
 @environment_from_args
 def run(args: argparse.Namespace, logger: logging.Logger) -> int:
+    from fluid_build.cli.generate_schedule import task_runner_or_exit
     from fluid_build.forge.core.artifact_fanout import FanoutError, run_fanout
 
     bundle_path = Path(args.bundle)
@@ -241,6 +245,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 logger=logger,
                 env=_schedule_env(args, logger),
                 contract_path=getattr(args, "contract_path", None),
+                task_runner=task_runner_or_exit(args, "generate_artifacts_invalid_task_runner"),
                 # A temporary --env bundle records no location; the DAGs still
                 # run the contract that was given.
                 source_path=None if fanout_input == bundle_path else bundle_path,

@@ -23,7 +23,7 @@ The runner calls them in order.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
@@ -1014,13 +1014,17 @@ def _into(at: str, scaled: Set[Tuple[str, str]]) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _largest(released: Mapping[str, Any], measured: Optional[Mapping[str, Any]]) -> Fraction:
-    """The largest relative distance over the quantities of a released statistic.
+def _largest(
+    released: Mapping[str, Any], measured: Optional[Mapping[str, Any]]
+) -> Optional[Fraction]:
+    """The largest relative distance over the quantities of a released statistic, or ``None``.
 
     Only a quantity both sides publish is compared: one withheld on either side adds nothing, so
-    the distance cannot show what the measured side would have published. A statistic with
-    none is a distance of 0. A measured statistic that is not there, or a quantity that is no
-    number, is a distance of 1 (the farthest band): the two cannot be compared.
+    the distance cannot show what the measured side would have published. ``None`` when no
+    quantity is left to compare (a count has none, and neither has a statistic whose figures are
+    all withheld): the statistic says nothing about how far the column moved. A measured
+    statistic that is not there, or a quantity that is no number, is a distance of 1 (the
+    farthest band): the two cannot be compared.
     """
     if measured is None:
         return Fraction(1)
@@ -1029,7 +1033,7 @@ def _largest(released: Mapping[str, Any], measured: Optional[Mapping[str, Any]])
         return Fraction(1)
     return max(
         (_distance(here[key], there[key]) for key in here.keys() & there.keys()),
-        default=Fraction(0),
+        default=None,
     )
 
 
@@ -1044,10 +1048,65 @@ def _band(distance: Fraction) -> str:
 @dataclass(frozen=True)
 class Distances:
     """The distance of each entry of ``sensitiveStatistics`` that points into a scaled column,
-    by its ``at``, and the band of each. Held in memory: the distances never leave."""
+    by its ``at``, and the band of each. Held in memory: the distances never leave.
+
+    ``basis`` lists the entries of a column that publishes no figure to compare: each is banded
+    from its family's largest distance (the value here) or, when no column of the family has
+    one, from the farthest band (``None``). Only the owner's review file shows it.
+    """
 
     by_at: Mapping[str, Fraction]
     bands: Mapping[str, str]
+    basis: Mapping[str, Optional[Fraction]] = field(default_factory=dict)
+
+
+def _widest_by_column(
+    own: Mapping[str, Optional[Fraction]], owner: Mapping[str, Tuple[str, str]]
+) -> Dict[Tuple[str, str], Optional[Fraction]]:
+    """The largest distance of each scaled column, or ``None`` for one with no figure."""
+    widest: Dict[Tuple[str, str], Optional[Fraction]] = {}
+    for at, found in own.items():
+        column = owner[at]
+        if found is not None:
+            widest[column] = max(found, widest.get(column) or Fraction(0))
+        else:
+            widest.setdefault(column, None)
+    return widest
+
+
+def _largest_by_family(
+    widest: Mapping[Tuple[str, str], Optional[Fraction]],
+    family: Mapping[Tuple[str, str], str],
+) -> Dict[str, Fraction]:
+    """The largest distance of each family of columns scaled by one factor."""
+    largest: Dict[str, Fraction] = {}
+    for column, distance in widest.items():
+        if distance is not None and column in family:
+            largest[family[column]] = max(distance, largest.get(family[column], Fraction(0)))
+    return largest
+
+
+def _family_bands(
+    entries: Sequence[str],
+    owner: Mapping[str, Tuple[str, str]],
+    widest: Mapping[Tuple[str, str], Optional[Fraction]],
+    family: Mapping[Tuple[str, str], str],
+    largest: Mapping[str, Fraction],
+) -> Tuple[Dict[Tuple[str, str], Fraction], Dict[str, Optional[Fraction]]]:
+    """The distance each scaled column is banded from, and the basis of each entry of a column
+    with no figure of its own: that column takes its family's largest distance, or 1 (the
+    farthest band) when no column of the family has one."""
+    column_distance: Dict[Tuple[str, str], Fraction] = {}
+    basis: Dict[str, Optional[Fraction]] = {}
+    for at in entries:
+        column = owner[at]
+        distance = widest[column]
+        if distance is None:
+            lent = largest.get(family.get(column, ""))
+            distance = Fraction(1) if lent is None else lent
+            basis[at] = lent
+        column_distance[column] = distance
+    return column_distance, basis
 
 
 def bands(
@@ -1061,13 +1120,19 @@ def bands(
     The distance of an entry is the largest relative distance over the quantities in the
     column's units the statistic releases; a count has none. Every entry of a scaled column
     carries one band, the column's largest: a band of one figure that rounded back to its
-    measured value would otherwise show that value.
+    measured value would otherwise show that value. A column that publishes no figure to
+    compare (its value statistics are withheld) has no distance of its own, and 0 would read
+    as "measured, and equal": it takes its family's largest distance (columns scaled by one
+    factor), and the farthest band when the whole family has none. The document grammar holds
+    a band on every entry of a scaled column, so the band is always written; the owner's review
+    file says where it came from (:attr:`Distances.basis`).
     """
     block = released.get("confidentiality", {})
     scaled = set(prepared.scaled)
     distances: Dict[str, Fraction] = {}
     released_only: Set[str] = set()
     owner: Dict[str, Tuple[str, str]] = {}
+    own: Dict[str, Optional[Fraction]] = {}
     for entry in block.get("sensitiveStatistics", ()):
         at = entry["at"]
         column = _into(at, scaled)
@@ -1075,17 +1140,24 @@ def bands(
             continue
         node = _resolve(released, at)
         assert node is not None
-        distances[at] = _largest(node, _resolve(measured, at))
+        found = _largest(node, _resolve(measured, at))
+        own[at] = found
+        distances[at] = Fraction(0) if found is None else found
         owner[at] = column
         if review_file.is_released(node):
             released_only.add(at)
-    widest: Dict[Tuple[str, str], Fraction] = {}
-    for at, distance in distances.items():
-        column = owner[at]
-        widest[column] = max(widest.get(column, Fraction(0)), distance)
+    widest = _widest_by_column(own, owner)
+    family = {
+        (each["table"], each["column"]): each["family"]
+        for each in prepared.transforms
+        if each.get("kind") == "scale"
+    }
+    largest = _largest_by_family(widest, family)
+    column_distance, basis = _family_bands(list(distances), owner, widest, family, largest)
     return Distances(
         by_at={at: each for at, each in distances.items() if at in released_only},
-        bands={at: _band(widest[owner[at]]) for at in distances},
+        bands={at: _band(column_distance[owner[at]]) for at in distances},
+        basis={at: each for at, each in basis.items() if at in released_only},
     )
 
 
@@ -1110,4 +1182,4 @@ def review(digest: str, found: Distances) -> bytes:
     in the column's units (sums, means, extremes, quantiles, witnesses, bin edges), so a distance
     of ``0.000000`` there does not say that nothing else moved.
     """
-    return review_file.build(digest, found.by_at)
+    return review_file.build(digest, found.by_at, found.basis)

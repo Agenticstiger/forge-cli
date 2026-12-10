@@ -1078,6 +1078,97 @@ def test_the_chain_reads_and_lands_in_s3(tmp_path, s3_endpoint):
     assert not (_silver_dir(root) / "silver").exists(), "nothing may land on local disk"
 
 
+def _upload_rows(s3, bucket: str, key: str, tmp_path: Path, rows) -> None:
+    local = _parquet(tmp_path / "up" / key.replace("/", "_"), rows)
+    s3.upload_file(str(local), bucket, key)
+
+
+def _resolved(uri: str):
+    from fluid_build.build_runners._embedded_sql_io import ResolvedInput
+
+    return ResolvedInput(
+        product_id="p",
+        expose_id="upstream",
+        uri=uri,
+        format="parquet",
+        platform="aws",
+        contract_path=Path("contract.fluid.yaml"),
+        region="eu-north-1",
+    )
+
+
+def _read_through_the_sandbox(spec: Dict[str, Any], sql: str):
+    """Register ``spec`` the way the local provider does, on its own sandboxed connection."""
+    from fluid_build.providers.local.local import LocalProvider
+
+    provider = LocalProvider(project="local", region="local")
+    con = provider._connect([spec])
+    try:
+        provider._register_mapping_input(con, spec)
+        return con.execute(sql).fetchall()
+    finally:
+        con.close()
+
+
+@pytest.mark.emulated
+def test_a_prefix_glob_is_listed_and_read_through_the_sandbox(tmp_path, s3_endpoint):
+    import boto3
+
+    s3 = boto3.client("s3", endpoint_url=s3_endpoint, region_name="eu-north-1")
+    s3.create_bucket(
+        Bucket="glob-lake", CreateBucketConfiguration={"LocationConstraint": "eu-north-1"}
+    )
+    _upload_rows(s3, "glob-lake", "bronze/x/a.parquet", tmp_path, [("p1", "active")])
+    _upload_rows(s3, "glob-lake", "bronze/x/b.parquet", tmp_path, [("p2", "ended")])
+    _upload_rows(s3, "glob-lake", "bronze/x/sub/c.parquet", tmp_path, [("p3", "ended")])
+    spec = _resolved("s3://glob-lake/bronze/x/*.parquet").listed_input_spec()
+    assert spec["files"] == [
+        "s3://glob-lake/bronze/x/a.parquet",
+        "s3://glob-lake/bronze/x/b.parquet",
+    ]
+    rows = _read_through_the_sandbox(spec, 'SELECT product_id FROM "upstream" ORDER BY 1')
+    assert rows == [("p1",), ("p2",)]
+
+
+@pytest.mark.emulated
+def test_a_partitioned_prefix_is_listed_and_its_keys_read_back_from_the_paths(
+    tmp_path, s3_endpoint
+):
+    import boto3
+
+    s3 = boto3.client("s3", endpoint_url=s3_endpoint, region_name="eu-north-1")
+    s3.create_bucket(
+        Bucket="hive-lake", CreateBucketConfiguration={"LocationConstraint": "eu-north-1"}
+    )
+    _upload_rows(s3, "hive-lake", "t/region=eu/x_0.parquet", tmp_path, [("p1", "active")])
+    _upload_rows(s3, "hive-lake", "t/region=us/x_0.parquet", tmp_path, [("p2", "ended")])
+    _upload_rows(s3, "hive-lake", "t/stray.parquet", tmp_path, [("p9", "ended")])
+    spec = _resolved("s3://hive-lake/t/region=*/*.parquet").listed_input_spec()
+    rows = _read_through_the_sandbox(spec, 'SELECT product_id, region FROM "upstream" ORDER BY 1')
+    assert rows == [("p1", "eu"), ("p2", "us")]
+
+
+@pytest.mark.emulated
+def test_a_prefix_with_no_object_is_refused_before_the_sql_runs(tmp_path, s3_endpoint):
+    import boto3
+
+    s3 = boto3.client("s3", endpoint_url=s3_endpoint, region_name="eu-north-1")
+    s3.create_bucket(
+        Bucket="empty-lake", CreateBucketConfiguration={"LocationConstraint": "eu-north-1"}
+    )
+    from fluid_build.build_runners._embedded_sql_io import ConsumesResolutionError
+
+    with pytest.raises(ConsumesResolutionError, match="no object is stored under"):
+        _resolved("s3://empty-lake/nothing/*.parquet").listed_input_spec()
+
+
+def test_an_exact_key_and_a_local_path_need_no_listing():
+    exact = _resolved("s3://lake/bronze/x/x.parquet").listed_input_spec()
+    assert "files" not in exact and exact["path"] == "s3://lake/bronze/x/x.parquet"
+    local = _resolved("/data/x/*.parquet").listed_input_spec()
+    assert "files" not in local
+
+
 # ── fluid apply --env aws ───────────────────────────────────────────────
 
 
@@ -1125,6 +1216,38 @@ def test_the_cli_and_the_build_runners_find_the_same_workspace_root(tmp_path):
     assert workspace_root.find_workspace_root(nested) == root.resolve()
 
 
+def test_a_listed_input_gets_its_bucket_secret_from_the_objects_not_the_glob(no_endpoint):
+    """The listing replaced the glob, so only the listed names reach the secret step."""
+    from fluid_build.providers.local.local import LocalProvider
+
+    con = _Recorder()
+    LocalProvider(project="local", region="local")._attach_object_stores(
+        con,
+        [
+            {
+                "path": "s3://lake-a/bronze/x/*.parquet",
+                "files": ["s3://lake-a/bronze/x/x.parquet"],
+                "region": "eu-north-1",
+            }
+        ],
+    )
+    [secret] = [s for s in con.statements if s.startswith("CREATE OR REPLACE SECRET")]
+    assert "SCOPE 's3://lake-a'" in secret and "REGION 'eu-north-1'" in secret
+
+
+def test_a_glob_input_nobody_listed_is_still_refused_where_globs_are_literal(
+    no_endpoint, monkeypatch
+):
+    from fluid_build.providers import _object_store_policy as policy
+    from fluid_build.providers.local.local import LocalProvider
+
+    monkeypatch.setattr(policy, "_duckdb_expands_s3_globs", lambda: False)
+    with pytest.raises(policy.ObjectStoreNotAllowedError, match="names objects with a glob"):
+        LocalProvider(project="local", region="local")._attach_object_stores(
+            _Recorder(), [{"path": "s3://lake-a/bronze/x/*.parquet"}]
+        )
+
+
 def test_each_bucket_gets_its_own_scoped_secret_and_region(no_endpoint):
     """Two upstreams in two regions: each bucket is signed with its own region."""
     from fluid_build.providers.local.local import LocalProvider
@@ -1133,7 +1256,7 @@ def test_each_bucket_gets_its_own_scoped_secret_and_region(no_endpoint):
     LocalProvider(project="local", region="local")._attach_object_stores(
         con,
         [
-            {"path": "s3://lake-a/bronze/x/*.parquet", "region": "eu-north-1"},
+            {"path": "s3://lake-a/bronze/x/x.parquet", "region": "eu-north-1"},
             {"path": "s3://lake-b/silver/y/y.parquet", "format": "parquet", "region": "eu-west-1"},
             {"path": "/local/file.parquet"},
         ],

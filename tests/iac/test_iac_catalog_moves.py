@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from fluid_build.iac import runner
+from fluid_build.iac import data_dir, runner
 from fluid_build.iac.catalog_moves import (
     AWS_GLUE_MOVES,
     SNOWFLAKE_VOLUME_MOVES,
@@ -338,7 +338,9 @@ class TestSnowflakeVolume:
 
         exc = excinfo.value
         assert exc.kind == "iceberg-catalog-move"
-        assert exc.remediation == (f"tofu -chdir=/w/snowflake/analytics.lake state rm {VOLUME}",)
+        assert exc.remediation == (
+            f"{data_dir.hand_command('/w/snowflake/analytics.lake')} state rm {VOLUME}",
+        )
         message = str(exc)
         assert "1 Snowflake EXTERNAL VOLUME(s)" in message
         assert "exposes[orders]: location.catalog lakekeeper" in message
@@ -380,8 +382,8 @@ class TestGuard:
         assert exc.kind == "iceberg-catalog-move"
         assert exc.addresses == (DB, ORDERS)
         assert exc.remediation == (
-            f"tofu -chdir='/w/aws/analytics lake' state rm {DB}",
-            f"tofu -chdir='/w/aws/analytics lake' state rm {ORDERS}",
+            f"{data_dir.hand_command('/w/aws/analytics lake')} state rm {DB}",
+            f"{data_dir.hand_command('/w/aws/analytics lake')} state rm {ORDERS}",
         )
         message = str(exc)
         assert "exposes[orders]: location.catalog lakekeeper" in message
@@ -450,10 +452,9 @@ class TestEngineAdapter:
         assert excinfo.value.event == "iceberg_catalog_move_blocked"
         context = excinfo.value.context
         assert context["kind"] == "iceberg-catalog-move"
-        assert context["remediation"] == [
-            f"tofu -chdir=/w state rm {DB}",
-            f"tofu -chdir=/w state rm {ORDERS}",
-        ]
+        # Run by hand, ``tofu`` reads the data directory forge's own runs use.
+        hand = data_dir.hand_command("/w")
+        assert context["remediation"] == [f"{hand} state rm {DB}", f"{hand} state rm {ORDERS}"]
         # The audit event is recorded before the raise.
         assert "iceberg_catalog_move_blocked" in caplog.text
 
@@ -582,4 +583,6 @@ class TestEngineAdapter:
             )
 
         assert excinfo.value.event == "iceberg_catalog_move_blocked"
-        assert excinfo.value.context["remediation"] == [f"tofu -chdir=/w state rm {VOLUME}"]
+        assert excinfo.value.context["remediation"] == [
+            f"{data_dir.hand_command('/w')} state rm {VOLUME}"
+        ]

@@ -92,7 +92,7 @@ def _report_externally_run_build(
 ) -> None:
     """Say that a build runs on its own platform; it is not run here.
 
-    A Flink job runs on the Flink Kubernetes Operator or AWS Managed Service
+    A Flink job runs on the Flink Kubernetes Operator, a Flink SQL Gateway or AWS Managed Service
     for Apache Flink. forge-cli has no runner for it, and its SQL is not
     DuckDB's or a warehouse's. The summary counts it on its own line, apart
     from skips; the run report, whose statuses are succeeded, failed and
@@ -103,9 +103,15 @@ def _report_externally_run_build(
     """
     from fluid_build.streaming.compiler import managed_config, managed_lane_enabled
 
-    if managed_lane_enabled(contract) and managed_config(build) is not None:
+    cfg = managed_config(build) if managed_lane_enabled(contract) else None
+    if cfg is not None:
+        where = (
+            "through a Flink SQL Gateway"
+            if cfg.get("management") == "session"
+            else "on the Flink Operator"
+        )
         cprint(
-            f"\nBuild '{build_id}' is managed by fluid apply on the Flink Operator; "
+            f"\nBuild '{build_id}' is managed by fluid apply {where}; "
             "no local or batch execution is performed."
         )
         _record_run_elsewhere(build_id, report)
@@ -945,7 +951,7 @@ def _bind_embedded_sql_io(actions: List[Dict[str, Any]], io: Any) -> None:
             continue
         action["inputs"] = [
             *(action.get("inputs") or []),
-            *(r.as_input_spec() for r in io.inputs),
+            *(r.listed_input_spec() for r in io.inputs),
         ]
         # The landing replaces the first output; a further local output the build
         # names stays, written beside it.
@@ -1090,9 +1096,20 @@ def _register_placeholder_secrets(*values: Any) -> None:
 
 
 def _redacted(exc: BaseException) -> str:
+    """``exc`` as text for what is stored (``outcome["error"]``, a run record): a registered
+    credential value is masked at any length."""
     from fluid_build.observability.secret_redactor import redact_secret_text
 
     return redact_secret_text(str(exc))
+
+
+def _printed(exc: BaseException) -> str:
+    """``exc`` as text for a line only printed: a registered value shorter than 6 characters stays
+    (``AWS_SECRET_ACCESS_KEY=test`` must not blank the column called ``test``), as on every
+    printed console path. The stored copy of the same error is :func:`_redacted`'s."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    return redact_secret_text(str(exc), short_values=False)
 
 
 def _execute_embedded_sql_build(
@@ -1220,7 +1237,7 @@ def _execute_embedded_sql_build(
                 cprint(f"   ✅ Completed in {round(time.time() - t0, 2)}s on Snowflake")
             return rc
         except Exception as exc:
-            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_redacted(exc)}")
+            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_printed(exc)}")
             LOG.exception("embedded_sql_build_error build_id=%s", build_id)
             return 1
 
@@ -1333,7 +1350,7 @@ def _run_local_sql(
             _print_typed_error(exc)  # why and how to fix, as the default apply prints it
             LOG.error("embedded_sql_io_refused build_id=%s code=%s", build_id, exc.code)
         else:
-            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_redacted(exc)}")
+            cprint(f"   ❌ Embedded-SQL build '{build_id}' error: {_printed(exc)}")
             LOG.exception("embedded_sql_build_error build_id=%s", build_id)
         outcome["error"] = _redacted(exc)
         return 1
@@ -1366,7 +1383,7 @@ def _record_bigquery_run(
             contract, build, contract_dir, landing, started_at=started_at, facts=facts, error=error
         )
     except Exception as exc:  # noqa: BLE001 - reported; the load's outcome stands
-        cprint(f"   ⚠️  the run record could not be written: {_redacted(exc)}", markup=False)
+        cprint(f"   ⚠️  the run record could not be written: {_printed(exc)}", markup=False)
         LOG.warning("embedded_sql_run_record_failed error=%s", type(exc).__name__)
         return
     if run_id is not None:
@@ -1397,7 +1414,7 @@ def _load_bigquery_result(landing: Any, build_id: Any, outcome: Dict[str, Any]) 
     try:
         facts = load_bigquery_landing(landing, logger=LOG)
     except Exception as exc:  # noqa: BLE001 - a failed or short load fails the build
-        cprint(f"   ❌ BigQuery load into {landing.table_id} failed: {_redacted(exc)}")
+        cprint(f"   ❌ BigQuery load into {landing.table_id} failed: {_printed(exc)}")
         LOG.error("embedded_sql_bigquery_load_failed build_id=%s", build_id)
         outcome["error"] = _redacted(exc)
         return 1

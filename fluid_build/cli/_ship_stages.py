@@ -1164,29 +1164,3 @@ def check_contract_path(path: str) -> None:
             validate_cli_path(path, mode="read", file_type="contract")
     except FluidCLIError as exc:
         raise ShipUsageError(str(exc.message)) from None
-
-
-def project_location(contract: str, cwd: Optional[str] = None) -> Tuple[str, str]:
-    """``(directory to run in, contract path relative to it in POSIX form)``.
-
-    A contract below the current directory keeps it as the project root, so a
-    checkout-relative path such as ``products/a/contract.fluid.yaml`` is what
-    ``generate artifacts --contract-path`` records. A contract anywhere else
-    (``fluid ship /tmp/x/contract.fluid.yaml``, as Command Center calls it) runs in
-    its own directory.
-
-    Directories are compared resolved (macOS's /tmp is /private/tmp); the
-    contract file is not, so :func:`check_contract_path` sees a symlinked
-    contract as the link it is, and refuses it instead of following it.
-    """
-    base = os.path.realpath(cwd or os.getcwd())
-    given = os.path.join(base, contract)
-    directory = os.path.realpath(os.path.dirname(given))
-    name = os.path.basename(given)
-    try:
-        rel = os.path.relpath(os.path.join(directory, name), base)
-    except ValueError:  # another drive (Windows): never below the current directory
-        return directory, name
-    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
-        return directory, name
-    return base, Path(rel).as_posix()

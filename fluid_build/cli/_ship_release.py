@@ -513,6 +513,19 @@ def _copy(src: Path, dest: Path) -> None:
     shutil.copyfile(_regular_file(src), dest)
 
 
+def _copy_report(src: Path, dest: Path) -> None:
+    """:func:`_copy` for a stage report. The stage wrote it for whoever reads the run, with a
+    registered credential value under 6 characters left in (``mask_emitted``); the copy that is
+    published is masked at any length."""
+    from fluid_build.util.masked_values import mask_stored_bytes
+
+    _copy(src, dest)
+    data = dest.read_bytes()
+    masked = mask_stored_bytes(data)
+    if masked is not data:
+        dest.write_bytes(masked)
+
+
 def _copy_artifacts(root: Path, staging: Path) -> None:
     """Exactly the files the artifacts MANIFEST lists, each checked against its
     digest, plus the MANIFEST itself: nothing else under dist/artifacts/."""
@@ -588,7 +601,7 @@ def copy_reports(staging: Path, report_dir: Path, root: Path, passed: Collection
     for num, paths in _STAGE_REPORTS.items():
         for rel in paths:
             if num in passed and (root / rel).is_file():
-                _copy(root / rel, staging / "reports" / Path(rel).name)
+                _copy_report(root / rel, staging / "reports" / Path(rel).name)
 
 
 def _files(staging: Path) -> Dict[str, str]:

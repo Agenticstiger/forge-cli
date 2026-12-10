@@ -1399,6 +1399,14 @@ def _words(plan: Any) -> List[str]:
     ]
 
 
+#: Said, loudly, when the selection chose no clique: the release then holds one-way marginals only.
+_NO_CLIQUES_WARNING = (
+    "WARNING: choosing the cliques with AIM chose none, so this release holds one-way "
+    "marginals only and no pair of columns. A new release with --clique-method mst chooses a "
+    "tree of pairs on the same budget, and spends a new privacy loss on the same records."
+)
+
+
 _KIND = {
     "clique": "clique of",
     "levels": "level histogram of",
@@ -1518,6 +1526,8 @@ def _report(
             "from the release record" if rederived else f"chosen with {plan.clique_method.upper()}"
         )
         say(f"Cliques {origin}: {chosen}.", soft_wrap=True)
+        if not drawn.cliques and not rederived and plan.clique_method == "aim":
+            say(_NO_CLIQUES_WARNING, soft_wrap=True)
     _profile_follow.say_not_released(say, plan, drawn)
     if rederived:
         say("Drawn again from the release record: the profile has the recorded digest.")

@@ -60,6 +60,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build.util.column_reference import split_reference
+
 #: ``dqRule.severity`` -> the level its checks run at.
 SEVERITIES: Dict[str, str] = {"critical": "error", "error": "error", "warn": "warn", "info": "warn"}
 
@@ -254,7 +256,7 @@ def _number(value: float) -> str:
 
 def _declared(column: Mapping[str, Any], kind: str) -> Optional[str]:
     """The constraint of the column's first ``kind`` validationRule, as ``fluid test`` picks
-    it (``providers/quality_engine.py::_column_constraint``)."""
+    it (``providers/quality_engine.py::column_constraint``)."""
     rules = column.get("validationRules")
     for entry in rules if isinstance(rules, list) else []:
         if not isinstance(entry, Mapping):
@@ -682,21 +684,24 @@ class _Rule:
 
     def _reference(self, name: str, target: Any) -> Optional[Reference]:
         text = target.strip() if isinstance(target, str) else ""
-        product_id, _, column = text.rpartition(".")
-        if not product_id or not column:
+        parsed = split_reference(text)
+        if parsed is None:
             self.refuse(
                 f"reads column {name!r}, whose labels.references {target!r} is not "
-                "<product id>.<column>",
-                "Write it as the referenced product's id, a dot, and its column.",
+                "<product id>[.<expose id>].<column>",
+                "Write it as the referenced product's id, a dot, and its column; add the "
+                "expose's id between them to name the expose.",
             )
             return None
-        if product_id == self.product:
+        head, column = parsed
+        if head == self.product:
             self.refuse(
                 f"reads column {name!r}, which references {text!r} in this same product",
                 "Reference another product's column; a key within the product is not checked "
                 "here.",
             )
             return None
+        product_id, named = self._product_and_expose(head)
         exposes = sorted(
             {
                 str(c.get("exposeId"))
@@ -704,18 +709,50 @@ class _Rule:
                 if c.get("productId") == product_id and c.get("exposeId")
             }
         )
+        if named is not None:
+            # The label names the expose, so consumes[] need not: but if it lists the product
+            # by other exposes only, the label and the listing disagree.
+            if exposes and named not in exposes:
+                self.refuse(
+                    f"reads column {name!r}, which references {text!r}, and consumes[] lists "
+                    f"{product_id} by {', '.join(exposes)}, not {named}",
+                    f"List {product_id} in consumes[] with the exposeId {named}, or name "
+                    f"one of {', '.join(exposes)} in the reference.",
+                )
+                return None
+            return Reference(product_id, named, column)
         if len(exposes) > 1:
             self.refuse(
                 f"reads column {name!r}, which references {text!r}, and consumes[] lists "
                 f"{product_id} by {len(exposes)} exposes ({', '.join(exposes)}), so which table "
                 "holds the column is ambiguous",
-                f"List {product_id} in consumes[] once, with the exposeId of the table that "
+                f"Name the expose in the reference ({product_id}.<exposeId>.{column}), or list "
+                f"{product_id} in consumes[] once, with the exposeId of the table that "
                 f"holds {column}.",
             )
             return None
         # Not consumed (a source-aligned product consumes nothing): an engine that finds the
         # product's table another way can still check it; one that cannot refuses.
         return Reference(product_id, exposes[0] if exposes else None, column)
+
+    def _product_and_expose(self, head: str) -> "tuple[str, Optional[str]]":
+        """The product a reference's head names, and the expose when it names one.
+
+        Only a product ``consumes[]`` lists can be told apart from an expose id here: a head
+        that is such a product's id and a dot and more is that product's expose. Any other head
+        is the product id as written (an engine that finds the table by the product's id, with no
+        workspace to read, takes it whole)."""
+        listed = sorted(
+            {str(c.get("productId")) for c in self.consumes if c.get("productId")},
+            key=len,
+            reverse=True,
+        )
+        if head in listed:
+            return head, None
+        for product in listed:
+            if head.startswith(product + "."):
+                return product, head[len(product) + 1 :]
+        return head, None
 
     def refuse(self, problem: str, fix: str, *, needs_history: bool = False) -> None:
         self.refusals.append(

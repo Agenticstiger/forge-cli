@@ -299,17 +299,16 @@ def test_an_equality_bound_on_numbers_is_decided_by_counting_as_before():
     assert result.passed is False and result.actual == "1 violating row(s)"
 
 
-def test_any_other_error_keeps_its_own_message():
+def test_an_engine_error_names_its_class_and_never_its_text():
     def broken(sql: str) -> list:
-        raise RuntimeError("warehouse unavailable")
+        raise RuntimeError("warehouse unavailable for tulip-0042")
 
     (result,) = qe.execute_quality_checks(
         [_rule("accuracy", "x", threshold=1, operator="==")], "t", broken
     )
-    assert result.passed is False and result.actual is None
-    assert (
-        "Error executing rule 'r'" in result.message and "warehouse unavailable" in result.message
-    )
+    assert result.passed is False and result.actual == "not executed"
+    assert "Rule 'r' was not executed" in result.message and "RuntimeError" in result.message
+    assert "warehouse unavailable" not in result.message and "tulip-0042" not in result.message
 
 
 def test_a_bound_that_reads_numbers_and_the_row_count_rule_are_unchanged():

@@ -21,7 +21,7 @@ says what to install.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Mapping, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 __all__ = [
     "AUDIT_INSTALL_COMMAND",
@@ -112,22 +112,38 @@ def membership_macro_f1(
     categorical: Sequence[str],
     numerical: Sequence[str],
 ) -> float:
-    """SynthEval's "MIA macro F1" over the three tables, through :func:`_run_membership`.
+    """SynthEval's "MIA macro F1" over the three tables, through :func:`_run_membership`."""
+    return membership_figure(
+        training, synthetic, holdout, categorical=categorical, numerical=numerical
+    )[0]
 
-    The seam is reached by module attribute so a test that replaces it is seen here.
+
+def membership_figure(
+    training: Frame,
+    synthetic: Frame,
+    holdout: Frame,
+    *,
+    categorical: Sequence[str],
+    numerical: Sequence[str],
+) -> Tuple[float, Optional[float]]:
+    """The macro F1 and the standard error of SynthEval's repeats of it (``None`` without one).
+
+    The seam is reached by module attribute so a test that replaces it is seen here. A seam
+    that returns a bare figure states no spread.
     """
     import math
 
     from fluid_build.profiler.audit import membership as _self
 
-    figure = float(
-        _self._run_membership(training, synthetic, holdout, list(categorical), list(numerical))
-    )
+    got = _self._run_membership(training, synthetic, holdout, list(categorical), list(numerical))
+    figure, spread = (got, None) if not isinstance(got, tuple) else got
+    figure = float(figure)
     if not (math.isfinite(figure) and 0.0 <= figure <= 1.0):
         raise MembershipFailed(
             "the membership inference check returned a figure that is not a share from 0 to 1"
         )
-    return figure
+    usable = spread is not None and math.isfinite(float(spread)) and float(spread) >= 0.0
+    return figure, (float(spread) if usable else None)
 
 
 def _run_membership(
@@ -136,8 +152,10 @@ def _run_membership(
     holdout: Frame,
     categorical: List[str],
     numerical: List[str],
-) -> float:
-    """Call ``MIAClassifier`` and return its macro F1. The one place SynthEval is imported."""
+) -> Tuple[float, float]:
+    """Call ``MIAClassifier`` and return its macro F1 and the standard error of its repeats.
+
+    The one place SynthEval is imported."""
     from importlib import metadata
 
     try:
@@ -166,7 +184,7 @@ def _run_membership(
             built[name] = built[name].astype("object")
         return built
 
-    def measure() -> float:
+    def measure() -> Tuple[float, float]:
         np.random.seed(MEMBERSHIP_SEED)
         # Preprocessing is off: the tables are already one value per cell, and the metric
         # one-hot encodes the categorical columns of the three tables together.
@@ -181,6 +199,6 @@ def _run_membership(
             plot_figures=False,
         )
         results: Dict[str, Any] = metric.evaluate()
-        return float(results["MIA macro F1"])
+        return float(results["MIA macro F1"]), float(results["MIA macro F1 se"])
 
-    return float(_quietly(measure))
+    return cast(Tuple[float, float], _quietly(measure))

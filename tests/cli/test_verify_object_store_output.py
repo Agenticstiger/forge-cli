@@ -29,6 +29,11 @@ importlib.import_module("fluid_build.providers.local.local")
 
 duckdb = pytest.importorskip("duckdb")
 
+# A glob in an S3 location is refused on DuckDB 1.5.x (it reads it literally there).
+_NEEDS_S3_GLOBS = pytest.mark.skipif(
+    int(duckdb.__version__.split(".")[0]) < 2, reason="S3 globs need DuckDB 2.x"
+)
+
 URI = "s3://library-shelves/catalog/books.parquet"
 
 
@@ -111,14 +116,37 @@ def test_an_s3_location_is_read_as_an_object_with_its_uri_unchanged(object_store
     assert any(f"read_parquet('{URI}')" in sql for sql in object_store["connections"][0].seen)
 
 
+def test_an_upper_case_scheme_is_read_in_lower_case(object_store):
+    declared = "S3://library-shelves/catalog/books.parquet"
+    result = _verify(_expose(declared))
+    assert result["status"] == "match", result
+    assert object_store["attach"][0]["uri"] == URI
+    assert any(f"read_parquet('{URI}')" in sql for sql in object_store["connections"][0].seen)
+
+
 def test_the_object_is_read_through_the_landings_object_store_setup(object_store):
     _verify(_expose(URI))
     assert object_store["attach"] == [
-        {"uri": URI, "region": "eu-north-1", "scope": "s3://library-shelves"}
+        {"uri": URI, "region": "eu-north-1", "scope": "s3://library-shelves/catalog"}
     ]
     (allow,) = object_store["allow"]
     assert allow.remote_prefixes == ("s3://library-shelves/catalog/",)
     assert not allow.paths and not allow.dirs
+
+
+def test_a_bucket_the_operator_did_not_list_is_refused_before_any_attach(object_store, monkeypatch):
+    monkeypatch.setenv("FLUID_OBJECT_STORE_ALLOWLIST", "s3://garden-lake")
+    result = _verify(_expose(URI))
+    assert result["status"] == "error"
+    assert "FLUID_OBJECT_STORE_ALLOWLIST" in result["error"]
+    assert "library-shelves" in result["error"]
+    assert object_store["attach"] == [] and object_store["connections"] == []
+
+
+def test_a_listed_bucket_is_attached_as_before(object_store, monkeypatch):
+    monkeypatch.setenv("FLUID_OBJECT_STORE_ALLOWLIST", "s3://library-shelves")
+    assert _verify(_expose(URI))["status"] == "match"
+    assert len(object_store["attach"]) == 1
 
 
 def test_an_s3_location_never_takes_the_local_file_branch(object_store, monkeypatch):
@@ -179,7 +207,7 @@ def test_a_failed_object_read_names_the_uri_and_no_endpoint(object_store, monkey
     [
         "s3://library-shelves/books.parquet",
         "s3://library-shelves/catalog/2026/books.parquet",
-        "s3://library-shelves/catalog/2026/*.parquet",
+        pytest.param("s3://library-shelves/catalog/2026/*.parquet", marks=_NEEDS_S3_GLOBS),
         "s3://library-shelves/catalog/books.csv.gz",
     ],
     ids=["file", "nested-key", "glob", "csv-gz"],
@@ -216,7 +244,7 @@ def _httpfs_loadable() -> bool:
     "uri",
     [
         "s3://library-shelves/catalog/books.parquet",
-        "s3://library-shelves/catalog/*.parquet",
+        pytest.param("s3://library-shelves/catalog/*.parquet", marks=_NEEDS_S3_GLOBS),
     ],
     ids=["file-under-a-directory", "glob"],
 )

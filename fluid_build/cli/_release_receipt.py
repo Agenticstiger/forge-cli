@@ -793,6 +793,11 @@ def record_receipt(
             UNDECIDED,
         )
     report_bytes, report = _read_report(report_path)
+    # The write-once copy is the tool's own to keep: a short registered value the report kept for
+    # its reader (``verify --out``) is masked at any length before it is hashed and stored.
+    from fluid_build.util.masked_values import mask_stored_bytes
+
+    report_bytes = mask_stored_bytes(report_bytes)
     other = _report_is_of(report, checked)
     if other:
         raise ReceiptError(f"--report {clean(report_path, keep_end=True)}: {other}")

@@ -260,8 +260,8 @@ def _truncate(text: str, limit: int = 200) -> str:
 # Multi-tenant env mutation in apply()
 # ------------------------------------
 #
-# ``fluid_build.cli.apply.run`` calls ``hydrate_dotenv(Path.cwd(), ...)``
-# which writes the **process's** CWD dotenv into ``os.environ``. In a
+# ``fluid_build.cli.apply.run`` calls ``hydrate_dotenv(<invocation dir>, ...)``
+# which writes the **process's** working-directory dotenv into ``os.environ``. In a
 # server consumer (CC backend) running multiple tenants' applies, this
 # would leak credentials across tenants. The engine's ``apply`` wrapper
 # snapshots ``os.environ`` before the call and restores it after — safe
@@ -1036,8 +1036,8 @@ async def apply(
     Env safety
     ----------
 
-    The wrapped ``cli.apply.run`` calls ``hydrate_dotenv(Path.cwd(), ...)``
-    which writes the process CWD's dotenv into ``os.environ``. In a
+    The wrapped ``cli.apply.run`` calls ``hydrate_dotenv(<invocation dir>, ...)``
+    which writes the process working directory's dotenv into ``os.environ``. In a
     multi-tenant server this would leak credentials across tenants. The
     engine snapshots ``os.environ`` before the call and restores it on
     exit — safe under the process-wide stage lock, racy if that lock is

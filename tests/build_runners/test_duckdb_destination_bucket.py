@@ -273,10 +273,14 @@ def test_a_region_carrying_sql_cannot_break_out_of_the_literal(tmp_path):
     from fluid_build.build_runners.duckdb.runner import _apply_destination_secret
 
     evil = "eu-west-1'); ATTACH ':memory:' AS pwned; CREATE TABLE pwned.x(a INT); --"
+    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
+
     con = duckdb.connect()
-    _apply_destination_secret(
-        con, _ctx_with_region(evil, tmp_path), "s3://acme-lake/bronze/x.parquet"
-    )
+    # The region is refused before any statement is built: it is not a region name.
+    with pytest.raises(ObjectStoreNotAllowedError, match="not a plain region name"):
+        _apply_destination_secret(
+            con, _ctx_with_region(evil, tmp_path), "s3://acme-lake/bronze/x.parquet"
+        )
     names = {r[0] for r in con.execute("select database_name from duckdb_databases()").fetchall()}
     assert "pwned" not in names, "stacked statements executed from contract input"
 

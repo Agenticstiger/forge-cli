@@ -10,7 +10,11 @@ reads the masked copy. Numbers, booleans and dates are left as they are, and so 
 with nothing to mask, which keeps a clean report byte for byte as it was.
 
 :func:`mask_printed` masks as the console masks a printed line, :func:`mask_stored` as a log
-record or a stored record is masked.
+record or a stored record is masked, and :func:`mask_emitted` as a stored record is masked except
+that a registered value shorter than 6 characters stays: for a report a command writes to stdout or
+to the file the operator asked for with ``--out`` or ``--report``, which says no more than the
+console of the same run does. What the tool keeps on its own (run records, receipts, the validation
+history, the rows of a results table) is :func:`mask_stored`'s.
 """
 
 from __future__ import annotations
@@ -115,6 +119,51 @@ def mask_stored(value: _T) -> _T:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
     return _walk(value, redact_secret_text)  # type: ignore[no-any-return]
+
+
+def mask_emitted(value: _T) -> _T:
+    """``value`` masked as :func:`mask_stored` does, but a registered credential value shorter than 6
+    characters is left: for the output a command emits (stdout, the ``--out`` or ``--report`` file).
+
+    A developer emulator's usual credential (``AWS_SECRET_ACCESS_KEY=test``) is a common word, and
+    masking it blanks a path segment, an id or a column in a report the console of the same run
+    prints intact. The placeholders and every other rule are :func:`mask_stored`'s.
+    """
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    return _walk(  # type: ignore[no-any-return]
+        value, lambda text: redact_secret_text(text, short_values=False)
+    )
+
+
+def mask_stored_bytes(data: bytes) -> bytes:
+    """``data`` (a UTF-8 report) masked as a stored record is, for a file forge keeps or publishes.
+
+    A report a command wrote for the operator (:func:`mask_emitted`) keeps a registered value shorter
+    than 6 characters; the copy that goes into a release or a write-once receipt is the tool's own
+    to keep, so a value masked at any length. A JSON document is masked string by string
+    (:func:`mask_stored`) and written again only when something changed: a ``key=value`` mask over
+    the whole text would take a closing quote and the document would no longer parse. Other text
+    (an HTML report) is masked as one text. Bytes that are not UTF-8 are returned as they were.
+    """
+    import json
+
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    try:
+        document = json.loads(text)
+    except ValueError:
+        masked_text = redact_secret_text(text)
+        return data if masked_text == text else masked_text.encode("utf-8")
+    masked = mask_stored(document)
+    if masked == document:
+        return data
+    tail = "\n" if text.endswith("\n") else ""
+    return (json.dumps(masked, indent=2, ensure_ascii=False, default=str) + tail).encode("utf-8")
 
 
 def mask_url_passwords(value: _T) -> _T:

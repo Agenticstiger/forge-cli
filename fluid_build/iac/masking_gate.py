@@ -14,7 +14,7 @@ nothing breaks, and ``fluid verify`` checks the landed values.
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Optional, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from ..util.contract import builds_writing_expose, is_duckdb_acquisition_build
 
@@ -97,6 +97,65 @@ def _noted_cloud(binding: Any) -> Optional[str]:
     return None
 
 
+def _is_applied(
+    exposure: Mapping[str, Any], cloud: str, writers: Sequence[Any], builds: Any
+) -> bool:
+    """Whether a build that writes the expose applies its masking: some build writes it, the
+    platform has a loader that can apply it (not Snowflake), and every writer is one that does."""
+    return (
+        bool(writers)
+        and cloud != "snowflake"
+        and masking_unapplied_reason(exposure, builds) is None
+    )
+
+
+def _unapplied_text(
+    index: int,
+    exposure: Mapping[str, Any],
+    cloud: str,
+    columns: Sequence[str],
+    writers: Sequence[Any],
+) -> Tuple[str, str]:
+    """``(note, fix)`` for one expose whose declared masking nothing applies."""
+    named = f" ({', '.join(columns)})" if columns else ""
+    who = (
+        "The build that writes this expose must treat these columns"
+        if writers
+        else "No build in this contract writes this expose: whatever lands its rows must "
+        "treat these columns"
+    )
+    where = "the build that writes this expose" if writers else "whatever lands its rows"
+    fix = f"Treat these columns in {where}"
+    fix += (
+        "; fluid verify checks the landed values."
+        if cloud == "snowflake"
+        else ", or land it with an acquisition build on DuckDB where the platform has one; "
+        "fluid verify checks the landed values."
+    )
+    note = (
+        f"exposes[{exposure.get('exposeId') or index}]: {cloud} does not apply the declared "
+        f"policy.privacy.masking{named}. {who}; fluid verify checks the landed values."
+        + (_ACQUISITION_HINT if cloud != "snowflake" else "")
+    )
+    return note, fix
+
+
+def _expose_finding(index: int, exposure: Any, builds: Any) -> Optional[Tuple[str, str]]:
+    """``(note, fix)`` when ``exposure`` is a cloud table that declares masking nothing applies."""
+    if not isinstance(exposure, Mapping):
+        return None
+    columns = declared_masking_columns(exposure)
+    if columns is None:
+        return None
+    cloud = _noted_cloud(exposure.get("binding"))
+    if cloud is None:
+        return None
+    writers = builds_writing_expose(exposure.get("exposeId"), builds)
+    if _is_applied(exposure, cloud, writers, builds):
+        return None
+    return _unapplied_text(index, exposure, cloud, columns, writers)
+
+
 def masking_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """``(note, fix)`` for each AWS, GCP or Snowflake expose whose declared masking nothing applies.
 
@@ -112,43 +171,11 @@ def masking_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
     ``fluid validate --strict`` (which ``fluid ship`` runs) does not fail on a note.
     """
     builds = contract.get("builds")
-    found: List[Tuple[str, str]] = []
-    for index, exposure in enumerate(contract.get("exposes") or []):
-        if not isinstance(exposure, Mapping):
-            continue
-        columns = declared_masking_columns(exposure)
-        if columns is None:
-            continue
-        cloud = _noted_cloud(exposure.get("binding"))
-        if cloud is None:
-            continue
-        writers = builds_writing_expose(exposure.get("exposeId"), builds)
-        if writers and cloud != "snowflake" and masking_unapplied_reason(exposure, builds) is None:
-            continue
-        named = f" ({', '.join(columns)})" if columns else ""
-        who = (
-            "The build that writes this expose must treat these columns"
-            if writers
-            else "No build in this contract writes this expose: whatever lands its rows must "
-            "treat these columns"
-        )
-        where = "the build that writes this expose" if writers else "whatever lands its rows"
-        fix = f"Treat these columns in {where}"
-        fix += (
-            "; fluid verify checks the landed values."
-            if cloud == "snowflake"
-            else ", or land it with an acquisition build on DuckDB where the platform has one; "
-            "fluid verify checks the landed values."
-        )
-        found.append(
-            (
-                f"exposes[{exposure.get('exposeId') or index}]: {cloud} does not apply the declared "
-                f"policy.privacy.masking{named}. {who}; fluid verify checks the landed values."
-                + (_ACQUISITION_HINT if cloud != "snowflake" else ""),
-                fix,
-            )
-        )
-    return found
+    found = (
+        _expose_finding(index, exposure, builds)
+        for index, exposure in enumerate(contract.get("exposes") or [])
+    )
+    return [finding for finding in found if finding is not None]
 
 
 def masking_notes(contract: Mapping[str, Any]) -> List[str]:

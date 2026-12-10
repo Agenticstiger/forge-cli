@@ -305,7 +305,7 @@ class GoogleCloudAuthProvider(AuthProvider):
             return AuthResult(
                 provider=self.name,
                 status=AuthStatus.ERROR,
-                error_message=f"Google Cloud authentication failed: {redact_secret_text(str(e))}",
+                error_message=f"Google Cloud authentication failed: {redact_secret_text(str(e), short_values=False)}",
             )
 
     async def logout(self) -> bool:
@@ -598,7 +598,7 @@ class AWSAuthProvider(AuthProvider):
             return AuthResult(
                 provider=self.name,
                 status=AuthStatus.ERROR,
-                error_message=f"AWS authentication failed: {redact_secret_text(str(e))}",
+                error_message=f"AWS authentication failed: {redact_secret_text(str(e), short_values=False)}",
             )
 
     async def logout(self) -> bool:
@@ -842,7 +842,9 @@ class SnowflakeAuthProvider(AuthProvider):
             )
 
         error_msg = (
-            redact_secret_text(result.stderr.strip()) if result.stderr else "Authentication failed"
+            redact_secret_text(result.stderr.strip(), short_values=False)
+            if result.stderr
+            else "Authentication failed"
         )
         return AuthResult(
             provider=self.name, status=AuthStatus.NOT_AUTHENTICATED, error_message=error_msg
@@ -1073,7 +1075,7 @@ class DatabricksAuthProvider(AuthProvider):
             provider=self.name,
             status=AuthStatus.NOT_AUTHENTICATED,
             error_message=(
-                redact_secret_text(test.stderr.strip())
+                redact_secret_text(test.stderr.strip(), short_values=False)
                 if test.stderr
                 else "CLI configuration failed"
             ),

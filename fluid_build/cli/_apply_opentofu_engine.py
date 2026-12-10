@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.cli.console import cprint, cprint_literal
-from fluid_build.iac import build_module, get_iac_plugin, runner, target_identity
+from fluid_build.iac import build_module, data_dir, get_iac_plugin, runner, target_identity
 from fluid_build.iac.backend import (
     STATE_BACKEND_ENV,
     backend_location,
@@ -161,6 +161,7 @@ def _apply_via_opentofu(
     # OpenTofu path matches the native path's stage-7 guarantee.
     plan_data = _verify_plan_binding_for_opentofu(args, logger)
     _name_planned_env(args, plan_data)
+    _name_planned_project(args, plan_data)
     # A plan.json from ``fluid plan --tofu`` binds a saved OpenTofu plan: read
     # once and checked here, before init, and those bytes are what is applied.
     bound = _bound_tofu_plan(args, plan_data, logger)
@@ -288,7 +289,8 @@ def _tables_through_import_blocks(
                 "error": "the tables to adopt could not be released from state for their "
                 "import blocks: " + _tail(released.stderr or released.stdout, 200),
                 "remediation": [
-                    f"tofu -chdir={shlex.quote(eng.workdir)} state rm " + " ".join(addresses),
+                    f"{data_dir.hand_command(eng.workdir, eng.env)} state rm "
+                    + " ".join(addresses),
                     "then re-run",
                 ],
             },
@@ -489,7 +491,7 @@ def _open_engine(
         str(workdir),
         backend=backend is not None,
         env=env,
-        reconfigure=recorded_legacy_backend(target),
+        reconfigure=recorded_legacy_backend(target, env),
     )
     if not init.ok:
         raise _encryption_failure(init.stderr or init.stdout) or CLIError(
@@ -603,11 +605,11 @@ def _drop_trashed(eng: _Engine, logger: logging.Logger, *, dry_run: bool) -> Non
             "opentofu_trashed_not_dropped",
             {
                 "error": "what is in the trash could not be dropped from the state, so the plan "
-                "would still count it: " + redact_secret_text(said)[:300],
+                "would still count it: " + redact_secret_text(said, short_values=False)[:300],
             },
         )
         err.suggestions = list(err.suggestions) + [
-            f"Run tofu -chdir={shlex.quote(eng.workdir)} state rm {' '.join(trashed)}, "
+            f"Run {data_dir.hand_command(eng.workdir, eng.env)} state rm {' '.join(trashed)}, "
             "then fluid apply again"
         ]
         raise err
@@ -1184,7 +1186,7 @@ def _refuse_unreleased_imports(eng: _Engine, adopted: List[Any]) -> None:
                 "error": "brownfield adoption imported resources the plan could not release "
                 "from state again: " + ", ".join(held),
                 "remediation": [
-                    f"tofu -chdir={shlex.quote(eng.workdir)} state rm " + " ".join(held),
+                    f"{data_dir.hand_command(eng.workdir, eng.env)} state rm " + " ".join(held),
                     "then re-run `fluid plan --tofu`",
                 ],
             },
@@ -1313,9 +1315,23 @@ def _unreadable_saved_plan(record: Mapping[str, Any]) -> CLIError:
     )
 
 
+def _same_state(recorded: Any, current: str) -> bool:
+    """Is ``recorded`` the state ``current`` names? A local state is its file, wherever it was
+    written down from: a plan made for a contract outside the working directory records it as an
+    absolute path, an apply run in that folder names it relative to it."""
+    if recorded == current:
+        return True
+    prefix = "local: "
+    if not (
+        isinstance(recorded, str) and recorded.startswith(prefix) and current.startswith(prefix)
+    ):
+        return False
+    return os.path.realpath(recorded[len(prefix) :]) == os.path.realpath(current[len(prefix) :])
+
+
 def _check_plan_target(record: Mapping[str, Any], provider: str, target: "StateTarget") -> None:
     """Refuse a saved plan made for another provider or another state than this apply's."""
-    if record.get("provider") == provider and record.get("state") == target.location:
+    if record.get("provider") == provider and _same_state(record.get("state"), target.location):
         return
     raise CLIError(
         1,
@@ -1746,6 +1762,34 @@ def _name_planned_env(args, plan_data: Optional[Mapping[str, Any]]) -> None:
     args.planned_env = _plan_env(dict(plan_data)) if plan_data else None
 
 
+def _name_planned_project(args, plan_data: Optional[Mapping[str, Any]]) -> None:
+    """Keep the folder of the project a verified ``plan.json`` was made for, as the root of the
+    local state (:func:`_iac_root`), or nothing for any other input.
+
+    A plan names its source contract (``contract_metadata``, under ``planDigest``), and the plan
+    that made it kept its state in that contract's project folder: an apply of the plan reads
+    the same state wherever it is typed, as ``fluid apply <contract>`` does. A source the plan
+    names that is gone (the plan was made on another checkout) leaves the working directory.
+    """
+    args.planned_project_dir = None
+    if not plan_data:
+        return
+    from fluid_build._contract_loader import resolve_source_contract
+    from fluid_build.util.project_location import project_directory
+
+    try:
+        source = resolve_source_contract(str(args.contract), plan_data=dict(plan_data))[0]
+    except (
+        Exception
+    ):  # noqa: BLE001 - a plan that records no usable source keeps the working directory
+        return
+    if source is None or not source.is_file():
+        return
+    directory = project_directory(str(source))
+    if os.path.realpath(directory) != os.path.realpath(os.getcwd()):
+        args.planned_project_dir = directory
+
+
 def _module_addresses(module_text: str) -> List[str]:
     """``type.name`` of every resource the emitted module declares."""
     try:
@@ -1809,6 +1853,103 @@ class StateTarget:
 LOCAL_STATE_FILE = "terraform.tfstate"
 
 
+def _iac_root(args) -> Path:
+    """The folder whose ``.fluid/iac`` holds the apply's local state.
+
+    ``--workspace-dir`` when it names a folder. Otherwise the project folder, which is what
+    ``fluid apply`` runs in: the working directory for a contract at or below it, the contract's
+    own folder for one anywhere else (``util.project_location``, as ``fluid ship`` and ``fluid
+    apply`` choose it). ``fluid diff`` and ``fluid verify`` run where they are started, so they
+    ask the same question of the contract path they were given, and read the state ``fluid apply``
+    wrote wherever it was started.
+    """
+    given = getattr(args, "workspace_dir", None)
+    if given is not None and str(given) not in ("", "."):
+        return Path(given)
+    planned = getattr(args, "planned_project_dir", None)
+    if isinstance(planned, str) and planned:
+        return Path(planned)
+    contract = getattr(args, "contract", None)
+    if isinstance(contract, str) and contract.lower().endswith((".yaml", ".yml")):
+        from fluid_build.util.project_location import project_directory
+
+        directory = project_directory(contract)
+        if os.path.realpath(directory) != os.path.realpath(os.getcwd()):
+            return Path(directory)
+    return Path(".")
+
+
+def _holds_state(folder: Path) -> bool:
+    """Does ``folder`` (a contract's folder under ``.fluid/iac/<provider>``) hold local state?
+
+    ``terraform.tfstate``, a ``TF_WORKSPACE`` copy under ``terraform.tfstate.d``, or either of
+    those in an environment's folder below it. Nothing deeper is read: a ``.terraform`` folder
+    holds provider files, not state.
+    """
+
+    def _here(directory: Path) -> bool:
+        if (directory / LOCAL_STATE_FILE).is_file():
+            return True
+        workspaces = directory / (LOCAL_STATE_FILE + ".d")
+        try:
+            return workspaces.is_dir() and any(
+                (child / LOCAL_STATE_FILE).is_file() for child in workspaces.iterdir()
+            )
+        except OSError:
+            return False
+
+    if _here(folder):
+        return True
+    try:
+        return any(
+            child.is_dir() and child.name != ".terraform" and _here(child)
+            for child in folder.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def _refuse_state_left_behind(args, root: Path, parts: Tuple[str, ...]) -> None:
+    """Refuse a run that would not find the local state an earlier run left where it was started.
+
+    Before the project folder was the contract's own for a contract outside the working
+    directory, the state of ``fluid apply /abs/contract.fluid.yaml`` sat under the folder the
+    command was typed in. A run now looks in the contract's folder, finds nothing, and would plan
+    to create every resource again; it stops and names the move instead. The whole folder of the
+    contract is looked at, whatever the environment of this run, so state kept without one is
+    found for ``--env`` too.
+    """
+    given = getattr(args, "workspace_dir", None)
+    if given is not None and str(given) not in ("", "."):
+        return  # the operator named the folder: that is where the state is
+    started = Path(getattr(args, "_invocation_dir", None) or os.getcwd())
+    if os.path.realpath(started) == os.path.realpath(root):
+        return
+    unit = Path(".fluid") / "iac" / Path(*parts[:2])
+    old, new = started / unit, root / unit
+    if not _holds_state(old) or _holds_state(new):
+        return
+    old_dir = os.path.realpath(old)
+    new_dir = os.path.join(os.path.realpath(root), *unit.parts)
+    command = (
+        f"mkdir -p {shlex.quote(new_dir)} && mv {shlex.quote(old_dir)}/* {shlex.quote(new_dir)}/"
+    )
+    raise CLIError(
+        1,
+        "apply_state_in_start_folder",
+        {
+            "message": (
+                f"This contract's local state is under {os.path.realpath(started)}, where the "
+                f"command was started, and {os.path.realpath(root)} holds none: a plan from "
+                "here would create every resource again. Move it: " + command
+            ),
+            "from": old_dir,
+            "to": new_dir,
+            "command": command,
+        },
+    )
+
+
 def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> StateTarget:
     """The workdir and backend ``fluid apply`` uses for ``contract``.
 
@@ -1863,15 +2004,11 @@ def resolve_state_target(args, contract: Mapping[str, Any], provider: str) -> St
     # state, so applying contract B never plans to destroy contract A's
     # resources (they share the provider but not the state). An environment owns its
     # own directory inside the contract's, for the same reason.
-    workdir = (
-        Path(getattr(args, "workspace_dir", None) or ".")
-        / ".fluid"
-        / "iac"
-        / provider
-        / safe_ident(contract.get("id") or "contract")
-    )
-    if env is not None:
-        workdir = workdir / env
+    root = _iac_root(args)
+    parts = (provider, safe_ident(contract.get("id") or "contract"), *((env,) if env else ()))
+    workdir = root / ".fluid" / "iac" / Path(*parts)
+    if backend is None:
+        _refuse_state_left_behind(args, root, parts)
     encryption, migrate = _state_encryption(args)
     return StateTarget(
         workdir=workdir,
@@ -2042,8 +2179,9 @@ def _state_encryption(args) -> Tuple[Optional[StateEncryption], bool]:
     return encryption, migrate
 
 
-def recorded_legacy_backend(target: StateTarget) -> bool:
-    """True when the workdir's ``.terraform/`` recorded a backend this run is moving from:
+def recorded_legacy_backend(target: StateTarget, env: Optional[Mapping[str, str]] = None) -> bool:
+    """True when the workdir's data directory (``iac/data_dir.py``) recorded a backend this run is
+    moving from:
     the pre-provider key, or, for an environment, a key kept without it, which a dry run
     that read it leaves recorded.
 
@@ -2052,7 +2190,7 @@ def recorded_legacy_backend(target: StateTarget) -> bool:
     moves the state, so nothing is left behind.
     """
     return any(
-        records_backend(target.workdir, block)
+        records_backend(target.workdir, block, env)
         for block in (target.legacy_backend, *target.old_backends)
         if block
     )
@@ -2953,7 +3091,7 @@ def _hand_back(
     cprint(
         f"  ⚠️  {count} adopted resource(s) stay in state, though nothing was applied: "
         + ", ".join(imports.addresses)
-        + f". To leave them unmanaged: tofu -chdir={workdir} state rm "
+        + f". To leave them unmanaged: {data_dir.hand_command(workdir, env)} state rm "
         + " ".join(imports.addresses)
     )
 
@@ -3148,6 +3286,13 @@ def _explained_failure(
     return err
 
 
+def _data_dir_note(workdir: str, env: Optional[Mapping[str, str]] = None) -> str:
+    """For a hint that tells the user to run ``tofu`` by hand in ``workdir``: the setting that makes
+    it read the directory forge's own runs use (``iac/data_dir.py``), else nothing."""
+    setting = data_dir.data_dir_setting(workdir, os.environ if env is None else env)
+    return f" (with {setting} set)" if setting else ""
+
+
 def _plan_failure(
     plugin: Any,
     contract: Mapping[str, Any],
@@ -3166,12 +3311,12 @@ def _plan_failure(
     err = CLIError(
         1,
         "opentofu_plan_failed",
-        {"error": _tail(redact_secret_text(plan.stderr or plan.stdout or ""))},
+        {"error": _tail(redact_secret_text(plan.stderr or plan.stdout or "", short_values=False))},
     )
     if _mentions_state_lock(output):
         err.suggestions = list(err.suggestions) + [
             "The state is locked: wait for the other run, or clear a stale lock with "
-            f"'tofu force-unlock <id>' in {shlex.quote(workdir)}"
+            f"'tofu force-unlock <id>' in {shlex.quote(workdir)}{_data_dir_note(workdir, env)}"
         ]
     return err
 
@@ -3643,9 +3788,12 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         first = diagnostics[0]
         # Redacted before it is cut: a credential split at the limit (a URL that lost
         # its ``@``) matches no pattern.
-        address = redact_secret_text(str(first.get("address") or "").strip())
-        detail = redact_secret_text(str(first.get("detail") or "").strip())
-        summary = redact_secret_text(str(first.get("summary") or "").strip()) or "tofu apply failed"
+        address = redact_secret_text(str(first.get("address") or "").strip(), short_values=False)
+        detail = redact_secret_text(str(first.get("detail") or "").strip(), short_values=False)
+        summary = (
+            redact_secret_text(str(first.get("summary") or "").strip(), short_values=False)
+            or "tofu apply failed"
+        )
         context["error"] = summary + (f" ({address})" if address else "")
         if address:
             context["resource"] = address
@@ -3657,19 +3805,25 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
     else:
         output = result.stderr or result.stdout or ""
         context["error"] = (
-            _first_error(redact_secret_text(output), 800)
+            _first_error(redact_secret_text(output, short_values=False), 800)
             if "Error:" in output
             else f"tofu apply exited {getattr(result, 'returncode', 1)}"
         )
         locked = _mentions_state_lock(output)
     err = CLIError(1, "opentofu_apply_failed", context)
-    hints = [f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"]
+    hints = [
+        f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"
+        f"{_data_dir_note(workdir)}"
+    ]
     plugin_hints = getattr(plugin, "apply_failure_hints", None)
     # A delete's diagnostic carries no address, so the plugin gets its detail alone.
     if (address or detail) and callable(plugin_hints):
         hints = list(plugin_hints(address, detail)) + hints
     if locked:
-        hints.append("The state is locked: wait for the other run, or 'tofu force-unlock <id>'")
+        hints.append(
+            "The state is locked: wait for the other run, or 'tofu force-unlock <id>'"
+            f"{_data_dir_note(workdir)}"
+        )
     err.suggestions = list(err.suggestions) + hints
     return err
 

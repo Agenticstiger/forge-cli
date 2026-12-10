@@ -160,6 +160,20 @@ class FluidUserError(Exception):
         console.print(Panel(body, title=title, border_style="red"))
         return buf.getvalue()
 
+    def detail(self) -> str:
+        """``what`` with its ``why``, ``fix`` and ``code``, as the text of a result or a log line.
+
+        ``str()`` of the error is the ``what`` alone, so a place that reports ``str(error)`` loses
+        the remedy; callers redact what this returns like any other output text.
+        """
+        lines = [self.what]
+        if self.where:
+            lines.append(f"  in: {self.where}")
+        for label, value in (("why", self.why), ("fix", self.fix), ("code", self.code)):
+            if value:
+                lines.append(f"  {label}: {value}")
+        return "\n".join(lines)
+
     def _render_plain(self) -> str:
         out = [f"✗ {self.what}"]
         if self.where:
@@ -168,6 +182,11 @@ class FluidUserError(Exception):
         out.append(f"  fix  {self.fix}")
         out.append(f"  doc  {self.doc}")
         return "\n".join(out)
+
+
+def user_error_text(exc: BaseException) -> str:
+    """What to show of ``exc``: ``str(exc)``, or for a typed user error its :meth:`detail`."""
+    return exc.detail() if isinstance(exc, FluidUserError) else str(exc)
 
 
 # ── Concrete error classes ──────────────────────────────────────────────

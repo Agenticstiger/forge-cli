@@ -271,6 +271,10 @@ fluid profile contract.fluid.yaml --request payment-bundle.profile-request.yml \
 # the Simulation and the contract; the grid is the block's, so leave --fractional-bits out
 fluid profile payment-bundle/payment.fluid.yml --expose payment --source ./slice.ndjson \\
     --bundle payment-bundle --out payment.profile.json --allow-non-dp-release
+
+# A scale, shift or permute rule's secret is the operator's: this command reads no project
+# .env, so FLUID_DISTORTION_SECRET (or the variable the rule names, FLUID_DISTORTION_*) comes
+# from the shell or the keyring entry the rule names, and a project file cannot supply it.
 """
 
 
@@ -639,6 +643,7 @@ def _refuse_consumer(
     tier = release.tiers if release is not None else None
     try:
         who = clearance.consumer(contract, name)
+        clearance.require_schema(contract, who)
         decision = clearance.decide(contract, who, list(expose_ids), tier)
     except clearance.ClearanceError as exc:
         event = exc.event if exc.event.startswith("profile_") else f"profile_{exc.event}"
@@ -815,7 +820,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
             str(exc),
             {
                 "read": "nothing: no record was read",
-                "next": _stats.FLUX_STATS_INSTALL_COMMAND,
+                "next": exc.command or _stats.FLUX_STATS_INSTALL_COMMAND,
             },
         ) from None
 
@@ -1140,7 +1145,7 @@ def _write_review(path: Path, result: Any) -> None:
     from fluid_build.profiler import review
 
     assert result.distances is not None
-    _write(path, review.build(result.digest, result.distances.by_at))
+    _write(path, review.build(result.digest, result.distances.by_at, result.distances.basis))
 
 
 def _release(tier: Optional[Tuple[str, ...]], asked: Any = None) -> Any:
@@ -1385,7 +1390,10 @@ def _as_refusal(exc: Exception, given_sources: Sequence[str]) -> Any:
         return _refusal(
             "profile_statistics_unavailable",
             str(exc),
-            {"read": "nothing: no record was read", "next": _stats.FLUX_STATS_INSTALL_COMMAND},
+            {
+                "read": "nothing: no record was read",
+                "next": exc.command or _stats.FLUX_STATS_INSTALL_COMMAND,
+            },
         )
     if isinstance(exc, _stats.MeasureRefused):
         return _refusal(

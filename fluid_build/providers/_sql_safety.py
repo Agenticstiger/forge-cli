@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 # The whole-string allowlists in this module end in ``\Z``, not ``$``. Python's
 # ``$`` also matches just before a trailing newline, so ``validate_ident`` used
@@ -31,10 +31,14 @@ _SAFE_EXPR_CHARS = re.compile(r"^[A-Za-z0-9_\s().,<>=!'+\-*/%|&\"`:\[\]]+\Z")
 #: ``query('SEL' || 'ECT * FROM enable_' || 'logging()')``, never shows in the text a
 #: check here reads. Refused as a call, in any case, quoted (``"`` or a backtick, which
 #: DuckDB 2.0 reads as an identifier quote) or schema-qualified; a column
-#: that only shares a name (``enable_logging``, ``query``) is not a call.
+#: that only shares a name (``enable_logging``, ``query``) is not a call. And the functions
+#: that list the connection's secrets (``duckdb_secrets``, ``which_secret``): the engine's own
+#: credentials are set up for the run, and their key id, endpoint and scope are not for a
+#: query to read.
 DUCKDB_REFUSED_FUNCTIONS = frozenset(
     {
         "disable_logging",
+        "duckdb_secrets",
         "enable_logging",
         # a built-in table macro over query_table (DuckDB 1.5 and 2.0): it reads
         # any relation whose name is assembled at run time
@@ -43,6 +47,7 @@ DUCKDB_REFUSED_FUNCTIONS = frozenset(
         "query",
         "query_table",
         "truncate_duckdb_logs",
+        "which_secret",
         "write_log",
     }
 )
@@ -54,6 +59,124 @@ _DUCKDB_REFUSED_RE = re.compile(
     r"(?i)\b(?:" + "|".join(sorted(DUCKDB_LOG_RELATIONS)) + r")\b"
     r"|\b(?:" + "|".join(sorted(DUCKDB_REFUSED_FUNCTIONS)) + r')["`]?\s*\('
 )
+
+
+#: The functions that read the settings or the credentials of a DuckDB connection: a setting can hold a value that
+#: was handed to the process (a proxy address with its password in it). Kept apart from
+#: :data:`DUCKDB_REFUSED_FUNCTIONS`, whose refusal says "logging": ``current_setting`` is also a
+#: Postgres function, with a refusal of its own.
+DUCKDB_SETTING_READERS = frozenset({"current_setting", "duckdb_settings", "load_aws_credentials"})
+
+#: The built-in view over ``duckdb_settings()``, refused by name, called or not.
+DUCKDB_SETTING_RELATIONS = frozenset({"pg_settings"})
+
+_DUCKDB_SETTING_READER_RE = re.compile(
+    r"(?is)\b(?:" + "|".join(sorted(DUCKDB_SETTING_READERS)) + r')["`]?\s*\('
+    r"|\b(?:" + "|".join(sorted(DUCKDB_SETTING_RELATIONS)) + r")\b"
+)
+
+#: Words that can follow ``AS`` when it names a column: ``SELECT 1 AS show FROM t``.
+_AFTER_AN_ALIAS = frozenset(
+    {
+        "from", "where", "group", "order", "limit", "union", "except", "intersect", "having",
+        "window", "qualify", "offset", "fetch", "join", "left", "right", "inner", "full", "cross",
+        "natural", "using", "on", "for", "into", "returning",
+    }
+)  # fmt: skip
+
+_WORD_OR_MARK_RE = re.compile(r"[A-Za-z_][\w$]*|\S")
+
+
+#: What stands in the text for a string or a quoted name once its content is taken out.
+INERT_MARK = "\x01"
+
+
+def without_inert_text(sql: str) -> str:
+    """``sql`` with the content of its strings and quoted names replaced by :data:`INERT_MARK` and
+    its comments by a space.
+
+    One pass with ``str.find``, so a long run of comment marks or an unterminated string or
+    comment costs the length of the text and no more (a pattern for the same job backtracks).
+    A ``--`` comment ends at a carriage return or a line feed.
+    """
+    out: List[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c == "-" and sql.startswith("--", i):
+            ends = [e for e in (sql.find("\n", i), sql.find("\r", i)) if e >= 0]
+            i = min(ends) if ends else n
+            out.append(" ")
+        elif c == "/" and sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        elif c in "'\"`":
+            j = i + 1
+            while True:
+                end = sql.find(c, j)
+                if end < 0:
+                    j = n
+                    break
+                if sql.startswith(c, end + 1):  # a doubled quote is a quote in the text
+                    j = end + 2
+                    continue
+                j = end + 1
+                break
+            i = j
+            out.append(INERT_MARK)
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def show_opens_a_query(tokens: Sequence[Tuple[bool, str]]) -> bool:
+    """Whether the words of an SQL text hold a ``SHOW`` query.
+
+    ``tokens`` is ``(is_a_word, text)`` for each token, comments left out, with a string or a
+    quoted name given as ``(False, INERT_MARK)``. ``SHOW`` is a reserved word of DuckDB: on 2.x ``SHOW
+    <name>`` is a query that returns a setting's value, wherever a query may stand (after ``;``,
+    ``(``, ``UNION``, ``AS``, ``INSERT INTO t``, ``SUMMARIZE`` ...). So every ``show`` is refused
+    except one after a dot (``t.show``) and an alias (``AS show`` followed by the end, a mark or
+    a word that can follow a column name). The first word of a token is read, as the tokenizer
+    may join ``SHOW`` and the name after it into one token when a no-break space lies between.
+    """
+    for index, (is_word, text) in enumerate(tokens):
+        parts = text.split() if is_word else []
+        if not parts or parts[0].lower() != "show":
+            continue
+        if len(parts) > 1:
+            return True
+        before = tokens[index - 1] if index else (False, ";")
+        if not before[0] and before[1] == ".":
+            continue
+        if before[0] and before[1].lower() == "as":
+            after = tokens[index + 1] if index + 1 < len(tokens) else (False, ";")
+            if after[0]:
+                if after[1].lower() in _AFTER_AN_ALIAS:
+                    continue  # ``AS show FROM``: a column name
+            elif after[1] != INERT_MARK:
+                continue  # ``AS show,`` ``AS show)`` or the end: a column name
+        return True
+    return False
+
+
+def names_duckdb_setting_reader(sql: str, *, show: bool = True) -> bool:
+    """Whether ``sql`` calls one of :data:`DUCKDB_SETTING_READERS`, names one of
+    :data:`DUCKDB_SETTING_RELATIONS` or holds a ``SHOW`` query (:func:`show_opens_a_query`).
+
+    Read from the text alone, with strings, quoted names and comments taken out first. ``show``
+    is False for a text another engine runs, where ``show`` is an ordinary column name.
+    """
+    if _DUCKDB_SETTING_READER_RE.search(sql) is not None:
+        return True
+    if not show:
+        return False
+    bare = without_inert_text(sql)
+    return show_opens_a_query(
+        [(m[0].isalpha() or m[0] == "_", m) for m in _WORD_OR_MARK_RE.findall(bare)]
+    )
 
 
 def names_refused_duckdb_function(sql: str) -> bool:

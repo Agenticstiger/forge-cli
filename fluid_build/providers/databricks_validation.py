@@ -112,6 +112,7 @@ class DatabricksValidationProvider(ValidationProvider):
         self._warehouse_id: Optional[str] = config.get("warehouse_id")
         self._client: Any = None
         self._runner: Any = None
+        self._expression_runner: Any = None
         self._references: Dict[Tuple[str, str, str], Any] = {}
         self._tables: Dict[str, Optional[Dict[str, Any]]] = {}
 
@@ -138,6 +139,27 @@ class DatabricksValidationProvider(ValidationProvider):
             warehouse = self._warehouse_id or warehouse_id_from_env(os.environ)
             self._runner = StatementRunner(self._get_client(), warehouse)
         return self._runner
+
+    def _expression_sql(self):
+        """A new statement runner for a rule's contract-supplied expression: the warehouse's own
+        runner with a statement timeout (a statement still running at the deadline is cancelled
+        on the warehouse)."""
+        from fluid_build.providers.databricks.statements import (
+            StatementRunner,
+            warehouse_id_from_env,
+        )
+        from fluid_build.providers.quality_expressions import STATEMENT_TIMEOUT_SECONDS
+
+        warehouse = self._warehouse_id or warehouse_id_from_env(os.environ)
+        self._expression_runner = StatementRunner(
+            self._get_client(), warehouse, timeout_seconds=STATEMENT_TIMEOUT_SECONDS
+        )
+        return self._expression_runner
+
+    def _run_expression(self, sql: str) -> List[tuple]:
+        """Run one rule's statement on a runner of its own: a runner that saw a statement time out
+        refuses the ones after it, and one slow rule must not stop the others."""
+        return self._expression_sql().run(sql)
 
     def _table(self, parts: Tuple[str, str, str]) -> Optional[Dict[str, Any]]:
         """The table's Unity Catalog metadata, read once per run; ``None`` when it
@@ -338,6 +360,7 @@ class DatabricksValidationProvider(ValidationProvider):
             resolve_reference=lambda product, column: self._reference_table(
                 product, column, prefer_catalog=parts[0]
             ),
+            expression_execute_fn=self._run_expression,
         )
 
     def _reference_table(
@@ -358,11 +381,10 @@ class DatabricksValidationProvider(ValidationProvider):
             try:
                 self._references[key] = self._find_reference(product_id, column, prefer_catalog)
             except Exception as exc:  # noqa: BLE001 - one failed lookup, said once per rule
-                from fluid_build.providers.databricks.statements import scrub
-
+                # The warehouse's own text can quote a value, so only the class is kept.
                 self._references[key] = LookupError(
                     f"the lookup of the table tagged {PRODUCT_TAG}={product_id} failed "
-                    f"({type(exc).__name__}: {scrub(exc)})"
+                    f"({type(exc).__name__}); the warehouse's own error text is not shown"
                 )
         found = self._references[key]
         if isinstance(found, LookupError):
@@ -417,6 +439,34 @@ class DatabricksValidationProvider(ValidationProvider):
         self, resource_spec: Dict[str, Any], rules: List[Dict[str, Any]]
     ) -> List[ValidationIssue]:
         return quality_results_to_issues(self.run_quality_results(resource_spec, rules))
+
+    def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """Judge the contract's rules about valid data on Databricks: each expose bound to a
+        Unity Catalog table is that table (validated and quoted part by part); an expose bound
+        elsewhere has none, so a rule that reads it is listed as not executed."""
+        from fluid_build.providers import quality_invariants as qi
+
+        if not qi.declared_rules(contract):
+            return []
+        table_of: Dict[str, str] = {}
+        for expose in contract.get("exposes") or []:
+            if not isinstance(expose, dict) or not isinstance(expose.get("exposeId"), str):
+                continue
+            binding = expose.get("binding")
+            if not isinstance(binding, dict) or binding.get("platform") != "databricks":
+                continue
+            try:
+                parts = table_name(expose)
+            except ValueError:
+                continue
+            if parts is not None:
+                table_of[expose["exposeId"]] = sql_table_ref(parts)
+        return qi.judge(
+            qi.StatementConnection(self._run_expression),
+            contract,
+            dialect="databricks",
+            table_of=table_of,
+        )
 
 
 __all__ = ["DatabricksValidationProvider", "sql_table_ref", "table_name"]

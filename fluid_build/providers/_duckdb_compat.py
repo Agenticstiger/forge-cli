@@ -3,9 +3,9 @@
 
 """Version-compat seam for the DuckDB Python client (1.5.x and 2.x).
 
-forge-cli takes ``duckdb>=1.5.0,<2`` (the floor is the sandbox's,
-:data:`fluid_build.providers._duckdb_sandbox.MIN_DUCKDB_VERSION`; DuckDB 2.x is not
-supported yet). What differs between the versions lives here.
+forge-cli takes ``duckdb>=1.5.0,<3`` (the floor is the sandbox's,
+:data:`fluid_build.providers._duckdb_sandbox.MIN_DUCKDB_VERSION`). What differs between the
+versions lives here.
 
 These 2.0 changes reach the engine (duckdb-python v2.0.0 release notes,
 "Upgrading from 1.x"; https://duckdb.org/docs/2.0/clients/python/migration.html):

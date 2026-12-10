@@ -24,14 +24,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shlex
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from fluid_build._console import literal_error_text
 from fluid_build._errors import FluidUserError
@@ -996,7 +998,9 @@ def _actions_from_source(
                     # No fallback to the recorded actions: the local provider would
                     # answer them by deriving its own SQL, which is what this avoids.
                     raise CLIError(
-                        1, "apply_local_plan_failed", {"error": redact_secret_text(str(exc))}
+                        1,
+                        "apply_local_plan_failed",
+                        {"error": redact_secret_text(str(exc), short_values=False)},
                     ) from exc
                 if not isinstance(exc, TypeError):
                     logger.warning(
@@ -1035,7 +1039,9 @@ def _actions_from_source(
                 # As for a plan.json: the parser's abstract actions would be answered by the
                 # local provider running the primary build only, whatever else the contract has.
                 raise CLIError(
-                    1, "apply_local_plan_failed", {"error": redact_secret_text(str(e))}
+                    1,
+                    "apply_local_plan_failed",
+                    {"error": redact_secret_text(str(e), short_values=False)},
                 ) from e
             logger.warning(f"Provider planner failed ({e}), falling back to action parser")
 
@@ -1611,6 +1617,163 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     verified_plan_data = _copy.deepcopy(plan_data)
     _check_plan_mode(verified_plan_data, resolved_mode)
     return verified_plan_data
+
+
+def _managed_actions(plan_actions: Any, streaming: Any) -> list[Any]:
+    """The actions of a plan that belong to the managed Flink builds, told apart by provider."""
+    providers = {artifact.provider for artifact in streaming}
+    return [a for a in plan_actions or [] if isinstance(a, dict) and a.get("provider") in providers]
+
+
+def _gate_managed_plan_binding(
+    verified_plan_data: Optional[Dict[str, Any]], streaming: Any, *, mixed: bool
+) -> None:
+    """A bound plan's managed actions must be the ones the contract compiles to now.
+
+    A mixed plan holds the other engines' actions as well; the plan and bundle digests,
+    checked when the plan was loaded, cover those, so only the managed subset is compared.
+    """
+    if verified_plan_data is None:
+        return
+    actions = verified_plan_data.get("actions")
+    if mixed:
+        actions = _managed_actions(actions, streaming)
+    if actions != [artifact.plan_action(step) for step, artifact in enumerate(streaming, 1)]:
+        raise CLIError(
+            1,
+            "apply_streaming_artifact_mismatch",
+            {"error": "Compiled streaming resources differ from the bound plan; regenerate it"},
+        )
+
+
+def _read_config_override(args: argparse.Namespace) -> Any:
+    """``--config-override`` as JSON; an invalid text is a refusal with exit code 2."""
+    try:
+        return json.loads(args.config_override)
+    except json.JSONDecodeError as exc:
+        error = CLIError(
+            2,
+            "invalid_config_override",
+            {"error": str(exc), "config_override": args.config_override},
+        )
+        error.message = "Invalid --config-override JSON"
+        raise error from exc
+
+
+def _confirm_mixed_apply(
+    args: argparse.Namespace, streaming: Any, resolved_mode: Any, logger: logging.Logger
+) -> bool:
+    """One confirmation before either half of a mixed contract is touched.
+
+    The managed builds and the engines each ask for nothing of their own once this has
+    been answered: a user who declines gets nothing deployed. Not asked with ``--yes``, a
+    dry run, no terminal, or a ``--build-id`` that leaves one half out (that half alone
+    runs as it always has). The managed half is applied first, as before: a managed job
+    reads a topic, and an engine's build reads its output, never the other way round.
+    """
+    selected = getattr(args, "build_id", None)
+    managed_ids = {artifact.build_id for artifact in streaming}
+    if selected:
+        return True  # one half only: it asks for itself, or for nothing, as it always did
+    if args.yes or args.dry_run or not os.isatty(0):
+        return True
+    lines = [
+        f"  - managed Flink build {artifact.build_id} ({artifact.target}): deployed or replaced"
+        for artifact in streaming
+    ]
+    lines.append("  - every other build and expose of the contract: applied by its engine")
+    from fluid_build.forge.core.apply_modes import ApplyMode, is_destructive
+
+    if isinstance(resolved_mode, ApplyMode) and is_destructive(resolved_mode):
+        # The engine's own preview, which names the tables it drops, is skipped once this is
+        # answered, so the risk is said here.
+        lines.append(
+            f"  WARNING: --mode {resolved_mode.value} can drop or replace the tables the "
+            "engines write; the managed builds are not affected"
+        )
+    text = (
+        "This contract has managed Flink builds beside other work. One apply will:\n"
+        + "\n".join(lines)
+        + f"\n({len(managed_ids)} managed, then the rest; the engines' own preview is skipped.)"
+    )
+    if RICH_AVAILABLE:
+        console = Console()
+        console.print(f"\n{text}")
+        answered = confirm_action("\nProceed with both?", default=False, console=console)
+    else:
+        logger.info(text)
+        answered = input("Proceed with both? [y/N]: ").strip().lower() in ["y", "yes"]
+    if not answered:
+        logger.info("Operation cancelled: nothing was deployed or applied")
+        return False
+    args.yes = True  # asked once: the engines' own prompt must not ask a second time
+    return True
+
+
+def _apply_managed_half(
+    args: argparse.Namespace,
+    source_contract: Dict[str, Any],
+    streaming: Any,
+    verified_plan_data: Optional[Dict[str, Any]],
+    resolved_mode: Any,
+    dry_run: bool,
+    logger: logging.Logger,
+) -> Optional[int]:
+    """Reconcile the managed builds of a mixed contract; None means go on to the engines.
+
+    ``--build-id`` of a managed build reconciles that build alone and ends the run; any
+    other id goes to the engines alone, with no reconcile. If the reconcile fails the run
+    stops here, so the other half is never applied after a half that did not land.
+    """
+    from fluid_build.streaming.runtime import reconcile
+
+    managed_ids = {artifact.build_id for artifact in streaming}
+    selected = getattr(args, "build_id", None)
+    if verified_plan_data is not None:
+        # The engines must not see actions of a provider they do not run.
+        providers = {artifact.provider for artifact in streaming}
+        rest = [
+            a
+            for a in verified_plan_data.get("actions") or []
+            if not (isinstance(a, dict) and a.get("provider") in providers)
+        ]
+        shift = len(verified_plan_data.get("actions") or []) - len(rest)
+        for action in rest:
+            if isinstance(action, dict) and isinstance(action.get("step"), int):
+                action["step"] -= shift
+        verified_plan_data["actions"] = rest
+        verified_plan_data["total_actions"] = len(rest)
+    if selected and selected not in managed_ids:
+        return None
+    hook_rc = _run_apply_hooks_for_source(args, source_contract, logger)
+    if hook_rc:
+        return hook_rc
+    try:
+        results = reconcile(
+            source_contract,
+            mode=resolved_mode.value,
+            dry_run=dry_run,
+            build_id=selected if selected else None,
+            workspace=_spark_workspace(args, verified_plan_data),
+        )
+    except (ValueError, OSError) as exc:
+        raise CLIError(
+            1,
+            "apply_streaming_failed",
+            {
+                "error": str(exc),
+                "not_applied": (
+                    "the rest of the contract was not applied, because the managed Flink "
+                    "reconcile failed first"
+                ),
+            },
+        ) from exc
+    for result in results:
+        cprint(
+            f"Flink {result['build']}: {result['status']} (delivery requires fluid verify)",
+            markup=False,
+        )
+    return 0 if selected else None
 
 
 def _check_build_id_mode(build_id: Optional[str], resolved_mode) -> None:
@@ -2682,11 +2845,243 @@ def _applied_env_of(args: argparse.Namespace) -> Optional[str]:
     return _applied_env(args)
 
 
+#: ``--report``'s default: kept relative, so it lands in the project directory the run is in.
+_DEFAULT_REPORT = "runtime/apply_report.html"
+
+#: Environment variables that name a file or directory the operator set. A relative one means the
+#: folder it was typed in, so it is made absolute before the run moves to the contract's folder.
+_PATH_ENV_VARS = (
+    "FLUID_SECRETS_FILE",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+    "DBT_PROFILES_DIR",
+    "TF_CLI_CONFIG_FILE",
+    "TOFU_CLI_CONFIG_FILE",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "SNOWFLAKE_PRIVATE_KEY_PATH",
+    "DATABRICKS_CONFIG_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "FLUID_WORKSPACE_ROOT",
+    "FLUID_HOME",
+    "FLUID_STORE_ROOT",
+    "FLUID_CONFIG",
+    "FLUID_REF_ROOT",
+    "FLUID_USER_HOME",
+    "FLUID_VAULT_JWT_FILE",
+    "FLUID_RUN_SECRETS_FILE",
+    "FLUID_AUDIT_ROOT",
+    # What ``tofu`` and the clients and SDKs the runners start read: its provider cache, the cloud
+    # CLIs' and Docker's configuration folders, the CA bundles of the HTTP, Node and git clients,
+    # and the PostgreSQL client's password and service files. ``TF_DATA_DIR`` is left as typed: a
+    # relative one is OpenTofu's to resolve from the folder of each stack it runs in.
+    "TF_PLUGIN_CACHE_DIR",
+    "CLOUDSDK_CONFIG",
+    "DOCKER_CONFIG",
+    "AZURE_CONFIG_DIR",
+    "AZURE_FEDERATED_TOKEN_FILE",
+    "KUBE_CONFIG_PATH",
+    "CURL_CA_BUNDLE",
+    "AWS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "NETRC",
+    "PGPASSFILE",
+    "PGSERVICEFILE",
+)
+#: The same, a list separated by ``os.pathsep``.
+_PATH_LIST_ENV_VARS = ("FLUID_DUCKDB_ALLOWED_DIRS", "KUBECONFIG", "SSL_CERT_DIR")
+#: ``PATH``, whose relative and empty entries (an empty one is the working directory) are made
+#: absolute too: after the run moves into the contract's folder they would otherwise find the
+#: project's own program where the operator meant the one in the folder they started in. A
+#: leading ``~`` is the operator's home, as the shells that start programs read it.
+_EXECUTABLE_PATH_ENV_VAR = "PATH"
+#: The other lists of folders that programs the run starts search, read like ``PATH``: a relative or
+#: empty entry (an empty one is the working directory) becomes absolute from where it was typed.
+_SEARCH_PATH_ENV_VARS = ("PYTHONPATH", "NODE_PATH", "CLASSPATH")
+#: The ones of those whose reader skips an empty entry, so it stays empty.
+_EMPTY_ENTRY_IGNORED = ("NODE_PATH",)
+#: Everything ``_project_directory`` makes absolute and puts back.
+_RESTORED_ENV_VARS = (
+    *_PATH_ENV_VARS,
+    *_PATH_LIST_ENV_VARS,
+    *_SEARCH_PATH_ENV_VARS,
+    _EXECUTABLE_PATH_ENV_VAR,
+)
+#: The namespace field that holds the folder ``fluid apply`` was started in (set by
+#: ``_project_directory``, not an option: read by name so a stage-field scan skips it).
+_INVOCATION_DIR = "_invocation_dir"
+
+
+def _typed_path(previous: str, value: str) -> str:
+    """``value`` as an absolute path from the folder it was typed in (``~`` is the operator's home,
+    as every reader of these variables expands it)."""
+    return os.path.abspath(os.path.join(previous, os.path.expanduser(value)))
+
+
+def _executable_dir(previous: str, part: str, *, expand_home: bool = True) -> str:
+    """A search path entry as an absolute directory from ``previous``. A leading ``~`` is the
+    operator's home for ``PATH``, as the shells that start programs read it, and a name like any
+    other for the lists that Python, Node and Java read."""
+    if expand_home and part.startswith("~"):
+        part = os.path.expanduser(part)
+    return part if os.path.isabs(part) else os.path.abspath(os.path.join(previous, part))
+
+
+def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> None:
+    """Make what the operator typed absolute from ``previous``, the folder it was typed in."""
+    # Absolute from the folder the operator typed them in (``previous``).
+    for flag in ("bundle", "provider_config", "state_file"):
+        given = kept.get(flag)
+        if given:
+            setattr(args, flag, type(given)(os.path.abspath(os.path.join(previous, given))))
+    report = kept.get("report")
+    if report and report != _DEFAULT_REPORT:
+        args.report = os.path.abspath(os.path.join(previous, report))
+    workspace = kept.get("workspace_dir")
+    if workspace is not None and str(workspace) != ".":
+        args.workspace_dir = type(workspace)(os.path.abspath(os.path.join(previous, workspace)))
+    for var in _PATH_ENV_VARS:
+        if os.environ.get(var):
+            os.environ[var] = _typed_path(previous, os.environ[var])
+    for var in _PATH_LIST_ENV_VARS:
+        if os.environ.get(var):
+            os.environ[var] = os.pathsep.join(
+                _typed_path(previous, part) if part else part
+                for part in os.environ[var].split(os.pathsep)
+            )
+    for var in (_EXECUTABLE_PATH_ENV_VAR, *_SEARCH_PATH_ENV_VARS):
+        if os.environ.get(var):
+            os.environ[var] = os.pathsep.join(
+                (
+                    part
+                    if not part and var in _EMPTY_ENTRY_IGNORED
+                    else _executable_dir(
+                        previous, part, expand_home=var == _EXECUTABLE_PATH_ENV_VAR
+                    )
+                )
+                for part in os.environ[var].split(os.pathsep)
+            )
+
+
+def _restore_executable_path(saved_env: Dict[str, str], applied: Optional[str]) -> None:
+    """Put ``PATH`` back, keeping what the run added in front of it.
+
+    The run may put a directory first (``ensure_opentofu`` does, for the ``tofu`` it installed),
+    and a later stage of the same process still needs it: that front part stays, and the part this
+    function made absolute (``applied``) goes back to what the operator typed, and so does what the
+    run added after it. A ``PATH`` the run replaced outright, or set when there was none, is the
+    run's own and stays.
+    """
+    if _EXECUTABLE_PATH_ENV_VAR not in saved_env:
+        return  # unset before the run: nothing of ours to take out, and the run's own stays
+    current = os.environ.get(_EXECUTABLE_PATH_ENV_VAR)
+    typed = saved_env[_EXECUTABLE_PATH_ENV_VAR]
+    if current == applied:
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = typed
+    elif current and applied and current.endswith(applied):
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = current[: -len(applied)] + typed
+    elif current and applied and current.startswith(applied):
+        os.environ[_EXECUTABLE_PATH_ENV_VAR] = typed + current[len(applied) :]
+
+
+def _restore_state(
+    args: Any,
+    kept: Dict[str, Any],
+    saved_env: Dict[str, str],
+    previous: str,
+    applied_path: Optional[str] = None,
+) -> None:
+    """Put the environment, the working directory and the arguments back as they were."""
+    # The environment first: it cannot fail, and a restore that raises further down must not
+    # leave the absolute paths in the process.
+    for var in _RESTORED_ENV_VARS:
+        if var == _EXECUTABLE_PATH_ENV_VAR:
+            _restore_executable_path(saved_env, applied_path)
+        elif var in saved_env:
+            os.environ[var] = saved_env[var]
+        else:
+            os.environ.pop(var, None)
+    with contextlib.suppress(OSError):
+        os.chdir(previous)
+    for key in list(vars(args)):
+        if key not in kept:
+            delattr(args, key)
+    for key, value in kept.items():
+        setattr(args, key, value)
+
+
+@contextlib.contextmanager
+def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
+    """Run in the contract's directory when that is not the working directory or below it.
+
+    ``runtime/``, ``.fluid/`` and the contract's relative files (``data/customers.csv`` in its
+    SQL) all resolve from the working directory, so ``fluid apply /abs/contract.fluid.yaml`` from
+    anywhere else wrote into the wrong folder, or failed with "file system operations are
+    disabled". As ``fluid ship`` does (``util.project_location``), a contract below the
+    working directory keeps it as the project root; any other contract is the project.
+
+    What the operator typed keeps its meaning: the path flags and the path-valued environment
+    variables are made absolute from where they were typed first, the operator's own ``.env`` is
+    still the one read (the invocation directory), and everything this changes is put back
+    afterwards. Only a contract file moves the run, and only on the main thread: ``os.chdir`` is
+    process-wide, so a library caller on a worker thread (``fluid_build.engine``) keeps its cwd.
+    """
+    contract = str(getattr(args, "contract", None) or "")
+    if (
+        not contract.lower().endswith((".yaml", ".yml"))
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+    from fluid_build.util.project_location import project_location
+
+    directory, name = project_location(contract)
+    here = os.path.realpath(os.getcwd())
+    if os.path.realpath(directory) == here and not os.access(here, os.W_OK):
+        # Every contract is "below" a working directory such as ``/``, and nothing can be written
+        # there: the project is the contract's own folder.
+        given = os.path.join(here, contract)
+        directory, name = os.path.realpath(os.path.dirname(given)), os.path.basename(given)
+    if not os.path.isdir(directory) or os.path.realpath(directory) == here:
+        yield
+        return
+    kept = dict(vars(args))
+    saved_env = {var: os.environ[var] for var in _RESTORED_ENV_VARS if var in os.environ}
+    previous = os.getcwd()
+    applied_path: Optional[str] = None
+    try:
+        os.chdir(directory)
+    except OSError as exc:
+        logger.warning(
+            "apply: could not enter %s (%s); running where it was started", directory, exc
+        )
+        yield
+        return
+    try:
+        _absolutise_typed_paths(args, kept, previous)
+        applied_path = os.environ.get(_EXECUTABLE_PATH_ENV_VAR)
+        args.contract = name
+        setattr(args, _INVOCATION_DIR, previous)
+        logger.info("apply: running in %s (the contract's directory)", directory)
+        yield
+    finally:
+        _restore_state(args, kept, saved_env, previous, applied_path)
+
+
 @_traced_stage("apply")
 @reports_apply_run
 @_scopes_dbt_binding
 @environment_scoped(_applied_env_of)
 def run(args, logger: logging.Logger) -> int:
+    """Apply a contract (or a built plan): the project is the contract's directory."""
+    with _project_directory(args, logger):
+        return _run_in_project(args, logger)
+
+
+def _run_in_project(args, logger: logging.Logger) -> int:
     """
     Main execution function for the apply command
 
@@ -2749,7 +3144,11 @@ def run(args, logger: logging.Logger) -> int:
     # FLUID_SECRETS_FILE before anything that reads SNOWFLAKE_*, DMM_*, etc.
     # Must happen before the --build branch delegates to execute.run, since
     # the dbt subprocess launched there reads os.environ for its profile.
-    hydrate_dotenv(Path.cwd(), environment=getattr(args, "env", None))
+    # The operator's own ``.env`` is the one read, wherever the run is anchored.
+    hydrate_dotenv(
+        Path(getattr(args, _INVOCATION_DIR, None) or Path.cwd()),
+        environment=getattr(args, "env", None),
+    )
 
     # --- Resolve apply mode (11-stage pipeline stage 7) ---
     # ``--mode`` is canonical (amend / amend-and-build / replace /
@@ -2882,18 +3281,19 @@ def run(args, logger: logging.Logger) -> int:
     from fluid_build.cli.plan import compile_managed_streaming
 
     streaming = compile_managed_streaming(source_contract, logger, command="apply")
+    from fluid_build.streaming.compiler import has_unmanaged_work
+
+    # A contract with a batch build or an expose of its own beside the managed builds:
+    # the managed half is reconciled below, once the contract, build, data-loss and
+    # --config-override checks have passed and the user has confirmed both halves once,
+    # and the rest goes on through the engines as for any contract.
+    mixed = bool(streaming) and has_unmanaged_work(source_contract)
     if streaming:
+        _gate_managed_plan_binding(verified_plan_data, streaming, mixed=mixed)
+    if streaming and not mixed:
         from fluid_build.streaming.runtime import reconcile
 
         _gate_contract_for_apply(source_contract, logger)
-        if verified_plan_data is not None and verified_plan_data.get("actions") != [
-            artifact.plan_action(step) for step, artifact in enumerate(streaming, 1)
-        ]:
-            raise CLIError(
-                1,
-                "apply_streaming_artifact_mismatch",
-                {"error": "Compiled streaming resources differ from the bound plan; regenerate it"},
-            )
         if getattr(args, "build_id", None):
             raise CLIError(
                 1,
@@ -2907,7 +3307,10 @@ def run(args, logger: logging.Logger) -> int:
             return hook_rc
         try:
             results = reconcile(
-                source_contract, mode=resolved_mode.value, dry_run=effective_dry_run
+                source_contract,
+                mode=resolved_mode.value,
+                dry_run=effective_dry_run,
+                workspace=_spark_workspace(args, verified_plan_data),
             )
         except (ValueError, OSError) as exc:
             raise CLIError(1, "apply_streaming_failed", {"error": str(exc)}) from exc
@@ -2966,6 +3369,31 @@ def run(args, logger: logging.Logger) -> int:
         raise
     # Warn-only, on every engine (OpenTofu, the build modes, the native engine).
     _warn_on_federated_consumes_drift(args, source_contract, logger)
+    if mixed:
+        if getattr(args, "config_override", None):
+            # Read before the managed half starts: an invalid override must refuse the whole
+            # apply, not follow a job that is already deployed.
+            _read_config_override(args)
+        if not _confirm_mixed_apply(args, streaming, resolved_mode, logger):
+            return 0  # declined: neither half was touched
+        managed_rc = _apply_managed_half(
+            args,
+            source_contract,
+            streaming,
+            verified_plan_data,
+            resolved_mode,
+            effective_dry_run,
+            logger,
+        )
+        if managed_rc is not None:
+            return managed_rc
+        # The engines see the contract without the managed builds and the tables they
+        # write, as plan gave them: derived from the checked contract, never re-read.
+        from fluid_build.streaming.compiler import without_managed
+
+        source_contract = without_managed(source_contract)
+        if verified_plan_data is not None:
+            verified_plan_data["contract"] = source_contract
     # Simple mode plans its actions from this copy: the contract exactly as
     # the gate above checked it (for a plan.json, its verified embedded
     # contract). ``source_contract`` is shared and can still change before
@@ -3190,17 +3618,7 @@ def run(args, logger: logging.Logger) -> int:
 
         # Apply configuration overrides
         if args.config_override:
-            try:
-                override_config = json.loads(args.config_override)
-            except json.JSONDecodeError as exc:
-                error = CLIError(
-                    2,
-                    "invalid_config_override",
-                    {"error": str(exc), "config_override": args.config_override},
-                )
-                error.message = "Invalid --config-override JSON"
-                raise error from exc
-            contract.update(override_config)
+            contract.update(_read_config_override(args))
 
         # NOTE: the data-loss safety gate (``check_data_loss_gate``) used to
         # live here. It was hoisted to run BEFORE the apply-engine dispatch

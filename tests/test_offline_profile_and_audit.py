@@ -253,7 +253,7 @@ def test_the_private_release_of_a_library_needs_no_network(
 
 
 def test_the_privacy_audit_of_a_library_needs_no_network(workspace: Path, guard: Guard) -> None:
-    assert main(audit_argv()) == 0
+    assert main(audit_argv()) in (0, 3)  # 3: a small table leaves the verdict inconclusive
     entries = json.loads((workspace / "memberships.privacy-audit.json").read_text(encoding="utf-8"))
     assert {each["name"] for each in entries} == {"exact-match", "nearest-record"}
     no_attempts(guard)

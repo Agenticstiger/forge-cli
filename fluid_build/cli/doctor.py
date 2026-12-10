@@ -186,6 +186,14 @@ ENV_KILL_SWITCHES: List[Tuple[str, str, str]] = [
         "optional prefix (through AWS_ENDPOINT_URL_S3), or an absolute directory",
     ),
     (
+        "FLUID_OBJECT_STORE_ALLOWLIST",
+        "unset (the contract chooses the bucket)",
+        "The object-store buckets (s3://bucket, comma-separated) a contract may read or write "
+        "with your credentials through the DuckDB landing, the embedded-SQL build and fluid "
+        "verify; they refuse any other. Spark, dbt, Kafka Connect, the local Iceberg publish, "
+        "the Athena verify route and OpenTofu cloud applies do not read it",
+    ),
+    (
         "FLUID_SPARK_LOCAL_NAMESPACE_ALLOWLIST",
         "none (no local run may write a table)",
         "Where local Spark runs may create and write tables: <warehouse>/<namespace "

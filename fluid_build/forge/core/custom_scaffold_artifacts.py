@@ -538,7 +538,9 @@ def _remove(path: Path) -> None:
 def _refuse(message: str, code: str) -> NoReturn:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
-    raise FanoutError(redact_secret_text(message), key=EMIT_KEY, code=code) from None
+    raise FanoutError(
+        redact_secret_text(message, short_values=False), key=EMIT_KEY, code=code
+    ) from None
 
 
 __all__ = [
