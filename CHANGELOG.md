@@ -301,11 +301,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A container or pod task of `fluid generate schedule` receives only the variable names passed with
   `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
   task.
+- SQL in a build can no longer read the settings of its DuckDB connection (`current_setting`,
+  `duckdb_settings()`, `pg_settings`), and the object store keys a connection takes from the
+  environment are held as a secret, not a setting. The credentials the engine sets up for a run are
+  unchanged.
 - **Upgrade note, local OpenTofu state.** `fluid apply /path/to/contract.fluid.yaml` from another
   folder now keeps its state beside the contract (it kept it under the folder the command was typed
   in), and `fluid diff` and `fluid verify` look there too. A state an earlier run left under the
   folder the command was typed in is not planned past: the run stops with `apply_state_in_start_folder`, which names both folders and the
-  `mv` that moves it. A remote backend and a given `--workspace-dir` are unchanged.
+  `mv` that moves it. `fluid apply plan.json` keeps its state beside the contract the plan was made for, the folder that plan used, and refuses a state left in the start folder the same way. A remote backend and a given `--workspace-dir` are unchanged.
 
 ### Security
 
