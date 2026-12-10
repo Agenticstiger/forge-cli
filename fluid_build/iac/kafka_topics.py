@@ -164,6 +164,54 @@ def _block_findings(spec: TopicSpec, errors: List[str], where: str) -> None:
         errors.append(f"{at}.config: must be a map of setting names to strings.")
 
 
+def _label_notes(spec: TopicSpec, notes: List[str]) -> None:
+    """A topic that declares no block but carries labels that look like settings."""
+    hits = [k for k in _mapping(spec.expose.get("labels")) if str(k).lower() in UNREAD_LABELS]
+    if hits:
+        notes.append(
+            f"{spec.where}.labels {', '.join(sorted(map(str, hits)))}: labels "
+            "are not read, so they set nothing on the topic. Declare "
+            "binding.properties.topic (partitions, replicationFactor, cleanupPolicy, "
+            "config) to have `fluid apply --provider kafka` create it with them."
+        )
+
+
+def _config_findings(spec: TopicSpec, errors: List[str], where: str) -> None:
+    """The ``config`` map: no typed setting in it, and every key a setting name."""
+    config = _mapping((spec.block or {}).get("config"))
+    for typed in TYPED_CONFIG_KEYS:
+        if typed in config:
+            errors.append(
+                f"{where}.properties.topic.config.{typed}: set by "
+                f"{_typed_home(typed)}, so it is not accepted here. Remove it from config."
+            )
+    for name in config:
+        if not _CONFIG_NAME.fullmatch(str(name)):
+            errors.append(
+                f"{where}.properties.topic.config: a key is not a Kafka topic setting name "
+                "(letters, digits, '.', '_' and '-', starting with a letter or digit, "
+                "at most 128 characters). Write the setting's name as the broker documents it."
+            )
+
+
+def _key_findings(spec: TopicSpec, errors: List[str], where: str) -> None:
+    """Each ``key`` column is a column of the expose's schema."""
+    key = (spec.block or {}).get("key")
+    if not (isinstance(key, list) and all(isinstance(name, str) for name in key)):
+        return
+    columns = {
+        str(c.get("name"))
+        for c in (_mapping(spec.expose.get("contract")).get("schema") or [])
+        if isinstance(c, Mapping)
+    }
+    for name in key:
+        if name not in columns:
+            errors.append(
+                f"{where}.properties.topic.key: {name!r} is not a column of "
+                f"{spec.where}.contract.schema. Name the columns that make the key."
+            )
+
+
 def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], List[str]]:
     """``(errors, warnings, notes)`` for the topics of ``contract``, offline.
 
@@ -177,48 +225,13 @@ def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], L
     folded: Dict[str, str] = {}
     for spec in topic_specs(contract):
         where = f"{spec.where}.binding"
-        label_hits = [
-            k for k in _mapping(spec.expose.get("labels")) if str(k).lower() in UNREAD_LABELS
-        ]
-        if spec.block is None:
-            if label_hits:
-                notes.append(
-                    f"{spec.where}.labels {', '.join(sorted(map(str, label_hits)))}: labels "
-                    "are not read, so they set nothing on the topic. Declare "
-                    "binding.properties.topic (partitions, replicationFactor, cleanupPolicy, "
-                    "config) to have `fluid apply --provider kafka` create it with them."
-                )
-            _name_findings(spec, errors, seen, folded, where)
-            continue
         _name_findings(spec, errors, seen, folded, where)
+        if spec.block is None:
+            _label_notes(spec, notes)
+            continue
         _block_findings(spec, errors, where)
-        config = _mapping(spec.block.get("config"))
-        for typed in TYPED_CONFIG_KEYS:
-            if typed in config:
-                errors.append(
-                    f"{where}.properties.topic.config.{typed}: set by "
-                    f"{_typed_home(typed)}, so it is not accepted here. Remove it from config."
-                )
-        for name in config:
-            if not _CONFIG_NAME.fullmatch(str(name)):
-                errors.append(
-                    f"{where}.properties.topic.config: a key is not a Kafka topic setting name "
-                    "(letters, digits, '.', '_' and '-', starting with a letter or digit, "
-                    "at most 128 characters). Write the setting's name as the broker documents it."
-                )
-        key = spec.block.get("key")
-        if isinstance(key, list) and all(isinstance(name, str) for name in key):
-            columns = {
-                str(c.get("name"))
-                for c in (_mapping(spec.expose.get("contract")).get("schema") or [])
-                if isinstance(c, Mapping)
-            }
-            for name in key:
-                if name not in columns:
-                    errors.append(
-                        f"{where}.properties.topic.key: {name!r} is not a column of "
-                        f"{spec.where}.contract.schema. Name the columns that make the key."
-                    )
+        _config_findings(spec, errors, where)
+        _key_findings(spec, errors, where)
         try:
             retention_ms(spec.expose)
         except ValueError as exc:

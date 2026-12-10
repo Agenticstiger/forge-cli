@@ -192,7 +192,7 @@ def test_every_refusal_the_environment_alone_decides_is_one_plan_only_warns_abou
     import re
 
     source = open(kafka.__file__, encoding="utf-8").read()
-    start = source.index("def _environment_refusals")
+    start = source.index("def _broker_list")
     end = source.index("class KafkaIacPlugin")
     kinds = {f"kafka-{kind}" for kind in re.findall(r'_refusal\(\s*"([a-z-]+)"', source[start:end])}
     assert kinds and kinds <= set(kafka.KafkaIacPlugin.environment_refusals), kinds

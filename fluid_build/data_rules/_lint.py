@@ -44,7 +44,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, DefaultDict, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, DefaultDict, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
@@ -183,6 +183,23 @@ def _is_date_text(value: Any) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _local_zone_columns(expose: Expose, tree: n.Node) -> Iterator[Tuple[str, Any]]:
+    """Each column ``DATE(x)`` reads in ``tree`` that the engine stores with a local time zone,
+    once per name, in the order the rule reads them."""
+    named: Set[str] = set()
+    for node in n.walk(tree):
+        if not isinstance(node, n.DateOf):
+            continue
+        for part in n.walk(node.arg):
+            column = expose.model.columns.get(part.name) if isinstance(part, n.Column) else None
+            if column is None or part.relationship is not None or part.name in named:
+                continue
+            base = " ".join(str(column.declared).lower().split("(")[0].split())
+            if base in _DATABRICKS_LOCAL_ZONE_TYPES:
+                named.add(part.name)
+                yield part.name, column
 
 
 class _Lint:
@@ -380,29 +397,16 @@ class _Lint:
         dialect = platform_dialect(expose.raw)[0]
         if dialect not in _SESSION_ZONE_DIALECTS:
             return
-        named: Set[str] = set()
-        for node in n.walk(tree):
-            if not isinstance(node, n.DateOf):
-                continue
-            for part in n.walk(node.arg):
-                column = expose.model.columns.get(part.name) if isinstance(part, n.Column) else None
-                if column is None or part.relationship is not None or part.name in named:
-                    continue
-                if (
-                    " ".join(str(column.declared).lower().split("(")[0].split())
-                    not in _DATABRICKS_LOCAL_ZONE_TYPES
-                ):
-                    continue
-                named.add(part.name)
-                self.note(
-                    where,
-                    at,
-                    f"DATE() reads {part.name!r} in the {dialect.capitalize()} session time zone: "
-                    f"forge writes a `{column.declared}` column as {dialect.capitalize()} "
-                    "TIMESTAMP, the type with local time zone, so a column that holds instants "
-                    "can give another date than the simulator, which reads the wall clock",
-                    "pin the session time zone to UTC, or declare the column timestamp_ntz",
-                )
+        for name, column in _local_zone_columns(expose, tree):
+            self.note(
+                where,
+                at,
+                f"DATE() reads {name!r} in the {dialect.capitalize()} session time zone: "
+                f"forge writes a `{column.declared}` column as {dialect.capitalize()} "
+                "TIMESTAMP, the type with local time zone, so a column that holds instants "
+                "can give another date than the simulator, which reads the wall clock",
+                "pin the session time zone to UTC, or declare the column timestamp_ntz",
+            )
 
     def reads_of(self, expose: Expose, checked: Optional[fs.Checked]) -> Set[Node]:
         nodes: Set[Node] = set()

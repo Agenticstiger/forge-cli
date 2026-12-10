@@ -1409,6 +1409,36 @@ class FluidSchemaManager:
             )
         return not errors
 
+    @staticmethod
+    def _read_grantees(contract: Dict[str, Any]) -> List[Any]:
+        """The principals of ``accessPolicy.grants[]`` that may read (a grant naming no
+        permissions grants them all)."""
+        policy = contract.get("accessPolicy")
+        grants = policy.get("grants") if isinstance(policy, dict) else None
+        if not isinstance(grants, list):
+            return []
+        return [
+            g.get("principal")
+            for g in grants
+            if isinstance(g, dict)
+            and isinstance(g.get("principal"), str)
+            and (
+                not isinstance(g.get("permissions"), list)
+                or {"read", "select", "query"} & set(map(str, g["permissions"]))
+            )
+        ]
+
+    @staticmethod
+    def _is_kafka_topic_expose(expose: Any) -> bool:
+        """The shape the policy compiler reports as unsupported: it routes on the platform first,
+        so an aws binding that names the topic format, or a kafka binding with a file format, is
+        granted (or not) by another branch."""
+        binding = expose.get("binding") if isinstance(expose, dict) else None
+        if not isinstance(binding, dict):
+            return False
+        platform = str(binding.get("platform") or "").strip().lower()
+        return platform == "kafka" and binding.get("format") == "kafka_topic"
+
     def _warn_unenforced_topic_grants(
         self, contract: Dict[str, Any], result: ValidationResult
     ) -> None:
@@ -1420,32 +1450,12 @@ class FluidSchemaManager:
         broker decides who may read. A warning, so ``--strict`` fails: a grant that protects
         nothing must not pass as one. The topic's access stays with the broker's own ACLs.
         """
-        policy = contract.get("accessPolicy")
-        grants = policy.get("grants") if isinstance(policy, dict) else None
         exposes = contract.get("exposes")
-        if not isinstance(grants, list) or not isinstance(exposes, list):
-            return
-        readers = [
-            g.get("principal")
-            for g in grants
-            if isinstance(g, dict)
-            and isinstance(g.get("principal"), str)
-            and (
-                not isinstance(g.get("permissions"), list)
-                or {"read", "select", "query"} & set(map(str, g["permissions"]))
-            )
-        ]
-        if not readers:
+        readers = self._read_grantees(contract)
+        if not readers or not isinstance(exposes, list):
             return
         for i, expose in enumerate(exposes):
-            binding = expose.get("binding") if isinstance(expose, dict) else None
-            if not isinstance(binding, dict):
-                continue
-            # The shape the policy compiler reports as unsupported: it routes on the platform first,
-            # so an aws binding that names the topic format, or a kafka binding with a file
-            # format, is granted (or not) by another branch.
-            platform = str(binding.get("platform") or "").strip().lower()
-            if platform != "kafka" or binding.get("format") != "kafka_topic":
+            if not self._is_kafka_topic_expose(expose):
                 continue
             result.add_warning(
                 f"exposes[{i}]: accessPolicy grants read access ({readers[0]!r}"

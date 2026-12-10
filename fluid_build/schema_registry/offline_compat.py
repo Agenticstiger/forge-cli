@@ -31,7 +31,7 @@ required field added, a nullable field made required, a type the reader cannot r
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 #: The resource types the check reads. Both belong to the confluent provider.
 _SCHEMA = "confluent_schema"
@@ -70,17 +70,25 @@ def _modules(root: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
         stack.extend(m for m in module.get("child_modules") or [] if isinstance(m, Mapping))
 
 
+def _config_of(resource: Any) -> Optional[Tuple[str, str]]:
+    """``(subject, mode)`` of one state resource that is a subject config, else ``None``."""
+    if not (isinstance(resource, Mapping) and resource.get("type") == _CONFIG):
+        return None
+    values = resource.get("values") or {}
+    if values.get("subject_name") and values.get("compatibility_level"):
+        return str(values["subject_name"]), str(values["compatibility_level"])
+    return None
+
+
 def _prior_modes(shown: Mapping[str, Any]) -> Dict[str, str]:
     """``subject -> mode`` of the subject configs the state holds."""
     root = ((shown.get("prior_state") or {}).get("values") or {}).get("root_module") or {}
-    found: Dict[str, str] = {}
-    for module in _modules(root):
-        for resource in module.get("resources") or []:
-            if isinstance(resource, Mapping) and resource.get("type") == _CONFIG:
-                values = resource.get("values") or {}
-                if values.get("subject_name") and values.get("compatibility_level"):
-                    found[str(values["subject_name"])] = str(values["compatibility_level"])
-    return found
+    pairs = (
+        _config_of(resource)
+        for module in _modules(root)
+        for resource in module.get("resources") or []
+    )
+    return dict(pair for pair in pairs if pair is not None)
 
 
 def _planned_modes(shown: Mapping[str, Any]) -> Dict[str, str]:
@@ -131,76 +139,62 @@ def _changes(
     return errors
 
 
+def _skipped(subject: str, mode: Optional[str], detail: str) -> Verdict:
+    return Verdict(subject, mode, "not-checked", detail)
+
+
+def _verdict(change: Mapping[str, Any], modes: Mapping[str, str]) -> Optional[Verdict]:
+    """The verdict for one ``confluent_schema`` change, or ``None`` when there is nothing to compare."""
+    detail = change.get("change") or {}
+    before, after = detail.get("before"), detail.get("after")
+    if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+        return None  # a first version or a deletion: nothing to compare
+    if not before.get("schema") or not after.get("schema"):
+        return None
+    if before.get("schema") == after.get("schema"):
+        return None
+    subject = str(after.get("subject_name") or before.get("subject_name") or "")
+    mode = modes.get(subject)
+    if mode is None:
+        return _skipped(subject, mode, "no compatibility rule is set on the subject")
+    if mode.upper() == "NONE":
+        return _skipped(subject, mode, "the subject's mode is NONE: every change is allowed")
+    mode = mode.upper()
+    if str(before.get("format") or "").upper() != str(after.get("format") or "").upper():
+        return _skipped(subject, mode, "the schema format changes, which the registry judges")
+    try:
+        if _columns(str(before["schema"]), str(before.get("format") or "")) == _columns(
+            str(after["schema"]), str(after.get("format") or "")
+        ):
+            return None  # the same columns, however the registry spells them
+        errors = _changes(subject, before, after, mode)
+        warning = "" if errors else _open_object_warning(before, after, mode)
+    except Exception as exc:  # noqa: BLE001 - an unreadable schema is the registry's to judge
+        return _skipped(
+            subject,
+            mode,
+            f"a schema could not be read here ({type(exc).__name__}); the registry decides",
+        )
+    if errors:
+        return Verdict(subject, mode, "incompatible", errors=errors)
+    note = (
+        "compatible with the previous version; the registry checks the earlier ones "
+        f"when it registers the schema ({mode})"
+        if mode.endswith("_TRANSITIVE")
+        else "compatible with the previous version"
+    )
+    return Verdict(subject, mode, "compatible", note, warning=warning)
+
+
 def check_plan(shown: Mapping[str, Any]) -> List[Verdict]:
     """One :class:`Verdict` per ``confluent_schema`` the saved plan updates in place or replaces."""
     modes = {**_prior_modes(shown), **_planned_modes(shown)}
-    verdicts: List[Verdict] = []
-    for change in shown.get("resource_changes") or []:
-        if not isinstance(change, Mapping) or change.get("type") != _SCHEMA:
-            continue
-        detail = change.get("change") or {}
-        before, after = detail.get("before"), detail.get("after")
-        if not isinstance(before, Mapping) or not isinstance(after, Mapping):
-            continue  # a first version or a deletion: nothing to compare
-        if not before.get("schema") or not after.get("schema"):
-            continue
-        if before.get("schema") == after.get("schema"):
-            continue
-        subject = str(after.get("subject_name") or before.get("subject_name") or "")
-        mode = modes.get(subject)
-        if mode is None or mode.upper() == "NONE":
-            verdicts.append(
-                Verdict(
-                    subject,
-                    mode,
-                    "not-checked",
-                    (
-                        "no compatibility rule is set on the subject"
-                        if mode is None
-                        else "the subject's mode is NONE: every change is allowed"
-                    ),
-                )
-            )
-            continue
-        mode = mode.upper()
-        if str(before.get("format") or "").upper() != str(after.get("format") or "").upper():
-            verdicts.append(
-                Verdict(
-                    subject,
-                    mode,
-                    "not-checked",
-                    "the schema format changes, which the registry judges",
-                )
-            )
-            continue
-        try:
-            if _columns(str(before["schema"]), str(before.get("format") or "")) == _columns(
-                str(after["schema"]), str(after.get("format") or "")
-            ):
-                continue  # the same columns, however the registry spells them
-            errors = _changes(subject, before, after, mode)
-            warning = "" if errors else _open_object_warning(before, after, mode)
-        except Exception as exc:  # noqa: BLE001 - an unreadable schema is the registry's to judge
-            verdicts.append(
-                Verdict(
-                    subject,
-                    mode,
-                    "not-checked",
-                    f"a schema could not be read here ({type(exc).__name__}); the registry decides",
-                )
-            )
-            continue
-        if errors:
-            verdicts.append(Verdict(subject, mode, "incompatible", errors=errors))
-            continue
-        note = (
-            "compatible with the previous version; the registry checks the earlier ones "
-            f"when it registers the schema ({mode})"
-            if mode.endswith("_TRANSITIVE")
-            else "compatible with the previous version"
-        )
-        verdicts.append(Verdict(subject, mode, "compatible", note, warning=warning))
-    return verdicts
+    verdicts = (
+        _verdict(change, modes)
+        for change in shown.get("resource_changes") or []
+        if isinstance(change, Mapping) and change.get("type") == _SCHEMA
+    )
+    return [verdict for verdict in verdicts if verdict is not None]
 
 
 def _open_object_warning(before: Mapping[str, Any], after: Mapping[str, Any], mode: str) -> str:

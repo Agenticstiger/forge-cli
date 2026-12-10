@@ -308,6 +308,63 @@ def validate_confluent_binding(contract: Mapping[str, Any]) -> Tuple[List[str], 
     return errors, warnings
 
 
+def _refuse_unrouted(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    ref: Any,
+    kind: Any,
+    refuse_foreign: bool,
+) -> None:
+    """A subject another cloud's plugin registers: refused when a Kafka-bound expose names it and
+    no expose binds that cloud (``--provider`` for it would register it), else left to that plugin.
+    """
+    from ...schema_registry.produced import cloud_bound
+    from ..base import UnsupportedBindingError
+
+    platform = str((expose.get("binding") or {}).get("platform") or "").lower()
+    if refuse_foreign and platform == "kafka" and not cloud_bound(contract, kind.name):
+        raise UnsupportedBindingError(
+            "schema-registry-route",
+            f"{ref.where}: a {kind.title} subject is registered by the "
+            f"{kind.registering_cloud} OpenTofu plugin, and this contract is emitted "
+            "by the confluent one",
+        )
+
+
+def _schema_body(
+    contract: Mapping[str, Any],
+    cid: str,
+    expose: Mapping[str, Any],
+    subject: Any,
+    name: str,
+    data_format: str,
+    definition: str,
+) -> Dict[str, Any]:
+    """The ``confluent_schema`` resource of one subject: its text, tags and rules."""
+    from ...schema_registry.produced import classification_metadata
+    from ..base import UnsupportedBindingError
+
+    ref = subject.ref
+    schema: Dict[str, Any] = {
+        "subject_name": ref.subject,
+        "format": data_format,
+        "schema": definition,
+        "depends_on": [f"confluent_subject_config.{name}"],
+    }
+    metadata = classification_metadata(contract, expose, f"fluid.{cid}")
+    if metadata:
+        schema["metadata"] = metadata
+    if ref.options.get("rules") is True:
+        from ...schema_registry.rules import confluent_rules
+
+        rules, rule_errors, _warnings = confluent_rules(contract, subject)
+        if rule_errors:
+            raise UnsupportedBindingError("schema-registry-rules", rule_errors[0])
+        if rules:
+            schema["ruleset"] = {"domain_rules": rules}
+    return schema
+
+
 def emit_confluent_subjects(
     resources: Dict[str, Any],
     contract: Mapping[str, Any],
@@ -343,12 +400,7 @@ def emit_confluent_subjects(
     and confluent_subject_config.md.
     """
     from ...schema_registry.kinds import get_kind
-    from ...schema_registry.produced import (
-        ProducedSubjectError,
-        classification_metadata,
-        cloud_bound,
-        schema_definition,
-    )
+    from ...schema_registry.produced import ProducedSubjectError, schema_definition
     from ...schema_registry.reference import produced_subjects
     from ..base import UnsupportedBindingError
 
@@ -362,14 +414,7 @@ def emit_confluent_subjects(
         ref = subject.ref
         kind = get_kind(ref.kind)
         if kind.registering_cloud != "confluent":
-            platform = str((expose.get("binding") or {}).get("platform") or "").lower()
-            if refuse_foreign and platform == "kafka" and not cloud_bound(contract, kind.name):
-                raise UnsupportedBindingError(
-                    "schema-registry-route",
-                    f"{ref.where}: a {kind.title} subject is registered by the "
-                    f"{kind.registering_cloud} OpenTofu plugin, and this contract is emitted "
-                    "by the confluent one",
-                )
+            _refuse_unrouted(contract, expose, ref, kind, refuse_foreign)
             continue
         try:
             data_format, definition = schema_definition(subject, f"fluid.{cid}")
@@ -388,21 +433,6 @@ def emit_confluent_subjects(
                 ref.compatibility or compatibility_fallback or ref.effective_compatibility
             ),
         }
-        schema: Dict[str, Any] = {
-            "subject_name": ref.subject,
-            "format": data_format,
-            "schema": definition,
-            "depends_on": [f"confluent_subject_config.{name}"],
-        }
-        metadata = classification_metadata(contract, expose, f"fluid.{cid}")
-        if metadata:
-            schema["metadata"] = metadata
-        if ref.options.get("rules") is True:
-            from ...schema_registry.rules import confluent_rules
-
-            rules, rule_errors, _warnings = confluent_rules(contract, subject)
-            if rule_errors:
-                raise UnsupportedBindingError("schema-registry-rules", rule_errors[0])
-            if rules:
-                schema["ruleset"] = {"domain_rules": rules}
-        resources.setdefault("confluent_schema", {})[name] = schema
+        resources.setdefault("confluent_schema", {})[name] = _schema_body(
+            contract, cid, expose, subject, name, data_format, definition
+        )

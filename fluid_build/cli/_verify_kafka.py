@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fluid_build.cli.console import cprint, cprint_literal
@@ -156,6 +156,49 @@ class Registered:
     registered: List[Mapping[str, Any]]
 
 
+def _confluent_client(url: str, secret: Optional[str]) -> Any:
+    """The read-only registry client; it holds a credential only when there is one."""
+    from fluid_build.schema_registry.clients import ConfluentRegistry
+
+    return ConfluentRegistry(url) if secret is None else ConfluentRegistry(url, credential=secret)
+
+
+def _readable_subject(
+    expose_name: str, expose: Mapping[str, Any], contract: Mapping[str, Any], env: Mapping[str, str]
+) -> Tuple[Any, str]:
+    """``(subject, registry format)`` of the topic's Confluent value subject, if it may be read.
+
+    Raises:
+        Unavailable: no such subject is declared, the egress rules refuse its registry, or its
+            format is neither json nor avro.
+    """
+    from fluid_build.schema_registry.policy import subject_findings
+    from fluid_build.schema_registry.reference import RegistryShapeError, produced_subjects
+    from fluid_build.schema_registry.schemas import registry_format
+
+    try:
+        subjects = [
+            s
+            for s in produced_subjects(contract)
+            if s.owner == str(expose.get("exposeId") or expose_name)
+        ]
+    except RegistryShapeError as exc:
+        raise Unavailable("error", str(exc)) from None
+    subject = next((s for s in subjects if s.ref.kind == "confluent"), None)
+    if subject is None:
+        raise Unavailable("unsupported", "No Confluent registry subject is declared for this topic")
+    blocked = [m for _severity, m in subject_findings(subject, stage="plan", environ=env)]
+    if blocked:
+        # The egress rules say this registry is not read from here: not checked, as before.
+        raise Unavailable("unsupported", "Not read: " + "; ".join(blocked))
+    expected = registry_format(subject.format)
+    if expected is None:
+        raise Unavailable(
+            "unsupported", f"The topic's format {subject.format!r} is not json or avro"
+        )
+    return subject, expected
+
+
 def read_registered(
     expose_name: str,
     expose: Mapping[str, Any],
@@ -174,50 +217,14 @@ def read_registered(
     """
     from fluid_build.schema_registry.clients import RegistryError, parse_schema
     from fluid_build.schema_registry.compare import normalize
-    from fluid_build.schema_registry.policy import subject_findings
-    from fluid_build.schema_registry.reference import RegistryShapeError, produced_subjects
-    from fluid_build.schema_registry.schemas import (
-        UnsupportedSchema,
-        registry_format,
-        writer_columns,
-    )
+    from fluid_build.schema_registry.schemas import UnsupportedSchema, writer_columns
 
     env = os.environ if environ is None else environ
     location = (expose.get("binding") or {}).get("location") or {}
     topic = str(location.get("topic") or expose_name)
-    try:
-        subjects = [
-            s
-            for s in produced_subjects(contract)
-            if s.owner == str(expose.get("exposeId") or expose_name)
-        ]
-    except RegistryShapeError as exc:
-        raise Unavailable("error", str(exc)) from None
-    subject = next((s for s in subjects if s.ref.kind == "confluent"), None)
-    if subject is None:
-        raise Unavailable("unsupported", "No Confluent registry subject is declared for this topic")
+    subject, expected = _readable_subject(expose_name, expose, contract, env)
     ref = subject.ref
-    blocked = [m for _severity, m in subject_findings(subject, stage="plan", environ=env)]
-    if blocked:
-        # The egress rules say this registry is not read from here: not checked, as before.
-        raise Unavailable("unsupported", "Not read: " + "; ".join(blocked))
-    expected = registry_format(subject.format)
-    if expected is None:
-        raise Unavailable(
-            "unsupported", f"The topic's format {subject.format!r} is not json or avro"
-        )
-
-    if open_client is None:
-        from fluid_build.schema_registry.clients import ConfluentRegistry
-
-        def open_client(url: str, secret: Optional[str]) -> Any:
-            return (
-                ConfluentRegistry(url)
-                if secret is None
-                else ConfluentRegistry(url, credential=secret)
-            )
-
-    client = open_client(str(ref.url), _credential(str(ref.url), env))
+    client = (open_client or _confluent_client)(str(ref.url), _credential(str(ref.url), env))
     try:
         held = client.get_version(ref.subject, "latest")
         if held.data_format != expected:
@@ -308,6 +315,36 @@ def _result(topic: str, ref: Any, held: Any, diff: Mapping[str, Any]) -> Dict[st
     }
 
 
+def _render_structure(structure: Mapping[str, Any]) -> None:
+    cprint("\n   🔍 Schema structure")
+    if structure.get("status") == "pass":
+        cprint_literal(
+            f"      ✅ PASS - all {len(structure.get('matching_fields', []))} declared columns "
+            "are in the subject"
+        )
+        return
+    missing = ", ".join(str(f["field"]) for f in structure.get("missing_fields", []))
+    extra = ", ".join(str(f["field"]) for f in structure.get("extra_fields", []))
+    cprint("      ❌ FAIL - the subject and the contract differ")
+    if missing:
+        cprint_literal(f"         Missing in the subject: {missing}")
+    if extra:
+        cprint_literal(f"         Extra in the subject: {extra}")
+
+
+def _render_mismatches(heading: str, dimension: Mapping[str, Any]) -> None:
+    cprint(f"\n   🔍 {heading}")
+    found = dimension.get("mismatches") or []
+    if dimension.get("status") == "pass":
+        cprint("      ✅ PASS")
+        return
+    cprint(f"      ❌ FAIL - {len(found)} mismatch(es)")
+    for item in found:
+        cprint_literal(
+            f"         ≠ {item['field']}: expected {item['expected']}, found {item['actual']}"
+        )
+
+
 def render(result: Mapping[str, Any]) -> None:
     """The console view of one result (a registry is read, so there is no row count)."""
     severity = result.get("severity") or {}
@@ -320,33 +357,9 @@ def render(result: Mapping[str, Any]) -> None:
     cprint_literal(
         f"   Registry subject: {metadata.get('subject')} (version {metadata.get('version')})"
     )
-    structure = dimensions.get("structure") or {}
-    cprint("\n   🔍 Schema structure")
-    if structure.get("status") == "pass":
-        cprint_literal(
-            f"      ✅ PASS - all {len(structure.get('matching_fields', []))} declared columns "
-            "are in the subject"
-        )
-    else:
-        missing = ", ".join(str(f["field"]) for f in structure.get("missing_fields", []))
-        extra = ", ".join(str(f["field"]) for f in structure.get("extra_fields", []))
-        cprint("      ❌ FAIL - the subject and the contract differ")
-        if missing:
-            cprint_literal(f"         Missing in the subject: {missing}")
-        if extra:
-            cprint_literal(f"         Extra in the subject: {extra}")
-    for key, heading in (("types", "Data types"), ("constraints", "Constraints")):
-        dimension = dimensions.get(key) or {}
-        cprint(f"\n   🔍 {heading}")
-        found = dimension.get("mismatches") or []
-        if dimension.get("status") == "pass":
-            cprint("      ✅ PASS")
-            continue
-        cprint(f"      ❌ FAIL - {len(found)} mismatch(es)")
-        for item in found:
-            cprint_literal(
-                f"         ≠ {item['field']}: expected {item['expected']}, found {item['actual']}"
-            )
+    _render_structure(dimensions.get("structure") or {})
+    _render_mismatches("Data types", dimensions.get("types") or {})
+    _render_mismatches("Constraints", dimensions.get("constraints") or {})
     cprint("\n   🔍 Topic")
     cprint_literal(f"      ⚪ {(dimensions.get('location') or {}).get('message', '')}")
     cprint_literal(f"\n   💡 Remediation: {severity.get('remediation', 'UNKNOWN')}")

@@ -213,13 +213,13 @@ def refusals(
     return found
 
 
-def _environment_refusals(
-    contract: Mapping[str, Any], specs: Sequence[TopicSpec], env: Mapping[str, str]
-) -> List[UnsupportedBindingError]:
-    found: List[UnsupportedBindingError] = []
+def _broker_list(
+    env: Mapping[str, str],
+) -> Tuple[List[Tuple[str, Optional[int]]], List[UnsupportedBindingError]]:
+    """``(hosts, refusals)``: the operator's brokers parsed, or the one refusal that stops the run."""
     brokers = operator_brokers(env)
     if not brokers:
-        return [
+        return [], [
             _refusal(
                 "bootstrap-unset",
                 f"{BOOTSTRAP_ENV} is not set. The brokers come from the operator's environment, "
@@ -229,8 +229,9 @@ def _environment_refusals(
             )
         ]
     parsed = [split_broker(b) for b in brokers]
-    if any(p is None for p in parsed):
-        return [
+    hosts = [p for p in parsed if p is not None]
+    if len(hosts) != len(parsed):
+        return [], [
             _refusal(
                 "bootstrap-invalid",
                 f"{BOOTSTRAP_ENV} holds an entry that is not host:port.",
@@ -238,31 +239,41 @@ def _environment_refusals(
                 "(an IPv6 host as [::1]:9092).",
             )
         ]
-    hosts = [p for p in parsed if p is not None]
-    for host, _port in hosts:
-        if _is_metadata(host):
-            found.append(
-                _refusal(
-                    "metadata-address",
-                    f"{BOOTSTRAP_ENV} lists a cloud metadata or link-local address, which no "
-                    "broker is at and which is refused even when listed.",
-                    f"Remove it from {BOOTSTRAP_ENV}.",
-                )
-            )
-            break
+    return hosts, []
+
+
+def _metadata_refusals(hosts: Sequence[Tuple[str, Optional[int]]]) -> List[UnsupportedBindingError]:
+    if not any(_is_metadata(host) for host, _port in hosts):
+        return []
+    return [
+        _refusal(
+            "metadata-address",
+            f"{BOOTSTRAP_ENV} lists a cloud metadata or link-local address, which no "
+            "broker is at and which is refused even when listed.",
+            f"Remove it from {BOOTSTRAP_ENV}.",
+        )
+    ]
+
+
+def _names_operator_broker(raw: Any, hosts: Sequence[Tuple[str, Optional[int]]]) -> bool:
+    """Whether every broker a contract's ``location.host`` names is one the operator lists."""
+    wanted = [split_broker(part) for part in str(raw).split(",")]
+    if any(w is None for w in wanted):
+        return False
+    return all(
+        any(w[0] == h and (w[1] is None or h_port is None or w[1] == h_port) for h, h_port in hosts)
+        for w in wanted
+        if w is not None
+    )
+
+
+def _host_refusals(
+    specs: Sequence[TopicSpec], hosts: Sequence[Tuple[str, Optional[int]]]
+) -> List[UnsupportedBindingError]:
+    found: List[UnsupportedBindingError] = []
     for spec in specs:
         raw = ((spec.expose.get("binding") or {}).get("location") or {}).get("host")
-        if raw is None:
-            continue
-        wanted = [split_broker(part) for part in str(raw).split(",")]
-        if any(w is None for w in wanted) or not all(
-            any(
-                w[0] == h and (w[1] is None or h_port is None or w[1] == h_port)
-                for h, h_port in hosts
-            )
-            for w in wanted
-            if w is not None
-        ):
+        if raw is not None and not _names_operator_broker(raw, hosts):
             found.append(
                 _refusal(
                     "host-not-operator",
@@ -272,6 +283,14 @@ def _environment_refusals(
                     f"List that broker in {BOOTSTRAP_ENV}, or remove location.host.",
                 )
             )
+    return found
+
+
+def _transport_refusals(
+    env: Mapping[str, str], hosts: Sequence[Tuple[str, Optional[int]]]
+) -> List[UnsupportedBindingError]:
+    """The SASL mechanism, TLS verification and plain-text credential rules."""
+    found: List[UnsupportedBindingError] = []
     mechanism = str(env.get("KAFKA_SASL_MECHANISM") or "").strip().lower()
     if mechanism and mechanism not in _SASL_MECHANISMS:
         found.append(
@@ -305,6 +324,19 @@ def _environment_refusals(
                 )
             )
     return found
+
+
+def _environment_refusals(
+    contract: Mapping[str, Any], specs: Sequence[TopicSpec], env: Mapping[str, str]
+) -> List[UnsupportedBindingError]:
+    hosts, stopped = _broker_list(env)
+    if stopped:
+        return stopped
+    return [
+        *_metadata_refusals(hosts),
+        *_host_refusals(specs, hosts),
+        *_transport_refusals(env, hosts),
+    ]
 
 
 class KafkaIacPlugin:
