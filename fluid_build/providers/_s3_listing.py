@@ -1,3 +1,6 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
 """List the objects under an S3 prefix forge built itself, on a connection of its own.
 
 DuckDB 1.5.x has no setting that switches the ``?s3_endpoint=...`` URL form off, so the
@@ -116,8 +119,10 @@ def list_s3_pattern(
         s3_listing=True,
     )
     try:
-        rows = con.execute(f"SELECT file FROM glob({quote_ansi_string_literal(pattern)})")
-        names = sorted(str(row[0]) for row in rows.fetchmany(MAX_LISTED + 1))
+        rows = con.execute(
+            f"SELECT file FROM glob({quote_ansi_string_literal(pattern)}) LIMIT {MAX_LISTED + 1}"
+        )
+        names = sorted(str(row[0]) for row in rows.fetchall())
     finally:
         con.close()
     if len(names) > MAX_LISTED:
