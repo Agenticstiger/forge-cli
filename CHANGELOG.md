@@ -298,6 +298,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     forge removes the old `.fluid/iac/**/.terraform` (its provider links are not followed) and logs
     `tofu_old_data_dir_removed`; nothing needs deleting by hand. A `.terraform` in a folder you
     named yourself (for example `fluid generate iac --out`) is left as it is.
+- The DuckDB sandbox reads an S3 URL as a name, with no per-request settings in it, on every
+  connection: DuckDB 2.x sets `s3_enable_deprecated_url_parameters = false`, DuckDB 1.5.x sets
+  `s3_url_compatibility_mode = true`, both before the configuration is locked. An S3 URL that
+  holds a glob (`*`, `**`, `[..]`, `{a,b}`) is refused on DuckDB 1.5.x before anything runs, in
+  contract SQL and in a declared location, in the `s3`, `s3a`, `s3n`, `gs`, `gcs` and `r2`
+  schemes. Upgrade: on DuckDB 2.x (Python 3.11 or newer) a glob reads as before; on 1.5.x, upgrade
+  DuckDB or name the objects one by one. An exact `s3://bucket/key` reads as before on both.
 
 ### Security
 
@@ -323,13 +330,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   help that it reads the shell and the keyring only. Upgrade: move the secret from `.env` to the
   shell, CI, the secrets file named by `FLUID_SECRETS_FILE`, or a `distortion.` keyring entry
   (`secretKeyring`); the value is the same, so output does not change.
-- The DuckDB sandbox reads an S3 URL as a name, with no per-request settings in it, on every
-  connection: DuckDB 2.x sets `s3_enable_deprecated_url_parameters = false`, DuckDB 1.5.x sets
-  `s3_url_compatibility_mode = true`, both before the configuration is locked. An S3 URL that
-  holds a glob (`*`, `**`, `[..]`, `{a,b}`) is refused on DuckDB 1.5.x before anything runs, in
-  contract SQL and in a declared location, in the `s3`, `s3a`, `s3n`, `gs`, `gcs` and `r2`
-  schemes. Upgrade: on DuckDB 2.x (Python 3.11 or newer) a glob reads as before; on 1.5.x, upgrade
-  DuckDB or name the objects one by one. An exact `s3://bucket/key` reads as before on both.
 
 ### Added
 
