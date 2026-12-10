@@ -46,7 +46,9 @@ DIALECTS = ("flink", "spark")
 SPARK_MASK_FUNCTION = "fluid_mask"
 VALUE_FORMATS = ("json", "avro-confluent")
 KEY_FORMATS = ("raw", "json", "avro-confluent")
-_SRC = "src"
+#: The alias the mapped query gives the source table.
+SOURCE_ALIAS = "src"
+_SRC = SOURCE_ALIAS
 _ELEM = "elem"
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _ENTRY = r"\['([^'\\\x00-\x1f\x7f]{1,256})'\]"
@@ -806,14 +808,18 @@ def compile_select(
     where: str = "properties.mapping",
     target_where: str = "exposes.contract.schema",
     dialect: str = "flink",
+    extra_columns: Sequence[str] = (),
 ) -> str:
     """The query forge-cli writes: every output column in the expose's order, checked.
 
     ``dialect`` is ``flink`` (the managed Flink lane) or ``spark`` (the forge Spark
-    runner, Spark 3.5); both read :data:`SOURCE_TABLE` as ``src``.
+    runner, Spark 3.5); both read :data:`SOURCE_TABLE` as ``src``. ``extra_columns`` are
+    select items the caller wrote itself (never contract text), added after the output's
+    columns; they may read ``src``.
     """
     compiler = _Compiler(stream, mapping, where, target_where, dialect)
     select = [f"{compiler.target((name, ), dtype).sql} AS `{name}`" for name, dtype in target]
+    select.extend(extra_columns)
     unused = sorted(set(compiler.overrides) - compiler.used)
     if unused:
         raise ValueError(

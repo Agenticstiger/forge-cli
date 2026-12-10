@@ -304,7 +304,9 @@ def _submit_one(
 
 
 def _is_insert(statement: str) -> bool:
-    return statement.lstrip().upper().startswith("INSERT ")
+    """The statements that start the job: an INSERT, or the statement set of several."""
+    head = statement.lstrip().upper()
+    return head.startswith("INSERT ") or head.startswith("EXECUTE STATEMENT SET")
 
 
 def _prepare(client: GatewayClient, handle: str, artifact: FlinkArtifacts) -> None:

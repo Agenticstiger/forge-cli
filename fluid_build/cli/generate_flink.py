@@ -34,7 +34,8 @@ def _write_session(output: Path, artifact: Any) -> dict[str, Any]:
     directory.mkdir(parents=True, exist_ok=True)
     names = []
     for index, statement in enumerate(artifact.statements):
-        kind = "insert" if statement.lstrip().upper().startswith("INSERT") else "setup"
+        head = statement.lstrip().upper()
+        kind = "insert" if head.startswith(("INSERT", "EXECUTE STATEMENT SET")) else "setup"
         name = f"{index:02d}-{kind}.sql"
         (directory / name).write_text(statement + ";\n", encoding="utf-8")
         names.append(name)

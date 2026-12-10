@@ -101,7 +101,7 @@ class FakeGateway:
             key, value = re.findall(r"'((?:[^']|'')*)'", statement)[:2]
             self.settings.setdefault(handle, {})[key] = value.replace("''", "'")
             return {}
-        if upper.startswith("INSERT"):
+        if upper.startswith(("INSERT", "EXECUTE STATEMENT SET")):
             job = {
                 "id": uuid.uuid4().hex,
                 "name": self.settings.get(handle, {}).get("pipeline.name", "insert-into"),

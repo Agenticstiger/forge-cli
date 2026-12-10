@@ -13,7 +13,7 @@ import copy
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Protocol
 from urllib.parse import urlsplit
 
@@ -26,11 +26,23 @@ from fluid_build.providers._iceberg_catalog import (
 from fluid_build.providers._iceberg_catalog_auth import FORBIDDEN_TEXT_PATTERN, parse_catalog_auth
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.schema_manager import describe_schema_errors, schema_validator
-from fluid_build.streaming.mapping import SOURCE_TABLE, bind_by_name, compile_select, parse_stream
+from fluid_build.streaming.mapping import (
+    SOURCE_ALIAS,
+    SOURCE_TABLE,
+    bind_by_name,
+    compile_select,
+    parse_stream,
+)
 from fluid_build.streaming.rules import (
+    SQL_BUILD_REASON,
+    CompiledRule,
     declared_by,
+    parse_dead_letter,
+    plan_rules,
+    refuse_policies,
     refuse_unenforced,
     refuse_ungranted_access,
+    sensitive_columns,
     without_rules,
 )
 from fluid_build.streaming.types import LogicalType, columns_sql, parse_fields
@@ -62,6 +74,18 @@ _CONFIGMAP_PLACEHOLDER = "<configmap>"
 CONTRACT_SQL_ALLOWLIST_ENV = "FLUID_FLINK_CONTRACT_SQL_ALLOWLIST"
 #: The computed millisecond copy of an event-time column finer than milliseconds.
 _ROWTIME_COLUMN = "__rowtime"
+#: What a build that checks column rules adds. The source table also reads the topic,
+#: partition and offset of each record, a view over it adds them to the output's columns,
+#: and the rows that fail a rule go to a Kafka table beside the Iceberg one, in the same
+#: statement set, so the source is read once.
+_ROWS_VIEW = "forge_rows"
+_DEAD_LETTER_TABLE = "forge_dead_letter"
+_ROW_METADATA = (
+    ("__topic", "STRING", "topic"),
+    ("__partition", "INT", "partition"),
+    ("__offset", "BIGINT", "offset"),
+)
+_RESERVED_NAMES = frozenset(name for name, _, _ in _ROW_METADATA)
 _NAME = r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
 _TEXT = {"type": "string", "minLength": 1}
 _POSITIVE = {"type": "integer", "minimum": 1}
@@ -165,6 +189,9 @@ class FlinkArtifacts:
     #: has neither, so its plan action keeps the bytes it always had.
     settings: tuple[tuple[str, str], ...] = ()
     extra: Mapping[str, Any] = field(default_factory=dict)
+    #: The topic that takes the rows failing a column rule, when the build checks any: the
+    #: operator's policy is asked for it at apply, verify and diff.
+    dead_letter_topic: str | None = None
 
     @property
     def sql(self) -> str:
@@ -245,11 +272,14 @@ def _options(options: Mapping[str, str]) -> str:
     )
 
 
-def _properties(statements: tuple[str, ...]) -> str:
+def _properties(statements: tuple[str, ...], inserts: int = 1) -> str:
     def escape(value: str) -> str:
         return value.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
 
-    return f"count={len(statements)}\n" + "".join(
+    # `inserts` names how many of the last statements are INSERTs run as one statement set;
+    # a build with one INSERT writes no such line, so its file is what it always was.
+    head = f"count={len(statements)}\n" + (f"inserts={inserts}\n" if inserts > 1 else "")
+    return head + "".join(
         f"statement.{i}={escape(statement)}\n" for i, statement in enumerate(statements)
     )
 
@@ -320,7 +350,7 @@ def _build_neutral(
         props_early.get("stream") if isinstance(props_early, Mapping) else None,
         bid,
     )
-    refuse_unenforced(declared)
+    refuse_policies(declared)
     refuse_ungranted_access(contract, outputs[0], bid)
     binding = target_expose.get("binding") or {}
     if binding.get("format") != "iceberg":
@@ -352,7 +382,24 @@ def _build_neutral(
             "(kind, topic, format, schema)"
         )
     stream_spec = props["stream"]
+    dead_letter = None
+    if isinstance(stream_spec, Mapping) and "deadLetter" in stream_spec:
+        # The Spark runner reads deadLetter itself; here it is only where failing rows go.
+        dead_letter = parse_dead_letter(
+            stream_spec["deadLetter"], f"Flink build {bid}: properties.stream.deadLetter"
+        )
+        stream_spec = {k: v for k, v in stream_spec.items() if k != "deadLetter"}
     stream = parse_stream(stream_spec, f"Flink build {bid}: properties.stream")
+    plan = plan_rules(
+        declared,
+        fields,
+        (target_expose.get("contract") or {}).get("schema"),
+        unroutable=SQL_BUILD_REASON if props.get("sql") is not None else None,
+    )
+    refuse_unenforced(declared, plan, dead_letter)
+    rules = plan.compiled
+    if rules:
+        _check_dead_letter(bid, target_expose, props, stream, fields)
     registry = source.get("schemaRegistryUrl")
     if stream.uses_registry:
         if not registry:
@@ -370,6 +417,11 @@ def _build_neutral(
         **stream.format_options(registry),
     }
     flink_target.check(cfg)
+    meta_ddl = "".join(
+        f",\n  `{name}` {kind} NOT NULL METADATA FROM {quote_ansi_string_literal(key)} VIRTUAL"
+        for name, kind, key in _ROW_METADATA
+        if rules
+    )
     event_time = source.get("eventTime")
     watermark = ""
     computed = ""
@@ -408,6 +460,11 @@ def _build_neutral(
             fields,
             where=f"Flink build {bid}: properties.mapping",
             target_where=f"exposes[{index}].contract.schema",
+            extra_columns=(
+                [f"`{SOURCE_ALIAS}`.`{name}` AS `{name}`" for name, _, _ in _ROW_METADATA]
+                if rules
+                else ()
+            ),
         )
     else:
         # A contract's own SELECT, bound by name to the output columns.
@@ -499,24 +556,108 @@ def _build_neutral(
         _url(catalog_options["s3.endpoint"], "s3.endpoint")
     target_name = f"`lake`.`{namespace}`.`{table}`"
     partition_sql = f"\nPARTITIONED BY ({', '.join(partition)})" if partition else ""
-    setup = (
+    setup: tuple[str, ...] = (
         f"CREATE CATALOG `lake` WITH (\n  {_options(catalog_options)}\n)",
         f"CREATE DATABASE IF NOT EXISTS `lake`.`{namespace}`",
         f"CREATE TABLE IF NOT EXISTS {target_name} (\n  {columns_sql(fields)}\n)"
         f"{partition_sql}\nWITH (\n  {_options({'format-version': '2', 'write.format.default': iceberg.get('fileFormat', 'parquet'), **table_properties})}\n)",
-        f"CREATE TEMPORARY TABLE `{SOURCE_TABLE}` (\n  {stream.ddl()}{watermark}\n)"
+        f"CREATE TEMPORARY TABLE `{SOURCE_TABLE}` (\n  {stream.ddl()}{meta_ddl}{watermark}\n)"
         f" WITH (\n  {_options(source_options)}\n)",
     )
+    inserts: tuple[str, ...] = (f"INSERT INTO {target_name}\n{query}",)
+    if rules and dead_letter is not None:
+        setup, inserts = _route_failing_rows(
+            setup, query, target_name, fields, rules, dead_letter.topic, source["bootstrapServers"]
+        )
     return NeutralBuild(
         build_id=bid,
         expose_id=outputs[0],
         setup=setup,
-        inserts=(f"INSERT INTO {target_name}\n{query}",),
+        inserts=inserts,
         fields=fields,
         target_name=target_name,
         target_schema=without_rules((target_expose.get("contract") or {}).get("schema")),
         catalog_options=catalog_options,
+        dead_letter=DeadLetterSink(dead_letter.topic) if rules and dead_letter else None,
+        rules=rules,
     )
+
+
+def _check_dead_letter(
+    bid: str,
+    target_expose: Mapping[str, Any],
+    props: Mapping[str, Any],
+    stream: Any,
+    fields: tuple[tuple[str, LogicalType], ...],
+) -> None:
+    """What a dead letter may carry: nothing sensitive, and no name the job writes itself."""
+    clash = sorted({name for name, _ in fields} | set(stream.columns), key=str.casefold)
+    reserved = [name for name in clash if name.casefold() in _RESERVED_NAMES]
+    if reserved:
+        raise ValueError(
+            f"Flink build {bid}: a build that checks column rules reads the topic, partition and "
+            f"offset of each record as {sorted(_RESERVED_NAMES)}; rename the column {reserved[0]}"
+        )
+    contract_schema = (target_expose.get("contract") or {}).get("schema")
+    stream_spec = props.get("stream")
+    marked = sensitive_columns(contract_schema, "the output") + sensitive_columns(
+        stream_spec.get("schema") if isinstance(stream_spec, Mapping) else None, "the stream"
+    )
+    if marked:
+        raise ValueError(
+            f"Flink build {bid}: a dead letter holds the whole row that failed a rule, and "
+            f"{marked[0]} is marked sensitive, so the topic would hold its value in the clear. "
+            "Mask or drop the column, or declare the rule on an expose a batch build writes"
+        )
+
+
+def _route_failing_rows(
+    setup: tuple[str, ...],
+    query: str,
+    target_name: str,
+    fields: tuple[tuple[str, LogicalType], ...],
+    rules: tuple[CompiledRule, ...],
+    topic: str,
+    bootstrap_servers: str,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Setup and INSERTs that send each row to the table or, failing a rule, to the topic.
+
+    A view over the mapped query adds where each record came from; two INSERTs read it in
+    one statement set, so the source is scanned once (Flink's statement sets, an Apache-2.0
+    documented feature, and its source reuse). Both read each rule as two-valued, so the
+    ``WHERE`` of one is the exact complement of the other's and every row lands in one.
+    """
+    nullable = tuple((name, replace(dtype, required=False)) for name, dtype in fields)
+    row_type = LogicalType("struct", False, fields=nullable).sql()
+    names = ", ".join(f"`{name}`" for name, _ in fields)
+    passes = " AND ".join(rule.sql for rule in rules)
+    failed = ", ".join(
+        f"CASE WHEN NOT ({rule.sql}) THEN {quote_ansi_string_literal(rule.rule.rule_id)} END"
+        for rule in rules
+    )
+    options = {
+        "connector": "kafka",
+        "topic": topic,
+        "properties.bootstrap.servers": bootstrap_servers,
+        "format": "json",
+        "json.timestamp-format.standard": "ISO-8601",
+        "json.encode.decimal-as-plain-number": "true",
+    }
+    view = f"CREATE TEMPORARY VIEW `{_ROWS_VIEW}` AS\n{query}"
+    dead = (
+        f"CREATE TEMPORARY TABLE `{_DEAD_LETTER_TABLE}` (\n"
+        "  `rule_ids` STRING,\n  `source_topic` STRING,\n  `source_partition` INT,\n"
+        f"  `source_offset` BIGINT,\n  `record` {row_type}\n)"
+        f" WITH (\n  {_options(options)}\n)"
+    )
+    good_insert = f"INSERT INTO {target_name}\nSELECT {names}\nFROM `{_ROWS_VIEW}`\nWHERE {passes}"
+    dead_insert = (
+        f"INSERT INTO `{_DEAD_LETTER_TABLE}`\nSELECT\n  CONCAT_WS(',', {failed}),\n"
+        "  `__topic`, `__partition`, `__offset`,\n"
+        f"  CAST(ROW({names}) AS {row_type})\n"
+        f"FROM `{_ROWS_VIEW}`\nWHERE NOT ({passes})"
+    )
+    return (*setup, view, dead), (good_insert, dead_insert)
 
 
 @dataclass(frozen=True)
@@ -536,10 +677,16 @@ class NeutralBuild:
     catalog_options: Mapping[str, str]
     #: Where rows that fail a column rule go, when the contract declares one.
     dead_letter: DeadLetterSink | None = None
+    #: The column rules this build enforces on each row (none: the job is what it was).
+    rules: tuple[CompiledRule, ...] = ()
 
     @property
     def statements(self) -> tuple[str, ...]:
         return (*self.setup, *self.inserts)
+
+    def digest_rules(self) -> list[dict[str, str]]:
+        """The enforced rules as the digest covers them: id, where declared, and the SQL."""
+        return [{"id": r.rule.rule_id, "path": r.rule.path, "sql": r.sql} for r in self.rules]
 
 
 @dataclass(frozen=True)
@@ -679,7 +826,7 @@ class OperatorTarget:
                 "state": deployment.get("state", "running"),
             },
         }
-        payload = {
+        payload: dict[str, Any] = {
             "artifactVersion": "flink-iceberg-v2",
             "product": contract.get("id"),
             "build": bid,
@@ -691,6 +838,11 @@ class OperatorTarget:
             "spec": spec,
             "targetSchema": neutral.target_schema,
         }
+        if neutral.rules:
+            # A build that checks column rules runs a runner that reads `inserts`, so its
+            # digest names that: an image from before it cannot be mistaken for this plan.
+            payload["artifactVersion"] = "flink-iceberg-v3"
+            payload["rules"] = neutral.digest_rules()
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -714,7 +866,7 @@ class OperatorTarget:
             "metadata": {**metadata, "name": cm_name},
             "immutable": True,
             "data": {
-                "job.properties": _properties(statements)
+                "job.properties": _properties(statements, len(neutral.inserts))
                 + f"expected.target={neutral.target_name}\n"
                 + "expected.type=ROW<"
                 + columns_sql(fields).replace("\n", " ")
@@ -731,7 +883,13 @@ class OperatorTarget:
         if sum(len(value.encode("utf-8")) for value in config_map["data"].values()) > 1024 * 1024:
             raise ValueError("Generated ConfigMap data exceeds Kubernetes' 1 MiB limit")
         return FlinkArtifacts(
-            bid, neutral.expose_id, digest, statements, (config_map, manifest), fields
+            bid,
+            neutral.expose_id,
+            digest,
+            statements,
+            (config_map, manifest),
+            fields,
+            dead_letter_topic=neutral.dead_letter.topic if neutral.dead_letter else None,
         )
 
     def identity(self, artifact: FlinkArtifacts) -> tuple[str, ...]:
@@ -763,6 +921,13 @@ _SESSION_PROPERTIES: dict[str, Any] = {
         },
     },
 }
+
+
+def _statement_set(inserts: tuple[str, ...]) -> str:
+    """``EXECUTE STATEMENT SET`` over the INSERTs (Flink's INSERT documentation): one job."""
+    return "EXECUTE STATEMENT SET\nBEGIN\n" + "".join(f"{insert};\n" for insert in inserts) + "END"
+
+
 #: What a product id and a build id may hold to be part of a job name and a file name.
 _JOB_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -815,14 +980,21 @@ class SessionTarget:
             )
         if "idleTimeoutMs" in session:
             settings.append(("table.exec.source.idle-timeout", f"{session['idleTimeoutMs']} ms"))
-        payload = {
+        statements = neutral.statements
+        if len(neutral.inserts) > 1:
+            # One statement, so the gateway returns one job id and the INSERTs share it.
+            statements = (*neutral.setup, _statement_set(neutral.inserts))
+        payload: dict[str, Any] = {
             "artifactVersion": "flink-session-v1",
             "product": product,
             "build": bid,
-            "statements": neutral.statements,
+            "statements": statements,
             "settings": settings,
             "gateway": gateway,
         }
+        if neutral.rules:
+            payload["artifactVersion"] = "flink-session-v2"
+            payload["rules"] = neutral.digest_rules()
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -840,7 +1012,7 @@ class SessionTarget:
             bid,
             neutral.expose_id,
             digest,
-            neutral.statements,
+            statements,
             (),
             neutral.fields,
             target=self.name,
@@ -849,6 +1021,7 @@ class SessionTarget:
             state_impact="stop with a savepoint and restore from it; never a stateless restart",
             settings=tuple(settings),
             extra=extra,
+            dead_letter_topic=neutral.dead_letter.topic if neutral.dead_letter else None,
         )
 
     def identity(self, artifact: FlinkArtifacts) -> tuple[str, ...]:
