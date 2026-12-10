@@ -2014,7 +2014,10 @@ def _remote_prefix_folders(allow: "DuckDBAllowlist") -> Tuple[str, ...]:
         here = os.path.realpath(os.getcwd())
     except OSError:  # a working directory that is gone
         return ()
-    return tuple(os.path.normpath(os.path.join(here, p)) for p in allow.remote_prefixes)
+    twins = (os.path.normpath(os.path.join(here, p)) for p in allow.remote_prefixes)
+    # One that leads through a link is refused on its own, with its own message
+    # (:func:`_refuse_escaping_remote_prefixes`).
+    return tuple(t for t in twins if _fold(os.path.realpath(t)) == _fold(t))
 
 
 def _granted_folder(directory: str) -> Optional[Tuple[str, bool]]:
