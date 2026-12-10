@@ -3150,6 +3150,13 @@ def _explained_failure(
     return err
 
 
+def _data_dir_note(workdir: str, env: Optional[Mapping[str, str]] = None) -> str:
+    """For a hint that tells the user to run ``tofu`` by hand in ``workdir``: the setting that makes
+    it read the directory forge's own runs use (``iac/data_dir.py``), else nothing."""
+    setting = data_dir.data_dir_setting(workdir, os.environ if env is None else env)
+    return f" (with {setting} set)" if setting else ""
+
+
 def _plan_failure(
     plugin: Any,
     contract: Mapping[str, Any],
@@ -3173,7 +3180,7 @@ def _plan_failure(
     if _mentions_state_lock(output):
         err.suggestions = list(err.suggestions) + [
             "The state is locked: wait for the other run, or clear a stale lock with "
-            f"'tofu force-unlock <id>' in {shlex.quote(workdir)}"
+            f"'tofu force-unlock <id>' in {shlex.quote(workdir)}{_data_dir_note(workdir, env)}"
         ]
     return err
 
@@ -3665,13 +3672,19 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         )
         locked = _mentions_state_lock(output)
     err = CLIError(1, "opentofu_apply_failed", context)
-    hints = [f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"]
+    hints = [
+        f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"
+        f"{_data_dir_note(workdir)}"
+    ]
     plugin_hints = getattr(plugin, "apply_failure_hints", None)
     # A delete's diagnostic carries no address, so the plugin gets its detail alone.
     if (address or detail) and callable(plugin_hints):
         hints = list(plugin_hints(address, detail)) + hints
     if locked:
-        hints.append("The state is locked: wait for the other run, or 'tofu force-unlock <id>'")
+        hints.append(
+            "The state is locked: wait for the other run, or 'tofu force-unlock <id>'"
+            f"{_data_dir_note(workdir)}"
+        )
     err.suggestions = list(err.suggestions) + hints
     return err
 

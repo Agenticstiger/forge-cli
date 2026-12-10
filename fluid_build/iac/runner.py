@@ -433,12 +433,13 @@ def tofu_init(
     (opentofu.org/docs/cli/commands/init), so nothing is downloaded.
     """
     args = ["init", "-input=false", "-no-color"]
+    # What an older release recorded in the workdir (the backend, the workspace) comes along once,
+    # before anything reads it.
+    data_dir.import_old_record(workdir, env)
     s3 = _S3Init([])
     if not backend:
         args.append("-backend=false")
     else:
-        # A record an older release left in the workdir comes along once, before anything reads it.
-        data_dir.import_old_record(workdir, env)
         try:
             s3 = _s3_backend_args(workdir, env=env, force_copy=force_copy)
         except S3EndpointError as exc:
@@ -450,7 +451,20 @@ def tofu_init(
         args.append("-force-copy")
     if plugin_dir:
         args.append(f"-plugin-dir={plugin_dir}")
-    result = _run(args, workdir=workdir, env=env, command="init")
+    try:
+        result = _run(args, workdir=workdir, env=env, command="init")
+    except data_dir.DataDirError as exc:
+        return TofuResult(command="init", returncode=2, stdout="", stderr=str(exc), events=[])
+    if not result.ok and "Backend configuration changed" in (result.stderr or result.stdout or ""):
+        hint = data_dir.reset_hint(workdir, env)
+        if hint:
+            result = TofuResult(
+                command=result.command,
+                returncode=result.returncode,
+                stdout=result.stdout,
+                stderr=f"{result.stderr}\n{hint}",
+                events=result.events,
+            )
     if result.ok and data_dir.remove_old_data_dir(workdir, env):
         logger.info(
             json.dumps(

@@ -194,11 +194,45 @@ class TestTheDirectoryIsMade:
         with pytest.raises(data_dir.DataDirError, match="writable"):
             data_dir.ensure(workdir, os.environ)
 
-    def test_no_home_and_no_cache_root_is_an_error_that_names_the_fix(self, monkeypatch, workdir):
+    def test_no_home_and_no_cache_root_falls_back_to_the_system_temp_folder(
+        self, monkeypatch, tmp_path, workdir
+    ):
+        """A container run as an arbitrary user with ``HOME=/`` still keeps the data outside."""
+        import tempfile
+
         monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
         monkeypatch.setattr(os.path, "expanduser", lambda p: p)
-        with pytest.raises(data_dir.DataDirError, match="TF_DATA_DIR"):
-            data_dir.data_dir_for(workdir, {})
+        chosen = data_dir.data_dir_for(workdir, {})
+        assert chosen.parent.parent == Path(tempfile.gettempdir())
+        assert chosen.parent.name.startswith("fluid-tofu-data-")
+        assert workdir not in chosen.parents
+
+    @pytest.mark.skipif(
+        os.name != "posix" or (hasattr(os, "getuid") and os.getuid() == 0),
+        reason="needs a user that a read-only folder stops",
+    )
+    def test_a_cache_that_cannot_be_written_falls_back_too(self, tmp_path, workdir):
+        import tempfile
+
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        locked.chmod(0o500)
+        try:
+            chosen = data_dir.data_dir_for(workdir, {"XDG_CACHE_HOME": str(locked)})
+            assert chosen.parent.parent == Path(tempfile.gettempdir())
+        finally:
+            locked.chmod(0o700)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+    def test_the_folder_that_holds_it_is_checked_too(self, cache_root, workdir):
+        chosen = data_dir.data_dir_for(workdir, os.environ)
+        chosen.parent.mkdir(parents=True)
+        chosen.parent.chmod(0o777)
+        try:
+            with pytest.raises(data_dir.DataDirError, match="writable"):
+                data_dir.ensure(workdir, os.environ)
+        finally:
+            chosen.parent.chmod(0o700)
 
 
 class TestEveryRunUsesIt:
@@ -421,6 +455,25 @@ class TestTheOldFolderIsRemoved:
         assert not (workdir / ".terraform").exists()
         assert mig.recorded_backend(workdir, {}) == {"s3": {**S3, "use_lockfile": True}}
 
+    def test_a_workspace_choice_with_no_record_is_kept_too(self, cache_root, workdir, monkeypatch):
+        """A local backend records no backend file; the workspace choice must survive the removal."""
+        self._old(workdir)
+        (workdir / ".terraform" / "environment").write_text("qa", encoding="utf-8")
+        self._init(monkeypatch, workdir)
+        assert not (workdir / ".terraform").exists()
+        assert (data_dir.data_dir_for(workdir, {}) / "environment").read_text() == "qa"
+
+    def test_the_import_leaves_no_temporary_file_and_never_overwrites(
+        self, cache_root, workdir, monkeypatch
+    ):
+        self._old(workdir)
+        _record(workdir / ".terraform", S3)
+        chosen = data_dir.ensure(workdir, {})
+        (chosen / "terraform.tfstate").write_text("newer", encoding="utf-8")
+        assert not data_dir.import_old_record(workdir, {})
+        assert (chosen / "terraform.tfstate").read_text() == "newer"
+        assert [p.name for p in chosen.iterdir()] == ["terraform.tfstate"]
+
     def test_the_workspace_choice_comes_with_the_record(self, cache_root, workdir, monkeypatch):
         self._old(workdir)
         _record(workdir / ".terraform", S3)
@@ -457,3 +510,83 @@ class TestTheOldFolderIsRemoved:
         self._init(monkeypatch, workdir)
         assert (target / "file").read_text() == "keep me"
         assert (workdir / ".terraform").is_symlink()
+
+
+class TestInitFailures:
+    def _run_failing(self, monkeypatch, workdir, stderr, env=None):
+        monkeypatch.setattr(runner, "tofu_version", lambda: (1, 13, 1))
+        monkeypatch.setattr(
+            runner, "_run", lambda args, **kw: runner.TofuResult("init", 1, "", stderr, [])
+        )
+        return runner.tofu_init(str(workdir), backend=False, env=env or {})
+
+    def test_a_directory_that_cannot_be_used_fails_the_init_with_the_reason(
+        self, cache_root, workdir, monkeypatch
+    ):
+        def refuse(*args, **kwargs):
+            raise data_dir.DataDirError("the folder belongs to another user")
+
+        monkeypatch.setattr(runner, "_run", refuse)
+        result = runner.tofu_init(str(workdir), backend=False, env={})
+        assert not result.ok and "belongs to another user" in result.stderr
+
+    def test_a_changed_backend_names_the_folder_that_kept_the_old_record(
+        self, cache_root, workdir, monkeypatch
+    ):
+        result = self._run_failing(monkeypatch, workdir, "Error: Backend configuration changed")
+        assert str(data_dir.data_dir_for(workdir, {})) in result.stderr
+        assert "delete that folder" in result.stderr
+
+    def test_another_failure_gets_no_such_note(self, cache_root, workdir, monkeypatch):
+        result = self._run_failing(monkeypatch, workdir, "Error: provider not found")
+        assert "delete that folder" not in result.stderr
+
+    def test_an_operator_s_directory_gets_no_such_note(
+        self, cache_root, tmp_path, workdir, monkeypatch
+    ):
+        result = self._run_failing(
+            monkeypatch,
+            workdir,
+            "Error: Backend configuration changed",
+            env={"TF_DATA_DIR": str(tmp_path / "theirs")},
+        )
+        assert "delete that folder" not in result.stderr
+
+
+class TestScratchRunsKeepTheirOwnData:
+    def test_a_state_probe_runs_in_its_own_directory(self, cache_root, tmp_path, monkeypatch):
+        seen = []
+
+        def init(path, **kwargs):
+            seen.append((path, kwargs["env"].get("TF_DATA_DIR")))
+            return runner.TofuResult("init", 0, "", "", [])
+
+        monkeypatch.setattr(runner, "tofu_init", init)
+        monkeypatch.setattr(
+            runner,
+            "tofu_state_pull",
+            lambda path, env: seen.append((path, env["TF_DATA_DIR"]))
+            or runner.TofuResult("state-pull", 0, "", "", []),
+        )
+        mig._probe(tmp_path / "probe", {"s3": S3}, {"TF_DATA_DIR": "/operator/dir"})
+        assert seen, "the probe ran nothing"
+        for path, chosen in seen:
+            assert chosen == str(Path(path) / ".terraform"), (path, chosen)
+
+
+class TestHintsForCommandsRunByHand:
+    def test_the_engine_hints_carry_the_setting(self, cache_root, workdir):
+        from fluid_build.cli import _apply_opentofu_engine as engine
+
+        text = engine._data_dir_note(str(workdir), os.environ)
+        assert text.startswith(" (with TF_DATA_DIR=") and text.endswith(" set)")
+        assert engine._data_dir_note(str(workdir), {"TF_DATA_DIR": "/theirs"}) == ""
+
+    def test_the_apply_failure_hint_names_the_directory(self, cache_root, workdir):
+        from fluid_build.cli import _apply_opentofu_engine as engine
+
+        result = runner.TofuResult("apply", 1, "", "Error: Error acquiring the state lock", [])
+        err = engine._apply_failure(result, str(workdir))
+        joined = "\n".join(err.suggestions)
+        assert "TF_DATA_DIR=" in joined
+        assert str(data_dir.data_dir_for(workdir, os.environ)) in joined

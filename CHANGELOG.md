@@ -77,18 +77,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - forge now keeps OpenTofu's data directory (`.terraform`: the installed providers and the recorded
   backend) outside the project. When `TF_DATA_DIR` is not set, every `tofu` that forge runs gets
   `<user cache>/fluid/tofu-data/<short sha256 of the workdir's real path>` (the user cache is
-  `$XDG_CACHE_HOME`, else `~/.cache`), so the same workdir always uses the same directory. A shared
-  plugin cache (`TF_PLUGIN_CACHE_DIR`) therefore no longer leaves directory links under
-  `.fluid/iac/**/.terraform`, which the local DuckDB link walk refuses. A `TF_DATA_DIR` you set is
-  used as it is. `tofu init` already runs before every plan and apply, so a pipeline that plans and
-  applies in separate jobs needs nothing new. A `tofu` command that forge prints for you to run by
-  hand now starts with `TF_DATA_DIR=<that directory>`.
+  `$XDG_CACHE_HOME`, else `~/.cache`; with no cache that can be written, such as `HOME=/` in a
+  container, it is `fluid-tofu-data-<user>` under the system temp folder), so the same workdir
+  always uses the same directory, which is private to the user and refused if it is a link, another
+  user's, or writable by others. A shared plugin cache (`TF_PLUGIN_CACHE_DIR`) therefore no longer
+  leaves directory links under `.fluid/iac/**/.terraform`, which the local DuckDB link walk refuses.
+  A `TF_DATA_DIR` you set is used as it is, and a relative one is read against the workdir, as
+  OpenTofu reads it. `tofu init` already runs before every plan and apply, so a pipeline that plans
+  and applies in separate jobs needs nothing new. A `tofu` command that forge prints for you to run
+  by hand now names the directory (`TF_DATA_DIR=<that directory>`).
+  - The directory is keyed by the workdir's path alone, so wiping a workspace does not clear it. If a
+    run at the same path against another backend stops with "Backend configuration changed", the
+    message names the folder: delete it for a clean `init`.
   - Upgrade: a workdir an older release initialised keeps its recorded backend (the S3 state
-    settings): forge copies that one file into the new directory before the first `init`, so the
-    first run decides as the last one would have. After that `init` succeeds, forge removes the old
-    `.fluid/iac/**/.terraform` (its provider links are not followed) and logs
-    `tofu_old_data_dir_removed`; nothing needs deleting by hand. A `.terraform` in a folder you named
-    yourself (for example `fluid generate iac --out`) is left as it is.
+    settings) and workspace choice: forge copies those two files into the new directory before the
+    first `init`, so the first run decides as the last one would have. After that `init` succeeds,
+    forge removes the old `.fluid/iac/**/.terraform` (its provider links are not followed) and logs
+    `tofu_old_data_dir_removed`; nothing needs deleting by hand. A `.terraform` in a folder you
+    named yourself (for example `fluid generate iac --out`) is left as it is.
 
 
 ## [0.47.0] — 2026-12-09

@@ -9,7 +9,7 @@ user cache (``fluid_build/iac/data_dir.py``), so the workdir holds no link. Thes
 runner's own init, plan and apply of a saved plan with ``hashicorp/null``.
 
 An offline run points ``TF_CLI_CONFIG_FILE`` at a ``filesystem_mirror`` holding the provider
-(``reference_offline_tofu_provider_mirror``); the tests pass it through ``build_tofu_env`` like any
+; the tests pass it through ``build_tofu_env`` like any
 operator's setting. The pure choices are pinned in ``test_tofu_data_dir.py``.
 """
 

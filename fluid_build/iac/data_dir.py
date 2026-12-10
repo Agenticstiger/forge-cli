@@ -18,7 +18,10 @@ plan and apply runs first, :func:`fluid_build.cli._apply_opentofu_engine._open_e
 what a fresh machine lacks. An operator's own setting is used as it is. Terragrunt keeps the same
 split, a per-unit working directory with its provider links outside the project
 (docs.terragrunt.com, "terragrunt-cache"); the cache root is the one the other forge caches use
-(``$XDG_CACHE_HOME`` or ``~/.cache``, then ``fluid/``).
+(``$XDG_CACHE_HOME`` or ``~/.cache``, then ``fluid/``). Where no cache can be made (no home
+directory, a read-only one: a container run as an arbitrary user with ``HOME=/``) the directory
+goes under the system temp folder instead, ``<temp>/fluid-tofu-data-<user>/<short sha256>``, which is
+still outside the project.
 
 This module is the one place that decides. Every reader of the recorded backend
 (:func:`fluid_build.iac.state_migration.recorded_backend`) and every command printed for a user to
@@ -28,7 +31,11 @@ run by hand goes through it, so none of them looks at ``<workdir>/.terraform`` b
 ``<workdir>/.terraform/terraform.tfstate``. :func:`import_old_record` copies that one file into the
 new directory before the first ``init``, so OpenTofu sees the backend it recorded and the run
 decides as the last one would have (``-reconfigure`` for a changed lock flag, no surprise state move).
-The old ``.terraform`` is left where it is: delete it once, and its provider links go with it.
+After a ``tofu init`` in the new directory succeeds, :func:`remove_old_data_dir` removes the old
+``.terraform`` from forge's own workdirs (under ``.fluid/iac``), and its provider links go with it.
+The record outlives the workspace: a data directory is keyed by the workdir's path alone, so wiping
+the workspace does not reset it, and a later run at that path against another backend gets tofu's
+own "Backend configuration changed" (:func:`reset_hint` says where to delete it).
 
 **Scratch directories** (the ``-migrate-state`` copy, the state probes) are temporary and removed
 whole, so each keeps its data inside itself (:func:`scratch_env`) rather than leave one cache
@@ -38,11 +45,13 @@ directory per run behind.
 from __future__ import annotations
 
 import contextlib
+import getpass
 import hashlib
 import os
 import shlex
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Union
 
@@ -76,15 +85,34 @@ def forge_chose(env: Mapping[str, str]) -> bool:
     return _operator_choice(env) is None
 
 
-def _cache_root(env: Mapping[str, str]) -> Path:
+def _user() -> str:
+    if hasattr(os, "getuid"):
+        return str(os.getuid())
+    try:
+        return getpass.getuser()
+    except Exception:  # no account name to read (a bare container): one folder per machine
+        return "user"
+
+
+def _can_make(path: Path) -> bool:
+    """True when ``path`` exists or its nearest existing parent lets this process make it."""
+    probe = path
+    while not os.path.lexists(probe):
+        if probe.parent == probe:
+            return False
+        probe = probe.parent
+    return os.access(probe, os.W_OK | os.X_OK)
+
+
+def _base(env: Mapping[str, str]) -> Path:
+    """The folder that holds one data directory per workdir: in the user cache when one can be made
+    there, else under the system temp folder (still outside the project)."""
     root = xdg_cache_home(env)
-    if root is None:
-        raise DataDirError(
-            "forge keeps OpenTofu's data outside the project, and there is no user cache to put it in "
-            "(no home directory, no absolute XDG_CACHE_HOME). Set TF_DATA_DIR to a directory "
-            "of your own, or set HOME or XDG_CACHE_HOME."
-        )
-    return root
+    if root is not None:
+        base = root / "fluid" / "tofu-data"
+        if _can_make(base):
+            return base
+    return Path(tempfile.gettempdir()) / f"fluid-tofu-data-{_user()}"
 
 
 def _key(workdir: PathLike) -> str:
@@ -99,42 +127,72 @@ def data_dir_for(workdir: PathLike, env: Mapping[str, str]) -> Path:
         # ``tofu`` runs in the workdir, so a relative setting is relative to it, never to forge's
         # own working directory (OpenTofu reads ``TF_DATA_DIR`` from its own cwd).
         return Path(os.path.join(os.fspath(workdir), theirs))
-    return _cache_root(env) / "fluid" / "tofu-data" / _key(workdir)
+    return _base(env) / _key(workdir)
+
+
+def _check_private(path: Path) -> None:
+    """Refuse ``path`` unless it is a real directory this user owns that others cannot write to."""
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise DataDirError(
+            f"cannot use OpenTofu's data directory {path}: {exc.strerror or exc}. "
+            "Set TF_DATA_DIR to a directory you can write to."
+        ) from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise DataDirError(
+            f"{path} is a link or not a directory; remove it, or set TF_DATA_DIR to your own."
+        )
+    if os.name == "posix":
+        if info.st_uid != os.getuid():
+            raise DataDirError(f"{path} belongs to another user; remove it.")
+        if info.st_mode & 0o022:
+            raise DataDirError(
+                f"{path} is writable by others, and it holds programs tofu runs; "
+                "run `chmod 700` on it, or remove it."
+            )
 
 
 def ensure(workdir: PathLike, env: Mapping[str, str]) -> Path:
     """:func:`data_dir_for`, made (owner-only) and checked when forge chose it.
 
-    Refused: a link in its place, a directory another user owns, one others can write to. The
-    directory holds provider executables ``tofu`` will run, so a planted one is the point of
-    the check; the run stops rather than fall back to ``<workdir>/.terraform``.
+    Refused: a link in its place, a directory another user owns, one others can write to, for the
+    directory and for the folder that holds it. The directory holds provider executables ``tofu``
+    will run, so a planted one is the point of the check; the run stops rather than fall back to
+    ``<workdir>/.terraform``.
     """
     chosen = data_dir_for(workdir, env)
     if not forge_chose(env):
         return chosen
     try:
-        chosen.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(chosen, 0o700)
-        info = os.lstat(chosen)
+        chosen.parent.parent.mkdir(parents=True, exist_ok=True)
+        for made in (chosen.parent, chosen):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(made, 0o700)
     except OSError as exc:
         raise DataDirError(
             f"cannot make OpenTofu's data directory {chosen}: {exc.strerror or exc}. "
             "Set TF_DATA_DIR to a directory you can write to."
         ) from None
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise DataDirError(
-            f"{chosen} is a link or not a directory; remove it, or set TF_DATA_DIR to your own."
-        )
-    if os.name == "posix":
-        if info.st_uid != os.getuid():
-            raise DataDirError(f"{chosen} belongs to another user; remove it.")
-        if info.st_mode & 0o022:
-            raise DataDirError(
-                f"{chosen} is writable by others, and it holds programs tofu runs; "
-                "run `chmod 700` on it, or remove it."
-            )
+    _check_private(chosen.parent)
+    _check_private(chosen)
     return chosen
+
+
+def reset_hint(workdir: PathLike, env: Mapping[str, str]) -> str:
+    """One sentence for a failed ``init`` that says where forge keeps this workdir's OpenTofu data,
+    so a user who wiped the workspace knows what still holds the old backend record. Empty when the
+    operator named the directory."""
+    if not forge_chose(env):
+        return ""
+    try:
+        chosen = data_dir_for(workdir, env)
+    except DataDirError:
+        return ""
+    return (
+        f"forge keeps this workdir's OpenTofu data (providers and the recorded backend) in {chosen}, "
+        "which a wiped workspace does not clear: delete that folder to start from a clean init."
+    )
 
 
 def env_for(workdir: PathLike, env: Mapping[str, str]) -> Dict[str, str]:
@@ -180,39 +238,50 @@ def record_text(workdir: PathLike, env: Mapping[str, str]) -> Optional[str]:
     return text
 
 
-def import_old_record(workdir: PathLike, env: Mapping[str, str]) -> bool:
-    """Copy an older release's backend record into the data directory, once.
+def _put_once(target: Path, text: str, like: Optional[Path] = None) -> bool:
+    """Write ``text`` to ``target`` only if it does not exist, whole or not at all: a temporary file
+    in the same folder, then a hard link (which fails when ``target`` exists). ``True`` when written.
+    """
+    try:
+        descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".import-")
+    except OSError:
+        return False
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if like is not None:
+            with contextlib.suppress(OSError):
+                shutil.copymode(like, temporary)
+        os.link(temporary, target)
+        return True
+    except OSError:  # it exists already (a run that came first), or the folder cannot link
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
 
-    Only for a directory forge chose, and only when the new directory holds no record yet and
-    the old one is a small regular file (not a link). The workspace choice
-    (``.terraform/environment``) comes with it. The old files stay. ``True`` when the record was
-    copied.
+
+def import_old_record(workdir: PathLike, env: Mapping[str, str]) -> bool:
+    """Copy what an older release's ``.terraform`` recorded into the data directory, once.
+
+    The backend record (``terraform.tfstate``) and the workspace choice (``environment``), each only
+    when the new directory does not hold one yet and the old one is a small regular file (not a
+    link). The old files stay. Only for a directory forge chose. ``True`` when the record was copied.
     """
     if not forge_chose(env):
         return False
-    old = old_record_path(workdir)
-    text = read_record_text(old)
-    if text is None:
+    old = old_record_path(workdir).parent
+    wanted = {name: read_record_text(old / name) for name in (RECORD_NAME, *_COMPANIONS)}
+    if all(text is None for text in wanted.values()):
         return False
     target_dir = ensure(workdir, env)
-    target = target_dir / RECORD_NAME
-    if target.exists():
-        return False
-    try:
-        # ``x``: never over a record that appeared meanwhile; the old file keeps its own mode.
-        with open(target, "x", encoding="utf-8") as handle:
-            handle.write(text)
-        shutil.copymode(old, target)
-    except OSError:
-        return False
-    for name in _COMPANIONS:
-        companion = read_record_text(old.parent / name)
-        if companion is None or (target_dir / name).exists():
+    copied = False
+    for name, text in wanted.items():
+        if text is None or (target_dir / name).exists():
             continue
-        with contextlib.suppress(OSError):  # the workspace falls back to ``default``
-            with open(target_dir / name, "x", encoding="utf-8") as handle:
-                handle.write(companion)
-    return True
+        if _put_once(target_dir / name, text, like=old / name) and name == RECORD_NAME:
+            copied = True
+    return copied
 
 
 #: Files of an old ``.terraform`` besides the record that carry a choice, not a download.
@@ -256,6 +325,17 @@ def remove_old_data_dir(workdir: PathLike, env: Mapping[str, str]) -> bool:
     except OSError:
         return False
     return True
+
+
+def data_dir_setting(workdir: PathLike, env: Mapping[str, str]) -> str:
+    """``TF_DATA_DIR=<path>`` as a word for a hint, when forge chose the directory; else ``""``."""
+    if not forge_chose(env):
+        return ""
+    try:
+        chosen = data_dir_for(workdir, env)
+    except DataDirError:
+        return ""
+    return f"{ENV_NAME}={shlex.quote(str(chosen))}"
 
 
 def hand_run_prefix(workdir: PathLike, env: Mapping[str, str]) -> str:
