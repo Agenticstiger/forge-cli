@@ -215,6 +215,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,11 +245,13 @@ from ._sql_safety import (
     DUCKDB_REFUSED_FUNCTIONS,
     DUCKDB_SETTING_READERS,
     DUCKDB_SETTING_RELATIONS,
+    INERT_MARK,
     names_duckdb_setting_reader,
     names_refused_duckdb_function,
     quote_ansi_string_literal,
     show_opens_a_query,
     validate_ident,
+    without_inert_text,
 )
 
 _log = logging.getLogger(__name__)
@@ -986,6 +989,7 @@ def confine_sql_paths(
     """
     # A glob in an S3 URL is only a problem when the SQL may read a remote prefix: with none
     # granted, DuckDB refuses any object-store read, and a pattern in a string stays text.
+    _refuse_format_characters(sql)
     _refuse_object_store_url_parameters(sql, globs=bool(allow.remote_prefixes))
     if not allow.dirs or not sql:
         return
@@ -1224,17 +1228,38 @@ def _calls_a_refused_function(sql: str) -> bool:
 
 def _names_show(raw: List[Tuple[str, str]]) -> bool:
     """Whether the tokens ``raw`` of a statement hold a ``SHOW`` query, read from DuckDB's own tokens
-    (:func:`~fluid_build.providers._sql_safety.show_opens_a_query` holds the rule). A quoted
-    name, a string and a comment are not words; an operator is read by its first character, as
-    DuckDB 1.5 puts a comment after it in its token."""
-    tokens = [
-        (
-            kind in ("keyword", "identifier") and text[:1] not in ('"', "`"),
-            text[:1] if kind == "operator" else text,
-        )
-        for kind, text in raw
-    ]
+    (:func:`~fluid_build.providers._sql_safety.show_opens_a_query` holds the rule). A string and a
+    quoted name are left as a mark (:data:`INERT_MARK`), a comment is not a token, and an operator
+    is read by its first character, as DuckDB 1.5 puts a comment after it in its token."""
+    tokens: List[Tuple[bool, str]] = []
+    for kind, text in raw:
+        if kind == "operator":
+            tokens.append((False, text[:1]))
+        elif kind == "string_const" or text[:1] in ('"', "`"):
+            tokens.append((False, INERT_MARK))
+        else:
+            tokens.append((kind in ("keyword", "identifier"), text))
     return show_opens_a_query(tokens)
+
+
+def _refuse_format_characters(sql: str) -> None:
+    """Refuse ``sql`` that holds an invisible Unicode format character (category ``Cf``, such as
+    U+200B, U+2060 or U+FEFF) outside a string, a quoted name or a comment.
+
+    DuckDB reads those as white space but keeps them at the start of the token after, so a word
+    read from the tokens ("current_setting", "show") no longer matches the name it spells. A name
+    cannot be told from the text, so the statement is refused before any token is read. A format
+    character inside a string, a quoted name or a comment changes nothing and is left alone.
+    """
+    if any(unicodedata.category(ch) == "Cf" for ch in without_inert_text(sql)):
+        raise _sandbox_error(
+            what="The SQL holds an invisible Unicode format character outside a string",
+            why=(
+                "DuckDB reads it as white space but keeps it in the next token, so the checks "
+                "on the names a statement uses cannot read them."
+            ),
+            fix="Remove the character (zero-width space, joiner, byte order mark) from the SQL.",
+        )
 
 
 def _is_called(words: List[Tuple[str, str]], index: int) -> bool:
@@ -1358,6 +1383,7 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     except TypeError:
         return
     if allow is not None:
+        _refuse_format_characters(sql)
         # The directory of a single granted file is looked at now, not when the connection
         # opened: only the contract's SQL names paths of its own.
         _refuse_outward_links(allow, files=True)
@@ -2727,8 +2753,8 @@ def _has_secret_for_scope(con: Any, scope: str) -> bool:
 #: The name the secrets made from the environment start with. It sorts after the names forge's own
 #: secrets take (DuckDB 1.5.x lets the lower name win when two secrets of one type answer for a
 #: scope), so a secret forge made for a bucket is the one a read finds first there. DuckDB 2.0 does
-#: not break such a tie by name, and 2.0 does not fill the object store key settings from the
-#: environment, so no connection of that line makes the second secret.
+#: not break such a tie by name; it does fill the key settings from the environment, and no tie
+#: arises there because an environment secret is only made for a scope with no secret of its own.
 ENVIRONMENT_SECRET_PREFIX = "zz_fluid_environment_"  # pragma: allowlist secret
 
 #: The settings DuckDB fills from the proxy variables, with a proxy address that can carry a

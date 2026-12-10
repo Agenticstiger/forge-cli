@@ -87,19 +87,25 @@ _AFTER_AN_ALIAS = frozenset(
 _WORD_OR_MARK_RE = re.compile(r"[A-Za-z_][\w$]*|\S")
 
 
-def _without_inert_text(sql: str) -> str:
-    """``sql`` with its strings, quoted names and comments replaced by a space.
+#: What stands in the text for a string or a quoted name once its content is taken out.
+INERT_MARK = "\x01"
+
+
+def without_inert_text(sql: str) -> str:
+    """``sql`` with the content of its strings and quoted names replaced by :data:`INERT_MARK` and
+    its comments by a space.
 
     One pass with ``str.find``, so a long run of comment marks or an unterminated string or
     comment costs the length of the text and no more (a pattern for the same job backtracks).
+    A ``--`` comment ends at a carriage return or a line feed.
     """
     out: List[str] = []
     i, n = 0, len(sql)
     while i < n:
         c = sql[i]
         if c == "-" and sql.startswith("--", i):
-            end = sql.find("\n", i)
-            i = n if end < 0 else end
+            ends = [e for e in (sql.find("\n", i), sql.find("\r", i)) if e >= 0]
+            i = min(ends) if ends else n
             out.append(" ")
         elif c == "/" and sql.startswith("/*", i):
             end = sql.find("*/", i + 2)
@@ -118,7 +124,7 @@ def _without_inert_text(sql: str) -> str:
                 j = end + 1
                 break
             i = j
-            out.append(" ")
+            out.append(INERT_MARK)
         else:
             out.append(c)
             i += 1
@@ -129,7 +135,7 @@ def show_opens_a_query(tokens: Sequence[Tuple[bool, str]]) -> bool:
     """Whether the words of an SQL text hold a ``SHOW`` query.
 
     ``tokens`` is ``(is_a_word, text)`` for each token, comments left out, with a string or a
-    quoted name given as ``(False, ...)``. ``SHOW`` is a reserved word of DuckDB: on 2.x ``SHOW
+    quoted name given as ``(False, INERT_MARK)``. ``SHOW`` is a reserved word of DuckDB: on 2.x ``SHOW
     <name>`` is a query that returns a setting's value, wherever a query may stand (after ``;``,
     ``(``, ``UNION``, ``AS``, ``INSERT INTO t``, ``SUMMARIZE`` ...). So every ``show`` is refused
     except one after a dot (``t.show``) and an alias (``AS show`` followed by the end, a mark or
@@ -147,8 +153,11 @@ def show_opens_a_query(tokens: Sequence[Tuple[bool, str]]) -> bool:
             continue
         if before[0] and before[1].lower() == "as":
             after = tokens[index + 1] if index + 1 < len(tokens) else (False, ";")
-            if not after[0] or after[1].lower() in _AFTER_AN_ALIAS:
-                continue
+            if after[0]:
+                if after[1].lower() in _AFTER_AN_ALIAS:
+                    continue  # ``AS show FROM``: a column name
+            elif after[1] != INERT_MARK:
+                continue  # ``AS show,`` ``AS show)`` or the end: a column name
         return True
     return False
 
@@ -164,7 +173,7 @@ def names_duckdb_setting_reader(sql: str, *, show: bool = True) -> bool:
         return True
     if not show:
         return False
-    bare = _without_inert_text(sql)
+    bare = without_inert_text(sql)
     return show_opens_a_query(
         [(m[0].isalpha() or m[0] == "_", m) for m in _WORD_OR_MARK_RE.findall(bare)]
     )
