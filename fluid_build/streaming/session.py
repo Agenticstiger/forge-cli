@@ -9,14 +9,22 @@ no job means submit, another digest of the same build is a plan change. Two jobs
 build's prefix are refused and nothing is stopped: which of them is right is not for a
 tool to guess.
 
+A run record is read back only if this machine wrote it (``fluid_build.util.record_trust``).
+
 Nothing here dials the gateway before the operator's policy has passed for every build.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
+import logging
+import os
 import re
+import stat
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
@@ -32,10 +40,17 @@ from fluid_build.streaming.policy import (
 )
 from fluid_build.streaming.runtime import StreamingError, _catalog_uri
 from fluid_build.streaming.target_schema import DESCRIBE_VERSIONS, describe_message, differences
+from fluid_build.util import record_trust
+
+LOG = logging.getLogger(__name__)
 
 #: A job in any of these states is over; every other state is a job that holds the table.
 _OVER = {"FINISHED", "CANCELED", "FAILED"}
+_RECORD_BYTES = 1 << 20  # a run record is a few hundred bytes; more is not one of ours
 _LOCK_SECONDS = 900
+_PENDING_STATES = ("stopped-for-upgrade",)
+#: In every signed record, so that no other signed document (the mark) can pass for one.
+_RECORD_KIND = "flink-session-run"
 
 
 @contextlib.contextmanager
@@ -50,6 +65,39 @@ def _build_lock(store: Any, product: str, build_id: str) -> Iterator[None]:
             f"Another apply of build {product}/{build_id} is running ({busy.holder}); "
             f"nothing was changed. Wait for it, or remove {path} if that process is gone"
         ) from None
+
+
+def _gateway_id(gateway: str) -> str:
+    """A digest of the gateway's canonical address: lower-case scheme and host, no final slash."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(gateway.strip())
+    canonical = f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _scope(product: str, build_id: str) -> str:
+    """What the latest-record mark is kept for: one build, whatever it is spelled to reach.
+
+    Not the gateway: one gateway has many spellings (userinfo, an explicit default port, a
+    host alias) and the allowlist reads the host only, so a mark per spelling could be gone
+    around by changing it. The gateway is a field every record is checked against instead.
+    """
+    return hashlib.sha256("\0".join((product, build_id)).encode("utf-8")).hexdigest()
+
+
+def _after(run_id: str) -> str:
+    """A run id above ``run_id``, in the same shape: for a clock that went back."""
+    from fluid_build.build_runners._acquisition_common import (
+        _BASE32_ALPHABET,
+        _rand_b32,
+        _to_base32,
+    )
+
+    millis = 0
+    for char in run_id[2:12]:
+        millis = millis * 32 + _BASE32_ALPHABET.index(char)
+    return f"01{_to_base32(millis + 1, width=10)}{_rand_b32(6)}"
 
 
 def _quote(value: str) -> str:
@@ -162,14 +210,24 @@ def _record(
 
     ``state`` is ``running``, or ``stopped-for-upgrade``: the old job is stopped with its
     savepoint in this record and the new one is not running yet, so the next apply restores
-    from it. Never the SQL, never a token.
+    from it. Never the SQL, never a token. The record carries this machine's check (see
+    :mod:`fluid_build.util.record_trust`), which is what lets a later apply believe it.
     """
     from urllib.parse import urlsplit
 
     from fluid_build.build_runners._acquisition_common import generate_run_id, utc_now_iso
+    from fluid_build.observability.secret_redactor import redact_value
 
+    gateway_id = _gateway_id(artifact.extra["gateway"])
+    scope = _scope(product, artifact.build_id)
+    run_id = generate_run_id()
+    mark = record_trust.latest(scope)
+    if mark is not None and run_id <= mark:  # the clock went back: ids never do
+        with contextlib.suppress(ValueError):
+            run_id = _after(mark)
     record: dict[str, Any] = {
-        "run_id": generate_run_id(),
+        "kind": _RECORD_KIND,
+        "run_id": run_id,
         "state": "succeeded",
         "started_at": started,
         "finished_at": utc_now_iso(),
@@ -178,15 +236,37 @@ def _record(
         "facets": {
             "flink_session": {
                 "gateway": urlsplit(artifact.extra["gateway"]).netloc,
+                "gateway_id": gateway_id,
+                "product": product,
+                "build": artifact.build_id,
                 "job_id": job_id,
                 "job_name": artifact.extra["jobName"],
+                "prefix": artifact.extra["jobNamePrefix"],
                 "digest": artifact.digest,
                 "savepoint_path": savepoint,
                 "state": state,
             }
         },
     }
+    # Signed as it will be stored: the store redacts a record, and the check is over those bytes.
+    try:
+        record = record_trust.sign(redact_value(record))
+    except record_trust.RecordTrustError as exc:
+        LOG.warning("%s; this record is written without it", exc)
     store.write_run_record(product, artifact.build_id, record)
+    kept = False
+    try:  # after the record: a mark that is ahead of the files would refuse a real one
+        kept = record_trust.remember_latest(scope, run_id)
+    except (OSError, record_trust.RecordTrustError) as exc:
+        LOG.warning("The latest-record mark could not be kept (%s)", type(exc).__name__)
+    if not kept:
+        from fluid_build._console import warning
+
+        warning(
+            f"The mark of the latest run record of build {product}/{artifact.build_id} could not "
+            "be kept (the trust folder under FLUID_USER_HOME is locked or cannot be written): "
+            "if a newer record is deleted later, an older one may be restored from"
+        )
     return record
 
 
@@ -235,6 +315,21 @@ def _submit_one(
     prefix = artifact.extra["jobNamePrefix"]
     started = utc_now_iso()
     store = FileStateStore(workspace / ".fluid")
+    try:
+        # Makes this machine's key if it has none, and proves that a mark can be written beside
+        # it, before anything is changed: a key or folder that cannot be trusted or written
+        # stops the apply here, not between the stop and the record.
+        kept = record_trust.can_keep()
+    except record_trust.RecordTrustError as exc:
+        raise StreamingError(f"{exc}. Nothing was changed") from None
+    if not kept:
+        raise StreamingError(
+            "No key and no mark of the latest run record can be kept on this machine (its state "
+            "folder cannot be written), and a record without them is not believed by the next "
+            "apply. Set "
+            "FLUID_USER_HOME to a folder this account can write, then apply again. Nothing "
+            "was changed"
+        )
     # One apply at a time per build on this machine, across the look at what runs and the
     # submit. Two machines can still race; the check after the submit catches that.
     with _build_lock(store, product, artifact.build_id):
@@ -257,7 +352,7 @@ def _submit_one(
                         raise StreamingError(f"Managed Flink job {prefix} already exists")
                     if job.get("job name") == artifact.extra["jobName"]:
                         running_now = str(job.get("status", "")).upper() == "RUNNING"
-                        if running_now and _pending_savepoint(store, product, artifact.build_id):
+                        if running_now and _pending(store, product, artifact, refuse=False):
                             # An upgrade started this job and its apply ended before it wrote
                             # the final record: settle it, so a later loss of the job does not
                             # restore from a savepoint older than the job's own state.
@@ -275,26 +370,52 @@ def _submit_one(
                     # the old job still running.
                     key = _restore_key(client)
 
-                    def remember(saved: str) -> None:
+                    def remember(saved: str) -> bool:
                         # In the record as soon as the cluster has named it, before anything
                         # else can fail: the next apply restores from it.
-                        _record(
-                            store,
-                            product,
-                            artifact,
-                            started,
-                            str(job["job id"]),
-                            saved,
-                            state="stopped-for-upgrade",
-                        )
+                        from fluid_build.observability.secret_redactor import redact_value
+
+                        if redact_value(saved) != saved:  # a record would hold the masked path
+                            # Not shown: the screen masks it too, and the cluster has the path.
+                            stopped = str(job["job id"])
+                            shown = f" {stopped}" if _JOB_ID.match(stopped) else ""
+                            raise StreamingError(
+                                f"The job{shown} is stopped and no new job was started: its "
+                                "savepoint's path holds text that a run record would mask, so "
+                                "it is not shown here and not recorded. The stop wrote the "
+                                "savepoint into the cluster's savepoint directory. "
+                                + _manual_route(
+                                    artifact,
+                                    where="Read the savepoint's path in the cluster's savepoint "
+                                    "directory",
+                                )
+                            )
+                        try:
+                            record = _record(
+                                store,
+                                product,
+                                artifact,
+                                started,
+                                str(job["job id"]),
+                                saved,
+                                state="stopped-for-upgrade",
+                            )
+                            return record_trust.FIELD in record
+                        except OSError as exc:
+                            raise StreamingError(
+                                f"Job {job['job id']} is stopped, and its savepoint {saved} "
+                                f"could not be recorded ({type(exc).__name__}), so no new job "
+                                f"was started. {_manual_route(artifact, saved)}"
+                            ) from None
 
                     path = _stop_with_savepoint(client, handle, job, remember)
                     restore = (key, path)
                 else:
+                    # Before anything is created: a record that is not this machine's refuses.
+                    pending = _pending(store, product, artifact)
                     _prepare(client, handle, artifact)
-                    pending = _pending_savepoint(store, product, artifact.build_id)
                     if pending is not None:
-                        restore = (_restore_key(client), pending)
+                        restore = (_restore_key(client), str(pending.savepoint))
                 try:
                     job_id = _submit_statements(client, handle, artifact, restore)
                     jobs = _wait_until_running(
@@ -397,7 +518,7 @@ def _stop_with_savepoint(
     client: GatewayClient,
     handle: str,
     job: Mapping[str, Any],
-    remember: Optional[Callable[[str], None]] = None,
+    remember: Optional[Callable[[str], bool]] = None,
 ) -> str:
     """Stop ``job`` with a savepoint and return its path; no path means the job is not replaced.
 
@@ -426,14 +547,168 @@ def _stop_with_savepoint(
     return path
 
 
-def _pending_savepoint(store: Any, product: str, build_id: str) -> Optional[str]:
-    """The savepoint an upgrade took and has not restored from yet, if the last run says so."""
-    latest = store.list_runs(product, build_id, limit=1)
-    facet = (latest[0].get("facets") or {}).get("flink_session") if latest else None
-    if isinstance(facet, Mapping) and facet.get("state") == "stopped-for-upgrade":
-        path = facet.get("savepoint_path")
-        if isinstance(path, str) and _SAVEPOINT.match(path):
-            return path
+def _counts(path: Path, record: Any) -> bool:
+    """Whether a record file is one this machine wrote, as a session run record, under its name."""
+    return (
+        record_trust.is_trusted(record)
+        and record.get("kind") == _RECORD_KIND
+        and path.stem == record.get("run_id")
+    )
+
+
+def _facet(record: Any) -> Optional[Mapping[str, Any]]:
+    facets = record.get("facets") if isinstance(record, Mapping) else None
+    facet = facets.get("flink_session") if isinstance(facets, Mapping) else None
+    return facet if isinstance(facet, Mapping) else None
+
+
+def _read_record(path: Path) -> Any:
+    """One record file, or ``None``: regular files only (never a link or a pipe), 1 MiB at most."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        LOG.warning("The run record %s was skipped (%s)", ascii(path.name), type(exc).__name__)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _RECORD_BYTES:
+            LOG.warning(
+                "The run record %s was skipped (not a small regular file)", ascii(path.name)
+            )
+            return None
+        raw = handle.read(_RECORD_BYTES + 1)
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        LOG.warning("The run record %s was skipped (not readable JSON)", ascii(path.name))
+        return None
+
+
+def _records_newest_first(store: Any, product: str, build_id: str) -> Iterator[tuple[Path, Any]]:
+    """Every run record file of the build, newest name first; one that does not parse is skipped."""
+    runs = store._build_dir(product, build_id) / "runs"
+    if not runs.is_dir():
+        return
+    for path in sorted(runs.glob("*.json"), reverse=True):
+        record = _read_record(path)
+        if record is not None:
+            yield path, record
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """What the last record this machine wrote says is unfinished: the savepoint an upgrade took."""
+
+    path: Path
+    job_id: str
+    savepoint: str
+
+
+def _manual_route(
+    artifact: FlinkArtifacts, saved: Optional[str] = None, where: Optional[str] = None
+) -> str:
+    """The two ways out of a refusal, and which is which. Forge takes no savepoint from a flag."""
+    keys: dict[str, list[str]] = {}
+    for (major, minor), key in sorted(_RESTORE_KEYS.items()):
+        keys.setdefault(key, []).append(f"{major}.{minor}")
+    named = ", ".join(f"{key} on Flink {' and '.join(v)}" for key, v in keys.items())
+    where = where or (
+        f"The savepoint is {saved}"
+        if saved
+        else "Read the `savepoint_path` field of that record file first (forge does not trust "
+        "it); when it is empty, the savepoint is in the cluster's savepoint directory"
+    )
+    return (
+        f"{where}. To continue from it, start the job by hand with the script "
+        f"`session/{artifact.build_id}/submit.sql` that `fluid generate flink` writes (it holds "
+        f"the job's name '{artifact.extra['jobName']}' and its settings, which the files of "
+        "single statements do not), with a SET of the cluster's restore key "
+        f"({named}) to the savepoint's path added before its INSERT; then delete that record "
+        "file. To start without state instead (offsets and aggregates start over), delete that "
+        "record file and apply again"
+    )
+
+
+def _mismatch(facet: Mapping[str, Any], product: str, artifact: FlinkArtifacts) -> Optional[str]:
+    """Why a record this machine wrote is not about this build on this gateway, if it is not."""
+    if facet.get("gateway_id") != _gateway_id(artifact.extra["gateway"]):
+        return "another gateway"
+    if (
+        facet.get("product") != product
+        or facet.get("build") != artifact.build_id
+        or facet.get("prefix") != artifact.extra["jobNamePrefix"]
+    ):
+        return "another build"
+    job_id = facet.get("job_id")
+    if not (isinstance(job_id, str) and _JOB_ID.match(job_id)):
+        return "no valid job id"
+    return None
+
+
+def _pending(
+    store: Any, product: str, artifact: FlinkArtifacts, *, refuse: bool = True
+) -> Optional[_Pending]:
+    """The unfinished upgrade of this build, if the newest record this machine wrote says so.
+
+    A record counts only if this machine signed it and it sits under its own run id (a copy
+    under another name does not). The newest such record decides. With ``refuse``, a record
+    that says an upgrade is pending is never quietly passed over: one this machine did not
+    write, and that is the newest record of all, stops the apply (the savepoint it names may
+    be the only copy of the state); so does one that names another gateway or build, and one
+    that is older than the latest record this machine signed for the build (a rollback).
+    Records that do not count and are not pending are skipped.
+    """
+    product_build = f"{product}/{artifact.build_id}"
+    mark = record_trust.latest(_scope(product, artifact.build_id))
+    newest = True
+    for path, record in _records_newest_first(store, product, artifact.build_id):
+        first, newest = newest, False
+        facet = _facet(record)
+        state = facet.get("state") if facet else None
+        trusted = _counts(path, record)
+        where = ascii(str(path))
+        if not trusted:
+            if refuse and first and state in _PENDING_STATES:
+                raise StreamingError(
+                    f"The run record {where} says an upgrade of build {product_build} is "
+                    "pending, but this machine did not write it (or it was moved, or edited), "
+                    "so its savepoint is not used and nothing was changed. "
+                    f"{_manual_route(artifact)}"
+                )
+            continue
+        if facet is None:
+            continue
+        problem = _mismatch(facet, product, artifact)
+        if problem is not None:
+            if refuse and state in _PENDING_STATES:
+                raise StreamingError(
+                    f"The run record {where} of build {product_build} names {problem}, so it "
+                    f"is not used and nothing was changed. {_manual_route(artifact)}"
+                )
+            continue
+        if state not in _PENDING_STATES:
+            return None
+        if refuse and mark is None:
+            raise StreamingError(
+                f"The run record {where} says an upgrade of build {product_build} is pending, "
+                "but this machine keeps no mark of its latest record for the build, so that "
+                "this is the latest cannot be shown and nothing was changed. "
+                f"{_manual_route(artifact)}"
+            )
+        if refuse and mark is not None and str(record.get("run_id")) < mark:
+            raise StreamingError(
+                f"The run record {where} says an upgrade of build {product_build} is pending, "
+                "but a newer record of this machine for the build is missing (it was deleted "
+                "or replaced, or another checkout of this contract on this machine applied the "
+                "build later), so an older state may be restored and nothing was changed. "
+                f"{_manual_route(artifact)}"
+            )
+        saved = facet.get("savepoint_path")
+        job_id = str(facet.get("job_id"))
+        if isinstance(saved, str) and _SAVEPOINT.match(saved):
+            return _Pending(path, job_id, saved)
+        return None
     return None
 
 

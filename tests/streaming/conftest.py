@@ -28,6 +28,14 @@ EXAMPLE_ALLOWLISTS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def fluid_home(tmp_path_factory, monkeypatch):
+    """The user's own state area (where the record key lives) is a scratch one."""
+    home = tmp_path_factory.mktemp("fluid-home")
+    monkeypatch.setenv("FLUID_USER_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def contract():
     root = Path(__file__).resolve().parents[2]

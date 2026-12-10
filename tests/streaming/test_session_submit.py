@@ -5,7 +5,10 @@
 
 import json
 import logging
+import os
+import shutil
 import socket
+import time
 
 import pytest
 import yaml
@@ -16,6 +19,7 @@ from fluid_build.streaming.compiler import compile_contract
 from fluid_build.streaming.policy import GATEWAY_ALLOWLIST_ENV, FlinkPolicyError
 from fluid_build.streaming.runtime import StreamingError, reconcile
 from fluid_build.streaming.target_schema import physical_sql
+from fluid_build.util.record_trust import sign
 
 from .fake_gateway import FakeGateway
 from .test_session_target import to_session
@@ -44,6 +48,31 @@ def table_rows(contract):
     return [
         (name, physical_sql(dtype), not dtype.required) for name, dtype in artifact.target_fields
     ]
+
+
+SAVEPOINT = "s3://flink-state/savepoints/savepoint-1"
+RUNS = "commerce.nested-events/ingest-orders/runs"
+
+
+def _rewrite(path, signed=True, **facet):
+    """Edit a record on disk as an operator might, then sign it with this machine's key."""
+    record = json.loads(path.read_text())
+    record.pop("trust", None)
+    record["facets"]["flink_session"].update(facet)
+    path.write_text(json.dumps(sign(record) if signed else record))
+
+
+def _runs(tmp_path):
+    return sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+
+
+def _plant(tmp_path, name, source, signed=False, **facet):
+    """A copy of a real record put in the contract's folder under another file name."""
+    target = tmp_path / ".fluid" / "runs" / RUNS / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source.read_text())
+    _rewrite(target, signed=signed, **facet)
+    return target
 
 
 def _apply(contract, tmp_path, **kwargs):
@@ -466,10 +495,7 @@ def test_an_apply_that_finds_its_own_job_running_settles_an_upgrade_left_open(
     (first,) = _apply(session, tmp_path)
     # Put the record back as the interrupted apply left it.
     runs = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
-    record = json.loads(runs[-1].read_text())
-    record["facets"]["flink_session"]["state"] = "stopped-for-upgrade"
-    record["facets"]["flink_session"]["savepoint_path"] = "s3://flink-state/savepoints/savepoint-1"
-    runs[-1].write_text(json.dumps(record))
+    _rewrite(runs[-1], state="stopped-for-upgrade", savepoint_path=SAVEPOINT)
     (again,) = _apply(session, tmp_path)
     assert again["status"] == "unchanged" and again["jobId"] == first["jobId"]
     assert _latest_record(tmp_path)["state"] == "running"
@@ -495,12 +521,476 @@ def test_a_job_that_is_not_running_yet_leaves_the_upgrade_record_open(session, g
     _old_job(session, gateway)
     _apply(session, tmp_path)
     runs = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
-    record = json.loads(runs[-1].read_text())
-    record["facets"]["flink_session"]["state"] = "stopped-for-upgrade"
-    record["facets"]["flink_session"]["savepoint_path"] = "s3://flink-state/savepoints/savepoint-1"
-    runs[-1].write_text(json.dumps(record))
+    _rewrite(runs[-1], state="stopped-for-upgrade", savepoint_path=SAVEPOINT)
     for job in gateway.jobs:
         if job["status"] == "RUNNING":
             job["status"] = "RESTARTING"
     _apply(session, tmp_path)
     assert _latest_record(tmp_path)["state"] == "stopped-for-upgrade"
+
+
+# --- a record counts only if this machine wrote it ---------------------------------------
+
+
+def _interrupted_upgrade(session, gateway, tmp_path):
+    """An upgrade whose new job never started: the stopped-for-upgrade record is the newest."""
+    _old_job(session, gateway)
+    gateway.insert_status = "FAILED"
+    with pytest.raises(StreamingError, match="ended before it was RUNNING"):
+        _apply(session, tmp_path)
+    gateway.insert_status = "RUNNING"
+    gateway.stopped.clear()
+    return sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))[-1]
+
+
+def _restored(gateway):
+    return [j for j in gateway.jobs if j["status"] == "RUNNING"][-1]["restored_from"]
+
+
+def test_every_session_record_is_signed_by_this_machines_key(session, gateway, tmp_path):
+    from fluid_build.util.record_trust import is_trusted
+
+    _old_job(session, gateway)
+    _apply(session, tmp_path)
+    records = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    assert len(records) == 2  # the stop was taken, then the new job ran
+    assert all(is_trusted(json.loads(r.read_text())) for r in records)
+
+
+def test_the_same_machine_recovers_an_interrupted_upgrade(session, gateway, tmp_path):
+    _interrupted_upgrade(session, gateway, tmp_path)
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and gateway.stopped == []
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+
+
+@pytest.mark.parametrize("how", ["unsigned", "edited", "other-machine"])
+def test_an_untrusted_record_that_says_an_upgrade_is_pending_is_refused_and_never_restored_from(
+    session, gateway, tmp_path, monkeypatch, fluid_home, how
+):
+    real = _interrupted_upgrade(session, gateway, tmp_path)
+    # A real record, copied under a newer name into the folder the contract ships in.
+    if how == "unsigned":
+        untrusted = _plant(
+            tmp_path, "zzz-untrusted.json", real, signed=False, savepoint_path="s3://x/y"
+        )
+    elif how == "edited":
+        untrusted = _plant(tmp_path, "zzz-untrusted.json", real, signed=True)
+        record = json.loads(untrusted.read_text())
+        record["facets"]["flink_session"]["savepoint_path"] = "s3://other-bucket/state"
+        untrusted.write_text(json.dumps(record))  # the MAC no longer fits
+    else:
+        monkeypatch.setenv("FLUID_USER_HOME", str(tmp_path / "another-machine"))
+        untrusted = _plant(tmp_path, "zzz-untrusted.json", real, signed=True)
+        monkeypatch.setenv("FLUID_USER_HOME", str(fluid_home))
+    before = len(gateway.statements)
+    with pytest.raises(StreamingError) as refused:
+        _apply(session, tmp_path)
+    text = str(refused.value)
+    assert "zzz-untrusted.json" in text and "did not write" in text
+    assert "other-bucket" not in text and "s3://" not in text
+    sent = gateway.statements[before:]
+    assert not [s for s in sent if s.startswith(("INSERT", "STOP", "SET"))]
+    assert not [j for j in gateway.jobs if j["status"] == "RUNNING"]
+
+
+def test_an_untrusted_record_that_is_only_an_ordinary_one_changes_nothing(
+    session, gateway, tmp_path
+):
+    _apply(session, tmp_path)
+    (real,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    _plant(tmp_path, "zzz-untrusted.json", real, signed=False, savepoint_path=SAVEPOINT)
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert gateway.jobs[-1]["restored_from"] == {}
+
+
+def test_a_trusted_record_newer_than_an_untrusted_pending_one_decides(session, gateway, tmp_path):
+    _apply(session, tmp_path)
+    (real,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    _plant(tmp_path, "0000-untrusted.json", real, signed=False, state="stopped-for-upgrade")
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    (result,) = _apply(session, tmp_path)  # the real, newer record settles the question
+    assert result["status"] == "running" and gateway.jobs[-1]["restored_from"] == {}
+
+
+def test_an_untrusted_pending_record_does_not_stop_an_apply_that_finds_its_job_running(
+    session, gateway, tmp_path
+):
+    (first,) = _apply(session, tmp_path)
+    (real,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    _plant(tmp_path, "zzz-untrusted.json", real, signed=False, state="stopped-for-upgrade")
+    (again,) = _apply(session, tmp_path)
+    assert again["status"] == "unchanged" and again["jobId"] == first["jobId"]
+
+
+@pytest.mark.parametrize(
+    "change,why",
+    [
+        ({"gateway_id": "0" * 64}, "another gateway"),
+        ({"gateway_id": None}, "another gateway"),
+        ({"job_id": "not-a-job"}, "no valid job id"),
+        ({"job_id": None}, "no valid job id"),
+        ({"build": "other-build"}, "another build"),
+        ({"product": "other.product"}, "another build"),
+        ({"prefix": "forge:other.product/other-build"}, "another build"),
+    ],
+)
+def test_a_record_of_this_machine_for_another_gateway_or_build_is_refused(
+    session, gateway, tmp_path, change, why
+):
+    record = _interrupted_upgrade(session, gateway, tmp_path)
+    _rewrite(record, **change)  # still signed by this machine: only what it names is wrong
+    before = len(gateway.statements)
+    with pytest.raises(StreamingError) as refused:
+        _apply(session, tmp_path)
+    text = str(refused.value)
+    assert record.name in text and why in text and "savepoint-1" not in text
+    assert not [s for s in gateway.statements[before:] if s.startswith(("INSERT", "STOP"))]
+    assert not [j for j in gateway.jobs if j["status"] == "RUNNING"]
+
+
+def test_the_key_folder_is_never_made_by_a_read(session, gateway, tmp_path, fluid_home):
+    from fluid_build.streaming.runtime import verify
+
+    with pytest.raises(StreamingError):
+        verify(session, timeout_seconds=0)  # not running: refused, nothing written
+    assert not list(fluid_home.rglob("*"))
+
+
+# --- an old record of this machine's own is not the latest one ---------------------------
+
+
+def _recovered(session, gateway, tmp_path):
+    """An interrupted upgrade, then the apply that recovers from it: [stopped-for-upgrade, running]."""
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    return pending, sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))[-1]
+
+
+def test_an_old_pending_record_copied_under_a_newer_name_is_refused(session, gateway, tmp_path):
+    pending, _ = _recovered(session, gateway, tmp_path)
+    copy = tmp_path / ".fluid" / "runs" / RUNS / "zzz-copy.json"
+    copy.write_text(pending.read_text())  # signed by this machine, but not under its own id
+    with pytest.raises(StreamingError, match="zzz-copy.json"):
+        _apply(session, tmp_path)
+    assert gateway.jobs[-1]["status"] == "CANCELED"  # nothing was started
+
+
+def test_newer_records_deleted_so_that_an_old_pending_one_is_the_newest_is_refused(
+    session, gateway, tmp_path
+):
+    pending, newest = _recovered(session, gateway, tmp_path)
+    newest.unlink()
+    with pytest.raises(StreamingError, match="newer record of this machine"):
+        _apply(session, tmp_path)
+    assert gateway.jobs[-1]["status"] == "CANCELED"
+    pending.unlink()  # the way out the message gives: no pending record is left
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+
+
+def test_deleting_the_pending_record_leaves_the_older_ordinary_one_which_is_no_refusal(
+    session, gateway, tmp_path
+):
+    (first,) = _apply(session, tmp_path)  # a record of the running job
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    pending.unlink()
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and _restored(gateway) == {}
+
+
+def test_a_clock_that_went_back_does_not_make_new_records_look_old(
+    session, gateway, tmp_path, monkeypatch
+):
+    from fluid_build.build_runners import _acquisition_common as common
+
+    ids = iter(["01" + "0" * 10 + "AAAAAA"] * 10)
+    monkeypatch.setattr(common, "generate_run_id", lambda: next(ids))
+    pending = _interrupted_upgrade(session, gateway, tmp_path)  # the clock reads the same twice
+    (result,) = _apply(session, tmp_path)  # the pending record is the latest one: it is used
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+    names = [r.stem for r in sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))]
+    assert names == sorted(set(names)) and len(names) == 2 and pending.stem == names[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"build": "other-build"}, {"product": "other.product"}],
+)
+def test_a_record_signed_for_another_build_never_decides_this_ones_restore(
+    session, gateway, tmp_path, change
+):
+    record = _interrupted_upgrade(session, gateway, tmp_path)
+    _rewrite(record, **change)
+    before = len(gateway.statements)
+    with pytest.raises(StreamingError, match="another build"):
+        _apply(session, tmp_path)
+    assert not [s for s in gateway.statements[before:] if s.startswith(("INSERT", "STOP"))]
+
+
+def test_a_settled_pair_from_another_machine_is_no_refusal(session, gateway, tmp_path):
+    _apply(session, tmp_path)
+    (real,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    _plant(tmp_path, "0001-old.json", real, signed=False, state="stopped-for-upgrade")
+    _plant(tmp_path, "0002-old.json", real, signed=False, state="running")
+    real.unlink()
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running" and gateway.jobs[-1]["restored_from"] == {}
+
+
+def test_a_link_and_an_oversized_file_in_the_runs_folder_are_skipped(
+    session, gateway, tmp_path, caplog
+):
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    runs = pending.parent
+    (runs / "zzz-link.json").symlink_to(pending)
+    (runs / "zzz-big.json").write_text(" " * (2 << 20))
+    with caplog.at_level(logging.WARNING):
+        (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+    assert sum("was skipped" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_a_machine_that_can_keep_no_key_refuses_before_anything_is_changed(
+    session, gateway, tmp_path, monkeypatch
+):
+    _old_job(session, gateway)
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x")
+    monkeypatch.setenv("FLUID_USER_HOME", str(blocker / "home"))
+    with pytest.raises(StreamingError, match="FLUID_USER_HOME"):
+        _apply(session, tmp_path)
+    assert gateway.requests == [] and gateway.stopped == []
+
+
+def test_a_refusal_says_how_to_continue_by_hand_and_how_to_start_without_state(
+    session, gateway, tmp_path
+):
+    record = _interrupted_upgrade(session, gateway, tmp_path)
+    _rewrite(record, signed=False)
+    with pytest.raises(StreamingError) as refused:
+        _apply(session, tmp_path)
+    text = " ".join(str(refused.value).split())
+    assert f"'{_job_name(session)}'" in text and "session/ingest-orders/submit.sql" in text
+    assert "execution.state-recovery.path on Flink 1.20" in text and "before its INSERT" in text
+    assert "`savepoint_path` field of that record file" in text
+    assert "To start without state instead" in text and "delete that record file" in text
+
+
+@pytest.mark.parametrize("newer", [1, 3])
+def test_the_walk_goes_past_untrusted_ordinary_records_to_the_real_pending_one(
+    session, gateway, tmp_path, newer
+):
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    for n in range(newer):  # newer records that this machine did not write, none of them pending
+        _plant(
+            tmp_path, f"zzz-{n}.json", pending, signed=False, state="running", savepoint_path=None
+        )
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+
+
+def test_the_newest_record_this_machine_wrote_decides_over_older_ones(session, gateway, tmp_path):
+    pending, settled = _recovered(session, gateway, tmp_path)
+    assert pending.stem < settled.stem
+    assert json.loads(settled.read_text())["facets"]["flink_session"]["state"] == "running"
+    (result,) = _apply(session, tmp_path)  # the older pending record is not looked at again
+    assert result["status"] == "running" and gateway.jobs[-1]["restored_from"] == {}
+
+
+def _switch_gateway(session, url):
+    managed = session["builds"][0]["properties"]["parameters"]["flink"]
+    managed["session"]["gateway"] = url
+
+
+def test_a_pending_record_cannot_be_put_back_after_the_gateway_is_spelled_another_way(
+    session, gateway, tmp_path
+):
+    first = gateway.url
+    other = first + "/."  # the same gateway, spelled with a dot segment: another id
+    pending = _interrupted_upgrade(session, gateway, tmp_path)  # under the first spelling
+    aside = pending.rename(tmp_path / "aside.json")
+    _switch_gateway(session, other)
+    (result,) = _apply(session, tmp_path)  # the second spelling starts the build, with state
+    assert result["status"] == "running"
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    aside.rename(pending)  # put back, and the contract goes back to the first spelling
+    _switch_gateway(session, first)
+    with pytest.raises(StreamingError, match="newer record of this machine"):
+        _apply(session, tmp_path)
+    assert gateway.jobs[-1]["status"] == "CANCELED"
+
+
+def test_a_trusted_pending_record_for_another_spelling_of_the_gateway_still_refuses(
+    session, gateway, tmp_path
+):
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    _switch_gateway(session, gateway.url + "/.")
+    with pytest.raises(StreamingError, match="another gateway") as refused:
+        _apply(session, tmp_path)
+    assert pending.name in str(refused.value)
+
+
+def test_a_pending_record_without_a_mark_to_prove_it_is_the_latest_is_refused(
+    session, gateway, tmp_path, fluid_home
+):
+    _interrupted_upgrade(session, gateway, tmp_path)
+    for mark in (fluid_home / "trust").glob("latest-*.json"):
+        mark.unlink()
+    before = len(gateway.statements)
+    with pytest.raises(StreamingError, match="keeps no mark"):
+        _apply(session, tmp_path)
+    assert not [s for s in gateway.statements[before:] if s.startswith(("INSERT", "STOP"))]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a read-only folder is a POSIX mode")
+def test_an_apply_that_cannot_write_a_mark_refuses_before_anything_is_changed(
+    session, gateway, tmp_path, fluid_home
+):
+    sign({})  # a key that was made earlier, in a folder that can no longer be written
+    (fluid_home / "trust").chmod(0o500)
+    if os.access(fluid_home / "trust", os.W_OK):
+        pytest.skip("the folder stays writable (running as root)")
+    _old_job(session, gateway)
+    try:
+        with pytest.raises(StreamingError, match="FLUID_USER_HOME"):
+            _apply(session, tmp_path)
+    finally:
+        (fluid_home / "trust").chmod(0o700)
+    assert gateway.requests == [] and gateway.stopped == []
+
+
+def test_a_record_nested_too_deep_to_read_is_skipped(session, gateway, tmp_path, caplog):
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    (pending.parent / "zzz-deep.json").write_text("[" * 400_000)
+    with caplog.at_level(logging.WARNING):
+        (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+    assert any("zzz-deep.json" in r.getMessage() for r in caplog.records)
+
+
+def test_a_savepoint_that_cannot_be_recorded_is_named_in_the_error(
+    session, gateway, tmp_path, monkeypatch
+):
+    from fluid_build.build_runners._state import FileStateStore
+
+    real = FileStateStore.write_run_record
+
+    def full_disk(self, product, build, record):
+        if record["facets"]["flink_session"]["state"] == "stopped-for-upgrade":
+            raise OSError(28, "No space left on device")
+        return real(self, product, build, record)
+
+    monkeypatch.setattr(FileStateStore, "write_run_record", full_disk)
+    _old_job(session, gateway)
+    with pytest.raises(StreamingError) as failed:
+        _apply(session, tmp_path)
+    assert SAVEPOINT in str(failed.value) and "submit.sql" in str(failed.value)
+    assert not [s for s in gateway.statements if s.startswith("INSERT")]
+
+
+def test_an_ordinary_record_copied_under_a_newer_name_is_skipped_by_its_name_alone(
+    session, gateway, tmp_path
+):
+    _apply(session, tmp_path)
+    (first,) = sorted((tmp_path / ".fluid" / "runs").rglob("*.json"))
+    for job in gateway.jobs:
+        job["status"] = "CANCELED"
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    assert first.stem < pending.stem
+    # An older ordinary record, byte for byte, under the newest name: the mark does not catch an
+    # ordinary record (it is not pending), only the name does.
+    (first.parent / "zzz-copy.json").write_text(first.read_text())
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+
+
+def test_a_signed_mark_document_saved_as_a_record_does_not_hide_the_pending_one(
+    session, gateway, tmp_path, fluid_home
+):
+    from fluid_build.util.record_trust import remember_latest
+
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    newer = "02" + "Z" * 16
+    remember_latest("another scope", newer)  # a signed document, in this machine's own folder
+    (mark,) = [m for m in (fluid_home / "trust").glob("latest-*.json") if newer in m.read_text()]
+    (pending.parent / f"{newer}.json").write_text(mark.read_text())  # under its own id, newest
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+
+
+def test_a_savepoint_that_a_record_would_mask_is_not_recorded_as_pending(
+    session, gateway, tmp_path, capsys
+):
+    from fluid_build import _console
+
+    masked_path = "s3://flink-state/" + "AKIA" + "ABCDEFGHIJKLMNOP" + "/savepoint-1"
+    gateway.savepoint_path = masked_path
+    old = _old_job(session, gateway)
+    with pytest.raises(StreamingError) as failed:
+        _apply(session, tmp_path)
+    assert masked_path not in str(failed.value) and "AKIA" not in str(failed.value)
+    assert not [s for s in gateway.statements if s.startswith("INSERT")]
+    states = [
+        json.loads(r.read_text())["facets"]["flink_session"]["state"] for r in _runs(tmp_path)
+    ]
+    assert "stopped-for-upgrade" not in states
+    # What the screen shows is the message through the console's own masking.
+    capsys.readouterr()
+    _console.error(str(failed.value))
+    shown = " ".join(capsys.readouterr().err.split())
+    assert old["id"] in shown and "REDACTED" not in shown and "AKIA" not in shown
+    assert "cluster's savepoint directory" in shown and "submit.sql" in shown
+    assert "delete that record file" in shown and "no new job was started" in shown
+
+
+def _plant_signed(tmp_path, run_id, **fields):
+    """A record this machine signed itself, but of another shape, under its own run id."""
+    base = {
+        "run_id": run_id,
+        "state": "succeeded",
+        "kind": "flink-session-run",
+        "facets": {"flink_session": {"state": "running"}},
+    }
+    base.update(fields)
+    target = tmp_path / ".fluid" / "runs" / RUNS / f"{run_id}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(sign(base)))
+
+
+def test_a_signed_record_of_another_kind_is_skipped_by_its_kind_alone(session, gateway, tmp_path):
+    pending = _interrupted_upgrade(session, gateway, tmp_path)
+    # A whole, matching facet of an ordinary record: only the kind of the document is wrong.
+    facet = {**json.loads(pending.read_text())["facets"]["flink_session"], "state": "running"}
+    _plant_signed(tmp_path, "zzzz-other-kind", kind="latest-mark", facets={"flink_session": facet})
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
+
+
+def test_a_signed_record_of_the_right_kind_without_a_facet_is_skipped_by_that_alone(
+    session, gateway, tmp_path
+):
+    _interrupted_upgrade(session, gateway, tmp_path)
+    _plant_signed(tmp_path, "zzzz-no-facet", facets=None)
+    (result,) = _apply(session, tmp_path)
+    assert result["status"] == "running"
+    assert _restored(gateway) == {"execution.state-recovery.path": SAVEPOINT}
