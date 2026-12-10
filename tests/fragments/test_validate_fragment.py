@@ -1141,7 +1141,15 @@ def test_k19_the_json_output_names_the_kind_whatever_the_verdict(
     assert bad["errors"]
     # A whole contract is not a fragment: its document is the one it always was.
     whole = json.loads(_validate(capsys, contract, "--format", "json")[1])
-    assert list(whole) == ["valid", "schema_version", "errors", "warnings", "validation_time"]
+    # The note about where a quality rule runs is a finding like any other, so it is
+    # left out here: the order of the document's own keys is what this pins.
+    assert [k for k in whole if k not in ("notes", "issues")] == [
+        "valid",
+        "schema_version",
+        "errors",
+        "warnings",
+        "validation_time",
+    ]
 
 
 # ── K-20 ────────────────────────────────────────────────────────────────
