@@ -24,7 +24,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from fluid_build.attribution.keys import environment_from_args
 from fluid_build.cli._common import CLIError

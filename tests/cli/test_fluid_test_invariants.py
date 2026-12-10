@@ -333,7 +333,7 @@ def test_bigquery_judges_through_the_bound_tables_with_the_caps(
 ) -> None:
     from fluid_build.providers import bigquery_validation as module
 
-    stub = types.SimpleNamespace(QueryJobConfig=lambda **kw: types.SimpleNamespace(**kw))
+    stub = types.SimpleNamespace(QueryJobConfig=types.SimpleNamespace)
     monkeypatch.setattr(module, "bigquery", stub, raising=False)
     provider = BigQueryValidationProvider({"project_id": "garden-demo-001"})
     client = _BigQueryClient()
@@ -355,7 +355,7 @@ def test_bigquery_gives_an_unsafe_table_reference_no_table(
 ) -> None:
     from fluid_build.providers import bigquery_validation as module
 
-    stub = types.SimpleNamespace(QueryJobConfig=lambda **kw: types.SimpleNamespace(**kw))
+    stub = types.SimpleNamespace(QueryJobConfig=types.SimpleNamespace)
     monkeypatch.setattr(module, "bigquery", stub, raising=False)
     contract = garden("gcp")
     contract["exposes"][0]["binding"]["location"]["properties"]["table"] = "beds`; DROP TABLE x; --"

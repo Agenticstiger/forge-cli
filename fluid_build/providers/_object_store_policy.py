@@ -33,6 +33,7 @@ Stdlib only.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import re
 from dataclasses import dataclass
@@ -47,9 +48,6 @@ ALLOWLIST_ENV = "FLUID_OBJECT_STORE_ALLOWLIST"
 
 #: The SDKs' endpoint overrides (the DuckDB landing points its secret at them).
 _ENDPOINT_ENV_VARS = ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL")
-
-#: Set once the unset-list warning has been printed in this process.
-_WARNED_UNSET = False
 
 _ENTRY_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<bucket>[^/?#\s]+)/?$", re.IGNORECASE)
 _SAME_STORE = {
@@ -180,11 +178,9 @@ def _refuse_metadata_endpoints() -> None:
             _refuse_metadata_host(_hostname(raw), f"the endpoint {var} names the host")
 
 
+@functools.lru_cache(maxsize=1)
 def _warn_unset_once() -> None:
-    global _WARNED_UNSET
-    if _WARNED_UNSET:
-        return
-    _WARNED_UNSET = True
+    """Print the unset-list warning once in this process (``cache_clear()`` resets it)."""
     # Written to the stream, not logged: a log level or a handler must not hide it.
     import sys
 

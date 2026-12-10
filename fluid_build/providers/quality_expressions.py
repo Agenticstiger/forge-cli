@@ -588,11 +588,6 @@ def check_expression(
             f"({type(exc).__name__}).",
             "a condition over this expose's columns that every row satisfies",
         )
-    except ExpressionRefused as exc:
-        return not_executed(
-            f"Rule '{rule_id}' was not executed: {exc.reason}. {exc.fix}.",
-            "a condition over this expose's columns that every row satisfies",
-        )
     try:
         rows = execute_fn(counts_sql(table_ref, guarded))
     except Exception as exc:  # noqa: BLE001 - reported by class, never by the engine's text

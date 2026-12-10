@@ -44,7 +44,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ALLOWLIST_ENV, raising=False)
     for var in ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(policy, "_WARNED_UNSET", False)
+    policy._warn_unset_once.cache_clear()
 
 
 class TestTheList:

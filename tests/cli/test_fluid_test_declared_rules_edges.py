@@ -165,7 +165,7 @@ def test_bigquery_skips_a_malformed_location_without_losing_the_rest(
     monkeypatch.setattr(
         module,
         "bigquery",
-        types.SimpleNamespace(QueryJobConfig=lambda **kw: types.SimpleNamespace(**kw)),
+        types.SimpleNamespace(QueryJobConfig=types.SimpleNamespace),
         raising=False,
     )
     contract = garden("gcp")

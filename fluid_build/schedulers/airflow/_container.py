@@ -40,7 +40,6 @@ This module is stdlib only at import: ``fluid generate --help`` reads it.
 
 from __future__ import annotations
 
-import argparse
 import re
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Sequence, Tuple

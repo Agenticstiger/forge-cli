@@ -38,8 +38,6 @@ from typing import (
     Tuple,
 )
 
-from fluid_build.util.project_location import project_location  # noqa: F401  (re-exported)
-
 from ._ship_table import (
     ARTIFACTS_DIR,
     BUNDLE_PATH,

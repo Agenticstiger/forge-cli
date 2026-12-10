@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
+from fluid_build.util.project_location import project_location
+
 from ..observability.tracing import traced_stage
 from . import _ci_output
 from . import _ship_journal as journal
@@ -885,7 +887,7 @@ def _prepare(
         raise st.ShipUsageError(f"no contract file at {args.contract!r}")
     # Every stage gets the contract as a POSIX path relative to the directory it
     # runs in (``generate artifacts --contract-path`` refuses any other form).
-    project_dir, args.contract = st.project_location(args.contract)
+    project_dir, args.contract = project_location(args.contract)
     st.check_contract_path(os.path.join(project_dir, args.contract))
     opts = st.resolve_options(args, args.contract, os.environ)
     # A pull or merge request build never runs the contract's bundle templates (stage 3's
