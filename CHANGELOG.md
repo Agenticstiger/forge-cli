@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not a local file (an object store, BigQuery, Athena) still fail `--strict`. Drift, freshness
   and the nothing-verified failure are unchanged. Upgrade: rebuild once with this release so the
   record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
-  these rules. This closes the 0.47.0 known issue of the same name.
+  these rules. This closes the 0.47.0 known issue of the same name. The record and the file live on
+  the same disk, so this is evidence that forge wrote that file, not proof against someone who can
+  edit both.
 
 - **A dbt-duckdb database path is no longer refused for holding a common word that is also a
   credential's value.** The check that keeps a credential out of the path (it is printed in dbt's
@@ -41,9 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`diff`, `verify`, `validate`, `odcs`, `validate-artifacts`, the `test` JUnit and text output, the
   apply, OpenTofu, discover, auth, Airflow, Spark reconcile and scaffold error lines), masks a
   registered credential value only at 6 characters or more, as the console already did; a longer
-  value is masked everywhere. What forge keeps on its own (run records, `outcome["error"]`,
-  receipts, the validation history, log records, the rows of a results table, discover's logged
-  URI, the preview panel's transcript) still masks a value at any length.
+  value is masked everywhere. A contract written by `fluid import` or `fluid init --discover` follows
+  the same rule (with `PGPASSWORD=dev`, a common local default, every `dev` of an environment name
+  and every `device_id` no longer reads `***REDACTED***`); a password inside a URI is masked by
+  position at any length. What forge keeps on its own (run records, `outcome["error"]`, receipts, the
+  validation history, log records, the rows of a results table, the preview panel's transcript, the
+  apply hook, the LLM error text, the Iceberg sink validation and the auth log lines) still masks a
+  value at any length. A credential variable that holds a value under 6 characters now draws one
+  warning per process that names the variable (never the value) and says it is not masked in printed
+  output or in `--out` and `--report` files; use a longer credential for anything but a local
+  emulator. The 6-character floor is the console's own, unchanged.
 - **The validation history joins on a key that does not depend on what was registered.** Records
   now carry `contract_key` and `resource_key` (SHA-256 of the path and the resource name) and
   `detect_drift` matches on them, so a history written before a short credential value was set
