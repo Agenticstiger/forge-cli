@@ -205,7 +205,7 @@ class TestWhatTheOperatorTypedKeepsItsMeaning:
             assert os.environ["DBT_PROFILES_DIR"] == str(here)
             assert Path(args._invocation_dir).resolve() == here.resolve()
         assert Path.cwd().resolve() == here.resolve()
-        assert os.environ["FLUID_SECRETS_FILE"] == "secrets.env"
+        assert os.environ["FLUID_SECRETS_FILE"] == "secrets.env"  # pragma: allowlist secret
         assert os.environ["DBT_PROFILES_DIR"] == "."
         assert args.report == "mine.html" and args.bundle == "b.tgz"
         assert args.contract == str(project / "contract.fluid.yaml")
@@ -251,7 +251,7 @@ class TestWhatTheOperatorTypedKeepsItsMeaning:
         with pytest.raises(AttributeError):
             with _project_directory(args, logging.getLogger("t")):
                 locked.append(True)
-        assert os.environ["FLUID_SECRETS_FILE"] == "secrets.env"
+        assert os.environ["FLUID_SECRETS_FILE"] == "secrets.env"  # pragma: allowlist secret
         assert Path.cwd().resolve() == here.resolve()
 
     def test_a_bundle_or_a_plan_is_not_a_contract_and_moves_nothing(self, folders: tuple) -> None:

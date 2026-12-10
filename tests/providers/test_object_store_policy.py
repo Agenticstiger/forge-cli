@@ -264,7 +264,7 @@ class TestTheListIsStrictAboutTheShapeOfALocation:
             "s3://garden-lake/out/x.parquet#frag",
             "s3://garden-lake@attacker.example/x.csv",
             "s3://garden-lake:80/x.csv",
-            "s3://user:hunter2@garden-lake/x.csv",
+            "s3://user:hunter2@garden-lake/x.csv",  # pragma: allowlist secret
             "s3://garden lake/x.csv",
             "s3://garden-lake\n/x.csv",
         ],
