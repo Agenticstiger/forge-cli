@@ -42,6 +42,7 @@ and RE2J alike.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import quote_ansi_string_literal
@@ -133,8 +134,16 @@ def _unchecked(
     return None
 
 
+def _recorded(entry: Mapping[str, Any]) -> bool:
+    """Whether the run record of the landing vouches for this rule (see :func:`apply_run_record`)."""
+    return bool(entry.get("evidence"))
+
+
 def _permute_passed(entries: Sequence[Mapping[str, Any]]) -> bool:
-    return any(e.get("strategy") == "permute" and e.get("status") == "pass" for e in entries)
+    return any(
+        e.get("strategy") == "permute" and e.get("status") == "pass" and not _recorded(e)
+        for e in entries
+    )
 
 
 def dimension(
@@ -145,17 +154,28 @@ def dimension(
         return {"status": bad, "columns": [], "message": f"masking rules unreadable: {problem}"}
     failed = [e for e in entries if e["status"] == "fail"]
     if not failed:
+        recorded = [e for e in entries if _recorded(e)]
         checked = ", ".join(
-            f"{e['column']} ({e['strategy']})" for e in entries if e["status"] != "info"
+            f"{e['column']} ({e['strategy']})"
+            for e in entries
+            if e["status"] != "info" and not _recorded(e)
         )
-        if not checked:
+        if not checked and not recorded:
             kept = ", ".join(f"{e['column']} ({e['strategy']})" for e in entries)
             return {
                 "status": NOT_CHECKABLE,
                 "columns": list(entries),
                 "message": "not checkable from the data" + (f": {kept}" if kept else ""),
             }
-        message = f"every non-null value has its strategy's shape: {checked}"
+        parts = []
+        if checked:
+            parts.append(f"every non-null value has its strategy's shape: {checked}")
+        if recorded:
+            parts.append(
+                "applied at landing, as the run record of the landing says for this file: "
+                + ", ".join(f"{e['column']} ({e['strategy']})" for e in recorded)
+            )
+        message = "; ".join(parts)
         if _permute_passed(entries):
             # A file that was never masked holds only declared levels too, so the pass shows no
             # relabelling; --strict counts it as not checkable, and the line must say so.
@@ -334,6 +354,166 @@ def local_dimension(
     return finish(values)
 
 
+# ── The run record of the landing ───────────────────────────────────────
+
+#: At most this many run records are read for one expose, newest first.
+_MAX_RECORDS_READ = 200
+#: A run record larger than this is not read: the records forge writes are a few kilobytes.
+_MAX_RECORD_BYTES = 4 << 20
+
+
+def _needs_record(entry: Mapping[str, Any]) -> bool:
+    """A rule the data cannot show: a ``scale`` or ``shift`` (``info``), or a ``permute`` that
+    passed its level check, which a file that was never masked passes too."""
+    return not _recorded(entry) and (
+        entry.get("status") == "info"
+        or (entry.get("strategy") == "permute" and entry.get("status") == "pass")
+    )
+
+
+def _column_key(name: Any) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFC", str(name)).lower()
+
+
+def _record_lists_file(record: Mapping[str, Any], file_path: Any, workdir: Any, now: Any) -> bool:
+    """Whether the record's ``facets.landed.files`` holds ``file_path`` with ``now``'s digest."""
+    from pathlib import Path
+
+    landed = (record.get("facets") or {}).get("landed")
+    files = landed.get("files") if isinstance(landed, Mapping) else None
+    if not isinstance(files, Mapping):
+        return False
+    here = Path(file_path).resolve()
+    for entry in files.values():
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("path"), str):
+            continue
+        listed = Path(entry["path"])
+        listed = listed if listed.is_absolute() else Path(workdir) / listed
+        if (
+            listed.resolve() == here
+            and entry.get("sha256") == now["sha256"]
+            and entry.get("bytes") == now["bytes"]
+        ):
+            return True
+    return False
+
+
+@dataclasses.dataclass(frozen=True)
+class LandedFile:
+    """The file a masking dimension is read from, and where its run records are."""
+
+    product_id: Optional[str]
+    expose_id: str
+    path: Any
+    workdir: Any
+
+
+def _record_paths(landed: LandedFile) -> List[Any]:
+    """The newest run records of the product, newest first; none for an id that is not a folder."""
+    from pathlib import Path
+
+    product_id = landed.product_id or ""
+    if not product_id or any(c in product_id for c in "/\\\x00") or product_id in (".", ".."):
+        return []
+    base = Path(landed.workdir) / ".fluid" / "runs" / product_id
+    try:
+        found = sorted(base.glob("*/runs/*.json"), key=lambda p: p.name, reverse=True)
+    except (OSError, ValueError):
+        return []
+    return found[:_MAX_RECORDS_READ]
+
+
+def _read_record(path: Any) -> Optional[Dict[str, Any]]:
+    """The run record at ``path`` when it is a JSON object of a size forge writes."""
+    import json
+
+    try:
+        if path.stat().st_size > _MAX_RECORD_BYTES:
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _vouching_columns(record: Mapping[str, Any], landed: LandedFile, now: Any) -> Any:
+    """``facets.masking.columns`` of ``record`` when it is of a run that succeeded and replaced the
+    file (``full_refresh``: a file an append run left holds earlier runs' rows, written under
+    whatever rules those runs had), names this expose and lists this file with its current digest
+    and size; else ``None``."""
+    facets = record.get("facets")
+    if not isinstance(facets, dict) or record.get("state") != "succeeded":
+        return None
+    placed, masking = facets.get("landed"), facets.get("masking")
+    if not isinstance(placed, dict) or not isinstance(masking, dict):
+        return None
+    if placed.get("mode") != "full_refresh" or masking.get("expose") != landed.expose_id:
+        return None
+    columns = masking.get("columns")
+    if not isinstance(columns, dict):
+        return None
+    try:
+        lists_it = _record_lists_file(record, landed.path, landed.workdir, now)
+    except (OSError, ValueError, RuntimeError):
+        return None  # a path in the record that cannot be resolved vouches for nothing
+    return columns if lists_it else None
+
+
+def _find_record(landed: LandedFile, now: Any) -> Optional[Tuple[str, Mapping[str, Any]]]:
+    """``(run id, facets.masking.columns)`` of the newest run record that vouches for the file."""
+    for path in _record_paths(landed):
+        record = _read_record(path)
+        columns = _vouching_columns(record, landed, now) if record is not None else None
+        if columns is not None and record is not None:
+            return str(record.get("run_id") or path.stem), columns
+    return None
+
+
+def apply_run_record(
+    masking: Optional[Dict[str, Any]], landed: LandedFile
+) -> Optional[Dict[str, Any]]:
+    """``masking`` with each rule the data cannot show marked as applied when the run record of
+    the landing says so for this very file.
+
+    The record counts only when it lists the file with the SHA-256 and size it has now, so a file
+    replaced after landing, an unmasked copy of the source and a landing with no record stay as
+    they were: unchecked. The record also has to list the rule's column with its strategy.
+    This is evidence that the rule ran on this file, not proof against someone who can write the
+    record and the file.
+    """
+    if not masking or not any(_needs_record(e) for e in masking.get("columns") or []):
+        return masking
+    if not landed.product_id:
+        return masking
+    from fluid_build.build_runners._landed_files import file_digest
+
+    now = file_digest(landed.path)
+    if now is None:
+        return masking
+    found = _find_record(landed, now)
+    if found is None:
+        return masking
+    run_id, columns = found
+    listed = {_column_key(k): v for k, v in columns.items() if isinstance(v, Mapping)}
+    entries: List[Dict[str, Any]] = []
+    for entry in masking["columns"]:
+        said = listed.get(_column_key(entry.get("column")))
+        if _needs_record(entry) and said is not None and said.get("strategy") == entry["strategy"]:
+            entry = {
+                **entry,
+                "status": "pass",
+                "evidence": {"source": "run record", "run_id": run_id},
+                "message": (
+                    f"applied at landing: run {run_id} lists this {entry['strategy']} and holds "
+                    "this file's digest; the data itself cannot show it"
+                ),
+            }
+        entries.append(entry)
+    return dimension(entries, ok=LOCAL_OK, bad=LOCAL_BAD)
+
+
 # ── Athena ──────────────────────────────────────────────────────────────
 
 
@@ -430,6 +610,8 @@ def note_unchecked(
         what = "masking"
     elif _permute_passed(masking.get("columns") or []):
         what = "permute"
+    elif any(e.get("status") == "info" for e in masking.get("columns") or []):
+        what = "a scale or shift rule"
     else:
         return severity
     return {**severity, "reason": f"The other checks passed; {what} is not checkable from the data"}

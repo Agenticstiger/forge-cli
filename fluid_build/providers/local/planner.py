@@ -1434,33 +1434,48 @@ def local_masking(
     return LocalMasking(position, expose, written_by, checked, refused)
 
 
+def _consumed_table_name(consume: Any) -> Optional[str]:
+    """The name of a ``consumes[]`` entry that names a file to load, else ``None``."""
+    if not isinstance(consume, Mapping):
+        return None
+    location = consume.get("location")
+    path = consume.get("path") or (location.get("path") if isinstance(location, Mapping) else None)
+    name = consume.get("id") or consume.get("name")
+    return str(name) if name and path else None
+
+
+def _input_item_name(item: Any) -> Optional[str]:
+    """The name of one ``parameters.inputs`` entry that names a file to load, else ``None``."""
+    if not isinstance(item, Mapping) or not item.get("path"):
+        return None
+    name = item.get("name") or item.get("id")
+    return str(name) if name else None
+
+
+def _build_input_names(build: Mapping[str, Any]) -> Set[str]:
+    """The names of the ``parameters.inputs`` files of a build this planner runs."""
+    params = (build.get("properties") or {}).get("parameters") or {}
+    return {n for n in map(_input_item_name, params.get("inputs") or []) if n}
+
+
+def _build_result_name(build: Mapping[str, Any]) -> Optional[str]:
+    """The table a single-stage build keeps its result in; ``None`` for a multi-stage build."""
+    if is_multi_stage_build(build):
+        return None
+    return str(build.get("output_table") or _result_table(build.get("id")))
+
+
 def _input_table_names(contract: Mapping[str, Any]) -> Set[str]:
     """The tables :func:`plan_actions` loads from files, or keeps as a build's result, that an
     expose of the same name is copied from (``_determine_source_table``, step 3)."""
-    names: Set[str] = set()
-    for consume in get_consumes(contract) or []:
-        if not isinstance(consume, Mapping):
-            continue
-        location = consume.get("location")
-        path = consume.get("path") or (
-            location.get("path") if isinstance(location, Mapping) else None
-        )
-        name = consume.get("id") or consume.get("name")
-        if name and path:
-            names.add(str(name))
+    names = {n for n in map(_consumed_table_name, get_consumes(contract) or []) if n}
     for build in get_builds(contract):
         if not isinstance(build, Mapping) or not _writes_locally(build):
             continue
-        params = (build.get("properties") or {}).get("parameters") or {}
-        for item in params.get("inputs") or []:
-            if (
-                isinstance(item, Mapping)
-                and item.get("path")
-                and (item.get("name") or item.get("id"))
-            ):
-                names.add(str(item.get("name") or item.get("id")))
-        if not is_multi_stage_build(build):
-            names.add(str(build.get("output_table") or _result_table(build.get("id"))))
+        names |= _build_input_names(build)
+        result = _build_result_name(build)
+        if result is not None:
+            names.add(result)
     return names
 
 

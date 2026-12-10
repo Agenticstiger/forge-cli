@@ -1153,7 +1153,9 @@ def _run_soda_engine(
         if result.raw_stderr:
             from fluid_build.observability.secret_redactor import redact_secret_text
 
-            cprint_literal(f"   soda stderr: {redact_secret_text(result.raw_stderr.strip())[:500]}")
+            cprint_literal(
+                f"   soda stderr: {redact_secret_text(result.raw_stderr.strip(), short_values=False)[:500]}"
+            )
 
     # Render in the requested format (re-use the existing --output flag). The report quotes
     # the contract's rules, so it is masked once before any renderer reads it.
@@ -1306,7 +1308,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         fail.set("type", "SodaCheckFailure")
         fail.set("message", name)
         if result.raw_stderr:
-            fail.text = redact_secret_text(result.raw_stderr.strip())[:2000]
+            fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
     if not result.ok and not result.failed_check_names:
         # The runner couldn't pull per-check names but the suite failed —
@@ -1318,7 +1320,7 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
         fail.set("type", "SodaScanFailure")
         fail.set("message", f"return_code={result.return_code}")
         if result.raw_stderr:
-            fail.text = redact_secret_text(result.raw_stderr.strip())[:2000]
+            fail.text = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:2000]
 
     if output_file:
         ET.ElementTree(ts).write(output_file, encoding="unicode", xml_declaration=True)
@@ -1358,5 +1360,5 @@ def _emit_soda_text(result, datasource: str, rendering=None) -> None:
         # before showing it to the operator.
         from fluid_build.observability.secret_redactor import redact_secret_text
 
-        redacted = redact_secret_text(result.raw_stderr.strip())[:500]
+        redacted = redact_secret_text(result.raw_stderr.strip(), short_values=False)[:500]
         cprint_literal(f"   soda stderr: {redacted}")

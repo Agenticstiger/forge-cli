@@ -422,7 +422,7 @@ def _validate_imported(fluid: Mapping[str, Any]) -> Tuple[bool, str]:
         return True, ""
     first = result.errors[0] if result.errors else "no error reported"
     problem = f"{first} ({len(result.errors)} error(s), schema v{result.schema_version})"
-    return False, redact_secret_text(problem)
+    return False, redact_secret_text(problem, short_values=False)
 
 
 def _dispatch_import(path: Path, *, allow_remote: bool, lenient: bool) -> Dict[str, Any]:

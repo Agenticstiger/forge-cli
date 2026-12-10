@@ -33,7 +33,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_field_name,
     normalize_snowflake_type,
 )
-from fluid_build.util.masked_values import mask_stored
+from fluid_build.util.masked_values import mask_emitted
 
 from ._common import CLIError, load_contract_with_overlay
 
@@ -186,7 +186,9 @@ Use Cases:
             "built yet) and no build's post-apply probe read a run record. A run "
             "that verified anything only reports its skips. --warn-only "
             "downgrades the nothing-verified failure. Also fails when a scale, shift or "
-            "permute rule cannot be checked from the data; --warn-only downgrades that "
+            "permute rule cannot be checked from the data, unless the run record of the "
+            "landing says the rule was applied to this very file (it must hold the file's "
+            "SHA-256 and size; a replaced file or a copy fails); --warn-only downgrades that "
             "too, and VERIFY_STRICT=false does in a generated pipeline."
         ),
     )
@@ -200,8 +202,9 @@ Use Cases:
             "--strict downgrades. Use for a CI gate that must not let a "
             "required→nullable change through. Like --strict, also fails a run "
             "that verified nothing, and a run with a scale, shift or permute rule "
-            "that cannot be checked from the data (--warn-only, or VERIFY_STRICT=false "
-            "in a generated pipeline, downgrades both)."
+            "that cannot be checked from the data and has no matching run record of the "
+            "landing (--warn-only, or VERIFY_STRICT=false in a generated pipeline, "
+            "downgrades both)."
         ),
     )
     p.add_argument(
@@ -1142,6 +1145,7 @@ def _verify_local_file(
     expose_config: Dict[str, Any],
     format_type: str,
     anchor_dir: Optional[Path] = None,
+    product_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Verify a local CSV or Parquet output file using DuckDB.
 
@@ -1165,25 +1169,9 @@ def _verify_local_file(
     contract. That is what lets ``--strict`` fail on the one-column
     placeholder an ``amend`` apply lands, which it used to downgrade.
     """
-    from fluid_build.util.binding_paths import (
-        asks_local_provider_for_iceberg,
-        local_provider_landing,
-        resolve_binding_path,
-    )
-
-    # Resolve the file path from binding.location.path or location.path.
     binding = expose_config.get("binding") or {}
     loc = binding.get("location") or expose_config.get("location") or {}
-    file_path_str = loc.get("path") or expose_config.get("path") or ""
-    # A local Iceberg expose: what can be read here is the Parquet file its publish sent.
-    iceberg = asks_local_provider_for_iceberg(binding)
-    if iceberg and not file_path_str:
-        from fluid_build.providers.local.iceberg_publish import landing_file
-
-        file_path_str = landing_file(expose_config)
-    file_path_str = resolve_binding_path(file_path_str, anchor_dir)
-    if iceberg and file_path_str:
-        file_path_str = local_provider_landing(file_path_str, binding.get("format"))[0]
+    file_path_str, iceberg = _declared_output_path(expose_config, anchor_dir)
 
     if not file_path_str:
         return {
@@ -1240,6 +1228,14 @@ def _verify_local_file(
     dimensions: Dict[str, Any] = {
         "schema_structure": _local_structure_dimension(expose_config, actual_columns)
     }
+    if not remote:
+        masking = _masking_with_run_record(
+            masking,
+            product_id,
+            str(expose_config.get("exposeId") or expose_name),
+            file_path,
+            anchor_dir,
+        )
     if masking is not None:
         dimensions["masking"] = masking
 
@@ -1269,6 +1265,49 @@ def _verify_local_file(
         "dimensions": dimensions,
         "severity": _local_file_severity(dimensions["schema_structure"], masking),
     }
+
+
+def _declared_output_path(
+    expose_config: Dict[str, Any], anchor_dir: Optional[Path]
+) -> Tuple[Any, bool]:
+    """``(path, is_local_iceberg)``: the file a local expose's binding names, anchored at the
+    contract's directory; for a local Iceberg expose, the Parquet file its publish sent."""
+    from fluid_build.util.binding_paths import (
+        asks_local_provider_for_iceberg,
+        local_provider_landing,
+        resolve_binding_path,
+    )
+
+    binding = expose_config.get("binding") or {}
+    loc = binding.get("location") or expose_config.get("location") or {}
+    path = loc.get("path") or expose_config.get("path") or ""
+    iceberg = asks_local_provider_for_iceberg(binding)
+    if iceberg and not path:
+        from fluid_build.providers.local.iceberg_publish import landing_file
+
+        path = landing_file(expose_config)
+    path = resolve_binding_path(path, anchor_dir)
+    if iceberg and path:
+        path = local_provider_landing(path, binding.get("format"))[0]
+    return path, bool(iceberg)
+
+
+def _masking_with_run_record(
+    masking: Optional[Dict[str, Any]],
+    product_id: Optional[str],
+    expose_id: str,
+    file_path: Path,
+    anchor_dir: Optional[Path],
+) -> Optional[Dict[str, Any]]:
+    """The masking dimension of a local file with each scale, shift or permute that the run record
+    of the landing vouches for marked as applied: they leave nothing to see in the data, so the
+    record counts when it holds this file's digest (``_verify_masking.apply_run_record``)."""
+    if masking is None:
+        return None
+    from fluid_build.cli._verify_masking import LandedFile, apply_run_record
+
+    workdir = anchor_dir if anchor_dir is not None else Path.cwd()
+    return apply_run_record(masking, LandedFile(product_id, expose_id, file_path, workdir))
 
 
 def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
@@ -1513,6 +1552,7 @@ def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[s
         f"{expose_name}.{entry.get('column')} ({entry.get('strategy')})"
         for entry in masking.get("columns") or []
         if isinstance(entry, dict)
+        and not entry.get("evidence")
         and (
             entry.get("status") == "info"
             or (entry.get("strategy") == "permute" and entry.get("status") == "pass")
@@ -2347,6 +2387,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 expose_config=expose_config,
                 format_type=format_type,
                 anchor_dir=anchor_dir,
+                product_id=str(contract.get("id") or "") or None,
             )
         else:
             # NOT an ``error``: nothing failed, forge simply ships no verifier
@@ -2748,7 +2789,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         output_path = Path(args.out)
         with open(output_path, "w", encoding="utf-8") as f:
             # The report quotes the contract's paths and ids: written as a stored record is.
-            json.dump(mask_stored(report), f, indent=2)
+            json.dump(mask_emitted(report), f, indent=2)
 
         cprint(f"\n📄 Report saved: {output_path}")
 

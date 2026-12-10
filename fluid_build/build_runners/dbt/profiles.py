@@ -155,7 +155,7 @@ def _is_credential_name(name: str) -> bool:
     return is_sensitive_key_name(name) or name.upper().endswith(CREDENTIAL_NAME_SUFFIXES)
 
 
-def _credentials_in(text: str) -> Set[str]:
+def _credentials_in(text: str, *, plan_resolvable: bool = False) -> Set[str]:
     """The credential variables in the environment whose value ``text`` holds.
 
     For a placeholder resolved before this runner saw it, which leaves no name
@@ -170,8 +170,16 @@ def _credentials_in(text: str) -> Set[str]:
     Values are compared stripped: the loader strips what it resolves, so a
     secret mounted from a file keeps its newline in the environment and loses
     it in the name.
+
+    ``plan_resolvable`` narrows the scan to the variables whose placeholder a plan fills in with the
+    value: the names the suffix rule flags and the redactor does not. A name the redactor flags is
+    left as written by the plan's resolver (``util/env_templates.py``) and refused by name when this
+    runner reads it, so its value cannot reach a path as text; looking for it anyway refuses a
+    file named after a service whose test password is a common word (``postgres_mirror.duckdb``
+    with ``POSTGRES_PASSWORD=postgres``).
     """
     from fluid_build.credentials.protected_env import CREDENTIAL_NAME_SUFFIXES
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name
 
     return {
         name
@@ -179,6 +187,7 @@ def _credentials_in(text: str) -> Set[str]:
         if len(value.strip()) >= _MIN_CREDENTIAL_VALUE_LEN
         and value.strip() in text
         and name.upper().endswith(CREDENTIAL_NAME_SUFFIXES)
+        and not (plan_resolvable and is_sensitive_key_name(name))
     }
 
 
@@ -485,7 +494,7 @@ def _refuse_credentials_in_path(
             "Name a shorter path, or leave it out for target/dev.duckdb under the dbt project.",
         )
     named = sorted({n for n in placeholder_names(written) if _is_credential_name(n)})
-    held = [] if named else sorted(_credentials_in(resolved))
+    held = [] if named else sorted(_credentials_in(resolved, plan_resolvable=True))
     if named or held:
         listed = ", ".join(named or held)
         raise _duckdb_error(

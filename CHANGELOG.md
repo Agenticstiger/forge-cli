@@ -81,6 +81,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejects it. Otherwise the output names the fix (create the folder on the host, or use rsync 3.2.3 or
   later on both ends). The report marks a retried result with `retried_with_mkpath`; a failed result
   may carry a `hint`.
+- **`fluid verify --strict` passes a masked file whose landing left a run record for it.** A
+  `scale`, `shift` or `permute` rule leaves no shape in the data, so the gate failed every expose
+  that carried one and a project had to fall back to `--warn-only` (which also relaxes drift and
+  freshness). The DuckDB runner now records the SHA-256 and size of each local file it landed
+  under such a rule in the run record (`facets.landed.files`), and `verify` counts a rule as applied
+  when a run that succeeded and replaced the file (`full_refresh`) lists the file with its current
+  digest and size, names the expose, and lists the rule's column with its strategy. The record is
+  evidence that the rule ran on that file, not proof against someone who can write both. A missing
+  record, a file changed after landing, an unmasked copy, an append run's record, and a table that
+  is not a local file (an object store, BigQuery, Athena) still fail `--strict`. Drift, freshness
+  and the nothing-verified failure are unchanged. Upgrade: rebuild once with this release so the
+  record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
+  these rules. In the verify report a rule vouched for by the record has `status: pass` and an
+  `evidence` object (`source`, `run_id`) where it read `info`, its expose counts under `match`
+  instead of `not_checkable`, and a mixed expose whose scale or shift stays unchecked now says so in
+  `severity.reason` ("The other checks passed; a scale or shift rule is not checkable from the
+  data"). This closes the 0.47.0 known issue of the same name. The record and the file live on
+  the same disk, so this is evidence that forge wrote that file, not proof against someone who can
+  edit both. The record names a rule's strategy and column, not its parameters or its secret, so
+  verify cannot tell a file landed under other settings of the same rule; that, a table in an
+  object store or warehouse, and an append run's file are not checked by the record (they stay
+  unchecked, never green).
+- **A dbt-duckdb database path is no longer refused for holding a common word that is also a
+  credential's value.** The check that keeps a credential out of the path (it is printed in dbt's
+  errors and recorded in the apply log) also looked for the value of every credential-named
+  variable of 6 or more characters, so `postgres_mirror.duckdb` failed with `POSTGRES_PASSWORD=postgres`
+  set. A plan leaves a placeholder for a name the redactor flags as written, and the runner refuses
+  that placeholder by name, so such a value cannot arrive in a path as text; the value look-up now
+  covers only the names a plan can fill in (the suffix rule's, such as `*_PAT`), and the length
+  bound and the name check are unchanged. A literal path that equals the value of a variable such
+  as `X_PAT` is still refused; rename the file.
+- **A short credential value no longer blanks ordinary words in what a command prints or writes for
+  you.** With `AWS_SECRET_ACCESS_KEY=test` (what a local emulator expects), a column called `test`
+  printed as `***REDACTED***` in `fluid diff` and in a build runner's error line, and a folder
+  `test/` read `***REDACTED***/b.tgz` in the bundle `fluid validate --format json`. The rule is now
+  one: text a command prints, or writes to the file you asked for with `--out` or `--report`
+  (`diff`, `verify`, `validate`, `odcs`, `validate-artifacts`, the `test` JUnit and text output, the
+  apply, OpenTofu, discover, auth, Airflow, Spark reconcile and scaffold error lines), masks a
+  registered credential value only at 6 characters or more, as the console already did; a longer
+  value is masked everywhere. A contract's `{{ env.NAME }}` no longer renders a `FLUID_DISTORTION_*`
+  or `FLUID_PII_*` variable (they are the operator's masking and distortion secrets, whatever their
+  last word): the placeholder stays as written, with the existing warning. The copies of the stage
+  and verify reports that a release or a receipt keeps are masked at any length, so they can differ
+  from the files under `runtime/`. A contract written by `fluid import` follows the same rule (with
+  `PGPASSWORD=dev`, a common local default, every `dev` of an environment name and every `device_id`
+  no longer reads `***REDACTED***`), and so do the location and driver-error text `fluid init
+  --discover` prints (its contracts never held masked text); a password inside a URI is masked by
+  position at any length. What forge keeps on its own (run records, `outcome["error"]`, receipts, the
+  validation history, log records, the rows of a results table, the preview panel's transcript, the
+  apply hook, the LLM error text, the Iceberg sink validation and the auth log lines) still masks a
+  value at any length. A credential variable that holds a value under 6 characters now draws one
+  warning per process that names the variable (never the value) and says it is not masked in printed
+  output or in `--out` and `--report` files; use a longer credential for anything but a local
+  emulator. The 6-character floor is the console's own, unchanged. The copies forge publishes or
+  stores for good are masked at any length: the stage reports `fluid ship --release-to` copies into a
+  release, and the report `fluid runs receipt record --report` puts in the write-once store.
+- **The validation history joins on a key that does not depend on what was registered.** Records
+  now carry `contract_key` and `resource_key` (an HMAC-SHA256 of the path and the resource name
+  under a random key kept in `validation-history.key` beside the history, owner-only) and
+  `detect_drift` matches on them, so a history written before a short credential value was set
+  and read after it (or the other way) reports its drift instead of "Insufficient historical
+  data". Records without the keys match as before, on the text as written or as masked now.
 
 ### Changed
 
@@ -109,6 +171,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--report`. Use ssh keys or the agent. `git+ssh://` already refused it. A port in an `ssh://` or
   `scp://` destination is refused the same way: rsync and scp read `host:2222:/path` as host `host`,
   so it never reached the intended port. Set `Port` for the host in `~/.ssh/config`.
+- **The distortion secret can no longer come from a project `.env`.** `FLUID_DISTORTION_SECRET` and
+  every `FLUID_DISTORTION_*` name were loadable from the project's `.env` by `fluid apply`,
+  `fluid verify` and `fluid publish`, but not by `fluid profile`, so a key that moves the values of a
+  `scale`, `shift` or `permute` rule could be chosen by whoever writes the project. The names are
+  now protected like `FLUID_ACTOR_*`: the three commands skip them with the existing one-time
+  warning, which names the file and says to export the variable, and `fluid profile` says in its
+  help that it reads the shell and the keyring only. Upgrade: move the secret from `.env` to the
+  shell, CI, the secrets file named by `FLUID_SECRETS_FILE`, or a `distortion.` keyring entry
+  (`secretKeyring`); the value is the same, so output does not change.
 
 ### Added
 

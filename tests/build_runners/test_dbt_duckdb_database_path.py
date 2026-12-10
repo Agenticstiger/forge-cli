@@ -428,6 +428,39 @@ def test_a_path_that_already_holds_a_credentials_value_is_refused(layout, monkey
     assert sorted(p.name for p in layout.contract_dir.iterdir()) == ["dbt"], "nothing was made"
 
 
+def test_a_file_named_like_a_credentials_value_is_accepted_when_no_placeholder_put_it_there(
+    layout, monkeypatch
+):
+    """A credential-named variable is never filled into a plan's contract (the loader leaves its
+    placeholder as written) and the runner refuses its placeholder by name, so a value of one
+    cannot arrive in a path as text. A local test password that is a common word must not stop
+    a file being named after the service."""
+    monkeypatch.setenv("POSTGRES_PASSWORD", "postgres")
+    monkeypatch.setenv("SERVICE_TOKEN", "garden-mirror")
+    for named in ("postgres_mirror.duckdb", "garden-mirror.duckdb"):
+        path = layout.path_of(_build(named), layout.site())
+        assert path == str((layout.contract_dir / named).resolve())
+
+
+@pytest.mark.parametrize("variable", ["POSTGRES_PASSWORD", "SERVICE_TOKEN"])
+def test_the_placeholder_of_a_credential_is_refused_by_name_after_the_plans_resolver(
+    layout, monkeypatch, variable
+):
+    """The plan's loader resolves what it may and leaves a credential-named placeholder as
+    written; the runner then refuses it by name, never printing the value."""
+    from fluid_build._contract_loader import resolve_contract_env_templates
+
+    monkeypatch.setenv(variable, "postgres")
+    written = "{{ env." + variable + " }}_mirror.duckdb"
+    planned = resolve_contract_env_templates({"path": written})["path"]
+    assert planned == written
+    with pytest.raises(DbtProfileError) as caught:
+        layout.path_of(_build(planned), layout.site())
+    error = caught.value
+    assert f"reads {variable}, which looks like a credential" in error.what
+    assert "postgres" not in error.what.replace(variable, "")
+
+
 def test_a_path_of_the_longest_length_passes_and_one_more_character_is_refused(layout):
     """A container run keeps the path as written and makes nothing, so the boundary is exact."""
     site = layout.site(container=True)
