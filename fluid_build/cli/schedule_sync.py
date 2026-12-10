@@ -1328,6 +1328,11 @@ def _airflow_dispatch(dags_dir: Path, args) -> List[Dict]:
         # future change to _validate_destination that lets a leading-'-'
         # path slip through still doesn't smuggle an rsync option.
         root = local_dest.rstrip("/") + "/"
+        # rsync creates only the last component of its destination, so a first sync to a
+        # directory that does not exist yet (``dags/<team>/``) failed (#1266). The path was
+        # validated above; a dry run creates nothing.
+        if not args.dry_run:
+            os.makedirs(root, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="fluid-schedule-sync-empty-") as empty:
             # The DAGs an env's directory replaced, once each env's own
             # directory is in place (see _replaced_scopes).
@@ -1852,6 +1857,14 @@ def run(args, _logger: Optional[logging.Logger] = None) -> int:
                     "stderr_tail": r.get("stderr_tail", "")[-512:],
                 },
             )
+            # Say why on the console too: the log line above is not shown at the default
+            # level, and "see logs" left the person with nothing to act on (#1266).
+            tail = (r.get("stderr_tail") or "").strip()
+            if tail:
+                cprint(
+                    f"[schedule-sync] exit {r.get('exit_code')}: " + tail[-512:],
+                    markup=False,
+                )
 
     airflow_report: Optional[Dict[str, Any]] = None
     if airflow_check is not None:
