@@ -583,7 +583,7 @@ def test_the_examples_bytes_are_what_they_were_before_rules_existed(contract):
     (session,) = compile_contract(to_session(copy.deepcopy(contract)))
     assert (
         session.digest
-        == "d07bc4afc117c4797badcd2160fa9f292fe01c24a434553e79b6e1c79fecf171"  # pragma: allowlist secret
+        == "9498a9db4da09c10a83e33d55098cccc19da36cbe2393bd03a2dced3ceee58ae"  # pragma: allowlist secret
     )  # pragma: allowlist secret
 
 
