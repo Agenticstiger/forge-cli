@@ -969,7 +969,9 @@ jobs:
   # floor (read from pyproject.toml, so the two cannot drift) and runs the
   # suites whose result depends on how sqlglot reads SQL: the shared
   # row-filter parser, the MCP gateway's row filters and its column
-  # projection. Below the floor some of them fail. tests/test_ci_sqlglot_floor.py
+  # projection, and the profiler's consumer-query check (it names sqlglot token
+  # types that only newer releases define: tests/profiler/consumer_queries/
+  # test_sqlglot_tokens.py). Below the floor some of them fail. tests/test_ci_sqlglot_floor.py
   # holds the list to every test that compiles a query_sql statement or a row
   # filter in process.
   # ──────────────────────────────────────────────────────────────
@@ -1013,6 +1015,8 @@ jobs:
         run: |
           python -m pytest -q \
             tests/iac/test_iac_row_filter_predicates.py \
+            tests/profiler/consumer_queries/test_check.py \
+            tests/profiler/consumer_queries/test_sqlglot_tokens.py \
             tests/output_ports/test_drivers_duckdb.py \
             tests/output_ports/test_duckdb_logging_gate.py \
             tests/output_ports/test_mcp_authz_row_filters.py \

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The sqlglot floor is 30.23, not 30.1. The profiler's consumer-query check names
+  `TokenType.NATIONAL_RAW_STRING`, which sqlglot defines from 30.23, so an install that held an older
+  sqlglot (the constraint allowed 30.1 and up) failed every consumer-query profile with an
+  `AttributeError`. The sqlglot-floor CI job runs the profiler's consumer-query tests on the floor, and
+  a test checks every `TokenType` member forge names against the installed sqlglot.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added
