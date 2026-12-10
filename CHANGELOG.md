@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The OpenTofu module writer escapes a template in a mapping key as it did in a value. OpenTofu's
+  JSON syntax reads a property name as a string expression, so a key that came from contract text
+  (a tag or label name, a parameter name) holding `${file(...)}` or a `%{ for ... }` directive was
+  evaluated by `tofu plan` on the machine that ran it. A normal key is written byte for byte as
+  before, so no module, digest or saved plan changes.
+
 ## [0.47.0] — 2026-12-09
 
 ### Added

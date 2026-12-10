@@ -299,9 +299,8 @@ def _bq_text(value: Any) -> Any:
     """A column's ``name`` or ``description`` as schema text: a string (or ``None``).
 
     The schema can be a raw expression (:func:`_bq_schema_with_policy_tags`), in
-    which every contract string is escaped but a mapping key is not. A contract that
-    skipped validation could write a mapping here whose key is an interpolation; as a
-    string it is escaped like any other text.
+    which every contract string and mapping key is escaped. A contract that skipped
+    validation could write a mapping here; as a string it is escaped like any other text.
     """
     return value if value is None or isinstance(value, str) else str(value)
 
