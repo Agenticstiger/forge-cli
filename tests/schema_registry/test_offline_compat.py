@@ -13,10 +13,9 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import get_iac_plugin, runner
-from fluid_build.schema_registry.offline_compat import check_plan, errors_of
+from fluid_build.schema_registry.offline_compat import check_plan, errors_of, plan_against_state
 
 pytestmark = pytest.mark.unit
 
@@ -254,68 +253,159 @@ class TestNothingToCompare:
         assert "registry decides" in verdict.detail
 
 
-class TestEngineGate:
-    """``fluid apply`` and ``fluid plan --tofu`` refuse before ``tofu apply``."""
+def _state_of(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The ``tofu show -json`` resources a state holds, from a plan's ``before`` sides."""
+    return [
+        {"type": change["type"], "values": change["change"]["before"]}
+        for change in plan["resource_changes"]
+        if change["change"]["before"] is not None
+    ]
 
-    def _engine(self) -> Any:
-        return SimpleNamespace(plugin=get_iac_plugin("kafka"), workdir="w", env={})
 
-    def _break(self) -> Dict[str, Any]:
-        return _plan(
+def _emitted_of(plan: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for change in plan["resource_changes"]:
+        out.setdefault(change["type"], {})[change["change"]["after"]["subject_name"]] = change[
+            "change"
+        ]["after"]
+    return out
+
+
+class TestAgainstState:
+    """What ``fluid plan`` builds: the state's resources against the emitted module's."""
+
+    def test_the_state_and_the_module_make_the_same_plan_document(self) -> None:
+        built = _plan(
             COLUMNS,
             _with(COLUMNS, {"name": "severity", "type": "string", "required": True}),
             compatibility="BACKWARD",
         )
+        document = plan_against_state(_state_of(built), _emitted_of(built))
+        assert [v.result for v in check_plan(document)] == ["incompatible"]
 
-    def test_the_gate_refuses_with_the_plan_error_code(self) -> None:
+    def test_an_empty_state_has_nothing_to_compare(self) -> None:
+        built = _plan(None, COLUMNS)
+        assert check_plan(plan_against_state([], _emitted_of(built))) == []
+
+    def test_the_same_columns_spelled_differently_are_not_a_change(self) -> None:
+        built = _plan(COLUMNS, COLUMNS)
+        state = _state_of(built)
+        for resource in state:
+            if resource["type"] == "confluent_schema":
+                import json
+
+                resource["values"] = dict(
+                    resource["values"],
+                    schema=json.dumps(json.loads(resource["values"]["schema"]), indent=2),
+                )
+        assert check_plan(plan_against_state(state, _emitted_of(built))) == []
+
+
+class TestPlanCommand:
+    """``fluid plan`` reads the state with ``tofu show`` and the module it emits; no registry."""
+
+    def _args(self, tmp_path: Any) -> Any:
+        return SimpleNamespace(
+            provider="kafka",
+            state_backend=None,
+            workspace_dir=str(tmp_path),
+            env=None,
+            contract=str(tmp_path / "contract.fluid.yaml"),
+        )
+
+    def _state(self, monkeypatch: pytest.MonkeyPatch, state: List[Dict[str, Any]]) -> List[str]:
+        reads: List[str] = []
+
+        def shown(workdir: str, *, env: Any) -> List[Dict[str, Any]]:
+            reads.append(workdir)
+            return state
+
+        monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/bin/tofu")
+        monkeypatch.setattr(runner, "tofu_state_resources", shown)
+        return reads
+
+    def _contract(self, columns: List[Dict[str, Any]]) -> Dict[str, Any]:
+        return _contract(columns, compatibility="BACKWARD")
+
+    def _workdir(self, tmp_path: Any, contract: Dict[str, Any]) -> None:
+        from fluid_build.cli._apply_opentofu_engine import resolve_state_target
+
+        target = resolve_state_target(self._args(tmp_path), contract, "kafka")
+        target.workdir.mkdir(parents=True, exist_ok=True)
+
+    def test_a_break_against_the_state_refuses_the_plan_naming_the_column(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fluid_build.cli import _plan_schema_compat
+
+        broken = _with(COLUMNS, {"name": "severity", "type": "string", "required": True})
+        built = _plan(COLUMNS, broken, compatibility="BACKWARD")
+        self._workdir(tmp_path, self._contract(broken))
+        self._state(monkeypatch, _state_of(built))
         with pytest.raises(CLIError) as raised:
-            engine._review_registry_schemas(
-                self._engine(),
-                {"add": 0, "change": 1, "remove": 0},
-                self._break(),
-                logging.getLogger("t"),
+            _plan_schema_compat.check(
+                self._contract(broken), self._args(tmp_path), logging.getLogger("t")
             )
         assert raised.value.event == "plan_schema_registry_failed"
         assert "severity" in str(raised.value.context["errors"])
 
-    def test_the_plan_is_read_once_when_no_earlier_review_read_it(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_a_compatible_change_says_what_was_checked(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        reads: List[str] = []
+        from fluid_build.cli import _plan_schema_compat
 
-        def show(workdir: str, *, plan_file: str, env: Any) -> Dict[str, Any]:
-            reads.append(plan_file)
-            return _plan(
-                COLUMNS,
-                _with(COLUMNS, {"name": "severity", "type": "string", "required": False}),
+        wider = _with(COLUMNS, {"name": "severity", "type": "string", "required": False})
+        built = _plan(COLUMNS, wider, compatibility="BACKWARD")
+        self._workdir(tmp_path, self._contract(wider))
+        self._state(monkeypatch, _state_of(built))
+        lines = _plan_schema_compat.check(
+            self._contract(wider), self._args(tmp_path), logging.getLogger("t")
+        )
+        assert len(lines) == 1 and "compatible" in lines[0] and SUBJECT in lines[0]
+
+    def test_no_working_directory_means_no_state_and_the_plan_goes_on(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fluid_build.cli import _plan_schema_compat
+
+        reads = self._state(monkeypatch, [])
+        broken = _with(COLUMNS, {"name": "severity", "type": "string", "required": True})
+        assert (
+            _plan_schema_compat.check(
+                self._contract(broken), self._args(tmp_path), logging.getLogger("t")
             )
-
-        monkeypatch.setattr(runner, "tofu_show_plan", show)
-        shown = engine._review_registry_schemas(
-            self._engine(),
-            {"add": 0, "change": 1, "remove": 0},
-            engine._UNREAD,
-            logging.getLogger("t"),
+            == []
         )
-        assert len(reads) == 1 and isinstance(shown, dict)
+        assert reads == []
 
-    def test_a_plan_that_changes_nothing_reads_nothing(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_a_contract_another_cloud_applies_is_not_read(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            runner, "tofu_show_plan", lambda *a, **k: pytest.fail("the plan was read")
-        )
-        engine._review_registry_schemas(
-            self._engine(),
-            {"add": 1, "change": 0, "remove": 0},
-            engine._UNREAD,
-            logging.getLogger("t"),
-        )
+        from fluid_build.cli import _plan_schema_compat
 
-    def test_another_plugin_is_not_checked(self) -> None:
-        eng = SimpleNamespace(plugin=get_iac_plugin("confluent"), workdir="w", env={})
-        plan = self._break()
-        shown = engine._review_registry_schemas(
-            eng, {"add": 0, "change": 1, "remove": 0}, plan, logging.getLogger("t")
+        reads = self._state(monkeypatch, [])
+        args = self._args(tmp_path)
+        args.provider = "local"
+        assert (
+            _plan_schema_compat.check(self._contract(COLUMNS), args, logging.getLogger("t")) == []
         )
-        assert shown is plan
+        assert reads == []
+
+    def test_a_state_that_cannot_be_read_does_not_stop_the_plan(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fluid_build.cli import _plan_schema_compat
+
+        self._workdir(tmp_path, self._contract(COLUMNS))
+        monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/bin/tofu")
+
+        def boom(*_a: Any, **_k: Any) -> Any:
+            raise OSError("state is locked")
+
+        monkeypatch.setattr(runner, "tofu_state_resources", boom)
+        assert (
+            _plan_schema_compat.check(
+                self._contract(COLUMNS), self._args(tmp_path), logging.getLogger("t")
+            )
+            == []
+        )

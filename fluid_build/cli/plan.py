@@ -1022,6 +1022,12 @@ def _gate_provider_flag(requested: Optional[str], logger: logging.Logger) -> Non
     registry.discover_providers(logger)
     name = requested.strip().lower().replace("-", "_")
     if name not in registry.PROVIDERS:
+        # A cloud with an OpenTofu plugin and no provider (kafka, confluent) is a valid
+        # ``--provider``: the plan is the contract's, and apply resolves the cloud the same way.
+        from fluid_build.iac import get_iac_plugin
+
+        if get_iac_plugin(name) is not None:
+            return
         hint = registry.retired_provider_hint(name)
         if hint:
             raise CLIError(2, "provider_retired", {"error": hint})

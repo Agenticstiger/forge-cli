@@ -3,12 +3,14 @@
 
 """Does the schema a plan registers read what the previous version wrote? Offline.
 
-A saved OpenTofu plan (``tofu show -json``) carries, for each ``confluent_schema`` it
-updates, the schema text the state holds (``change.before``) and the one the module asks
-for (``change.after``), and the subject's compatibility mode in ``confluent_subject_config``.
-That is everything the BACKWARD, FORWARD and FULL rules need, so the check opens no socket
-and reads no registry: it is :func:`.compare.reader_changes` applied to two schemas the
-plan already names.
+``fluid plan`` reads the apply's state (a local file, or the backend the state lives in; never
+the registry) and the module the contract emits: for each ``confluent_schema`` the state
+holds (``before``) and the module asks for (``after``), with the subject's compatibility mode
+from ``confluent_subject_config``. That is everything the BACKWARD, FORWARD and FULL rules
+need, so the check opens no registry connection and reads no registry: it is
+:func:`.compare.reader_changes` applied to two schemas the state and the module already name.
+:func:`plan_against_state` puts them in the shape of a saved OpenTofu plan
+(``tofu show -json``), which :func:`check_plan` reads, so a saved plan can be checked the same way.
 
 * ``BACKWARD``: the new schema reads records the previous one wrote.
 * ``FORWARD``: the previous schema reads records the new one writes.
@@ -170,6 +172,10 @@ def check_plan(shown: Mapping[str, Any]) -> List[Verdict]:
             )
             continue
         try:
+            if _columns(str(before["schema"]), str(before.get("format") or "")) == _columns(
+                str(after["schema"]), str(after.get("format") or "")
+            ):
+                continue  # the same columns, however the registry spells them
             errors = _changes(subject, before, after, mode)
         except Exception as exc:  # noqa: BLE001 - an unreadable schema is the registry's to judge
             verdicts.append(
@@ -196,3 +202,31 @@ def check_plan(shown: Mapping[str, Any]) -> List[Verdict]:
 
 def errors_of(verdicts: List[Verdict]) -> List[str]:
     return [message for verdict in verdicts for message in verdict.errors]
+
+
+def plan_against_state(
+    state: List[Mapping[str, Any]], emitted: Mapping[str, Mapping[str, Any]]
+) -> Dict[str, Any]:
+    """A saved-plan shaped document: what ``state`` holds (``tofu show -json`` resources) against
+    the ``emitted`` module's resources, for the subjects the module registers."""
+
+    def held(kind: str) -> Dict[str, Mapping[str, Any]]:
+        found: Dict[str, Mapping[str, Any]] = {}
+        for resource in state:
+            values = resource.get("values") if isinstance(resource, Mapping) else None
+            if resource.get("type") == kind and isinstance(values, Mapping):
+                found[str(values.get("subject_name"))] = values
+        return found
+
+    changes: List[Dict[str, Any]] = []
+    for kind in (_CONFIG, _SCHEMA):
+        previous = held(kind)
+        for body in (emitted.get(kind) or {}).values():
+            subject = str(body.get("subject_name"))
+            changes.append(
+                {
+                    "type": kind,
+                    "change": {"before": previous.get(subject), "after": dict(body)},
+                }
+            )
+    return {"resource_changes": changes}
