@@ -131,6 +131,27 @@ def test_a_check_that_is_sql_beyond_the_subset_is_refused(text: str) -> None:
     _expect(contract, f"{REFUND_AT}/check", "not FLUID SQL/1")
 
 
+@pytest.mark.parametrize("mark", ["\u200b", "\u200c", "\u200e", "\u2060", "\u202e", "\ufeff"])
+def test_a_check_with_a_format_character_before_a_name_is_refused(mark: str) -> None:
+    """A zero-width or bidirectional control character (Unicode category Cf) outside a string
+    is not FLUID SQL/1: the sandbox of ``fluid test`` refuses the same characters in SQL."""
+    contract = library()
+    rules_of(contract)[1]["check"] = f"{mark}booked_minutes > 1"
+    _expect(contract, f"{REFUND_AT}/check", "not FLUID SQL/1")
+
+
+def test_a_check_with_a_zero_width_space_before_a_name_compiles_to_no_sql() -> None:
+    from fluid_build.data_rules._compile import compile_rules
+
+    contract = library()
+    refund = rules_of(contract)[1]
+    refund["check"] = "\u200bbooked_minutes > 1"
+    compiled = [r for r in compile_rules(contract, dialect="duckdb") if r.id == refund["id"]]
+    assert len(compiled) == 1
+    assert compiled[0].counts is None and compiled[0].status != "executable"
+    assert compiled[0].code == "refused-by-validator"
+
+
 def test_a_check_reading_an_unknown_name_is_refused_with_a_hint() -> None:
     contract = library()
     rules_of(contract)[0]["check"] = "earlier_en IS NULL"
