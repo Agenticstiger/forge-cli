@@ -31,6 +31,16 @@ the chosen ones, which is what the release measures.
 
 ``contrib`` is the OpenDP feature flag its mbi module needs; :func:`select_cliques` enables it.
 
+AIM scores every candidate clique against a model that it re-fits after each measurement. A fit
+that starts from the previous round's potentials can come back with non-finite marginals, and
+OpenDP then stops with "f64 cannot not be null when clamping" at the next selection step, with
+nothing released. AIM runs with :func:`_guarded_estimator`: a fit whose marginals or potentials
+are not all finite is repeated from scratch, then once more with mbi's stable message passing,
+and the first finite one is used. The guard is post-processing: it reads only the noisy
+measurements OpenDP has already released into the model and the public domain, never the
+records, and it makes no query, so the budget, the selection share and the noise scales are
+OpenDP's own. A fit that is finite is returned as OpenDP's default estimator made it.
+
 Every heavy package (``opendp``, ``polars``, ``mbi``, ``numpy``) is imported inside the function
 that needs it, so ``fluid --help`` and a profile without the flag never load them. They come from
 the ``[privacy]`` extra; without them :class:`SelectionUnavailable` says what to install.
@@ -133,6 +143,49 @@ def _import_selection_packages() -> Tuple[Any, Any, Any]:
     except ImportError as error:
         raise _unavailable("mbi", error) from None
     return dp, pl, mbi
+
+
+def _is_finite(model: Any) -> bool:
+    """Whether every potential and marginal of an mbi model is a finite number."""
+    import jax
+    import numpy as np
+
+    return all(
+        bool(np.all(np.isfinite(np.asarray(leaf))))
+        for tree in (model.potentials, model.marginals)
+        for leaf in jax.tree.leaves(tree)
+    )
+
+
+def _guarded_estimator(mbi_module: Any) -> Callable[..., Any]:
+    """mbi's mirror descent as AIM's ``estimator``, repeated while its model is not finite.
+
+    The same signature and result as OpenDP's default estimator. When the fit has a non-finite
+    number in its potentials or marginals, which a warm start from the previous round's
+    potentials can cause, it is repeated without the warm start and then with the stable message
+    passing; the first finite model is returned. When none is finite the last repeat is
+    returned, and OpenDP refuses as before. The estimator sees the
+    noisy measurements and the public domain only: it is post-processing, so nothing it does
+    changes what AIM has spent or the scale of any noise.
+    """
+
+    def estimate(domain: Any, loss_fn: Any, *, potentials: Any = None, **options: Any) -> Any:
+        from mbi.estimation import mirror_descent
+
+        model = mirror_descent(domain, loss_fn, potentials=potentials, **options)
+        if _is_finite(model):
+            return model
+        repeats: list[dict[str, Any]] = [{}]
+        stable = getattr(mbi_module.marginal_oracles, "message_passing_stable", None)
+        if stable is not None and "marginal_oracle" not in options:
+            repeats.append({"marginal_oracle": stable})
+        for extra in repeats:
+            model = mirror_descent(domain, loss_fn, **{**options, **extra})
+            if _is_finite(model):
+                return model
+        return model
+
+    return estimate
 
 
 def largest_float_not_above(value: Fraction) -> float:
@@ -394,7 +447,7 @@ def select_cliques(
                 )
 
     compile_cache.configure()  # before the first compile: a repeat selection reuses the programs
-    dp, pl, _mbi = _import_selection_packages()
+    dp, pl, mbi_module = _import_selection_packages()
     dp.enable_features("contrib")
     frame = pl.DataFrame(
         {name: [row[i] for row in rows] for i, name in enumerate(names)},
@@ -407,6 +460,7 @@ def select_cliques(
             oneway="unkeyed",
             max_size=max_cells * 8 / 2**20,
             rounds=min(16 * len(names), MOST_SELECTION_ROUNDS),
+            estimator=_guarded_estimator(mbi_module),
         )
     else:
         adapted = getattr(dp, "__version__", None) == _MST_ADAPTED_FROM

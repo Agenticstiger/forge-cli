@@ -220,6 +220,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (a tag or label name, a parameter name) holding `${file(...)}` or a `%{ for ... }` directive was
   evaluated by `tofu plan` on the machine that ran it. A normal key is written byte for byte as
   before, so no module, digest or saved plan changes.
+- **AIM clique selection in `fluid profile --privacy-unit` no longer stops on a model fit with a
+  non-finite number.** AIM scores each candidate clique against a model it re-fits after every
+  measurement. On a wide table with many levels, a fit that started from the previous round's
+  potentials could return finite potentials and non-finite marginals, and OpenDP then stopped
+  with `profile_release_selection_failed (OpenDPException)` after minutes of work and released
+  nothing. The estimator AIM is given now repeats such a fit from scratch, then with mbi's stable
+  message passing, and uses the first finite model. It reads only the noisy measurements OpenDP
+  has already taken and the public domain, never the records, and it makes no query, so it is
+  post-processing: `--rho`, the selection share (a tenth of it), the budget of every measurement
+  and every noise scale are unchanged, and a fit that is finite is returned exactly as before.
+- **A release whose AIM selection chooses no clique now says so.** On some tables (many levels in
+  several columns) AIM's first round admits no pair at the model size it allows and stops with no
+  clique, so the release holds one-way marginals only. The report now prints a `WARNING` line
+  after the cliques line, naming `--clique-method mst` (same budget; a new release spends a new
+  loss on the same records); the release record already stated the empty list. A re-derivation
+  prints no warning. AIM's rounds and size cap are unchanged.
+- **A failed selection names the method and the way out.** The refusal now says which method
+  failed (`choosing the cliques with aim failed`) and, for AIM, that `--clique-method mst` runs
+  on the same budget and scores lower on the NIST CRC benchmark. OpenDP's own text is still never
+  printed.
 
 ### Changed
 
