@@ -11,6 +11,19 @@ from typing import Any, Mapping, Tuple
 __all__ = ["report_verdict"]
 
 
+def _managed_unverified(report: Mapping[str, Any]) -> int:
+    """How many managed Flink builds of a mixed contract could not be verified.
+
+    The managed half's evidence sits beside the summary, which counts the other exposes only.
+    """
+    managed = report.get("streaming")
+    if not isinstance(managed, list):
+        return 0
+    return sum(
+        1 for entry in managed if isinstance(entry, Mapping) and entry.get("status") == "error"
+    )
+
+
 def report_verdict(report: Mapping[str, Any]) -> Tuple[bool, str]:
     """Whether a ``fluid verify --out`` report is a pass, and why not.
 
@@ -61,13 +74,9 @@ def report_verdict(report: Mapping[str, Any]) -> Tuple[bool, str]:
     if isinstance(state, Mapping) and state.get("status") == "error":
         # verify fails such a run ("state could not be refreshed"), and has_drift is false.
         return False, "state drift could not refresh the apply's state"
-    managed = report.get("streaming")
-    if isinstance(managed, list):
-        # A contract that mixes managed Flink builds with other work: the managed half's
-        # evidence sits beside the summary, which counts the other exposes only.
-        failed = [e for e in managed if isinstance(e, Mapping) and e.get("status") == "error"]
-        if failed:
-            return False, f"{len(failed)} managed Flink build(s) could not be verified"
+    unverified = _managed_unverified(report)
+    if unverified:
+        return False, f"{unverified} managed Flink build(s) could not be verified"
     lineage = report.get("reconcile_lineage")
     if isinstance(lineage, Mapping) and lineage.get("has_critical_drift"):
         return False, "reconcile lineage found critical drift"

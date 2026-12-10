@@ -72,6 +72,12 @@ public final class ForgeSqlRunner {
                     + " Expected: " + expected.asSerializableString()
                     + "; actual: " + actual.asSerializableString());
         }
+        // The matching Flink planner, not a generic SQL parser, is authoritative.
+        // Never print the plan: catalog/source options may contain credentials.
+        execute(tables, readInserts(statements, count, inserts), validateOnly);
+    }
+
+    private static String[] readInserts(Properties statements, int count, int inserts) {
         String[] writes = new String[inserts];
         for (int i = 0; i < inserts; i++) {
             String insert = statements.getProperty("statement." + (count - inserts + i));
@@ -80,9 +86,11 @@ public final class ForgeSqlRunner {
             }
             writes[i] = insert;
         }
-        // The matching Flink planner, not a generic SQL parser, is authoritative.
-        // Never print the plan: catalog/source options may contain credentials.
-        if (inserts == 1) {
+        return writes;
+    }
+
+    private static void execute(TableEnvironment tables, String[] writes, boolean validateOnly) {
+        if (writes.length == 1) {
             tables.explainSql(writes[0]);
             if (!validateOnly) {
                 tables.executeSql(writes[0]);
