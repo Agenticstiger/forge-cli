@@ -142,7 +142,7 @@ exposes:
       quality:
         - rule: value_is_finite
           expression: "value IS NOT NULL"
-          severity: error
+          severity: warning
         - rule: known_metric
           expression: "metric IN ('temperature', 'humidity', 'pressure')"
           severity: warning

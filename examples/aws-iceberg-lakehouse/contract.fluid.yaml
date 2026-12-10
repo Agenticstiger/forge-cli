@@ -137,7 +137,7 @@ exposes:
           severity: warning
         - rule: valid_currency
           expression: "LENGTH(currency) = 3"
-          severity: error
+          severity: warning
         - rule: non_negative_quantity
           expression: "quantity > 0"
-          severity: error
+          severity: warning

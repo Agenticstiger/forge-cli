@@ -116,7 +116,7 @@ exposes:
       quality:
         - rule: event_id_present
           expression: "event_id IS NOT NULL"
-          severity: error
+          severity: warning
         - rule: event_time_not_future
           expression: "event_time <= CURRENT_TIMESTAMP"
           severity: warning

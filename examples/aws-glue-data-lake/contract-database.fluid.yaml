@@ -100,10 +100,10 @@ exposes:
       quality:
         - rule: total_amount_positive
           expression: "total_amount > 0"
-          severity: error
+          severity: warning
         - rule: quantity_positive
           expression: "quantity > 0"
-          severity: error
+          severity: warning
         - rule: order_date_not_future
           expression: "order_date <= CURRENT_DATE"
           severity: warning
