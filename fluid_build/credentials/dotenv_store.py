@@ -736,5 +736,6 @@ def reset_dotenv_load_log() -> None:
     _LOGGED_CRED_COUNT = False
     _SWITCH_SET_HERE = False
     _WARNED_PROTECTED_KEYS.clear()
+    _IGNORED_FROM_PROJECT.clear()
     _PROJECT_EXPORTS.clear()
     _PROJECT_VALUES.clear()

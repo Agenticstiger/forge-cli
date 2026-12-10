@@ -180,8 +180,11 @@ def test_the_tokenize_hook_says_a_project_dotenv_cannot_set_its_key(monkeypatch,
     import logging
 
     from fluid_build.build_runners.hooks.tokenize_pii import _resolve_default_key
+    from fluid_build.credentials import dotenv_store
 
     monkeypatch.delenv("FLUID_PII_TOKENIZATION_KEY", raising=False)
+    # No project file set the key in this process: the fallback, not the refusal, is what is read.
+    monkeypatch.setattr(dotenv_store, "_IGNORED_FROM_PROJECT", {})
     with caplog.at_level(logging.WARNING):
         _resolve_default_key()
 
