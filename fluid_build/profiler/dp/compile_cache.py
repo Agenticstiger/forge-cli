@@ -55,14 +55,10 @@ _OFF = ("off", "0", "false", "no")
 
 def default_directory(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """``$XDG_CACHE_HOME/fluid/jax``, else ``~/.cache/fluid/jax``; ``None`` without a home."""
-    env = os.environ if environ is None else environ
-    base = env.get("XDG_CACHE_HOME")
-    if not base or not os.path.isabs(base):
-        home = os.path.expanduser("~")
-        if not home or home == "~" or not os.path.isabs(home):
-            return None
-        base = os.path.join(home, ".cache")
-    return os.path.join(base, "fluid", "jax")
+    from fluid_build.paths import xdg_cache_home
+
+    root = xdg_cache_home(environ)
+    return None if root is None else os.path.join(str(root), "fluid", "jax")
 
 
 def _refusal(path: str) -> Optional[str]:
