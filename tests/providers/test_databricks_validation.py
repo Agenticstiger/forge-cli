@@ -451,3 +451,41 @@ def test_failed_tag_lookup_is_cached_as_a_lookup_error(provider, live, monkeypat
     for res in results:
         assert not res.passed and res.actual == "not executed"
         assert "lookup" in res.message and "failed" in res.message
+
+
+# ── a declared type is compared as Databricks canonicalises it ──────────────────────────
+
+
+def _declared_against(declared: str, live_type_text: str):
+    """The type issues for one contract column against one live ``type_text``, with both sides
+    canonicalised as the provider does in a run."""
+    from fluid_build.iac.providers.databricks import normalize_column_type
+
+    provider = DatabricksValidationProvider({})
+    expected = provider._expected_fields({"schema": [{"name": "c", "type": declared}]})
+    actual = [FieldSchema("c", normalize_column_type(live_type_text))]
+    return [i for i in provider.compare_schemas(expected, actual) if i.category == "type_mismatch"]
+
+
+@pytest.mark.parametrize(
+    "declared, live, verdict",
+    [
+        ("decimal(12,2)", "decimal(12,2)", None),
+        ("decimal(12,2)", "decimal(12,3)", "error"),
+        ("numeric(12,2)", "decimal(12,2)", None),
+        # a bare decimal is decimal(10,0) here, which is what apply creates
+        ("decimal", "decimal(10,0)", None),
+        ("decimal", "decimal(38,18)", "error"),
+        ("decimal", "decimal(12,2)", "error"),
+        # a varchar is a string, which is what apply creates
+        ("varchar(255)", "string", None),
+        ("varchar(255)", "varchar(100)", "error"),
+        ("string", "varchar(100)", "error"),
+        ("string", "string", None),
+        ("integer", "int", None),
+        ("integer", "bigint", "error"),
+    ],
+)
+def test_a_declared_type_is_compared_as_databricks_canonicalises_it(declared, live, verdict):
+    issues = _declared_against(declared, live)
+    assert [i.severity for i in issues] == ([verdict] if verdict else [])

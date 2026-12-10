@@ -106,6 +106,11 @@ def _not_run(rule: Dict[str, Any], full_name: str) -> QualityCheckResult:
 class DatabricksValidationProvider(ValidationProvider):
     """Validate an expose against its live Unity Catalog table."""
 
+    # Both sides go through ``normalize_column_type`` before they are compared: a bare decimal
+    # is ``decimal(10,0)`` and a varchar is a string, as ``fluid apply`` creates them. Matching
+    # a bare declaration to any decimal or string would hide what that comparison reports.
+    compares_by_shape = False
+
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self._client_factory: Optional[Callable[[], Any]] = config.get("client_factory")

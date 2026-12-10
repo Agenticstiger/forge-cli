@@ -109,6 +109,12 @@ class ValidationProvider(ABC):
     #: selects ``DATA_TYPE`` alone) says nothing about what it could not see.
     reports_type_parameters: bool = True
 
+    #: Whether a decimal or a string type is compared by the arguments each side states
+    #: (:meth:`compare_field_types`). A provider that canonicalises both sides before it
+    #: compares them (Databricks: a bare decimal is ``decimal(10,0)``, a varchar is a string,
+    #: as apply creates them) is already exact by name, and keeps that comparison.
+    compares_by_shape: bool = True
+
     def __init__(self, config: Dict[str, Any]):
         """
         Initialize the provider with configuration.
@@ -226,7 +232,11 @@ class ValidationProvider(ABC):
         as the provider's :meth:`normalize_type` names them. An issue of severity ``warning``
         or ``info`` is a type accepted with a note; ``error`` is a mismatch.
         """
-        wanted, found = type_shape(expected.type), type_shape(actual.type)
+        wanted, found = (
+            (type_shape(expected.type), type_shape(actual.type))
+            if self.compares_by_shape
+            else (None, None)
+        )
         if wanted is not None and found is not None and wanted.family == found.family:
             return self._compare_shapes(expected, actual, wanted, found)
         if self.normalize_type(expected.type) == self.normalize_reported_type(actual.type):
