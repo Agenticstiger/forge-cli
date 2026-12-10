@@ -673,6 +673,7 @@ def _review_plan(
         )
     _report_plan_notices(eng.plugin, eng.contract, logger)
     shown = _shown_for_review(eng, changes, shown)
+    shown = _review_registry_schemas(eng, changes, shown, logger)
     # In-place updates that delete data — a dropped column — which the destroy
     # count above never sees (``~`` in the summary, not ``-``).
     lost_in_place = _in_place_changes(eng.plugin, changes, eng.workdir, eng.env, shown)
@@ -692,6 +693,56 @@ def _review_plan(
         return [], updated
     _enforce_data_loss_gate(args, logger, eng.provider, changes, data_changes, lost_in_place)
     return _planned_destroys(eng.plugin, changes, eng.workdir, eng.env), updated
+
+
+def _review_registry_schemas(
+    eng: _Engine, changes: Mapping[str, int], shown: Any, logger: logging.Logger
+) -> Any:
+    """Refuse a registry schema the plan registers that its subject's mode would refuse.
+
+    For a plugin that registers subjects and sets ``checks_schema_compatibility`` (the kafka
+    one): each ``confluent_schema`` the plan updates is compared with the version the state
+    holds, under the subject's BACKWARD, FORWARD or FULL mode, from the saved plan alone
+    (``schema_registry.offline_compat``): no registry is read and no socket is opened. An
+    older version of a transitive mode is the registry's to judge, and is said so. Returns
+    ``shown``, read here when nothing before it needed the plan.
+    """
+    if not getattr(eng.plugin, "checks_schema_compatibility", False):
+        return shown
+    # A schema update is an in-place change, or a replacement (one add and one remove).
+    if not (changes.get("change") or (changes.get("add") and changes.get("remove"))):
+        return shown
+    if shown is _UNREAD:
+        shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    if not isinstance(shown, Mapping):
+        return shown
+    from fluid_build.schema_registry.offline_compat import check_plan, errors_of
+
+    verdicts = check_plan(shown)
+    errors = errors_of(verdicts)
+    if errors:
+        logger.error("schema_registry_check_failed count=%d", len(errors))
+        raise CLIError(
+            1,
+            "plan_schema_registry_failed",
+            {
+                "errors": errors,
+                "message": (
+                    f"{len(errors)} schema compatibility check(s) failed against the version "
+                    "the state holds; nothing was applied. Make the change one the subject's "
+                    "mode allows (add a nullable column, or keep a required one), or set "
+                    "binding.properties.registry.compatibility for the subject."
+                ),
+            },
+        )
+    for verdict in verdicts:
+        if verdict.result == "compatible":
+            cprint_literal(f"  Schema registry: subject {verdict.subject!r}: {verdict.detail}")
+        else:
+            cprint_literal(
+                f"  Schema registry: subject {verdict.subject!r} not checked here: {verdict.detail}"
+            )
+    return shown
 
 
 def _say_data_loss_ahead(data_changes: Mapping[str, int], lost_in_place: List[str]) -> None:

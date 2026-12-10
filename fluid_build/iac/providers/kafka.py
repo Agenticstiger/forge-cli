@@ -309,6 +309,9 @@ class KafkaIacPlugin:
     #: The refusals that depend on the environment alone: ``fluid plan`` warns instead of
     #: failing, since the plan and the apply may run with different variables.
     environment_refusals = _ENVIRONMENT
+    #: The engine compares each schema this plugin registers with the version the state
+    #: holds, under the subject's mode, before ``tofu apply`` (``schema_registry.offline_compat``).
+    checks_schema_compatibility = True
 
     def required_providers_for(self, contract: Mapping[str, Any]) -> Dict[str, Dict[str, str]]:
         """``kafka``, and ``confluent`` only when this plugin registers a subject."""
