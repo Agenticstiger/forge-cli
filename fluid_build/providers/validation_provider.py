@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from fluid_build.util.type_table import TypeShape, type_shape
+
 
 class ResourceType(Enum):
     """Types of resources that can be validated"""
@@ -101,6 +103,12 @@ class ValidationProvider(ABC):
     this interface to enable contract validation for their specific platform.
     """
 
+    #: Whether this provider's schema read states a column's precision and scale when the
+    #: column has them. Where it does, a column that states none has none, and a declaration
+    #: the column cannot hold is said so. A provider whose read cannot (Snowflake's query
+    #: selects ``DATA_TYPE`` alone) says nothing about what it could not see.
+    reports_type_parameters: bool = True
+
     def __init__(self, config: Dict[str, Any]):
         """
         Initialize the provider with configuration.
@@ -184,6 +192,75 @@ class ValidationProvider(ABC):
 
         return aliases.get(type_upper, type_upper)
 
+    def compare_field_types(
+        self, expected: FieldSchema, actual: FieldSchema
+    ) -> Optional[ValidationIssue]:
+        """The issue between a declared field type and the type the engine reports, or
+        ``None`` when they agree.
+
+        A decimal is compared by what each side states
+        (:func:`~fluid_build.util.type_table.type_shape`): precision and scale where both
+        state them, nothing where the declaration states none, and a note where the engine
+        states none. Any other pair compares as the provider's :meth:`normalize_type` names
+        them. An issue of severity ``warning`` or ``info`` is a type accepted with a note;
+        ``error`` is a mismatch.
+        """
+        wanted, found = type_shape(expected.type), type_shape(actual.type)
+        if wanted is not None and found is not None and wanted.family == found.family:
+            return self._compare_shapes(expected, actual, wanted, found)
+        if self.normalize_type(expected.type) == self.normalize_type(actual.type):
+            return None
+        return self._type_issue(
+            "error",
+            expected,
+            actual,
+            f"Field '{expected.name}' has incorrect type",
+            f"Change field type from {actual.type} to {expected.type}",
+        )
+
+    def _compare_shapes(
+        self, expected: FieldSchema, actual: FieldSchema, wanted: TypeShape, found: TypeShape
+    ) -> Optional[ValidationIssue]:
+        """Two types of one family, by the arguments each states."""
+        if wanted.size is None:
+            return None  # a declaration that states no precision matches any decimal
+        if found.size is None:
+            if not self.reports_type_parameters:
+                return None
+            return self._type_issue(
+                "warning",
+                expected,
+                actual,
+                f"Field '{expected.name}' is declared {expected.type} but the table reports "
+                "no precision or scale",
+                f"Declare the column with the precision and scale of {expected.type}, "
+                "or declare the contract type without them",
+            )
+        if (wanted.size, wanted.scale) == (found.size, found.scale):
+            return None
+        return self._type_issue(
+            "error",
+            expected,
+            actual,
+            f"Field '{expected.name}' has incorrect precision or scale",
+            f"Change the column to {expected.type}, "
+            f"or declare the type the table holds ({actual.type})",
+        )
+
+    @staticmethod
+    def _type_issue(
+        severity: str, expected: FieldSchema, actual: FieldSchema, message: str, suggestion: str
+    ) -> ValidationIssue:
+        return ValidationIssue(
+            severity=severity,
+            category="type_mismatch",
+            message=message,
+            path=f"fields.{expected.name}.type",
+            expected=expected.type,
+            actual=actual.type,
+            suggestion=suggestion,
+        )
+
     def compare_schemas(
         self, expected: List[FieldSchema], actual: List[FieldSchema]
     ) -> List[ValidationIssue]:
@@ -222,20 +299,9 @@ class ValidationProvider(ABC):
                 actual_field = actual_map[field_name]
 
                 # Type mismatch
-                if self.normalize_type(expected_field.type) != self.normalize_type(
-                    actual_field.type
-                ):
-                    issues.append(
-                        ValidationIssue(
-                            severity="error",
-                            category="type_mismatch",
-                            message=f"Field '{expected_field.name}' has incorrect type",
-                            path=f"fields.{expected_field.name}.type",
-                            expected=expected_field.type,
-                            actual=actual_field.type,
-                            suggestion=f"Change field type from {actual_field.type} to {expected_field.type}",
-                        )
-                    )
+                type_issue = self.compare_field_types(expected_field, actual_field)
+                if type_issue is not None:
+                    issues.append(type_issue)
 
                 # Mode mismatch (nullable vs required)
                 if expected_field.mode.upper() != actual_field.mode.upper():
