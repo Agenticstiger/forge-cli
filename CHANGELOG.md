@@ -257,9 +257,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partitioned landing was refused for "files another run wrote" (the pattern itself was listed), the
   null-partition check and the partitioned read-back saw no file, and a `consumes[]` read of an AWS
   prefix was refused as a glob. forge now lists those objects on a connection of its own that runs no
-  contract text (`providers/_s3_listing.py`): it takes only a pattern forge built (a prefix with no
-  glob character, `?` or `#`, then keys, `=`, `/` and `*`), applies the operator's bucket allow list,
-  uses forge's credentials, and closes after one `glob()`. The contract's own connection keeps the
+  contract text (`providers/_s3_listing.py`), under the sandbox and confined to the one bucket: it
+  takes only a pattern forge built (a prefix with no glob character, `?` or `#`, then keys, `=`, `/`
+  and `*`), applies the operator's bucket allow list, uses forge's credentials, refuses a listing
+  of more than 100,000 objects or an object named like a pattern, and closes after one `glob()`. The contract's own connection keeps the
   compatibility mode, so a glob in contract SQL or in a declared S3 location is still refused on
   1.5.x. An upstream prefix with no object under it is refused before the SQL runs, on every DuckDB.
 

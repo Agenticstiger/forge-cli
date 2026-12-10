@@ -235,9 +235,9 @@ class ResolvedInput:
         uri = spec["path"]
         if self.table is not None or "*" not in uri or not uri.lower().startswith("s3://"):
             return spec
-        from fluid_build.providers._s3_listing import list_s3_pattern
+        from fluid_build.providers._s3_listing import list_s3_pattern, refuse_unreadable_names
 
-        files = list_s3_pattern(uri, region=self.region)
+        files = refuse_unreadable_names(list_s3_pattern(uri, region=self.region))
         if not files:
             raise ConsumesResolutionError(
                 what=f"{_entry(self.product_id, self.expose_id)}: no object is stored under {uri}",

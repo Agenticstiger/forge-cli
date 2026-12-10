@@ -9,7 +9,8 @@ A listing therefore does not run on a contract connection. It runs here, on a fr
 connection that never executes contract text: the one statement is ``glob(?)`` over a pattern
 this module checks first (a literal prefix with no glob character, ``?`` or ``#``, then only
 ``*``, ``/``, ``=`` and name characters), under the operator's bucket allow list, with forge's own
-credential secret. The connection is closed on the way out.
+credential secret. The connection is the sandbox's, confined to the one bucket, and is closed on
+the way out.
 """
 
 from __future__ import annotations
@@ -25,6 +26,15 @@ _PREFIX_REFUSED = re.compile(r"[?#*\[\]{}\\]")
 
 #: What forge itself adds after the prefix: validated names, ``=``, ``/``, ``*`` and an extension.
 _TAIL_ALLOWED = re.compile(r"[A-Za-z0-9_.=*/-]*")
+
+
+#: The most objects one listing returns. Every name is held in memory and written into one SQL
+#: list by the readers, so a larger prefix is refused instead of read in full.
+MAX_LISTED = 100_000
+
+#: A character a listed name may not hold when it is handed to a reader: DuckDB 2.x expands ``*``,
+#: ``?`` and ``[..]`` again in each name of a list.
+_NAME_REFUSED = re.compile(r"[?#*\[\]{}\\\x00-\x1f\x7f]")
 
 
 class S3ListingError(ValueError):
@@ -45,52 +55,34 @@ def _split_pattern(pattern: str) -> tuple[str, str]:
         raise S3ListingError("an S3 prefix to list may not hold *, ?, #, [, ], {, } or a backslash")
     if _TAIL_ALLOWED.fullmatch(tail) is None:
         raise S3ListingError("an S3 pattern to list names only keys, =, / and * after its prefix")
-    bucket = prefix[5:].split("/", 1)[0]
-    if not bucket:
-        raise S3ListingError("an S3 pattern to list names a bucket")
+    bucket, slash, _ = prefix[5:].partition("/")
+    if not bucket or not slash:
+        # The whole bucket name sits before the first ``*``, so the allow list reads all of it.
+        raise S3ListingError("an S3 pattern to list names a bucket and a / after it")
     return prefix, tail
-
-
-def _open(duckdb: Any) -> Any:
-    con = duckdb.connect(":memory:")
-    con.execute("SET allow_persistent_secrets = false")
-    con.execute("SET allow_community_extensions = false")
-    return con
 
 
 def _prepare(
     con: Any,
-    duckdb: Any,
     prefix: str,
     region: Optional[str],
     authenticate: Optional[Callable[[Any], None]],
 ) -> None:
-    """Load the extensions, take the operator's settings on, and authenticate."""
+    """Load the extensions and authenticate: the set-up that runs before the lock."""
     from fluid_build.build_runners.duckdb.runner import _required_extensions, attach_object_store
-
-    from ._duckdb_sandbox import duckdb_version
 
     if authenticate is None:
         bucket = prefix[5:].split("/", 1)[0]
         # Allow list, extensions and the credential-chain secret, as a contract connection gets.
         attach_object_store(con, prefix, region=region, scope=f"s3://{bucket}", name="__fluid_list")
-    else:
-        from ._object_store_policy import check_object_store_location
-
-        check_object_store_location(prefix)
-        for ext in _required_extensions("filesystem", prefix):
-            try:
-                con.execute(f"LOAD {ext}")
-            except duckdb.Error:
-                con.execute(f"INSTALL {ext}")
-                con.execute(f"LOAD {ext}")
-        authenticate(con)
-    # The URL-parameter form stays off, as on a contract connection. Compat mode is left at its
-    # default (off) on 1.5.x: there the prefix check above is what keeps a parameter out of a URL.
-    if duckdb_version(duckdb) >= (2, 0, 0):
-        con.execute("SET GLOBAL s3_enable_deprecated_url_parameters = false")
-    else:
-        con.execute("SET GLOBAL s3_url_compatibility_mode = false")
+        return
+    for ext in _required_extensions("filesystem", prefix):
+        try:
+            con.execute(f"LOAD {ext}")
+        except Exception:  # noqa: BLE001 - not installed yet
+            con.execute(f"INSTALL {ext}")
+            con.execute(f"LOAD {ext}")
+    authenticate(con)
 
 
 def list_s3_pattern(
@@ -107,15 +99,38 @@ def list_s3_pattern(
     listing connection after its extensions are loaded.
     """
     prefix, _ = _split_pattern(pattern)
-    import duckdb
-
+    from ._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
     from ._object_store_policy import check_object_store_location
 
     check_object_store_location(prefix)
-    con = _open(duckdb)
+    bucket = prefix[5:].split("/", 1)[0]
+    # The sandbox, as every connection has it: no file, no other host, a locked configuration. Its
+    # one difference is ``s3_listing``, which leaves ``*`` expandable on DuckDB 1.5.x.
+    con = secure_duckdb_connect(
+        ":memory:",
+        allow=DuckDBAllowlist.none().with_remote(f"s3://{bucket}/"),
+        before_lock=lambda opened: _prepare(opened, prefix, region, authenticate),
+        s3_listing=True,
+    )
     try:
-        _prepare(con, duckdb, prefix, region, authenticate)
         rows = con.execute(f"SELECT file FROM glob({quote_ansi_string_literal(pattern)})")
-        return sorted(str(row[0]) for row in rows.fetchall())
+        names = sorted(str(row[0]) for row in rows.fetchall())
     finally:
         con.close()
+    if len(names) > MAX_LISTED:
+        raise S3ListingError(
+            f"more than {MAX_LISTED} objects match under {prefix}; narrow the prefix"
+        )
+    return names
+
+
+def refuse_unreadable_names(names: List[str]) -> List[str]:
+    """``names`` unchanged, or :class:`S3ListingError` when one holds a character a reader
+    would expand or a control character: an object so named is not read."""
+    for name in names:
+        if _NAME_REFUSED.search(name):
+            raise S3ListingError(
+                "an object under the prefix has a *, ?, #, [, ], {, }, backslash or control "
+                "character in its name, which a read would take for a pattern; rename it"
+            )
+    return names

@@ -18,7 +18,12 @@ import pytest
 
 pytest.importorskip("duckdb")
 
-from fluid_build.providers._s3_listing import S3ListingError, list_s3_pattern  # noqa: E402
+from fluid_build.providers import _s3_listing  # noqa: E402
+from fluid_build.providers._s3_listing import (  # noqa: E402
+    S3ListingError,
+    list_s3_pattern,
+    refuse_unreadable_names,
+)
 
 from . import _duckdb_moto  # noqa: E402
 
@@ -33,6 +38,8 @@ BUCKET = "listing-lake"
         "/local/dir/*.parquet",
         "gs://b/p/*.parquet",
         "s3://",
+        "s3://lake*-x/p/*.parquet",
+        "s3://lake",
         "s3:///p/*.parquet",
         "s3://b/p?s3_endpoint=evil/*.parquet",
         "s3://b/p#frag/*.parquet",
@@ -177,6 +184,9 @@ def test_the_listing_connection_is_closed_and_runs_one_statement(moto_s3, monkey
         def close(self) -> None:
             self.con.close()
 
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.con, name)
+
     def connect(*args: Any, **kwargs: Any) -> Spy:
         spy = Spy(real(*args, **kwargs))
         opened.append(spy)
@@ -187,6 +197,29 @@ def test_the_listing_connection_is_closed_and_runs_one_statement(moto_s3, monkey
     [spy] = opened
     with pytest.raises(duckdb.Error):
         spy.con.execute("SELECT 1")
-    selects = [sql for sql in seen if sql.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 1 and "glob(" in selects[0]
+    listings = [sql for sql in seen if "glob(" in sql]
+    assert len(listings) == 1 and listings[0].startswith("SELECT file FROM glob(")
     assert not any("s3_url_compatibility_mode = true" in sql for sql in seen)
+    assert any("lock_configuration = true" in sql for sql in seen), "the sandbox locks it"
+    assert not any("s3_url_compatibility_mode" in sql for sql in seen)
+
+
+@pytest.mark.emulated
+def test_a_prefix_with_more_objects_than_the_cap_is_refused(moto_s3, monkeypatch) -> None:
+    endpoint, s3 = moto_s3
+    _put(s3, "cap/a.parquet", "cap/b.parquet")
+    monkeypatch.setattr(_s3_listing, "MAX_LISTED", 1)
+    with pytest.raises(S3ListingError, match="narrow the prefix"):
+        list_s3_pattern(f"s3://{BUCKET}/cap/*.parquet", authenticate=_authenticate(endpoint))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["s3://b/p/a*.parquet", "s3://b/p/a?.parquet", "s3://b/p/[a].parquet", "s3://b/p/a\nb.parquet"],
+)
+def test_an_object_named_like_a_pattern_is_not_handed_to_a_reader(name: str) -> None:
+    with pytest.raises(S3ListingError, match="rename it"):
+        refuse_unreadable_names(["s3://b/p/ok.parquet", name])
+    assert refuse_unreadable_names(["s3://b/p/order_date=2024-01-05/x_0.parquet"]) == [
+        "s3://b/p/order_date=2024-01-05/x_0.parquet"
+    ]

@@ -2582,8 +2582,14 @@ def secure_duckdb_connect(
     read_only: bool = False,
     config: Optional[Mapping[str, Any]] = None,
     before_lock: Optional[Callable[[Any], None]] = None,
+    s3_listing: bool = False,
 ) -> "duckdb.DuckDBPyConnection":
     """Open DuckDB with file and network access confined to ``allow``.
+
+    ``s3_listing`` is for the one connection that lists objects forge names itself
+    (``providers/_s3_listing.py``) and runs no contract text: on DuckDB 1.5.x it leaves
+    ``s3_url_compatibility_mode`` at DuckDB's default (off), so ``glob()`` expands ``*``. A
+    connection that runs contract SQL never sets it.
 
     ``allow`` is required: each caller states what it legitimately reads and
     writes. A file-backed ``database`` needs no grant: it is opened before the
@@ -2640,6 +2646,7 @@ def secure_duckdb_connect(
                 extensions=extensions,
                 before_lock=before_lock,
                 spill_cleanup=spill_cleanup,
+                s3_listing=s3_listing,
             )
         except BaseException:
             con.close()
@@ -2654,7 +2661,7 @@ def secure_duckdb_connect(
     return con
 
 
-def _turn_off_s3_url_parameters(con: Any, duckdb: Any) -> None:
+def _turn_off_s3_url_parameters(con: Any, duckdb: Any, *, s3_listing: bool = False) -> None:
     """Make DuckDB read an S3 URL as a name, never as a name plus per-request settings.
 
     DuckDB 2.x has a setting that switches the ``?s3_endpoint=...`` form off; 1.5.x has none,
@@ -2664,7 +2671,7 @@ def _turn_off_s3_url_parameters(con: Any, duckdb: Any) -> None:
     """
     if duckdb_version(duckdb) >= (2, 0, 0):
         con.execute("SET GLOBAL s3_enable_deprecated_url_parameters = false")
-    else:
+    elif not s3_listing:
         con.execute("SET GLOBAL s3_url_compatibility_mode = true")
 
 
@@ -2729,6 +2736,7 @@ def _confine_connection(
     extensions: Iterable[str],
     before_lock: Optional[Callable[[Any], None]],
     spill_cleanup: List["weakref.finalize"],
+    s3_listing: bool = False,
 ) -> None:
     """Apply the sandbox to an open connection, in the order the module docstring gives.
 
@@ -2762,7 +2770,7 @@ def _confine_connection(
             "SELECT 1 FROM duckdb_extensions() WHERE extension_name = 'httpfs' AND loaded LIMIT 1"
         )
     ):
-        _turn_off_s3_url_parameters(con, duckdb)
+        _turn_off_s3_url_parameters(con, duckdb, s3_listing=s3_listing)
         _clear_environment_credentials(con, duckdb)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")

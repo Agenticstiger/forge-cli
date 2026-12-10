@@ -1319,6 +1319,9 @@ def _landed_relation_of(
         ext = _READER_EXT.get(reader, "parquet")
         files = _list_files(ctx, con, _partition_glob(out_path, partition_by, ext))
         if files:
+            from fluid_build.providers._s3_listing import refuse_unreadable_names
+
+            refuse_unreadable_names(files)
             names = ", ".join(quote_ansi_string_literal(name) for name in files)
             return f"{reader}([{names}], hive_partitioning = true)"
     return _landed_relation(out_path, reader, partition_by)
@@ -1810,10 +1813,10 @@ def _run_post_land_hooks(
                 rows = con.execute(f"SELECT * FROM {relation} LIMIT 1000").fetchall()
                 cols = [d[0] for d in con.description]
             except Exception as exc:  # noqa: BLE001
-                LOG.debug(
-                    "post_land_hook_read_failed stream=%s err=%s",
-                    stream_name,
-                    exc,
+                # A stream whose landed rows cannot be read is not scanned: say so where an
+                # operator sees it, by the error's class only (its text can echo the SQL).
+                LOG.warning(
+                    "post_land_hook_read_failed stream=%s err=%s", stream_name, type(exc).__name__
                 )
                 continue
             if not rows:
