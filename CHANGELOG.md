@@ -260,6 +260,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Upgrade note:** such a binding must name a `binding.location.path` ending in `.parquet` or `.pq`,
   the file the build writes. A dlt, Airbyte or Meltano build lands no single file, so a local Iceberg
   expose it writes is now refused where it used to pass unpublished.
+- `fluid test` compares a declared column type that carries arguments with what each side states,
+  not by name. A declared `decimal(12,2)` used to fail against anything but the identical text: a CSV
+  column that DuckDB reads as DOUBLE, a BigQuery NUMERIC column, the Snowflake NUMBER of a table
+  `fluid apply` had just made, and the same decimal spelled `numeric(12,2)` or `number(12,2)`; a bare
+  `decimal` failed against `DECIMAL(18,3)`; a `varchar(255)` or `char(10)` failed against an engine's
+  plain VARCHAR, STRING or TEXT. A decimal's precision and scale (a missing scale is 0) and a string's
+  length are now compared where both sides state them, a declaration that states none matches any, and
+  `decimal`, `numeric` and `number` are one type. Where the engine states less than the contract, the
+  run passes and says so: a CSV, TSV or JSON file has no decimal type, so a DOUBLE or an integer
+  stands in for a declared decimal with an info note that precision and scale are not checked; a
+  BigQuery NUMERIC column with no precision is a warning, since the column enforces no declared range;
+  an engine that reports no string length, or a longer one, is an info note that the length is not
+  enforced. A different precision or scale, a shorter string column and a type of another family
+  (text, a date, or a float in a typed file such as parquet) are still errors. BigQuery now reads each
+  column's precision, scale and maximum length; Snowflake's query reports none, so it says nothing
+  about them. The "Non-standard column type" warning reads a type's name and not its arguments, so
+  `decimal(12,2)` and `varchar(255)` no longer fail `fluid test --strict`. The Schema fields row of
+  the text report names the columns that carry a type note, instead of counting them as extra columns.
+  **Upgrade note:** a contract that declares a decimal over a CSV or JSON file, or a string length,
+  now passes where it exited 1, and prints the info notes above. A BigQuery NUMERIC column with no
+  precision, against a declared `decimal(p,s)`, is a warning, so `--strict` fails on it until the
+  column or the contract states the same precision.
 
 ## [0.48.0] — 2026-12-11
 
