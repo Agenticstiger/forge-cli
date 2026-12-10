@@ -1225,21 +1225,40 @@ def _multi_may_run(query: str) -> bool:
     return bool(words) and words[0][1].upper() in _MULTI_FIRST_WORDS
 
 
-def _names_a_secret(query: str) -> bool:
+def _names_a_secret(query: str, *, anywhere: bool = False) -> bool:
     """Whether the statement ``query`` is ``CREATE [OR REPLACE] [TEMP[ORARY]|PERSISTENT] SECRET``
     or ``DROP [TEMP[ORARY]|PERSISTENT] SECRET``, read from DuckDB's own tokens (so case and
-    comments do not matter, and ``CREATE TABLE secret`` is not one)."""
+    comments do not matter, and ``CREATE TABLE secret`` is not one).
+
+    With ``anywhere`` the text may hold several statements, and any one of them counts.
+    """
     try:
         words = [text.lower() for kind, text in _words(query) if kind in ("identifier", "keyword")]
     except Exception:  # noqa: BLE001 - text that cannot be tokenized is refused by the caller
         return True
-    if not words or words[0] not in ("create", "drop"):
-        return False
-    for word in words[1:]:
-        if word in ("or", "replace", "temp", "temporary", "persistent"):
+    starts = [i for i, word in enumerate(words) if word in ("create", "drop")] if anywhere else [0]
+    for start in starts:
+        if start >= len(words) or words[start] not in ("create", "drop"):
             continue
-        return word == "secret"
+        for word in words[start + 1 :]:
+            if word in ("or", "replace", "temp", "temporary", "persistent"):
+                continue
+            if word == "secret":
+                return True
+            break
     return False
+
+
+def _statement_text(statement: Any) -> Optional[str]:
+    """The text of ``statement``, or ``None`` when this DuckDB cannot give it.
+
+    DuckDB 1.5.0 raises for the statements a ``PIVOT`` is rewritten into, where 1.5.6 and 2.x
+    return the text (or an empty one).
+    """
+    try:
+        return statement.query
+    except (IndexError, ValueError, RuntimeError):
+        return None
 
 
 def _refuse_file_writing_statements(con: Any, sql: str) -> None:
@@ -1262,11 +1281,16 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             kind = statement.type.name
         except ValueError:  # a kind this DuckDB has that its Python enum lacks
             kind = "UNKNOWN"
-        if kind == "TRANSACTION" and not statement.query.strip():
+        text = _statement_text(statement)
+        if kind == "TRANSACTION" and not (text or "").strip():
             continue  # DuckDB 1.5 brackets what a PIVOT is rewritten to; the text has none
         if kind not in _ALLOWED_STATEMENT_KINDS:
             raise _statement_refusal(kind)
-        if kind in ("CREATE", "DROP", "MULTI") and _names_a_secret(statement.query):
+        if kind in ("CREATE", "DROP", "MULTI") and (
+            _names_a_secret(text)
+            if text is not None and text.strip()
+            else _names_a_secret(sql, anywhere=True)  # no text to read: look at all of the input
+        ):
             raise _sandbox_error(
                 what="The SQL creates or drops a secret",
                 why="The engine sets up the credentials a run needs; a build's SQL does not.",
@@ -1277,7 +1301,7 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
                     "operator."
                 ),
             )
-        if kind == "MULTI" and not _multi_may_run(statement.query):
+        if kind == "MULTI" and not _multi_may_run(text or ""):
             raise _statement_refusal("MULTI")
     if _calls_a_refused_function(sql):
         raise _sandbox_error(

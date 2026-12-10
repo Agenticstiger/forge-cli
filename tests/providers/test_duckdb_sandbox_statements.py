@@ -256,6 +256,68 @@ def test_a_pivot_that_creates_a_table_runs(work):
     assert rows == [(1, 2)]
 
 
+class _Kind:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class _StatementWithoutText:
+    """A statement as DuckDB 1.5.0 gives one for what a PIVOT is rewritten into: its kind is
+    known and reading its text raises."""
+
+    def __init__(self, kind: str) -> None:
+        self.type = _Kind(kind)
+
+    @property
+    def query(self) -> str:
+        raise IndexError("basic_string::substr: __pos (which is 72) > this->size() (which is 0)")
+
+
+class _ConnectionOf:
+    def __init__(self, *statements: object) -> None:
+        self._statements = list(statements)
+
+    def extract_statements(self, sql: str):
+        return self._statements
+
+
+@pytest.mark.parametrize("kind", ["CREATE", "DROP", "MULTI", "TRANSACTION"])
+def test_a_statement_whose_text_cannot_be_read_does_not_raise_from_the_reader(kind):
+    from fluid_build.providers._duckdb_sandbox import _refuse_file_writing_statements
+
+    sql = "CREATE TABLE wide AS PIVOT sales ON k USING sum(n)"
+    try:
+        _refuse_file_writing_statements(_ConnectionOf(_StatementWithoutText(kind)), sql)
+    except DuckDBSandboxError:
+        assert kind == "MULTI"  # a MULTI with no text is refused, as one that begins oddly is
+    except IndexError as error:  # pragma: no cover - the failure this test pins
+        pytest.fail(f"the text of a {kind} statement was read unguarded: {error}")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE SECRET s (TYPE s3, KEY_ID 'a', SECRET 'b')",
+        "create or replace temporary secret s (TYPE s3)",
+        "SELECT 1; DROP SECRET s",
+    ],
+)
+def test_a_secret_statement_is_refused_when_the_text_of_its_statement_cannot_be_read(sql):
+    from fluid_build.providers._duckdb_sandbox import _refuse_file_writing_statements
+
+    with pytest.raises(DuckDBSandboxError):
+        _refuse_file_writing_statements(_ConnectionOf(_StatementWithoutText("CREATE")), sql)
+
+
+def test_a_table_named_secret_is_not_refused_when_the_text_cannot_be_read():
+    from fluid_build.providers._duckdb_sandbox import _refuse_file_writing_statements
+
+    _refuse_file_writing_statements(
+        _ConnectionOf(_StatementWithoutText("CREATE")),
+        "CREATE TABLE secret AS PIVOT sales ON k USING sum(n)",
+    )
+
+
 def test_a_connection_this_module_did_not_open_is_not_checked():
     from fluid_build.providers._duckdb_sandbox import confine_connection_sql
 
