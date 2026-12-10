@@ -264,6 +264,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of more than 100,000 objects or an object named like a pattern, and closes after one `glob()`. The contract's own connection keeps the
   compatibility mode, so a glob in contract SQL or in a declared S3 location is still refused on
   1.5.x. An upstream prefix with no object under it is refused before the SQL runs, on every DuckDB.
+- `fluid test` judges numeric invariants on BigQuery: the exact-number cast no longer carries a type
+  parameter, which BigQuery refuses.
 
 ### Changed
 

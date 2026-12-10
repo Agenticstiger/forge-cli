@@ -97,10 +97,12 @@ def exact_number_type(dialect: str, scale: Optional[int]) -> str:
         # PostgreSQL's NUMERIC without a typmod is exact and unbounded, and round(x, s),
         # mod and trunc take no double precision there.
         return {"bigquery": "FLOAT64", "postgres": "NUMERIC"}.get(dialect, "DOUBLE")
+    if dialect == "bigquery":
+        # BigQuery refuses a parameterized type in a CAST ("Parameterized types are not
+        # allowed in CAST expressions"); the bare BIGNUMERIC holds scale 38.
+        return "BIGNUMERIC"
     scale = min(max(scale, 0), 38)
-    name = {"snowflake": "NUMBER", "bigquery": "BIGNUMERIC", "postgres": "NUMERIC"}.get(
-        dialect, "DECIMAL"
-    )
+    name = {"snowflake": "NUMBER", "postgres": "NUMERIC"}.get(dialect, "DECIMAL")
     return f"{name}(38, {scale})"
 
 

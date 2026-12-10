@@ -776,3 +776,78 @@ def test_a_decimal_if_none_is_exact_on_bigquery() -> None:
     contract["exposes"][0]["contract"]["invariants"][2]["aggregate"]["ifNone"] = 0.5
     rule = {r.id: r for r in compile_rules(contract, dialect="bigquery")}["billed"]
     assert "BIGNUMERIC '0.5'" in rule.counts(lambda e: fs.sql_name("bigquery", e))
+
+
+def _bigquery_numeric_contract() -> Dict[str, Any]:
+    gcp = {"platform": "gcp", "format": "bigquery_table"}
+    return _contract(
+        _expose(
+            "lines",
+            [
+                {"name": "line_id", "type": "string"},
+                {"name": "order_id", "type": "string"},
+                {"name": "n", "type": "integer"},
+                {"name": "price", "type": "decimal(12,2)"},
+                {"name": "qty", "type": "decimal(12,2)"},
+                {"name": "total", "type": "decimal(12,2)"},
+            ],
+            binding=gcp,
+            contract={
+                "invariants": [
+                    {"id": "positive", "check": "n > 0"},
+                    {"id": "line_total", "check": "ROUND(price * qty, 2) = total"},
+                    {"id": "split", "check": "total / qty = price"},
+                ]
+            },
+            semantics={"relationships": [_rel("order", "orders", ["order_id"], ["order_id"])]},
+        ),
+        _expose(
+            "orders",
+            [
+                {"name": "order_id", "type": "string"},
+                {"name": "line_count", "type": "integer"},
+                {"name": "sum_total", "type": "decimal(12,2)"},
+            ],
+            binding=gcp,
+            contract={
+                "invariants": [
+                    {
+                        "id": "counted",
+                        "derive": "line_count",
+                        "aggregate": {"function": "count", "from": "lines", "via": "order"},
+                    },
+                    {
+                        "id": "summed",
+                        "derive": "sum_total",
+                        "aggregate": {
+                            "function": "sum",
+                            "column": "total",
+                            "from": "lines",
+                            "via": "order",
+                        },
+                    },
+                ]
+            },
+        ),
+    )
+
+
+def test_no_bigquery_cast_carries_a_type_parameter() -> None:
+    import re
+
+    rules = {r.id: r for r in compile_rules(_bigquery_numeric_contract(), dialect="bigquery")}
+    table = lambda e: fs.sql_name("bigquery", e)  # noqa: E731
+    parameterized = re.compile(r"\bCAST\s*\(.*?\bAS\s+\w+\s*\(", re.IGNORECASE | re.DOTALL)
+    ids = ("positive", "line_total", "split", "counted", "summed")
+    for rule_id in ids:
+        rule = rules[rule_id]
+        assert rule.status == EXECUTABLE, (rule_id, rule.reason)
+        sql = "\n".join((rule.counts(table), rule.measure(table)))
+        assert not parameterized.search(sql), (rule_id, sql)
+        assert "AS BIGNUMERIC)" in sql, (rule_id, sql)
+
+
+def test_a_percent_share_stays_in_the_double_on_bigquery() -> None:
+    rule = {r.id: r for r in compile_rules(_billing(), dialect="bigquery")}["due_after_issue"]
+    sql = rule.measure(lambda e: fs.sql_name("bigquery", e))
+    assert "AS FLOAT64)" in sql and "BIGNUMERIC" not in sql, sql

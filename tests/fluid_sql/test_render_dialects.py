@@ -433,7 +433,6 @@ def test_string_literal_with_a_quote_and_a_backslash_per_dialect() -> None:
 
 def test_exact_number_type_per_dialect() -> None:
     assert fs.exact_number_type("snowflake", 4) == "NUMBER(38, 4)"
-    assert fs.exact_number_type("bigquery", 4) == "BIGNUMERIC(38, 4)"
     assert fs.exact_number_type("postgres", 4) == "NUMERIC(38, 4)"
     for dialect in ("duckdb", "databricks", "athena"):
         assert fs.exact_number_type(dialect, 4) == "DECIMAL(38, 4)"
@@ -445,11 +444,21 @@ def test_exact_number_type_per_dialect() -> None:
     assert fs.exact_number_type("duckdb", -1) == "DECIMAL(38, 0)"
 
 
+def test_bigquery_exact_type_takes_no_parameter() -> None:
+    # BigQuery refuses a parameterized type in a CAST, so the scale is not written there.
+    for scale in (0, 2, 4, 38):
+        assert fs.exact_number_type("bigquery", scale) == "BIGNUMERIC"
+    assert fs.exact_number_type("bigquery", None) == "FLOAT64"
+    assert fs.exact_number_type("snowflake", 2) == "NUMBER(38, 2)"
+    assert fs.exact_number_type("postgres", 0) == "NUMERIC(38, 0)"
+    assert fs.exact_number_type("duckdb", 38) == "DECIMAL(38, 38)"
+
+
 def test_division_and_comparison_use_the_exact_type_per_dialect() -> None:
     cols = {"x": "decimal(12,4)", "y": "decimal(12,2)", "f": "double"}
     names = {
         "snowflake": "NUMBER(38, 4)",
-        "bigquery": "BIGNUMERIC(38, 4)",
+        "bigquery": "BIGNUMERIC",
         "postgres": "NUMERIC(38, 4)",
         "duckdb": "DECIMAL(38, 4)",
         "databricks": "DECIMAL(38, 4)",
@@ -766,7 +775,8 @@ def test_a_round_to_many_places_casts_at_the_scale_its_argument_holds(dialect: s
     ]:
         sql = render(text, cols, dialect, site)
         assert f"AS {held})" in sql, (text, sql)
-        assert whole not in sql, (text, sql)
+        if held != whole:  # BigQuery writes no scale: both are the bare BIGNUMERIC
+            assert whole not in sql, (text, sql)
         parses(sql, dialect)
 
 
@@ -777,7 +787,8 @@ def test_a_scale_that_is_really_wide_still_casts_at_it(dialect: str) -> None:
     for text, site in [("wide = net", fs.PREDICATE), ("COALESCE(net, wide)", fs.VALUE)]:
         sql = render(text, cols, dialect, site)
         assert f"AS {full})" in sql, (text, sql)
-        assert fs.exact_number_type(dialect, 2) not in sql, (text, sql)
+        if full != fs.exact_number_type(dialect, 2):
+            assert fs.exact_number_type(dialect, 2) not in sql, (text, sql)
 
 
 def test_the_dividend_of_a_quotient_casts_at_up_to_18_places_of_its_static_scale() -> None:
