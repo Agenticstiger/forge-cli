@@ -251,6 +251,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file, a link that leads nowhere, a folder with more entries than the link walk takes) lost their `why`,
   their `fix` and their code, including the name of `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES` that raises the
   cap. The result and the log line now carry all of them, redacted like the rest of the output.
+- On DuckDB 1.5.x, a partitioned table on S3 and an S3 upstream read by `consumes[]` work again.
+  The sandbox's `s3_url_compatibility_mode` makes a contract's connection read `*` in an S3 URL as
+  part of a key, so the listings forge makes itself found nothing there: a full refresh of a
+  partitioned landing was refused for "files another run wrote" (the pattern itself was listed), the
+  null-partition check and the partitioned read-back saw no file, and a `consumes[]` read of an AWS
+  prefix was refused as a glob. forge now lists those objects on a connection of its own that runs no
+  contract text (`providers/_s3_listing.py`): it takes only a pattern forge built (a prefix with no
+  glob character, `?` or `#`, then keys, `=`, `/` and `*`), applies the operator's bucket allow list,
+  uses forge's credentials, and closes after one `glob()`. The contract's own connection keeps the
+  compatibility mode, so a glob in contract SQL or in a declared S3 location is still refused on
+  1.5.x. An upstream prefix with no object under it is refused before the SQL runs, on every DuckDB.
 
 ### Changed
 

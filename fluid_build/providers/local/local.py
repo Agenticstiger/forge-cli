@@ -29,7 +29,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from fluid_build._console import cprint
 from fluid_build._errors import user_error_text
@@ -218,6 +218,10 @@ def _s3_bucket_regions(specs: Iterable[Any]) -> Dict[str, Optional[str]]:
     buckets: Dict[str, Optional[str]] = {}
     for spec in specs:
         raw = spec.get("path") if isinstance(spec, dict) else spec
+        if isinstance(spec, dict) and spec.get("files"):
+            # A listed input: the objects were named one by one (``providers/_s3_listing``),
+            # so the glob they came from is not read.
+            raw = spec["files"][0]
         if not isinstance(raw, str) or not _is_s3_uri(raw):
             continue
         from fluid_build.providers._object_store_policy import refuse_s3_glob
@@ -1499,8 +1503,15 @@ class LocalProvider(BaseProvider):
         table = str(item.get("table") or _guess_table_name_from_path(Path(raw)))
         fmt = str(item.get("format") or _ext(Path(raw)) or "csv").lower()
         options = item.get("options") or {}
+        listed = item.get("files")
         self._register_one(
-            con, table, path, fmt, options, quote_identifier=bool(item.get("quoted"))
+            con,
+            table,
+            path,
+            fmt,
+            options,
+            quote_identifier=bool(item.get("quoted")),
+            files=[str(name) for name in listed] if listed else None,
         )
         entry: Dict[str, Any] = {
             "table": table,
@@ -1523,6 +1534,7 @@ class LocalProvider(BaseProvider):
         options: Optional[Dict[str, Any]],
         *,
         quote_identifier: bool = False,
+        files: Optional[Sequence[str]] = None,
     ) -> None:
         # Existence is checked for a local file only. An object-store URI is
         # checked by DuckDB when the view is created, which fails on a glob
@@ -1535,7 +1547,9 @@ class LocalProvider(BaseProvider):
         # otherwise ``fluid apply`` and the emitted script drift, which is the
         # split that left six shipped examples generating SQL that will not run.
         con.execute(
-            build_register_view_sql(table, path, fmt, options, quote_identifier=quote_identifier)
+            build_register_view_sql(
+                table, path, fmt, options, quote_identifier=quote_identifier, files=files
+            )
         )
 
     def _attach_object_stores(self, con: Any, specs: Iterable[Any]) -> None:

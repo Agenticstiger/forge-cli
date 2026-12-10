@@ -1285,17 +1285,55 @@ def _landed_relation(out_path: str, reader: str, partition_by: Sequence[str]) ->
     return f"{reader}({quote_ansi_string_literal(files)}, hive_partitioning = true)"
 
 
+def _list_files(ctx: RunContext, con: Any, pattern: str) -> List[str]:
+    """The files a forge-built ``pattern`` names, listed where the connection can list them.
+
+    An ``s3://`` pattern is listed on a connection of its own (``providers/_s3_listing``): the
+    connection that runs the stream reads ``*`` literally on DuckDB 1.5.x. A local pattern is
+    listed on ``con``, as it always was.
+    """
+    if lower_scheme(pattern).startswith("s3://"):
+        from fluid_build.providers._s3_listing import list_s3_pattern
+
+        prefix = pattern.split("*", 1)[0]
+
+        def authenticate(listing: Any) -> None:
+            _apply_object_store_secret(listing, ctx)
+            _apply_destination_secret(listing, ctx, prefix)
+
+        return list_s3_pattern(pattern, region=_destination_region(ctx), authenticate=authenticate)
+    rows = con.execute(f"SELECT file FROM glob({quote_ansi_string_literal(pattern)})").fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _landed_relation_of(
+    ctx: RunContext, con: Any, out_path: str, reader: str, partition_by: Sequence[str]
+) -> str:
+    """:func:`_landed_relation`, with an S3 table's partition files named one by one.
+
+    The connection that reads them takes ``*`` literally on DuckDB 1.5.x, so the files are
+    listed first (:func:`_list_files`). With none listed the glob stays, and the read fails as
+    it does for any pattern that matches nothing.
+    """
+    if partition_by and lower_scheme(out_path).startswith("s3://"):
+        ext = _READER_EXT.get(reader, "parquet")
+        files = _list_files(ctx, con, _partition_glob(out_path, partition_by, ext))
+        if files:
+            names = ", ".join(quote_ansi_string_literal(name) for name in files)
+            return f"{reader}([{names}], hive_partitioning = true)"
+    return _landed_relation(out_path, reader, partition_by)
+
+
 def _foreign_partition_files(
-    con: Any, out_path: str, partitioned: PartitionedWrite, fmt: str
+    con: Any, ctx: RunContext, out_path: str, partitioned: PartitionedWrite, fmt: str
 ) -> List[str]:
     """Partition files a full refresh would not overwrite: written under another name (an
     ``incremental_append`` run, another writer, another ``location.table``). Their rows
     would be read beside the new ones, so the stream is refused while any is there."""
     ext = "csv" if fmt == "csv" else "parquet"
-    pattern = quote_ansi_string_literal(_partition_glob(out_path, partitioned.keys, ext))
     own = f"/{partitioned.file_stem}_0.{ext}"
-    rows = con.execute(f"SELECT file FROM glob({pattern})").fetchall()
-    return sorted(str(row[0]) for row in rows if not str(row[0]).endswith(own))
+    files = _list_files(ctx, con, _partition_glob(out_path, partitioned.keys, ext))
+    return sorted(name for name in files if not name.endswith(own))
 
 
 # ── Extension loading ────────────────────────────────────────────────────
@@ -1765,8 +1803,10 @@ def _run_post_land_hooks(
                 continue
             stream_name = stream_result.name
             out_path = _resolve_destination_path(ctx, stream_name, fmt, out_dir)
-            relation = _landed_relation(str(out_path), reader, _partition_columns(ctx))
             try:
+                relation = _landed_relation_of(
+                    ctx, con, str(out_path), reader, _partition_columns(ctx)
+                )
                 rows = con.execute(f"SELECT * FROM {relation} LIMIT 1000").fetchall()
                 cols = [d[0] for d in con.description]
             except Exception as exc:  # noqa: BLE001
@@ -2309,9 +2349,9 @@ def _persist_cursor_after_run(
         # landed: the cursor must pass them.
         new_value = landed_max
     else:
-        relation = _landed_relation(out_path, reader, _partition_columns(ctx))
         con = _connect_for_destination(ctx)
         try:
+            relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
             row = first_row(con.execute(f"SELECT MAX({cursor_field_safe}) FROM {relation}"))
         finally:
             con.close()
@@ -3432,7 +3472,7 @@ def _checked_partitioned_write(
     partitioned = _partitioned_write(ctx, stream, keys)
     if partitioned is None or partitioned.append:
         return partitioned
-    foreign = _foreign_partition_files(con, out_path, partitioned, fmt)
+    foreign = _foreign_partition_files(con, ctx, out_path, partitioned, fmt)
     if foreign:
         raise RuntimeError(
             f"partitioned table: a full refresh would leave {len(foreign)} file(s) another "
@@ -3451,11 +3491,10 @@ def _refuse_null_partitions(
     if not keys:
         return
     ext = "csv" if fmt == "csv" else "parquet"
-    pattern = quote_ansi_string_literal(_partition_glob(out_path, partitioned.keys, ext))
-    rows = con.execute(f"SELECT file FROM glob({pattern})").fetchall()
+    files = _list_files(ctx, con, _partition_glob(out_path, partitioned.keys, ext))
     for key in keys:
         marker = f"/{key}=__HIVE_DEFAULT_PARTITION__/"
-        hit = next((str(r[0]) for r in rows if marker in str(r[0])), None)
+        hit = next((name for name in files if marker in name), None)
         if hit is not None:
             raise RuntimeError(
                 f"partitioned table: rows with a null {key}, which the contract declares "

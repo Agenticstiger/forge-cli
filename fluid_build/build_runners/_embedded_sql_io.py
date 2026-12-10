@@ -223,6 +223,31 @@ class ResolvedInput:
             spec["region"] = self.region
         return spec
 
+    def listed_input_spec(self) -> Dict[str, Any]:
+        """:meth:`as_input_spec`, with an S3 prefix's objects named one by one.
+
+        The view reads the objects in a list: the connection that runs the SQL cannot expand
+        ``*`` in an S3 URL on DuckDB 1.5.x. The prefix is listed on a connection of its own
+        (``providers/_s3_listing``), under the same allow list and credentials. A prefix with
+        no object under it is refused here, as DuckDB 2.x refuses a glob that matches nothing.
+        """
+        spec = self.as_input_spec()
+        uri = spec["path"]
+        if self.table is not None or "*" not in uri or not uri.lower().startswith("s3://"):
+            return spec
+        from fluid_build.providers._s3_listing import list_s3_pattern
+
+        files = list_s3_pattern(uri, region=self.region)
+        if not files:
+            raise ConsumesResolutionError(
+                what=f"{_entry(self.product_id, self.expose_id)}: no object is stored under {uri}",
+                why="The upstream's prefix holds nothing the build can read.",
+                fix="Run the upstream product's build so it lands its objects, then run this one.",
+                doc=doc_url(),
+            )
+        spec["files"] = files
+        return spec
+
     def record(self) -> Dict[str, str]:
         rec = {"productId": self.product_id, "exposeId": self.expose_id, "uri": self.uri}
         if self.read_path:

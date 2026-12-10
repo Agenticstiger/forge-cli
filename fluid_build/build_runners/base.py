@@ -951,7 +951,7 @@ def _bind_embedded_sql_io(actions: List[Dict[str, Any]], io: Any) -> None:
             continue
         action["inputs"] = [
             *(action.get("inputs") or []),
-            *(r.as_input_spec() for r in io.inputs),
+            *(r.listed_input_spec() for r in io.inputs),
         ]
         # The landing replaces the first output; a further local output the build
         # names stays, written beside it.

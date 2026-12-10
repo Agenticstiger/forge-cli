@@ -899,7 +899,9 @@ jobs:
   # newest 1.5.x, and the newest 2.x. Each runs what differs between DuckDB
   # versions: the compat seam (providers/_duckdb_compat.py), the sandbox and
   # its link check, the MCP DuckDB driver, the DuckDB acquisition runner (its
-  # database-source attaches) and every suite the DuckDB end-to-end job runs.
+  # database-source attaches), the S3 listings forge makes itself (moto, which
+  # needs the emulator extra: on 1.5.x a contract connection reads ``*`` in an S3
+  # URL literally) and every suite the DuckDB end-to-end job runs.
   # The floor leg keeps its job name, "DuckDB floor (Python 3.12)".
   # tests/test_ci_duckdb_floor.py fails when a file the end-to-end job runs, or
   # a test that branches on the DuckDB version, is missing here, and when a
@@ -928,7 +930,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install with local extras, then the DuckDB version of this leg
+      - name: Install with local and emulator extras, then the DuckDB version of this leg
         env:
           # Same pip timeout and retried install as the test matrix (see the
           # comments there).
@@ -938,12 +940,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           for attempt in 1 2 3; do
-            python -m pip install -e ".[dev,local]" && break
+            python -m pip install -e ".[dev,local,test-emulators]" && break
             if [ "$attempt" -eq 3 ]; then
-              echo "::error::pip install -e .[dev,local] failed 3 times; this is an install failure, not a test failure."
+              echo "::error::pip install -e .[dev,local,test-emulators] failed 3 times; this is an install failure, not a test failure."
               exit 1
             fi
-            echo "::warning::pip install -e .[dev,local] failed (attempt ${attempt}/3); retrying in 30s."
+            echo "::warning::pip install -e .[dev,local,test-emulators] failed (attempt ${attempt}/3); retrying in 30s."
             sleep 30
           done
           floor=$(python -c "from fluid_build.providers._duckdb_sandbox import MIN_DUCKDB_VERSION as v; print('.'.join(map(str, v)))")
@@ -988,6 +990,9 @@ jobs:
             tests/output_ports/test_duckdb_logging_gate.py \
             tests/profiler/consumer_queries/test_child.py \
             tests/build_runners/test_duckdb_runner.py \
+            tests/build_runners/test_duckdb_partitioned_landing.py \
+            tests/build_runners/test_consumes_resolution.py \
+            tests/build_runners/test_s3_listing.py \
             tests/build_runners/test_duckdb_runner_mysql_attach.py \
             tests/test_e2e_local.py \
             tests/test_e2e_local_apply.py \

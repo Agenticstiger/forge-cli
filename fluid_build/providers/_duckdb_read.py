@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 from ._sql_safety import quote_ansi_string_literal, validate_ident
 
@@ -34,8 +34,12 @@ def build_register_view_sql(
     options: Optional[Dict[str, Any]] = None,
     *,
     quote_identifier: bool = False,
+    files: Optional[Sequence[str]] = None,
 ) -> str:
     """Return ``CREATE OR REPLACE VIEW <table> AS SELECT * FROM read_*(...)``.
+
+    ``files`` names the objects ``path`` (a glob) stands for, listed by the caller; the reader
+    then takes that list, each name quoted, in place of the glob.
 
     ``table`` is a contract-supplied identifier and ``path`` a
     contract-supplied string, so both route through the central SQL-safety
@@ -58,7 +62,10 @@ def build_register_view_sql(
     ident = validate_ident(table)
     if quote_identifier:
         ident = f'"{ident}"'
-    literal = quote_ansi_string_literal(str(path))
+    if files:
+        literal = "[" + ", ".join(quote_ansi_string_literal(str(name)) for name in files) + "]"
+    else:
+        literal = quote_ansi_string_literal(str(path))
 
     if fmt in {"csv", "tsv"} or suffix in _CSV_SUFFIXES:
         delim = "," if (fmt != "tsv" and suffix != ".tsv") else "\t"
