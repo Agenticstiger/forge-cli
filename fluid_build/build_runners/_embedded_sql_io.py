@@ -106,6 +106,7 @@ from fluid_build.util.binding_paths import (
     resolve_binding_path,
 )
 from fluid_build.util.contract import build_output_exposes
+from fluid_build.util.location_scheme import lower_scheme
 
 LOG = logging.getLogger("fluid.build_runners.embedded_sql")
 
@@ -578,6 +579,7 @@ def _read_uri(
     path: str, platform: str, fmt: str, where: str, binding: Mapping[str, Any]
 ) -> Tuple[str, str, str]:
     """A binding whose ``location.path`` is already a URI: only ``s3://`` reads."""
+    path = lower_scheme(path)
     scheme = path.split("://", 1)[0].lower()
     fmt = fmt or _format_from_suffix(path) or "parquet"
     if scheme != "s3" or fmt not in FILE_FORMATS:
@@ -1612,7 +1614,7 @@ def object_store_landing(
     if not names_bucket and not is_remote_uri(str(raw_path)):
         return None  # a local binding: unchanged
 
-    path = str(_resolve_env(raw_path, field_name="location.path", where=where))
+    path = lower_scheme(str(_resolve_env(raw_path, field_name="location.path", where=where)))
     resolved_loc: Dict[str, Any] = {
         **dict(loc),
         "path": path,
@@ -1717,8 +1719,9 @@ def _refuse_landing_in_an_input_prefix(landing: Landing, inputs: Sequence[Resolv
         if r.table is not None or not r.uri.lower().startswith("s3://"):
             continue
         prefix = _s3_read_prefix(r.uri)
-        inside = prefix.endswith("/") and landing.uri.startswith(prefix)
-        if landing.uri != prefix and not inside:
+        landing_uri = lower_scheme(landing.uri)
+        inside = prefix.endswith("/") and landing_uri.startswith(prefix)
+        if landing_uri != prefix and not inside:
             continue
         raise EmbeddedSqlLandingError(
             what=(

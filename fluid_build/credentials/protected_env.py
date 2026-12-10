@@ -298,6 +298,8 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_FEDERATION_HOST_ALLOWLIST",
         "FLUID_FEDERATION_SECRET_REF_ALLOWLIST",
         "FLUID_ACQUISITION_SECRET_REF_ALLOWLIST",
+        # the buckets a contract may open with the operator's credentials
+        "FLUID_OBJECT_STORE_ALLOWLIST",
         # the Maven repository a Spark run loads its jars from
         "FLUID_SPARK_MAVEN_REPOSITORY",
         # the go-ahead to start a Spark config again that failed its probation: a project

@@ -160,10 +160,22 @@ exposes:
     - name: email
       type: VARCHAR
       sensitivity: pii
+    - name: country
+      type: VARCHAR
+      description: Customer country
+    - name: industry
+      type: VARCHAR
+      description: Customer industry segment
+    - name: rfm_score
+      type: VARCHAR
+      description: RFM score (e.g., 555 for top customers)
     - name: customer_segment
       type: VARCHAR
     - name: customer_lifetime_value
       type: DECIMAL
+    - name: engagement_level
+      type: VARCHAR
+      description: Customer engagement level (High, Medium, Low)
     - name: churn_risk
       type: VARCHAR
 builds:

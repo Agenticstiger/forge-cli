@@ -146,7 +146,17 @@ Use Cases:
   - Production monitoring: Detect configuration drift  
   - Contract compliance: Validate schema enforcement
   - Pre-deployment checks: Verify before apply
+
         """,
+        epilog="""Object stores:
+  An s3:// location is opened with YOUR credentials, and the contract names the bucket:
+  verify prints the row count, column names and masked-column shapes of that object.
+  Set FLUID_OBJECT_STORE_ALLOWLIST (for example s3://garden-lake,s3://orchard) in the
+  environment to refuse any other bucket before a request is made. Unset, the
+  contract chooses the bucket. The same setting covers the DuckDB landing and the
+  embedded-SQL build of fluid apply; Spark, dbt, Kafka Connect, the local Iceberg
+  publish, the Athena verify route and OpenTofu cloud applies do not read it.
+""",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
@@ -1042,16 +1052,28 @@ def _connect_object(uri: str, region: Any) -> Any:
     The extensions and the credential secret (the ambient AWS chain, and an
     ``AWS_ENDPOINT_URL[_S3]`` override for an S3-compatible store) come from
     :func:`fluid_build.build_runners.duckdb.runner.attach_object_store`, the helper the
-    landing uses, scoped to the object's bucket.
+    landing uses, scoped to the prefix the object sits in.
     """
     from fluid_build.build_runners.duckdb.runner import attach_object_store
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+    from fluid_build.providers._object_store_policy import check_object_store_location
+    from fluid_build.util.location_scheme import lower_scheme
 
+    # DuckDB matches the scheme in lower case only: ``S3://`` is a file pattern to it.
+    uri = lower_scheme(uri)
+    # The contract names the bucket and the operator's credentials open it: refuse one the
+    # operator's allow list does not hold before a connection, an extension or a secret exists.
+    check_object_store_location(uri)
+    allow = DuckDBAllowlist.none().with_locations(uri)
+    # The credential covers the object's own prefix, not the whole bucket: what the sandbox
+    # grants is the directory the object (or the glob) sits in. A DuckDB secret's SCOPE is a path
+    # prefix (duckdb.org, configuration/secrets_manager).
     bucket = uri.split("://", 1)[1].split("/", 1)[0]
+    scope = allow.remote_prefixes[0].rstrip("/") if allow.remote_prefixes else f"s3://{bucket}"
     return secure_duckdb_connect(
-        allow=DuckDBAllowlist.none().with_locations(uri),
+        allow=allow,
         before_lock=lambda con: attach_object_store(
-            con, uri, region=str(region) if region else None, scope=f"s3://{bucket}"
+            con, uri, region=str(region) if region else None, scope=scope
         ),
     )
 

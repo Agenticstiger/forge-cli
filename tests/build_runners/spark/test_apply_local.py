@@ -552,7 +552,9 @@ def test_reconcile_of_a_contract_without_a_stream_changes_nothing(tmp_path, caps
     path = write(tmp_path, contract(daily()))
     assert _reconcile(path) == 0
     assert "nothing to reconcile" in _said(capsys)
-    assert not (tmp_path / ".fluid").exists()
+    # The contract's folder is the project, so the workspace's run id may be there; no state is.
+    state = tmp_path / ".fluid"
+    assert not state.exists() or [p.name for p in state.iterdir()] == ["run-id.txt"]
 
 
 def test_reconcile_runs_no_tofu_and_no_provider_apply(tmp_path, monkeypatch, capsys):

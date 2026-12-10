@@ -827,6 +827,13 @@ def _extract_resource_ids(actions: List[Dict[str, Any]]) -> Set[str]:
         op = action.get("op", "unknown")
         resource_type = action.get("resource_type", action.get("type", ""))
         resource_id = action.get("resource_id", action.get("id", action.get("name", "")))
+        # A copy of an input table has its own action id; it is still the expose in the report.
+        payload = action.get("payload")
+        resource_id = (
+            action.get("expose_id")
+            or (payload.get("expose_id") if isinstance(payload, dict) else None)
+            or resource_id
+        )
 
         if resource_id:
             resources.add(f"{resource_type}:{resource_id}")

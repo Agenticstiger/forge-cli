@@ -216,6 +216,7 @@ from typing import (
 )
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build.util.location_scheme import lower_scheme
 
 from ._duckdb_compat import storage_compat_config
 from ._sql_safety import quote_ansi_string_literal, validate_ident
@@ -242,7 +243,9 @@ SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<2"
 OPERATOR_DIRS_ENV = "FLUID_DUCKDB_ALLOWED_DIRS"
 
 _GLOB_CHARS = frozenset("*?[")
-_REMOTE_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$")
+_REMOTE_RE = re.compile(
+    r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$", re.IGNORECASE
+)
 _REMOTE_SCHEMES = frozenset(
     {"s3", "s3a", "s3n", "gs", "gcs", "r2", "azure", "az", "abfss", "http", "https", "hf"}
 )
@@ -339,7 +342,8 @@ class DuckDBAllowlist:
                 continue
             raw = os.fspath(location)
             if is_remote_location(raw):
-                prefix, globbed = _static_prefix(raw)
+                # One spelling of the scheme, as the writers hand it on (``lower_scheme``).
+                prefix, globbed = _static_prefix(lower_scheme(raw))
                 match = _REMOTE_RE.match(prefix)
                 if match and not (match.group("path") or "").strip("/"):
                     # a bare bucket or host: the whole of it
@@ -853,6 +857,35 @@ def _sql_path_candidate(literal: str) -> str:
     return path
 
 
+def _refuse_object_store_url_parameters(sql: str) -> None:
+    """Refuse an object-store URL in ``sql`` that carries a query string or a fragment.
+
+    DuckDB reads ``?s3_endpoint=...`` on such a URL as a setting of that one request, so the
+    endpoint, the region and the addressing style belong in the binding or in the secret, never
+    in a URL the SQL spells. Applies whether or not an operator allow list is set.
+    """
+    if not sql:
+        return
+    from ._object_store_policy import (
+        ObjectStoreNotAllowedError,
+        is_object_store_url,
+        shown_location,
+    )
+
+    for literal in _sql_literals(sql):
+        if ("?" in literal or "#" in literal) and is_object_store_url(literal):
+            raise ObjectStoreNotAllowedError(
+                what=f"the SQL names the object-store URL {shown_location(literal)!r} with a query",
+                why="A ? or # on an object-store URL is refused in SQL.",
+                fix=(
+                    "Name the object as scheme://bucket/key. Put the endpoint, region or "
+                    "addressing style in the binding, in the credential secret or in "
+                    "AWS_ENDPOINT_URL[_S3] and AWS_REGION, not in the URL."
+                ),
+                doc=doc_url(),
+            )
+
+
 def confine_sql_paths(
     sql: str, allow: "DuckDBAllowlist", *, base: Optional[PathLike] = None
 ) -> None:
@@ -869,6 +902,7 @@ def confine_sql_paths(
     whether or not the link's target exists. The strings read are the single-quoted
     (``E'...'`` included), dollar-quoted and double-quoted literals of ``sql``.
     """
+    _refuse_object_store_url_parameters(sql)
     if not allow.dirs or not sql:
         return
     cwd = os.fspath(base) if base is not None else os.getcwd()
@@ -1315,6 +1349,7 @@ def _local(value: PathLike) -> str:
 
 
 def _remote(prefix: str) -> str:
+    prefix = lower_scheme(prefix)
     match = _REMOTE_RE.match(prefix)
     if not match or match.group("scheme").lower() not in _REMOTE_SCHEMES:
         raise _sandbox_error(
