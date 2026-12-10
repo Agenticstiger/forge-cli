@@ -94,7 +94,7 @@ def _falsy(value: Optional[str]) -> bool:
 def split_broker(entry: str) -> Optional[Tuple[str, Optional[int]]]:
     """``(host, port)`` of one ``host:port`` (``[v6]:port`` too), ``None`` when unreadable."""
     text = entry.strip()
-    if not text or any(c in text for c in " /@?#\t"):
+    if not text or any(c in text for c in " /@?#") or any(not c.isprintable() for c in text):
         return None
     has_port = False
     if text.startswith("["):
@@ -143,6 +143,10 @@ def _is_metadata(host: str) -> bool:
             address = ipaddress.ip_address(socket.inet_aton(host))
         except (OSError, ValueError):
             return False
+    # An IPv4 address written as an IPv4-mapped IPv6 one is the same address.
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None and (mapped.is_link_local or str(mapped) in _METADATA_ADDRESSES):
+        return True
     return address.is_link_local or str(address) in _METADATA_ADDRESSES
 
 

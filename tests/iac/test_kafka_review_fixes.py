@@ -196,3 +196,13 @@ def test_every_refusal_the_environment_alone_decides_is_one_plan_only_warns_abou
     end = source.index("class KafkaIacPlugin")
     kinds = {f"kafka-{kind}" for kind in re.findall(r'_refusal\(\s*"([a-z-]+)"', source[start:end])}
     assert kinds and kinds <= set(kafka.KafkaIacPlugin.environment_refusals), kinds
+
+
+class TestBrokerLowEdges:
+    @pytest.mark.parametrize("entry", ["a\nb:9092", "a\rb", "a\x00b:9092", "a​b:9092"])
+    def test_a_control_or_invisible_character_in_an_entry_is_refused(self, entry: str) -> None:
+        assert kafka.split_broker(entry) is None
+
+    @pytest.mark.parametrize("host", ["::ffff:100.100.100.200", "::ffff:169.254.169.254"])
+    def test_an_ipv4_metadata_address_in_mapped_form_is_refused(self, host: str) -> None:
+        assert kafka._is_metadata(host)
