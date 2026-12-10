@@ -149,3 +149,61 @@ def library(
 def rules_of(contract: Dict[str, Any], expose_id: str = BOOKINGS) -> List[Dict[str, Any]]:
     expose = next(e for e in contract["exposes"] if e["exposeId"] == expose_id)
     return expose["contract"]["dq"]["rules"]
+
+
+# -- a DuckDB connection holding the exposes as tables -------------------------------------
+
+BOOKINGS_DDL = (
+    "booking_id VARCHAR, room_id VARCHAR, booked_from TIMESTAMP, booked_to TIMESTAMP, "
+    "status VARCHAR, booked_minutes INTEGER, refunded_minutes INTEGER, refund_class VARCHAR, "
+    "fee DECIMAL(10,2), ratio DOUBLE, attendee_ok BOOLEAN, day DATE, notes VARCHAR, "
+    '"Net Fee" DECIMAL(10,2)'
+)
+VERSIONS_DDL = "doc_key VARCHAR, status VARCHAR, is_current BOOLEAN, version_no INTEGER"
+ROOMS_DDL = "room_id VARCHAR, capacity INTEGER"
+
+
+def duck(
+    bookings: List[Dict[str, Any]] | None = None,
+    versions: List[Dict[str, Any]] | None = None,
+    rooms: List[Dict[str, Any]] | None = None,
+) -> Any:
+    """An in-memory DuckDB with one table per expose; a row is a dict of the columns it sets."""
+    import duckdb
+
+    con = duckdb.connect()
+    for table, ddl, rows in (
+        (BOOKINGS, BOOKINGS_DDL, bookings or []),
+        (VERSIONS, VERSIONS_DDL, versions or []),
+        (ROOMS, ROOMS_DDL, rooms or []),
+    ):
+        con.execute(f'CREATE TABLE "{table}" ({ddl})')
+        names = [
+            part.split(" ")[0].strip('"') if not part.startswith('"') else part.split('"')[1]
+            for part in _split_ddl(ddl)
+        ]
+        quoted = ", ".join(f'"{n}"' for n in names)
+        marks = ", ".join("?" for _ in names)
+        for row in rows:
+            con.execute(
+                f'INSERT INTO "{table}" ({quoted}) VALUES ({marks})',
+                [row.get(n) for n in names],
+            )
+    return con
+
+
+def _split_ddl(ddl: str) -> List[str]:
+    parts: List[str] = []
+    depth, current = 0, ""
+    for char in ddl:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append(current.strip())
+            current = ""
+        else:
+            current += char
+    parts.append(current.strip())
+    return parts

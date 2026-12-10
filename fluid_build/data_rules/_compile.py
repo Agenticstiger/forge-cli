@@ -7,7 +7,8 @@
 invariants (a ``check``, a ``derive`` with ``expr`` or ``aggregate``, a ``dependency``,
 counted once per direction with ``bothWays``), each column's identifier formats and
 placeholders, each relationship's ``sharedColumns`` and each member of a
-``sharedAttribute`` other than its owner. A rule is one of:
+``sharedAttribute`` other than its owner, and each dq rule of ``type: condition`` (a ``check``
+with a share of satisfying rows, read as the equal band of violating percent). A rule is one of:
 
 - ``executable``: ``counts(table_sql)`` is one SQL query in the rule's dialect that
   returns two columns, ``covered`` and ``violating`` (§1.3, §1.5), and
@@ -51,6 +52,7 @@ from fluid_build.fluid_sql import _nodes as n
 from fluid_build.fluid_sql._types import DATE, NUMBER, STRING, TIMESTAMP, TIMESTAMPTZ
 from fluid_build.forge_datamodel.semantics_builder import nfc
 
+from . import _condition as cond
 from . import _masks
 from ._lint import OPERATORS, AttributeRoutes, Finding, _is_date_text, analyze
 from ._model import Expose, as_dict, as_list, build
@@ -80,6 +82,28 @@ class Band:
     operator: str
     value: Any
     unit: str = "rows"
+    #: A band that holds when no row is covered, whatever its bound (a dq condition's: nothing
+    #: covered is nothing violated). Without it, the bound is compared with a share of 0.
+    vacuous: bool = False
+
+    def empty_measure(self) -> Decimal:
+        """The percent a query reports when no row is covered: 0, or, for a vacuous band whose
+        bound 0 does not meet, a number that does (a reader that only compares the measure with
+        the bound then reaches the verdict the judge reaches)."""
+        if not self.vacuous:
+            return Decimal(0)
+        try:
+            bound = Decimal(repr(self.value))
+        except (ArithmeticError, ValueError):
+            return Decimal(0)
+        meets = {
+            "mustBeLessOrEqualTo": Decimal(0),
+            "mustBeLessThan": Decimal(0) if bound > 0 else Decimal(-1),
+            "mustBeGreaterOrEqualTo": bound,
+            "mustBeGreaterThan": bound + 1,
+            "mustBe": bound,
+        }
+        return meets.get(self.operator, Decimal(0))
 
 
 NO_VIOLATION = Band("mustBe", 0, "rows")
@@ -121,8 +145,9 @@ class Rule:
             # In the engine's double (PostgreSQL: unbounded NUMERIC): Trino divides two
             # decimals at the larger operand scale, so 100.0 * 1 / 3 would be 33.3 there.
             share = fs.exact_number_type(self.dialect, None)
+            empty = fs.number_literal(self.dialect, format(self.band.empty_measure(), "f"))
             return (
-                f"SELECT CASE WHEN {q('covered')} = 0 THEN 0 "
+                f"SELECT CASE WHEN {q('covered')} = 0 THEN {empty} "
                 f"ELSE CAST({q('violating')} AS {share}) * 100 / {q('covered')} END FROM {inner}"
             )
         return f"SELECT {q('violating')} FROM {inner}"
@@ -274,6 +299,7 @@ class _Compiler:
     def run(self) -> List[Rule]:
         for expose in self.exposes:
             self.invariants(expose)
+            self.conditions(expose)
             self.columns(expose)
             self.shared_columns(expose)
         self.shared_attributes()
@@ -335,6 +361,60 @@ class _Compiler:
                     self.add(lambda: self.dependency(expose, dep, reverse, True), reverse)
                 continue
             self.add(lambda: self.row_rule(expose, inv, kind, earlier, fallback), fallback)
+
+    # -- dq rules of type condition -------------------------------------------------------
+
+    def conditions(self, expose: Expose) -> None:
+        """Each ``contract.dq.rules[]`` entry of type condition: a ``check`` every covered row
+        satisfies, with a share of satisfying rows that must hold, compiled like an invariant
+        check (RFC-data-rules.md 1.7). The typed dq engine does not read these entries."""
+        rules = as_list(as_dict(expose.contract.get("dq")).get("rules"))
+        for j, rule in enumerate(rules):
+            if not cond.is_condition(rule):
+                continue
+            rule_id = rule.get("id") if isinstance(rule.get("id"), str) else f"dq_rules_{j}"
+            severity = rule.get("severity") if isinstance(rule.get("severity"), str) else "error"
+            fallback = dict(
+                id=rule_id,
+                kind="condition",
+                expose=expose.expose_id,
+                path=("exposes", expose.index, "contract", "dq", "rules", j),
+                dimension=CONSISTENCY,
+                description=_describe_condition(rule),
+                severity=severity,
+                band=_condition_band(rule) or NO_VIOLATION,
+            )
+            self.add(lambda: self.condition(expose, rule, fallback), fallback)
+
+    def condition(self, expose: Expose, rule: Mapping[str, Any], fallback: Dict[str, Any]) -> Rule:
+        dialect = self.dialect_of(expose)
+        if _condition_band(rule) is None:
+            raise _Refused(
+                f"its share ({cond.operator_of(rule)!r} {cond.threshold_of(rule)!r}) has no band: "
+                "a threshold from 0 to 1 with at most 15 significant digits in the percentage of "
+                f"violating rows it allows, and one of {', '.join(cond.OPERATORS)}"
+            )
+        if "check" not in rule:
+            raise _Refused("a condition takes a check")
+        if "group" in rule:
+            return self.group_condition(expose, rule, dialect, fallback)
+        query = _RowQuery(self, expose, dialect)
+        own = query.checked(rule["when"], fs.PREDICATE) if "when" in rule else None
+        covered = query.coverage(own, [])
+        node, checked = query.checked(rule["check"], fs.PREDICATE)
+        violated = f"(NOT {query.render(node, checked, predicate=True)})"
+        return Rule(
+            status=EXECUTABLE,
+            dialect=dialect,
+            reads=query.reads(),
+            counts=query.counts(covered, violated),
+            **fallback,
+        )
+
+    def group_condition(
+        self, expose: Expose, rule: Mapping[str, Any], dialect: str, fallback: Dict[str, Any]
+    ) -> Rule:
+        raise _Refused("a group is not compiled yet")
 
     def row_rule(
         self,
@@ -1112,7 +1192,7 @@ def _canonical(text: Any) -> str:
     return fs.canonical(node) if node is not None else repr(text)
 
 
-def _describe(inv: Mapping[str, Any]) -> str:
+def _describe(inv: Mapping[str, Any], *, strip_stop: bool = False) -> str:
     if isinstance(inv.get("description"), str) and inv["description"].strip():
         text = inv["description"].strip()
     elif "check" in inv:
@@ -1136,8 +1216,33 @@ def _describe(inv: Mapping[str, Any]) -> str:
     else:
         text = "a declared invariant"
     if isinstance(inv.get("when"), str):
+        if strip_stop:
+            # a condition's written description often ends in a stop: join without doubling it
+            # (an invariant's text stays as it always was)
+            text = text.rstrip(".,;:!? \t\r\n") or text
         text += f", on rows where {_canonical(inv['when'])}"
     return text
+
+
+def _describe_condition(rule: Mapping[str, Any]) -> str:
+    """A condition's text for a report: its own description, else what its check says."""
+    text = _describe(rule, strip_stop=True)
+    group = rule.get("group")
+    by = [c for c in as_list(as_dict(group).get("by")) if isinstance(c, str)]
+    if by and not (isinstance(rule.get("description"), str) and rule["description"].strip()):
+        text += f", within each group of {', '.join(by)}"
+    return text
+
+
+def _condition_band(rule: Mapping[str, Any]) -> Optional[Band]:
+    """The band of violating percent a condition's share is, or ``None`` when it has none: a
+    threshold outside 0 to 1 or with more than 15 significant digits in the percentage it
+    allows, or an operator that is not one of the five (``!=`` has no band)."""
+    operator = cond.BAND_OPERATORS.get(cond.operator_of(rule))
+    percent = cond.violating_percent(cond.threshold_of(rule))
+    if operator is None or percent is None or cond.band_digits(percent) > 15:
+        return None
+    return Band(operator, cond.band_value(percent), "percent", vacuous=True)
 
 
 def _describe_placeholders(name: str, block: Mapping[str, Any]) -> str:
