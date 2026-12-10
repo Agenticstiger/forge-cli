@@ -2930,7 +2930,9 @@ def _absolutise_typed_paths(args: Any, kept: Dict[str, Any], previous: str) -> N
                 (
                     part
                     if not part and var in _EMPTY_ENTRY_IGNORED
-                    else _executable_dir(previous, part)
+                    else _executable_dir(
+                        previous, part, expand_home=var == _EXECUTABLE_PATH_ENV_VAR
+                    )
                 )
                 for part in os.environ[var].split(os.pathsep)
             )

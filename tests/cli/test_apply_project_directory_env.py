@@ -284,7 +284,16 @@ def test_a_leading_tilde_in_a_search_path_is_a_name_not_the_home_folder(
     folders: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     project, here = folders
-    monkeypatch.setenv(name, "~libs")
+    monkeypatch.setenv(name, "~/libs")
     with _run(project):
-        assert os.environ[name] == str(here / "~libs")
-    assert os.environ[name] == "~libs"
+        assert os.environ[name] == str(here / "~" / "libs")
+    assert os.environ[name] == "~/libs"
+
+
+def test_a_leading_tilde_in_path_is_the_home_folder(
+    folders: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, _ = folders
+    monkeypatch.setenv("PATH", os.pathsep.join(["~/bin", "/usr/bin"]))
+    with _run(project):
+        assert os.environ["PATH"].split(os.pathsep)[0] == os.path.expanduser("~/bin")
