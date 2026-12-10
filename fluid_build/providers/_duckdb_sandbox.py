@@ -857,6 +857,35 @@ def _sql_path_candidate(literal: str) -> str:
     return path
 
 
+def _refuse_object_store_url_parameters(sql: str) -> None:
+    """Refuse an object-store URL in ``sql`` that carries a query string or a fragment.
+
+    DuckDB reads ``?s3_endpoint=...`` on such a URL as a setting of that one request, so the
+    endpoint, the region and the addressing style belong in the binding or in the secret, never
+    in a URL the SQL spells. Applies whether or not an operator allow list is set.
+    """
+    if not sql:
+        return
+    from ._object_store_policy import (
+        ObjectStoreNotAllowedError,
+        is_object_store_url,
+        shown_location,
+    )
+
+    for literal in _sql_literals(sql):
+        if ("?" in literal or "#" in literal) and is_object_store_url(literal):
+            raise ObjectStoreNotAllowedError(
+                what=f"the SQL names the object-store URL {shown_location(literal)!r} with a query",
+                why="A ? or # on an object-store URL is refused in SQL.",
+                fix=(
+                    "Name the object as scheme://bucket/key. Put the endpoint, region or "
+                    "addressing style in the binding, in the credential secret or in "
+                    "AWS_ENDPOINT_URL[_S3] and AWS_REGION, not in the URL."
+                ),
+                doc=doc_url(),
+            )
+
+
 def confine_sql_paths(
     sql: str, allow: "DuckDBAllowlist", *, base: Optional[PathLike] = None
 ) -> None:
@@ -873,6 +902,7 @@ def confine_sql_paths(
     whether or not the link's target exists. The strings read are the single-quoted
     (``E'...'`` included), dollar-quoted and double-quoted literals of ``sql``.
     """
+    _refuse_object_store_url_parameters(sql)
     if not allow.dirs or not sql:
         return
     cwd = os.fspath(base) if base is not None else os.getcwd()

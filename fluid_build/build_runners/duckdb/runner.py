@@ -62,6 +62,7 @@ from fluid_build.providers._duckdb_sandbox import (
     secure_duckdb_connect,
     workspace_grant,
 )
+from fluid_build.providers._object_store_policy import check_object_store_location
 from fluid_build.providers._sql_safety import (
     build_libpq_dsn,
     build_mysql_dsn,
@@ -187,6 +188,7 @@ def _apply_destination_secret(con: Any, ctx: RunContext, dest_uri: str) -> None:
     ``PROVIDER credential_chain`` logs and continues, leaving the previous
     env-var fallback in play.
     """
+    check_object_store_location(dest_uri)  # the operator's allow list, before any credential
     scheme = dest_uri.split("://", 1)[0].lower()
     duckdb_type = _URI_SCHEME_TO_SECRET_TYPE.get(scheme)
     # Only S3. DuckDB's `gcs` secret is its S3-compatible one, so
@@ -350,6 +352,8 @@ def attach_object_store(
     :func:`create_s3_credential_chain_secret`, and only for ``s3://``, for the
     reason :func:`_apply_destination_secret` gives for GCS and Azure.
     """
+    # The operator's allow list, before an extension is loaded or a credential is made.
+    check_object_store_location(uri)
     for ext in _required_extensions("filesystem", uri):
         try:
             con.execute(f"INSTALL {ext}")
@@ -1521,6 +1525,13 @@ class DuckdbRunner:
         return ["data"]
 
     def _load_extensions(self, con: Any, ctx: RunContext) -> None:
+        # The source is as much the contract's choice as the destination, and the credential the
+        # secret below creates signs any s3:// URL: the operator's allow list covers both.
+        check_object_store_location(ctx.source.connection.uri)
+        if not ctx.source.connection.uri:
+            # ``_select_for_stream`` reads ``uri or stream``: a stream can name the object.
+            for stream in ctx.source.streams or []:
+                check_object_store_location(stream)
         dest_uri = _binding_destination_uri(ctx)
         exts = _required_extensions(ctx.source.kind, ctx.source.connection.uri)
         if dest_uri:
