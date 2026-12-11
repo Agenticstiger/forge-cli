@@ -134,22 +134,65 @@ def test_a_csv_column_declared_as_its_own_type_has_no_issue(tmp_path: Path):
     )
 
 
-def test_a_path_that_cannot_be_resolved_leaves_the_types_compared_as_typed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """A schema served from the cache is judged without reading the file; an unset
-    ``{{ env.X }}`` in the path then must not stop the comparison."""
+def _cached(metadata: dict):
+    """A schema as the validation cache hands it back: the columns and the metadata read with them."""
     from fluid_build.providers.validation_provider import (
         FieldSchema,
         ResourceSchema,
         ResourceType,
     )
 
+    return ResourceSchema(
+        ResourceType.TABLE,
+        "books.csv",
+        [FieldSchema("price", "DOUBLE")],
+        row_count=3,
+        metadata=metadata,
+    )
+
+
+def test_a_cached_schema_keeps_the_kind_of_file_it_was_read_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The cache stores a schema's metadata, so the kind of file is known without resolving the
+    path again; an unset ``{{ env.X }}`` in the path does not stop the comparison."""
     monkeypatch.delenv("LIBRARY_DATA_DIR", raising=False)
     provider = LocalValidationProvider({"base_dir": str(tmp_path)})
     spec = _spec("{{ env.LIBRARY_DATA_DIR }}/books.csv", ("price", "decimal(12,2)"))
-    cached = ResourceSchema(
-        ResourceType.TABLE, "books.csv", [FieldSchema("price", "DOUBLE")], row_count=3
+    result = provider.validate_resource(
+        spec, _cached({"format": "csv", "read_function": "read_csv_auto"})
     )
-    result = provider.validate_resource(spec, cached)
+    assert [i.severity for i in result.issues if i.category == "type_mismatch"] == ["info"]
+
+
+def test_a_schema_that_states_no_format_is_compared_as_typed(tmp_path: Path):
+    """A DuckDB table, or a schema with no metadata, is typed: a DOUBLE is not a decimal."""
+    provider = LocalValidationProvider({"base_dir": str(tmp_path)})
+    spec = _spec("books.duckdb", ("price", "decimal(12,2)"))
+    result = provider.validate_resource(spec, _cached({}))
+    assert [i.severity for i in result.issues if i.category == "type_mismatch"] == ["error"]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"format": ["csv"]},
+        {"format": {"csv": 1}},
+        {"format": 5},
+        {"format": None},
+        {"format": ""},
+        None,
+    ],
+    ids=["list", "mapping", "number", "null", "empty", "no metadata"],
+)
+def test_a_cached_schema_with_an_odd_format_is_compared_as_typed_not_crashed_on(
+    tmp_path: Path, metadata
+):
+    """A cache entry is read back from a file: whatever its ``format`` holds, the comparison
+    reads it as a file that states its types."""
+    provider = LocalValidationProvider({"base_dir": str(tmp_path)})
+    spec = _spec("books.csv", ("price", "decimal(12,2)"))
+    schema = _cached({})
+    schema.metadata = metadata
+    result = provider.validate_resource(spec, schema)
     assert [i.severity for i in result.issues if i.category == "type_mismatch"] == ["error"]

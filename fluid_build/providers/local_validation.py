@@ -42,7 +42,6 @@ from fluid_build.util.binding_paths import (
     local_provider_landing,
     resolve_binding_path,
 )
-from fluid_build.util.env_templates import EnvTemplateError
 
 LOG = logging.getLogger("fluid.providers.local_validation")
 
@@ -91,15 +90,25 @@ def _build_duckdb_table_ref(schema_name: str, table_name: str) -> str:
     return f'"{validate_ident(schema_name)}"."{validate_ident(table_name)}"'
 
 
-#: The files whose format stores no column types: DuckDB reads each column's type from its
-#: values, so a decimal comes back as DOUBLE (BIGINT when every value is a whole number).
+#: The formats that store no column types, by the ``format`` a schema read records (the file's
+#: suffix without its dot): DuckDB reads each column's type from its values, so a decimal comes
+#: back as DOUBLE (BIGINT when every value is a whole number). The value names the file kind.
 _INFERRED_FORMATS = {
-    ".csv": "csv",
-    ".tsv": "tsv",
-    ".json": "json",
-    ".jsonl": "json",
-    ".ndjson": "json",
+    "csv": "csv",
+    "tsv": "tsv",
+    "json": "json",
+    "jsonl": "json",
+    "ndjson": "json",
 }
+
+
+def _file_kind(schema: ResourceSchema) -> Optional[str]:
+    """``csv``, ``tsv`` or ``json`` when the schema was read from a file that stores no column
+    types, else ``None``. A cached schema comes back as it was written, so a ``format`` that is
+    not a name reads as none."""
+    metadata = schema.metadata if isinstance(schema.metadata, dict) else {}
+    name = metadata.get("format")
+    return _INFERRED_FORMATS.get(name) if isinstance(name, str) else None
 
 
 class LocalValidationProvider(ValidationProvider):
@@ -327,7 +336,7 @@ class LocalValidationProvider(ValidationProvider):
             schema_issues = self.compare_schemas(
                 expected_fields,
                 actual_schema.fields,
-                inferred_from=self._inferred_format(contract_spec),
+                inferred_from=_file_kind(actual_schema),
             )
             issues.extend(schema_issues)
 
@@ -377,16 +386,6 @@ class LocalValidationProvider(ValidationProvider):
             if upper == standard or upper in variants:
                 return standard
         return upper
-
-    def _inferred_format(self, contract_spec: Dict[str, Any]) -> Optional[str]:
-        """``csv``, ``tsv`` or ``json`` when the expose's file stores no column types, by its
-        suffix as :meth:`get_resource_schema` picks its reader (a cached schema is judged the
-        same way); ``None`` for a typed file or a path this run cannot resolve."""
-        try:
-            path = self._resolve_path(contract_spec)
-        except EnvTemplateError:
-            return None
-        return _INFERRED_FORMATS.get(Path(path).suffix.lower()) if path else None
 
     # ------------------------------------------------------------------
     # Helpers
