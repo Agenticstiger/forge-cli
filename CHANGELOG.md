@@ -320,6 +320,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fluid apply --provider kafka` creates a topic for. An expose with no block validates whatever it
   is called, as before the block existed, so a contract that names one topic twice or writes it as
   a template keeps passing.
+- `fluid apply RELEASE_DIR` no longer stops with an unexpected error (exit 2) when two first applies
+  in a fresh workspace make `.fluid` or `.fluid/release` at the same moment, as parallel tasks of
+  one scheduled run on a new volume do. The one that makes the folder second uses the folder the
+  other made, after the checks any folder gets: not a link, the user's own, not writable by others.
 
 ## [0.48.0] — 2026-12-11
 

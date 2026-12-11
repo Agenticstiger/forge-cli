@@ -214,16 +214,26 @@ def _require_own_folder(path: Path, what: str) -> None:
         )
 
 
+def _make_folder(path: Path, mode: int) -> None:
+    """Make ``path``, or leave what is there. Two first runs in one workspace both find the
+    folder absent, and the one that makes it second must go on with the other's folder, which
+    the caller checks as it checks any (a link, a file or another user's folder is refused)."""
+    try:
+        os.mkdir(path, mode)
+    except FileExistsError:
+        pass
+
+
 def _release_root(workspace: Path) -> Path:
     """``<workspace>/.fluid/release``, made owner-only if it is new. ``.fluid`` and ``release``
     must be the user's own folders (:func:`_require_own_folder`); never a link."""
     fluid = workspace / ".fluid"
     release = fluid / "release"
     if not os.path.lexists(fluid):
-        os.mkdir(fluid, 0o755)  # the umask only takes bits off
+        _make_folder(fluid, 0o755)  # the umask only takes bits off
     _require_own_folder(fluid, "the folder")
     if not os.path.lexists(release):
-        os.mkdir(release, 0o700)
+        _make_folder(release, 0o700)
     _require_own_folder(release, "the folder")
     return release
 

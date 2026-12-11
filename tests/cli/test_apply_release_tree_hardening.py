@@ -13,6 +13,7 @@ the next one. The member cap is the bundler's own cap.
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import shutil
@@ -134,6 +135,83 @@ def test_a_new_fluid_folder_others_cannot_write_to_is_made(one: Setup) -> None:
     one.place()
     assert (one.work / ".fluid").stat().st_mode & 0o022 == 0
     assert (one.work / ".fluid" / "release").stat().st_mode & 0o077 == 0
+
+
+def _lose_the_race_to(
+    monkeypatch: pytest.MonkeyPatch, target: Path, *, instead: Any = None
+) -> List[str]:
+    """Make ``os.mkdir`` of ``target`` fail as it does when another run made the folder between
+    the check that it is absent and the call: that run's folder is there (``instead`` makes it,
+    a plain folder by default), and this call raises ``FileExistsError``. Other folders are made
+    as usual. The list holds the folders the race was lost for."""
+    real = os.mkdir
+    lost: List[str] = []
+
+    def mkdir(path: Any, mode: int = 0o777, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == target and not lost:
+            lost.append(str(path))
+            if instead is None:
+                real(path, mode)
+            else:
+                instead(path)
+            raise FileExistsError(errno.EEXIST, "File exists", str(path))
+        real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    return lost
+
+
+@pytest.mark.parametrize("which", [".fluid", ".fluid/release"])
+def test_a_folder_another_run_made_first_is_used_not_an_error(
+    one: Setup, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """Two first applies in a fresh workspace both find no ``.fluid/release``: the one that
+    makes it second used to end with an uncaught ``FileExistsError`` (exit 2)."""
+    lost = _lose_the_race_to(monkeypatch, one.work / which)
+
+    placed = one.place()
+
+    assert lost and placed.folder.is_dir()
+    assert (one.work / ".fluid" / "release" / placed.folder.name).is_dir()
+
+
+@pytest.mark.parametrize("which", [".fluid", ".fluid/release"])
+def test_a_folder_another_run_made_first_is_still_checked(
+    one: Setup, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, which: str
+) -> None:
+    """The folder that won the race is trusted as any other: a link there is refused, and
+    nothing is written through it."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = one.work / which
+    if which == ".fluid/release":
+        (one.work / ".fluid").mkdir(mode=0o755)
+    lost = _lose_the_race_to(monkeypatch, target, instead=lambda path: os.symlink(elsewhere, path))
+
+    with pytest.raises(arc.ArchiveRefused, match="link"):
+        one.place()
+
+    assert lost and list(elsewhere.iterdir()) == []
+
+
+def test_a_folder_that_cannot_be_made_for_another_reason_is_not_hidden(
+    one: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a folder that is there is the race: a full disk or a read-only workspace still
+    says so (the caller reports it), and nothing is made believed."""
+    real = os.mkdir
+
+    def mkdir(path: Any, mode: int = 0o777, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == one.work / ".fluid":
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+
+    with pytest.raises(OSError) as raised:
+        one.place()
+
+    assert raised.value.errno == errno.ENOSPC
 
 
 @pytest.mark.parametrize("inside", ["", "project", "project/dbt", "bundle"])
