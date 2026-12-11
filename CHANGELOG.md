@@ -340,6 +340,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails on it until the column or the contract states the same precision. Under `--strict`, a type
   outside the standard list, such as `char(10)` or `number(12,2)`, still draws the non-standard type
   warning.
+- **A `uniqueness` rule over an empty table, or over a key that no row completes, now passes as "not
+  measured" where it used to fail with 0.00 %.** A check that relied on that failure to catch
+  missing data needs a `completeness` rule on the key's columns or, to count the rows of an empty
+  table, an `anomaly_detection` rule with `selector: "*"`.
 - **A contract that uses `DATE(x)` validates here and is refused by the simulator until a simulator
   release takes the 1.4.0 conformance vectors.** The simulator releases after this one re-vendor
   them.
