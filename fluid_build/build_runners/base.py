@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fluid_build._console import cprint, success
+from fluid_build._console import cprint, cprint_literal, success
 from fluid_build._console import error as console_error
 from fluid_build._contract_loader import CLIError, load_contract_with_overlay
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
@@ -735,6 +735,16 @@ def _execute_acquisition_build(
             engine,
             build.get("id"),
         )
+        return 1
+
+    # A hook the contract names must run: only the DuckDB runner starts any, so a build on another
+    # engine that names one is refused here too, for a contract that did not pass the contract
+    # checks (a plan that was written before they existed), and before its runner is loaded.
+    from fluid_build.util.pre_land_hooks import pre_land_problem
+
+    problem = pre_land_problem(build)
+    if problem is not None:
+        cprint_literal(f"   ❌ {problem}")  # names the contract wrote: no markup, controls spelled
         return 1
 
     # Resolve ``{{ env.X }}`` placeholders across the ENTIRE build + contract
