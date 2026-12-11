@@ -6,8 +6,8 @@
 Three definitions live here so that what an emitter writes into a platform policy and
 what the gateway enforces are one definition, not copies:
 
-* :class:`GrantScope`, :func:`parse_grant_scope` and :func:`read_grant_scope`: which
-  exposes a grant's ``resources`` name;
+* :class:`GrantScope`, :func:`parse_grant_scope`, :func:`grant_resources` and
+  :func:`read_grant_scope`: which exposes a grant's ``resources`` name;
 * :func:`logical_key`: a principal as written, with its type prefix spelled one way;
 * :data:`READ_VERBS`: the permissions that read;
 * :func:`identity_key` and :func:`aws_principal_key`: whether two spellings are one principal.
@@ -88,22 +88,28 @@ def parse_grant_scope(resources: Iterable[str]) -> GrantScope:
     return GrantScope(all_exposes=every, expose_ids=frozenset(ids), unevaluable=tuple(unevaluable))
 
 
-def read_grant_scope(resources: Any) -> GrantScope:
-    """The :class:`GrantScope` of a grant's ``resources`` as a contract holds it.
+def grant_resources(resources: Any) -> Tuple[str, ...]:
+    """A grant's ``resources`` as a contract holds it, as the strings to parse.
 
     For a reader that runs before the schema has vetted the contract. Absent (``None``)
-    covers every expose, a string is that one resource, and a list of strings is read by
-    :func:`parse_grant_scope`. Anything else is kept as its ``repr``, one resource no
-    shape matches: it reads as unevaluable, never as every expose, and a string is never
-    read character by character.
+    is no resource (every expose), a string is that one resource, and a list of strings
+    is kept as written. Anything else is kept as its ``repr``, one resource no shape
+    matches: it reads as unevaluable, never as every expose (``""``, ``{}`` and
+    ``false`` used to), and a string is never read character by character.
     """
     if resources is None:
-        return parse_grant_scope(())
+        return ()
     if isinstance(resources, str):
-        return parse_grant_scope((resources,))
+        return (resources,)
     if isinstance(resources, list) and all(isinstance(r, str) for r in resources):
-        return parse_grant_scope(resources)
-    return parse_grant_scope((repr(resources),))
+        return tuple(resources)
+    return (repr(resources),)
+
+
+def read_grant_scope(resources: Any) -> GrantScope:
+    """The :class:`GrantScope` of a grant's ``resources`` as a contract holds it
+    (:func:`grant_resources`, then :func:`parse_grant_scope`)."""
+    return parse_grant_scope(grant_resources(resources))
 
 
 def logical_key(raw: Any) -> str:
@@ -298,11 +304,9 @@ def _read_grantees(expose: Mapping[str, Any], contract: Mapping[str, Any]) -> Fr
         conditions = entry.get("conditions")
         if conditions is not None and not (isinstance(conditions, Mapping) and not conditions):
             continue
-        try:
-            resources = tuple(str(r) for r in (entry.get("resources") or ()))
-        except TypeError:
-            continue
-        if parse_grant_scope(resources).covers(expose_id):
+        # A scope this cannot read covers no expose, so its principal reads only the rows
+        # a filter lets through; ``""`` used to read as every expose here.
+        if read_grant_scope(entry.get("resources")).covers(expose_id):
             found.add(principal.strip())
     return frozenset(found)
 
@@ -360,6 +364,7 @@ __all__ = [
     "aws_principal_key",
     "every_row_readers",
     "identity_key",
+    "grant_resources",
     "logical_key",
     "parse_grant_scope",
     "read_grant_scope",

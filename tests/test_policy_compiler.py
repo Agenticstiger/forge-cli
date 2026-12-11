@@ -441,22 +441,30 @@ class TestGrantScope:
         assert bindings == []
         assert [w for w in warnings if "kafka/kafka_topic" in w and "'t'" in w]
 
-    def test_a_lakekeeper_table_follows_the_scope_in_both_compilers(self):
+    @pytest.mark.parametrize(
+        "resources",
+        [["$.exposes[?(@.exposeId=='b')]"], "$.exposes[?(@.exposeId=='b')]"],
+        ids=["list", "string"],
+    )
+    def test_a_lakekeeper_table_follows_the_scope_in_both_compilers(self, resources):
         """The S3 grant on the table's bucket (this compiler) and the Lakekeeper grant
         on the table (``policy/lakekeeper.py``) reach the same exposes."""
         exposes = [_lakekeeper_expose("a"), _lakekeeper_expose("b")]
-        grant = _grant(resources=["$.exposes[?(@.exposeId=='b')]"])
+        grant = _grant(resources=resources)
         bindings, _ = compile_policy(_two_tables(grant, exposes=exposes))
         assert sorted((b["provider"], b["resource_id"]) for b in bindings) == [
             ("aws", "bkt-b"),
             ("lakekeeper", "wh/curated.b"),
         ]
 
-    def test_an_unevaluable_scope_grants_a_lakekeeper_table_in_neither_compiler(self):
+    @pytest.mark.parametrize(
+        "resources", [["$.exposes[0]"], "", {}, False], ids=["index", "blank", "mapping", "false"]
+    )
+    def test_an_unevaluable_scope_grants_a_lakekeeper_table_in_neither_compiler(self, resources):
         exposes = [_lakekeeper_expose("a")]
-        grant = _grant(resources=["$.exposes[0]"])
+        grant = _grant(resources=resources)
         bindings, warnings = compile_policy(_two_tables(grant, exposes=exposes))
         assert bindings == []
-        named = [w for w in warnings if "$.exposes[0]" in w]
+        named = [w for w in warnings if "group:x@example.com" in w]
         assert len(named) == 2  # this compiler's, and Lakekeeper's own
         assert sum(w.startswith("Lakekeeper:") for w in named) == 1

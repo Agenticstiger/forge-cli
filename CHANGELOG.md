@@ -40,6 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `$.exposes[?(@.kind=='table')]`, the schema's own example. A grant scoped to an `exposeId` that
   no expose has gets a warning too. The warning that nothing applies a grant on a Kafka topic now
   appears only for a topic the grant covers.
+- A grant whose `resources` is not a list of strings no longer reads as every expose. A blank
+  string, an empty mapping, `false` or `0` used to read as every expose in the Databricks emitter,
+  the Lakekeeper compiler and the MCP gateway's rule for which principals read every row, so a
+  contract the schema refuses could grant a table on every expose or let a principal skip a row
+  filter. Such a scope now names no expose: the Databricks emitter refuses the grant, the Lakekeeper
+  compiler grants nothing, and the gateway applies the row filters. Any other number, which used to
+  raise in the Databricks emitter and the Lakekeeper compiler, now reads the same way.
+  Those three readers, `fluid policy compile` and `fluid validate` now read `resources` one way, in
+  which a scope written as one string is that one resource: the Databricks emitter used to refuse
+  it, the Lakekeeper compiler compiled no Lakekeeper grant for the contract, and the gateway read it
+  as covering nothing. A Managed Flink build still refuses any `resources` that is not a list of
+  strings.
 
 ### Upgrade notes
 
@@ -52,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`fluid policy compile` lists a grant scoped by `resources` only on the exposes it names.** A
   grant scoped by any other JSONPath compiles to nothing: name each expose by id, or drop
   `resources` to grant it on every expose.
+- **A grant whose `resources` is one string now reaches the exposes it names in the gateway, in
+  Lakekeeper and on Databricks.** `fluid validate` already refuses a `resources` that is not a list
+  of strings, so a contract that validates is unaffected; write `resources` as a list.
 
 ## [0.49.0] — 2026-12-12
 
