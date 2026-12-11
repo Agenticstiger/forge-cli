@@ -93,10 +93,63 @@ def test_rows_with_a_null_key_column_are_not_counted() -> None:
     assert second.passed is True
 
 
-def test_an_all_null_key_behaves_as_the_single_column_rule_on_all_nulls() -> None:
+def test_an_all_null_key_is_not_measured_and_reads_as_the_single_column_rule() -> None:
+    # No row has a value for every key column, so no key can repeat: the rule
+    # passes unmeasured instead of reporting 0.00 % (#1277). The composite and
+    # the single-column rule read the same way, as they do for every other row.
     (key,) = _run("(NULL,NULL),(NULL,NULL)", [_rule()])
     (single,) = _run("(NULL,NULL),(NULL,NULL)", [_rule("branch_id")])
-    assert (key.passed, key.actual) == (single.passed, single.actual) == (False, "0.0000")
+    assert (key.passed, key.actual) == (single.passed, single.actual) == (True, "not measured")
+
+
+def test_a_key_member_null_on_every_row_is_not_a_failure() -> None:
+    # The issue's shape: one column of the key is empty on every row, and no
+    # two rows share the rest of the key.
+    (result,) = _run("(1,NULL),(2,NULL),(3,NULL)", [_rule(threshold=1.0, operator=">=")])
+    assert result.passed is True
+    assert result.actual == "not measured"
+    assert (
+        "uniqueness for 'branch_id, loaned_at' (the combination) was not measured" in result.message
+    )
+    assert "no row has a value for every column of the key" in result.message
+
+
+def test_a_real_repeat_still_fails_around_null_rows() -> None:
+    rows = "(1,2),(1,2),(3,NULL)"
+    (result,) = _run(rows, [_rule(threshold=1.0, operator=">=")])
+    assert result.passed is False and result.actual == "0.5000"
+
+
+def test_an_empty_table_is_not_measured_either() -> None:
+    # No row at all: no key can repeat, the same as a key that no row completes.
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE loans AS SELECT * FROM (VALUES (1, 2)) AS t(branch_id, loaned_at) WHERE false"
+    )
+    (result,) = qe.execute_quality_checks(
+        [_rule()], '"loans"', lambda sql: con.execute(sql).fetchall(), "ansi", SCHEMA
+    )
+    assert (result.passed, result.actual) == (True, "not measured")
+
+
+@pytest.mark.parametrize("no_result", [None, []])
+def test_a_query_that_returns_no_row_is_not_read_as_not_measured(no_result: Any) -> None:
+    # A connection can hand back no result at all (Snowflake's returns None when
+    # reading the result fails). That is not the query's one row with a NULL
+    # ratio, so it fails as it did before instead of passing unmeasured.
+    result = qe._check_uniqueness(
+        "key_unique",
+        KEY,
+        "error",
+        None,
+        None,
+        None,
+        '"loans"',
+        lambda sql: no_result,
+        "ansi",
+        key=("branch_id", "loaned_at"),
+    )
+    assert (result.passed, result.actual) == (False, "0.0000")
 
 
 def test_the_share_leaves_null_rows_out_of_both_counts() -> None:
