@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A link, or a file where a folder belongs, is still refused. A leftover partial folder is no
   longer judged by asking whether its process runs with `os.kill`, which ends a process on
   Windows, so there it is left for the user to remove.
+- A `uniqueness` rule passes as "not measured" when no row has a value for every column of its
+  key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
+  data it cannot fail. A key with a complete, repeated combination still fails as before, and a
+  query that returns no row at all still fails.
 
 ## [0.48.0] — 2026-12-11
 

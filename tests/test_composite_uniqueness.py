@@ -120,6 +120,38 @@ def test_a_real_repeat_still_fails_around_null_rows() -> None:
     assert result.passed is False and result.actual == "0.5000"
 
 
+def test_an_empty_table_is_not_measured_either() -> None:
+    # No row at all: no key can repeat, the same as a key that no row completes.
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE loans AS SELECT * FROM (VALUES (1, 2)) AS t(branch_id, loaned_at) WHERE false"
+    )
+    (result,) = qe.execute_quality_checks(
+        [_rule()], '"loans"', lambda sql: con.execute(sql).fetchall(), "ansi", SCHEMA
+    )
+    assert (result.passed, result.actual) == (True, "not measured")
+
+
+@pytest.mark.parametrize("no_result", [None, []])
+def test_a_query_that_returns_no_row_is_not_read_as_not_measured(no_result: Any) -> None:
+    # A connection can hand back no result at all (Snowflake's returns None when
+    # reading the result fails). That is not the query's one row with a NULL
+    # ratio, so it fails as it did before instead of passing unmeasured.
+    result = qe._check_uniqueness(
+        "key_unique",
+        KEY,
+        "error",
+        None,
+        None,
+        None,
+        '"loans"',
+        lambda sql: no_result,
+        "ansi",
+        key=("branch_id", "loaned_at"),
+    )
+    assert (result.passed, result.actual) == (False, "0.0000")
+
+
 def test_the_share_leaves_null_rows_out_of_both_counts() -> None:
     rows = "(1,2),(1,2),(3,4),(5,NULL),(5,NULL)"
     (result,) = _run(rows, [_rule()])

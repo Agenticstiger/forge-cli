@@ -1299,12 +1299,16 @@ def _check_uniqueness(
     sql = _uniqueness_sql(table_ref, key if len(key) > 1 else selector, dialect)
     rows = execute_fn(sql)
     measured = bool(rows) and rows[0][0] is not None
+    # Only the query's one row with a NULL ratio means "nothing to measure". No
+    # row at all (a connection that read no result) is not that answer, and it
+    # fails as it did before.
+    unmeasured = bool(rows) and rows[0][0] is None
     ratio = rows[0][0] if measured else 0.0
     passed = _compare(ratio, threshold, operator) if threshold is not None else ratio == 1.0
     composite = len(key) > 1
     label = f"'{', '.join(key)}' (the combination)" if composite else f"'{selector}'"
     expected = f"{operator} {threshold}" if threshold is not None else "1.0"
-    if not measured:
+    if unmeasured:
         # The ratio is NULL only when its denominator is 0: no row has a value
         # for every column of the key, so no key can repeat (a NULL member
         # leaves both counts, as Soda and datacontract-cli do). Reading that as
@@ -1316,7 +1320,7 @@ def _check_uniqueness(
             passed=True,
             severity=severity,
             message=(
-                f"{description or rule_id}: uniqueness for {label} was not measured — "
+                f"{description or rule_id}: uniqueness for {label} was not measured: "
                 + (
                     "no row has a value for every column of the key, so no key can repeat"
                     if composite
