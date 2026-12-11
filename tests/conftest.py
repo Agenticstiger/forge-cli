@@ -214,6 +214,44 @@ def _stop_leaked_monitoring_threads():
             pass
 
 
+@pytest.fixture
+def no_ambient_aws_identity(monkeypatch, tmp_path_factory):
+    """No AWS identity from this machine: no keys, no profile, no config file, no metadata call.
+
+    forge resolves the AWS chain itself (``providers/_s3_credentials.py``), so a test that builds
+    an S3 secret would otherwise sign with whatever the host's profile or credential process
+    gives, and print it in an assertion. A test that wants an identity sets one after this.
+    """
+    for var in (
+        "AWS_PROFILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_SECURITY_TOKEN",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "AWS_ROLE_ARN",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        "AWS_DATA_PATH",
+        "AWS_CSM_ENABLED",
+        "AWS_CSM_HOST",
+        "AWS_CREDENTIAL_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    nowhere = tmp_path_factory.mktemp("no-aws")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(nowhere / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(nowhere / "credentials"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    # The token directories the resolver's lookup memory stamps: not the machine's own.
+    monkeypatch.setattr(
+        "fluid_build.providers._s3_credentials._WATCHED_DIRECTORIES",
+        (str(nowhere / "sso-cache"), str(nowhere / "cli-cache")),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_keyring():
     """Swap the OS keyring for a fresh in-memory backend in EVERY test.

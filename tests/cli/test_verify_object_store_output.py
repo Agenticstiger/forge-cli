@@ -27,6 +27,9 @@ from fluid_build.cli import verify as verify_cmd
 importlib.import_module("fluid_build.build_runners.duckdb.runner")
 importlib.import_module("fluid_build.providers.local.local")
 
+pytestmark = pytest.mark.usefixtures("no_ambient_aws_identity")
+
+
 duckdb = pytest.importorskip("duckdb")
 
 # A glob in an S3 location is refused on DuckDB 1.5.x (it reads it literally there).

@@ -993,6 +993,7 @@ jobs:
             tests/build_runners/test_duckdb_partitioned_landing.py \
             tests/build_runners/test_consumes_resolution.py \
             tests/build_runners/test_s3_listing.py \
+            tests/build_runners/test_s3_credentials_in_forge.py \
             tests/build_runners/test_duckdb_runner_mysql_attach.py \
             tests/test_e2e_local.py \
             tests/test_e2e_local_apply.py \

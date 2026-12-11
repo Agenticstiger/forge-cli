@@ -251,7 +251,6 @@ from ._sql_safety import (
     quote_ansi_string_literal,
     show_opens_a_query,
     validate_ident,
-    without_inert_text,
 )
 
 _log = logging.getLogger(__name__)
@@ -989,7 +988,6 @@ def confine_sql_paths(
     """
     # A glob in an S3 URL is only a problem when the SQL may read a remote prefix: with none
     # granted, DuckDB refuses any object-store read, and a pattern in a string stays text.
-    _refuse_format_characters(sql)
     _refuse_object_store_url_parameters(sql, globs=bool(allow.remote_prefixes))
     if not allow.dirs or not sql:
         return
@@ -1168,7 +1166,8 @@ def _raw_tokens(sql: str) -> List[Tuple[str, str]]:
         if name == "comment":
             continue
         end = found[index + 1][0] if index + 1 < len(found) else len(data)
-        out.append((name, data[offset:end].decode("utf-8", errors="replace").strip()))
+        text = data[offset:end].decode("utf-8", errors="replace").strip()
+        out.append((name, text))
     return out
 
 
@@ -1242,26 +1241,6 @@ def _names_show(raw: List[Tuple[str, str]]) -> bool:
     return show_opens_a_query(tokens)
 
 
-def _refuse_format_characters(sql: str) -> None:
-    """Refuse ``sql`` that holds an invisible Unicode format character (category ``Cf``, such as
-    U+200B, U+2060 or U+FEFF) outside a string, a quoted name or a comment.
-
-    DuckDB reads those as white space but keeps them at the start of the token after, so a word
-    read from the tokens ("current_setting", "show") no longer matches the name it spells. A name
-    cannot be told from the text, so the statement is refused before any token is read. A format
-    character inside a string, a quoted name or a comment changes nothing and is left alone.
-    """
-    if any(unicodedata.category(ch) == "Cf" for ch in without_inert_text(sql)):
-        raise _sandbox_error(
-            what="The SQL holds an invisible Unicode format character outside a string",
-            why=(
-                "DuckDB reads it as white space but keeps it in the next token, so the checks "
-                "on the names a statement uses cannot read them."
-            ),
-            fix="Remove the character (zero-width space, joiner, byte order mark) from the SQL.",
-        )
-
-
 def _is_called(words: List[Tuple[str, str]], index: int) -> bool:
     """Whether the name at ``index`` is followed by ``(`` and is not the name of a thing being
     made or filled (:data:`_NAMES_A_THING`)."""
@@ -1330,6 +1309,10 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
         statements = con.extract_statements(sql)
     except Exception:  # noqa: BLE001 - the run raises DuckDB's own parser error for it
         return
+    texts: List[str] = []
+    unread = False
+    # The part of the parser that is idle without such a character reads every text as it is.
+    space_like = any(_is_space_like(ch) for ch in sql)
     for statement in statements:
         try:
             kind = statement.type.name
@@ -1340,9 +1323,14 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             continue  # DuckDB 1.5 brackets what a PIVOT is rewritten to; the text has none
         if kind not in _ALLOWED_STATEMENT_KINDS:
             raise _statement_refusal(kind)
+        readable = text is not None and bool(text.strip())
+        if readable:
+            texts.append(text or "")
+        else:
+            unread = True
         if kind in ("CREATE", "DROP", "MULTI") and (
-            _names_a_secret(text)
-            if text is not None and text.strip()
+            _names_a_secret(text or "")
+            if readable
             else _names_a_secret(sql, anywhere=True)  # no text to read: look at all of the input
         ):
             raise _sandbox_error(
@@ -1357,7 +1345,35 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
             )
         if kind == "MULTI" and not _multi_may_run(text or ""):
             raise _statement_refusal("MULTI")
-    if _calls_a_refused_function(sql):
+    if unread:
+        # A statement this DuckDB gives no text for (what a PIVOT without an IN list is rewritten
+        # to, on 1.5.x): the raw input is all there is to read, and a white-space-like character
+        # outside a string, a quoted name and a comment would join a word to the name after it.
+        # One inside them changes no token, so the raw read stays sound.
+        if _space_like_outside_inert_text(sql):
+            raise _sandbox_error(
+                what="The SQL holds a Unicode space or format character outside a string",
+                why=(
+                    "DuckDB reads it as white space but keeps it in the next token, and the text "
+                    "of this statement is not available to read by."
+                ),
+                fix=(
+                    "Replace the character with an ordinary space, or remove it; inside a "
+                    "string, a quoted name or a comment it is fine."
+                ),
+            )
+        texts.append(sql)
+    elif space_like:
+        # Every statement has its text: each must read back as itself. (When one has none, the
+        # texts of the others are SQL that DuckDB generated for a rewrite on 1.5.x, not the
+        # input, and not a fixed point; the engine parses the whole input once there, and the
+        # raw input is read.)
+        for text in texts:
+            _refuse_unstable_text(con, text)
+    # What the parser read of each statement: a Unicode space or an invisible format character
+    # outside a string or a quoted name is already a plain space there, so a name it joined to
+    # the word before reads as the name it is.
+    if any(_calls_a_refused_function(text) for text in texts):
         raise _sandbox_error(
             what=(
                 "The SQL calls a function that runs text as SQL, changes logging, lists secrets "
@@ -1369,6 +1385,74 @@ def _refuse_file_writing_statements(con: Any, sql: str) -> None:
                 "duckdb_secrets(), current_setting() and the like."
             ),
         )
+
+
+def _refuse_unstable_text(con: Any, text: str) -> None:
+    """Refuse a statement whose text the parser reads differently the second time.
+
+    DuckDB 2.x runs a statement by parsing its text again, and a relation reads it again later;
+    the part of the parser that turns a Unicode space or a format character into a plain space
+    starts fresh each time, with its own idea of where a string or a comment ends. A text that
+    reads back as itself reads back as itself every time, so what the checks read is what runs. A
+    text that does not (a quote inside a block comment, an E string with an escaped quote, then
+    an invisible character in the next statement) could run as a different statement from the
+    one that was checked.
+    """
+    try:
+        again = con.extract_statements(text)
+    except Exception:  # noqa: BLE001 - a text DuckDB cannot read again is not one to trust
+        again = []
+    back = _statement_text(again[0]) if len(again) == 1 else None
+    if back is None or back.strip() != text.strip():
+        raise _sandbox_error(
+            what=(
+                "The SQL holds a Unicode space or format character that DuckDB reads "
+                "differently the second time"
+            ),
+            why=(
+                "The text of a statement changes when DuckDB reads it again, so the names it "
+                "calls cannot be checked."
+            ),
+            fix="Remove the character, or write it inside a quoted string.",
+        )
+
+
+def _space_like_outside_inert_text(sql: str) -> bool:
+    """Whether ``sql`` holds a character of :func:`_is_space_like` outside every string constant,
+    quoted name and comment, as DuckDB's own tokens say (a token's text runs from its offset to
+    the next token's). Text that does not tokenize counts as holding one if it holds any."""
+    import duckdb
+
+    if not any(_is_space_like(ch) for ch in sql):
+        return False
+    try:
+        found = duckdb.tokenize(sql)
+    except Exception:  # noqa: BLE001 - text that cannot be read is judged as a whole
+        return True
+    data = sql.encode("utf-8")
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        end = found[index + 1][0] if index + 1 < len(found) else len(data)
+        text = data[offset:end].decode("utf-8", errors="replace")
+        if name in ("comment", "string_const") or text.lstrip()[:1] in ('"', "`"):
+            continue
+        # DuckDB 1.5 has no comment tokens: a comment is part of the span of the token before it.
+        # No operator or word contains a comment mark (the tokenizer ends it there), so what
+        # follows the first one in a span is comment text and white space.
+        cut = re.search(r"--|/\*", text)
+        if cut:
+            text = text[: cut.start()]
+        if any(_is_space_like(ch) for ch in text):
+            return True
+    return False
+
+
+def _is_space_like(ch: str) -> bool:
+    """A non-ASCII character that may be read as white space by DuckDB's tokenizer or that is
+    invisible: a Unicode space separator, or a format character (zero-width space, word joiner,
+    byte order mark and the other invisible ones). A superset of what DuckDB strips, so the
+    refusals that use it fail closed."""
+    return ord(ch) >= 128 and unicodedata.category(ch) in ("Zs", "Cf")
 
 
 def confine_connection_sql(con: Any, sql: str) -> None:
@@ -1383,7 +1467,6 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     except TypeError:
         return
     if allow is not None:
-        _refuse_format_characters(sql)
         # The directory of a single granted file is looked at now, not when the connection
         # opened: only the contract's SQL names paths of its own.
         _refuse_outward_links(allow, files=True)
@@ -2864,6 +2947,28 @@ def _clear_environment_credentials(
     _hold_proxy_in_a_secret(con, duckdb, loaded)
 
 
+def _aws_extension_refused() -> DuckDBSandboxError:
+    return _sandbox_error(
+        what="the DuckDB aws extension is loaded on a connection that runs contract SQL",
+        why=(
+            "The extension adds a table function that fills the S3 key settings from the AWS "
+            "chain, and a statement could then read them back. forge resolves S3 credentials "
+            "itself and holds them in a secret (providers/_s3_credentials.py), which needs "
+            "httpfs alone."
+        ),
+        fix="Load httpfs only, and make the credentials with create_s3_secret.",
+    )
+
+
+def _refuse_the_aws_extension(con: Any) -> None:
+    """Refuse a connection that has the ``aws`` extension loaded once its set-up has run."""
+    rows = con.execute(
+        "SELECT 1 FROM duckdb_extensions() WHERE loaded AND extension_name = 'aws'"
+    ).fetchall()
+    if rows:
+        raise _aws_extension_refused()
+
+
 def _confine_connection(
     con: Any,
     duckdb: Any,
@@ -2893,6 +2998,8 @@ def _confine_connection(
     con.execute("SET allow_community_extensions = false")
     for ext in extensions:
         name = validate_ident(str(ext))
+        if name.lower() == "aws":
+            raise _aws_extension_refused()
         try:
             con.execute(f"LOAD {name}")
         except duckdb.Error:
@@ -2900,6 +3007,7 @@ def _confine_connection(
             con.execute(f"LOAD {name}")
     if before_lock is not None:
         before_lock(con)
+    _refuse_the_aws_extension(con)
     # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
     # it is not installed, install) the extension on a connection that never reads a URL.
     loaded = frozenset(

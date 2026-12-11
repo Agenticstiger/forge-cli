@@ -351,6 +351,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A container or pod task of `fluid generate schedule` receives only the variable names passed with
   `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
   task.
+- Contract SQL for the local engine that holds a Unicode space or an invisible format character
+  (a no-break space, a zero-width space, a byte order mark) used as white space is refused when
+  DuckDB reads the statement differently the second time (a quote in a block comment, or an E
+  string with an escaped quote, before it), and, on DuckDB 1.5, in a PIVOT without an IN list.
+  In a string, a quoted name or a comment these characters are fine.
 - SQL in a build, and the MCP output port's free-form query and its driver guard, can no longer
   read the settings of a DuckDB connection (`current_setting`, `duckdb_settings()`, `pg_settings`,
   `SHOW`, `load_aws_credentials()`). The object store keys and the proxy a connection takes from
@@ -392,6 +397,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   containers or pods, both need the same persisted `FLUID_USER_HOME`, or the check never holds
   (the generated GitHub, GitLab and Tekton pipelines run their stages in one job and are not
   affected).
+- forge resolves S3 credentials and holds them in a DuckDB secret. A connection that reads or lands
+  an S3 object loads the `httpfs` extension alone, and the `aws` extension is not loaded on any
+  connection that runs contract SQL: a set-up that loads it is refused. The keys come from
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), else from botocore's
+  chain (a profile, SSO, `credential_process`, web identity, container and instance credentials),
+  and go into a `TYPE s3` secret before the configuration is locked, scoped to the bucket where
+  the build names one. The
+  region is the binding's `location.region`, else `AWS_REGION`, `AWS_DEFAULT_REGION` or, with no
+  keys in the environment, the profile's. With no credentials found the secret is made without
+  keys and a read goes out unsigned; `AWS_ENDPOINT_URL[_S3]` is applied as before. A key
+  without its secret in the environment is skipped and the profile is read. botocore's own log
+  lines are held back while it resolves, and the resolved secret and token are masked in later
+  log lines. A project `.env` can no longer set `AWS_DATA_PATH`, `AWS_CSM_ENABLED`, `AWS_CSM_HOST`,
+  `AWS_CSM_PORT`, `AWS_CSM_CLIENT_ID`, `AWS_CREDENTIAL_FILE` or `AWS_LOGIN_CACHE_DIRECTORY`:
+  botocore reads its endpoint rules, its monitoring host and its credential stand-ins from them. `botocore` joins the `local` extra (the
+  `aws` extra had it) and is imported only when a secret is made, so `fluid --help` does not load
+  it. **Upgrade note:** the credentials are resolved once, when the connection opens, so a build
+  that runs past the lifetime of a session token reads with an expired one and fails as it does
+  with a token set by hand; there is no refresh and no flag for one. A host that gets its
+  credentials from a profile or a role needs botocore: `pip install 'data-product-forge[local]'`
+  or `[aws]`. The secret names its endpoint (`s3.amazonaws.com` with TLS) unless
+  `AWS_ENDPOINT_URL[_S3]` says otherwise, so `DUCKDB_S3_ENDPOINT` and `DUCKDB_S3_USE_SSL` no
+  longer move it, and a project `.env` cannot set any `DUCKDB_S3_*` name. A source that names an
+  `s3://` object and carries no `connection.s3` block is signed with the same secret, scoped to
+  its bucket, unless the build writes to S3: the destination's secret, with the binding's region,
+  then signs the source's reads as before. `AWS_PROFILE` names the profile; with only
+  `AWS_DEFAULT_PROFILE` set (DuckDB's own chain ignored it) that one names it, so such a host now
+  signs as that profile.
 - A semantic version in a 0.7.7 contract is at most 256 characters (`$defs/semver` gets
   `maxLength: 256`, the bound the npm semver package uses). **Upgrade note:** this narrows the 0.7.7
   preview; a version longer than that, which no tool produces, is now refused where it was accepted.

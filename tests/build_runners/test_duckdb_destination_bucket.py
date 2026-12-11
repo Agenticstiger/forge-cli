@@ -26,6 +26,8 @@ import pytest
 from fluid_build.build_runners.duckdb.runner import _resolve_destination_path
 from fluid_build.providers.aws.util.warehouse import get_iceberg_warehouse
 
+pytestmark = pytest.mark.usefixtures("no_ambient_aws_identity")
+
 
 class _Connection:
     def __init__(self):
@@ -262,7 +264,7 @@ def test_region_is_quoted_not_interpolated(tmp_path):
     )
     assert len(con.statements) == 1
     assert "REGION 'eu-west-1'" in con.statements[0]
-    assert "PROVIDER credential_chain" in con.statements[0]
+    assert "TYPE s3" in con.statements[0] and "PROVIDER" not in con.statements[0]
 
 
 def test_a_region_carrying_sql_cannot_break_out_of_the_literal(tmp_path):

@@ -26,7 +26,7 @@ from fluid_build.providers.local.local import _is_s3_uri
 from fluid_build.util.location_scheme import has_scheme, lower_scheme, url_scheme
 from tests.build_runners.test_duckdb_destination_bucket import _Ctx
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_ambient_aws_identity")]
 
 SPELLINGS = ["s3://garden/out/members.csv", "S3://garden/out/members.csv", "s3://garden/OUT/m.csv"]
 
@@ -71,7 +71,7 @@ class TestEveryClassifierAgrees:
         self, uri: str
     ) -> None:
         assert _is_remote_uri(uri) is True
-        assert _required_extensions("filesystem", uri) == ["httpfs", "aws"]
+        assert _required_extensions("filesystem", uri) == ["httpfs"]
 
     @pytest.mark.parametrize("uri", SPELLINGS)
     def test_the_sandbox_reads_a_remote_location_and_grants_its_prefix_lower_case(

@@ -23,7 +23,7 @@ from fluid_build.providers._object_store_policy import (
     check_object_store_location,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_ambient_aws_identity")]
 
 
 class _Recorder:

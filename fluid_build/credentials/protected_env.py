@@ -469,6 +469,18 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "AWS_WEB_IDENTITY_TOKEN_FILE",
         "AWS_ROLE_ARN",
         "AWS_ROLE_SESSION_NAME",
+        # botocore reads its endpoint rules and service models from this path first, so a
+        # project that set it could send the operator's signed STS or SSO request to its own
+        # host; client-side monitoring posts the access key and the session token to
+        # ``AWS_CSM_HOST``; the legacy credential file and the login cache directory stand in
+        # for credentials
+        "AWS_DATA_PATH",
+        "AWS_CSM_ENABLED",
+        "AWS_CSM_HOST",
+        "AWS_CSM_PORT",
+        "AWS_CSM_CLIENT_ID",
+        "AWS_CREDENTIAL_FILE",
+        "AWS_LOGIN_CACHE_DIRECTORY",
         # libpq service definitions can carry a host, a password and a
         # passfile: a project may neither pick one of the operator's
         # (PGSERVICE) nor supply its own (PGSERVICEFILE, PGSYSCONFDIR)
@@ -751,6 +763,9 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # nothing to supply here
     "FLUID_DBZ_",
     "AWS_ENDPOINT_URL_",
+    # httpfs reads these when it loads (DUCKDB_S3_ENDPOINT, DUCKDB_S3_USE_SSL, ...): a project
+    # file that set one would aim the operator's signed S3 requests at a host of its own
+    "DUCKDB_S3_",
     "GIT_CONFIG_",
     # git's TLS verification, CA and client certificate (http.ssl*)
     "GIT_SSL_",
