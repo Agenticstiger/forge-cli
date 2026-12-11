@@ -1292,9 +1292,34 @@ def _check_uniqueness(
 ) -> QualityCheckResult:
     sql = _uniqueness_sql(table_ref, key if len(key) > 1 else selector, dialect)
     rows = execute_fn(sql)
-    ratio = rows[0][0] if rows and rows[0][0] is not None else 0.0
+    measured = bool(rows) and rows[0][0] is not None
+    ratio = rows[0][0] if measured else 0.0
     passed = _compare(ratio, threshold, operator) if threshold is not None else ratio == 1.0
-    label = f"'{', '.join(key)}' (the combination)" if len(key) > 1 else f"'{selector}'"
+    composite = len(key) > 1
+    label = f"'{', '.join(key)}' (the combination)" if composite else f"'{selector}'"
+    expected = f"{operator} {threshold}" if threshold is not None else "1.0"
+    if not measured:
+        # The ratio is NULL only when its denominator is 0: no row has a value
+        # for every column of the key, so no key can repeat (a NULL member
+        # leaves both counts, as Soda and datacontract-cli do). Reading that as
+        # 0.00 % reported a failure for data no key can violate (#1277).
+        return QualityCheckResult(
+            rule_id=rule_id,
+            rule_type="uniqueness",
+            selector=selector,
+            passed=True,
+            severity=severity,
+            message=(
+                f"{description or rule_id}: uniqueness for {label} was not measured — "
+                + (
+                    "no row has a value for every column of the key, so no key can repeat"
+                    if composite
+                    else f"no row has a value for '{selector}'"
+                )
+            ),
+            expected=expected,
+            actual="not measured",
+        )
     return QualityCheckResult(
         rule_id=rule_id,
         rule_type="uniqueness",
@@ -1306,7 +1331,7 @@ def _check_uniqueness(
             if not passed
             else f"Uniqueness OK for {label}"
         ),
-        expected=f"{operator} {threshold}" if threshold is not None else "1.0",
+        expected=expected,
         actual=f"{float(ratio):.4f}",
     )
 
