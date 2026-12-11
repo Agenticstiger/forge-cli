@@ -30,6 +30,8 @@ def check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> Lis
         CLIError: ``plan_schema_registry_failed`` naming each column.
     """
     verdicts = _verdicts(contract, args, logger)
+    if not verdicts:
+        return []  # a contract this check does not apply to loads nothing of it
     from fluid_build.schema_registry.offline_compat import errors_of
 
     errors = errors_of(verdicts)
@@ -57,8 +59,7 @@ def check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> Lis
 
 
 def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> List[Any]:
-    from fluid_build.iac import get_iac_plugin, resolve_engine, runner
-    from fluid_build.schema_registry.offline_compat import check_plan, plan_against_state
+    from fluid_build.iac import get_iac_plugin, resolve_engine
 
     from .generate_iac import _resolve_provider
 
@@ -75,7 +76,11 @@ def _verdicts(contract: Mapping[str, Any], args: Any, logger: logging.Logger) ->
         or resolve_engine(None, provider) != "opentofu"
     ):
         return []
-    # Only for a contract the check applies to: a local contract never loads the OpenTofu engine.
+    # Only for a contract the check applies to: a local contract never loads the OpenTofu engine
+    # or the registry rules.
+    from fluid_build.iac import runner
+    from fluid_build.schema_registry.offline_compat import check_plan, plan_against_state
+
     from ._apply_opentofu_engine import _tofu_env, resolve_state_target
     from .plan import _PLAN_EMIT_PURPOSE
 

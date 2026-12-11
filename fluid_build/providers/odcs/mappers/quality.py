@@ -64,8 +64,8 @@ import re
 from collections.abc import Mapping, MutableMapping
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fluid_build.data_rules._condition import is_condition
 from fluid_build.util.column_type import read_enum_list, write_enum_list
+from fluid_build.util.dq_rule_kind import is_condition
 
 from .base import (
     ExportCtx,

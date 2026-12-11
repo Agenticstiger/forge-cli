@@ -25,9 +25,10 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql._types import NUMBER
+from fluid_build.util.dq_rule_kind import CONDITION, is_condition  # noqa: F401  (re-exported)
 
 #: The ``type`` of a dq rule that carries a condition.
-TYPE = "condition"
+TYPE = CONDITION
 #: The share operators of a condition. ``!=`` is not one: no band says "differs from".
 OPERATORS = (">=", ">", "<=", "<", "==")
 #: The ODCS operator of the band of violating percent each share operator makes: a satisfied
@@ -57,14 +58,6 @@ RULE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,127}\Z")
 #: The ``orderBy`` kinds: an order the engines agree on (a string's depends on its collation, and
 #: a floating-point number's on where the engine puts NaN, so neither is accepted).
 ORDER_KINDS = frozenset({NUMBER, "date", "timestamp", "timestamptz"})
-
-
-def is_condition(rule: Any) -> bool:
-    """Whether ``rule`` is a ``contract.dq.rules[]`` entry of type condition."""
-    if not isinstance(rule, Mapping):
-        return False
-    kind = rule.get("type")
-    return isinstance(kind, str) and kind.strip().lower() == TYPE
 
 
 def shown(value: Any) -> str:

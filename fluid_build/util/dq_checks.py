@@ -65,8 +65,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from fluid_build.data_rules._condition import is_condition
 from fluid_build.util.column_reference import split_reference
+from fluid_build.util.dq_rule_kind import is_condition
 
 #: ``dqRule.severity`` -> the level its checks run at.
 SEVERITIES: Dict[str, str] = {"critical": "error", "error": "error", "warn": "warn", "info": "warn"}

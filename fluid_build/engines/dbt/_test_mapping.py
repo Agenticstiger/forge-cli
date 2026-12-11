@@ -65,11 +65,12 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
-# Key recognition lives in ``util.contract`` so ``fluid diff`` judges a key the way this
-# engine builds one without importing every engine; re-exported for ``_tm.*`` callers.
-from ...data_rules._condition import is_condition
 from ...util.column_type import read_enum_list
 from ...util.contract import column_is_key, is_truthy  # noqa: F401
+
+# Key recognition lives in ``util.contract`` so ``fluid diff`` judges a key the way this
+# engine builds one without importing every engine; re-exported for ``_tm.*`` callers.
+from ...util.dq_rule_kind import is_condition
 
 # ── Package prefixes / canonical test names ───────────────────────────────
 # The single numeric range/between dialect (see module docstring).
