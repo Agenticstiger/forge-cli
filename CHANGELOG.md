@@ -7,677 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- `fluid test` runs every `contract.quality[]` expression. It used to validate the block and never
-  run it, so a rule that every row fails read as passed and was missing from `checks[]`. Each entry
-  is now one rule, counted in `checks[]`, the JUnit file and the data-quality total, and a row fails
-  when `(<expression>) IS NOT TRUE`, so a NULL fails. The expression must be one condition over the
-  expose's own columns that calls only built-in functions: no aggregate, window, subquery, comment,
-  qualified name, or user, system or remote function. It is parsed in the engine's dialect, and the
-  SQL that runs is printed from the parsed tree. Local DuckDB runs it in the existing sandbox with a
-  memory limit and a 60 second stop; BigQuery runs it with a 100 GiB byte cap and a 120 second job
-  timeout; Databricks with a 120 second statement timeout. A rule that cannot run (refused, an
-  engine error, Snowflake while it is on hold, any platform with no live check) is a failed check at
-  its own severity with `actual: "not executed"`, never a pass.
-  **Upgrade note:** a product whose `quality[]` rules fail, or cannot run, now turns `fluid test` red
-  (exit 1 at `error` severity) where it read green. Rewrite a rule that uses a function outside the
-  built-in list, or one written for another engine's dialect, or lower its severity.
-- `fluid test` judges `contract.invariants[]` and the column rules written beside them (identifier
-  formats, shared columns and attributes). Each is one check, reported by its id with the rows it
-  covers and the rows that violate it. On local DuckDB every expose that is a file gets one view; on
-  BigQuery and Databricks each expose is the table its binding names. Snowflake, AWS and any
-  platform with no live check list every rule by id as not executed at its severity, and a rule
-  declared with no band is never counted as passed.
-  **Upgrade note:** a violated invariant now fails `fluid test` at its severity.
-- On AWS, `fluid test` lists every data-quality rule (`dq.rules[]`, `quality[]` and invariants) one
-  by one as not executed at its own severity. It used to print one info line for all of them.
-  **Upgrade note:** an AWS product with error-severity rules now fails `fluid test` until the rules
-  are checked elsewhere or their severity is lowered.
-- A rule's error never prints the engine's own text. A warehouse error quotes the value it choked
-  on, so a data value could reach the report, the JUnit file and the log. The message now names the
-  rule, the engine and the error's class, with a hint made from the rule (the functions and columns
-  it uses). The same holds for the provider-level failure line and the Databricks reference lookup.
-- A column's `labels.references` can name the expose: `<product id>.<expose id>.<column>`. A topic
-  or a warehouse table added beside a table no longer switches off every consumer's reference check:
-  without an expose named, only the exposes a local check can open (judged on the binding alone) are
-  candidates. Two it can open, or none, are refused with every candidate named and the three-part
-  form as the fix, and a head that two products could own is refused instead of guessed.
-  `fluid validate` warns (`contract_reference_unresolved`) about a reference `fluid test` cannot
-  resolve in the workspace, and stays quiet without a workspace.
-  **Upgrade note:** a reference that read "not executed" only because of a stream face now runs.
-  Unity Catalog foreign keys still find the parent by the product's id, so the three-part form is
-  not read there.
-- A `quality[]` expression that uses `~`, `!~` or `SIMILAR TO` is refused: the engines read those
-  as a full or a partial match and the printed SQL could not keep the author's meaning. On
-  Databricks an expression holding `${...}` is refused too (the warehouse replaces it before
-  parsing), and every column name is printed quoted, so a column called `user` is never read as a
-  function. Invariants on local DuckDB read only files inside the contract's directory or its
-  workspace; a file outside has no view and its rules read "not executed". Casts name only plain
-  types (whole-number sizes), units come from a closed list, an interval is a number with a unit,
-  and DuckDB's positional `#n` column is refused.
-  **Upgrade note:** an expression that used `~` or `SIMILAR TO` (write `regexp_matches(...)`,
-  `REGEXP_CONTAINS(...)` or `RLIKE`), a cast to a quoted or unusual type, or a file outside the
-  contract's directory now reads "not executed" at its severity until it is rewritten.
-- `data_rules.judge_rules` takes two opt-in keywords, `table_of` (maps an expose to a table reference
-  the caller has already quoted) and `skip_on_error` (an engine error on one rule skips it and the
-  next rule runs). Without them it behaves as before. Two skip codes appear only when a caller opts
-  in: `no-table` (with `table_of`, a rule reads an expose it does not list) and `engine-error` (with
-  `skip_on_error`; the entry's `error` holds the exception's class name, never its text).
-  A connection with neither `cursor()` nor both `execute()` and `fetchall()` now raises a `TypeError`
-  naming what it lacks before any query runs, where it failed midway with an `AttributeError`.
-- `fluid schedule-sync` to a `file://` destination (or a bare path) creates the destination folder
-  first, parents included, so the same command works with GNU rsync, which creates only the last
-  component, and with macOS's openrsync. Nothing is created under `--dry-run` or `--check-only`;
-  a destination that exists and is not a folder exits 2 before anything runs.
-- A failed push now says why. Each failed subprocess prints its exit code and the last 8 lines of its
-  output (at most 1,200 characters, control characters replaced) for every scheduler, and the closing
-  line names the exit code instead of pointing at logs that held nothing. Output is masked at capture,
-  so the console and `--report` never hold a token, a URL password or a bearer header; a git head in
-  `stdout_tail` is untouched.
-- An `ssh://` destination whose folder is missing is retried once with `--mkpath`, only when rsync
-  exits 3, 11 or 12 with a `mkdir ... No such file or directory` line for the destination and the local
-  rsync is GNU 3.2.3 or later. `--mkpath` is never passed up front, because a host with an older rsync
-  rejects it. Otherwise the output names the fix (create the folder on the host, or use rsync 3.2.3 or
-  later on both ends). The report marks a retried result with `retried_with_mkpath`; a failed result
-  may carry a `hint`.
-- **`fluid verify --strict` passes a masked file whose landing left a run record for it.** A
-  `scale`, `shift` or `permute` rule leaves no shape in the data, so the gate failed every expose
-  that carried one and a project had to fall back to `--warn-only` (which also relaxes drift and
-  freshness). The DuckDB runner now records the SHA-256 and size of each local file it landed
-  under such a rule in the run record (`facets.landed.files`), and `verify` counts a rule as applied
-  when a run that succeeded and replaced the file (`full_refresh`) lists the file with its current
-  digest and size, names the expose, and lists the rule's column with its strategy. The record is
-  evidence that the rule ran on that file, not proof against someone who can write both. A missing
-  record, a file changed after landing, an unmasked copy, an append run's record, and a table that
-  is not a local file (an object store, BigQuery, Athena) still fail `--strict`. Drift, freshness
-  and the nothing-verified failure are unchanged. Upgrade: rebuild once with this release so the
-  record carries the digest; then `--warn-only` or `VERIFY_STRICT=false` is no longer needed for
-  these rules. In the verify report a rule vouched for by the record has `status: pass` and an
-  `evidence` object (`source`, `run_id`) where it read `info`, its expose counts under `match`
-  instead of `not_checkable`, and a mixed expose whose scale or shift stays unchecked now says so in
-  `severity.reason` ("The other checks passed; a scale or shift rule is not checkable from the
-  data"). This closes the 0.47.0 known issue of the same name. The record and the file live on
-  the same disk, so this is evidence that forge wrote that file, not proof against someone who can
-  edit both. The record names a rule's strategy and column, not its parameters or its secret, so
-  verify cannot tell a file landed under other settings of the same rule; that, a table in an
-  object store or warehouse, and an append run's file are not checked by the record (they stay
-  unchecked, never green).
-- **A dbt-duckdb database path is no longer refused for holding a common word that is also a
-  credential's value.** The check that keeps a credential out of the path (it is printed in dbt's
-  errors and recorded in the apply log) also looked for the value of every credential-named
-  variable of 6 or more characters, so `postgres_mirror.duckdb` failed with `POSTGRES_PASSWORD=postgres`
-  set. A plan leaves a placeholder for a name the redactor flags as written, and the runner refuses
-  that placeholder by name, so such a value cannot arrive in a path as text; the value look-up now
-  covers only the names a plan can fill in (the suffix rule's, such as `*_PAT`), and the length
-  bound and the name check are unchanged. A literal path that equals the value of a variable such
-  as `X_PAT` is still refused; rename the file.
-- **A short credential value no longer blanks ordinary words in what a command prints or writes for
-  you.** With `AWS_SECRET_ACCESS_KEY=test` (what a local emulator expects), a column called `test`
-  printed as `***REDACTED***` in `fluid diff` and in a build runner's error line, and a folder
-  `test/` read `***REDACTED***/b.tgz` in the bundle `fluid validate --format json`. The rule is now
-  one: text a command prints, or writes to the file you asked for with `--out` or `--report`
-  (`diff`, `verify`, `validate`, `odcs`, `validate-artifacts`, the `test` JUnit and text output, the
-  apply, OpenTofu, discover, auth, Airflow, Spark reconcile and scaffold error lines), masks a
-  registered credential value only at 6 characters or more, as the console already did; a longer
-  value is masked everywhere. A contract's `{{ env.NAME }}` no longer renders a `FLUID_DISTORTION_*`
-  or `FLUID_PII_*` variable (they are the operator's masking and distortion secrets, whatever their
-  last word): the placeholder stays as written, with the existing warning. The copies of the stage
-  and verify reports that a release or a receipt keeps are masked at any length, so they can differ
-  from the files under `runtime/`. A contract written by `fluid import` follows the same rule (with
-  `PGPASSWORD=dev`, a common local default, every `dev` of an environment name and every `device_id`
-  no longer reads `***REDACTED***`), and so do the location and driver-error text `fluid init
-  --discover` prints (its contracts never held masked text); a password inside a URI is masked by
-  position at any length. What forge keeps on its own (run records, `outcome["error"]`, receipts, the
-  validation history, log records, the rows of a results table, the preview panel's transcript, the
-  apply hook, the LLM error text, the Iceberg sink validation and the auth log lines) still masks a
-  value at any length. A credential variable that holds a value under 6 characters now draws one
-  warning per process that names the variable (never the value) and says it is not masked in printed
-  output or in `--out` and `--report` files; use a longer credential for anything but a local
-  emulator. The 6-character floor is the console's own, unchanged. The copies forge publishes or
-  stores for good are masked at any length: the stage reports `fluid ship --release-to` copies into a
-  release, and the report `fluid runs receipt record --report` puts in the write-once store.
-- **The validation history joins on a key that does not depend on what was registered.** Records
-  now carry `contract_key` and `resource_key` (an HMAC-SHA256 of the path and the resource name
-  under a random key kept in `validation-history.key` beside the history, owner-only) and
-  `detect_drift` matches on them, so a history written before a short credential value was set
-  and read after it (or the other way) reports its drift instead of "Insufficient historical
-  data". Records without the keys match as before, on the text as written or as masked now.
-- The quickstart (`fluid init --quickstart`) passes `fluid verify --strict` as generated: its
-  `high_value_customers` expose declares the four columns (`country`, `industry`, `rfm_score`,
-  `engagement_level`) that the stage filling it already wrote. A test now runs `validate`, `apply`
-  and `verify --strict` on every bundled template and on the quickstart.
-- An upper-case `S3://` location is read like `s3://` by every classifier (the local provider, the
-  DuckDB sandbox allowlist and the runner), so it lands in the object store instead of a folder named
-  `S3:`. A scheme the runner cannot write (`ftp://`) is refused with the fix instead of becoming a
-  folder.
-- `fluid apply` of a contract that is not under the working directory (an absolute path from another
-  folder, or from `/`) runs in the contract's folder, so `runtime/`, `.fluid/` and the contract's
-  relative files are read and written beside the contract and nothing is created in the working
-  directory. A contract below the working directory keeps it as the project root, as `fluid ship`
-  does. Upgrade note: a `--report`, `--bundle`, `--state-file` or `FLUID_SECRETS_FILE` you type is
-  still relative to where you typed it, and your own `.env` is still the one read; `.fluid/`
-  state, cursors and `runtime/` now sit beside such a contract, not in the folder you ran from. Only
-  a contract file on the main thread moves the run, so `fluid_build.engine` callers keep their
-  working directory.
-- An expose named like an input table of a build (a copy of that table) no longer makes the plan
-  cycle: its action has its own id (`<expose>__expose`), so every run gives the same result. A
-  dependency cycle left in a plan is now refused with a named error instead of running in the order
-  of a set, and so is a contract whose own names would take the new id as well; the error names
-  both and the fix. Upgrade note: a contract that only worked by luck, because the cycle happened
-  to run in a good order, now gets that typed refusal. Plans for the copy carry a new action id
-  (`fluid diff` still reports the expose by its own id), and a plan file made before the upgrade
-  still applies, because it holds the contract's actions, not the local planner's.
-- An ODCS export followed by an import gives a contract that states no version none: the export marks
-  the `1.0.0` it wrote because ODCS requires a version, and the import leaves the root `version` out
-  while the marker and the document agree (an ODCS export of such a contract carries one more
-  `fluidExtras` key, `defaultedVersion`). A version the contract states, and one from a document
-  written by another tool, are kept.
-- **`fluid profile` refuses an older flux-stats before it reads a record.** The version check the
-  0.47.0 known issue asked for: `fluid profile` (and `fluid profile --rederive`) compares the
-  installed flux-stats with the floor the `[profile]` extra names (0.16) and, below it, stops with
-  `profile_statistics_unavailable`, the installed version, the floor and
-  `pip install -U 'data-product-forge[profile]'`. Nothing is read or written. A missing or
-  unreadable version passes, as before.
-- **A scaled copy declared `FLOAT(p)` is classed by the width the engine stores.** `FLOAT(p)` is
-  32 bits for `p` up to 24 and 64 bits above, as the SQL standard and DuckDB read it, so a `FLOAT`
-  copy and a `FLOAT(53)` copy of one fact are refused as two types, and `FLOAT(53)` and `DOUBLE`
-  are one. `real`, `float4`, `float8` and `double precision` are unchanged.
-- **`fluid profile` refuses a column type whose scale no database holds.** A type such as
-  `decimal(10, 999)` or `decimal(5, 50)` made every whole number of a JSON-lines source a
-  1000-digit `Decimal` held in memory for the run (about 2.7 GB at 5 million rows). A scale above
-  the precision, or above 76 (the widest any common engine holds; 38 for most), is now refused
-  before any record is read, naming the column (`profile_column_scale_refused`). A type that
-  stated a scale past 1000 used to be read as stating none; it is refused too. Scale 38 reads as
-  before.
-- **`fluid profile --consumer` and `fluid mcp output-port serve --consumer` refuse a 0.7.6
-  contract that sets `audience` or `clearance`.** Both fields belong to the 0.7.7 schema, and
-  `fluid validate` and `fluid plan` already refuse them on an older contract. The two commands
-  read the fields all the same and ran the clearance check, which the 0.47.0 notes allowed on
-  purpose. They now stop with the same declare-0.7.7 text before any record is read or the server
-  starts. A consumer that states neither field is served as before, and a 0.7.7 contract is
-  unchanged. To keep serving a consumer with a clearance, set the contract's `fluidVersion` to
-  0.7.7.
-- **A scaled column with no figure to compare is no longer banded `under2`.** In
-  `fluid profile --tier distorted`, a column whose value statistics the release withholds has no
-  quantity that the measured side publishes too, so its own distance was 0 and each of its entries
-  read `under2`, beside a column derived from it that could be several percent off. Such a column
-  now takes the band of the largest distance in its family (columns scaled by one factor), and
-  the farthest band, `5andOver`, when no column of the family has a figure to compare. The
-  document keeps one band on every entry of a scaled column, as the format requires. The
-  owner's review file marks these entries: `columnDistanceFrom` is `family` with the family's
-  `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
-  their two keys.
-- The OpenTofu module writer escapes a template in a mapping key as it did in a value. OpenTofu's
-  JSON syntax reads a property name as a string expression, so a key that came from contract text
-  (a tag or label name, a parameter name) holding `${file(...)}` or a `%{ for ... }` directive was
-  evaluated by `tofu plan` on the machine that ran it. A normal key is written byte for byte as
-  before, so no module, digest or saved plan changes.
-- **AIM clique selection in `fluid profile --privacy-unit` no longer stops on a model fit with a
-  non-finite number.** AIM scores each candidate clique against a model it re-fits after every
-  measurement. On a wide table with many levels, a fit that started from the previous round's
-  potentials could return finite potentials and non-finite marginals, and OpenDP then stopped
-  with `profile_release_selection_failed (OpenDPException)` after minutes of work and released
-  nothing. The estimator AIM is given now repeats such a fit from scratch, then with mbi's stable
-  message passing, and uses the first finite model. It reads only the noisy measurements OpenDP
-  has already taken and the public domain, never the records, and it makes no query, so it is
-  post-processing: `--rho`, the selection share (a tenth of it), the budget of every measurement
-  and every noise scale are unchanged, and a fit that is finite is returned exactly as before.
-- **A release whose AIM selection chooses no clique now says so.** On some tables (many levels in
-  several columns) AIM's first round admits no pair at the model size it allows and stops with no
-  clique, so the release holds one-way marginals only. The report now prints a `WARNING` line
-  after the cliques line, naming `--clique-method mst` (same budget; a new release spends a new
-  loss on the same records); the release record already stated the empty list. A re-derivation
-  prints no warning. AIM's rounds and size cap are unchanged.
-- **A failed selection names the method and the way out.** The refusal now says which method
-  failed (`choosing the cliques with aim failed`) and, for AIM, that `--clique-method mst` runs
-  on the same budget and scores lower on the NIST CRC benchmark. OpenDP's own text is still never
-  printed.
-- The sqlglot floor is 30.23, not 30.1. The profiler's consumer-query check names
-  `TokenType.NATIONAL_RAW_STRING`, which sqlglot defines from 30.23, so an install that held an older
-  sqlglot (the constraint allowed 30.1 and up) failed every consumer-query profile with an
-  `AttributeError`. The sqlglot-floor CI job runs the profiler's consumer-query tests on the floor, and
-  a test checks every `TokenType` member forge names against the installed sqlglot.
-- `fluid apply` on a contract in another folder keeps the meaning of more of what you typed. Besides the
-  files it already made absolute, a relative `TF_PLUGIN_CACHE_DIR`, `KUBECONFIG`,
-  `CLOUDSDK_CONFIG`, `DOCKER_CONFIG`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `PGPASSFILE`,
-  `PGSERVICEFILE`, `AZURE_CONFIG_DIR` and the like now means the folder you started in. So do the relative
-  and empty entries of `PATH`, `PYTHONPATH` and `CLASSPATH` (an empty one is the
-  working directory), and the relative entries of `NODE_PATH` (a leading `~` is the home folder in `PATH` only), which would otherwise have started
-  to find a program in the contract's folder before the one in yours. The environment is put back after
-  the run, as before; a directory the run itself puts first on `PATH` stays. A relative `TF_DATA_DIR`
-  is not changed: OpenTofu resolves it from the folder of each stack.
-- A local apply reports a refused action with its remedy. The error text of a failed action was the
-  first line of the refusal only, so the sandbox's refusals (a `COPY` or another statement that writes a
-  file, a link that leads nowhere, a folder with more entries than the link walk takes) lost their `why`,
-  their `fix` and their code, including the name of `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES` that raises the
-  cap. The result and the log line now carry all of them, redacted like the rest of the output.
-- On DuckDB 1.5.x, a partitioned table on S3 and an S3 upstream read by `consumes[]` work again.
-  The sandbox's `s3_url_compatibility_mode` makes a contract's connection read `*` in an S3 URL as
-  part of a key, so the listings forge makes itself found nothing there: a full refresh of a
-  partitioned landing was refused for "files another run wrote" (the pattern itself was listed), the
-  null-partition check and the partitioned read-back saw no file, and a `consumes[]` read of an AWS
-  prefix was refused as a glob. forge now lists those objects on a connection of its own that runs no
-  contract text (`providers/_s3_listing.py`), under the sandbox and confined to the one bucket: it
-  takes only a pattern forge built (a prefix with no glob character, `?` or `#`, then keys, `=`, `/`
-  and `*`), applies the operator's bucket allow list, uses forge's credentials, refuses a listing
-  of more than 100,000 objects or an object named like a pattern, and closes after one `glob()`. The contract's own connection keeps the
-  compatibility mode, so a glob in contract SQL or in a declared S3 location is still refused on
-  1.5.x. An upstream prefix with no object under it is refused before the SQL runs, on every DuckDB.
-- `fluid test` judges numeric invariants on BigQuery: the exact-number cast no longer carries a type
-  parameter, which BigQuery refuses, and a floating-point value is rounded to the scale first, as the
-  other engines cast it.
-- A local Iceberg expose that a DuckDB acquisition build, a dbt build or a script build lands is
-  published into its REST catalogue table by `fluid apply --mode amend-and-build`, as the expose of a
-  SQL build is. Before, only a SQL build's file reached the catalogue: these builds landed the
-  Parquet file, `fluid validate --strict`, `fluid ship` and `fluid verify --strict` all passed, and
-  the table was never written. The publish follows the build through the same writer: the same
-  refusals at validate, plan and apply, the same pairing rule for the catalogue host, the same
-  identity stamp on the table and the same run record, kept under `<build id>.publish` so a dbt or
-  acquisition check never reads it as the build's own record. The catalogue is asked before the build
-  runs, and a build that ran but did not write the file during that run fails instead of publishing
-  an earlier file (an incremental DuckDB run that landed no rows leaves the table as it is). The
-  file is read only from where a SQL build's output may go: inside the contract's folder, its
-  workspace or a folder `FLUID_DUCKDB_ALLOWED_DIRS` lists, links followed, checked before the build
-  runs and again before the file is read. `fluid verify` fails an expose with no recorded publish
-  and names `--mode amend-and-build`.
-  **Upgrade note:** such a binding must name a `binding.location.path` ending in `.parquet` or `.pq`,
-  the file the build writes. A dlt, Airbyte or Meltano build lands no single file, so a local Iceberg
-  expose it writes is now refused where it used to pass unpublished.
-
-### Changed
-
-- `fluid validate` adds one note per `contract.quality[]` rule (event `contract_quality_expression`) saying where `fluid test` runs it,
-  and a warning (not a note) when an error-severity rule can never run on its platform.
-  **Upgrade note:** `fluid validate --strict` now fails for a Snowflake, AWS or other contract with an
-  error-severity `quality[]` rule, and for a reference `fluid test` cannot resolve in the workspace.
-  The `fluid test` quality row reads "N rule(s) not passed or not executed" instead of "passed"
-  when a rule did not run.
-- `fluid test --engine soda` lists every `quality[]` expression and every invariant as not checked,
-  and exits non-zero, as it does for a dq rule with no SodaCL form.
-- `fluid test --help` says which engine reads which rules.
-- SQL in a contract may no longer name an object-store URL (`s3://`, `gs://`, `gcs://`, `r2://`,
-  `abfss://` and the like) with a query string or a fragment, with or without the allow list: `fluid apply`
-  refuses it by name. Upgrade note: write the URL as `scheme://bucket/key` and set the endpoint, region or
-  addressing style in the binding, in the credential secret, or in `AWS_ENDPOINT_URL[_S3]` and `AWS_REGION`.
-- The workflows behind the required checks (`ci.yml`, `codeql.yml`) also run on `merge_group`
-  events, so a merge queue can be switched on in the repository settings without a code change.
-- `fluid verify` scopes its object-store credential to the object's own prefix instead of the whole
-  bucket.
-- **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the
-  install line of a generated pipeline (for `dlt[duckdb]` too) take `duckdb>=1.5.0,<3`, the
-  sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
-  1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported. DuckDB 2.x needs
-  Python 3.11 or newer, so Python 3.10 stays on DuckDB 1.5.x.
-  - **Upgrade note.** This reverses the 0.47.0 pin below 2.0: forge and a package that needs
-    DuckDB 2.x can share one environment again. A database file written on 2.x by default storage settings
-    does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
-- A managed Flink configuration error names the key. A missing key reads `parameters.flink.deployment.image: required property is missing` (each missing key once, in every object), an unknown key lists the known ones and a close match, and an enum lists the values it allows. Up to five lines are shown. The text is built from the schema and the key names only: a value from the contract, such as a credential pasted into the wrong field, is never repeated. Upgrade note: scripts that matched the old `invalid configuration (required)` text must match the new wording.
-- Managed Flink: a `timestamp_ltz` stream column still cannot fill a `timestamp` output column (nor the reverse), because Flink converts through the session time zone and the stored value would depend on where the job runs. The refusal now says so and names both fixes: declare the stream column as `timestamp`, or the output column as `timestamp_ltz`.
-- Managed Flink: `properties.stream.deadLetter` is read, not refused, on Flink. Only `sink: topic` with `topic` is honoured, and the job sends there the rows that fail a column rule at `error` or `critical` severity, with the rule ids and the source topic, partition and offset; a record that cannot be parsed is not dead-lettered on Flink. `sink: table`, `maxRecordsBeforeAbort` and `alertOn` are refused, each with its reason, and so is a dead letter on a build whose output or stream has a column marked sensitive (`sensitivity` other than `none`, or a `pii`, `phi`, `sensitive`, `confidential`, `personal-data` or `pii-*` tag, case ignored), because the row is copied whole. A stream column named `__topic`, `__partition` or `__offset` is refused once a rule compiles, and so are rules on a build with its own `properties.sql` (use `properties.mapping`). The `deadLetter` description in the schema catches up in the next release.
-- Managed Flink session builds: the savepoint an upgrade takes is written to the run record the moment the cluster names it, before the checks that can still fail, so a stop that is followed by a failure no longer loses it; an apply that finds its own job already running settles an upgrade record left open; a job that cannot be started from the savepoint names it and how to leave it. `fluid verify --out` of a mixed contract is no pass when a managed build could not be verified, `fluid plan --tofu` of a mixed contract plans the batch half only (as `fluid apply` hands it to OpenTofu), an invalid `--config-override` refuses before the managed half is deployed, and an interactive `fluid apply` of a mixed contract asks once before either half is touched (declining deploys nothing; `--yes` and `--dry-run` ask nothing, and the engines do not ask a second time).
-- **Upgrade note, managed Flink with column rules.** The operator runner reads a new `inserts` line of `job.properties` and runs the INSERTs as one statement set. Rebuild the runtime image (`docker build examples/flink-iceberg/runtime`, or your own build of `ForgeSqlRunner`) and pin its new digest before applying a contract that compiles a rule; a runner from before this change stops at the first INSERT, which it does not read as setup. Such a build's digest names `flink-iceberg-v3` (operator) or `flink-session-v2` (session), so it rolls once. A session build submits the same job as one `EXECUTE STATEMENT SET` statement and gets one job id. Every build that compiles no rule keeps its bytes and its digest.
-- forge now keeps OpenTofu's data directory (`.terraform`: the installed providers and the recorded
-  backend) outside the project. When `TF_DATA_DIR` is not set, every `tofu` that forge runs gets
-  `<user cache>/fluid/tofu-data/<short sha256 of the workdir's real path>` (the user cache is
-  `$XDG_CACHE_HOME`, else `~/.cache`; with no cache that can be written, such as `HOME=/` in a
-  container, it is `fluid-tofu-data-<user>` under the system temp folder), so the same workdir
-  always uses the same directory, which is private to the user and refused if it is a link, another
-  user's, or writable by others. A shared plugin cache (`TF_PLUGIN_CACHE_DIR`) therefore no longer
-  leaves directory links under `.fluid/iac/**/.terraform`, which the local DuckDB link walk refuses.
-  A `TF_DATA_DIR` you set is used as it is, and a relative one is read against the workdir, as
-  OpenTofu reads it. `tofu init` already runs before every plan and apply, so a pipeline that plans
-  and applies in separate jobs needs nothing new. A `tofu` command that forge prints for you to run
-  by hand now names the directory (`TF_DATA_DIR=<that directory>`).
-  - The directory is keyed by the workdir's path alone, so wiping a workspace does not clear it. If a
-    run at the same path against another backend stops with "Backend configuration changed", the
-    message names the folder: delete it for a clean `init`.
-  - Upgrade: a workdir an older release initialised keeps its recorded backend (the S3 state
-    settings) and workspace choice: forge copies those two files into the new directory before the
-    first `init`, so the first run decides as the last one would have. After that `init` succeeds,
-    forge removes the old `.fluid/iac/**/.terraform` (its provider links are not followed) and logs
-    `tofu_old_data_dir_removed`; nothing needs deleting by hand. A `.terraform` in a folder you
-    named yourself (for example `fluid generate iac --out`) is left as it is.
-- The DuckDB sandbox reads an S3 URL as a name, with no per-request settings in it, on every
-  connection: DuckDB 2.x sets `s3_enable_deprecated_url_parameters = false`, DuckDB 1.5.x sets
-  `s3_url_compatibility_mode = true`, both before the configuration is locked. An S3 URL that
-  holds a glob (`*`, `**`, `[..]`, `{a,b}`) is refused on DuckDB 1.5.x before anything runs, in
-  contract SQL and in a declared location, in the `s3`, `s3a`, `s3n`, `gs`, `gcs` and `r2`
-  schemes. Upgrade: on DuckDB 2.x (Python 3.11 or newer) a glob reads as before. On 1.5.x (Python 3.10
-  stays there), a glob you write yourself, in SQL or in a declared location, is still refused: name
-  the objects one by one. A prefix forge reads itself, an upstream bound in `consumes[]` or a
-  partitioned table, is listed by forge and reads on both. An exact `s3://bucket/key` reads as
-  before on both.
-- A container or pod task of `fluid generate schedule` receives only the variable names passed with
-  `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
-  task.
-- Contract SQL for the local engine that holds a Unicode space or an invisible format character
-  (a no-break space, a zero-width space, a byte order mark) used as white space is refused when
-  DuckDB reads the statement differently the second time (a quote in a block comment, or an E
-  string with an escaped quote, before it), and, on DuckDB 1.5, in a PIVOT without an IN list.
-  In a string, a quoted name or a comment these characters are fine.
-- SQL in a build, and the MCP output port's free-form query and its driver guard, can no longer
-  read the settings of a DuckDB connection (`current_setting`, `duckdb_settings()`, `pg_settings`,
-  `SHOW`, `load_aws_credentials()`). The object store keys and the proxy a connection takes from
-  the environment are held as a secret, not a setting (proxied and `r2://` reads work as before).
-  The credentials the engine sets up for a run are unchanged.
-- **Upgrade note, local OpenTofu state.** `fluid apply /path/to/contract.fluid.yaml` from another
-  folder now keeps its state beside the contract (it kept it under the folder the command was typed
-  in), and `fluid diff` and `fluid verify` look there too. A state an earlier run left under the
-  folder the command was typed in is not planned past: the run stops with `apply_state_in_start_folder`, which names both folders and the
-  `mv` that moves it. `fluid apply plan.json` keeps its state beside the contract the plan was made for, the folder that plan used, and refuses a state left in the start folder the same way. A remote backend and a given `--workspace-dir` are unchanged.
-- A contract's `connection.s3.endpoint` must be a plain host (and port) and passes the same host check
-  as `AWS_ENDPOINT_URL[_S3]`; the region, from `connection.s3.region` or `binding.location.region`,
-  must be a region name (letters, digits and hyphens), because DuckDB builds the host from it; and an
-  Azure `account_name` must be a storage account name. A loopback, private or named endpoint (MinIO,
-  LocalStack, a compose service) is unchanged.
-  - **Upgrade note.** A contract-declared custom S3 endpoint is addressed by path (`url_style: path`,
-    set for you when the contract gives none). With `url_style: vhost` DuckDB connects to
-    `<bucket>.<endpoint>`, a host the check cannot see, so vhost is refused unless the endpoint is an
-    AWS host (`*.amazonaws.com`, `*.amazonaws.com.cn`). A store that accepts only virtual-host
-    addressing, such as Alibaba OSS, cannot be read through a contract-declared endpoint for now:
-    use path style where the store supports it. `url_style` is read in any letter case and passed to
-    DuckDB in lower case.
-- An `http(s)` location and `AWS_ENDPOINT_URL[_S3]` are read as written when the host is checked: a host
-  with a `%` escape, a backslash, a control character, a space or non-ASCII text, or no host at all, is refused, and `host.`
-  is checked as `host`. A host written as plain ASCII, including `localhost`, a private address and a
-  compose service name, is unchanged.
-- Managed Flink session builds: a run record decides a restore only if this machine wrote it, shown by a keyed check (an HMAC under a random key kept in an owner-only folder of the user's own state area, made by the first apply; an apply that cannot keep a key and a mark of the latest record there stops before it changes anything and says to set `FLUID_USER_HOME`). A record counts only under its own run id, for the same gateway, product, build and job name prefix, and not older than the latest record this machine signed for the build (kept beside the key, per build, whatever way its gateway is spelled). A record that another machine or an older release wrote, that was edited or moved, or that was committed with the code is not used as evidence: when it is the newest record and says an upgrade is pending, or a record of this machine that says so names another gateway or build, has been rolled back, or has no mark to show it is the latest, the apply refuses, names the record file and changes nothing. The message gives the two ways out: start the job by hand with `session/<build>/submit.sql` and a SET of the cluster's restore key to the savepoint's path before its INSERT (the `savepoint_path` field of the record names it), or delete the record file and accept a start without state. Run record files that are links, are not regular files, are larger than 1 MiB or cannot be read are skipped. The signed record and the signed mark each carry a kind, so one cannot stand in for the other. After upgrading, apply once on the machine that will keep applying: records of earlier releases are not trusted.
-- Managed Flink session builds: `STOP JOB ... WITH SAVEPOINT` has a deadline of its own (900 seconds; every other statement keeps the gateway's 120), the apply lock's lease covers it and the wait for its result, and a run record in state `stop-requested` is written before the stop is sent. A stop that is not confirmed (the deadline, or a gateway error) looks the job up again: a job that is still running is not stopped and the next apply takes the upgrade path again; otherwise the stop may have completed, and the message names the record and says to look for the savepoint in the cluster's savepoint directory. The record stays, and the next apply with no active job of the build and that record as the newest refuses, naming the record file and the previous job id, until it is dealt with as the message says; a record is dropped once the savepoint is in the next one. A running job of the build's own name settles a stale record. A savepoint that cannot be recorded is named in the error; one whose path a record would mask (it looks like a secret) is not shown, and the error points at the cluster's savepoint directory; no pending state is written for it. A mark that cannot be kept stops the apply before the stop is sent, and warns for later records; a lock file of the mark dated in the future is taken over. A new job on a machine whose record of the build is missing (no record, or the newest is older than the latest this machine signed), or on one with no record where the gateway lists an ended job of the build, warns that it starts without restored state (offsets and aggregates start over) and that an interrupted upgrade is restored by hand from the savepoint directory of the cluster; it does not refuse.
-- **`fluid verify --strict` counts a masking run record only if this machine wrote it.** The
-  evidence that `verify` reads from a run record for a `scale`, `shift` or `permute` rule (the
-  file's SHA-256 and size under `facets.landed.files`) counts only when this machine's own key
-  signed the record. The DuckDB runner signs a record that lists landed files, with the same keyed
-  check a managed Flink session record carries (a record that lists none stays as it was). A
-  record written on another machine, by an earlier release or without that check, or one edited
-  or copied in, leaves the rule not checkable, as it was with no record, so `--strict` fails it;
-  `verify` says once per run that such a record was found and is not used. **Upgrade note:**
-  rebuild once on the machine that runs `verify`, so the record carries the check; a record kept
-  from an earlier build is not used. When the build and `verify` run in separate jobs,
-  containers or pods, both need the same persisted `FLUID_USER_HOME`, or the check never holds
-  (the generated GitHub, GitLab and Tekton pipelines run their stages in one job and are not
-  affected).
-- forge resolves S3 credentials and holds them in a DuckDB secret. A connection that reads or lands
-  an S3 object loads the `httpfs` extension alone, and the `aws` extension is not loaded on any
-  connection that runs contract SQL: a set-up that loads it is refused. The keys come from
-  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), else from botocore's
-  chain (a profile, SSO, `credential_process`, web identity, container and instance credentials),
-  and go into a `TYPE s3` secret before the configuration is locked, scoped to the bucket where
-  the build names one. The
-  region is the binding's `location.region`, else `AWS_REGION`, `AWS_DEFAULT_REGION` or, with no
-  keys in the environment, the profile's. With no credentials found the secret is made without
-  keys and a read goes out unsigned; `AWS_ENDPOINT_URL[_S3]` is applied as before. A key
-  without its secret in the environment is skipped and the profile is read. botocore's own log
-  lines are held back while it resolves, and the resolved secret and token are masked in later
-  log lines. A project `.env` can no longer set `AWS_DATA_PATH`, `AWS_CSM_ENABLED`, `AWS_CSM_HOST`,
-  `AWS_CSM_PORT`, `AWS_CSM_CLIENT_ID`, `AWS_CREDENTIAL_FILE` or `AWS_LOGIN_CACHE_DIRECTORY`:
-  botocore reads its endpoint rules, its monitoring host and its credential stand-ins from them. `botocore` joins the `local` extra (the
-  `aws` extra had it) and is imported only when a secret is made, so `fluid --help` does not load
-  it. **Upgrade note:** the credentials are resolved once, when the connection opens, so a build
-  that runs past the lifetime of a session token reads with an expired one and fails as it does
-  with a token set by hand; there is no refresh and no flag for one. A host that gets its
-  credentials from a profile or a role needs botocore: `pip install 'data-product-forge[local]'`
-  or `[aws]`. The secret names its endpoint (`s3.amazonaws.com` with TLS) unless
-  `AWS_ENDPOINT_URL[_S3]` says otherwise, so `DUCKDB_S3_ENDPOINT` and `DUCKDB_S3_USE_SSL` no
-  longer move it, and a project `.env` cannot set any `DUCKDB_S3_*` name. A source that names an
-  `s3://` object and carries no `connection.s3` block is signed with the same secret, scoped to
-  its bucket, unless the build writes to S3: the destination's secret, with the binding's region,
-  then signs the source's reads as before. `AWS_PROFILE` names the profile; with only
-  `AWS_DEFAULT_PROFILE` set (DuckDB's own chain ignored it) that one names it, so such a host now
-  signs as that profile.
-- A semantic version in a 0.7.7 contract is at most 256 characters (`$defs/semver` gets
-  `maxLength: 256`, the bound the npm semver package uses). **Upgrade note:** this narrows the 0.7.7
-  preview; a version longer than that, which no tool produces, is now refused where it was accepted.
-- `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
-  nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
-  read as declared while the broker decided. A warning fails `fluid validate --strict` and so
-  `fluid ship`. **Upgrade note:** a contract with a read grant and a Kafka expose now fails
-  `--strict` until the grant is removed from the contract and the topic's access is managed in the
-  broker. The `fluid policy-compile` warning for such an expose names the expose and the broker.
-- A build that declares no `outputs` no longer counts an expose that declares an outside producer
-  among the exposes it might write, so such a build beside a table and a marked topic plans the
-  table.
-- `util.contract.is_written_outside_forge(expose_id, builds)` is replaced by
-  `written_outside_forge(contract, expose_id)`, which also reads the marker.
-- A refusal of SQL outside FLUID SQL/1 now ends "SQL outside FLUID SQL/1 can go in
-  contract.quality[]; the simulator reads FLUID SQL/1 only", and the lint note for a
-  `contract.quality[]` rule that is already FLUID SQL/1 says which consumers would also read it as an
-  invariant: the simulator, the ODCS export and the generated dbt tests.
-
-- **Breaking: a hash, tokenize or encrypt rule names its salt or key in the `FLUID_PII_` namespace
-  only.** `params.saltEnv` and `params.keyEnv` took any upper-case variable name, so a contract,
-  which may be written by someone else, could key a hash, a token or a ciphertext on an operator
-  credential such as `AWS_SECRET_ACCESS_KEY` (the distortion rules were limited to
-  `FLUID_DISTORTION_` in 0.47.0 for the same reason). The 0.7.7 schema, `fluid validate` and the
-  build now accept `^FLUID_PII_[A-Z0-9_]{1,118}$` and refuse any other name at the field, without
-  repeating it. The defaults (`FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`,
-  `FLUID_PII_ENCRYPTION_SECRET_KEY`) and any `FLUID_PII_*` name still work. Upgrade: if a contract names another variable, rename it in the contract and in the
-  environment that runs the build (`FLUID_PII_MEMBERS_SALT` for `MEMBERS_SALT`). The name is not
-  part of the derivation (only the secret's bytes), so the output stays the same. The contract
-  digest changes, so a saved `plan.json` must be made again with `fluid plan`. Contracts on 0.7.6
-  and earlier are held to the same name rule by the build, `fluid validate`, `fluid verify`'s
-  masking check, a local `fluid plan` and `fluid apply`, and `fluid mask`; their schemas are as
-  published. A contract's `{{ env.NAME }}` no longer renders a `FLUID_PII_*` or
-  `FLUID_DISTORTION_*` variable into a file, the apply state or a catalog (the placeholder stays
-  as written, with the existing warning). The run record names the variable, so it changes with a
-  rename; the landed values do not.
-- **Breaking: a project `.env` can no longer set a masking salt or key.** The `FLUID_PII_` prefix
-  is protected like `FLUID_ACTOR_`: `fluid apply`, `fluid verify` and `fluid publish` skip
-  `FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`, `FLUID_PII_ENCRYPTION_SECRET_KEY` and any
-  `FLUID_PII_*` found in a project `.env`, with the existing one-time warning that names the file
-  and says to export the variable. A key from the project's own file is known to whoever writes the
-  project. Upgrade: set them in the shell or CI environment, or in the secrets file named by
-  `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too. This includes the key of the
-  `tokenize_pii` preLand hook (`FLUID_PII_TOKENIZATION_KEY`): kept only in a project `.env`, it is
-  no longer loaded, the hook falls back to a random key for the run (its warning now says so), and
-  its tokens stop matching earlier runs until the key is exported.
-- An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
-  text, which says what the strategy needs and not which condition failed, so a contract cannot
-  learn from the message whether an unrelated variable is set.
-- `fluid plan` no longer fails on a contract with an unset `{{ env.NAME }}` placeholder when the
-  plan-time schema check looks at it, and `fluid doctor` no longer counts a Kafka topic that names no
-  `binding.properties.topic` block as a cloud.
-- A key of `binding.properties.topic.config` must be a setting name, and the module writer escapes an
-  OpenTofu template in any mapping key as it does in a value: a key such as `${file(...)}` was
-  evaluated by `tofu` on the apply host. The topic block's limits (`partitions` of at least 1,
-  `replicationFactor`, `cleanupPolicy`, `key`) are held in code as well as in the 0.7.7 schema, a
-  Kafka retention reads a month or a year at its longest, and `KAFKA_SASL_MECHANISM` cannot be set
-  from a project `.env`.
-- `--provider kafka` and `--provider confluent` are accepted by `fluid apply`, `fluid plan`, `fluid diff`
-  and `fluid verify`. The flag was checked against the provider registry only, so the second pass
-  that creates a contract's topics (`fluid apply --provider kafka`) was refused as an unknown
-  provider. `fluid diff` has no provider to plan with for these clouds and compares the apply's
-  state and the registry subject instead.
-- The schema description of `properties.stream.deadLetter` says what managed Flink does with it (only `sink: topic`,
-  for the rows that fail an error or critical column rule), where it said the key is refused there.
-- The generated GitHub Actions security add-on uploads with `github/codeql-action/upload-sarif`
-  v4.39.6 (it was v4.39.5), pinned to the commit the release tag points to.
-
-### Security
-
-- A `--destination` written like rsync's `host:/path` (a `:` before the first `/`, no scheme) is
-  refused with exit 2 (`schedule_sync_destination_remote_without_scheme`): it was read as a local
-  path, which is now created, so the sync would have succeeded without reaching the host. Write
-  `ssh://user@host/path`; a local folder whose name holds a `:` is `./name:x`.
-- A `file://` destination that names a host (`file://dags`, `file://prod/opt/dags`) is refused with
-  exit 2 (`schedule_sync_destination_file_host`): the host was read as the first folder of a relative
-  path, which is now created. `file://localhost/path` and `file:///path` are the local path.
-- A password in an `ssh://` or `scp://` `--destination` is refused with exit 2
-  (`schedule_sync_destination_embedded_credentials`), also when a `/`, `?` or `#` in the password
-  cuts the host short: it was printed in the argv line and written to
-  `--report`. Use ssh keys or the agent. `git+ssh://` already refused it. A port in an `ssh://` or
-  `scp://` destination is refused the same way: rsync and scp read `host:2222:/path` as host `host`,
-  so it never reached the intended port. Set `Port` for the host in `~/.ssh/config`.
-- **The distortion secret can no longer come from a project `.env`.** `FLUID_DISTORTION_SECRET` and
-  every `FLUID_DISTORTION_*` name were loadable from the project's `.env` by `fluid apply`,
-  `fluid verify` and `fluid publish`, but not by `fluid profile`, so a key that moves the values of a
-  `scale`, `shift` or `permute` rule could be chosen by whoever writes the project. The names are
-  now protected like `FLUID_ACTOR_*`: the three commands skip them with the existing one-time
-  warning, which names the file and says to export the variable, and `fluid profile` says in its
-  help that it reads the shell and the keyring only. Upgrade: move the secret from `.env` to the
-  shell, CI, the secrets file named by `FLUID_SECRETS_FILE`, or a `distortion.` keyring entry
-  (`secretKeyring`); the value is the same, so output does not change.
-- A project's `.env` could set `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH` and `TF_WORKSPACE`,
-  which `tofu` reads from its environment, so a project chose where OpenTofu keeps its data and its
-  provider cache, where it writes its log and which state workspace it uses. These four,
-  `TOFU_CLI_CONFIG_FILE` and `TF_REATTACH_PROVIDERS` are now protected like `TF_CLI_CONFIG_FILE`: a
-  project file that sets one is skipped with the existing one-time warning, which names the file and
-  says to export the variable. Upgrade: export the variable in the shell or CI. A `TF_DATA_DIR`,
-  `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH` or `TF_WORKSPACE` you export reaches tofu as before.
-
 ### Added
 
-- `fluid generate schedule` and `fluid generate artifacts --emit schedule` take `--task-kind
-  container|kubernetes` to run each scheduled `fluid apply` in an image instead of on the Airflow
-  worker: a DockerOperator or a KubernetesPodOperator. The Airflow worker then needs neither the
-  checkout nor `fluid`. The settings are flags given when the DAG is generated, like `--env`,
-  because the image, the namespace and the secret differ per environment: `--task-image
-  <name>@sha256:<digest>` (a tag alone is refused, with no way around it), `--task-project-dir`
-  (default `/workspace`), `--task-env NAME` (repeatable, names only), `--task-namespace`,
-  `--task-secret`, `--task-service-account` and `--task-verify-release DIR`, which adds a task that
-  runs `fluid runs verify-release DIR` before the builds. Apply, keepalive, maintenance and
-  multi-build DAGs keep their tasks, order, trigger rules, outlets, pools and retries. The default
-  (`bash`) is unchanged byte for byte.
-  - Only variable names are written into the DAG file. A Docker task gets their values from the
-    worker's environment when it runs (the variables the contract reads, `--task-env` and
-    `FLUID_DAG_ENV_PASSTHROUGH`, never a name that starts `AIRFLOW`). A pod reads each from the
-    Secret `--task-secret` names, so no value reaches Airflow.
-  - Unlike the bash task, a container or pod task passes no `FLUID_*`, `AWS_*`, `GOOGLE_*` or other
-    variable it was not given by name: name each one the apply needs with `--task-env`
-    (`FLUID_STATE_BACKEND` and cloud credentials included), or the task starts without it. The
-    command prints the names it passes. The task kinds need Airflow 2.9 or later.
-  - A pod mounts no service-account token unless `--task-service-account` names one, drops every
-    capability and allows no privilege escalation. `--task-run-as-user UID` runs the container as
-    that numeric user and, on a pod, sets `runAsNonRoot`; without it a pod does not claim non-root,
-    because the kubelet refuses `runAsNonRoot` for an image whose `USER` is a name, as the published
-    image's (`fluid`) is.
-  - Apply tasks pass `--ensure-opentofu`: the published image has no `tofu`, so the pinned,
-    checksum-verified build is downloaded when none is on the path.
-  - The provider packages (`apache-airflow-providers-docker`,
-    `apache-airflow-providers-cncf-kubernetes`) must be installed where Airflow parses the file and
-    where it runs the tasks. A missing one is an import error that names it, and `fluid
-    schedule-sync --airflow-url` reports it. A `--task-*` flag that this contract's schedule cannot
-    honour (another scheduler, or `orchestration.tasks`) exits 2.
-  - The task runs the checkout baked into the image: no command applies from a sealed release alone
-    today.
-- `FLUID_OBJECT_STORE_ALLOWLIST` (`s3://bucket,gs://bucket`, operator-only like every `*_ALLOWLIST`)
-  lists the object-store buckets a contract may open with your credentials. `fluid apply` and
-  `fluid verify` refuse any other bucket by name, before an extension is loaded, a credential secret
-  is created or a request is sent, for the DuckDB landing (source and destination), the embedded-SQL
-  build and `fluid verify`; a location with a query string, a fragment or userinfo is refused while
-  the list is set. Spark, dbt, Kafka Connect, the local Iceberg publish, the Athena verify route
-  and OpenTofu cloud applies do not read it yet. A link-local or cloud-metadata address (a
-  location's host, or an `AWS_ENDPOINT_URL[_S3]` override) is refused even when listed. Unset, the
-  contract chooses the bucket, which `fluid verify --help` says; the first object store a run opens
-  then prints one warning saying so. Upgrade note: set it on any machine that runs contracts you did
-  not write; a warning on stderr that you did not see before is this. An entry is a whole bucket,
-  never a key prefix.
-- **A build's SQL holds only the statements it needs.** The SQL of a local build, of a contract test
-  and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
-  `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
-  either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
-  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
-  every other kind are refused with the fix (a `PRAGMA` that only reads, such as
-  `PRAGMA table_info('t')`, runs on DuckDB 1.5 and is refused on 2.x: use `DESCRIBE`), as
-  is a call to a function that runs text as SQL or switches on logging (such as `query()`,
-  `histogram_values()` or `enable_logging()`), whether or not the build
-  writes a masked expose.
-  Before, `COPY (SELECT * FROM members_raw) TO 'runtime/out/side.csv'` wrote the unmasked rows next
-  to the masked expose.
-  - **Upgrade note.** SQL that used `COPY` or `ATTACH` now gets a refusal that names the fix: read
-    files with `read_csv` or `read_parquet` in a `SELECT`, or `INSERT INTO t SELECT * FROM
-    read_csv(...)`, and declare an extra output as another expose.
-- **A declared path that goes up from a link is refused.** A contract path that goes up from a
-  folder link, such as `alias/../b.csv` where `alias` is a link, is now refused with the fix, on
-  every DuckDB version, before any connection opens.
-  - **Upgrade note.** Declare the place the link leads to (`data/b.csv`).
-- **A build's SQL does not create, drop or list a secret.** `CREATE SECRET` and `DROP SECRET`, in
-  every spelling (`OR REPLACE`, `TEMPORARY`, `PERSISTENT`, in a statement list), and a call to
-  `duckdb_secrets()` or `which_secret()` are refused with the fix on the SQL of a local build, a
-  contract test and a quality rule. The engine sets up the credentials and endpoints a run reads
-  from before the connection locks, and they stay redacted.
-  - **Upgrade note.** The credentials and the endpoint of an object store come from the
-    environment's AWS settings (the credential chain and `AWS_ENDPOINT_URL_S3`), set by the
-    operator, in place of a secret created in SQL.
-- **`fluid privacy-audit` states an interval and a verdict beside each figure.** Each entry gains
-  `interval` (`level` 0.95, `method`, `low`, `high`, rounded outward) and `verdict`. The exact
-  match has the exact Clopper-Pearson interval of its share of synthetic rows; the nearest-record
-  excess a percentile bootstrap over the sampled synthetic rows (fixed public seed, so a rerun
-  reads the same); the membership figure a Student t interval on the spread of SynthEval's five
-  repeats (no interval and no verdict when SynthEval reports no spread). `verdict` is `passed` or
-  `failed` when the whole interval lies on one side of the threshold and `inconclusive` when it
-  lies on both. `result` and every old key keep their meaning, and the thresholds are unchanged.
-  An interval covers the sampling of the synthetic rows (or the classifier's own randomness), not
-  the sampling of the training and holdout records or the 20,000-row cap.
-  The new keys are in the audits file only: a statement flux-stats 0.16 builds from that file
-  carries the seven earlier keys, and `result` as the stated value gives it. The width of an
-  interval shows the size of a table only roughly.
-  **Upgrade note:** `fluid privacy-audit` exits 3 when no check failed but a verdict is
-  `inconclusive`. A run that passed on the stated value alone, while its interval straddles the
-  threshold, used to exit 0 and now exits 3; exit 2 (a failed check) and 1 (refused) are
-  unchanged. More synthetic rows narrow every interval, and a larger holdout the distance checks. A threshold set below what
-  an interval of the table's size can reach (an exact-match threshold of 0, say) can no longer be
-  met: its verdict is `inconclusive` and the run exits 3; set the threshold the policy means.
-- **`fluid privacy-audit --related ROLE:EXPOSE=LOCATION` joins the privacy unit across the tables
-  the contract links.** With a `privacy.unit` in the contract, the exposes whose
-  `relationships[]` chain ends at the unit expose can be given for the `source` and the
-  `synthetic` role (the holdout records are compared by row), read as `--source` is; a database
-  table is named with `--table ROLE:EXPOSE=NAME`. **The exact match then counts entities, not rows:** one entity is a
-  row of the unit expose (every row sharing the value of `privacy.unit.key`, when it is set) with
-  the related rows that reach it, and a synthetic entity matches when its audited columns and the
-  sorted audited columns of each related expose equal a training entity's. The join columns are
-  read to join and are not compared, so a run that passed on them may now fail. The figure, its interval and its verdict keep their entry
-  and their keys; the interval is now over synthetic entities. The nearest-record and
-  membership-inference checks stay on the audited expose's own rows (the report says related
-  tables are not part of the distance checks). The audited expose defaults to the unit expose
-  when `--related` is given. A refusal names the case before any record is read:
-  `privacy_audit_related_*` (no unit, not related, unit location missing, role unused, repeated,
-  incomplete, chain incomplete, key column absent, invalid). **Upgrade note:** a contract whose
-  `privacy.unit` sets a `key` now has its exact match counted over entities grouped by that key
-  even without `--related` (an audit of another expose stays by row); a run with no
-  `--related` and no `unit.key` is unchanged. A join key that is text is read as a number only
-  when it is a plain one, so `007` and `7` are two keys.
-- Managed Flink: an event time column finer than milliseconds (for example a plain `timestamp`, which defaults to microseconds, or `timestamp_ltz(6)`) now works. The source declares a computed `__rowtime` column cut to milliseconds, the watermark reads it, and the data column keeps its full precision in the table. A column of 3 digits or fewer compiles exactly as before, so no digest moves. A stream column named `__rowtime` is refused when the compiler needs the name. Upgrade note: `properties.sql` of such a build sees one extra source column, `__rowtime`.
-- Managed Flink: an array's elements and a map's values widen to the output's type (`array<int>` to `array<long>`, `map<string, int>` to `map<string, long>`, finer timestamps inside either) with one `CAST` of the whole column. Narrowing and a new `NOT NULL` stay refused.
-- A contract can hold managed Flink builds beside a batch build and an expose of its own. `fluid plan` lists the managed actions first, then the plan of everything else; `fluid apply` reconciles the managed builds and then applies the rest, and stops before the rest if the reconcile fails; `--build-id` of a managed build reconciles that build alone, and the id of any other build runs the engines alone. `fluid verify` and `fluid diff` check both halves and report the managed one in an added `streaming` block (`fluid verify --expose` of a managed output is refused, since that table is verified with its build; with `fluid diff --no-live` or `--state` the managed half reads `checked: false`, never "no drift"). A build that writes the managed output, or that declares no `outputs`, is refused, since an expose has one writer. A contract with only managed builds behaves as before. Upgrade: nothing to change; a contract you had to split into two can be joined.
-- Managed Flink: a contract with an `accessPolicy` or column rules no longer stops the build outright. A grant scoped to other exposes (`resources`) compiles; a grant that covers the managed output is refused, naming the principal and the expose, because no grant API of an Iceberg REST catalog is called from here (scope it to the batch exposes, or grant through a catalog that has one with `fluid policy apply`). Root `governance.lakeFormation` alone no longer refuses; any other `governance` key does, by name. A column rule (`quality`, `validationRules`, `contract.quality`, `contract.dq.rules`) declared at `warn` or `info` severity compiles and is not enforced by the job: `fluid validate` shows a note (never counted by `--strict`) and `fluid verify` reports it as not passed, `actual: "not executed"`, at that severity (an added `rules` list in the build's evidence, `--fail-on-warning` fails on it). A rule at `error` or `critical` severity, and a `validationRules` entry (it has none), is refused unless it compiles to a check on one row and the build declares a dead letter topic (see below), naming the rule and the fixes: declare it at `warn`, declare a dead letter, or move it to an expose a batch build writes. A `policy` (privacy, masking, row filters, column restrictions, classification) is still refused by key. Adding or editing a rule that is not enforced does not change the job's digest, so it never rolls the deployment (an empty `quality` or `validationRules` list is kept as written, so a build that wrote one keeps the bytes it had). Upgrade: contracts that compiled before compile to the same bytes.
-- Managed Flink: `parameters.flink.management: session` compiles the same job for a Flink SQL Gateway, with `parameters.flink.session.gateway` (an http or https URL; `auth.tokenEnv` names the variable that holds a bearer token and needs https) in place of `deployment`; optional `parallelism`, `checkpointIntervalMs` and `idleTimeoutMs` are set in the session before the statements. The job is named `forge:<product>/<build>:<digest>`. `fluid generate flink` writes one file per statement, a `submit.sql` script for `sql-client.sh -f` and a manifest entry with `target: session`; `fluid plan` lists a `flink.submit` action. A bad `management` value now names both accepted values. `fluid apply` submits a session build through the gateway (all statements in one session, the job found again by its name, a run record under `.fluid/runs`); the same plan already running posts nothing, and two jobs under one build's name are refused with nothing stopped. The operator names the gateways a contract may use in `FLUID_FLINK_GATEWAY_ALLOWLIST` (a host or host:port, deny unless listed; a loopback gateway needs no entry unless a token is sent; a link-local or cloud metadata address is refused even when listed; a token goes only to a listed host whose variable is paired with it in `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST`). The check runs before any request, in a dry run too, and a dry run dials nothing. A changed plan of a running build is stopped with a savepoint (`STOP JOB ... WITH SAVEPOINT`) and the new job restores from it: the path is written to the run record before the new job starts, so a new job that never starts is restored from it on the next apply, and a stop that returns no savepoint starts nothing. The restore key follows the cluster's Flink (1.18, 1.19 and 1.20 are supported; any other is refused before anything is stopped). `fluid verify` checks that the plan's job is RUNNING under its name and that the table is committing, and reports the checkpoint as not checked (the gateway offers none; evidence of a session build has `checkpointId: null`); `fluid diff` compares job name and plan digest (`drift_source: flink-session`): another plan running is pending, two jobs under one build's name are drift. Both ask the gateway allowlist first. One apply of a session build runs at a time on a machine: the second refuses, naming the holder, before it asks the gateway anything. Before a job starts, the table it writes to is read with `DESCRIBE` and compared with the contract, as the operator's job does: a table whose columns, types or nullability differ is refused, naming the first differences, and a changed plan's running job is left alone. A cluster whose Flink is not 1.18, 1.19 or 1.20 gets no submit, because `DESCRIBE` was read on those only.
-- Managed Flink: a column rule at `error` or `critical` severity is now enforced on each row instead of refusing the build, when it is a check on one row and the build declares `properties.stream.deadLetter` with `sink: topic` and a `topic` (on the cluster the job reads). The job writes the rows that pass to the Iceberg table and the rows that fail to the topic, in one statement set, so the source is read once and every row lands in exactly one of the two. A dead letter is a JSON record with `rule_ids` (a comma list of the rules the row failed, each named `<column>.<id>` for a column's rule, so two columns' `range` rules differ; a rule whose name holds a comma, or repeats another's, is refused), `source_topic`, `source_partition`, `source_offset` and `record` (the row, every column nullable); it is sent at least once, so a consumer drops repeats by topic, partition and offset. What compiles: a library `invalidValues` (`validValues` and `pattern`), `missingValues` or `nullValues` metric with no threshold or a threshold of zero (`mustBe: 0`, `mustBeLessThanOrEqualTo: 0` or `mustBeLessThan: 1`); a `validationRules` range, regex, enum or custom entry; a `dq` `valid_values` rule; and a simplified quality `expression`; a custom constraint or an expression must be a FLUID SQL/1 predicate over the output's `string`, `int`, `long`, `decimal`, `boolean` and `date` columns using comparison, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT`. A value rule passes a NULL (use `required` or `nullValues` for a missing value); a predicate that is NULL for a row fails it, as in FLUID SQL/1. A regular expression is read only in a small subset (literals, classes, `\d \w \s`, anchors, alternation, groups and greedy or lazy repeats; no lookaround, backreference, possessive repeat or a repeated group that holds a repeat). Anything else is still refused at `error` or `critical`, naming the rule and why, and reported as not enforced at `warn` or `info`. A rule on a `float` or `double` column is refused: it has no exact value. A column that declares `placeholders` has its value rules refused (the contract exempts a placeholder from them, and the job does not read it); a library rule whose `unit` is not `rows` is refused (`mustBeLessThan: 1` percent is not zero tolerance); a dead letter topic equal to the topic the job reads is refused, and so is a contract with `metadata.classification` of `confidential` or `restricted`. A regular expression is Java's: `$` also matches before a final line terminator and `\w \d \s` are ASCII only, which can differ from the engines `fluid test` runs on. The Flink printer lives in `fluid_build.streaming.flink_sql` and is proven in CI (`tests/integration/test_flink_rules_live.py`) against the shared FLUID SQL/1 vectors on a real cluster. A build that compiles no rule keeps its job, its bytes and its digest.
-- Managed Flink: the topic a dead letter is written to is the operator's decision. It is refused at apply, verify and diff unless `FLUID_FLINK_TARGET_ALLOWLIST` lists `kafka-write:<host:port>/<topic>` for every broker the job reads (the entry the Spark runner's list takes for the same write), set in the operator's environment, never a project `.env`.
-- **The DuckDB sandbox refuses a folder whose links lead outside it or to nothing.** Before a
-  sandboxed connection opens, each folder it may read or write is listed, without following links
-  and without opening a file (a Windows junction counts as a link). The connection is refused, with
-  the link named as it sits below its folder and the fix, when a link inside leads to a directory
-  outside every allowed folder, leads to a folder higher up than the link itself (a link to a
-  directory must lead at least as many names down as it sits below its folder, so a link to the
-  root of another allowed folder is refused and one to a folder inside it is not), or leads to
-  nothing it can name. A link to a file, a link to a place inside that does not exist yet and is
-  deep enough, and a link into a place this process may not enter are not refused. The folders above
-  an allowed folder are listed too (their own entries only), and a link among them that leads
-  outside to a place holding a path like the allowed folder's own is refused. A folder that can be
-  entered but not listed is refused. When the contract's own SQL is about to run, the directory of
-  each single granted file is checked the same way. A broad folder (the file-system root, a home
-  directory or one that holds it, a system temp folder or one that holds it, another account's
-  home) is never walked: where it holds a granted file, only its direct entries are looked at.
-  - **Upgrade note.** A project with a link of that kind inside its contract folder, its workspace
-    or a granted input folder (a relative link to a shallower sibling, such as a package workspace's
-    `node_modules/b -> ../../b`, is one) now fails with `DuckDBSandboxError`, in place of the
-    `local_runtime_not_granted` warning a link in `runtime` used to give. Remove the link, replace it
-    with a copy of what it leads to, or run the contract from a narrower folder. Links a tool makes
-    have their own way round: keep `node_modules` outside the folder (for pnpm,
-    `--node-linker=hoisted`), keep a dbt local package inside the project and at least as many
-    folders down as `dbt_packages/<name>` (`local: packages/<name>`), build Bazel with
-    `--symlink_prefix=/` (or that line in `.bazelrc`), build with Nix using `--no-link` or `-o` with a
-    path outside the folder, and for an OpenTofu or Terraform stack of your own set `TF_DATA_DIR` to a
-    folder outside the project, or delete its `.terraform` folder and run init again, when a shared
-    plugin cache or an unpacked local mirror made it hold links (forge's own runs keep that data
-    outside the project, and remove the old `.fluid/iac/**/.terraform` after their next `init`). A check reads at
-    most
-    250,000 directory entries in all (the folders it walks and the folders above them); the operator
-    can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a project's `.env` cannot set,
-    and going over it refuses the connection. A clean check stands for 15 seconds for the same
-    folders. A link another process creates after the check is not looked for, and a link outside
-    the folders the check lists is not followed.
 - `exposes[].producer: {kind: external, system?, description?}` (schema 0.7.7) says that the
   records of a `kind: topic` or `kind: stream` expose are written by something outside forge-cli: a
   source system, a connector, a simulator. `fluid apply` then applies everything forge-cli serves
@@ -690,7 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries it in `fluidExtras`. Until the simulator and Command Center take the schema, they refuse
   a contract that uses the field. `apply_platform_unsupported` now names `producer` as the first
   fix.
-
 - `fluid apply --provider kafka` creates the topics of a contract on a Kafka-API broker (OpenTofu, the
   `Mongey/kafka` provider, Apache Kafka proven; Redpanda and Karapace are not claimed). A topic
   expose (`platform: kafka`, `format: kafka_topic`) declares its settings in
@@ -841,6 +171,801 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by name. Window SQL is printed only from parsed trees and quoted, validated names, over the declared columns
   the rule reads (never `*`). A rule that covers no row holds in the exported ODCS `sql` rule and in
   the masking check too.
+
+### Changed
+
+- A semantic version in a 0.7.7 contract is at most 256 characters (`$defs/semver` gets
+  `maxLength: 256`, the bound the npm semver package uses). **Upgrade note:** this narrows the 0.7.7
+  preview; a version longer than that, which no tool produces, is now refused where it was accepted.
+- `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
+  nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
+  read as declared while the broker decided. A warning fails `fluid validate --strict` and so
+  `fluid ship`. **Upgrade note:** a contract with a read grant and a Kafka expose now fails
+  `--strict` until the grant is removed from the contract and the topic's access is managed in the
+  broker. The `fluid policy-compile` warning for such an expose names the expose and the broker.
+- A build that declares no `outputs` no longer counts an expose that declares an outside producer
+  among the exposes it might write, so such a build beside a table and a marked topic plans the
+  table.
+- `util.contract.is_written_outside_forge(expose_id, builds)` is replaced by
+  `written_outside_forge(contract, expose_id)`, which also reads the marker.
+- A refusal of SQL outside FLUID SQL/1 now ends "SQL outside FLUID SQL/1 can go in
+  contract.quality[]; the simulator reads FLUID SQL/1 only", and the lint note for a
+  `contract.quality[]` rule that is already FLUID SQL/1 says which consumers would also read it as an
+  invariant: the simulator, the ODCS export and the generated dbt tests.
+- **Breaking: a hash, tokenize or encrypt rule names its salt or key in the `FLUID_PII_` namespace
+  only.** `params.saltEnv` and `params.keyEnv` took any upper-case variable name, so a contract,
+  which may be written by someone else, could key a hash, a token or a ciphertext on an operator
+  credential such as `AWS_SECRET_ACCESS_KEY` (the distortion rules were limited to
+  `FLUID_DISTORTION_` in 0.47.0 for the same reason). The 0.7.7 schema, `fluid validate` and the
+  build now accept `^FLUID_PII_[A-Z0-9_]{1,118}$` and refuse any other name at the field, without
+  repeating it. The defaults (`FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`,
+  `FLUID_PII_ENCRYPTION_SECRET_KEY`) and any `FLUID_PII_*` name still work. Upgrade: if a contract names another variable, rename it in the contract and in the
+  environment that runs the build (`FLUID_PII_MEMBERS_SALT` for `MEMBERS_SALT`). The name is not
+  part of the derivation (only the secret's bytes), so the output stays the same. The contract
+  digest changes, so a saved `plan.json` must be made again with `fluid plan`. Contracts on 0.7.6
+  and earlier are held to the same name rule by the build, `fluid validate`, `fluid verify`'s
+  masking check, a local `fluid plan` and `fluid apply`, and `fluid mask`; their schemas are as
+  published. A contract's `{{ env.NAME }}` no longer renders a `FLUID_PII_*` or
+  `FLUID_DISTORTION_*` variable into a file, the apply state or a catalog (the placeholder stays
+  as written, with the existing warning). The run record names the variable, so it changes with a
+  rename; the landed values do not.
+- **Breaking: a project `.env` can no longer set a masking salt or key.** The `FLUID_PII_` prefix
+  is protected like `FLUID_ACTOR_`: `fluid apply`, `fluid verify` and `fluid publish` skip
+  `FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`, `FLUID_PII_ENCRYPTION_SECRET_KEY` and any
+  `FLUID_PII_*` found in a project `.env`, with the existing one-time warning that names the file
+  and says to export the variable. A key from the project's own file is known to whoever writes the
+  project. Upgrade: set them in the shell or CI environment, or in the secrets file named by
+  `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too. This includes the key of the
+  `tokenize_pii` preLand hook (`FLUID_PII_TOKENIZATION_KEY`): kept only in a project `.env`, it is
+  no longer loaded, the hook falls back to a random key for the run (its warning now says so), and
+  its tokens stop matching earlier runs until the key is exported.
+- An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
+  text, which says what the strategy needs and not which condition failed, so a contract cannot
+  learn from the message whether an unrelated variable is set.
+- `fluid plan` no longer fails on a contract with an unset `{{ env.NAME }}` placeholder when the
+  plan-time schema check looks at it, and `fluid doctor` no longer counts a Kafka topic that names no
+  `binding.properties.topic` block as a cloud.
+- A key of `binding.properties.topic.config` must be a setting name, and the module writer escapes an
+  OpenTofu template in any mapping key as it does in a value: a key such as `${file(...)}` was
+  evaluated by `tofu` on the apply host. The topic block's limits (`partitions` of at least 1,
+  `replicationFactor`, `cleanupPolicy`, `key`) are held in code as well as in the 0.7.7 schema, a
+  Kafka retention reads a month or a year at its longest, and `KAFKA_SASL_MECHANISM` cannot be set
+  from a project `.env`.
+- `--provider kafka` and `--provider confluent` are accepted by `fluid apply`, `fluid plan`, `fluid diff`
+  and `fluid verify`. The flag was checked against the provider registry only, so the second pass
+  that creates a contract's topics (`fluid apply --provider kafka`) was refused as an unknown
+  provider. `fluid diff` has no provider to plan with for these clouds and compares the apply's
+  state and the registry subject instead.
+- The schema description of `properties.stream.deadLetter` says what managed Flink does with it (only `sink: topic`,
+  for the rows that fail an error or critical column rule), where it said the key is refused there.
+- The generated GitHub Actions security add-on uploads with `github/codeql-action/upload-sarif`
+  v4.39.6 (it was v4.39.5), pinned to the commit the release tag points to.
+
+### Fixed
+
+- A local Iceberg expose that a DuckDB acquisition build, a dbt build or a script build lands is
+  published into its REST catalogue table by `fluid apply --mode amend-and-build`, as the expose of a
+  SQL build is. Before, only a SQL build's file reached the catalogue: these builds landed the
+  Parquet file, `fluid validate --strict`, `fluid ship` and `fluid verify --strict` all passed, and
+  the table was never written. The publish follows the build through the same writer: the same
+  refusals at validate, plan and apply, the same pairing rule for the catalogue host, the same
+  identity stamp on the table and the same run record, kept under `<build id>.publish` so a dbt or
+  acquisition check never reads it as the build's own record. The catalogue is asked before the build
+  runs, and a build that ran but did not write the file during that run fails instead of publishing
+  an earlier file (an incremental DuckDB run that landed no rows leaves the table as it is). The
+  file is read only from where a SQL build's output may go: inside the contract's folder, its
+  workspace or a folder `FLUID_DUCKDB_ALLOWED_DIRS` lists, links followed, checked before the build
+  runs and again before the file is read. `fluid verify` fails an expose with no recorded publish
+  and names `--mode amend-and-build`.
+  **Upgrade note:** such a binding must name a `binding.location.path` ending in `.parquet` or `.pq`,
+  the file the build writes. A dlt, Airbyte or Meltano build lands no single file, so a local Iceberg
+  expose it writes is now refused where it used to pass unpublished.
+
+## [0.48.0] — 2026-12-11
+
+### Added
+
+- `fluid generate schedule` and `fluid generate artifacts --emit schedule` take `--task-kind
+  container|kubernetes` to run each scheduled `fluid apply` in an image instead of on the Airflow
+  worker: a DockerOperator or a KubernetesPodOperator. The Airflow worker then needs neither the
+  checkout nor `fluid`. The settings are flags given when the DAG is generated, like `--env`,
+  because the image, the namespace and the secret differ per environment: `--task-image
+  <name>@sha256:<digest>` (a tag alone is refused, with no way around it), `--task-project-dir`
+  (default `/workspace`), `--task-env NAME` (repeatable, names only), `--task-namespace`,
+  `--task-secret`, `--task-service-account` and `--task-verify-release DIR`, which adds a task that
+  runs `fluid runs verify-release DIR` before the builds. Apply, keepalive, maintenance and
+  multi-build DAGs keep their tasks, order, trigger rules, outlets, pools and retries. The default
+  (`bash`) is unchanged byte for byte.
+  - Only variable names are written into the DAG file. A Docker task gets their values from the
+    worker's environment when it runs (the variables the contract reads, `--task-env` and
+    `FLUID_DAG_ENV_PASSTHROUGH`, never a name that starts `AIRFLOW`). A pod reads each from the
+    Secret `--task-secret` names, so no value reaches Airflow.
+  - Unlike the bash task, a container or pod task passes no `FLUID_*`, `AWS_*`, `GOOGLE_*` or other
+    variable it was not given by name: name each one the apply needs with `--task-env`
+    (`FLUID_STATE_BACKEND` and cloud credentials included), or the task starts without it. The
+    command prints the names it passes. The task kinds need Airflow 2.9 or later.
+  - A pod mounts no service-account token unless `--task-service-account` names one, drops every
+    capability and allows no privilege escalation. `--task-run-as-user UID` runs the container as
+    that numeric user and, on a pod, sets `runAsNonRoot`; without it a pod does not claim non-root,
+    because the kubelet refuses `runAsNonRoot` for an image whose `USER` is a name, as the published
+    image's (`fluid`) is.
+  - Apply tasks pass `--ensure-opentofu`: the published image has no `tofu`, so the pinned,
+    checksum-verified build is downloaded when none is on the path.
+  - The provider packages (`apache-airflow-providers-docker`,
+    `apache-airflow-providers-cncf-kubernetes`) must be installed where Airflow parses the file and
+    where it runs the tasks. A missing one is an import error that names it, and `fluid
+    schedule-sync --airflow-url` reports it. A `--task-*` flag that this contract's schedule cannot
+    honour (another scheduler, or `orchestration.tasks`) exits 2.
+  - The task runs the checkout baked into the image: no command applies from a sealed release alone
+    today.
+- `FLUID_OBJECT_STORE_ALLOWLIST` (`s3://bucket,gs://bucket`, operator-only like every `*_ALLOWLIST`)
+  lists the object-store buckets a contract may open with your credentials. `fluid apply` and
+  `fluid verify` refuse any other bucket by name, before an extension is loaded, a credential secret
+  is created or a request is sent, for the DuckDB landing (source and destination), the embedded-SQL
+  build and `fluid verify`; a location with a query string, a fragment or userinfo is refused while
+  the list is set. A link-local or cloud-metadata address (a
+  location's host, or an `AWS_ENDPOINT_URL[_S3]` override) is refused even when listed. Unset, the
+  contract chooses the bucket, which `fluid verify --help` says; the first object store a run opens
+  then prints one warning saying so. An entry is a whole bucket,
+  never a key prefix.
+- **A build's SQL holds only the statements it needs.** The SQL of a local build, of a contract test
+  and of a quality rule is read as statements before any runs, and only `SELECT`, `CREATE`,
+  `INSERT`, `UPDATE`, `DELETE` and `DROP` (and a `PIVOT` without an `IN` list) are allowed. `COPY` in
+  either direction, `EXPORT DATABASE`, `COPY FROM DATABASE`, `ATTACH`, `SET`, `PRAGMA`, `CALL`,
+  `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `EXPLAIN`, `MERGE INTO`, `ALTER`, `BEGIN`, `VACUUM` and
+  every other kind are refused with the fix (a `PRAGMA` that only reads, such as
+  `PRAGMA table_info('t')`, runs on DuckDB 1.5 and is refused on 2.x: use `DESCRIBE`), as
+  is a call to a function that runs text as SQL or switches on logging (such as `query()`,
+  `histogram_values()` or `enable_logging()`), whether or not the build
+  writes a masked expose.
+- **A declared path that goes up from a link is refused.** A contract path that goes up from a
+  folder link, such as `alias/../b.csv` where `alias` is a link, is now refused with the fix, on
+  every DuckDB version, before any connection opens.
+- **A build's SQL does not create, drop or list a secret.** `CREATE SECRET` and `DROP SECRET`, in
+  every spelling (`OR REPLACE`, `TEMPORARY`, `PERSISTENT`, in a statement list), and a call to
+  `duckdb_secrets()` or `which_secret()` are refused with the fix on the SQL of a local build, a
+  contract test and a quality rule. The engine sets up the credentials and endpoints a run reads
+  from before the connection locks, and they stay redacted.
+- **`fluid privacy-audit` states an interval and a verdict beside each figure.** Each entry gains
+  `interval` (`level` 0.95, `method`, `low`, `high`, rounded outward) and `verdict`. The exact
+  match has the exact Clopper-Pearson interval of its share of synthetic rows; the nearest-record
+  excess a percentile bootstrap over the sampled synthetic rows (fixed public seed, so a rerun
+  reads the same); the membership figure a Student t interval on the spread of SynthEval's five
+  repeats (no interval and no verdict when SynthEval reports no spread). `verdict` is `passed` or
+  `failed` when the whole interval lies on one side of the threshold and `inconclusive` when it
+  lies on both. `result` and every old key keep their meaning, and the thresholds are unchanged.
+  An interval covers the sampling of the synthetic rows (or the classifier's own randomness), not
+  the sampling of the training and holdout records or the 20,000-row cap.
+  The new keys are in the audits file only: a statement flux-stats 0.16 builds from that file
+  carries the seven earlier keys, and `result` as the stated value gives it. The width of an
+  interval shows the size of a table only roughly.
+- **`fluid privacy-audit --related ROLE:EXPOSE=LOCATION` joins the privacy unit across the tables
+  the contract links.** With a `privacy.unit` in the contract, the exposes whose
+  `relationships[]` chain ends at the unit expose can be given for the `source` and the
+  `synthetic` role (the holdout records are compared by row), read as `--source` is; a database
+  table is named with `--table ROLE:EXPOSE=NAME`. **The exact match then counts entities, not rows:** one entity is a
+  row of the unit expose (every row sharing the value of `privacy.unit.key`, when it is set) with
+  the related rows that reach it, and a synthetic entity matches when its audited columns and the
+  sorted audited columns of each related expose equal a training entity's. The join columns are
+  read to join and are not compared, so a run that passed on them may now fail. The figure, its interval and its verdict keep their entry
+  and their keys; the interval is now over synthetic entities. The nearest-record and
+  membership-inference checks stay on the audited expose's own rows (the report says related
+  tables are not part of the distance checks). The audited expose defaults to the unit expose
+  when `--related` is given. A refusal names the case before any record is read:
+  `privacy_audit_related_*` (no unit, not related, unit location missing, role unused, repeated,
+  incomplete, chain incomplete, key column absent, invalid). A join key that is text is read as a number only
+  when it is a plain one, so `007` and `7` are two keys.
+- Managed Flink: an event time column finer than milliseconds (for example a plain `timestamp`, which defaults to microseconds, or `timestamp_ltz(6)`) now works. The source declares a computed `__rowtime` column cut to milliseconds, the watermark reads it, and the data column keeps its full precision in the table. A column of 3 digits or fewer compiles exactly as before, so no digest moves. A stream column named `__rowtime` is refused when the compiler needs the name.
+- Managed Flink: an array's elements and a map's values widen to the output's type (`array<int>` to `array<long>`, `map<string, int>` to `map<string, long>`, finer timestamps inside either) with one `CAST` of the whole column. Narrowing and a new `NOT NULL` stay refused.
+- A contract can hold managed Flink builds beside a batch build and an expose of its own. `fluid plan` lists the managed actions first, then the plan of everything else; `fluid apply` reconciles the managed builds and then applies the rest, and stops before the rest if the reconcile fails; `--build-id` of a managed build reconciles that build alone, and the id of any other build runs the engines alone. `fluid verify` and `fluid diff` check both halves and report the managed one in an added `streaming` block (`fluid verify --expose` of a managed output is refused, since that table is verified with its build; with `fluid diff --no-live` or `--state` the managed half reads `checked: false`, never "no drift"). A build that writes the managed output, or that declares no `outputs`, is refused, since an expose has one writer. A contract with only managed builds behaves as before.
+- Managed Flink: a contract with an `accessPolicy` or column rules no longer stops the build outright. A grant scoped to other exposes (`resources`) compiles; a grant that covers the managed output is refused, naming the principal and the expose, because no grant API of an Iceberg REST catalog is called from here (scope it to the batch exposes, or grant through a catalog that has one with `fluid policy apply`). Root `governance.lakeFormation` alone no longer refuses; any other `governance` key does, by name. A column rule (`quality`, `validationRules`, `contract.quality`, `contract.dq.rules`) declared at `warn` or `info` severity compiles and is not enforced by the job: `fluid validate` shows a note (never counted by `--strict`) and `fluid verify` reports it as not passed, `actual: "not executed"`, at that severity (an added `rules` list in the build's evidence, `--fail-on-warning` fails on it). A rule at `error` or `critical` severity, and a `validationRules` entry (it has none), is refused unless it compiles to a check on one row and the build declares a dead letter topic (see below), naming the rule and the fixes: declare it at `warn`, declare a dead letter, or move it to an expose a batch build writes. A `policy` (privacy, masking, row filters, column restrictions, classification) is still refused by key. Adding or editing a rule that is not enforced does not change the job's digest, so it never rolls the deployment (an empty `quality` or `validationRules` list is kept as written, so a build that wrote one keeps the bytes it had).
+- Managed Flink: `parameters.flink.management: session` compiles the same job for a Flink SQL Gateway, with `parameters.flink.session.gateway` (an http or https URL; `auth.tokenEnv` names the variable that holds a bearer token and needs https) in place of `deployment`; optional `parallelism`, `checkpointIntervalMs` and `idleTimeoutMs` are set in the session before the statements. The job is named `forge:<product>/<build>:<digest>`. `fluid generate flink` writes one file per statement, a `submit.sql` script for `sql-client.sh -f` and a manifest entry with `target: session`; `fluid plan` lists a `flink.submit` action. A bad `management` value now names both accepted values. `fluid apply` submits a session build through the gateway (all statements in one session, the job found again by its name, a run record under `.fluid/runs`); the same plan already running posts nothing, and two jobs under one build's name are refused with nothing stopped. The operator names the gateways a contract may use in `FLUID_FLINK_GATEWAY_ALLOWLIST` (a host or host:port, deny unless listed; a loopback gateway needs no entry unless a token is sent; a link-local or cloud metadata address is refused even when listed; a token goes only to a listed host whose variable is paired with it in `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST`). The check runs before any request, in a dry run too, and a dry run dials nothing. A changed plan of a running build is stopped with a savepoint (`STOP JOB ... WITH SAVEPOINT`) and the new job restores from it: the path is written to the run record before the new job starts, so a new job that never starts is restored from it on the next apply, and a stop that returns no savepoint starts nothing. The restore key follows the cluster's Flink (1.18, 1.19 and 1.20 are supported; any other is refused before anything is stopped). `fluid verify` checks that the plan's job is RUNNING under its name and that the table is committing, and reports the checkpoint as not checked (the gateway offers none; evidence of a session build has `checkpointId: null`); `fluid diff` compares job name and plan digest (`drift_source: flink-session`): another plan running is pending, two jobs under one build's name are drift. Both ask the gateway allowlist first. One apply of a session build runs at a time on a machine: the second refuses, naming the holder, before it asks the gateway anything. Before a job starts, the table it writes to is read with `DESCRIBE` and compared with the contract, as the operator's job does: a table whose columns, types or nullability differ is refused, naming the first differences, and a changed plan's running job is left alone. A cluster whose Flink is not 1.18, 1.19 or 1.20 gets no submit, because `DESCRIBE` was read on those only.
+- Managed Flink: a column rule at `error` or `critical` severity is now enforced on each row instead of refusing the build, when it is a check on one row and the build declares `properties.stream.deadLetter` with `sink: topic` and a `topic` (on the cluster the job reads). The job writes the rows that pass to the Iceberg table and the rows that fail to the topic, in one statement set, so the source is read once and every row lands in exactly one of the two. A dead letter is a JSON record with `rule_ids` (a comma list of the rules the row failed, each named `<column>.<id>` for a column's rule, so two columns' `range` rules differ; a rule whose name holds a comma, or repeats another's, is refused), `source_topic`, `source_partition`, `source_offset` and `record` (the row, every column nullable); it is sent at least once, so a consumer drops repeats by topic, partition and offset. What compiles: a library `invalidValues` (`validValues` and `pattern`), `missingValues` or `nullValues` metric with no threshold or a threshold of zero (`mustBe: 0`, `mustBeLessThanOrEqualTo: 0` or `mustBeLessThan: 1`); a `validationRules` range, regex, enum or custom entry; a `dq` `valid_values` rule; and a simplified quality `expression`; a custom constraint or an expression must be a FLUID SQL/1 predicate over the output's `string`, `int`, `long`, `decimal`, `boolean` and `date` columns using comparison, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT`. A value rule passes a NULL (use `required` or `nullValues` for a missing value); a predicate that is NULL for a row fails it, as in FLUID SQL/1. A regular expression is read only in a small subset (literals, classes, `\d \w \s`, anchors, alternation, groups and greedy or lazy repeats; no lookaround, backreference, possessive repeat or a repeated group that holds a repeat). Anything else is still refused at `error` or `critical`, naming the rule and why, and reported as not enforced at `warn` or `info`. A rule on a `float` or `double` column is refused: it has no exact value. A column that declares `placeholders` has its value rules refused (the contract exempts a placeholder from them, and the job does not read it); a library rule whose `unit` is not `rows` is refused (`mustBeLessThan: 1` percent is not zero tolerance); a dead letter topic equal to the topic the job reads is refused, and so is a contract with `metadata.classification` of `confidential` or `restricted`. A regular expression is Java's: `$` also matches before a final line terminator and `\w \d \s` are ASCII only, which can differ from the engines `fluid test` runs on. The Flink printer lives in `fluid_build.streaming.flink_sql` and is proven in CI (`tests/integration/test_flink_rules_live.py`) against the shared FLUID SQL/1 vectors on a real cluster. A build that compiles no rule keeps its job, its bytes and its digest.
+- Managed Flink: the topic a dead letter is written to is the operator's decision. It is refused at apply, verify and diff unless `FLUID_FLINK_TARGET_ALLOWLIST` lists `kafka-write:<host:port>/<topic>` for every broker the job reads (the entry the Spark runner's list takes for the same write), set in the operator's environment, never a project `.env`.
+- **The DuckDB sandbox refuses a folder whose links lead outside it or to nothing.** Before a
+  sandboxed connection opens, each folder it may read or write is listed, without following links
+  and without opening a file (a Windows junction counts as a link). The connection is refused, with
+  the link named as it sits below its folder and the fix, when a link inside leads to a directory
+  outside every allowed folder, leads to a folder higher up than the link itself (a link to a
+  directory must lead at least as many names down as it sits below its folder, so a link to the
+  root of another allowed folder is refused and one to a folder inside it is not), or leads to
+  nothing it can name. A link to a file, a link to a place inside that does not exist yet and is
+  deep enough, and a link into a place this process may not enter are not refused. The folders above
+  an allowed folder are listed too (their own entries only), and a link among them that leads
+  outside to a place holding a path like the allowed folder's own is refused. A folder that can be
+  entered but not listed is refused. When the contract's own SQL is about to run, the directory of
+  each single granted file is checked the same way. A broad folder (the file-system root, a home
+  directory or one that holds it, a system temp folder or one that holds it, another account's
+  home) is never walked: where it holds a granted file, only its direct entries are looked at.
+  A check reads at most 250,000 directory entries in all (the folders it walks and the folders
+  above them); the operator can raise that with `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES`, which a
+  project's `.env` cannot set, and going over it refuses the connection. A clean check stands for
+  15 seconds for the same folders. A link another process creates after the check is not looked
+  for, and a link outside the folders the check lists is not followed.
+
+### Changed
+
+- `fluid validate` adds one note per `contract.quality[]` rule (event `contract_quality_expression`) saying where `fluid test` runs it,
+  and a warning (not a note) when an error-severity rule can never run on its platform.
+  The `fluid test` quality row reads "N rule(s) not passed or not executed" instead of "passed"
+  when a rule did not run.
+- `fluid test --engine soda` lists every `quality[]` expression and every invariant as not checked,
+  and exits non-zero, as it does for a dq rule with no SodaCL form.
+- `fluid test --help` says which engine reads which rules.
+- SQL in a contract may not name an object-store URL (`s3://`, `gs://`, `gcs://`, `r2://`,
+  `abfss://` and the like) with a query string or a fragment, with or without the allow list: `fluid apply`
+  refuses it by name.
+- The workflows behind the required checks (`ci.yml`, `codeql.yml`) also run on `merge_group`
+  events, so a merge queue can be switched on in the repository settings without a code change.
+- `fluid verify` scopes its object-store credential to the object's own prefix.
+- **DuckDB 2.x is supported again.** The `local` and `profile` extras, the verify image and the
+  install line of a generated pipeline (for `dlt[duckdb]` too) take `duckdb>=1.5.0,<3`, the
+  sandbox opens on 2.x, and CI runs the sandbox and DuckDB suites on the 1.5 floor, the newest
+  1.5.x and the newest 2.x. `fluid doctor` no longer reports 2.x as unsupported. DuckDB 2.x needs
+  Python 3.11 or newer, so Python 3.10 stays on DuckDB 1.5.x.
+- A managed Flink configuration error names the key. A missing key reads `parameters.flink.deployment.image: required property is missing` (each missing key once, in every object), an unknown key lists the known ones and a close match, and an enum lists the values it allows. Up to five lines are shown. The text is built from the schema and the key names only: a value from the contract, such as a credential pasted into the wrong field, is never repeated.
+- Managed Flink: a `timestamp_ltz` stream column still cannot fill a `timestamp` output column (nor the reverse), because Flink converts through the session time zone and the stored value would depend on where the job runs. The refusal now says so and names both fixes: declare the stream column as `timestamp`, or the output column as `timestamp_ltz`.
+- Managed Flink: `properties.stream.deadLetter` is read, not refused, on Flink. Only `sink: topic` with `topic` is honoured, and the job sends there the rows that fail a column rule at `error` or `critical` severity, with the rule ids and the source topic, partition and offset; a record that cannot be parsed is not dead-lettered on Flink. `sink: table`, `maxRecordsBeforeAbort` and `alertOn` are refused, each with its reason, and so is a dead letter on a build whose output or stream has a column marked sensitive (`sensitivity` other than `none`, or a `pii`, `phi`, `sensitive`, `confidential`, `personal-data` or `pii-*` tag, case ignored), because the row is copied whole. A stream column named `__topic`, `__partition` or `__offset` is refused once a rule compiles, and so are rules on a build with its own `properties.sql` (use `properties.mapping`). The `deadLetter` description in the schema catches up in the next release.
+- Managed Flink session builds: the savepoint an upgrade takes is written to the run record the moment the cluster names it, before the checks that can still fail, so a stop that is followed by a failure no longer loses it; an apply that finds its own job already running settles an upgrade record left open; a job that cannot be started from the savepoint names it and how to leave it. `fluid verify --out` of a mixed contract is no pass when a managed build could not be verified, `fluid plan --tofu` of a mixed contract plans the batch half only (as `fluid apply` hands it to OpenTofu), an invalid `--config-override` refuses before the managed half is deployed, and an interactive `fluid apply` of a mixed contract asks once before either half is touched (declining deploys nothing; `--yes` and `--dry-run` ask nothing, and the engines do not ask a second time).
+- Managed Flink with column rules: the operator runner reads a new `inserts` line of `job.properties` and runs the INSERTs as one statement set. A session build submits the same job as one `EXECUTE STATEMENT SET` statement and gets one job id. Every build that compiles no rule keeps its bytes and its digest.
+- forge now keeps OpenTofu's data directory (`.terraform`: the installed providers and the recorded
+  backend) outside the project. When `TF_DATA_DIR` is not set, every `tofu` that forge runs gets
+  `<user cache>/fluid/tofu-data/<short sha256 of the workdir's real path>` (the user cache is
+  `$XDG_CACHE_HOME`, else `~/.cache`; with no cache that can be written, such as `HOME=/` in a
+  container, it is `fluid-tofu-data-<user>` under the system temp folder), so the same workdir
+  always uses the same directory, which is private to the user and refused if it is a link, another
+  user's, or writable by others. A shared plugin cache (`TF_PLUGIN_CACHE_DIR`) therefore no longer
+  leaves directory links under `.fluid/iac/**/.terraform`, which the local DuckDB link walk refuses.
+  A `TF_DATA_DIR` you set is used as it is, and a relative one is read against the workdir, as
+  OpenTofu reads it. `tofu init` already runs before every plan and apply, so a pipeline that plans
+  and applies in separate jobs needs nothing new. A `tofu` command that forge prints for you to run
+  by hand now names the directory (`TF_DATA_DIR=<that directory>`).
+  - The directory is keyed by the workdir's path alone, so wiping a workspace does not clear it. If a
+    run at the same path against another backend stops with "Backend configuration changed", the
+    message names the folder: delete it for a clean `init`.
+- The DuckDB sandbox reads an S3 URL as a name, with no per-request settings in it, on every
+  connection: DuckDB 2.x sets `s3_enable_deprecated_url_parameters = false`, DuckDB 1.5.x sets
+  `s3_url_compatibility_mode = true`, both before the configuration is locked. An S3 URL that
+  holds a glob (`*`, `**`, `[..]`, `{a,b}`) is refused on DuckDB 1.5.x before anything runs, in
+  contract SQL and in a declared location, in the `s3`, `s3a`, `s3n`, `gs`, `gcs` and `r2`
+  schemes. On 1.5.x the compatibility mode makes a contract's connection read `*` in an S3 URL as
+  part of a key, so forge lists the objects it needs itself: those of a partitioned table (its
+  full refresh, null-partition check and read-back) and those of an S3 upstream read by
+  `consumes[]` (an AWS prefix). It does so on a connection of its own that runs no contract text
+  (`providers/_s3_listing.py`), under the sandbox and confined to the one bucket. That connection
+  takes only a pattern forge built (a prefix with no glob character, `?` or `#`, then keys, `=`,
+  `/` and `*`), applies the operator's bucket allow list, uses forge's credentials, refuses a
+  listing of more than 100,000 objects or an object named like a pattern, and closes after one
+  `glob()`. The listing is the same on DuckDB 2.x, so the 100,000-object cap and the refusal of an
+  object named like a pattern hold there too. The contract's own connection keeps the compatibility
+  mode, so a glob in contract SQL or in a declared S3 location is refused on 1.5.x. An upstream
+  prefix with no object under it is
+  refused before the SQL runs, on every DuckDB. An exact `s3://bucket/key` reads as before on
+  both.
+- A container or pod task of `fluid generate schedule` receives only the variable names passed with
+  `--task-env`, so pass `FLUID_OBJECT_STORE_ALLOWLIST` with it to keep an allow list in force in the
+  task.
+- Contract SQL for the local engine that holds a Unicode space or an invisible format character
+  (a no-break space, a zero-width space, a byte order mark) used as white space is refused when
+  DuckDB reads the statement differently the second time (a quote in a block comment, or an E
+  string with an escaped quote, before it), and, on DuckDB 1.5, in a PIVOT without an IN list.
+  In a string, a quoted name or a comment these characters are fine.
+- A build's SQL, and the MCP output port's free-form query and its driver guard, cannot call
+  `current_setting`, `duckdb_settings()`, `pg_settings` or `load_aws_credentials()`, or open a
+  query with `SHOW`. A connection takes the object store keys and the proxy from the environment
+  into a DuckDB secret (a proxy address with a user name and password works for `http(s)://`
+  reads, and `r2://` reads sign with the environment keys). The credentials the engine sets up for
+  a run are unchanged.
+- `fluid apply /path/to/contract.fluid.yaml` from another folder now keeps its local OpenTofu
+  state beside the contract (it kept it under the folder the command was typed in), and
+  `fluid diff` and `fluid verify` look there too. `fluid apply plan.json` keeps its state beside
+  the contract the plan was made for, the folder that plan used. A remote backend and a given
+  `--workspace-dir` are unchanged.
+- A contract's `connection.s3.endpoint` must be a plain host (and port) and passes the same host check
+  as `AWS_ENDPOINT_URL[_S3]`; the region, from `connection.s3.region` or `binding.location.region`,
+  must be a region name (letters, digits and hyphens), because DuckDB builds the host from it; and an
+  Azure `account_name` must be a storage account name. A loopback, private or named endpoint (MinIO,
+  LocalStack, a compose service) is unchanged.
+- An `http(s)` location and `AWS_ENDPOINT_URL[_S3]` are read as written when the host is checked: an
+  address whose host or userinfo holds a `%` escape, a backslash, a control character, a space or
+  non-ASCII text, or that has no host at all, is refused, and `host.` is checked as `host`. A host
+  written as plain ASCII, including `localhost`, a private address and a
+  compose service name, is unchanged.
+- Managed Flink session builds: a run record decides a restore only if this machine wrote it, shown by a keyed check (an HMAC under a random key kept in an owner-only folder of the user's own state area, made by the first apply; an apply that cannot keep a key and a mark of the latest record there stops before it changes anything and says to set `FLUID_USER_HOME`). A record counts only under its own run id, for the same gateway, product, build and job name prefix, and not older than the latest record this machine signed for the build (kept beside the key, per build, whatever way its gateway is spelled). A record that another machine or an older release wrote, that was edited or moved, or that was committed with the code is not used as evidence: when it is the newest record and says an upgrade is pending, or a record of this machine that says so names another gateway or build, has been rolled back, or has no mark to show it is the latest, the apply refuses, names the record file and changes nothing. The message gives the two ways out: start the job by hand with `session/<build>/submit.sql` and a SET of the cluster's restore key to the savepoint's path before its INSERT (the `savepoint_path` field of the record names it), or delete the record file and accept a start without state. Run record files that are links, are not regular files, are larger than 1 MiB or cannot be read are skipped. The signed record and the signed mark each carry a kind, so one cannot stand in for the other.
+- Managed Flink session builds: `STOP JOB ... WITH SAVEPOINT` has a deadline of its own (900 seconds; every other statement keeps the gateway's 120), the apply lock's lease covers it and the wait for its result, and a run record in state `stop-requested` is written before the stop is sent. A stop that is not confirmed (the deadline, or a gateway error) looks the job up again: a job that is still running is not stopped and the next apply takes the upgrade path again; otherwise the stop may have completed, and the message names the record and says to look for the savepoint in the cluster's savepoint directory. The record stays, and the next apply with no active job of the build and that record as the newest refuses, naming the record file and the previous job id, until it is dealt with as the message says; a record is dropped once the savepoint is in the next one. A running job of the build's own name settles a stale record. A savepoint that cannot be recorded is named in the error; one whose path a record would mask (it looks like a secret) is not shown, and the error points at the cluster's savepoint directory; no pending state is written for it. A mark that cannot be kept stops the apply before the stop is sent, and warns for later records; a lock file of the mark dated in the future is taken over. A new job on a machine whose record of the build is missing (no record, or the newest is older than the latest this machine signed), or on one with no record where the gateway lists an ended job of the build, warns that it starts without restored state (offsets and aggregates start over) and that an interrupted upgrade is restored by hand from the savepoint directory of the cluster; it does not refuse.
+- **`fluid verify --strict` counts a masking run record only if this machine wrote it.** The
+  evidence that `verify` reads from a run record for a `scale`, `shift` or `permute` rule (the
+  file's SHA-256 and size under `facets.landed.files`) counts only when this machine's own key
+  signed the record. The DuckDB runner signs a record that lists landed files, with the same keyed
+  check a managed Flink session record carries (a record that lists none stays as it was). A
+  record written on another machine, by an earlier release or without that check, or one edited
+  or copied in, leaves the rule not checkable, as it was with no record, so `--strict` fails it;
+  `verify` says once per run that such a record was found and is not used.
+- forge resolves S3 credentials and holds them in a DuckDB secret. A connection that reads or lands
+  an S3 object loads the `httpfs` extension alone, and the `aws` extension is not loaded on any
+  connection that runs contract SQL: a set-up that loads it is refused. The keys come from
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), else from botocore's
+  chain (a profile, SSO, `credential_process`, web identity, container and instance credentials),
+  and go into a `TYPE s3` secret before the configuration is locked, scoped to the bucket where
+  the build names one. The
+  region is the binding's `location.region`, else `AWS_REGION`, `AWS_DEFAULT_REGION` or, with no
+  keys in the environment, the profile's. With no credentials found the secret is made without
+  keys and a read goes out unsigned; `AWS_ENDPOINT_URL[_S3]` is applied as before. A key
+  without its secret in the environment is skipped and the profile is read. botocore's own log
+  lines are held back while it resolves, and the resolved secret and token are masked in later
+  log lines. A project `.env` can no longer set `AWS_DATA_PATH`, `AWS_CSM_ENABLED`, `AWS_CSM_HOST`,
+  `AWS_CSM_PORT`, `AWS_CSM_CLIENT_ID`, `AWS_CREDENTIAL_FILE` or `AWS_LOGIN_CACHE_DIRECTORY`:
+  botocore reads its endpoint rules, its monitoring host and its credential stand-ins from them. `botocore` joins the `local` extra (the
+  `aws` extra had it) and is imported only when a secret is made, so `fluid --help` does not load
+  it. The secret names its endpoint (`s3.amazonaws.com` with TLS) unless
+  `AWS_ENDPOINT_URL[_S3]` says otherwise, so `DUCKDB_S3_ENDPOINT` and `DUCKDB_S3_USE_SSL` no
+  longer move it, and a project `.env` cannot set any `DUCKDB_S3_*` name. A source that names an
+  `s3://` object and carries no `connection.s3` block is signed with the same secret, scoped to
+  its bucket, unless the build writes to S3: the destination's secret, with the binding's region,
+  then signs the source's reads as before. `AWS_PROFILE` names the profile; with only
+  `AWS_DEFAULT_PROFILE` set (DuckDB's own chain ignored it) that one names it, so such a host now
+  signs as that profile.
+- A `--destination` written like rsync's `host:/path` (a `:` before the first `/`, no scheme) is
+  refused with exit 2 (`schedule_sync_destination_remote_without_scheme`): without a scheme it reads
+  as a local path. Write `ssh://user@host/path`; a local folder whose name holds a `:` is
+  `./name:x`.
+- A `file://` destination that names a host (`file://dags`, `file://prod/opt/dags`) is refused with
+  exit 2 (`schedule_sync_destination_file_host`): the host would read as the first folder of a relative
+  path. `file://localhost/path` and `file:///path` are the local path.
+- A password in an `ssh://` or `scp://` `--destination` is refused with exit 2
+  (`schedule_sync_destination_embedded_credentials`), also when a `/`, `?` or `#` in the password
+  cuts the host short, so it never reaches the argv line or `--report`. Use ssh keys or the agent. `git+ssh://` already refused it. A port in an `ssh://` or
+  `scp://` destination is refused the same way: rsync and scp read `host:2222:/path` as host `host`,
+  so it never reached the intended port. Set `Port` for the host in `~/.ssh/config`.
+- **The distortion secret is read only from the operator's own environment.**
+  `FLUID_DISTORTION_SECRET` and every `FLUID_DISTORTION_*` name are protected like `FLUID_ACTOR_*`:
+  `fluid apply`, `fluid verify` and `fluid publish` skip them in a project's `.env` with the
+  existing one-time warning, which names the file and says to export the variable, and
+  `fluid profile` says in its help that it reads the shell and the keyring only.
+- `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH`, `TF_WORKSPACE`, `TOFU_CLI_CONFIG_FILE` and
+  `TF_REATTACH_PROVIDERS`, which `tofu` reads from its environment, are protected like
+  `TF_CLI_CONFIG_FILE`: a project's `.env` that sets one is skipped with the existing one-time
+  warning, which names the file and says to export the variable.
+
+### Fixed
+
+- `fluid test` runs every `contract.quality[]` expression. It used to validate the block and never
+  run it, so a rule that every row fails read as passed and was missing from `checks[]`. Each entry
+  is now one rule, counted in `checks[]`, the JUnit file and the data-quality total, and a row fails
+  when `(<expression>) IS NOT TRUE`, so a NULL fails. The expression must be one condition over the
+  expose's own columns that calls only built-in functions: no aggregate, window, subquery, comment,
+  qualified name, or user, system or remote function. It is parsed in the engine's dialect, and the
+  SQL that runs is printed from the parsed tree. Local DuckDB runs it in the existing sandbox with a
+  memory limit and a 60 second stop; BigQuery runs it with a 100 GiB byte cap and a 120 second job
+  timeout; Databricks with a 120 second statement timeout. A rule that cannot run (refused, an
+  engine error, Snowflake while it is on hold, any platform with no live check) is a failed check at
+  its own severity with `actual: "not executed"`, never a pass.
+- `fluid test` judges `contract.invariants[]` and the column rules written beside them (identifier
+  formats, shared columns and attributes). Each is one check, reported by its id with the rows it
+  covers and the rows that violate it. On local DuckDB every expose that is a file gets one view; on
+  BigQuery and Databricks each expose is the table its binding names. Snowflake, AWS and any
+  platform with no live check list every rule by id as not executed at its severity, and a rule
+  declared with no band is never counted as passed.
+- On AWS, `fluid test` lists every data-quality rule (`dq.rules[]`, `quality[]` and invariants) one
+  by one as not executed at its own severity. It used to print one info line for all of them.
+- A rule's error never prints the engine's own text. The message names the rule, the engine and the
+  error's class, with a hint made from the rule (the functions and columns it uses), in the report,
+  the JUnit file and the log. The same holds for the provider-level failure line and the Databricks
+  reference lookup.
+- A column's `labels.references` can name the expose: `<product id>.<expose id>.<column>`. A topic
+  or a warehouse table added beside a table no longer switches off every consumer's reference check:
+  without an expose named, only the exposes a local check can open (judged on the binding alone) are
+  candidates. Two it can open, or none, are refused with every candidate named and the three-part
+  form as the fix, and a head that two products could own is refused instead of guessed.
+  `fluid validate` warns (`contract_reference_unresolved`) about a reference `fluid test` cannot
+  resolve in the workspace, and stays quiet without a workspace.
+- A `quality[]` expression that uses `~`, `!~` or `SIMILAR TO` is refused: the engines read those
+  as a full or a partial match and the printed SQL could not keep the author's meaning. On
+  Databricks an expression holding `${...}` is refused too (the warehouse replaces it before
+  parsing), and every column name is printed quoted, so a column called `user` is never read as a
+  function. Invariants on local DuckDB read only files inside the contract's directory or its
+  workspace; a file outside has no view and its rules read "not executed". Casts name only plain
+  types (whole-number sizes), units come from a closed list, an interval is a number with a unit,
+  and DuckDB's positional `#n` column is refused.
+- `data_rules.judge_rules` takes two opt-in keywords, `table_of` (maps an expose to a table reference
+  the caller has already quoted) and `skip_on_error` (an engine error on one rule skips it and the
+  next rule runs). Without them it behaves as before. Two skip codes appear only when a caller opts
+  in: `no-table` (with `table_of`, a rule reads an expose it does not list) and `engine-error` (with
+  `skip_on_error`; the entry's `error` holds the exception's class name, never its text).
+  A connection with neither `cursor()` nor both `execute()` and `fetchall()` now raises a `TypeError`
+  naming what it lacks before any query runs, where it failed midway with an `AttributeError`.
+- `fluid schedule-sync` to a `file://` destination (or a bare path) creates the destination folder
+  first, parents included, so the same command works with GNU rsync, which creates only the last
+  component, and with macOS's openrsync. Nothing is created under `--dry-run` or `--check-only`;
+  a destination that exists and is not a folder exits 2 before anything runs.
+- A failed push now says why. Each failed subprocess prints its exit code and the last 8 lines of its
+  output (at most 1,200 characters, control characters replaced) for every scheduler, and the closing
+  line names the exit code instead of pointing at logs that held nothing. Output is masked at capture,
+  so the console and `--report` never hold a token, a URL password or a bearer header; a git head in
+  `stdout_tail` is untouched.
+- An `ssh://` destination whose folder is missing is retried once with `--mkpath`, only when rsync
+  exits 3, 11 or 12 with a `mkdir ... No such file or directory` line for the destination and the local
+  rsync is GNU 3.2.3 or later. `--mkpath` is never passed up front, because a host with an older rsync
+  rejects it. Otherwise the output names the fix (create the folder on the host, or use rsync 3.2.3 or
+  later on both ends). The report marks a retried result with `retried_with_mkpath`; a failed result
+  may carry a `hint`.
+- **`fluid verify --strict` passes a masked file whose landing left a run record for it.** A
+  `scale`, `shift` or `permute` rule leaves no shape in the data, so the gate failed every expose
+  that carried one and a project had to fall back to `--warn-only` (which also relaxes drift and
+  freshness). The DuckDB runner now records the SHA-256 and size of each local file it landed
+  under such a rule in the run record (`facets.landed.files`), and `verify` counts a rule as applied
+  when a run that succeeded and replaced the file (`full_refresh`) lists the file with its current
+  digest and size, names the expose, and lists the rule's column with its strategy. The record is
+  evidence that the rule ran on that file, not proof against someone who can write both. A missing
+  record, a file changed after landing, an unmasked copy, an append run's record, and a table that
+  is not a local file (an object store, BigQuery, Athena) still fail `--strict`. Drift, freshness
+  and the nothing-verified failure are unchanged. In the verify report a rule vouched for by the
+  record has `status: pass` and an
+  `evidence` object (`source`, `run_id`) where it read `info`, its expose counts under `match`
+  instead of `not_checkable`, and a mixed expose whose scale or shift stays unchecked now says so in
+  `severity.reason` ("The other checks passed; a scale or shift rule is not checkable from the
+  data"). This closes the 0.47.0 known issue of the same name. The record and the file live on
+  the same disk, so this is evidence that forge wrote that file, not proof against someone who can
+  edit both. The record names a rule's strategy and column, not its parameters or its secret, so
+  verify cannot tell a file landed under other settings of the same rule; that, a table in an
+  object store or warehouse, and an append run's file are not checked by the record (they stay
+  unchecked, never green).
+- **A dbt-duckdb database path is no longer refused for holding a common word that is also a
+  credential's value.** The check that keeps a credential out of the path (it is printed in dbt's
+  errors and recorded in the apply log) also looked for the value of every credential-named
+  variable of 6 or more characters, so `postgres_mirror.duckdb` failed with `POSTGRES_PASSWORD=postgres`
+  set. A plan leaves a placeholder for a name the redactor flags as written, and the runner refuses
+  that placeholder by name, so such a value cannot arrive in a path as text; the value look-up now
+  covers only the names a plan can fill in (the suffix rule's, such as `*_PAT`), and the length
+  bound and the name check are unchanged. A literal path that equals the value of a variable such
+  as `X_PAT` is still refused; rename the file.
+- **A short credential value no longer blanks ordinary words in what a command prints or writes for
+  you.** With `AWS_SECRET_ACCESS_KEY=test` (what a local emulator expects), a column called `test`
+  printed as `***REDACTED***` in `fluid diff` and in a build runner's error line, and a folder
+  `test/` read `***REDACTED***/b.tgz` in the bundle `fluid validate --format json`. The rule is now
+  one: text a command prints, or writes to the file you asked for with `--out` or `--report`
+  (`diff`, `verify`, `validate`, `odcs`, `validate-artifacts`, the `test` JUnit and text output, the
+  apply, OpenTofu, discover, auth, Airflow, Spark reconcile and scaffold error lines), masks a
+  registered credential value only at 6 characters or more, as the console already did; a longer
+  value is masked everywhere. A contract's `{{ env.NAME }}` does not render a `FLUID_DISTORTION_*`
+  or `FLUID_PII_*` variable (they are the operator's masking and distortion secrets, whatever their
+  last word): the placeholder stays as written, with the existing warning. The copies of the stage
+  and verify reports that a release or a receipt keeps are masked at any length, so they can differ
+  from the files under `runtime/`. A contract written by `fluid import` follows the same rule (with
+  `PGPASSWORD=dev`, a common local default, every `dev` of an environment name and every `device_id`
+  no longer reads `***REDACTED***`), and so do the location and driver-error text `fluid init
+  --discover` prints (its contracts never held masked text); a password inside a URI is masked by
+  position at any length. What forge keeps on its own (run records, `outcome["error"]`, receipts, the
+  validation history, log records, the rows of a results table, the preview panel's transcript, the
+  apply hook, the LLM error text, the Iceberg sink validation and the auth log lines) still masks a
+  value at any length. A credential variable that holds a value under 6 characters now draws one
+  warning per process that names the variable (never the value) and says it is not masked in printed
+  output or in `--out` and `--report` files; use a longer credential for anything but a local
+  emulator. The 6-character floor is the console's own, unchanged. The copies forge publishes or
+  stores for good are masked at any length: the stage reports `fluid ship --release-to` copies into a
+  release, and the report `fluid runs receipt record --report` puts in the write-once store.
+- **The validation history joins on a key that does not depend on what was registered.** Records
+  now carry `contract_key` and `resource_key` (an HMAC-SHA256 of the path and the resource name
+  under a random key kept in `validation-history.key` beside the history, owner-only) and
+  `detect_drift` matches on them, so a history written before a short credential value was set
+  and read after it (or the other way) reports its drift instead of "Insufficient historical
+  data". Records without the keys match as before, on the text as written or as masked now.
+- The quickstart (`fluid init --quickstart`) passes `fluid verify --strict` as generated: its
+  `high_value_customers` expose declares the four columns (`country`, `industry`, `rfm_score`,
+  `engagement_level`) that the stage filling it already wrote. A test now runs `validate`, `apply`
+  and `verify --strict` on every bundled template and on the quickstart.
+- An upper-case `S3://` location is read like `s3://` by every classifier (the local provider, the
+  DuckDB sandbox allowlist and the runner), so it lands in the object store instead of a folder named
+  `S3:`. A scheme the runner cannot write (`ftp://`) is refused with the fix instead of becoming a
+  folder.
+- `fluid apply` of a contract that is not under the working directory (an absolute path from another
+  folder, or from `/`) runs in the contract's folder, so `runtime/`, `.fluid/` and the contract's
+  relative files are read and written beside the contract and nothing is created in the working
+  directory. A contract below the working directory keeps it as the project root, as `fluid ship`
+  does. Only
+  a contract file on the main thread moves the run, so `fluid_build.engine` callers keep their
+  working directory.
+- An expose named like an input table of a build (a copy of that table) no longer makes the plan
+  cycle: its action has its own id (`<expose>__expose`), so every run gives the same result. A
+  dependency cycle left in a plan is now refused with a named error instead of running in the order
+  of a set, and so is a contract whose own names would take the new id as well; the error names
+  both and the fix. Plans for the copy carry a new action id
+  (`fluid diff` still reports the expose by its own id).
+- An ODCS export followed by an import gives a contract that states no version none: the export marks
+  the `1.0.0` it wrote because ODCS requires a version, and the import leaves the root `version` out
+  while the marker and the document agree (an ODCS export of such a contract carries one more
+  `fluidExtras` key, `defaultedVersion`). A version the contract states, and one from a document
+  written by another tool, are kept.
+- **`fluid profile` refuses an older flux-stats before it reads a record.** The version check the
+  0.47.0 known issue asked for: `fluid profile` (and `fluid profile --rederive`) compares the
+  installed flux-stats with the floor the `[profile]` extra names (0.16) and, below it, stops with
+  `profile_statistics_unavailable`, the installed version, the floor and
+  `pip install -U 'data-product-forge[profile]'`. Nothing is read or written. A missing or
+  unreadable version passes, as before.
+- **A scaled copy declared `FLOAT(p)` is classed by the width the engine stores.** `FLOAT(p)` is
+  32 bits for `p` up to 24 and 64 bits above, as the SQL standard and DuckDB read it, so a `FLOAT`
+  copy and a `FLOAT(53)` copy of one fact are refused as two types, and `FLOAT(53)` and `DOUBLE`
+  are one. `real`, `float4`, `float8` and `double precision` are unchanged.
+- **`fluid profile` refuses a column type whose scale no database holds.** A type such as
+  `decimal(10, 999)` or `decimal(5, 50)` made every whole number of a JSON-lines source a
+  1000-digit `Decimal` held in memory for the run (about 2.7 GB at 5 million rows). A scale above
+  the precision, or above 76 (the widest any common engine holds; 38 for most), is now refused
+  before any record is read, naming the column (`profile_column_scale_refused`). A type that
+  states a scale past 1000 is refused too. Scale 38 reads as
+  before.
+- **`fluid profile --consumer` and `fluid mcp output-port serve --consumer` refuse a 0.7.6
+  contract that sets `audience` or `clearance`.** Both fields belong to the 0.7.7 schema, and
+  `fluid validate` and `fluid plan` already refuse them on an older contract. The two commands
+  read the fields all the same and ran the clearance check, which the 0.47.0 notes allowed on
+  purpose. They now stop with the same declare-0.7.7 text before any record is read or the server
+  starts. A consumer that states neither field is served as before, and a 0.7.7 contract is
+  unchanged. To keep serving a consumer with a clearance, set the contract's `fluidVersion` to
+  0.7.7.
+- **A scaled column with no figure to compare is no longer banded `under2`.** In
+  `fluid profile --tier distorted`, a column whose value statistics the release withholds has no
+  quantity that the measured side publishes too, so its own distance was 0 and each of its entries
+  read `under2`, beside a column derived from it that could be several percent off. Such a column
+  now takes the band of the largest distance in its family (columns scaled by one factor), and
+  the farthest band, `5andOver`, when no column of the family has a figure to compare. The
+  document keeps one band on every entry of a scaled column, as the format requires. The
+  owner's review file marks these entries: `columnDistanceFrom` is `family` with the family's
+  `columnDistance`, or `none` when nothing could be compared. Entries of other columns keep
+  their two keys.
+- The OpenTofu module writer escapes a template in a mapping key as it does in a value. OpenTofu's
+  JSON syntax reads a property name as a string expression, so a key that comes from contract text
+  (a tag or label name, a parameter name) is written with `${` and `%{` escaped. A normal key is
+  written byte for byte as before, so no module, digest or saved plan changes.
+- **AIM clique selection in `fluid profile --privacy-unit` no longer stops on a model fit with a
+  non-finite number.** AIM scores each candidate clique against a model it re-fits after every
+  measurement. On a wide table with many levels, a fit that started from the previous round's
+  potentials could return finite potentials and non-finite marginals, and OpenDP then stopped
+  with `profile_release_selection_failed (OpenDPException)` after minutes of work and released
+  nothing. The estimator AIM is given now repeats such a fit from scratch, then with mbi's stable
+  message passing, and uses the first finite model. It reads only the noisy measurements OpenDP
+  has already taken and the public domain, never the records, and it makes no query, so it is
+  post-processing: `--rho`, the selection share (a tenth of it), the budget of every measurement
+  and every noise scale are unchanged, and a fit that is finite is returned exactly as before.
+- **A release whose AIM selection chooses no clique now says so.** On some tables (many levels in
+  several columns) AIM's first round admits no pair at the model size it allows and stops with no
+  clique, so the release holds one-way marginals only. The report now prints a `WARNING` line
+  after the cliques line, naming `--clique-method mst` (same budget; a new release spends a new
+  loss on the same records); the release record already stated the empty list. A re-derivation
+  prints no warning. AIM's rounds and size cap are unchanged.
+- **A failed selection names the method and the way out.** The refusal now says which method
+  failed (`choosing the cliques with aim failed`) and, for AIM, that `--clique-method mst` runs
+  on the same budget and scores lower on the NIST CRC benchmark. OpenDP's own text is still never
+  printed.
+- The sqlglot floor is 30.23, not 30.1. The profiler's consumer-query check names
+  `TokenType.NATIONAL_RAW_STRING`, which sqlglot defines from 30.23, so an install that held an older
+  sqlglot (the constraint allowed 30.1 and up) failed every consumer-query profile with an
+  `AttributeError`. The sqlglot-floor CI job runs the profiler's consumer-query tests on the floor, and
+  a test checks every `TokenType` member forge names against the installed sqlglot.
+- `fluid apply` on a contract in another folder keeps the meaning of more of what you typed. Besides the
+  files it already made absolute, a relative `TF_PLUGIN_CACHE_DIR`, `KUBECONFIG`,
+  `CLOUDSDK_CONFIG`, `DOCKER_CONFIG`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `PGPASSFILE`,
+  `PGSERVICEFILE`, `AZURE_CONFIG_DIR` and the like now means the folder you started in. So do the relative
+  and empty entries of `PATH`, `PYTHONPATH` and `CLASSPATH` (an empty one is the
+  working directory), and the relative entries of `NODE_PATH` (a leading `~` is the home folder in `PATH` only), which would otherwise have started
+  to find a program in the contract's folder before the one in yours. The environment is put back after
+  the run, as before; a directory the run itself puts first on `PATH` stays. A relative `TF_DATA_DIR`
+  is not changed: OpenTofu resolves it from the folder of each stack.
+- A local apply reports a refused action with its remedy. The error text of a failed action was the
+  first line of the refusal only, so the sandbox's refusals (a `COPY` or another statement that writes a
+  file, a link that leads nowhere, a folder with more entries than the link walk takes) lost their `why`,
+  their `fix` and their code, including the name of `FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES` that raises the
+  cap. The result and the log line now carry all of them, redacted like the rest of the output.
+- `fluid test` judges numeric invariants on BigQuery: the exact-number cast no longer carries a type
+  parameter, which BigQuery refuses, and a floating-point value is rounded to the scale first, as the
+  other engines cast it.
+
+### Upgrade notes
+
+- **A product whose `quality[]` rules fail, or cannot run, now turns `fluid test` red.** At `error`
+  severity it exits 1 where it read green. Rewrite a rule that uses a function outside the built-in
+  list, or one written for another engine's dialect, or lower its severity.
+- **An AWS product with error-severity rules now fails `fluid test`.** It fails until the rules are
+  checked elsewhere or their severity is lowered.
+- **A violated invariant now fails `fluid test` at its severity.**
+- **An expression that used `~` or `SIMILAR TO`, a cast to a quoted or unusual type, or a file
+  outside the contract's directory now reads "not executed" at its severity.** It stays so until it
+  is rewritten. Write `regexp_matches(...)`, `REGEXP_CONTAINS(...)` or `RLIKE` in place of `~` or
+  `SIMILAR TO`.
+- **`fluid validate --strict` now fails for a Snowflake, AWS or other contract with an
+  error-severity `quality[]` rule, and for a reference `fluid test` cannot resolve in the
+  workspace.**
+- **A reference that read "not executed" only because of a stream face now runs.** Unity Catalog
+  foreign keys still find the parent by the product's id, so the three-part form is not read there.
+- **Five AWS example contracts now declare their `quality[]` rules at `warning` severity instead of
+  `error`.** The files are `examples/aws-glue-data-lake/contract-database.fluid.yaml` (2 rules),
+  `examples/aws-glue-data-lake/contract-iceberg.fluid.yaml` (1),
+  `examples/aws-iceberg-lakehouse/contract.fluid.yaml` (2),
+  `examples/aws-medallion-lake/contract.fluid.yaml` (1) and
+  `examples/aws-s3-glue-athena/contract.fluid.yaml` (1). `fluid test` on AWS does not run these
+  rules, and `fluid validate --strict` stops on an error-severity rule that can never run on its
+  platform; at `warning` severity the examples validate, with a note per rule saying where `fluid
+  test` runs it. A copy of one of these examples keeps the old severity unless you change it. If you
+  copied one, set the severity of its `quality[]` rules to `warning`, or check the rules elsewhere.
+- **SQL that used `COPY` or `ATTACH` now gets a refusal that names the fix.** Read files with
+  `read_csv` or `read_parquet` in a `SELECT`, or `INSERT INTO t SELECT * FROM read_csv(...)`, and
+  declare an extra output as another expose.
+- **A project with a link of the refused kind inside its contract folder, its workspace or a granted
+  input folder now fails with `DuckDBSandboxError`.** A relative link to a shallower sibling, such
+  as a package workspace's `node_modules/b -> ../../b`, is one; it used to draw the
+  `local_runtime_not_granted` warning when it sat in `runtime`. Remove the link, replace it with a
+  copy of what it leads to, or run the contract from a narrower folder. Links a tool makes have
+  their own way round: keep `node_modules` outside the folder (for pnpm, `--node-linker=hoisted`),
+  keep a dbt local package inside the project and at least as many folders down as
+  `dbt_packages/<name>` (`local: packages/<name>`), build Bazel with `--symlink_prefix=/` (or that
+  line in `.bazelrc`), build with Nix using `--no-link` or `-o` with a path outside the folder, and
+  for an OpenTofu or Terraform stack of your own set `TF_DATA_DIR` to a folder outside the project,
+  or delete its `.terraform` folder and run init again, when a shared plugin cache or an unpacked
+  local mirror made it hold links (forge's own runs keep that data outside the project, and remove
+  the old `.fluid/iac/**/.terraform` after their next `init`).
+- **A contract path that goes up from a folder link is refused.** Declare the place the link leads
+  to (`data/b.csv`).
+- **`CREATE SECRET` and `DROP SECRET` in a build's SQL are refused.** The credentials and the
+  endpoint of an object store come from the environment's AWS settings (the credential chain and
+  `AWS_ENDPOINT_URL_S3`), set by the operator, in place of a secret created in SQL.
+- **SQL in a contract that names an object-store URL with a query string or a fragment is refused by
+  name.** Write the URL as `scheme://bucket/key` and set the endpoint, region or addressing style in
+  the binding, in the credential secret, or in `AWS_ENDPOINT_URL[_S3]` and `AWS_REGION`.
+- **A contract-declared custom S3 endpoint is addressed by path.** `url_style: path` is set for you
+  when the contract gives none. With `url_style: vhost` DuckDB connects to `<bucket>.<endpoint>`, a
+  host the check cannot see, so vhost is refused unless the endpoint is an AWS host
+  (`*.amazonaws.com`, `*.amazonaws.com.cn`). A store that accepts only virtual-host addressing
+  cannot be read through a contract-declared endpoint for now: use path style where the store
+  supports it. `url_style` is read in any letter case and passed to DuckDB in lower case.
+- **On DuckDB 1.5.x, a glob you write yourself in SQL or in a declared S3 location is refused: name
+  the objects one by one.** On DuckDB 2.x (Python 3.11 or newer) a glob reads as before; Python 3.10
+  stays on 1.5.x. A prefix forge reads itself, an upstream bound in `consumes[]` or a partitioned
+  table, is listed by forge and reads on both. An exact `s3://bucket/key` reads as before on both.
+- **Set `FLUID_OBJECT_STORE_ALLOWLIST` on any machine that runs contracts you did not write.** A
+  warning on stderr that you did not see before is this: with the list unset, the first object store
+  a run opens prints one warning saying so.
+- **DuckDB 2.x is supported again, which reverses the 0.47.0 pin below 2.0.** Forge and a package
+  that needs DuckDB 2.x can share one environment again. A database file written on 2.x by default
+  storage settings does not open on 1.5; forge's own sandbox keeps writing the 1.5 format.
+- **S3 credentials are resolved once, when the connection opens.** A build that runs past the
+  lifetime of a session token reads with an expired one and fails as it does with a token set by
+  hand; there is no refresh and no flag for one. A host that gets its credentials from a profile or
+  a role needs botocore: `pip install 'data-product-forge[local]'` or `[aws]`.
+- **A local OpenTofu state left under the folder a command was typed in stops the run.** A state an
+  earlier run left under the folder the command was typed in is not planned past: the run stops with
+  `apply_state_in_start_folder`, which names both folders and the `mv` that moves it. `fluid apply
+  plan.json` refuses a state left in the start folder the same way.
+- **`fluid apply` of a contract outside the working directory keeps `.fluid/` state, cursors and
+  `runtime/` beside the contract, not in the folder you ran from.** A `--report`, `--bundle`,
+  `--state-file` or `FLUID_SECRETS_FILE` you type is still relative to where you typed it, and your
+  own `.env` is still the one read.
+- **A workdir an older release initialised keeps its recorded backend and workspace choice.** Forge
+  copies those two files (the S3 state settings and the workspace choice) into the new directory
+  before the first `init`, so the first run decides as the last one would have. After that `init`
+  succeeds, forge removes the old `.fluid/iac/**/.terraform` (its provider links are not followed)
+  and logs `tofu_old_data_dir_removed`; nothing needs deleting by hand. A `.terraform` in a folder
+  you named yourself (for example `fluid generate iac --out`) is left as it is.
+- **`TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH` and `TF_WORKSPACE` come from the shell or CI,
+  not from a project `.env`.** Export the variable there; one you export reaches tofu as before.
+- **A contract that only worked by luck, because its dependency cycle happened to run in a good
+  order, now gets a typed refusal.** A plan file made before the upgrade still applies, because it
+  holds the contract's actions, not the local planner's.
+- **A managed Flink contract that compiles a column rule needs a rebuilt runtime image.** The
+  operator runner reads a new `inserts` line of `job.properties`. Rebuild the runtime image (`docker
+  build examples/flink-iceberg/runtime`, or your own build of `ForgeSqlRunner`) and pin its new
+  digest before applying a contract that compiles a rule; a runner from before this change stops at
+  the first INSERT, which it does not read as setup. Such a build's digest names `flink-iceberg-v3`
+  (operator) or `flink-session-v2` (session), so it rolls once.
+- **A managed Flink configuration error has new wording.** Scripts that matched the old `invalid
+  configuration (required)` text must match the new wording.
+- **`properties.sql` of a managed Flink build with an event time column finer than milliseconds sees
+  one extra source column, `__rowtime`.**
+- **A managed Flink contract that mixes managed and batch builds needs no change.** A contract you
+  had to split into two can be joined.
+- **A managed Flink contract that compiled before compiles to the same bytes.**
+- **The Spark runner shares the streaming type mapping, so it now accepts a widened array element or
+  map value, and a timestamp mismatch there carries a hint worded for managed Flink.** A
+  `properties.mapping` that reads an `array<int>` stream column into an `array<long>` output column,
+  or a map value into a wider value type (finer timestamps inside either), compiles as one `CAST` of
+  the whole column, for example ``CAST(`src`.`scores` AS ARRAY<BIGINT>)``; narrowing and a new `NOT
+  NULL` stay refused. A `timestamp` stream column read into a `timestamp_ltz` output column (or the
+  reverse), at any depth, is still refused, and the refusal now ends with a hint that names Flink's
+  session time zone and the two fixes: declare the stream column as `timestamp`, or the output
+  column as `timestamp_ltz`.
+- **The distortion secret comes from the shell, CI, the secrets file or the keyring, not from a
+  project `.env`.** Move the secret from `.env` to the shell, CI, the secrets file named by
+  `FLUID_SECRETS_FILE`, or a `distortion.` keyring entry (`secretKeyring`); the value is the same, so
+  output does not change.
+- **Rebuild once with this release so the run record carries the digest of a masked file.** Then
+  `--warn-only` or `VERIFY_STRICT=false` is no longer needed for these rules.
+- **`fluid verify --strict` counts a masking run record only if this machine wrote it.** Rebuild
+  once on the machine that runs `verify`, so the record carries the check; a record kept from an
+  earlier build is not used. When the build and `verify` run in separate jobs, containers or pods,
+  both need the same persisted `FLUID_USER_HOME`, or the check never holds. The generated GitHub,
+  GitLab and Tekton pipelines run their stages in one job and are not affected.
+- **`fluid privacy-audit` exits 3 when no check failed but a verdict is `inconclusive`.** A run that
+  passed on the stated value alone, while its interval straddles the threshold, used to exit 0 and
+  now exits 3; exit 2 (a failed check) and 1 (refused) are unchanged. More synthetic rows narrow
+  every interval, and a larger holdout the distance checks. A threshold set below what an interval
+  of the table's size can reach (an exact-match threshold of 0, say) can no longer be met: its
+  verdict is `inconclusive` and the run exits 3; set the threshold the policy means.
+- **A contract whose `privacy.unit` sets a `key` now has `fluid privacy-audit` count its exact match
+  over entities grouped by that key, even without `--related`.** An audit of another expose stays by
+  row; a run with no `--related` and no `unit.key` is unchanged.
+
+### Known issues
+
+- **`fluid verify --strict` passes a `scale`, `shift` or `permute` rule only where a run record that
+  this machine wrote vouches for the file.** A DuckDB run that landed a local file with
+  `full_refresh` records its SHA-256 and size and signs the record with this machine's key. The gate
+  counts the rule as applied when that record names the expose, lists the rule's column with its
+  strategy and holds the file's current digest. A missing record, one that another machine or an
+  earlier release wrote or that was edited or copied in, a file changed after landing, an unmasked
+  copy, an append run's record, and a table that is not a local file (an object store, BigQuery,
+  Athena) still fail `--strict` and `--fail-on-warning`, in `fluid ship` stage 9 and in a generated
+  pipeline too. The record names a rule's strategy and column, not its parameters or its secret, so
+  a file landed under other settings of the same rule is not told apart. For the cases that fail,
+  `--warn-only` on a direct call or `VERIFY_STRICT=false` in a pipeline get past the gate; each also
+  relaxes drift and freshness.
+- **A withheld history of a foreign key still tells that a row is null or outside the published
+  keys.** A key a history follows reads a value that is none of the referenced table's keys as a
+  NULL, and a key that holds a NULL has both members of its history withheld whole, so a withheld
+  status there shows that at least one row was null or outside the keys: one bit, which the
+  profile's per-key counts no longer give. A later release removes it.
+- **An owner alert in the workspace trash is dropped from the state only where forge can read it.**
+  Without `databricks-sdk`, or when the read fails, `fluid apply` and `fluid plan --tofu` leave the
+  alert in the state with a note, and `fluid apply` then fails as in 0.44.0 (`failed to delete
+  alert_v2`: `Alert <id> is already trashed`, or `failed to update alert_v2`). Install
+  `databricks-sdk` and run again, or delete the alert permanently with `DELETE
+  /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`, which recreates
+  it. A saved plan made before the alert was trashed meets the trashed alert at apply and says to
+  run the apply again.
+- **A private release counts a foreign key per key only where a history follows it.** The per-key
+  counts of a key into a table published whole belong to the profile without `--privacy-unit`; a
+  plain per-key count in a private release needs a change to which public tables it writes.
+- **The complements of a grouped statistic follow the complement rule, not an interval audit of the
+  whole table.** A reader who holds a declared range and the published bins can still narrow the sum
+  of the groups withheld together. The tests audit each of their worlds with the profile's
+  integer-program audit.
+- **On a case-insensitive disk, two environment names that differ only in case share one local
+  OpenTofu state.** `--env Dev` and `--env dev` name one folder under `.fluid/iac/` on macOS and
+  Windows, so their local state is one; S3 and GCS state keys keep them apart. Give environments
+  names that differ in more than case.
+- **`fluxsim init` of flux-sim-engine 0.16.0 refuses a 0.7.7 contract with fields its bundled schema
+  does not have.** A consumer that states `audience` or `clearance`, a `scale`, `shift` or `permute`
+  masking rule, `contributorKey` or `sensitiveSums` fails its 0.7.7 schema with `FLX-3105`, so a
+  profile cannot go to the engine together with such a contract. The engine reads a profile of every
+  tier and does not read its `confidentiality` block.
+- **The object-store allow list is not read by every route.** `FLUID_OBJECT_STORE_ALLOWLIST` is read
+  by the DuckDB landing (source and destination), the embedded-SQL build and `fluid verify`. Spark,
+  dbt, Kafka Connect, the local Iceberg publish, the Athena verify route and OpenTofu cloud applies
+  do not read it yet.
+- **`fluid ship` cannot set a container or pod task for the schedule it writes.** Stage 3 runs
+  `generate artifacts` and passes none of the `--task-*` flags (`--task-kind`, `--task-image`,
+  `--task-env`), so a schedule it emits uses the default `bash` task. To get a container or pod
+  task, run `fluid generate schedule` with those flags as a separate step.
+- **A pod task has no working-directory setting.** The pod starts in the image's own `WORKDIR`, so
+  that folder must be the project folder (`--task-project-dir`, default `/workspace`). A Docker task
+  sets its working directory itself.
+- **A managed Flink session job that ended on its own is started again without restored state.**
+  When the job of an unchanged plan has failed, finished or been cancelled, `fluid apply` submits it
+  as a new job with no savepoint, unless a run record that this machine wrote still names an upgrade
+  savepoint. It warns first only where this machine holds no run record of the build that it wrote,
+  or where the newest one is older than the latest it signed. Look at why the job ended before you
+  apply again.
+- **A grant that covers a managed Flink output is refused, and so is a `policy`.** No grant API of
+  an Iceberg REST catalog is called from here, so the refusal names the principal and the expose;
+  scope the grant to the batch exposes, or grant through a catalog that has one with `fluid policy
+  apply`. A `policy` (privacy, masking, row filters, column restrictions, classification) is still
+  refused by key.
+- **On Windows, the folder that holds the key for run records is not checked for who can reach it.**
+  On Linux and macOS forge refuses a key folder or key file that is a link, belongs to another
+  account or can be reached by group or others. On Windows only the link and file-kind checks apply,
+  so keep the `trust` folder under `~/.fluid` (or under `FLUID_USER_HOME`) closed to other local
+  accounts.
+- **A declared `decimal(p,s)` is reported as a `type_mismatch` error against a CSV column or a
+  BigQuery `NUMERIC` or `BIGNUMERIC` column.** `fluid test` compares the type names, and
+  `decimal(12,2)` equals neither `DOUBLE` (what DuckDB reads from a CSV file) nor `NUMERIC` or
+  `BIGNUMERIC`. Each such column is listed in `issues[]` with its expected and actual type,
+  `is_valid` is false and `fluid test` exits 1 on correct data. The next release addresses it.
 
 ## [0.47.0] — 2026-12-09
 
