@@ -23,9 +23,11 @@ from typing import FrozenSet, Optional
 #: ``fluid apply`` compiles their contracts to ``.tf.json`` and runs
 #: ``tofu``. The OpenTofu engine is the default for every provider.
 #: ``databricks`` was born on it: its planner (``providers/databricks``) only
-#: plans, so there is no native CRUD to retire.
+#: plans, so there is no native CRUD to retire. So was ``kafka``: it creates topics
+#: through OpenTofu and has no native path, and only ``--provider kafka`` selects it
+#: (``provider_match.COMPANION_CLOUDS``).
 OPENTOFU_DEFAULT_PROVIDERS: FrozenSet[str] = frozenset(
-    {"aws", "gcp", "snowflake", "confluent", "databricks"}
+    {"aws", "gcp", "snowflake", "confluent", "databricks", "kafka"}
 )
 
 

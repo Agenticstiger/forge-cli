@@ -90,8 +90,31 @@ def _build_duckdb_table_ref(schema_name: str, table_name: str) -> str:
     return f'"{validate_ident(schema_name)}"."{validate_ident(table_name)}"'
 
 
+#: The formats that store no column types, by the ``format`` a schema read records (the file's
+#: suffix without its dot): DuckDB reads each column's type from its values, so a decimal comes
+#: back as DOUBLE (BIGINT when every value is a whole number). The value names the file kind.
+_INFERRED_FORMATS = {
+    "csv": "csv",
+    "tsv": "tsv",
+    "json": "json",
+    "jsonl": "json",
+    "ndjson": "json",
+}
+
+
+def _file_kind(schema: ResourceSchema) -> Optional[str]:
+    """``csv``, ``tsv`` or ``json`` when the schema was read from a file that stores no column
+    types, else ``None``. A cached schema comes back as it was written, so a ``format`` that is
+    not a name reads as none."""
+    metadata = schema.metadata if isinstance(schema.metadata, dict) else {}
+    name = metadata.get("format")
+    return _INFERRED_FORMATS.get(name) if isinstance(name, str) else None
+
+
 class LocalValidationProvider(ValidationProvider):
     """Validation provider for local files using DuckDB."""
+
+    decimal_stand_ins = ("DOUBLE", "BIGINT")
 
     TYPE_MAPPINGS: Dict[str, List[str]] = {
         "VARCHAR": ["VARCHAR", "STRING", "TEXT", "CHAR", "JSON", "JSONB"],
@@ -310,7 +333,11 @@ class LocalValidationProvider(ValidationProvider):
 
         expected_fields = self._extract_expected_fields(contract_spec)
         if expected_fields:
-            schema_issues = self.compare_schemas(expected_fields, actual_schema.fields)
+            schema_issues = self.compare_schemas(
+                expected_fields,
+                actual_schema.fields,
+                inferred_from=_file_kind(actual_schema),
+            )
             issues.extend(schema_issues)
 
         if actual_schema.row_count == 0:
@@ -412,7 +439,9 @@ class LocalValidationProvider(ValidationProvider):
             path="exposes[].binding",
             expected="the file published into the table",
             actual=state[0],
-            suggestion="Run fluid apply.",
+            suggestion=(
+                "Run fluid apply, with --mode amend-and-build when a build runner lands the file."
+            ),
         )
 
     @staticmethod

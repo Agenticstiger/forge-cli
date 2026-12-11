@@ -115,6 +115,13 @@ def resolve_dbt_project_path(contract_path: Path, build: Dict[str, Any]) -> Opti
     builds widen to the nearest enclosing repo root so they can reach
     shared dbt projects in sibling directories.
     """
+    from fluid_build._contract_loader import applied_release
+
+    released = applied_release()
+    if released is not None:
+        # ``fluid apply RELEASE_DIR``: the project the release carries, unpacked for this run.
+        project = released.projects.get(str(build.get("id", "unknown")))
+        return project if project is not None and (project / "dbt_project.yml").is_file() else None
     repository = build.get("repository", "./")
     build_id = str(build.get("id", "unknown"))
     project_dir = (contract_path.parent / repository).resolve()
@@ -1022,6 +1029,10 @@ def build_dbt_command(
         dbt_args.append("--full-refresh")
 
     launch = _dbt_launch(build)
+    if _runs_from_release() and launch.how in ("prefix", "host"):
+        # A project unpacked from a release is reused from run to run: dbt parses it again and
+        # never trusts a parse cache left in its target folder.
+        dbt_args = [dbt_args[0], "--no-partial-parse", *dbt_args[1:]]
     if launch.how == "prefix":
         return [*launch.prefix, *dbt_args]
     if launch.how == "host":
@@ -1278,6 +1289,39 @@ def _persist_dbt_run_record(
         return None
 
 
+def _runs_from_release() -> bool:
+    """Whether this ``fluid apply`` runs the project of a sealed release."""
+    from fluid_build._contract_loader import applied_release
+
+    return applied_release() is not None
+
+
+def _clear_release_parse_artefacts(build_id: str, project_dir: Path) -> None:
+    """In a run from a release, remove what dbt derives from the project (its parse cache, the
+    manifests, the compiled and run copies of the models) from ``target`` before dbt starts, so
+    the run reads the files the release carries. Nothing else in ``target`` is touched. A link or
+    a foreign file where a derived name should be stops the run (``apply_release_not_intact``)."""
+    if not _runs_from_release():
+        return
+    from ._derived import clear_derived
+
+    try:
+        clear_derived(project_dir)
+    except OSError as exc:
+        from fluid_build._contract_loader import CLIError
+
+        raise CLIError(
+            1,
+            "apply_release_not_intact",
+            {
+                "release": str(project_dir),
+                "status": "not-intact",
+                "problems": [f"build {build_id!r}: {exc}"],
+                "hint": "dbt did not run. Remove what is named, or unpack the release again.",
+            },
+        ) from None
+
+
 def _check_bound_project(build_id: str, project_dir: Path) -> None:
     """Refuse to run dbt on a project whose files are not the ones this ``fluid apply`` bound.
 
@@ -1384,6 +1428,8 @@ def execute_dbt_build(
         return leave_to_its_scheduler(build_id, trigger_type, trigger.get("cron"))
 
     _check_bound_project(str(build_id), project_dir)
+    if not dry_run:
+        _clear_release_parse_artefacts(str(build_id), project_dir)
 
     project_config = _load_dbt_project_config(project_dir)
     try:

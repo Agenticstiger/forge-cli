@@ -41,16 +41,16 @@ def _expose(expose_id, column, salt_env):
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("LIBRARY_SALT", SALT_A)
-    monkeypatch.setenv("GARDEN_SALT", SALT_B)
+    monkeypatch.setenv("FLUID_PII_LIBRARY_SALT", SALT_A)
+    monkeypatch.setenv("FLUID_PII_GARDEN_SALT", SALT_B)
     doc = {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",
         "id": "library.members",
         "name": "Members",
         "exposes": [
-            _expose("members", "card", "LIBRARY_SALT"),
-            _expose("beds", "label", "GARDEN_SALT"),
+            _expose("members", "card", "FLUID_PII_LIBRARY_SALT"),
+            _expose("beds", "label", "FLUID_PII_GARDEN_SALT"),
         ],
     }
     (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(doc), "utf-8")

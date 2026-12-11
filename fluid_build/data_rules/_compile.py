@@ -7,7 +7,8 @@
 invariants (a ``check``, a ``derive`` with ``expr`` or ``aggregate``, a ``dependency``,
 counted once per direction with ``bothWays``), each column's identifier formats and
 placeholders, each relationship's ``sharedColumns`` and each member of a
-``sharedAttribute`` other than its owner. A rule is one of:
+``sharedAttribute`` other than its owner, and each dq rule of ``type: condition`` (a ``check``
+with a share of satisfying rows, read as the equal band of violating percent). A rule is one of:
 
 - ``executable``: ``counts(table_sql)`` is one SQL query in the rule's dialect that
   returns two columns, ``covered`` and ``violating`` (§1.3, §1.5), and
@@ -48,9 +49,12 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql import _nodes as n
-from fluid_build.fluid_sql._types import DATE, NUMBER, STRING, TIMESTAMP, TIMESTAMPTZ
+from fluid_build.fluid_sql._types import DATE, NUMBER, ORDERABLE, STRING, TIMESTAMP, TIMESTAMPTZ
 from fluid_build.forge_datamodel.semantics_builder import nfc
+from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.dq_rule_kind import is_condition
 
+from . import _condition as cond
 from . import _masks
 from ._lint import OPERATORS, AttributeRoutes, Finding, _is_date_text, analyze
 from ._model import Expose, as_dict, as_list, build
@@ -80,6 +84,28 @@ class Band:
     operator: str
     value: Any
     unit: str = "rows"
+    #: A band that holds when no row is covered, whatever its bound (a dq condition's: nothing
+    #: covered is nothing violated). Without it, the bound is compared with a share of 0.
+    vacuous: bool = False
+
+    def empty_measure(self) -> Decimal:
+        """The percent a query reports when no row is covered: 0, or, for a vacuous band whose
+        bound 0 does not meet, a number that does (a reader that only compares the measure with
+        the bound then reaches the verdict the judge reaches)."""
+        if not self.vacuous:
+            return Decimal(0)
+        try:
+            bound = Decimal(repr(self.value))
+        except (ArithmeticError, ValueError):
+            return Decimal(0)
+        meets = {
+            "mustBeLessOrEqualTo": Decimal(0),
+            "mustBeLessThan": Decimal(0) if bound > 0 else Decimal(-1),
+            "mustBeGreaterOrEqualTo": bound,
+            "mustBeGreaterThan": bound + 1,
+            "mustBe": bound,
+        }
+        return meets.get(self.operator, Decimal(0))
 
 
 NO_VIOLATION = Band("mustBe", 0, "rows")
@@ -121,8 +147,9 @@ class Rule:
             # In the engine's double (PostgreSQL: unbounded NUMERIC): Trino divides two
             # decimals at the larger operand scale, so 100.0 * 1 / 3 would be 33.3 there.
             share = fs.exact_number_type(self.dialect, None)
+            empty = fs.number_literal(self.dialect, format(self.band.empty_measure(), "f"))
             return (
-                f"SELECT CASE WHEN {q('covered')} = 0 THEN 0 "
+                f"SELECT CASE WHEN {q('covered')} = 0 THEN {empty} "
                 f"ELSE CAST({q('violating')} AS {share}) * 100 / {q('covered')} END FROM {inner}"
             )
         return f"SELECT {q('violating')} FROM {inner}"
@@ -274,6 +301,7 @@ class _Compiler:
     def run(self) -> List[Rule]:
         for expose in self.exposes:
             self.invariants(expose)
+            self.conditions(expose)
             self.columns(expose)
             self.shared_columns(expose)
         self.shared_attributes()
@@ -335,6 +363,87 @@ class _Compiler:
                     self.add(lambda: self.dependency(expose, dep, reverse, True), reverse)
                 continue
             self.add(lambda: self.row_rule(expose, inv, kind, earlier, fallback), fallback)
+
+    # -- dq rules of type condition -------------------------------------------------------
+
+    def conditions(self, expose: Expose) -> None:
+        """Each ``contract.dq.rules[]`` entry of type condition: a ``check`` every covered row
+        satisfies, with a share of satisfying rows that must hold, compiled like an invariant
+        check (RFC-data-rules.md 1.7). The typed dq engine does not read these entries."""
+        rules = as_list(as_dict(expose.contract.get("dq")).get("rules"))
+        for j, rule in enumerate(rules):
+            if not is_condition(rule):
+                continue
+            rule_id = rule.get("id") if isinstance(rule.get("id"), str) else f"dq_rules_{j}"
+            severity = rule.get("severity") if isinstance(rule.get("severity"), str) else "error"
+            fallback = dict(
+                id=rule_id,
+                kind="condition",
+                expose=expose.expose_id,
+                path=("exposes", expose.index, "contract", "dq", "rules", j),
+                dimension=CONSISTENCY,
+                description=_describe_condition(rule),
+                severity=severity,
+                band=_condition_band(rule) or NO_VIOLATION,
+            )
+            self.add(lambda: self.condition(expose, rule, fallback), fallback)
+
+    def condition(self, expose: Expose, rule: Mapping[str, Any], fallback: Dict[str, Any]) -> Rule:
+        dialect = self.dialect_of(expose)
+        if _condition_band(rule) is None:
+            raise _Refused(
+                f"its share ({cond.operator_of(rule)!r} {cond.threshold_of(rule)!r}) has no band: "
+                "a threshold from 0 to 1 with at most 15 significant digits in the percentage of "
+                f"violating rows it allows, and one of {', '.join(cond.OPERATORS)}"
+            )
+        if "check" not in rule:
+            raise _Refused("a condition takes a check")
+        if "group" in rule:
+            return self.group_condition(expose, rule, dialect, fallback)
+        query = _RowQuery(self, expose, dialect)
+        own = query.checked(rule["when"], fs.PREDICATE) if "when" in rule else None
+        covered = query.coverage(own, [])
+        node, checked = query.checked(rule["check"], fs.PREDICATE)
+        violated = f"(NOT {query.render(node, checked, predicate=True)})"
+        return Rule(
+            status=EXECUTABLE,
+            dialect=dialect,
+            reads=query.reads(),
+            counts=query.counts(covered, violated),
+            **fallback,
+        )
+
+    def group_condition(
+        self, expose: Expose, rule: Mapping[str, Any], dialect: str, fallback: Dict[str, Any]
+    ) -> Rule:
+        """A condition over groups: the rows of the expose that belong to a group, each with its
+        summaries as columns (one derived table), read by the usual counts query."""
+        group = rule.get("group")
+        if not isinstance(group, Mapping):
+            raise _Refused("a group is an object with by and summaries")
+        select, model = _group_select(dialect, expose, group)
+        query = _RowQuery(self, expose, dialect)
+        own = query.checked(rule["when"], fs.PREDICATE) if "when" in rule else None
+        if own is not None:
+            query.no_links(own[1], "when")
+        covered = query.coverage(own, [])
+        node, checked = query.checked(rule["check"], fs.PREDICATE, model)
+        query.no_links(checked, "check")
+        violated = f"(NOT {query.render(node, checked, predicate=True)})"
+        q = _quoter(dialect)
+        read = {name for found in (own and own[1], checked) if found for _, name in found.reads}
+        columns = [c for c in expose.model.columns if c in read]
+
+        def source(table_sql: TableSql) -> str:
+            return f"({select(table_sql(expose.expose_id), columns)}) AS {q('t')}"
+
+        return Rule(
+            status=EXECUTABLE,
+            dialect=dialect,
+            reads=query.reads(),
+            counts=query.counts(covered, violated, source),
+            **fallback,
+        )
 
     def row_rule(
         self,
@@ -887,16 +996,20 @@ def _counts(
     joins: Sequence[Callable[[TableSql], str]],
     covered: str,
     violated: str,
+    source: Optional[Callable[[TableSql], str]] = None,
 ) -> Callable[[TableSql], str]:
+    """The counts query of a rule over ``t``: the expose's table, or ``source``'s derived table
+    (already aliased ``t``) when the rule reads rows with columns of their own."""
     q = lambda name: fs.sql_name(dialect, name)  # noqa: E731
 
     def counts(table_sql: TableSql) -> str:
         cover = "COUNT(*)" if covered == "TRUE" else f"COUNT(CASE WHEN {covered} THEN 1 END)"
         both = violated if covered == "TRUE" else f"{covered} AND {violated}"
+        rows = source(table_sql) if source is not None else f"{table_sql(expose_id)} AS {q('t')}"
         parts = [
             f"SELECT {cover} AS {q('covered')}, "
             f"COUNT(CASE WHEN {both} THEN 1 END) AS {q('violating')} "
-            f"FROM {table_sql(expose_id)} AS {q('t')}"
+            f"FROM {rows}"
         ]
         parts += [join(table_sql) for join in joins]
         return " ".join(parts)
@@ -968,13 +1081,22 @@ class _RowQuery:
             if column not in columns:
                 columns.append(column)
 
-    def checked(self, text: Any, site: str) -> Tuple[n.Node, fs.Checked]:
+    def checked(
+        self, text: Any, site: str, model: Optional[fs.Model] = None
+    ) -> Tuple[n.Node, fs.Checked]:
         if not isinstance(text, str):
             raise _Refused("the text is not a string")
         node = fs.parse(text)
-        checked = fs.check(node, self.expose.model, site)
+        checked = fs.check(node, model or self.expose.model, site)
         self.uses(checked)
         return node, checked
+
+    def no_links(self, checked: fs.Checked, key: str) -> None:
+        """A rule over groups reads its own expose's columns, and its summaries, only."""
+        if any(relationship for relationship, _ in checked.reads):
+            raise _Refused(
+                f"its {key} reads a column through a relationship, which a group forbids"
+            )
 
     def render(self, node: n.Node, checked: fs.Checked, predicate: bool = False) -> str:
         return fs.render_sql(node, checked, self.column, self.dialect, predicate)
@@ -1082,7 +1204,9 @@ class _RowQuery:
             reads.append(self.child)
         return tuple(dict.fromkeys(reads))
 
-    def counts(self, covered: str, violated: str) -> Callable[[TableSql], str]:
+    def counts(
+        self, covered: str, violated: str, source: Optional[Callable[[TableSql], str]] = None
+    ) -> Callable[[TableSql], str]:
         joins = list(self.extra)
         for relationship, columns in self.links.items():
             rel = self.expose.relationships[relationship]
@@ -1094,7 +1218,139 @@ class _RowQuery:
             joins.append(
                 _join(self.dialect, "t", self.alias(relationship), rel, self.expose, target, needed)
             )
-        return _counts(self.dialect, self.expose.expose_id, joins, covered, violated)
+        return _counts(self.dialect, self.expose.expose_id, joins, covered, violated, source)
+
+
+# -- groups of a dq condition ----------------------------------------------------------------
+
+
+def _plain_column(expose: Expose, raw: Any, what: str) -> fs.Column:
+    """The typed column of ``expose`` that ``raw`` names, a plain SQL identifier: what a group
+    reads by name. Anything else is refused, whatever the validator said."""
+    if not isinstance(raw, str):
+        raise _Refused(f"{what} is not a column name")
+    name = nfc(raw)
+    try:
+        validate_ident(name)
+    except ValueError:
+        raise _Refused(f"{what} {name!r} is not a plain identifier") from None
+    column = expose.model.columns.get(name)
+    if column is None or column.type is None:
+        raise _Refused(f"{what} {name!r} is not a plain scalar column of {expose.label}")
+    return column
+
+
+def _group_columns(
+    expose: Expose, group: Mapping[str, Any], key: str, cap: int, ordered: bool
+) -> List[str]:
+    names = group.get(key)
+    if names is None and ordered:
+        return []
+    if not isinstance(names, list) or (not names and not ordered) or len(names) > cap:
+        raise _Refused(f"a group's {key} is a list of {0 if ordered else 1} to {cap} columns")
+    out: List[str] = []
+    for raw in names:
+        column = _plain_column(expose, raw, f"the {key} column")
+        assert column.type is not None
+        if column.name in out:
+            raise _Refused(f"{column.name!r} is named twice in {key}")
+        if ordered and column.type.type.kind not in cond.ORDER_KINDS:
+            raise _Refused(f"orderBy {column.name!r} is not a number, date or timestamp column")
+        if ordered and column.type.is_float:
+            raise _Refused(
+                f"orderBy {column.name!r} is a floating-point column (NaN orders alike nowhere)"
+            )
+        if not ordered and column.type.is_float:
+            raise _Refused(f"by {column.name!r} is a floating-point column, which no group reads")
+        out.append(column.name)
+    return out
+
+
+def _group_select(
+    dialect: str, expose: Expose, group: Mapping[str, Any]
+) -> Tuple[Callable[[str], str], fs.Model]:
+    """The derived table of a group rule, as a function of the expose's table text, and the
+    model ``check`` is read against: the expose's rows that belong to a group (``by`` and
+    ``orderBy`` columns all non-NULL), each with the declared columns the rule reads and its
+    summaries as window values.
+
+    Every name is a declared column that passed ``validate_ident`` and is quoted by the
+    dialect's own rules; every filter is parsed, checked and printed from its tree. No text of
+    the contract reaches the SQL otherwise."""
+    q = _quoter(dialect)
+    alias = q("t")
+    by = _group_columns(expose, group, "by", cond.MAX_BY, ordered=False)
+    order = _group_columns(expose, group, "orderBy", cond.MAX_ORDER_BY, ordered=True)
+    summaries = group.get("summaries")
+    if not isinstance(summaries, Mapping) or not 1 <= len(summaries) <= cond.MAX_SUMMARIES:
+        raise _Refused(f"a group has 1 to {cond.MAX_SUMMARIES} summaries")
+    taken = {cond.folded(c) for c in expose.model.columns}
+    partition = ", ".join(f"{alias}.{q(c)}" for c in by)
+    ordering = ", ".join(f"{alias}.{q(c)} ASC" for c in order)
+    items: List[str] = []
+    for raw_name, spec in summaries.items():
+        if not isinstance(raw_name, str) or not isinstance(spec, Mapping):
+            raise _Refused("a summary is a named object")
+        name = nfc(raw_name)
+        if not cond.SUMMARY_NAME.match(name) or cond.folded(name) in taken:
+            raise _Refused(f"{name!r} is not a summary name of its own")
+        taken.add(cond.folded(name))
+        function = spec.get("function")
+        if not isinstance(function, str) or function not in _SUMMARIES:
+            raise _Refused(f"{function!r} is not a summary function ({', '.join(_SUMMARIES)})")
+        rows = spec.get("rows", "all")
+        if rows not in cond.ROWS or (rows == "before" and not order):
+            raise _Refused(f"rows {rows!r} is all, or before with an orderBy")
+        filter_sql = None
+        if "filter" in spec:
+            text = spec["filter"]
+            if not isinstance(text, str):
+                raise _Refused("a filter is a FLUID SQL/1 text")
+            node = fs.parse(text)
+            checked = fs.check(node, expose.model, fs.PREDICATE)
+            if any(relationship for relationship, _ in checked.reads):
+                raise _Refused("a filter reads through a relationship, which a group forbids")
+            filter_sql = fs.render_sql(
+                node, checked, fs.column_reader(dialect, "t"), dialect, predicate=True
+            )
+        if function == "count":
+            if spec.get("column") is not None:
+                raise _Refused("count takes no column")
+            inner = (
+                "COUNT(*)" if filter_sql is None else f"COUNT(CASE WHEN {filter_sql} THEN 1 END)"
+            )
+        else:
+            source = _plain_column(expose, spec.get("column"), f"the {name} column")
+            assert source.type is not None
+            kind = source.type.type.kind
+            if function == "sum" and (kind != NUMBER or source.type.type.scale is None):
+                raise _Refused(f"sum takes a number of bounded scale, not {source.name!r}")
+            if function != "sum" and kind not in ORDERABLE:
+                raise _Refused(f"{function} takes an orderable column, not {source.name!r}")
+            if function != "sum" and source.type.is_float:
+                raise _Refused(f"{function} takes no floating-point column, not {source.name!r}")
+            value = f"{alias}.{q(source.name)}"
+            if dialect == "postgres" and kind == STRING:
+                value = f'({value} COLLATE "C")'
+            if filter_sql is not None:
+                value = f"CASE WHEN {filter_sql} THEN {value} END"
+            inner = f"{_SUMMARIES[function]}({value})"
+        over = f"PARTITION BY {partition}"
+        if rows == "before":
+            over += f" ORDER BY {ordering} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING"
+        items.append(f"{inner} OVER ({over}) AS {q(name)}")
+    member = " AND ".join(f"{alias}.{q(c)} IS NOT NULL" for c in dict.fromkeys([*by, *order]))
+    model, typed = cond.with_summaries(expose.model, group)
+    if len(typed) != len(summaries):
+        raise _Refused("a summary has no FLUID SQL/1 type")
+
+    def select(table: str, columns: Sequence[str] = ()) -> str:
+        # Only the declared columns the rule reads, never ``*``: a physical column the contract
+        # does not declare (and a summary may share its name) must not reach the rule.
+        named = [f"{alias}.{q(c)}" for c in columns if c in expose.model.columns]
+        return f"SELECT {', '.join(named + items)} FROM {table} AS {alias} WHERE {member}"
+
+    return select, model
 
 
 # -- descriptions ----------------------------------------------------------------------------
@@ -1112,7 +1368,7 @@ def _canonical(text: Any) -> str:
     return fs.canonical(node) if node is not None else repr(text)
 
 
-def _describe(inv: Mapping[str, Any]) -> str:
+def _describe(inv: Mapping[str, Any], *, strip_stop: bool = False) -> str:
     if isinstance(inv.get("description"), str) and inv["description"].strip():
         text = inv["description"].strip()
     elif "check" in inv:
@@ -1136,8 +1392,33 @@ def _describe(inv: Mapping[str, Any]) -> str:
     else:
         text = "a declared invariant"
     if isinstance(inv.get("when"), str):
+        if strip_stop:
+            # a condition's written description often ends in a stop: join without doubling it
+            # (an invariant's text stays as it always was)
+            text = text.rstrip(".,;:!? \t\r\n") or text
         text += f", on rows where {_canonical(inv['when'])}"
     return text
+
+
+def _describe_condition(rule: Mapping[str, Any]) -> str:
+    """A condition's text for a report: its own description, else what its check says."""
+    text = _describe(rule, strip_stop=True)
+    group = rule.get("group")
+    by = [c for c in as_list(as_dict(group).get("by")) if isinstance(c, str)]
+    if by and not (isinstance(rule.get("description"), str) and rule["description"].strip()):
+        text += f", within each group of {', '.join(by)}"
+    return text
+
+
+def _condition_band(rule: Mapping[str, Any]) -> Optional[Band]:
+    """The band of violating percent a condition's share is, or ``None`` when it has none: a
+    threshold outside 0 to 1 or with more than 15 significant digits in the percentage it
+    allows, or an operator that is not one of the five (``!=`` has no band)."""
+    operator = cond.BAND_OPERATORS.get(cond.operator_of(rule))
+    percent = cond.violating_percent(cond.threshold_of(rule))
+    if operator is None or percent is None or cond.band_digits(percent) > 15:
+        return None
+    return Band(operator, cond.band_value(percent), "percent", vacuous=True)
 
 
 def _describe_placeholders(name: str, block: Mapping[str, Any]) -> str:

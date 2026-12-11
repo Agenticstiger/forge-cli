@@ -11,7 +11,9 @@ enabling extensible validation across different cloud platforms and data systems
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from fluid_build.util.type_table import TypeShape, type_shape
 
 
 class ResourceType(Enum):
@@ -93,7 +95,183 @@ class ValidationResult:
         return any(issue.severity == "warning" for issue in self.issues)
 
 
-class ValidationProvider(ABC):
+class TypeComparison:
+    """How a type a contract declares is compared with the type an engine reports.
+
+    A mixin of :class:`ValidationProvider`: a provider changes the comparison through the
+    class attributes and the hooks below, and :meth:`compare_schemas` asks it, column by
+    column. Provider-specific names stay in the provider's own :meth:`normalize_type`.
+    """
+
+    #: Whether this provider's schema read states a column's precision and scale when the
+    #: column has them. Where it does, a column that states none has none, and a declaration
+    #: the column cannot hold is said so. A provider whose read cannot (Snowflake's query
+    #: selects ``DATA_TYPE`` alone) says nothing about what it could not see.
+    reports_type_parameters: bool = True
+
+    #: Whether a decimal or a string type is compared by the arguments each side states
+    #: (:meth:`compare_field_types`). A provider that canonicalises both sides before it
+    #: compares them (Databricks: a bare decimal is ``decimal(10,0)``, a varchar is a string,
+    #: as apply creates them) is already exact by name, and keeps that comparison.
+    compares_by_shape: bool = True
+
+    #: The precision and scale a decimal type has when its column states none, by the type's
+    #: name in upper case (BigQuery's plain NUMERIC is ``(38, 9)``). A declaration equal to them
+    #: is no note.
+    implicit_decimals: Dict[str, Tuple[int, int]] = {}
+
+    #: Whether the provider's schema read writes a column's arguments into its type text
+    #: (BigQuery's ``NUMERIC(12,2)``). The comparison by name then reads that text's bare name,
+    #: as it did before the read carried them.
+    states_arguments_in_type_text: bool = False
+
+    #: The types an engine reads a decimal as from a file that stores no types (DuckDB reads a
+    #: CSV or JSON decimal as DOUBLE, or BIGINT for whole numbers), by the provider's type name.
+    decimal_stand_ins: Tuple[str, ...] = ()
+
+    def normalize_reported_type(self, provider_type: str) -> str:
+        """:meth:`normalize_type` for a type the engine reports."""
+        if self.states_arguments_in_type_text:
+            provider_type = provider_type.split("(", 1)[0].strip()
+        return self.normalize_type(provider_type)
+
+    def stands_in_for_decimal(self, provider_type: str) -> bool:
+        """Whether the type the engine read from a file that stores no types is a number a
+        declared decimal can be read as."""
+        return self.normalize_type(provider_type) in self.decimal_stand_ins
+
+    def compare_field_types(
+        self,
+        expected: FieldSchema,
+        actual: FieldSchema,
+        *,
+        inferred_from: Optional[str] = None,
+    ) -> Optional[ValidationIssue]:
+        """The issue between a declared field type and the type the engine reports, or
+        ``None`` when they agree.
+
+        A decimal or a string is compared by what each side states
+        (:func:`~fluid_build.util.type_table.type_shape`): precision, scale or length where
+        both state them, nothing where the declaration states none, and a note where the
+        engine states none. ``inferred_from`` names the kind of file the engine read the
+        types from when that format stores none (``csv``): a number then stands in for a
+        declared decimal, with a note naming what cannot be checked. Any other pair compares
+        as the provider's :meth:`normalize_type` names them. An issue of severity ``warning``
+        or ``info`` is a type accepted with a note; ``error`` is a mismatch.
+        """
+        wanted, found = (
+            (type_shape(expected.type), type_shape(actual.type))
+            if self.compares_by_shape
+            else (None, None)
+        )
+        if wanted is not None and found is not None and wanted.family == found.family:
+            return self._compare_shapes(expected, actual, wanted, found)
+        if self.normalize_type(expected.type) == self.normalize_reported_type(actual.type):
+            return None
+        if (
+            inferred_from
+            and wanted is not None
+            and wanted.family == "decimal"
+            and self.stands_in_for_decimal(actual.type)
+        ):
+            if wanted.size is None:
+                return None  # a declaration that states no precision loses nothing
+            return self._type_issue(
+                "info",
+                expected,
+                actual,
+                f"Field '{expected.name}' is declared {expected.type} and read as "
+                f"{actual.type}: a {inferred_from} file has no decimal type, so its precision "
+                "and scale are not checked",
+                "Use a typed format such as parquet to have the declared precision and scale "
+                "checked",
+            )
+        return self._type_issue(
+            "error",
+            expected,
+            actual,
+            f"Field '{expected.name}' has incorrect type",
+            f"Change field type from {actual.type} to {expected.type}",
+        )
+
+    def _compare_shapes(
+        self, expected: FieldSchema, actual: FieldSchema, wanted: TypeShape, found: TypeShape
+    ) -> Optional[ValidationIssue]:
+        """Two types of one family, by the arguments each states."""
+        if wanted.size is None:
+            return None  # a declaration that states no precision or length matches any
+        if wanted.family == "string":
+            return self._compare_lengths(expected, actual, wanted, found)
+        if found.size is None:
+            if self.implicit_decimals.get(actual.type.strip().upper()) == (
+                wanted.size,
+                wanted.scale,
+            ):
+                return None  # the declaration is what the column holds
+            if not self.reports_type_parameters:
+                return None
+            return self._type_issue(
+                "warning",
+                expected,
+                actual,
+                f"Field '{expected.name}' is declared {expected.type} but the table reports "
+                "no precision or scale",
+                f"Declare the column with the precision and scale of {expected.type}, "
+                "or declare the contract type without them",
+            )
+        if (wanted.size, wanted.scale) == (found.size, found.scale):
+            return None
+        return self._type_issue(
+            "error",
+            expected,
+            actual,
+            f"Field '{expected.name}' has incorrect precision or scale",
+            f"Change the column to {expected.type}, "
+            f"or declare the type the table holds ({actual.type})",
+        )
+
+    def _compare_lengths(
+        self, expected: FieldSchema, actual: FieldSchema, wanted: TypeShape, found: TypeShape
+    ) -> Optional[ValidationIssue]:
+        """A declared string length against the length the engine reports, if it does."""
+        if found.size == wanted.size:
+            return None
+        if found.size is None and not self.reports_type_parameters:
+            return None
+        if found.size is not None and found.size < wanted.size:
+            return self._type_issue(
+                "error",
+                expected,
+                actual,
+                f"Field '{expected.name}' is shorter than the contract declares",
+                f"Widen the column to {expected.type}, or declare {actual.type}",
+            )
+        holds = "reports no length" if found.size is None else f"allows {actual.type}"
+        return self._type_issue(
+            "info",
+            expected,
+            actual,
+            f"Field '{expected.name}' is declared {expected.type} but the table {holds}, "
+            "so the declared length is not enforced",
+            f"Declare the column as {expected.type} if the length must hold",
+        )
+
+    @staticmethod
+    def _type_issue(
+        severity: str, expected: FieldSchema, actual: FieldSchema, message: str, suggestion: str
+    ) -> ValidationIssue:
+        return ValidationIssue(
+            severity=severity,
+            category="type_mismatch",
+            message=message,
+            path=f"fields.{expected.name}.type",
+            expected=expected.type,
+            actual=actual.type,
+            suggestion=suggestion,
+        )
+
+
+class ValidationProvider(TypeComparison, ABC):
     """
     Abstract base class for all validation providers.
 
@@ -185,7 +363,11 @@ class ValidationProvider(ABC):
         return aliases.get(type_upper, type_upper)
 
     def compare_schemas(
-        self, expected: List[FieldSchema], actual: List[FieldSchema]
+        self,
+        expected: List[FieldSchema],
+        actual: List[FieldSchema],
+        *,
+        inferred_from: Optional[str] = None,
     ) -> List[ValidationIssue]:
         """
         Compare expected and actual schemas, returning validation issues.
@@ -193,6 +375,8 @@ class ValidationProvider(ABC):
         Args:
             expected: Expected field schemas from contract
             actual: Actual field schemas from provider
+            inferred_from: The kind of file the actual types were read from, when that
+                format stores no types (see :meth:`compare_field_types`)
 
         Returns:
             List of validation issues found
@@ -222,20 +406,11 @@ class ValidationProvider(ABC):
                 actual_field = actual_map[field_name]
 
                 # Type mismatch
-                if self.normalize_type(expected_field.type) != self.normalize_type(
-                    actual_field.type
-                ):
-                    issues.append(
-                        ValidationIssue(
-                            severity="error",
-                            category="type_mismatch",
-                            message=f"Field '{expected_field.name}' has incorrect type",
-                            path=f"fields.{expected_field.name}.type",
-                            expected=expected_field.type,
-                            actual=actual_field.type,
-                            suggestion=f"Change field type from {actual_field.type} to {expected_field.type}",
-                        )
-                    )
+                type_issue = self.compare_field_types(
+                    expected_field, actual_field, inferred_from=inferred_from
+                )
+                if type_issue is not None:
+                    issues.append(type_issue)
 
                 # Mode mismatch (nullable vs required)
                 if expected_field.mode.upper() != actual_field.mode.upper():

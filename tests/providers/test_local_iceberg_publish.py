@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import ipaddress
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -1056,9 +1057,43 @@ def test_an_expose_that_declares_masking_is_not_published(
         "An expose with a masking policy is refused by the Iceberg publish. "
         f"This expose declares policy.privacy.masking on {named}."
     )
-    assert (
-        fix == "Write the masking into the build's SQL and declare the columns as they then land."
+    assert fix == (
+        "Keep policy.privacy.masking on the expose: a build that masks at landing reads it, and "
+        "without it the rows are published as they are. The Iceberg publish of a masked expose "
+        "is supported only for a SQL build that writes the masking into its SQL, so declare the "
+        "columns as they then land. A build that is not a SQL build cannot publish this expose."
     )
+    assert not _SAYS_TO_REMOVE_MASKING.search(fix)
+
+
+#: Advice to take a masking policy off an expose: a build that masks at landing reads that policy, so
+#: following it publishes the rows as they are.
+_SAYS_TO_REMOVE_MASKING = re.compile(
+    r"\b(remove|delete|drop|strip|clear|disable|turn off)\b(?:[^.;:]|\.(?=\w)){0,60}\bmasking\b",
+    re.IGNORECASE,
+)
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "fluid_build.providers.local.iceberg_publish",
+        "fluid_build.build_runners._runner_iceberg_publish",
+    ],
+)
+def test_no_message_of_the_publish_says_to_remove_a_masking_policy(module: str) -> None:
+    """Every text the publish can show is checked, not only the one a test happens to reach."""
+    import ast
+    import importlib
+
+    source = Path(importlib.import_module(module).__file__).read_text(encoding="utf-8")
+    texts = [
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+
+    assert [t for t in texts if _SAYS_TO_REMOVE_MASKING.search(t)] == []
 
 
 # ---------------------------------------------------------------------------

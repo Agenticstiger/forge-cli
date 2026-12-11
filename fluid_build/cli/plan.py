@@ -554,6 +554,11 @@ def run(args, logger: logging.Logger) -> int:
         from fluid_build.schema_registry.verify import attach_registry_checks
 
         plan = attach_registry_checks(plan, contract, provider=getattr(args, "provider", None))
+        # What the apply's state holds against the schema a Kafka topic's subject is about
+        # to get, under the subject's mode: from the state alone, no registry is read.
+        from fluid_build.cli import _plan_schema_compat
+
+        _plan_schema_compat.report(_plan_schema_compat.check(contract, args, logger))
         from fluid_build.iac.plan_packaging import apply_packaging_to_plan
 
         plan = apply_packaging_to_plan(plan, contract)
@@ -1052,6 +1057,12 @@ def _gate_provider_flag(requested: Optional[str], logger: logging.Logger) -> Non
     registry.discover_providers(logger)
     name = requested.strip().lower().replace("-", "_")
     if name not in registry.PROVIDERS:
+        # A cloud with an OpenTofu plugin and no provider (kafka, confluent) is a valid
+        # ``--provider``: the plan is the contract's, and apply resolves the cloud the same way.
+        from fluid_build.iac import get_iac_plugin
+
+        if get_iac_plugin(name) is not None:
+            return
         hint = registry.retired_provider_hint(name)
         if hint:
             raise CLIError(2, "provider_retired", {"error": hint})
@@ -1191,11 +1202,19 @@ def _gate_contract_for_plan_or_apply(
 def _refuse_local_iceberg(contract: Dict[str, Any]) -> None:
     """Refuse an Iceberg expose the local provider writes and cannot publish."""
     # Function-local: the local planner is off the ``fluid --help`` cold path.
-    from fluid_build.providers.local.planner import local_iceberg_plan_error, local_iceberg_refused
+    from fluid_build.providers.local.planner import (
+        local_iceberg_landing_error,
+        local_iceberg_plan_error,
+        local_iceberg_refused,
+        runner_landing_refusals,
+    )
 
     found = local_iceberg_refused(contract)
     if found:
         _raise_local_refusal("local_iceberg_unsupported", local_iceberg_plan_error(found))
+    unlanded = runner_landing_refusals(contract)
+    if unlanded:
+        _raise_local_refusal("local_iceberg_unsupported", local_iceberg_landing_error(unlanded))
 
 
 def _raise_local_refusal(code: str, exc: Any) -> None:

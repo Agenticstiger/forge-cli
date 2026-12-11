@@ -176,11 +176,17 @@ ENCRYPTED_PREFIX = "aesgcm:v1:"
 _NONCE_BYTES = 12
 _TAG_BYTES = 16
 
-# Upper case only, and a value that is not one is never echoed: a salt pasted
-# into ``saltEnv`` by mistake (``openssl rand -hex`` output is lower case,
-# base64 has lower case and ``+/=``) is refused without being repeated into
-# the run record, instead of being looked up and named as a missing variable.
-_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
+#: The namespace a ``saltEnv`` or ``keyEnv`` may name a variable in. A contract may be written by
+#: someone else, and the environment also holds the operator's other credentials
+#: (``AWS_SECRET_ACCESS_KEY``): a rule that could name any variable could key a hash, a token or a
+#: ciphertext on one. The three defaults are in it, so are a rule's own (``FLUID_PII_MEMBERS_SALT``),
+#: and the same rule limits a distortion to ``FLUID_DISTORTION_``. Upper case only, 128 characters
+#: at most, and a value that is not a name is never echoed: a salt pasted into ``saltEnv`` by
+#: mistake (``openssl rand -hex`` output is lower case, base64 has lower case and ``+/=``) is
+#: refused without being repeated into the run record, instead of being looked up and named as a
+#: missing variable. The 0.7.7 schema holds the same pattern (``params.saltEnv``, ``params.keyEnv``).
+_SECRET_ENV_PREFIX = "FLUID_PII_"  # pragma: allowlist secret (a variable name prefix)
+_ENV_NAME_RE = re.compile(r"FLUID_PII_[A-Z0-9_]{1,118}")
 
 #: The variable a distortion reads its secret from unless the rule names another
 #: (``distortion._keys.DEFAULT_SECRET_ENV``; a test pins that they agree).
@@ -509,9 +515,12 @@ def _parse_rule(raw: Any, where: str, *, allow_unsupported: bool) -> MaskingRule
     env_name = params.get(param, _DEFAULT_SECRET_ENV[strategy])
     if not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name):
         raise MaskingPolicyError(
-            f"{where}: params.{param} for column {column!r} must be the NAME of an "
-            "environment variable in upper case ([A-Z_][A-Z0-9_]*), not a salt or key; its "
-            "value is not repeated here",
+            f"{where}: params.{param} for column {column!r} must be the NAME of an environment "
+            f"variable that starts with '{_SECRET_ENV_PREFIX}' and then uses upper case letters, "
+            "digits and underscores (at most 128 characters), not a salt or key; the name given "
+            f"is not repeated here. Other variables are refused because the environment also "
+            f"holds the operator's other credentials; rename the variable (the salt or key "
+            f"stays the same, so the output does) and set the new name in the build's environment",
             column=column,
             strategy=strategy,
         )
@@ -768,9 +777,9 @@ def hash_value(value: str, *, salt: bytes) -> str:
 def tokenize_value(value: str, *, key: bytes) -> str:
     """``tokenize``: the ``tokenize_pii`` hook's HMAC-SHA256 token.
 
-    The hook's ``_hmac_token``, repeated rather than imported: importing
-    ``build_runners.hooks`` builds its ``REGISTRY``, whose ``TokenizePiiHook()``
-    warns about an ephemeral key on every build that merely masks a column.
+    The hook's ``_hmac_token``, repeated rather than imported: a build that merely masks a
+    column has no use for the hook package, and the hook resolves its key (and warns about an
+    ephemeral one) when it starts, which a masking rule never does.
     ``tests/build_runners/test_masking.py`` pins the two to the same token.
     """
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:TOKEN_HEX_LEN]
@@ -821,41 +830,44 @@ def _decode_encryption_key(text: str) -> Optional[bytes]:
     return raw if len(raw) in ENCRYPTION_KEY_BYTES else None
 
 
+#: What each strategy's secret must be: the one place the refusal of an unusable secret reads
+#: from, so that it says the same whether the variable is unset, empty, too short or malformed.
+_SECRET_REQUIREMENT = {
+    HASH: "a salt of at least 16 bytes (openssl rand -hex 32 makes one)",
+    TOKENIZE: "a key of at least 32 bytes (openssl rand -hex 32 makes one)",
+    ENCRYPT: "the base64 of a 16, 24 or 32-byte AES key (openssl rand -base64 32 makes one)",
+}
+
+
+def _unusable_secret(rule: MaskingRule, env_name: str) -> MaskingSecretMissing:
+    """The one refusal for a secret that is unset, empty, too short or not a key. A contract
+    names the variable, and it may be someone else's contract: a text that told these apart would
+    tell its author whether an unrelated variable is set and roughly how long it is."""
+    return MaskingSecretMissing(
+        f"masking {rule.strategy} on column {rule.column!r} needs {_SECRET_REQUIREMENT[rule.strategy]} "
+        f"in the environment variable {env_name}, which is unset, empty or not usable. Refusing to "
+        f"land the column untreated: set {env_name} in the build's environment (a CI credential, "
+        "never the contract).",
+        column=rule.column,
+        strategy=rule.strategy,
+    )
+
+
 def _read_secret(rule: MaskingRule, environ: Mapping[str, str]) -> bytes:
     """The salt or key ``rule`` names, as bytes. Never puts the value in an error."""
     env_name = rule.secret_env or ""
     text = environ.get(env_name, "")
-    what = "salt" if rule.strategy == HASH else "key"
     if not text:
-        raise MaskingSecretMissing(
-            f"masking {rule.strategy} on column {rule.column!r} needs a {what} in the "
-            f"environment variable {env_name}, which is unset or empty. Refusing to land the "
-            f"column untreated: set {env_name} in the build's environment (a CI credential, "
-            "never the contract).",
-            column=rule.column,
-            strategy=rule.strategy,
-        )
+        raise _unusable_secret(rule, env_name)
     if rule.strategy == ENCRYPT:
         key = _decode_encryption_key(text)
         if key is None:
-            raise MaskingSecretMissing(
-                f"masking encrypt on column {rule.column!r}: {env_name} must hold the base64 "
-                f"of a {', '.join(str(n) for n in ENCRYPTION_KEY_BYTES)}-byte AES key "
-                "(openssl rand -base64 32); its value is not that.",
-                column=rule.column,
-                strategy=rule.strategy,
-            )
+            raise _unusable_secret(rule, env_name)
     else:
         key = text.encode("utf-8")
         floor = MIN_SALT_BYTES if rule.strategy == HASH else MIN_TOKENIZATION_KEY_BYTES
         if len(key) < floor:
-            raise MaskingSecretMissing(
-                f"masking {rule.strategy} on column {rule.column!r}: the {what} in {env_name} "
-                f"is shorter than the {floor} bytes required "
-                "(openssl rand -hex 32 makes one).",
-                column=rule.column,
-                strategy=rule.strategy,
-            )
+            raise _unusable_secret(rule, env_name)
     # Exact-value log redaction for the rest of the process, so a value that
     # reaches a log line by any route is masked by value.
     from fluid_build.observability.secret_redactor import register_secret

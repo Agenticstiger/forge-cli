@@ -429,6 +429,9 @@ class _Renderer:
             return self.date_diff(node)
         if isinstance(node, n.DateAdd):
             return self.date_add(node)
+        if isinstance(node, n.DateOf):
+            # All six engines cast a timestamp without a zone to its stored calendar date.
+            return f"CAST({self.value(node.arg)} AS DATE)"
         raise TypeError(f"not a FLUID SQL/1 node: {node!r}")  # pragma: no cover
 
     def branches(self, node: n.Node, values: List[n.Node]) -> List[str]:

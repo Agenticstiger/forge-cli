@@ -169,8 +169,20 @@ def run(args: Any, logger: logging.Logger) -> int:
             # the operator names, so defaulting WHO renders it commits nothing.
             scheduler_name = fluid_apply.DEFAULT_ENGINE
 
-        # Refused up front, whatever the contract holds: a flag is never ignored.
-        runner = task_runner_or_exit(args, "generate_schedule_invalid_task_runner")
+        # Refused up front, whatever the contract holds: a flag or a contract's taskRunner is
+        # never ignored. ``generate artifacts`` hands over the plan it made from the same inputs.
+        dag_env = getattr(args, "dag_env", None) or getattr(args, "env", None)
+        plan = getattr(args, "task_plan", None)
+        if plan is None:
+            plan = task_plan_or_exit(
+                args,
+                contract,
+                "generate_schedule_invalid_task_runner",
+                engine=scheduler_name,
+                env=dag_env,
+            )
+        _refuse_a_plan_nothing_runs(plan, contract, scheduler_name)
+        runner = plan.default
 
         # A contract whose every build runs on its own platform (a Flink job, a
         # stream fluid apply keeps running, or a build whose trigger is
@@ -196,7 +208,6 @@ def run(args: Any, logger: logging.Logger) -> int:
             from fluid_build.schedulers import has_scheduler
 
             if not scheduler_name or has_scheduler(scheduler_name):
-                _refuse_task_kind_with_nothing_to_schedule(runner)
                 cprint(
                     "No build needs a DAG: every build runs outside forge-cli (a Flink "
                     "job, for example), as a stream that fluid apply keeps running, or "
@@ -209,8 +220,6 @@ def run(args: Any, logger: logging.Logger) -> int:
                         "Airflow: fluid generate schedule --scheduler airflow."
                     )
                 return 0
-
-        _refuse_task_kind_without_apply_dags(runner, contract, scheduler_name)
 
         if not scheduler_name:
             cprint(
@@ -231,13 +240,13 @@ def run(args: Any, logger: logging.Logger) -> int:
                         "schedule from its own trigger"
                     },
                 )
-            dag_env = getattr(args, "dag_env", None) or getattr(args, "env", None)
             try:
                 files = fluid_apply.render_fluid_apply_dags(
                     contract,
                     env=dag_env,
                     contract_path=_dag_contract_path(args, contract_path),
                     runner=runner,
+                    task_plan=plan,
                 )
             except fluid_apply.ScheduleRenderError as exc:
                 raise CLIError(
@@ -246,7 +255,7 @@ def run(args: Any, logger: logging.Logger) -> int:
             # Rendered above, so both are valid. A DAG an earlier run wrote here for this
             # product and env that the contract no longer makes (its build now runs as a task
             # of another build's DAG, or not at all) would otherwise keep running beside them.
-            _say_task_names(runner, contract)
+            _say_task_names(plan, contract)
             owner = (fluid_apply.validate_id(contract.get("id"), kind="contract.id"), dag_env or "")
             return _write_files(args, files, scheduler_name, owner=owner)
 
@@ -329,73 +338,62 @@ def run(args: Any, logger: logging.Logger) -> int:
         return 1
 
 
-def _refuse_task_kind_without_apply_dags(
-    runner: Any, contract: Dict[str, Any], scheduler_name: str
-) -> None:
-    """Exit 2 when ``--task-kind`` is given for a schedule that is not the fluid apply DAGs."""
-    from fluid_build.schedulers.airflow import fluid_apply
+def _refuse_a_plan_nothing_runs(plan: Any, contract: Dict[str, Any], scheduler_name: str) -> None:
+    """Exit 2 for a plan that names a runner when the schedule is not the Airflow fluid apply
+    DAGs. The plan already refused it; this holds for a plan handed in by another caller."""
+    from fluid_build.schedulers.airflow import _container, fluid_apply
 
-    if runner is None or fluid_apply.uses_fluid_apply_dags(contract, engine=scheduler_name):
+    if not plan.active or fluid_apply.uses_fluid_apply_dags(contract, engine=scheduler_name):
         return
-    explicit = fluid_apply.has_explicit_tasks(contract)
-    why = (
-        "hand-declared in orchestration.tasks"
-        if explicit
-        else f"rendered for {scheduler_name or 'no scheduler'}"
-    )
     raise CLIError(
         2,
-        "generate_schedule_task_kind_not_supported",
+        _container.TASK_KIND_NOT_SUPPORTED,
         {
             "hint": (
-                f"--task-kind {runner.kind} sets how the Airflow fluid apply DAGs run their "
-                f"builds; this contract's schedule is {why}. Drop the --task-* flags, or use "
-                "--scheduler airflow with no orchestration.tasks"
+                f"{plan.describe()} sets how the Airflow fluid apply DAGs run their builds, and "
+                "this contract's schedule is not made of them: drop the --task-* flags and the "
+                "taskRunner blocks"
             )
         },
     )
 
 
-def _refuse_task_kind_with_nothing_to_schedule(runner: Any) -> None:
-    if runner is None:
-        return
-    raise CLIError(
-        2,
-        "generate_schedule_task_kind_nothing_to_schedule",
-        {
-            "hint": (
-                f"--task-kind {runner.kind} shapes the fluid apply DAGs, and no build here "
-                "needs one (every build runs outside forge-cli, as a stream fluid apply keeps "
-                "running, or continuously): drop the --task-* flags"
-            )
-        },
-    )
-
-
-def _say_task_names(runner: Any, contract: Dict[str, Any]) -> None:
+def _say_task_names(plan: Any, contract: Dict[str, Any]) -> None:
     """Say which variables a container or pod task passes: it passes no others."""
-    if runner is None:
+    if plan is None:
         return
     from fluid_build.schedulers.airflow import fluid_apply
 
-    names = runner.names_for(fluid_apply.contract_env_names(contract))
-    cprint(
-        f"Note: each {runner.kind} task passes only these variables, by name: "
-        f"{', '.join(names) or '(none)'}. Unlike the bash task, it passes no FLUID_*, AWS_* or "
-        "GOOGLE_* variable you did not name: add each one the apply needs "
-        "(FLUID_STATE_BACKEND, cloud credentials) with --task-env."
-    )
+    for runner in plan.runners():
+        names = runner.names_for(fluid_apply.contract_env_names(contract))
+        cprint(
+            f"Note: each {runner.kind} task passes only these variables, by name: "
+            f"{', '.join(names) or '(none)'}. Unlike the bash task, it passes no FLUID_*, AWS_* "
+            "or GOOGLE_* variable you did not name: add each one the apply needs "
+            "(FLUID_STATE_BACKEND, cloud credentials) with --task-env."
+        )
 
 
-def task_runner_or_exit(args: Any, event: str) -> Any:
-    """The ``--task-*`` flags as a runner, or ``None``; a flag it cannot honour exits 2."""
+def task_plan_or_exit(
+    args: Any,
+    contract: Optional[Dict[str, Any]],
+    event: str,
+    *,
+    engine: Optional[str] = None,
+    env: Optional[str] = None,
+    emits_schedule: bool = True,
+) -> Any:
+    """The ``--task-*`` flags and the contract's ``taskRunner`` blocks as a plan; a setting it
+    cannot honour exits 2 (with the refusal's own code, when it has one)."""
     from fluid_build.schedulers.airflow import fluid_apply
-    from fluid_build.schedulers.airflow._container import task_runner_from_args
+    from fluid_build.schedulers.airflow._container import task_plan_from_args
 
     try:
-        return task_runner_from_args(args)
+        return task_plan_from_args(
+            args, contract, engine=engine, env=env, emits_schedule=emits_schedule
+        )
     except fluid_apply.ScheduleRenderError as exc:
-        raise CLIError(2, event, {"error": str(exc)}) from exc
+        raise CLIError(2, exc.code or event, {"error": str(exc)}) from exc
 
 
 def _write_files(

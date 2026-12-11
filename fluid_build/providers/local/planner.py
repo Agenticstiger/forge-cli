@@ -25,7 +25,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
 
@@ -41,7 +41,9 @@ from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.providers.local.iceberg_publish import (
     PUBLISH_OP,
     IcebergPublishError,
+    Problem,
     landing_file,
+    landing_path_problem,
     local_refusals,
     publish_target,
     publish_variables,
@@ -55,14 +57,18 @@ from fluid_build.util.contract import (
     BuildOutputsError,
     build_output_exposes,
     builds_writing_expose,
+    declares_external_producer,
+    get_build_engine,
     get_builds,
     get_consumes,
     get_expose_id,
     get_expose_location,
     get_exposes,
     get_primary_build,
+    is_databricks_job_build,
     is_externally_run_build,
     is_spark_job_build,
+    runtime_platform,
 )
 
 
@@ -751,6 +757,17 @@ def plan_actions(
     for _ei in _expose_iter:
         expose_id = _ei["_id"]
         out_path = _ei["_path"]
+        # Read from the contract too: an SDK-built ``_raw`` is not always the expose's own dict.
+        if declares_external_producer(_ei["_raw"]) or any(
+            declares_external_producer(e) and get_expose_id(e) == expose_id
+            for e in get_exposes(contract)
+        ):
+            # Something outside forge-cli writes its records: no file, no placeholder path.
+            log.info(
+                "local planner: expose '%s' declares an external producer; nothing to land",
+                expose_id,
+            )
+            continue
         if _produced_outside_forge(expose_id, builds, log):
             continue
 
@@ -925,7 +942,11 @@ def validate_stage_build(
             f"List {', '.join(missing)} in the outputs of the stage that produces it.",
             exposeIds=missing,
         )
-    declared = [str(get_expose_id(e)) for e in contract.get("exposes") or [] if isinstance(e, dict)]
+    declared = [
+        str(get_expose_id(e))
+        for e in contract.get("exposes") or []
+        if isinstance(e, dict) and not declares_external_producer(e)  # written elsewhere
+    ]
     # A helper build that lands nothing is fine while the contract's other builds land every
     # expose: refuse only when an expose is left that no build of the contract writes.
     landed_elsewhere: Set[str] = set()
@@ -1259,20 +1280,229 @@ def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mappin
     (:func:`local_iceberg_refused`).
 
     An expose is this provider's when a build the local planner runs writes it
-    (``builds[].outputs``, or the contract's one expose): not an acquisition
-    build (its runner lands what it writes, as the Kafka Connect and Debezium
-    Iceberg sinks do), not a job that runs outside forge-cli, not a Spark build
+    (``builds[].outputs``, or the contract's one expose), or when the runner of a
+    build lands the Parquet file it is published from (:func:`lands_local_file`: a
+    DuckDB acquisition build, a dbt build, a script) or no file at all
+    (:func:`_lands_no_single_file`, refused by :func:`runner_landing_refusals`). Not an
+    acquisition build whose runner writes the Iceberg table itself (the Kafka Connect
+    and Debezium sinks), not a job that runs outside forge-cli, not a Spark build
     (forge's Spark runner writes the table through its catalog, the supported way
     to land Iceberg on platform local), and one with SQL or stages to run. An
     expose no build writes is nothing this provider writes, so it is not listed.
     """
-    return [(position, expose) for position, expose, _build in _local_iceberg_writes(contract)]
+    writes = _local_iceberg_writes(contract) + _runner_landed_writes(contract)
+    return [(position, expose) for position, expose, _build in sorted(writes, key=lambda w: w[0])]
 
 
 def local_iceberg_refused(contract: Mapping[str, Any]) -> List[Tuple[int, Mapping[str, Any]]]:
     """Those of :func:`local_iceberg_exposes` the local writer refuses (``local_refusals``)."""
     writes = local_iceberg_exposes(contract)
     return [writes[index] for index, _problem in local_refusals([e for _, e in writes])]
+
+
+def _engine(build: Mapping[str, Any]) -> str:
+    return str(get_build_engine(build) or "").strip().lower()
+
+
+#: Engines whose job runs on the platform it declares when that platform is not the local
+#: one (``build_runners.base.PLATFORM_RUN_ENGINES``, which this module does not import).
+_PLATFORM_RUN_ENGINES = ("spark", "glue", "custom")
+#: The Iceberg sinks that write the table themselves.
+_SINK_ENGINES = ("kafka-connect", "debezium")
+_LOCAL_PLATFORMS = ("", "local", "duckdb")
+
+
+def lands_local_file(build: Mapping[str, Any]) -> bool:
+    """Whether the runner of ``build`` lands one Parquet file at the path of an expose it
+    writes, and writes no Iceberg itself: a DuckDB acquisition build, a dbt build or a
+    script build (``build_runners``). Such a file is published into the table after the
+    build ran, as the file of a SQL build is (:func:`local_iceberg_exposes`).
+
+    The script runner takes every build the others do not (``build_runners.base.
+    _batch_runner_for``): python, no engine, glue or custom on the local platform, and an
+    ingestion engine declared without ``pattern: acquisition``. Not a build this planner runs
+    (its SQL is :func:`_writes_locally`'s), not one that runs outside forge-cli, as a
+    Databricks job, on forge's Spark runner or on the platform it declares, and not a sink
+    that writes the table itself. ``tests/providers/test_local_iceberg_runner_landed.py``
+    holds this to the dispatcher.
+    """
+    if (
+        _writes_locally(build)
+        or is_externally_run_build(build)
+        or is_spark_job_build(build)
+        or is_databricks_job_build(build)
+    ):
+        return False
+    engine = _engine(build)
+    if _is_acquisition_build(build):
+        return engine == "duckdb"
+    if engine in ("spark", "sql") or engine in _SINK_ENGINES:
+        return False
+    return not (engine in _PLATFORM_RUN_ENGINES and runtime_platform(build) not in _LOCAL_PLATFORMS)
+
+
+def _lands_no_single_file(build: Mapping[str, Any]) -> bool:
+    """An acquisition build whose runner lands tables through its own destination (dlt,
+    Airbyte, Meltano): there is no one file at the expose's path to publish."""
+    return _is_acquisition_build(build) and _engine(build) in ("dlt", "airbyte", "meltano")
+
+
+def _writes_elsewhere(build: Any) -> bool:
+    """A build whose job writes its table without forge's own runners: a Spark job, a sink, a
+    job that runs outside forge-cli or as a Databricks job."""
+    return isinstance(build, Mapping) and (
+        is_spark_job_build(build)
+        or is_externally_run_build(build)
+        or is_databricks_job_build(build)
+        or (_is_acquisition_build(build) and _engine(build) in _SINK_ENGINES)
+    )
+
+
+def _written_by_runner(
+    contract: Mapping[str, Any], build: Mapping[str, Any]
+) -> List[Mapping[str, Any]]:
+    """The exposes that ask this provider for Iceberg and that ``build`` writes through a
+    runner (:func:`lands_local_file`), or through one that lands no file
+    (:func:`_lands_no_single_file`).
+
+    A build names what it writes in ``outputs``. One that names none is taken to write the
+    contract's one expose, unless another build that forge does not run itself (a Spark job,
+    a sink, a job that runs elsewhere) may write it too: which of them does is a guess, and
+    the expose is left to them. A DuckDB acquisition runner lands its first output only.
+    """
+    if not (lands_local_file(build) or _lands_no_single_file(build)):
+        return []
+    named = isinstance(build.get("outputs"), list) and bool(build["outputs"])
+    if not named and any(
+        _writes_elsewhere(other) for other in get_builds(contract) if other is not build
+    ):
+        return []
+    try:
+        landed = build_output_exposes(contract, build)
+    except BuildOutputsError:
+        return []  # reported by the checks that own it, not by this one
+    if _is_acquisition_build(build) and _engine(build) == "duckdb":
+        landed = landed[:1]
+    if not named:
+        # A build that names none (no ``outputs``, or an empty list) writes what no other
+        # build names.
+        claimed = {
+            name
+            for other in get_builds(contract)
+            if isinstance(other, Mapping) and other is not build
+            for name in (other.get("outputs") if isinstance(other.get("outputs"), list) else [])
+        }
+        landed = [e for e in landed if get_expose_id(e) not in claimed]
+    return [e for e in landed if asks_local_provider_for_iceberg(e.get("binding"))]
+
+
+def _runner_pairs(
+    contract: Mapping[str, Any],
+) -> List[Tuple[int, Mapping[str, Any], Mapping[str, Any]]]:
+    """``(position, expose, build)`` for each expose a runner writes (:func:`_written_by_runner`)
+    and each build that writes it, in the contract's order. An expose a SQL build writes as
+    well is that build's (:func:`_local_iceberg_writes`): one publish for it, from the file
+    the provider writes."""
+    taken = {id(expose) for _position, expose, _build in _local_iceberg_writes(contract)}
+    pairs = _written_pairs(contract, lambda build: _written_by_runner(contract, build))
+    return [pair for pair in pairs if id(pair[1]) not in taken]
+
+
+def _runner_landed_writes(
+    contract: Mapping[str, Any],
+) -> List[Tuple[int, Mapping[str, Any], Mapping[str, Any]]]:
+    """:func:`_runner_pairs`, one for each expose (the first build that writes it)."""
+    first: Dict[int, Tuple[int, Mapping[str, Any], Mapping[str, Any]]] = {}
+    for pair in _runner_pairs(contract):
+        first.setdefault(id(pair[1]), pair)
+    return sorted(first.values(), key=lambda item: item[0])
+
+
+def runner_landed_exposes(
+    contract: Mapping[str, Any], build: Mapping[str, Any]
+) -> List[Mapping[str, Any]]:
+    """The exposes ``build`` writes whose Parquet file its runner lands and the writer
+    publishes (:func:`lands_local_file`), in the contract's order."""
+    wanted = {
+        id(expose)
+        for _position, expose, written_by in _runner_pairs(contract)
+        if written_by is build
+    }
+    return [e for e in _written_by_runner(contract, build) if id(e) in wanted]
+
+
+def _duckdb_landing_problem(build: Mapping[str, Any]) -> Optional[Problem]:
+    """Why the DuckDB runner of ``build`` would not write one Parquet file at the expose's
+    path: a sink that is not Parquet, or several streams (a stream is then landed under
+    its own name, the binding's path ignored)."""
+    props = build.get("properties") if isinstance(build.get("properties"), Mapping) else {}
+    source = props.get("source") if isinstance(props.get("source"), Mapping) else {}
+    sink = props.get("sink") if isinstance(props.get("sink"), Mapping) else {}
+    name = f"build {str(build.get('id'))!r}"
+    fmt = str(sink.get("format") or "parquet").strip().lower()
+    if fmt != "parquet":
+        return (
+            f"The sink of {name} writes {fmt}, and the Iceberg table is published from a "
+            "Parquet file.",
+            "Set properties.sink.format to parquet.",
+        )
+    streams = source.get("streams")
+    if isinstance(streams, list) and len(streams) > 1:
+        return (
+            f"{name.capitalize()} reads {len(streams)} streams, and a DuckDB acquisition build "
+            "lands binding.location.path for one stream only.",
+            "Land one stream per build, each with its own expose.",
+        )
+    return None
+
+
+def runner_landing_refusals(
+    contract: Mapping[str, Any],
+) -> List[Tuple[int, Mapping[str, Any], Mapping[str, Any], Problem]]:
+    """``(position, expose, build, (why, fix))`` for each local Iceberg expose a runner
+    cannot land the file for: the runner lands no single file at all, the build would not
+    write the one Parquet file at the path (:func:`_duckdb_landing_problem`), or the binding
+    does not name that file (:func:`landing_path_problem`)."""
+    refused: List[Tuple[int, Mapping[str, Any], Mapping[str, Any], Problem]] = []
+    for position, expose, build in _runner_pairs(contract):
+        problem: Optional[Problem]
+        if _lands_no_single_file(build):
+            problem = (
+                f"The runner of build {str(build.get('id'))!r} (engine {_engine(build)}) "
+                "lands its tables through its own destination, so there is no single Parquet "
+                "file at the expose's path for the local Iceberg publish to send.",
+                "Land the table with a DuckDB acquisition build, a dbt build, a script or a "
+                "SQL build, or set binding.format: parquet.",
+            )
+        else:
+            problem = landing_path_problem(expose)
+            if problem is None and _engine(build) == "duckdb":
+                problem = _duckdb_landing_problem(build)
+        if problem is not None:
+            refused.append((position, expose, build, problem))
+    return refused
+
+
+def local_iceberg_landing_error(
+    found: Sequence[Tuple[int, Mapping[str, Any], Mapping[str, Any], Problem]],
+) -> LocalPlanError:
+    """The refusal for what :func:`runner_landing_refusals` found, naming each expose and
+    the build that would land it."""
+    names = ", ".join(
+        f"{str(get_expose_id(e))!r} (build {str(b.get('id'))!r})" for _p, e, b, _problem in found
+    )
+    why, fix = found[0][3]
+    return LocalPlanError(
+        code="local_iceberg_unsupported",
+        what=(
+            f"{'expose' if len(found) == 1 else 'exposes'} {names}: the build runner cannot "
+            "land the file the Iceberg table is published from"
+        ),
+        why=why,
+        fix=fix,
+        doc=doc_url(),
+        extras={"exposeIds": [str(get_expose_id(e)) for _p, e, _b, _problem in found]},
+    )
 
 
 def _writes_locally(build: Mapping[str, Any]) -> bool:
@@ -1288,6 +1518,33 @@ def _writes_locally(build: Mapping[str, Any]) -> bool:
     return is_multi_stage_build(build) or _declares_sql(build)
 
 
+def _written_pairs(
+    contract: Mapping[str, Any],
+    exposes_of: Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]]],
+) -> List[Tuple[int, Mapping[str, Any], Mapping[str, Any]]]:
+    """``(position, expose, build)`` for every build of ``contract`` and each expose
+    ``exposes_of(build)`` names, in the contract's order of builds."""
+    exposes = [e for e in contract.get("exposes") or []]
+    pairs: List[Tuple[int, Mapping[str, Any], Mapping[str, Any]]] = []
+    for build in get_builds(contract):
+        if not isinstance(build, Mapping):
+            continue
+        for expose in exposes_of(build):
+            position = next((i for i, e in enumerate(exposes) if e is expose), -1)
+            pairs.append((position, expose, build))
+    return pairs
+
+
+def _sql_written(contract: Mapping[str, Any], build: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """The exposes ``build`` writes when this provider's planner runs it, else none."""
+    if not _writes_locally(build):
+        return []
+    try:
+        return build_output_exposes(contract, build)
+    except BuildOutputsError:
+        return []  # reported by the checks that own it, not by this one
+
+
 def _local_writes(
     contract: Mapping[str, Any],
 ) -> List[Tuple[int, Mapping[str, Any], Mapping[str, Any]]]:
@@ -1299,19 +1556,9 @@ def _local_writes(
     (:func:`_local_iceberg_writes`) and the masking check (:func:`local_masking`) both
     start from it.
     """
-    exposes = [e for e in contract.get("exposes") or []]
-    found: Dict[int, Tuple[int, Mapping[str, Any], Mapping[str, Any]]] = {}
-    for build in get_builds(contract):
-        if not isinstance(build, Mapping) or not _writes_locally(build):
-            continue
-        try:
-            landed = build_output_exposes(contract, build)
-        except BuildOutputsError:
-            continue  # reported by the checks that own it, not by this one
-        for expose in landed:
-            position = next((i for i, e in enumerate(exposes) if e is expose), -1)
-            found[id(expose)] = (position, expose, build)
-    return sorted(found.values(), key=lambda item: item[0])
+    pairs = _written_pairs(contract, lambda build: _sql_written(contract, build))
+    last = {id(expose): (position, expose, build) for position, expose, build in pairs}
+    return sorted(last.values(), key=lambda item: item[0])
 
 
 def _local_iceberg_writes(
@@ -1497,8 +1744,8 @@ def _copied_from_a_table(
     names it for: its own ``source_table``, or an input table that has its name."""
     expose_id = get_expose_id(expose)
     builds = [b for b in get_builds(contract) if isinstance(b, dict)]
-    if _outside_producers(expose_id, builds)[1]:
-        return False  # a job this planner does not run writes it
+    if declares_external_producer(expose) or _outside_producers(expose_id, builds)[1]:
+        return False  # something this planner does not run writes it
     if expose.get("source_table") or expose.get("source"):
         return True
     return str(expose_id) in inputs

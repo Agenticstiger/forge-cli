@@ -785,6 +785,28 @@ def _log_family_renames(
             )
 
 
+# What the last run of each build landed: ``(product id, build id)`` to ``(rows, mode)``. In
+# process and written by the runner itself as it records the run, so the publish that follows a
+# runner (``_runner_iceberg_publish``) can tell a run that landed nothing new from one that did
+# not write its file, without reading a run record back from disk.
+_LANDED: Dict[Tuple[str, str], Tuple[int, str]] = {}
+
+
+def note_landed(product_id: str, build_id: str, rows: int, mode: str) -> None:
+    """Note that the last run of ``build_id`` landed ``rows`` rows in acquisition ``mode``."""
+    _LANDED[(product_id, build_id)] = (int(rows), mode)
+
+
+def forget_landed(product_id: str, build_id: str) -> None:
+    """Drop what an earlier run of ``build_id`` in this process noted."""
+    _LANDED.pop((product_id, build_id), None)
+
+
+def last_landed(product_id: str, build_id: str) -> Optional[Tuple[int, str]]:
+    """``(rows, mode)`` the last run of ``build_id`` noted since :func:`forget_landed`, else None."""
+    return _LANDED.get((product_id, build_id))
+
+
 def write_run_record(
     *,
     state_store: Any,
@@ -816,6 +838,10 @@ def write_run_record(
         ctx.build_id,
         record_dict if record_dict is not None else _canonical_run_record(result),
     )
+    rows = getattr(result, "records_total", None)
+    if isinstance(rows, int):
+        mode = getattr(getattr(ctx, "source", None), "mode", "")
+        note_landed(ctx.product_id, ctx.build_id, rows, str(getattr(mode, "value", mode)))
 
 
 def write_run_record_and_finalize(

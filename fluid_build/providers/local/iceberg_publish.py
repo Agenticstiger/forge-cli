@@ -160,12 +160,16 @@ def write_run_record(
     source: str,
     result: Optional[PublishResult] = None,
     error: Optional[str] = None,
+    landed_by: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Record a publish under ``<root>/.fluid/runs/<product>/<build>/runs/``.
 
     The layout the acquisition and BigQuery-landing runs use. A failed publish is
     recorded without ``iceberg_publish``: what it left in the table is not known.
     Skipped for ids the state store refuses, and never changes the publish's result.
+
+    ``landed_by`` names the build whose runner landed the file, for a publish that
+    follows a runner (:func:`publish_record_build_id` is then the ``build_id``).
     """
     from fluid_build.build_runners._acquisition_common import generate_run_id, utc_now_iso
     from fluid_build.build_runners._ids import IdentifierViolation, validate_identifier
@@ -188,6 +192,8 @@ def write_run_record(
             "catalog_uri": target.uri,
         },
     }
+    if landed_by:
+        facets["landed_by"] = dict(landed_by)
     if result is not None:
         facets["iceberg_publish"] = {
             "source_sha256": _sha256(source),
@@ -214,6 +220,21 @@ def write_run_record(
         FileStateStore(Path(root) / ".fluid").write_run_record(product, build, record)
     except Exception as exc:  # noqa: BLE001 - reported; the publish's outcome stands
         LOG.warning("iceberg_publish_run_record_failed error=%s", type(exc).__name__)
+
+
+#: What follows the build id in the folder that keeps the record of a publish after a runner.
+PUBLISH_RECORD_SUFFIX = ".publish"
+
+
+def publish_record_build_id(build_id: Any) -> str:
+    """The build key the record of a publish that follows a runner is kept under.
+
+    The runner's own run record stays alone in its build's folder: ``fluid verify`` reads
+    the newest record of a build (the dbt test gates, the acquisition probes), and a
+    publish record there would stand in for it. ``fluid verify`` finds a publish by the
+    table the record names, whichever folder holds it (:func:`publish_state`).
+    """
+    return f"{str(build_id or 'build')[:100]}{PUBLISH_RECORD_SUFFIX}"
 
 
 # ---------------------------------------------------------------------------
@@ -572,9 +593,45 @@ def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
         return (
             "An expose with a masking policy is refused by the Iceberg publish. "
             f"This expose declares policy.privacy.masking on {named}.",
-            "Write the masking into the build's SQL and declare the columns as they then land.",
+            "Keep policy.privacy.masking on the expose: a build that masks at landing reads it, "
+            "and without it the rows are published as they are. The Iceberg publish of a masked "
+            "expose is supported only for a SQL build that writes the masking into its SQL, so "
+            "declare the columns as they then land. A build that is not a SQL build cannot "
+            "publish this expose.",
         )
     return None
+
+
+_PARQUET_SUFFIXES = (".parquet", ".pq")
+
+
+def landing_path_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
+    """``(why, fix)`` when a build runner cannot land the file ``expose`` is published from.
+
+    A runner (a DuckDB acquisition build, a dbt build, a script) writes the file at
+    ``binding.location.path`` exactly as written. The local provider's own landing
+    names a default file and adds the ``.parquet`` suffix, which a runner never does,
+    so the path must be set and name a Parquet file. A path still holding
+    ``{{ env.NAME }}`` is judged once the variable has a value.
+    """
+    from fluid_build.util.binding_paths import resolve_env_placeholders
+
+    _binding, location = _binding_parts(expose)
+    path = str(resolve_env_placeholders(_text(location.get("path")), unset="defer"))
+    fix = "Set binding.location.path to the Parquet file the build writes, ending in .parquet."
+    if not path:
+        return (
+            "The binding names no binding.location.path, and a build runner lands the file "
+            "where the contract says.",
+            fix,
+        )
+    if _templated(path) or path.lower().endswith(_PARQUET_SUFFIXES):
+        return None
+    return (
+        "binding.location.path does not end in .parquet or .pq, and a build runner writes "
+        "the file at the path as given.",
+        fix,
+    )
 
 
 def publish_target(expose: Mapping[str, Any]) -> PublishTarget:

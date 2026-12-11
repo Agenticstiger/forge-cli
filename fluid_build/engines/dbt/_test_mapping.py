@@ -65,10 +65,12 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
-# Key recognition lives in ``util.contract`` so ``fluid diff`` judges a key the way this
-# engine builds one without importing every engine; re-exported for ``_tm.*`` callers.
 from ...util.column_type import read_enum_list
 from ...util.contract import column_is_key, is_truthy  # noqa: F401
+
+# Key recognition lives in ``util.contract`` so ``fluid diff`` judges a key the way this
+# engine builds one without importing every engine; re-exported for ``_tm.*`` callers.
+from ...util.dq_rule_kind import is_condition
 
 # ── Package prefixes / canonical test names ───────────────────────────────
 # The single numeric range/between dialect (see module docstring).
@@ -802,6 +804,10 @@ def partition_rules(
 
     for rule in rules:
         if not isinstance(rule, Mapping):
+            continue
+        if is_condition(rule):
+            # A condition is a declared rule about valid data: ``data_rules/_dbt.py`` writes its
+            # one ``fluid_rule`` test, so a sentinel here would be a second, failing one.
             continue
         selector = rule.get("selector")
         selector = selector.strip() if isinstance(selector, str) else ""

@@ -21,7 +21,9 @@ def add_task_flags(parser: argparse.ArgumentParser) -> None:
     g = parser.add_argument_group(
         "task kind (Airflow fluid apply DAGs)",
         "Run each scheduled build in a container or a pod instead of on the Airflow worker. "
-        "Given when the DAG is generated, like --env; names only, values are read at run time.",
+        "Given when the DAG is generated, like --env; names only, values are read at run time. "
+        "A build's execution.orchestration.airflow.taskRunner may name the kind, image and release; "
+        "these flags win, and an image from the contract must be on FLUID_SCHEDULE_IMAGE_ALLOWLIST.",
     )
     g.add_argument(
         "--task-kind",
@@ -84,8 +86,18 @@ def add_task_flags(parser: argparse.ArgumentParser) -> None:
         "--task-verify-release",
         default=None,
         metavar="DIR",
-        help=(
-            "Run `fluid runs verify-release DIR` (a path inside the image) before the "
-            "build tasks; a release that is not intact fails the run."
-        ),
+        help="Verify release DIR (a path in the image) before the build tasks.",
     )
+    g.add_argument(
+        "--task-release",
+        default=None,
+        metavar="DIR",
+        help="Apply sealed release DIR (needs --task-kind container or kubernetes).",
+    )
+
+
+#: What validate and the generator both say about a taskRunner outside a build.
+MISPLACED_TASK_RUNNER = (
+    "orchestration.airflow.taskRunner is not read: a task runner is a field of a build, "
+    "builds[].execution.orchestration.airflow.taskRunner"
+)

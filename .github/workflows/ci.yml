@@ -196,8 +196,11 @@ jobs:
     # runner time before anyone notices is how the 3.13/3.14 deadlock
     # stayed costly. 35, not 25: the $ref fragment scenario suite
     # (tests/fragments, ~1,900 tests) added about 7 minutes, and the 3.10
-    # leg then ran 24 of its 25.
-    timeout-minutes: 35
+    # leg then ran 24 of its 25. 50, not 35: the suite is now about 70,000
+    # tests, a leg takes 24 to 34 minutes depending on the runner it lands
+    # on, and three legs of one run were cancelled at 35 with the tests
+    # still passing; 50 still bounds a hang to under an hour.
+    timeout-minutes: 50
     env:
       # Cap glibc malloc arenas. On Linux glibc creates up to one ~64MB
       # virtual arena PER THREAD; a thread-heavy run balloons VIRTUAL
@@ -323,8 +326,10 @@ jobs:
     # room for GitHub's own status lag: this timeout is enforced server-side,
     # and on 2026-10-30 a 30-minute cap cancelled a run on main whose tests
     # and gates had all passed. A fallback to the C tracer is caught by the
-    # "Coverage measures with sysmon" step, not by this timeout.
-    timeout-minutes: 45
+    # "Coverage measures with sysmon" step, not by this timeout. 60, not 45:
+    # the suite is now about 70,000 tests and this job ran 37 to 39 minutes
+    # in two runs, close to the old cap.
+    timeout-minutes: 60
     env:
       # Same glibc-arena cap as the test matrix (see comment there) —
       # this is the identical thread-heavy pytest run, plus coverage.

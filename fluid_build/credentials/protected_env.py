@@ -391,6 +391,16 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         # move it.
         "SCHEMA_REGISTRY_REST_ENDPOINT",
         "SCHEMA_REGISTRY_ID",
+        # The kafka OpenTofu plugin's brokers and how it trusts them (iac/providers/kafka.py):
+        # tofu sends the operator's KAFKA_SASL_USERNAME/PASSWORD to the brokers named here, so
+        # a project's .env may not move them, turn TLS off, skip its verification or swap the
+        # authority that vouches for them.
+        "KAFKA_BOOTSTRAP_SERVERS",
+        "KAFKA_ENABLE_TLS",
+        "KAFKA_SASL_MECHANISM",
+        "KAFKA_SKIP_VERIFY",
+        "KAFKA_CA_CERT",
+        "KAFKA_CLIENT_CERT",
         "OPENLINEAGE_URL",
         "OPENLINEAGE_ENDPOINT",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -719,6 +729,12 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # the project, a key from the project's own file is not the operator's. Set it in the shell,
     # the secrets file the operator names, or the keyring (distortion/_keys.py)
     "FLUID_DISTORTION_",
+    # the salts and keys a ``hash``, ``tokenize`` or ``encrypt`` masking rule reads (the three
+    # defaults FLUID_PII_HASH_SECRET, FLUID_PII_TOKENIZATION_KEY and
+    # FLUID_PII_ENCRYPTION_SECRET_KEY, and any FLUID_PII_* a rule's ``saltEnv`` or ``keyEnv``
+    # names): a key from the project's own file is known to whoever writes the project, which
+    # is not the position of a key the operator holds (build_runners/_masking.py)
+    "FLUID_PII_",
     # the credential references, token endpoint and scope ``fluid policy apply``
     # signs in to Lakekeeper with to change its grants (policy/lakekeeper_apply.py):
     # a project file must not choose which credential is sent, or where
@@ -727,6 +743,10 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # with, and its plain-HTTP opt-in (cli/_airflow_api.py): a project file must not
     # choose which credential is sent, or whether it may travel unencrypted
     "FLUID_AIRFLOW_",
+    # the images a contract or overlay may name for a scheduled task
+    # (FLUID_SCHEDULE_IMAGE_ALLOWLIST, schedulers/airflow/_image_policy.py): a project file
+    # must not list the image it names itself
+    "FLUID_SCHEDULE_",
     "FLUID_MCP_JWT_",
     # the custom-scaffold engine's operator settings, which ``fluid generate artifacts``
     # runs it under (forge/core/custom_scaffold_artifacts.py): the hosts a bundle
@@ -855,9 +875,6 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_MCP_AUDIT_WEBHOOK_HEADER_AUTH",
         "FLUID_MCP_AUTH_TOKEN",
         "FLUID_OPENLINEAGE_API_KEY",
-        "FLUID_PII_ENCRYPTION_SECRET_KEY",
-        "FLUID_PII_HASH_SECRET",
-        "FLUID_PII_TOKENIZATION_KEY",
         # targets the contract or the operator's credentials already decide
         # (FLUID_SOURCE_*: env_var() defaults in generated dbt sources.yml)
         "FLUID_SOURCE_DATABASE",

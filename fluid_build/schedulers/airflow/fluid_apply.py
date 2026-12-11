@@ -133,6 +133,7 @@ from fluid_build.schedulers.airflow._assets import (
 from fluid_build.util import airflow_pools
 from fluid_build.util.contract import (
     builds_writing_expose,
+    declares_external_producer,
     get_builds,
     get_exposes,
     is_continuous_build,
@@ -322,7 +323,13 @@ _ENV_SECRET_REF_RE = re.compile(r"\s*env\s*://\s*([A-Za-z_][A-Za-z0-9_]*)\s*", r
 
 
 class ScheduleRenderError(ValueError):
-    """A contract value cannot be rendered into a safe, loadable DAG."""
+    """A contract value cannot be rendered into a safe, loadable DAG.
+
+    ``code`` is the stable error code of a refusal that has one of its own (the command
+    reports it instead of the generic one).
+    """
+
+    code: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -995,7 +1002,16 @@ class _BuildGraph:
         self.expose_refs: List[Tuple[str, Any, List[Dict[str, Any]]]] = []
         #: Each expose's asset URI with the builds that write it, read once.
         self.assets: List[Tuple[Optional[str], List[Dict[str, Any]]]] = [
-            (expose_asset_uri(e)[0], builds_writing_expose(_expose_id(e), builds))
+            # An expose that declares an outside producer is written by no build of the DAG,
+            # whatever a build with no ``outputs`` may write.
+            (
+                expose_asset_uri(e)[0],
+                (
+                    []
+                    if declares_external_producer(e)
+                    else builds_writing_expose(_expose_id(e), builds)
+                ),
+            )
             for e in _exposes(contract)
         ]
         #: The expose id of each entry of :attr:`assets`, for messages.
@@ -1177,7 +1193,9 @@ class _BuildGraph:
                 f"{where} names expose {expose_id!r}, which this contract does not declare "
                 f"(exposes: {declared})"
             )
-        self.expose_refs.append((where, expose_id, builds_writing_expose(expose_id, self.builds)))
+        marked = any(_expose_id(e) == expose_id and declares_external_producer(e) for e in exposes)
+        writers = [] if marked else builds_writing_expose(expose_id, self.builds)
+        self.expose_refs.append((where, expose_id, writers))
         return uri
 
     def check_expose_refs(self, dags: List[ScheduledDag]) -> None:
@@ -1920,7 +1938,12 @@ def _container_task(
     elif keepalive:
         command = _container.apply_command(KEEPALIVE_APPLY_ARGS, build_expr, ensure_tofu=False)
     else:
-        command = _container.apply_command(("--mode", APPLY_MODE), build_expr, ensure_tofu=True)
+        command = _container.apply_command(
+            ("--mode", APPLY_MODE),
+            build_expr,
+            ensure_tofu=True,
+            release=bool(runner.release),
+        )
     return runner.task(
         head=head,
         task_id=task_id,
@@ -2037,14 +2060,22 @@ def _container_run(dag: ScheduledDag, runner: _container.TaskRunner) -> str:
         build = '"$BUILD_ID"' if len(dag.tasks) == 1 else "<task_id>"
         tail = f"--mode {APPLY_MODE} --build-id {build} --yes --ensure-opentofu"
         what = "runs one build" if len(dag.tasks) == 1 else "runs one build each"
+    applied = '"$TASK_RELEASE"' if runner.release else '"$TASK_PROJECT_DIR/$CONTRACT_PATH"'
     text = (
         f"Every run {what} in a container started from TASK_IMAGE ({operator}), with the\n"
         "constants below filled in (`--env` is left out when FLUID_ENV_NAME is empty):\n"
         "\n"
-        '    fluid apply "$TASK_PROJECT_DIR/$CONTRACT_PATH" --env "$FLUID_ENV_NAME" \\\\\n'
+        f'    fluid apply {applied} --env "$FLUID_ENV_NAME" \\\\\n'
         f"        {tail}\n"
     )
-    if runner.verify_release:
+    if runner.release:
+        text += (
+            "\nIt applies the sealed release at TASK_RELEASE, not a checkout. First the task\n"
+            "fluid_verify_release runs `fluid runs verify-release $TASK_RELEASE`: a release that\n"
+            "is not intact fails the run. `fluid apply` verifies the release again before it\n"
+            "changes anything.\n"
+        )
+    elif runner.verify_release:
         text += (
             "\nBefore any of them, the task fluid_verify_release runs\n"
             "`fluid runs verify-release $TASK_VERIFY_RELEASE`: a release that is not intact\n"
@@ -2058,12 +2089,21 @@ def _dag_doc(
     dag: ScheduledDag,
     extra: Tuple[str, ...] = (),
     runner: Optional[_container.TaskRunner] = None,
+    bash_builds: Tuple[str, ...] = (),
 ) -> Tuple[str, str]:
     """The DAG file's docstring and the DAG's ``description``. ``extra`` are notes of fluid's
     own text (the alerts' notes) that go after the others. With a ``runner`` the run and the
     requirements describe the container task; the docstring still opens as before, which
     :func:`rendered_dag_of` reads."""
     requirements = runner.requirements_doc() if runner is not None else _DOC_REQUIREMENTS
+    if runner is not None and bash_builds:
+        # One DAG of two kinds: the builds named run on the worker, the others in the image.
+        extra = (
+            *extra,
+            f"The builds {', '.join(bash_builds)} run on the Airflow worker as BashOperators; "
+            "every other build runs in the image.",
+        )
+        requirements = runner.requirements_doc() + "\n" + _DOC_REQUIREMENTS
     if dag.maintains is not None:
         run = (
             _container_run(dag, runner)
@@ -2117,26 +2157,34 @@ def _schedule_constants(dag: ScheduledDag) -> str:
 
 
 def _verify_task(dag: ScheduledDag, runner: _container.TaskRunner, product_id: str) -> str:
-    """The ``--task-verify-release`` task and its edges to the DAG's first tasks."""
+    """The verify task (``--task-verify-release``, or the release's) and its edges to the DAG's
+    first tasks."""
     lit = py_str_literal
+    name = (
+        (runner.release_source or "taskRunner.release")
+        if runner.release
+        else ("--task-verify-release")
+    )
+    # The flag, or the contract field: a refusal names the one that set the value.
+    drop = f"Drop {name}" + (" from the builds' taskRunner blocks" if name[0] != "-" else "")
     early = [t.build_id for t in dag.tasks if t.trigger_rule in ("all_done", "always")]
     if early:
         # Airflow starts such a task whatever its upstream did, so a failed verify would not
         # stop it: refuse rather than promise a gate the DAG cannot keep.
         raise ScheduleRenderError(
-            f"--task-verify-release cannot gate {', '.join(map(repr, early))}: a dependency "
+            f"{name} cannot gate {', '.join(map(repr, early))}: a dependency "
             "condition of completion or always starts a build whatever the verify task does. "
-            "Drop --task-verify-release, or give those dependencies the condition success"
+            f"{drop}, or give those dependencies the condition success"
         )
     if any(t.build_id == "fluid_verify_release" for t in dag.tasks):
         raise ScheduleRenderError(
-            "a build is named fluid_verify_release, the task id --task-verify-release uses: "
-            "rename the build or drop the flag"
+            f"a build is named fluid_verify_release, the task id {name} uses: "
+            f"rename the build or {drop[0].lower()}{drop[1:]}"
         )
     source = runner.task(
         head="    verify_release = ",
         task_id='"fluid_verify_release"',
-        command=_container.verify_command(),
+        command=_container.verify_command(runner.verify_constant or "TASK_VERIFY_RELEASE"),
         extra="        retries=0,\n        execution_timeout=timedelta(seconds=600),\n",
         timeout_s=600,
         pod_name=_container.pod_name_for(product_id, "verify-release"),
@@ -2153,9 +2201,12 @@ def _dag_tasks(
     dag: ScheduledDag,
     runner: Optional[_container.TaskRunner] = None,
     product_id: str = "",
+    bash_builds: Tuple[str, ...] = (),
 ) -> Tuple[str, str]:
-    """The DAG's ``default_args`` entries and the source of its tasks and edges."""
-    verify = _verify_task(dag, runner, product_id) if runner and runner.verify_release else ""
+    """The DAG's ``default_args`` entries and the source of its tasks and edges.
+
+    ``bash_builds`` are the builds of a DAG with a ``runner`` that still run as BashOperators."""
+    verify = _verify_task(dag, runner, product_id) if runner and runner.verify_constant else ""
     if len(dag.tasks) == 1:
         task = dag.tasks[0]
         default_args = (
@@ -2176,7 +2227,10 @@ def _dag_tasks(
         )
         return default_args, body + verify
     container = {"runner": runner, "product_id": product_id} if runner else {}
-    nodes = "".join(render_build_task(t, only=False, **container) for t in dag.tasks)
+    nodes = "".join(
+        render_build_task(t, only=False, **({} if t.build_id in bash_builds else container))
+        for t in dag.tasks
+    )
     default_args = '        "owner": "fluid",\n        "retry_delay": timedelta(minutes=5),\n'
     return default_args, f"    tasks = {{}}\n{nodes}\n{_edges(dag.tasks)}{verify}"
 
@@ -2190,13 +2244,15 @@ def render_scheduled_dag(
     env_names: List[str],
     alerts: Optional[AlertPlan] = None,
     runner: Optional[_container.TaskRunner] = None,
+    bash_builds: Tuple[str, ...] = (),
 ) -> str:
     """Render one DAG file (:func:`scheduled_dags`). Inputs must already be validated.
 
     ``alerts`` is the product's alert plan (:func:`fluid_build.alerts.read_alert_plan`): its
     notifiers go on the DAG's callbacks (:mod:`fluid_build.schedulers.airflow._alerts`).
     ``runner`` (:mod:`._container`) makes each task a container or a pod; without it the tasks
-    are the BashOperators every DAG had.
+    are the BashOperators every DAG had. ``bash_builds`` names the builds of a multi-task DAG
+    with a ``runner`` that keep the BashOperator.
     """
     lit = py_str_literal
     dag_id = dag_id_for(product_id, dag.key, env)
@@ -2206,11 +2262,16 @@ def render_scheduled_dag(
         else RenderedAlerts()
     )
     if runner is not None:
+        if runner.release and (dag.keepalive or dag.maintains is not None):
+            # The planner refuses it first; this holds for a runner handed in without a plan.
+            raise ScheduleRenderError(
+                _container.release_needs_the_checkout(dag, dag.tasks[0].build_id)
+            )
         runner.check_template_free(
             [contract_path, env or "", dag.maintains or "", *(t.build_id for t in dag.tasks)]
         )
-    doc, description = _dag_doc(product_id, dag, rendered.notes, runner)
-    default_args, body = _dag_tasks(dag, runner, product_id)
+    doc, description = _dag_doc(product_id, dag, rendered.notes, runner, bash_builds)
+    default_args, body = _dag_tasks(dag, runner, product_id, bash_builds)
     alert_imports = alert_definitions = alert_dag_args = ""
     if rendered.active:
         default_args += "        **ALERT_TASK_ARGS,\n"
@@ -2228,14 +2289,17 @@ def render_scheduled_dag(
         f"EXPOSE_ID = {lit(validate_id(dag.maintains, kind='exposeId'))}\n" if dag.maintains else ""
     )
     script = "".join(f"        {lit(line)},\n" for line in lines)
+    bash_definitions = 'BASH_COMMAND = "\\n".join(\n' "    [\n" f"{script}" "    ]\n" ")\n" "\n"
     if runner is None:
         imports = _IMPORTS
         task_constants = ""
-        task_definitions = 'BASH_COMMAND = "\\n".join(\n' "    [\n" f"{script}" "    ]\n" ")\n" "\n"
+        task_definitions = bash_definitions
     else:
-        imports = _IMPORTS_COMMON + runner.imports()
+        imports = _IMPORTS_COMMON + (_IMPORTS_BASH if bash_builds else "") + runner.imports()
         task_constants = runner.constants(runner.names_for(env_names))
-        task_definitions = runner.definitions().lstrip("\n") + "\n"
+        task_definitions = (bash_definitions if bash_builds else "") + (
+            runner.definitions().lstrip("\n") + "\n"
+        )
     return (
         f"{doc}\n"
         "\n"
@@ -2293,19 +2357,50 @@ def render_dag(
     )
 
 
+def _dag_runner(
+    dag: ScheduledDag,
+    default: Optional[_container.TaskRunner],
+    plan: Optional[_container.TaskPlan],
+) -> Tuple[Optional[_container.TaskRunner], Tuple[str, ...]]:
+    """The one runner of a DAG's container tasks, and the builds of it that stay bash.
+
+    A DAG file holds the constants of one image, so its tasks may be bash or that one runner,
+    not two different runners.
+    """
+    if plan is None:
+        return default, ()
+    chosen = [(t.build_id, plan.runner_for(t.build_id)) for t in dag.tasks]
+    runners: List[_container.TaskRunner] = []
+    for _, runner in chosen:
+        if runner is not None and runner not in runners:
+            runners.append(runner)
+    if len(runners) > 1:
+        ids = ", ".join(b for b, _ in chosen)
+        raise ScheduleRenderError(
+            f"builds {ids} are tasks of one DAG and name different task runners: one DAG "
+            "file holds one image, so give them one runner (or let a build with its own "
+            "image have its own schedule)"
+        )
+    if not runners:
+        return None, ()
+    return runners[0], tuple(b for b, runner in chosen if runner is None)
+
+
 def render_fluid_apply_dags(
     contract: Dict[str, Any],
     *,
     env: Optional[str],
     contract_path: str,
     runner: Optional[_container.TaskRunner] = None,
+    task_plan: Optional[_container.TaskPlan] = None,
 ) -> Dict[str, str]:
     """Render every DAG of :func:`scheduled_dags`: ``{filename: source}``.
 
     ``env`` is the overlay env every run passes to ``fluid apply --env``
     (``None`` or empty omits the flag). ``contract_path`` is the contract's
     path relative to ``$FLUID_PROJECT_DIR``. ``runner`` makes every task a container or a
-    pod (:mod:`._container`).
+    pod (:mod:`._container`); a ``task_plan`` (:func:`._container.task_plan_from_args`) gives
+    each build its own, as the contract's ``taskRunner`` blocks and the flags say.
     """
     raw_id: Any = contract.get("id")
     product_id = validate_id(raw_id, kind="contract.id")
@@ -2322,7 +2417,17 @@ def render_fluid_apply_dags(
     # (macOS, Windows) ``Orders_dag.py`` and ``orders_dag.py`` are one file, and the later
     # write replaces the earlier DAG.
     taken: Dict[str, str] = {}
-    for dag in scheduled_dags(contract, env=env_value):
+    dags = scheduled_dags(contract, env=env_value)
+    if task_plan is not None:
+        scheduled = {t.build_id for dag in dags for t in dag.tasks}
+        idle = [b for b in task_plan.declared if b not in scheduled]
+        if idle:
+            raise ScheduleRenderError(
+                f"builds[{_container._names(idle)}] declares a taskRunner, and no task of a DAG runs it "
+                "(the build has no schedule trigger, or runs outside forge-cli): drop the block"
+            )
+    for dag in dags:
+        dag_runner, bash_builds = _dag_runner(dag, runner, task_plan)
         name = dag_filename_for(dag.key)
         if name.lower() in taken:
             raise ScheduleRenderError(
@@ -2339,7 +2444,8 @@ def render_fluid_apply_dags(
                 contract_path=rel_path,
                 env_names=env_names,
                 alerts=alerts,
-                runner=runner,
+                runner=dag_runner,
+                bash_builds=bash_builds,
             )
         except AlertRouteError as exc:
             raise ScheduleRenderError(str(exc)) from None

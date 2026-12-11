@@ -45,6 +45,13 @@ FLUID_GENERATED_PROPERTY = "fluidGenerated"
 _MARK = {"property": FLUID_GENERATED_PROPERTY, "value": True}
 
 
+#: What a reader of a condition's query needs to know about a table with no covered row.
+_EMPTY_TABLE_NOTE = (
+    "A table with no covered row returns a value that meets the band exactly as fluid test "
+    "does, which can lie outside 0 to 100 (for example -1 or the bound plus 1)."
+)
+
+
 def is_generated(rule: Any) -> bool:
     """Whether ``rule`` is an ODCS quality rule this module wrote."""
     if not isinstance(rule, Mapping):
@@ -189,7 +196,8 @@ def _attach(
             "id": _claim(_stable_id(rule.id), taken),
             "name": rule.id,
             "dimension": rule.dimension,
-            "severity": rule.severity,
+            # A dq condition says warn where an invariant says warning (ODCS: warning).
+            "severity": "warning" if rule.severity == "warn" else rule.severity,
         }
         status, reason = rule.status, rule.reason
         if status == "executable" and rule.pattern is None:
@@ -214,6 +222,10 @@ def _attach(
             check[rule.band.operator] = rule.band.value
             check["unit"] = rule.band.unit
             check["description"] = rule.description
+            if rule.kind == "condition":
+                text = rule.description.rstrip()
+                stop = "" if text.endswith((".", "!", "?")) else "."
+                check["description"] = f"{text}{stop} {_EMPTY_TABLE_NOTE}"
         elif status == "informational":
             check.update(
                 type="text",

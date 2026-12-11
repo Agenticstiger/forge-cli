@@ -54,6 +54,8 @@ from ._types import (
     NUMBER,
     ORDERABLE,
     STRING,
+    TIMESTAMP,
+    TIMESTAMPTZ,
     Column,
     Link,
     Model,
@@ -417,6 +419,8 @@ class _Checker:
             return _T(NUMBER, 0)
         if isinstance(node, n.DateAdd):
             return self._date_add(node)
+        if isinstance(node, n.DateOf):
+            return self._date_of(node)
         raise TypeError(f"not a FLUID SQL/1 node: {node!r}")  # pragma: no cover
 
     def _date_add(self, node: n.DateAdd) -> _T:
@@ -438,6 +442,24 @@ class _Checker:
                 + " (ROUND(x, 0) makes a whole count)",
                 node.count.pos,
             )
+        return _T(DATE)
+
+    def _date_of(self, node: n.DateOf) -> _T:
+        """``DATE(x)``: ``x`` is a timestamp without a time zone, and the result is a date."""
+        arg = self.typed(node.arg)
+        if arg.kind is None:
+            raise FluidSqlError(
+                "null-literal", "DATE takes a value, not the NULL literal", node.arg.pos
+            )
+        if arg.kind == TIMESTAMPTZ:
+            raise FluidSqlError(
+                "type-mismatch",
+                f"DATE takes a timestamp without a time zone, but {_short(node.arg)} is a "
+                "timestamp with a time zone, which has a calendar date only in a named zone "
+                "(FLUID SQL/2 names one; until then keep the rule in contract.quality[])",
+                node.arg.pos,
+            )
+        self._need(arg, TIMESTAMP, node.arg, "DATE")
         return _T(DATE)
 
     def _need(self, t: _T, kind: str, node: n.Node, construct: str) -> None:

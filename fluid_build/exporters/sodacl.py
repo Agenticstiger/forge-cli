@@ -86,6 +86,10 @@ _NO_SODACL_EQUIVALENT = {
         "SodaCL drift/anomaly checks require Soda Cloud scan history, which "
         "the shell-out runner does not have"
     ),
+    "condition": (
+        "a condition is a FLUID SQL/1 predicate, with a share of satisfying rows and groups of "
+        "rows, which SodaCL has no check for; run `fluid test` without --engine soda"
+    ),
 }
 
 

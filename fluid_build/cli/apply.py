@@ -624,9 +624,12 @@ def register(subparsers: argparse._SubParsersAction):
         nargs="?",
         default=None,
         help=(
-            "Path to contract.fluid.yaml or execution plan JSON file. "
-            "When omitted, auto-finds ``contract.fluid.yaml`` in the "
-            "current directory."
+            "Path to contract.fluid.yaml, a plan JSON file, or a sealed release "
+            "directory (needs --env). Omitted: ./contract.fluid.yaml. A release's dbt "
+            "project code runs unsandboxed (a model hook can write anywhere you "
+            "can); inline SQL is sandboxed. verify-release proves a release is "
+            "self-consistent, not who made it: apply releases only from a source "
+            "you trust."
         ),
     )
     p.add_argument("--env", help="Environment overlay (dev, staging, prod, etc.)")
@@ -701,10 +704,7 @@ def register(subparsers: argparse._SubParsersAction):
         "--no-verify-federation",
         action="store_true",
         default=False,
-        help=(
-            "Skip the federated-consumes upstream-digest gate (DR escape "
-            "hatch). Logged at WARNING for audit."
-        ),
+        help="Skip the federated-consumes upstream-digest gate (DR escape hatch).",
     )
 
     execution_group_tofu = mode_group
@@ -715,8 +715,7 @@ def register(subparsers: argparse._SubParsersAction):
         help=(
             "If the `tofu` binary is missing, provision a pinned, SHA-256-"
             "verified OpenTofu build (no root / gpg needed) before the cloud "
-            "apply. `fluid generate ci` bakes this into the apply stage so "
-            "generated pipelines work on any runner."
+            "apply; `fluid generate ci` bakes this in."
         ),
     )
 
@@ -765,19 +764,17 @@ def register(subparsers: argparse._SubParsersAction):
         "--force-pattern-drift",
         action="store_true",
         help=(
-            "Override apply-time plugin hooks that detect drift (e.g. a "
-            "scaffold-bundle digest mismatch). Use with care — drift normally "
-            "means the inputs have changed and a fresh generate is needed."
+            "Override apply-time hooks that detect drift (e.g. a scaffold-bundle "
+            "digest mismatch); drift normally means a fresh generate is needed."
         ),
     )
     safety_group.add_argument(
         "--allow-skipped-builds",
         action="store_true",
         help=(
-            "Exit 0 from a build-augmented mode even when every build was "
-            "skipped (missing dbt project / driver script). Without this the "
-            "apply exits 1, because DDL-only success on an empty table is a "
-            "broken deployment reported green."
+            "Exit 0 in a build mode even when every build was skipped (missing "
+            "dbt project or driver script); otherwise exit 1, as DDL-only "
+            "success on an empty table is a broken deployment."
         ),
     )
 
@@ -1579,8 +1576,16 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     import copy as _copy
 
     logger.info("Loading pre-generated execution plan")
+    from fluid_build._contract_loader import applied_release
+
+    released = applied_release()
     try:
-        plan_data = read_json(args.contract)
+        if released is not None and released.reread is not None:
+            # ``fluid apply RELEASE_DIR``: the plan and bundle copies are read again against the
+            # verified bytes, and the plan is parsed from exactly those.
+            plan_data = json.loads(released.reread())
+        else:
+            plan_data = read_json(args.contract)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         # A typed exit 1, as before these gates moved here; letting it escape
         # made a truncated or non-UTF-8 plan.json an "unhandled exception".
@@ -1594,7 +1599,17 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
             {"path": str(args.contract), "error": "plan.json root is not an object"},
         )
     bundle_path = _resolve_bundle_path(plan_data, args, logger)
-    _verify_plan_digests(plan_data, args, logger, bundle_path=bundle_path)
+    try:
+        _verify_plan_digests(plan_data, args, logger, bundle_path=bundle_path)
+    except Exception as exc:
+        if released is None:
+            raise
+        from fluid_build.cli import _apply_release
+
+        if not isinstance(exc, _apply_release.UNREADABLE):
+            raise
+        # The bundle copy was replaced after it was pinned and no longer reads as an archive.
+        raise _apply_release.unreadable_copy("the unpacked release's bundle.tgz", exc) from None
     if bundle_path is not None and not getattr(args, "bundle", None):
         args.bundle = str(bundle_path)
     # The environment the plan was made for, now the bundle is known: the keys apply writes name
@@ -2249,19 +2264,19 @@ def _write_apply_report(
 _PLATFORMS_SHOWN = 10
 
 
-#: A platform a contract declares: (field, provider key, run by a job outside forge-cli).
+#: A platform a contract declares: (field, provider key, written or run outside forge-cli).
 _Declared = Tuple[str, str, bool]
 
 
 def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List[_Declared]]:
     """Each expose's ``binding.platform`` and each build's
     ``execution.runtime.platform``, spelled as ``providers._normalize_name``
-    spells a registry key, each with whether a job outside forge-cli writes
-    that expose or is that build."""
+    spells a registry key, each with whether something outside forge-cli writes
+    that expose (a job, or a producer the expose declares) or is that build."""
     from fluid_build.util.contract import (
         get_expose_id,
         is_externally_run_build,
-        is_written_outside_forge,
+        written_outside_forge,
     )
 
     def _key(platform: Any) -> str:
@@ -2270,13 +2285,12 @@ def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List
         # ``redshift`` (retired as a provider) is served by its successor, ``aws``.
         return resolve_retired_platform(str(platform).strip().lower().replace("-", "_"))
 
-    builds = [b for b in contract.get("builds") or [] if isinstance(b, dict)]
     lands: List[_Declared] = []
     for i, expose in enumerate(contract.get("exposes") or []):
         binding = expose.get("binding") if isinstance(expose, dict) else None
         platform = binding.get("platform") if isinstance(binding, dict) else None
         if platform:
-            outside = is_written_outside_forge(get_expose_id(expose), builds)
+            outside = written_outside_forge(contract, get_expose_id(expose))
             lands.append((f"exposes[{i}].binding.platform", _key(platform), outside))
     runs: List[_Declared] = []
     for i, build in enumerate(contract.get("builds") or []):
@@ -2287,6 +2301,33 @@ def _declared_platforms(contract: Dict[str, Any]) -> Tuple[List[_Declared], List
             outside = is_externally_run_build(build)
             runs.append((f"builds[{i}].execution.runtime.platform", _key(platform), outside))
     return lands, runs
+
+
+def _note_unprovisioned_topics(contract: Dict[str, Any], args: Any) -> None:
+    """Say which declared Kafka topics this run leaves, and the command that provisions them.
+
+    ``kafka`` is a companion cloud (``iac.provider_match.COMPANION_CLOUDS``): beside another
+    cloud's tables the run applies those, and the topics are a second pass with their own
+    state (``--provider kafka``). Only a contract that opted in (a ``binding.properties.topic``
+    block) is told; one that names topics to describe them hears nothing new.
+    """
+    from fluid_build.iac.kafka_topics import declares_topic_block, topic_specs
+
+    if not declares_topic_block(contract):
+        return
+    from fluid_build.cli.generate_iac import _resolve_provider
+
+    try:
+        if _resolve_provider(contract, getattr(args, "provider", None) or "auto") == "kafka":
+            return
+    except Exception:  # noqa: BLE001 - a note must never fail an apply
+        return
+    names = ", ".join(f"{s.expose_id} ({s.name})" for s in topic_specs(contract) if s.block)
+    cprint(
+        f"\n  note: this run does not create the Kafka topics {names}. "
+        f"Run: fluid apply {getattr(args, 'contract', '<contract>')} --provider kafka",
+        markup=False,
+    )
 
 
 def _simple_apply_provider(contract: Dict[str, Any], logger: logging.Logger) -> str:
@@ -2304,8 +2345,10 @@ def _simple_apply_provider(contract: Dict[str, Any], logger: logging.Logger) -> 
     does. What changed is a platform that names no provider:
 
     * A build that runs outside forge-cli, and an expose such a build writes,
-      name where that job runs and writes. No provider applies them here (the
-      local planner lands nothing for them), so such a platform is passed over.
+      name where that job runs and writes. So does an expose that declares
+      ``producer: {kind: external}``: whatever writes its records runs outside
+      forge-cli. No provider applies them here (the local planner lands nothing
+      for them), so such a platform is passed over.
     * Any other platform no registered provider serves stops the run with
       ``apply_platform_unsupported`` (one the plugin policy removed is left to
       ``build_provider``, which says so). It is never handed to another
@@ -2985,6 +3028,14 @@ def _restore_state(
         setattr(args, key, value)
 
 
+def _is_release_directory(path: str) -> bool:
+    """A sealed release folder (it holds a ``release.json``) is an input, not a contract file,
+    whatever it is called: a folder named ``r.yaml`` does not move the run next to it."""
+    from fluid_build.forge.core.plan_digest import is_release_dir
+
+    return is_release_dir(path)
+
+
 @contextlib.contextmanager
 def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
     """Run in the contract's directory when that is not the working directory or below it.
@@ -3005,6 +3056,7 @@ def _project_directory(args: Any, logger: logging.Logger) -> Iterator[None]:
     if (
         not contract.lower().endswith((".yaml", ".yml"))
         or threading.current_thread() is not threading.main_thread()
+        or _is_release_directory(contract)
     ):
         yield
         return
@@ -3084,7 +3136,17 @@ def _run_in_project(args, logger: logging.Logger) -> int:
     # plan; ``--bundle`` is a ``.tgz``; ``--report`` / ``--state-file``
     # are write targets; ``--provider-config`` is an input file.
     from fluid_build.cli.security import validate_cli_path
+    from fluid_build.forge.core.plan_digest import is_release_dir
 
+    if is_release_dir(str(args.contract)):
+        # A sealed release: verified and unpacked first, then applied as its plan and bundle.
+        from fluid_build.cli import _apply_release
+
+        args.contract = str(validate_cli_path(args.contract, mode="read", file_type="release"))
+        placed = _apply_release.prepare(args, logger)
+        if placed is None:
+            return 0  # a dry run: verified and checked, nothing unpacked, nothing written
+        _apply_release.note(placed)
     args.contract = str(validate_cli_path(args.contract, mode="read", file_type="contract"))
     if getattr(args, "bundle", None):
         args.bundle = str(validate_cli_path(args.bundle, mode="read", file_type="bundle"))
@@ -3293,6 +3355,7 @@ def _run_in_project(args, logger: logging.Logger) -> int:
             )
         return 0
     apply_engine = resolve_apply_engine(args, logger, contract=source_contract)
+    _note_unprovisioned_topics(source_contract, args)
 
     gate = check_data_loss_gate(
         resolved_mode,

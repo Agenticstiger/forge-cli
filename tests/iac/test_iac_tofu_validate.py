@@ -1104,3 +1104,50 @@ def test_a_confluent_schema_registry_subject_passes_tofu_validate(case, tmp_path
         text=True,
     )
     assert validate.returncode == 0, validate.stderr or validate.stdout
+
+
+@pytest.mark.skipif(_TOFU is None, reason="tofu binary not installed")
+def test_a_kafka_topic_module_passes_tofu_validate(tmp_path, monkeypatch):
+    """A topic, its settings and its Avro subject are accepted by the Mongey/kafka and confluent
+    providers' own schemas, with the operator's brokers in the provider block."""
+    monkeypatch.setenv(
+        "KAFKA_BOOTSTRAP_SERVERS", "kafka-1.example.net:9093,kafka-2.example.net:9093"
+    )
+    contract = _confluent_subject_contract(
+        "demo.alarms",
+        "demo.alarms.v1",
+        "avro",
+        [
+            {"name": "alarm_id", "type": "string", "required": True},
+            {"name": "raised_at", "type": "long"},
+        ],
+    )
+    expose = contract["exposes"][0]
+    expose["kind"] = "topic"
+    expose["binding"]["platform"] = "kafka"
+    expose["binding"]["properties"]["topic"] = {
+        "partitions": 3,
+        "replicationFactor": 3,
+        "cleanupPolicy": "compact,delete",
+        "config": {"min.insync.replicas": "2"},
+    }
+    expose["lifecycle"] = {"retention": "P7D", "expire": True}
+    plugin = IAC_PLUGINS["kafka"]
+    text = build_module(plugin, contract)
+    document = json.loads(text)
+    assert sorted(document["resource"]) == [
+        "confluent_schema",
+        "confluent_subject_config",
+        "kafka_topic",
+    ]
+    assert document["provider"]["kafka"]["bootstrap_servers"] == [
+        "kafka-1.example.net:9093",
+        "kafka-2.example.net:9093",
+    ]
+    (tmp_path / "main.tf.json").write_text(text)
+    write_dependency_lock(plugin, tmp_path)
+    _tofu_init_or_skip(tmp_path)
+    validate = subprocess.run(
+        [_TOFU, "validate", "-no-color"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert validate.returncode == 0, validate.stderr or validate.stdout

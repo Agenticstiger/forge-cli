@@ -27,7 +27,7 @@ Two operator prerequisites the emitter cannot encode (documented, not silent):
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ...providers._iceberg_catalog import binding_catalog_kind
 from ...providers.aws.util.warehouse import normalize_location
@@ -123,7 +123,7 @@ class ConfluentIacPlugin:
             if str(_binding.get("format") or "").lower() == "kafka_topic":
                 continue  # a topic, not a Tableflow table: its subject is emitted below
             _emit_tableflow(resources, loc, exposure, cid)
-        _emit_subjects(resources, contract, cid)
+        emit_confluent_subjects(resources, contract, cid)
         return resources
 
     def emit_data(
@@ -218,7 +218,7 @@ def _registry_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str
     """The schema registry checks, and a ``kafka_topic`` expose that names no registry.
 
     A ``platform: confluent`` + ``format: kafka_topic`` expose is a topic whose value
-    schema this plugin registers (:func:`_emit_subjects`), so it needs
+    schema this plugin registers (:func:`emit_confluent_subjects`), so it needs
     ``binding.properties.registry``.
     """
     from ...schema_registry.policy import validation_findings
@@ -308,7 +308,71 @@ def validate_confluent_binding(contract: Mapping[str, Any]) -> Tuple[List[str], 
     return errors, warnings
 
 
-def _emit_subjects(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
+def _refuse_unrouted(
+    contract: Mapping[str, Any],
+    expose: Mapping[str, Any],
+    ref: Any,
+    kind: Any,
+    refuse_foreign: bool,
+) -> None:
+    """A subject another cloud's plugin registers: refused when a Kafka-bound expose names it and
+    no expose binds that cloud (``--provider`` for it would register it), else left to that plugin.
+    """
+    from ...schema_registry.produced import cloud_bound
+    from ..base import UnsupportedBindingError
+
+    platform = str((expose.get("binding") or {}).get("platform") or "").lower()
+    if refuse_foreign and platform == "kafka" and not cloud_bound(contract, kind.name):
+        raise UnsupportedBindingError(
+            "schema-registry-route",
+            f"{ref.where}: a {kind.title} subject is registered by the "
+            f"{kind.registering_cloud} OpenTofu plugin, and this contract is emitted "
+            "by the confluent one",
+        )
+
+
+def _schema_body(
+    contract: Mapping[str, Any],
+    cid: str,
+    expose: Mapping[str, Any],
+    subject: Any,
+    name: str,
+    data_format: str,
+    definition: str,
+) -> Dict[str, Any]:
+    """The ``confluent_schema`` resource of one subject: its text, tags and rules."""
+    from ...schema_registry.produced import classification_metadata
+    from ..base import UnsupportedBindingError
+
+    ref = subject.ref
+    schema: Dict[str, Any] = {
+        "subject_name": ref.subject,
+        "format": data_format,
+        "schema": definition,
+        "depends_on": [f"confluent_subject_config.{name}"],
+    }
+    metadata = classification_metadata(contract, expose, f"fluid.{cid}")
+    if metadata:
+        schema["metadata"] = metadata
+    if ref.options.get("rules") is True:
+        from ...schema_registry.rules import confluent_rules
+
+        rules, rule_errors, _warnings = confluent_rules(contract, subject)
+        if rule_errors:
+            raise UnsupportedBindingError("schema-registry-rules", rule_errors[0])
+        if rules:
+            schema["ruleset"] = {"domain_rules": rules}
+    return schema
+
+
+def emit_confluent_subjects(
+    resources: Dict[str, Any],
+    contract: Mapping[str, Any],
+    cid: str,
+    *,
+    refuse_foreign: bool = True,
+    compatibility_fallback: Optional[str] = None,
+) -> None:
     """``confluent_subject_config`` + ``confluent_schema`` for each produced Confluent subject.
 
     A Kafka-bound expose (``platform: kafka``, or ``platform: confluent`` with
@@ -328,17 +392,15 @@ def _emit_subjects(resources: Dict[str, Any], contract: Mapping[str, Any], cid: 
     Confluent Cloud serve (Karapace 4.1 and Redpanda 24.2 do not, verified
     2026-11-16). A ``kind: glue`` subject on a ``platform: kafka`` expose belongs to
     the aws plugin: skipped when the contract binds an AWS expose (``--provider aws``
-    registers it), else refused, since nothing would. Arguments borrowed from
+    registers it), else refused, since nothing would; ``refuse_foreign=False`` (the ``kafka``
+    plugin, which registers Confluent subjects for the topics it creates) leaves such a
+    subject to the plugin that does. ``compatibility_fallback`` is the mode for a subject whose
+    ``registry.compatibility`` is unset, in place of the kind's default. Arguments borrowed from
     confluentinc/terraform-provider-confluent (MPL-2.0) docs/resources/confluent_schema.md
     and confluent_subject_config.md.
     """
     from ...schema_registry.kinds import get_kind
-    from ...schema_registry.produced import (
-        ProducedSubjectError,
-        classification_metadata,
-        cloud_bound,
-        schema_definition,
-    )
+    from ...schema_registry.produced import ProducedSubjectError, schema_definition
     from ...schema_registry.reference import produced_subjects
     from ..base import UnsupportedBindingError
 
@@ -352,14 +414,7 @@ def _emit_subjects(resources: Dict[str, Any], contract: Mapping[str, Any], cid: 
         ref = subject.ref
         kind = get_kind(ref.kind)
         if kind.registering_cloud != "confluent":
-            platform = str((expose.get("binding") or {}).get("platform") or "").lower()
-            if platform == "kafka" and not cloud_bound(contract, kind.name):
-                raise UnsupportedBindingError(
-                    "schema-registry-route",
-                    f"{ref.where}: a {kind.title} subject is registered by the "
-                    f"{kind.registering_cloud} OpenTofu plugin, and this contract is emitted "
-                    "by the confluent one",
-                )
+            _refuse_unrouted(contract, expose, ref, kind, refuse_foreign)
             continue
         try:
             data_format, definition = schema_definition(subject, f"fluid.{cid}")
@@ -374,23 +429,10 @@ def _emit_subjects(resources: Dict[str, Any], contract: Mapping[str, Any], cid: 
             )
         resources.setdefault("confluent_subject_config", {})[name] = {
             "subject_name": ref.subject,
-            "compatibility_level": ref.effective_compatibility,
+            "compatibility_level": (
+                ref.compatibility or compatibility_fallback or ref.effective_compatibility
+            ),
         }
-        schema: Dict[str, Any] = {
-            "subject_name": ref.subject,
-            "format": data_format,
-            "schema": definition,
-            "depends_on": [f"confluent_subject_config.{name}"],
-        }
-        metadata = classification_metadata(contract, expose, f"fluid.{cid}")
-        if metadata:
-            schema["metadata"] = metadata
-        if ref.options.get("rules") is True:
-            from ...schema_registry.rules import confluent_rules
-
-            rules, rule_errors, _warnings = confluent_rules(contract, subject)
-            if rule_errors:
-                raise UnsupportedBindingError("schema-registry-rules", rule_errors[0])
-            if rules:
-                schema["ruleset"] = {"domain_rules": rules}
-        resources.setdefault("confluent_schema", {})[name] = schema
+        resources.setdefault("confluent_schema", {})[name] = _schema_body(
+            contract, cid, expose, subject, name, data_format, definition
+        )

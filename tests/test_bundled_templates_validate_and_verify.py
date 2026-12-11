@@ -101,6 +101,21 @@ def test_the_quickstart_verifies_strict_with_every_expose_matching(tmp_path: Pat
     assert "Error:" not in summary, summary
 
 
+def test_the_quickstart_passes_fluid_test_as_generated(tmp_path: Path) -> None:
+    """The first command after ``apply`` that a new user runs. Two ``valid_values`` rules once
+    declared no allowed values, so ``fluid test`` exited 1 on a project nobody had edited."""
+    project = _scaffold(tmp_path, "--quickstart")
+    applied = _fluid("apply", "contract.fluid.yaml", "--yes", cwd=project)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+
+    res = _fluid("test", "contract.fluid.yaml", cwd=project)
+
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    assert "Data-quality rules: 5/5 passed" in out, out
+    assert "declares no allowed values" not in out, out
+
+
 def test_every_listed_template_really_cannot_verify(tmp_path: Path) -> None:
     # One test over the whole dict (not a parametrization, which an empty dict would skip).
     for name, reason in CANNOT_VERIFY.items():

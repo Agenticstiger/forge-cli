@@ -58,6 +58,12 @@ LOG = logging.getLogger("fluid.providers.snowflake_validation")
 class SnowflakeValidationProvider(ValidationProvider):
     """Validation provider for Snowflake Data Cloud."""
 
+    # ``get_resource_schema`` selects ``DATA_TYPE`` alone, which is ``NUMBER`` for every exact
+    # numeric whatever its precision and scale. ``NUMERIC_PRECISION`` and ``NUMERIC_SCALE``
+    # would state them; until the query reads them, a declared ``decimal(p,s)`` is checked
+    # as a ``NUMBER`` and nothing is said about what the query cannot see.
+    reports_type_parameters = False
+
     # Snowflake type → standard type mapping
     TYPE_MAPPINGS: Dict[str, List[str]] = {
         "STRING": ["VARCHAR", "CHAR", "CHARACTER", "TEXT", "STRING"],

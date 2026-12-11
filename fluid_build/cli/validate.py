@@ -1644,6 +1644,10 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
 
 
 _DISTORTIONS = ("scale", "shift", "permute")
+#: The strategies whose salt or key a rule names with ``saltEnv`` or ``keyEnv``: a name outside the
+#: ``FLUID_PII_`` namespace is refused by the build whatever the contract's version, so validate
+#: reads these rules too (the 0.7.6 schema still takes any upper-case name).
+_STRING_SECRET_STRATEGIES = ("hash", "tokenize", "encrypt")
 
 
 def _dict_exposes(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1662,17 +1666,44 @@ def _masking_rule_list(expose: Dict[str, Any]) -> List[Any]:
     return rules if isinstance(rules, list) else []
 
 
+def _secret_name_only(rule: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """``rule`` cut to its column, strategy and the one param that names its salt or key, or
+    ``None`` when it names none (the default name is always in the namespace)."""
+    params = rule.get("params")
+    if not isinstance(params, dict):
+        return None
+    field = "saltEnv" if rule.get("strategy") == "hash" else "keyEnv"
+    if field not in params:
+        return None
+    return {
+        "column": rule.get("column"),
+        "strategy": rule["strategy"],
+        "params": {field: params[field]},
+    }
+
+
 def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[str, Any]) -> None:
-    """An error for each ``scale``, ``shift`` or ``permute`` rule a landing would refuse as
-    written: a band that narrows the default one, a bound out of range, a secret named
-    wrongly. Each rule is read by the parser the landing uses, one at a time."""
+    """An error for each ``scale``, ``shift``, ``permute``, ``hash``, ``tokenize`` or ``encrypt``
+    rule a landing would refuse as written: a band that narrows the default one, a bound out of
+    range, a secret named wrongly (outside ``FLUID_DISTORTION_`` or ``FLUID_PII_``). Each rule is
+    read by the parser the landing uses, one at a time."""
     from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
 
     errors: List[str] = []
     for expose in _dict_exposes(contract):
         for rule in _masking_rule_list(expose):
-            if not isinstance(rule, dict) or rule.get("strategy") not in _DISTORTIONS:
+            if not isinstance(rule, dict) or rule.get("strategy") not in (
+                *_DISTORTIONS,
+                *_STRING_SECRET_STRATEGIES,
+            ):
                 continue
+            if rule.get("strategy") in _STRING_SECRET_STRATEGIES:
+                # Only the secret's name: the landing refuses other params of these rules too,
+                # but a contract written for an older version may carry some, and this check is
+                # about which variable a contract may name.
+                rule = _secret_name_only(rule)
+                if rule is None:
+                    continue
             single = {**expose, "policy": {"privacy": {"masking": [rule]}}}
             try:
                 masking_rules(single)
@@ -1973,7 +2004,7 @@ def _report_findings(
         }.get(finding.severity, validation_result.add_note)
         add(
             finding.display,
-            event="contract_data_rules",
+            event=getattr(finding, "event", None) or "contract_data_rules",
             pointer=finding.pointer,
             fix=finding.fix or None,
         )

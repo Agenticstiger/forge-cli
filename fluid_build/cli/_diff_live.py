@@ -521,7 +521,10 @@ def _bq_contract_key(value: str) -> Optional[str]:
 def _bq_target_key(value: str) -> Optional[str]:
     from .verify import _bq_canonical_type
 
-    return _bq_canonical_type(value) or None
+    # The live read states a column's precision, scale and length (``NUMERIC(12,2)``,
+    # ``STRING(10)``). The contract key is the bare name of the type apply creates, and this
+    # comparison is by type, so the key is the name as well.
+    return _bq_canonical_type(str(value or "").split("(", 1)[0]) or None
 
 
 # ---------------------------------------------------------------------------
@@ -986,6 +989,64 @@ def _inspect_databricks(
     )
 
 
+def _kafka_key(data_format: str) -> TypeKey:
+    """A declared type as the registry's format carries it (``compare.normalize``)."""
+
+    def key(value: str) -> Optional[str]:
+        from fluid_build.schema_registry.compare import normalize
+
+        try:
+            columns = normalize([{"name": "c", "type": value, "required": False}], data_format)
+        except Exception:  # noqa: BLE001 - a type the format cannot carry is not judged
+            return None
+        return _compact_lower(str(columns[0]["type"])) if columns else None
+
+    return key
+
+
+def _inspect_kafka(
+    expose: Mapping[str, Any],
+    binding: Mapping[str, Any],
+    baseline: _Baseline,
+    base: ExposeLiveResult,
+    contract: Mapping[str, Any],
+) -> ExposeLiveResult:
+    """A Kafka topic's columns, as its registry subject holds them (read only).
+
+    No Kafka client: the broker is compared by ``fluid diff --provider kafka`` (the state's
+    refresh). The subject is the only live place forge reads a topic's columns from.
+    """
+    from ._verify_kafka import Unavailable, is_kafka_topic_binding, read_registered
+
+    fmt = str(binding.get("format") or "").lower()
+    if not is_kafka_topic_binding(binding):
+        base.status = NOT_CHECKED
+        base.detail = f"no live inspector for this Kafka binding (format: {fmt or 'unset'})"
+        return base
+    expose_id = _expose_id(expose)
+    base.target = f"kafka:{((binding.get('location') or {}).get('topic')) or expose_id}"
+    try:
+        read = read_registered(expose_id, expose, contract=contract)
+    except Unavailable as exc:
+        base.detail = str(exc)
+        base.status = (
+            NOT_CHECKED if exc.status == "unsupported" else ABSENT if exc.absent else ERROR
+        )
+        if base.status == ABSENT:
+            base.detail = "the topic's subject is not registered yet (fluid apply --provider kafka registers it)"
+        return base
+    base.target = f"{base.target} (subject {read.ref.subject}, version {read.held.version})"
+    fields = [SimpleNamespace(name=c["name"], type=c["type"]) for c in read.registered]
+    return _compared(
+        base,
+        baseline,
+        fields,
+        contract_key=_kafka_key(read.data_format),
+        target_key=_compact_lower,
+        build_written=False,
+    )
+
+
 def _inspect_expose(
     expose: Mapping[str, Any],
     contract: Mapping[str, Any],
@@ -1004,6 +1065,14 @@ def _inspect_expose(
     platform = canonical_cloud(binding.get("platform")) or str(binding.get("platform") or "")
     base = ExposeLiveResult(expose_id=expose_id, platform=platform, target="", status=ERROR)
 
+    from fluid_build.util.contract import declares_external_producer
+
+    from ._verify_kafka import is_kafka_topic_binding
+
+    if declares_external_producer(expose) and not is_kafka_topic_binding(binding):
+        base.status = NOT_CHECKED
+        base.detail = "written outside forge-cli by its producer (producer: external)"
+        return base
     declared = _declared_columns(expose)
     if not declared:
         base.status = NOT_CHECKED
@@ -1033,6 +1102,8 @@ def _inspect_expose(
             return _inspect_glue(expose, binding, baseline, base, contract)
         if platform == "databricks":
             return _inspect_databricks(expose, baseline, base, contract)
+        if platform == "kafka":
+            return _inspect_kafka(expose, binding, baseline, base, contract)
         if platform in ("", "local"):
             return _inspect_local(expose, binding, baseline, base, contract_dir)
     except Exception as exc:  # noqa: BLE001 - an inspector failure is reported, not fatal

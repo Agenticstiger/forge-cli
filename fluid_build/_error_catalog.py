@@ -133,6 +133,12 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     "apply_platform_unsupported": (
         [
             (
+                "If something outside forge-cli (a source system, a connector, a simulator) "
+                "writes that expose's records, add producer: {kind: external} to the expose "
+                "(kind topic or stream): forge-cli then applies the rest and leaves the "
+                "expose to its producer"
+            ),
+            (
                 "If a job outside forge-cli (a Flink job, say) writes that expose or is that "
                 "build, declare the build with engine: flink (or properties.language: "
                 "flink_sql) and outputs naming what it writes: forge-cli then leaves both to "
@@ -428,6 +434,74 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             "Pass one of the available build ids as --build-id: ids match exactly, case included",
             "Run 'fluid apply <contract> --mode amend-and-build' without --build-id to run "
             + "every build",
+        ],
+        None,
+    ),
+    "apply_release_not_intact": (
+        [
+            "The release is not the one release.json describes (a file changed, is missing or "
+            + "is linked), or it could not be read, so nothing was unpacked or applied",
+            "Run 'fluid runs verify-release <release dir>' for every problem, then seal the "
+            + "release again with 'fluid ship --release-dir' or restore the files",
+        ],
+        None,
+    ),
+    "apply_release_env_mismatch": (
+        [
+            "A release is sealed for one environment; pass that environment as --env",
+            "To apply to another environment, seal a release for it with "
+            + "'fluid ship --env <env> --release-dir <dir>'",
+        ],
+        None,
+    ),
+    "apply_release_build_kind_not_supported": (
+        [
+            "A release runs only builds whose code it carries: inline SQL on the local "
+            + "engine, and dbt builds whose project the bundle packs. A Python script, an "
+            + "acquisition (Meltano, dlt, Airbyte, DuckDB, Debezium, Kafka Connect), a Spark or "
+            + "Flink job, SQL for a warehouse and any other kind read files a release does not "
+            + "hold, so none of them runs from one",
+            "Apply those builds from the checkout ('fluid apply <contract> --mode "
+            + "amend-and-build'), or move them to a contract of their own",
+        ],
+        None,
+    ),
+    "apply_release_archive_refused": (
+        [
+            "The release's bundle holds something fluid apply does not unpack (a link, a "
+            + "device, a name that leaves its folder or is outside the allowed ones, a "
+            + "duplicate, too many or too large files), is not the bundle its MANIFEST lists, "
+            + "or the folder .fluid/release/<digest> already holds other files. A folder it "
+            + "unpacks into (.fluid, .fluid/release, or a reused <digest> folder) that is a "
+            + "link, belongs to another user or can be written to by its group or by others "
+            + "is refused too. Nothing was applied and no partial folder is left",
+            "Seal the release again from a clean checkout; if .fluid/release/<digest> holds "
+            + "other files, move it away (it is never overwritten or merged into); for a "
+            + "folder others can write to, run 'chmod go-w' on it",
+        ],
+        None,
+    ),
+    "apply_release_python_too_old": (
+        [
+            "Unpacking a release needs the extraction filter of PEP 706 in the standard "
+            + "library's tarfile, and there is no fallback",
+            "Run fluid on Python 3.10.12, 3.11.4, 3.12 or later",
+        ],
+        None,
+    ),
+    "apply_release_input_conflict": (
+        [
+            "A release holds its own plan and bundle, and its binding is always checked: "
+            + "do not combine it with --bundle or --no-verify-plan-binding",
+            "Pass the release directory alone, or apply a plan and a bundle directly",
+        ],
+        None,
+    ),
+    "apply_release_plan_unsupported": (
+        [
+            "The release holds no plan, or a plan that binds a saved OpenTofu plan, which a "
+            + "release does not carry",
+            "Seal a release that includes its plan with 'fluid ship --release-dir'",
         ],
         None,
     ),
@@ -1580,6 +1654,51 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_producer_invalid": (
+        [
+            "Keep producer: {kind: external} only on an expose of kind topic or stream that "
+            + "no build names in outputs: remove the marker, change the expose's kind, or "
+            + "remove the expose from the build's outputs, as the message says",
+        ],
+        "validate",
+    ),
+    "contract_producer_unclear_writer": (
+        [
+            "Declare outputs on the build the message names, listing the exposes it writes: "
+            + "it then no longer counts as a possible writer of the marked expose",
+        ],
+        "validate",
+    ),
+    "contract_kafka_topic": (
+        [
+            "Fix what the message names in binding.properties.topic or binding.location.topic: "
+            + "a topic name of letters, digits, '.', '_' and '-'; typed settings only in the "
+            + "block (partitions, replicationFactor, cleanupPolicy, key, config), not in config; "
+            + "key columns from contract.schema; one expose per topic",
+        ],
+        "validate",
+    ),
+    "contract_topic_grant_not_enforced": (
+        [
+            "Manage who may read the topic in the broker's own ACLs, and remove the read "
+            + "grant from accessPolicy until forge-cli can apply one to a Kafka topic",
+        ],
+        "validate",
+    ),
+    "contract_task_runner_misplaced": (
+        [
+            "Move the block to the build it is for: "
+            + "builds[].execution.orchestration.airflow.taskRunner",
+        ],
+        "validate",
+    ),
+    "contract_pre_land_hooks_unsupported": (
+        [
+            "Run the build on the duckdb engine, the only one that runs pre-land hooks today, "
+            + "or remove properties.preLand from it once you have decided that no hook should run",
+        ],
+        "validate",
+    ),
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
@@ -1787,6 +1906,21 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dq_condition": (
+        [
+            "Fix the dq rule of type condition the message names: check, when and every summary "
+            + "filter are FLUID SQL/1 over the expose's own columns, check may also read a "
+            + "summary by name, and a rule with a group reads no column through a relationship",
+            "group.by names 1 to 6 and group.orderBy up to 6 plain scalar columns of the "
+            + "expose (orderBy: a number, date or timestamp), and a summary is count, sum, min "
+            + "or max with at most 8 per group; a summary name is never a column, rows: before "
+            + "needs orderBy, and rows tied on every orderBy column come in either order, so "
+            + "list enough orderBy columns to make the order total",
+            "threshold is the share of covered rows that satisfy check, from 0 to 1, with "
+            + "operator >=, >, <=, < or == (never !=, no selector and no window)",
+        ],
+        "validate",
+    ),
     "contract_quality_expression": (
         [
             "`fluid test` runs a contract.quality[] expression on local DuckDB, BigQuery and "
@@ -1933,6 +2067,24 @@ _EXAMPLES: Dict[str, str] = {
     ),
     "contract_duplicate_build_id": _BUILD,
     "contract_duplicate_expose_id": _EXPOSE,
+    "contract_producer_invalid": _VERBOSE,
+    "contract_producer_unclear_writer": _BUILD,
+    "contract_kafka_topic": _VERBOSE,
+    "contract_topic_grant_not_enforced": (
+        "accessPolicy:\n  grants:\n  - principal: group:analysts@example.com\n"
+        "    permissions: [read]\n"
+    ),
+    "contract_task_runner_misplaced": (
+        "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
+        "      airflow:\n        dagId: ingest_dag\n        taskRunner:\n          kind: bash\n"
+    ),
+    "contract_pre_land_hooks_unsupported": (
+        "# builds[]\n- id: ingest_orders\n  pattern: acquisition\n  engine: duckdb\n"
+        "  properties:\n    source:\n      kind: filesystem\n      mode: full_refresh\n"
+        "      connection:\n        uri: data/orders.csv\n      reader:\n        format: csv\n"
+        "    sink:\n      format: parquet\n    preLand:\n    - dlp_scan\n"
+        "  outputs:\n  - orders_raw\n"
+    ),
     "contract_dq_rule_not_executed": (
         "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"
         "  selector: branch_id,loaned_at\n  severity: error\n"
@@ -1983,6 +2135,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
     "contract_data_rules": _VERBOSE,
+    "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
     "contract_privacy": _VERBOSE,

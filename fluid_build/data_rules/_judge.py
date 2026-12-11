@@ -91,7 +91,7 @@ def holds_sql(dialect: str, band: Band) -> str:
 
     if band.unit != "percent":
         return " AND ".join(compare(violating, band.value, False))
-    empty = " AND ".join(compare("0", band.value, False))
+    empty = "TRUE" if band.vacuous else " AND ".join(compare("0", band.value, False))
     shared = " AND ".join(compare(f"100 * {violating}", band.value, True))
     return f"(({covered} = 0 AND {empty}) OR ({covered} > 0 AND {shared}))"
 

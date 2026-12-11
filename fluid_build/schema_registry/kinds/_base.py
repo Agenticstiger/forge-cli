@@ -29,6 +29,9 @@ class RegistryKind:
     default_compatibility: str = ""
     #: The cloud whose OpenTofu plugin registers this kind's produced subjects.
     registering_cloud: str = ""
+    #: Companion clouds (``iac.provider_match.COMPANION_CLOUDS``) whose plugin registers this
+    #: kind's produced subjects too, for the topics it creates (``platform: kafka``).
+    companion_clouds: Tuple[str, ...] = ()
     #: The fix text for a produced subject no bound cloud would register.
     bind_hint: str = ""
     subject_pattern: "re.Pattern[str]" = _ANY_SUBJECT
@@ -53,6 +56,11 @@ class RegistryKind:
     #: ``<variable>@host``. Every kind states it; :func:`register_kind` refuses one that
     #: does not.
     operator_credential_env: Optional[str] = _UNSTATED
+
+    @property
+    def registering_clouds(self) -> Tuple[str, ...]:
+        """Every cloud whose plugin registers this kind's produced subjects."""
+        return (self.registering_cloud, *self.companion_clouds)
 
     # -- shape --------------------------------------------------------------
 

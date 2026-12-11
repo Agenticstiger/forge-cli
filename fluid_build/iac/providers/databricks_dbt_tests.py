@@ -143,6 +143,8 @@ def compile_tests(
     out.refusals.extend(_invariant_refusals(invariants, tables, where))
     monitored = _monitored(exposures)
     for refused in rules.refusals:
+        if refused.rule_type == "condition":
+            continue  # a declared rule about valid data: written as its own test below
         if refused.rule_type == "anomaly_detection" and refused.needs_history:
             if refused.expose_id in monitored:
                 continue  # Databricks data quality monitoring runs it (databricks_quality.py)
@@ -395,7 +397,13 @@ def _invariant_refusal(rule: Any, written: set, where: str) -> Optional[Unsuppor
     return None
 
 
-_INVARIANT_SEVERITY = {"error": "error", "warning": "warn", "info": "warn"}
+_INVARIANT_SEVERITY = {
+    "error": "error",
+    "critical": "error",
+    "warning": "warn",
+    "warn": "warn",
+    "info": "warn",
+}
 
 
 def _job_test_name(rule_id: str, taken: set) -> str:

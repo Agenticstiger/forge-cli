@@ -102,7 +102,13 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
             elif platform == "snowflake" or fmt == "snowflake_table":
                 _compile_snowflake_bindings(bindings, fmt, loc, principal, permissions)
             else:
-                warnings.append(f"Unsupported platform/format: {platform}/{fmt}")
+                message = f"Unsupported platform/format: {platform}/{fmt}"
+                if platform == "kafka" or fmt == "kafka_topic":
+                    message += (
+                        f" (expose {exp.get('exposeId')!r}: nothing applies a grant on a Kafka "
+                        "topic, so the broker's own ACLs decide who may read it)"
+                    )
+                warnings.append(message)
 
     if not bindings and not lakekeeper_bindings:
         warnings.append("No IAM bindings generated from contract")

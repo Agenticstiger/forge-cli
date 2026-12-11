@@ -768,7 +768,9 @@ class ContractValidator:
         schema_rules: List[Dict[str, Any]] = []
         if isinstance(dq_rules, list):
             schema_rules = [r for r in dq_rules if _rule_kind(r) == "schema"]
-            dq_rules = [r for r in dq_rules if _rule_kind(r) != "schema"]
+            # A ``condition`` is judged with the declared rules about valid data
+            # (``_validate_invariants``), under its own id: the typed engine never reads it.
+            dq_rules = [r for r in dq_rules if _rule_kind(r) not in ("schema", "condition")]
         # ``contract.quality[]`` expressions run through the same provider call as the dq rules
         # (rules of ``type: expression``), so counts, ``checks[]`` and junit stay one path.
         expression_rules = self._expression_rules(expose, expose_id, path_prefix)
@@ -890,12 +892,14 @@ class ContractValidator:
             rule = by_key.get(result.rule_id)
             expose_id = rule.expose if rule is not None else None
             name = f"{expose_id}.{result.rule_id}" if expose_id else str(result.rule_id)
+            is_condition = rule is not None and rule.kind == "condition"
+            where = "contract.dq.rules" if is_condition else "contract.invariants"
             if not result.passed:
                 self.report.add_issue(
                     result.severity,
                     "quality",
                     result.message,
-                    f"contract.invariants.{result.rule_id}",
+                    f"{where}.{result.rule_id}",
                     expected=result.expected,
                     actual=result.actual,
                 )
@@ -909,7 +913,7 @@ class ContractValidator:
                     expected=result.expected,
                     actual=result.actual,
                     rule_id=str(result.rule_id),
-                    rule_type="invariant",
+                    rule_type="condition" if is_condition else "invariant",
                     expose_id=expose_id,
                 )
             )
@@ -1323,7 +1327,10 @@ class ContractValidator:
             ]
 
             col_type = column.get("type", "").upper()
-            if col_type and col_type not in valid_types:
+            # The name decides, not the arguments: decimal(12,2) and varchar(255) are standard.
+            from fluid_build.util.type_table import split_parameterized
+
+            if col_type and split_parameterized(col_type)[0] not in valid_types:
                 self.report.add_issue(
                     "warning",
                     "schema",
@@ -1776,7 +1783,8 @@ class ContractValidator:
                 dq = contract_block.get("dq", {}) if isinstance(contract_block, dict) else {}
                 rules = dq.get("rules", []) if isinstance(dq, dict) else []
             if isinstance(rules, list):
-                total += len(rules)
+                # A condition is counted below, with the declared rules about valid data.
+                total += len([r for r in rules if _rule_kind(r) != "condition"])
             from fluid_build.providers.quality_expressions import quality_rules_of
 
             total += len(quality_rules_of(expose))

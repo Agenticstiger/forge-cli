@@ -163,15 +163,24 @@ def cloud_bound(contract: Mapping[str, Any], kind: str) -> bool:
     ``fluid generate iac`` and ``fluid apply`` pick the OpenTofu plugin from the
     exposes' clouds, and ``platform: kafka`` is none: a Glue subject is registered by
     the aws plugin, so the contract needs an AWS-bound expose; a Confluent subject by
-    the confluent plugin, which a ``platform: confluent`` expose selects.
+    the confluent plugin, which a ``platform: confluent`` expose selects, or by the kafka
+    plugin, which a ``platform: kafka`` expose selects (``--provider kafka``).
     """
-    from fluid_build.iac.provider_match import is_cloud
+    from fluid_build.iac.kafka_topics import declares_topic_block
+    from fluid_build.iac.provider_match import COMPANION_CLOUDS, is_cloud
 
-    cloud = get_kind(kind).registering_cloud
+    def _registers(expose: Mapping[str, Any], cloud: str) -> bool:
+        # A companion registers the subjects of the topics it creates: the contract opted in.
+        if cloud in COMPANION_CLOUDS and not declares_topic_block({"exposes": [expose]}):
+            return False
+        return is_cloud((expose.get("binding") or {}), cloud)
+
+    clouds = get_kind(kind).registering_clouds
     return any(
-        is_cloud((e.get("binding") or {}), cloud)
+        _registers(e, cloud)
         for e in contract.get("exposes") or []
         if isinstance(e, Mapping)
+        for cloud in clouds
     )
 
 
