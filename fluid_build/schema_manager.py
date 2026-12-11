@@ -1590,15 +1590,15 @@ class FluidSchemaManager:
         return not errors
 
     @staticmethod
-    def _read_grantees(contract: Dict[str, Any]) -> List[Any]:
-        """The principals of ``accessPolicy.grants[]`` that may read (a grant naming no
-        permissions grants them all)."""
+    def _read_grants(contract: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The ``accessPolicy.grants[]`` entries that name a principal and may read (a grant
+        naming no permissions grants them all)."""
         policy = contract.get("accessPolicy")
         grants = policy.get("grants") if isinstance(policy, dict) else None
         if not isinstance(grants, list):
             return []
         return [
-            g.get("principal")
+            g
             for g in grants
             if isinstance(g, dict)
             and isinstance(g.get("principal"), str)
@@ -1607,6 +1607,25 @@ class FluidSchemaManager:
                 or {"read", "select", "query"} & set(map(str, g["permissions"]))
             )
         ]
+
+    @staticmethod
+    def _grant_scope(grant: Dict[str, Any]) -> Any:
+        """The :class:`~fluid_build.providers._access_grants.GrantScope` of a grant's
+        ``resources``: one written as a string is that one resource, and one that is neither a
+        string nor a list of strings is kept as written, so it reads as unevaluable rather than
+        as every expose."""
+        # Imported where used, as ``streaming.rules`` does, so a validate that meets no grant
+        # does not import ``fluid_build.providers``.
+        from fluid_build.providers._access_grants import parse_grant_scope
+
+        resources = grant.get("resources")
+        if resources is None:
+            return parse_grant_scope(())
+        if isinstance(resources, str):
+            return parse_grant_scope((resources,))
+        if isinstance(resources, list) and all(isinstance(r, str) for r in resources):
+            return parse_grant_scope(resources)
+        return parse_grant_scope((repr(resources),))
 
     @staticmethod
     def _is_kafka_topic_expose(expose: Any) -> bool:
@@ -1624,29 +1643,51 @@ class FluidSchemaManager:
     ) -> None:
         """A read grant over a Kafka topic: nothing enforces it.
 
-        ``accessPolicy.grants[]`` applies to every expose, and no provider grants anything on
-        a Kafka topic (``fluid policy-compile`` reports ``Unsupported platform/format:
-        kafka/kafka_topic`` and writes no binding), so the grant reads as declared while the
-        broker decides who may read. A warning, so ``--strict`` fails: a grant that protects
-        nothing must not pass as one. The topic's access stays with the broker's own ACLs.
+        A grant covers the exposes its ``resources`` name (every expose when it names none,
+        read by :func:`~fluid_build.providers._access_grants.parse_grant_scope`, as the IaC
+        emitters read it), and no provider grants anything on a Kafka topic (``fluid
+        policy-compile`` reports ``Unsupported platform/format: kafka/kafka_topic`` and writes
+        no binding), so a grant covering a topic reads as declared while the broker decides who
+        may read. A warning, so ``--strict`` fails: a grant that protects nothing must not pass
+        as one. A grant scoped to other exposes does not touch the topic and gets none. A grant
+        whose scope cannot be read may cover the topic, so it is warned about too, by name. The
+        topic's access stays with the broker's own ACLs.
         """
         exposes = contract.get("exposes")
-        readers = self._read_grantees(contract)
-        if not readers or not isinstance(exposes, list):
+        grants = self._read_grants(contract)
+        if not grants or not isinstance(exposes, list):
             return
+        scoped = [(g["principal"], self._grant_scope(g)) for g in grants]
         for i, expose in enumerate(exposes):
             if not self._is_kafka_topic_expose(expose):
                 continue
-            result.add_warning(
-                f"exposes[{i}]: accessPolicy grants read access ({readers[0]!r}"
-                f"{' and others' if len(readers) > 1 else ''}) over a Kafka topic, and nothing "
-                "applies it: fluid policy-compile has no Kafka binding, so the grant reads as "
-                "declared while the broker's own ACLs decide who may read. Manage the topic's "
-                "access in the broker, and remove the grant from this contract until forge-cli "
-                "can apply it.",
-                event="contract_topic_grant_not_enforced",
-                pointer=json_pointer(["accessPolicy", "grants"]),
-            )
+            expose_id = expose.get("exposeId")
+            readers = [who for who, scope in scoped if scope.covers(expose_id)]
+            unclear = [(who, scope) for who, scope in scoped if scope.unevaluable]
+            if readers:
+                result.add_warning(
+                    f"exposes[{i}]: accessPolicy grants read access ({readers[0]!r}"
+                    f"{' and others' if len(readers) > 1 else ''}) over a Kafka topic, and "
+                    "nothing applies it: fluid policy-compile has no Kafka binding, so the grant "
+                    "reads as declared while the broker's own ACLs decide who may read. Manage "
+                    "the topic's access in the broker, and scope the grant's resources to the "
+                    "exposes forge-cli can apply it to (for example "
+                    "$.exposes[?(@.exposeId=='<id>')]), or remove it.",
+                    event="contract_topic_grant_not_enforced",
+                    pointer=json_pointer(["accessPolicy", "grants"]),
+                )
+            elif unclear:
+                who, scope = unclear[0]
+                result.add_warning(
+                    f"exposes[{i}]: accessPolicy grants read access ({who!r}) scoped with "
+                    f"{scope.unevaluable[0]!r}, which does not name an expose, so it may cover "
+                    "this Kafka topic, where nothing applies it: fluid policy-compile has no "
+                    "Kafka binding. Name each expose the grant is for by id in resources (for "
+                    "example $.exposes[?(@.exposeId=='<id>')]), and manage the topic's access "
+                    "in the broker.",
+                    event="contract_topic_grant_not_enforced",
+                    pointer=json_pointer(["accessPolicy", "grants"]),
+                )
 
     def _warn_unexecuted_dq_rules(self, contract: Dict[str, Any], result: ValidationResult) -> None:
         """A finding for each ``exposes[].contract.dq.rules[]`` entry the native quality engine
