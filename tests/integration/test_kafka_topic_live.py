@@ -6,10 +6,11 @@
 The topics of a contract are created by the ``Mongey/kafka`` provider and their value
 subjects registered by the confluent provider, both driven by ``fluid`` itself. What unit
 tests and ``tofu validate`` cannot prove is checked here: the broker holds the topic with the
-partitions and settings forge emitted, a second plan finds nothing to change, a nullable
-column registers version 2 while a required one is refused by ``fluid plan`` from the state
-alone, more partitions are applied in place, a setting changed by hand is drift, and a topic
-removed from the contract is deleted only with ``--allow-data-loss``.
+partitions and settings forge emitted, a second plan finds nothing to change (for a topic that
+names no replication factor too), a nullable column registers version 2 while a required one
+is refused by ``fluid plan`` from the state alone, more partitions are applied in place, a
+retention lowered is refused without ``--allow-data-loss``, a setting changed by hand is
+drift, and a topic removed from the contract is deleted only with ``--allow-data-loss``.
 
 The job ``confluent-schema-registry`` in ``.github/workflows/integration-emulated-heavy.yml``
 starts a single-node Apache Kafka (KRaft) and ``cp-schema-registry`` and sets
@@ -127,6 +128,21 @@ def _contract(
                 "contract": {"schema": [{"name": "audit_id", "type": "string", "required": True}]},
             }
         )
+    # No replicationFactor: the broker's default applies at creation, and the count the provider
+    # reads back must not make every later plan differ.
+    exposes.append(
+        {
+            "exposeId": "bare",
+            "kind": "topic",
+            "binding": {
+                "platform": "kafka",
+                "format": "kafka_topic",
+                "location": {"topic": f"fluid-ci-kafka-{run}.bare"},
+                "properties": {"topic": {"partitions": 1}},
+            },
+            "contract": {"schema": [{"name": "bare_id", "type": "string", "required": True}]},
+        }
+    )
     return {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",
@@ -199,6 +215,7 @@ def test_forge_creates_evolves_and_removes_kafka_topics(
     run = uuid.uuid4().hex[:8]
     workspace = _Workspace(tmp_path, monkeypatch)
     alarms, audit = f"fluid-ci-kafka-{run}.alarms", f"fluid-ci-kafka-{run}.audit"
+    bare = f"fluid-ci-kafka-{run}.bare"
     subject = f"{alarms}-value"
     base = workspace.write("base.yaml", _contract(run))
 
@@ -210,11 +227,12 @@ def test_forge_creates_evolves_and_removes_kafka_topics(
         assert "PartitionCount: 3" in described and "ReplicationFactor: 1" in described
         assert "retention.ms=604800000" in described and "min.insync.replicas=1" in described
         assert "cleanup.policy=compact" in _describe(audit)
+        assert "PartitionCount: 1" in _describe(bare) and "ReplicationFactor:" in _describe(bare)
         assert _versions(subject) == [1]
         config = httpx.get(f"{ENDPOINT}/config/{subject}", timeout=15).json()
         assert config["compatibilityLevel"] == "BACKWARD"
 
-        # A second plan has nothing to do.
+        # A second plan has nothing to do, the topic with no replication factor included.
         capsys.readouterr()
         assert workspace.fluid("plan", base, "--tofu", "--out", str(tmp_path / "again.json")) == 0
         assert "tofu plan: +0 ~0 -0" in capsys.readouterr().out
@@ -294,7 +312,7 @@ def test_forge_creates_evolves_and_removes_kafka_topics(
         assert alarms in _broker("kafka-topics.sh", "--list")
     finally:
         # Only what this run created: its topics and its subject.
-        for topic in (alarms, audit):
+        for topic in (alarms, audit, bare):
             subprocess.run(
                 [_DOCKER, "exec", CONTAINER, "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server",
                  "localhost:19092", "--delete", "--if-exists", "--topic", topic],

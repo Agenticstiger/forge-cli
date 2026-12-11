@@ -564,11 +564,18 @@ class KafkaIacPlugin:
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         for spec in topic_specs(contract):
             block = dict(spec.block or {})
+            factor = int(block.get("replicationFactor", -1))
             body: Dict[str, Any] = {
                 "name": spec.name,
                 "partitions": int(block["partitions"]),
-                "replication_factor": int(block.get("replicationFactor", -1)),
+                "replication_factor": factor,
             }
+            if factor == -1:
+                # -1 asks the broker for its default at creation. The provider then reads the
+                # real count back and hides the difference from -1 only above 1, so on a broker
+                # whose default is 1 the -1 would differ from the state on every run, and
+                # applying that difference fails ("dropping too many replicas").
+                body["lifecycle"] = {"ignore_changes": ["replication_factor"]}
             config = topic_config(spec)
             if config:
                 body["config"] = dict(sorted(config.items()))

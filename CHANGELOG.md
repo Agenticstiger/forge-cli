@@ -358,6 +358,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials of the apply (`KAFKA_SASL_*`) are the operator's own, and nothing compared the two. A
   plan saved by an earlier version records no brokers: it applies as before, with a warning that
   they are not bound, so plan again to bind it.
+- A Kafka topic that names no `replicationFactor`, or `-1`, on a broker whose default replication
+  factor is 1 (a single node or a test cluster) no longer shows a change on every later plan, and
+  `fluid apply` no longer fails on it with "dropping too many replicas". The broker's default
+  applies when the topic is created, and the provider reads the real count back, which differed
+  from the `-1` the module kept sending (it hides that difference only when the count is above 1).
+  The module now leaves the count alone once the topic exists. A count the contract states is
+  managed as before.
 
 ## [0.48.0] — 2026-12-11
 
