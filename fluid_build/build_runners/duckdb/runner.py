@@ -1988,6 +1988,7 @@ def _run_post_land_hooks(
     ctx: RunContext,
     stream_results: List[StreamResult],
     sink_format: str,
+    failures: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, List[str]]:
     """Sample each successfully-landed stream and run the HookChain.
 
@@ -2001,6 +2002,12 @@ def _run_post_land_hooks(
     ``preLand: [dlp_scan, tokenize_pii]`` AND accept the row-by-row
     cost (the runner falls back to a Python-side pipeline on the
     next major). The current implementation is monitor-only.
+
+    A stream that is not scanned (its rows cannot be read back, or a hook raises over them) is
+    a warning, and when ``failures`` is given the stream is added to it as
+    ``{"hook": <hook id or None>, "error": <class of the error>}``, which the run record
+    keeps: the scan is a check after landing, so it does not fail the run, and its absence must
+    not look like a scan that found nothing. Only the class of an error is ever shown.
     """
     import duckdb
 
@@ -2035,6 +2042,8 @@ def _run_post_land_hooks(
                 LOG.warning(
                     "post_land_hook_read_failed stream=%s err=%s", stream_name, type(exc).__name__
                 )
+                if failures is not None:
+                    failures[stream_name] = {"hook": None, "error": type(exc).__name__}
                 continue
             if not rows:
                 continue
@@ -2044,11 +2053,15 @@ def _run_post_land_hooks(
             except Exception as exc:  # noqa: BLE001
                 # Don't pass `exc` directly — userland hook errors can wrap
                 # DuckDB exceptions whose messages may echo DSN-embedded creds.
-                LOG.debug(
-                    "hook_chain_run_failed stream=%s err=%s",
+                hook_id = getattr(exc, "fluid_hook", None)
+                LOG.warning(
+                    "hook_chain_run_failed stream=%s hook=%s err=%s",
                     stream_name,
+                    hook_id,
                     type(exc).__name__,
                 )
+                if failures is not None:
+                    failures[stream_name] = {"hook": hook_id, "error": type(exc).__name__}
                 continue
             classifications = result.classifications if hasattr(result, "classifications") else {}
             pii_cols = sorted(col for col, tags in (classifications or {}).items() if tags)
@@ -2998,13 +3011,15 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # actual masking pair it with ``tokenize_pii`` and accept the
     # row-by-row cost.
     pii_findings: Dict[str, List[str]] = {}
+    pii_scan_failures: Dict[str, Dict[str, Any]] = {}
     if ctx.hook_chain.hooks and failures == 0 and stream_results:
         try:
-            pii_findings = _run_post_land_hooks(ctx, stream_results, sink_format)
+            pii_findings = _run_post_land_hooks(ctx, stream_results, sink_format, pii_scan_failures)
         except Exception as exc:  # noqa: BLE001
             # Hook errors may wrap DuckDB exceptions whose messages can
             # echo DSN/secret content. Defensive: log only the class.
             LOG.warning("post_land_hook_failed: %s", type(exc).__name__)
+            pii_scan_failures["*"] = {"hook": None, "error": type(exc).__name__}
 
     # Post-land late-arrival enforcement — when the contract declares
     # ``WatermarkSpec.allowed_lateness``, split rows older than
@@ -3124,6 +3139,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # consumers see them without parsing logs.
     if pii_findings:
         facets["pii_findings"] = pii_findings
+    # A stream whose scan did not run is named, so it is not read as a stream with nothing found
+    # (``"*"``: the scan failed as a whole).
+    if pii_scan_failures:
+        facets["pii_scan_failures"] = pii_scan_failures
     if bigquery_load:
         facets["bigquery_load"] = bigquery_load
     if databricks_load:

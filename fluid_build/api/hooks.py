@@ -10,6 +10,7 @@ Third parties may register additional hooks via the entry-point group
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol
 
@@ -51,7 +52,14 @@ class HookChain:
         ctx = ctx or {}
         result = HookResult(records=records)
         for hook in self.hooks:
-            step = hook.apply(result.records, ctx)
+            try:
+                step = hook.apply(result.records, ctx)
+            except Exception as exc:
+                # The error leaves as it is, and carries the name of the hook that raised it in
+                # ``fluid_hook``, so a caller that logs or records it can say which one failed.
+                with contextlib.suppress(Exception):  # a name that cannot be read hides nothing
+                    exc.fluid_hook = str(getattr(hook, "name", type(hook).__name__))  # type: ignore[attr-defined]
+                raise
             result.records = step.records
             for col, labels in step.classifications.items():
                 existing = result.classifications.setdefault(col, [])
