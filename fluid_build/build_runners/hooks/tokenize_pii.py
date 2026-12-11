@@ -71,13 +71,24 @@ def _resolve_default_key() -> bytes:
     raw = os.environ.get(_TOKEN_KEY_ENV)
     if raw:
         return raw.encode("utf-8")
+    from fluid_build.credentials.dotenv_store import ignored_from_project
+
+    ignored = ignored_from_project(_TOKEN_KEY_ENV)
+    if ignored:
+        # The project expects stable tokens and set the key where forge does not read it: a
+        # random key would change every token on every run without a word of the cause.
+        raise ValueError(
+            f"tokenize_pii: {_TOKEN_KEY_ENV} is set in {ignored}, and a project .env cannot set it. "
+            "Set it in the shell, CI or the keyring, or tokens would differ on every run."
+        )
     # Ephemeral, cryptographically-random per-resolution fallback. A fresh
     # call gets a fresh 256-bit key, so tokens cannot be linked across runs
     # and there is no low-entropy secret to brute-force.
     LOG.warning(
         "tokenize_pii: %s not set; using an ephemeral random key. "
-        "Tokens will NOT be stable across runs — set this env var (or pass "
-        "hmac_key=...) to make tokens stable for joins / dedup.",
+        "Tokens will NOT be stable across runs: set this env var in the shell, CI or the "
+        "secrets file (a project .env cannot set it), or pass hmac_key=..., to make tokens "
+        "stable for joins / dedup.",
         _TOKEN_KEY_ENV,
     )
     return secrets.token_bytes(32)

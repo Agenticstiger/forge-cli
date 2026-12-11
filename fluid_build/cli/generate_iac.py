@@ -30,7 +30,7 @@ from fluid_build.iac import (
     render_tofu_json,
 )
 from fluid_build.iac.base import UnsupportedBindingError
-from fluid_build.iac.module import write_dependency_lock
+from fluid_build.iac.module import required_providers_for, write_dependency_lock
 from fluid_build.iac.packaging import resolve_packaging
 from fluid_build.iac.registry import iac_plugin_unavailable_reason
 from fluid_build.iac.source import contract_source, source_contract_file
@@ -149,7 +149,7 @@ def run(args, logger: logging.Logger) -> int:
         count = sum(len(items) for items in resources.values())
         provider_cfg = provider_config(plugin, contract)
         document = assemble_tofu_document(
-            required_providers=plugin.required_providers,
+            required_providers=required_providers_for(plugin, contract),
             resources=resources,
             data=data,
             # `.tf.json` keys the provider block by the provider's local name.

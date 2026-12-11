@@ -80,7 +80,15 @@ where not ({{ band }})
 {% endtest %}
 """
 
-_SEVERITY = {"error": "error", "warning": "warn", "info": "warn"}
+#: dbt has two levels. An invariant says error, warning or info; a dq condition says info, warn,
+#: error or critical.
+_SEVERITY = {
+    "error": "error",
+    "critical": "error",
+    "warning": "warn",
+    "warn": "warn",
+    "info": "warn",
+}
 _UNSAFE = re.compile(r"[^A-Za-z0-9_]+")
 _NUL = chr(0)
 _SENTINEL = re.compile(_NUL + "([0-9]+)" + _NUL)

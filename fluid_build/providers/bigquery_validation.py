@@ -100,8 +100,32 @@ def _build_bq_table_ref(fqn: str, default_project: Optional[str]) -> str:
     )
 
 
+def _field_type_text(field: Any) -> str:
+    """A schema field's type as the table states it: ``NUMERIC(12,2)`` for a decimal that
+    has a precision (and a scale, unless it is 0, which the API leaves out), ``STRING(10)``
+    for a string with a maximum length, else the bare type name. A field that states none
+    reads as its bare name, and so does a client's field with no such attributes."""
+    name = field.field_type
+    kind = str(name).upper()
+    precision = getattr(field, "precision", None)
+    if kind in ("NUMERIC", "BIGNUMERIC") and precision is not None:
+        scale = getattr(field, "scale", None)
+        return f"{name}({precision})" if scale is None else f"{name}({precision},{scale})"
+    max_length = getattr(field, "max_length", None)
+    if kind == "STRING" and max_length is not None:
+        return f"{name}({max_length})"
+    return name
+
+
 class BigQueryValidationProvider(ValidationProvider):
     """Validation provider for Google Cloud BigQuery"""
+
+    # The default precision and scale of a column that states none (the "Data types" page:
+    # NUMERIC has 38 digits and a scale of 9, BIGNUMERIC 76 digits and a scale of 38).
+    implicit_decimals = {"NUMERIC": (38, 9), "BIGNUMERIC": (76, 38)}
+    # ``get_resource_schema`` writes ``NUMERIC(12,2)`` and ``STRING(10)``; the type table lumps
+    # NUMERIC with FLOAT64 by name, as it did before the read carried the arguments.
+    states_arguments_in_type_text = True
 
     # Type mapping from BigQuery types to standard types
     TYPE_MAPPINGS = {
@@ -178,7 +202,7 @@ class BigQueryValidationProvider(ValidationProvider):
                 fields.append(
                     FieldSchema(
                         name=field.name,
-                        type=field.field_type,
+                        type=_field_type_text(field),
                         mode=field.mode,
                         description=field.description,
                     )

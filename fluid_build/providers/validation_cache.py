@@ -17,6 +17,11 @@ from typing import Any, Callable, Dict, Optional
 from fluid_build.providers.validation_provider import ResourceSchema, ValidationResult
 from fluid_build.util.masked_values import mask_stored
 
+# Part of every schema's cache key. Raise it when a provider's schema read changes the type
+# text it writes (BigQuery now states a column's precision, scale and length), so a schema
+# cached before is read as a miss instead of being compared with a declaration it cannot answer.
+_TYPE_TEXT_VERSION = 2
+
 
 class ValidationCache:
     """
@@ -56,7 +61,7 @@ class ValidationCache:
         Returns:
             Cache key (hash of resource and provider)
         """
-        key_string = f"{provider}:{resource_fqn}"
+        key_string = f"{provider}:{resource_fqn}:types{_TYPE_TEXT_VERSION}"
         return hashlib.sha256(key_string.encode()).hexdigest()
 
     def _get_cache_path(self, cache_key: str) -> Path:

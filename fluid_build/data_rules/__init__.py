@@ -4,7 +4,8 @@
 """Rules about valid data in a FLUID contract (``RFC-data-rules.md``, schema 0.7.7).
 
 ``exposes[].contract.invariants[]`` (checks, derived columns, summaries,
-functional dependencies, each with a band of violating rows), and the column and
+functional dependencies, each with a band of violating rows), the dq rules of
+``type: condition`` (a check, with a share of satisfying rows and groups of rows), and the column and
 relationship keys ``identifierFormat``, ``placeholders``, ``sharedAttribute`` and
 ``sharedColumns``. :func:`lint_contract` is the v1 validator lint that
 ``fluid validate`` runs; :mod:`fluid_build.data_rules._masks` compiles the

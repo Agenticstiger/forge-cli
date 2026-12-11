@@ -30,6 +30,7 @@ flux-expr/2 reproduces node for node, so its shape is part of the language:
                    (``HALF_AWAY_FROM_ZERO`` or ``HALF_TO_EVEN``)
 ``date_diff``      ``unit`` (``day``, ``month`` or ``year``), ``from``, ``to``
 ``date_add``       ``unit`` (``day``, ``month`` or ``year``), ``date``, ``count``
+``date_of``        ``arg``: a timestamp without a time zone; the node is ``DATE(arg)``
 =================  =====================================================
 
 Parentheses leave no node. Positions (``pos``, an index into the NFC text) and
@@ -258,6 +259,16 @@ class DateAdd(Node):
 DATE_ADD_FUNCTIONS = {"day": "ADD_DAYS", "month": "ADD_MONTHS", "year": "ADD_YEARS"}
 
 
+@dataclass(frozen=True)
+class DateOf(Node):
+    """``DATE(x)``: the calendar date of a timestamp without a time zone."""
+
+    arg: Node
+
+    def children(self) -> Iterator[Node]:
+        yield self.arg
+
+
 def walk(node: Node) -> Iterator[Node]:
     """``node`` and every node inside it, parents first, in text order."""
     stack = [node]
@@ -363,6 +374,8 @@ def to_json(node: Node) -> Dict[str, Any]:
             "date": to_json(node.date),
             "count": to_json(node.count),
         }
+    if isinstance(node, DateOf):
+        return {"node": "date_of", "arg": to_json(node.arg)}
     raise TypeError(f"not a FLUID SQL/1 node: {node!r}")
 
 
@@ -402,6 +415,7 @@ def from_json(data: Any) -> Node:
         "round": lambda d: Round(from_json(d["arg"]), int(d["scale"]), d["mode"]),
         "date_diff": lambda d: DateDiff(d["unit"], from_json(d["from"]), from_json(d["to"])),
         "date_add": lambda d: DateAdd(d["unit"], from_json(d["date"]), from_json(d["count"])),
+        "date_of": lambda d: DateOf(from_json(d["arg"])),
     }
     if kind not in builders:
         raise ValueError(f"unknown FLUID SQL/1 node {kind!r}")

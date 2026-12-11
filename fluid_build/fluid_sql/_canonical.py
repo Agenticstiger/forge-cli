@@ -126,4 +126,6 @@ def _bare(node: n.Node) -> str:
     if isinstance(node, n.DateAdd):
         name = n.DATE_ADD_FUNCTIONS[node.unit]
         return f"{name}({_text(node.date, _ADD)}, {_text(node.count, _ADD)})"
+    if isinstance(node, n.DateOf):
+        return f"DATE({_text(node.arg, _ADD)})"
     raise TypeError(f"not a FLUID SQL/1 node: {node!r}")

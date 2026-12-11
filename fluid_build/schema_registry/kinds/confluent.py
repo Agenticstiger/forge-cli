@@ -78,6 +78,7 @@ class ConfluentKind(RegistryKind):
     )
     default_compatibility = "BACKWARD_TRANSITIVE"
     registering_cloud = "confluent"
+    companion_clouds = ("kafka",)
     bind_hint = "bind the topic with platform: confluent and format: kafka_topic"
     fields = frozenset({"url", "auth", "rules"})
     refuses = frozenset({"registryName"})

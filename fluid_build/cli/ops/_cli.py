@@ -802,11 +802,15 @@ def _run_retention_sweep(args: argparse.Namespace, logger: logging.Logger) -> in
 
 
 def _autodiscover_build(state_root: Path, product_id: str) -> Optional[str]:
-    """Pick the first build directory under ``runs/<product_id>/`` if any."""
+    """Pick the first build directory under ``runs/<product_id>/`` if any.
+
+    The folder that keeps the record of an Iceberg publish after a runner is no build."""
+    from fluid_build.providers.local.iceberg_publish import PUBLISH_RECORD_SUFFIX
+
     runs_dir = state_root / "runs" / product_id
     if not runs_dir.is_dir():
         return None
     for child in sorted(runs_dir.iterdir()):
-        if child.is_dir():
+        if child.is_dir() and not child.name.endswith(PUBLISH_RECORD_SUFFIX):
             return child.name
     return None

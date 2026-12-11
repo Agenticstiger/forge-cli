@@ -237,7 +237,7 @@ FLUX will refuse, with an FLX code, an invariant it cannot generate as declared:
 
 ## 2. FLUID SQL/1, the expression subset
 
-FLUID SQL/1 is the language of `check`, `expr`, `when` and `aggregate.filter`. It is a closed subset of SQL: a text the grammar does not derive is a validation error, never an extension point. Growth goes to FLUID SQL/2 in a later schema version. One addition was made in place while 0.7.7 is a preview: the three date moves of §2.6 (2026-11-19, decision 14 as amended). It is additive, and it fails closed: a reader that predates it refuses a text that uses one as an unknown function, so it never computes another value. Conformance vectors 1.1.0 hold them, and 1.0.0 did not. There is no per-expression language key, because the contract's `fluidVersion` names the version: 0.7.7 carries FLUID SQL/1.
+FLUID SQL/1 is the language of `check`, `expr`, `when` and `aggregate.filter`. It is a closed subset of SQL: a text the grammar does not derive is a validation error, never an extension point. Growth goes to FLUID SQL/2 in a later schema version. One addition was made in place while 0.7.7 is a preview: the three date moves of §2.6 (2026-11-19, decision 14 as amended). It is additive, and it fails closed: a reader that predates it refuses a text that uses one as an unknown function, so it never computes another value. Conformance vectors 1.1.0 hold them, and 1.0.0 did not. A second addition was made in place, also while 0.7.7 is a preview: `DATE(x)`, the calendar date of a timestamp without a time zone (§2.6). It is additive and fails closed in the same way, and conformance vectors 1.4.0 hold it. There is no per-expression language key, because the contract's `fluidVersion` names the version: 0.7.7 carries FLUID SQL/1.
 
 ### 2.1 Grammar
 
@@ -259,7 +259,8 @@ primary     = literal | column_ref | call | case_expr | "(" , expr , ")" ;
 call        = "ROUND" , "(" , value , "," , integer , [ "," , round_mode ] , ")"
             | "COALESCE" , "(" , expr , "," , expr , { "," , expr } , ")"
             | date_diff , "(" , value , "," , value , ")"
-            | date_add , "(" , value , "," , value , ")" ;
+            | date_add , "(" , value , "," , value , ")"
+            | "DATE" , "(" , value , ")" ;
 date_diff   = "DAYS_BETWEEN" | "MONTHS_BETWEEN" | "YEARS_BETWEEN" ;
 date_add    = "ADD_DAYS" | "ADD_MONTHS" | "ADD_YEARS" ;
 round_mode  = "'HALF_AWAY_FROM_ZERO'" | "'HALF_TO_EVEN'" ;
@@ -272,7 +273,7 @@ integer     = digit , { digit } ;
 (* name, number and string are lexical: see below *)
 ```
 
-- Keywords and function names are case-insensitive. A name is case-sensitive and names a column exactly as `contract.schema[].name` spells it. A name that is a keyword, or that does not match `[A-Za-z_][A-Za-z0-9_]*`, is double-quoted (`"end"`, `"Net Amount"`), with `""` for a quote inside it. The keywords are the grammar's own words: `AND`, `BETWEEN`, `CASE`, `DATE`, `DISTINCT`, `ELSE`, `END`, `FALSE`, `FROM`, `IN`, `IS`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `WHEN`. Function names are not keywords (a column may be called `round`), and neither are SQL's other reserved words (`order` may stand bare), though any name may be quoted.
+- Keywords and function names are case-insensitive. A name is case-sensitive and names a column exactly as `contract.schema[].name` spells it. A name that is a keyword, or that does not match `[A-Za-z_][A-Za-z0-9_]*`, is double-quoted (`"end"`, `"Net Amount"`), with `""` for a quote inside it. The keywords are the grammar's own words: `AND`, `BETWEEN`, `CASE`, `DATE`, `DISTINCT`, `ELSE`, `END`, `FALSE`, `FROM`, `IN`, `IS`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `WHEN`. `DATE` is a keyword and also a function name: followed by a string it starts a date literal, and followed by `(` it is the call `DATE(x)` (§2.6); a column named `date` is double-quoted. Other function names are not keywords (a column may be called `round`), and neither are SQL's other reserved words (`order` may stand bare), though any name may be quoted.
 - Strings are single-quoted, with `''` for a quote inside. A number is digits with an optional fraction (`3`, `1.50`); there is no exponent, and a leading `-` is negation. The digits after the point are the literal's scale.
 - An `IN` list holds literals of one type. The `NULL` literal is never an `IN` item, nor an operand of `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=` or `BETWEEN`: such a comparison would always be FALSE (§2.5), so the validator refuses it and points to `IS NULL`. `a IS [NOT] DISTINCT FROM NULL` is allowed and means `a IS [NOT] NULL`.
 - Whitespace is space, tab and newline. The text holds no `;`, and `--` and `/*` are refused wherever they stand outside a string literal or a quoted name, before parsing: SQL reads them as comments (sqlglot reads `net--1 > 0` as `net`). A double negation is written `net - -1`.
@@ -310,10 +311,10 @@ A `decimal`-family column without `(p,s)` has no declared scale. An expression c
 Type rules:
 
 - `=`, `<>`, `!=`, `IS [NOT] DISTINCT FROM` and `IN` take operands of one type. Numbers of different scales compare by value.
-- `<`, `<=`, `>`, `>=` and `BETWEEN` take numbers, strings, dates or timestamps, one type throughout. Strings compare by the code points of the text as stored; only the contract's own texts (names, literals, placeholder values and prefixes) are NFC-normalized. A date never meets a timestamp, and a timestamp never meets a timestamp with time zone, because FLUID SQL/1 has no `CAST` and the two readings of a zoneless value differ by engine.
+- `<`, `<=`, `>`, `>=` and `BETWEEN` take numbers, strings, dates or timestamps, one type throughout. Strings compare by the code points of the text as stored; only the contract's own texts (names, literals, placeholder values and prefixes) are NFC-normalized. A date never meets a timestamp, and a timestamp never meets a timestamp with time zone, because FLUID SQL/1 has no `CAST` and the two readings of a zoneless value differ by engine; `DATE(x)` (§2.6) is the one way to take the date of a timestamp.
 - `+`, `-`, `*`, `/` and unary `-` take numbers. There is no date or string arithmetic beyond the date differences and the date moves. A date move takes a date and a count, a number of static scale 0 (§2.4): a count such as `1.5`, a `decimal(12,2)` column, a float column or a quotient is refused, and `ROUND(x, 0)` is accepted.
 - The value branches of `CASE` and `COALESCE` share one type. The `NULL` literal may stand for any of them, but not for all of them.
-- More generally, the `NULL` literal takes its type from a typed operand beside it: an arithmetic operand, a date difference's argument, an `IS [NOT] DISTINCT FROM` operand, a `CASE` or `COALESCE` branch. Anywhere else (an `IN` item, an operand of a comparison or `BETWEEN`, `IS [NOT] NULL`, unary minus, `ROUND`'s argument, either argument of a date move, a predicate position, a whole value) it is refused, and so is a construct whose operands are all `NULL` literals.
+- More generally, the `NULL` literal takes its type from a typed operand beside it: an arithmetic operand, a date difference's argument, an `IS [NOT] DISTINCT FROM` operand, a `CASE` or `COALESCE` branch. Anywhere else (an `IN` item, an operand of a comparison or `BETWEEN`, `IS [NOT] NULL`, unary minus, `ROUND`'s argument, either argument of a date move, `DATE`'s argument, a predicate position, a whole value) it is refused, and so is a construct whose operands are all `NULL` literals.
 - A predicate position takes a bool: `check`, `when`, `aggregate.filter`, `CASE WHEN` and the operands of `AND`, `OR` and `NOT`.
 - A string literal compared with a column that lists levels must be one of them. A column lists the levels of its `enum(...)` type and the values of a `validationRules` enum, and a literal is refused only when neither lists it. This is flux-expr/1's closed-set rule, and it turns a typo such as `kind = 'base_fe'` into a validation error.
 
@@ -361,10 +362,13 @@ Why two-valued: a row whose predicate is not TRUE does not satisfy it. Deequ's `
 | `ADD_DAYS(d, n)` | date d moved n days forward, or back when n is negative |
 | `ADD_MONTHS(d, n)`, `ADD_YEARS(d, n)` | date d moved n months or years, the day of the month kept, or clamped to the last day of a shorter month |
 | `DATE 'YYYY-MM-DD'` | a date literal: a valid calendar date from 0001-01-01 to 9999-12-31 |
+| `DATE(x)` | the calendar date of timestamp x, a timestamp without a time zone; NULL gives NULL |
 
 The date differences use EXPR-SPEC-2 §6's definition (decision 14). For b on or after a, the result is the largest k such that a moved forward by k units is not after b. Moving forward by months or years keeps the day of the month, or lands on the month's last day when that month is shorter: 31 January 2026 plus one month is 28 February 2026, and 29 February 2000 plus 26 years is 28 February 2026. For b before a, the result is minus the result from b to a. Both arguments are dates, and a NULL argument gives NULL. Age is `YEARS_BETWEEN(birth_date, snapshot_date)`.
 
 The date moves are flux-expr/3's (flux-engine ADR 0013, EXPR-SPEC-3 §4), so FLUX reads them with the same meaning. `n` is a whole number. A move by months keeps the day of the month, or lands on the last day of the target month when that month is shorter: 31 January 2001 plus one month is 28 February 2001, and 31 January 2004 plus one month is 29 February 2004. The month end is not kept: 28 February 2001 plus one month is 28 March 2001. `ADD_YEARS(d, n)` is `ADD_MONTHS(d, 12 * n)`, so 29 February 2000 minus one year is 28 February 1999, and plus four years is 29 February 2004. A NULL argument gives NULL, and a result outside 0001-01-01 to 9999-12-31 is NULL, never an error, however large `n` is. The moves invert the differences: `MONTHS_BETWEEN(d, ADD_MONTHS(d, n))` is `n` whenever the result is in range, and so for days and years.
+
+`DATE(x)` takes the date of the value as stored: the wall-clock date, with no zone involved, rounded down, so 23:59:59.999999 on 1 March is 1 March and 00:00:00 on 2 March is 2 March, and 1969-12-31 23:59:59.5 is 1969-12-31. It is total over the type: every timestamp from 0001-01-01 to 9999-12-31 has a date in range, and a NULL gives NULL. It is monotone, so range reasoning over a timestamp carries over to its date. The argument is a timestamp without a time zone (`timestamp`, `timestamp_ntz`, `datetime`) and nothing else. A timestamp with a time zone is an instant, and an instant has a calendar date only in a zone: engines read it in the session zone (Snowflake, Spark, PostgreSQL) or in UTC (BigQuery), and one value gives two dates under two zones. The validator refuses it under `type-mismatch` and says a zone must be named, which FLUID SQL/2 will let a text do; no new reason code is added. A date, a string, a number and the NULL literal are refused as for any other function, and a second argument (a zone) is a syntax error. `DATE_TRUNC` stays out (§2.7): engines differ in its result type and in the first day of a week.
 
 Three warnings for SQL readers:
 
@@ -374,7 +378,7 @@ Three warnings for SQL readers:
 
 ### 2.7 Not in FLUID SQL/1
 
-- String functions and `LIKE`, regular expressions, `CAST`, timestamp literals and functions over timestamps;
+- String functions and `LIKE`, regular expressions, `CAST`, timestamp literals and functions over timestamps other than `DATE(x)` (§2.6), and the date of a timestamp with a time zone;
 - date arithmetic other than the differences and the moves by whole days, months and years (no interval type, `DATE_TRUNC` or `LAST_DAY`), `ABS`, `LEAST`, `GREATEST`, `NULLIF`, parameters, user functions and the clock;
 - aggregates and windows inside expressions, subqueries, paths over several links, and the previous version of an entity.
 
@@ -400,6 +404,7 @@ Consumers render SQL from the parsed expression, never from the raw text (see Se
 | `ADD_DAYS(d, n)` | DuckDB and PostgreSQL `d + CAST(k AS INTEGER)`, Snowflake `DATEADD(day, k, d)`, BigQuery `DATE_ADD(d, INTERVAL CAST(k AS INT64) DAY)`, Databricks `date_add(d, CAST(k AS INT))`, Athena (Trino) `date_add('day', k, d)`; `k` is the guarded count below | every engine adds whole days to a date |
 | `ADD_MONTHS(d, n)` | DuckDB `CAST(d + to_months(CAST(k AS INTEGER)) AS DATE)` (`d + INTERVAL n MONTH`, back to a date), PostgreSQL `CAST(d + CAST(k AS INTEGER) * INTERVAL '1 month' AS DATE)`, Snowflake `DATEADD(month, k, d)`, BigQuery `DATE_ADD(d, INTERVAL CAST(k AS INT64) MONTH)`, Databricks `add_months(d, CAST(k AS INT))`, Athena `d + k * INTERVAL '1' MONTH` | these clamp the day as §2.6 does; never Snowflake's `ADD_MONTHS` (it keeps the month end) |
 | `ADD_YEARS(d, n)` | as `ADD_MONTHS`, with `to_years`, `INTERVAL '1 year'`, `DATEADD(year, ...)`, `INTERVAL ... YEAR`, `add_months(d, CAST(k AS INT) * 12)` and `INTERVAL '1' YEAR` | 29 February clamps to 28 February |
+| `DATE(x)` | `CAST(x AS DATE)` in all six engines | every engine drops the time of a timestamp without a zone and keeps its stored date. The cast reads the stored wall clock only when the column holds a timestamp without a zone. forge's Databricks types write `timestamp` as `TIMESTAMP`, the type with local time zone, which is read in the session zone, so a column of that type that holds instants can give another date than the simulator, which reads the wall clock; a column declared `timestamp_ntz` has no such reading. A BigQuery `TIMESTAMP` is read in the session's time zone, UTC unless a session sets another |
 | a string compared with `<`, `<=`, `>` or `>=` | as written | PostgreSQL adds `COLLATE "C"`, so text orders by code point, as in Snowflake, BigQuery and DuckDB |
 | `rel.col` | `LEFT JOIN <target> AS rel ON <fromColumns = toColumns>` | a left join whatever the relationship's `joinType`, so a missing row reads as NULL |
 | `DATE 'YYYY-MM-DD'` | as written | SQL's typed literal |
@@ -445,6 +450,7 @@ flux-expr/2 is spelled in SQL (maintainers' decision, 2026-11-16, in Agenticstig
 | `ROUND(x, s)` | rounding to s places with ties away from zero (change 2) |
 | `DAYS_BETWEEN`, `MONTHS_BETWEEN`, `YEARS_BETWEEN` | `days_between`, `months_between`, `years_between` |
 | `ADD_DAYS`, `ADD_MONTHS`, `ADD_YEARS` | flux-expr/3's `ADD_DAYS`, `ADD_MONTHS` and `ADD_YEARS` (EXPR-SPEC-3 §4), the same three calls; ADR 0013 makes them core once FLUID SQL has them |
+| `DATE(x)` | a core call `DATE(x)` of the same meaning, which a FLUX reader takes from conformance vectors 1.4.0; until it does, it refuses the text as an unknown function, so it never computes another value |
 | `DATE '2026-11-16'` | `date('2026-11-16')` |
 | a column name `c` | the explicit path `row.c`, so a column named `row`, `link`, `previous` or `children`, or one that shares a relationship's name, needs no rule of its own; a quoted name that flux-expr/2's identifiers cannot spell is a FLUX refusal until flux-expr/2 can quote it |
 | `rel.col` | `link.<rel>.col`, always through the `link` root (EXPR-SPEC-2 §5), so a relationship named `row`, `link`, `previous` or `children`, or one that shares a column's name, still reads the linked row |
@@ -587,6 +593,55 @@ semantics:
 
 A column with two sources is a validation error that names both. A format is not a source: on a column that one of these fills, `identifierFormat` only checks the values, and FLUX's identifier scheme generates only columns with no other source.
 
+### 1.7 The dq condition: a check with a share, over a row and its group
+
+`exposes[].contract.dq.rules[]` takes one more `type`, `condition`. It is the invariant `check` under the `dq` block, with the dq vocabulary for the share and for the severity, and an optional `group` that lets the check read values summarized over the rows of the row's group. One language (FLUID SQL/1), one set of words (`check`, `when`), one compiler: a condition compiles to the same covered and violating counts as an invariant `check`, and every consumer of those counts takes it.
+
+```yaml
+dq:
+  rules:
+    - id: bookings_do_not_overlap
+      type: condition
+      severity: error                       # info | warn | error | critical, as every dq rule
+      description: Bookings of one room must not overlap in time.
+      group:
+        by: [room_id]
+        orderBy: [booked_from, booked_to]
+        summaries:
+          earlier_end: {function: max, column: booked_to, rows: before}
+      check: "earlier_end IS NULL OR booked_from >= earlier_end"
+    - id: one_approved_current_per_key
+      type: condition
+      severity: error
+      group:
+        by: [doc_key]
+        summaries:
+          approved_current: {function: count, filter: "status = 'APPROVED' AND is_current"}
+      when: "status = 'APPROVED' AND is_current"
+      check: "approved_current <= 1"
+    - id: refund_within_booking             # the row form: no group
+      type: condition
+      severity: warn
+      check: "refunded_minutes <= booked_minutes AND (refund_class <> 'NONE' OR refunded_minutes = 0)"
+      threshold: 0.995                      # default 1.0; operator default >=
+```
+
+**Share.** The covered rows are the rows `when` is TRUE for (every member row without `when`). A covered row satisfies the rule when `check` is TRUE; FALSE and NULL violate it (§1.5). The rule holds when the satisfied share of the covered rows meets `threshold` with `operator`, one of `>=`, `>`, `<=`, `<`, `==`. The default is every covered row (`threshold: 1.0`, `>=`). `!=` is refused: no band says "differs from". When no row is covered, the rule holds, and the check row says so (`holds vacuously: no row was covered`), under every operator. The exported ODCS `sql` rule of a table with no covered row returns a value that meets the band exactly as `fluid test` does, which can lie outside 0 to 100 (for example -1 or the bound plus 1), and the rule's ODCS description says so. The threshold is read from its text as an exact decimal, from 0 to 1, and is turned into the band of §1.4 on violating percent: a satisfied share `S >= T` is a violating percent at most `100 * (1 - T)` (`mustBeLessOrEqualTo`), `>` is `mustBeLessThan`, `<=` is `mustBeGreaterOrEqualTo`, `<` is `mustBeGreaterThan` and `==` is `mustBe`. That percentage has at most 15 significant digits.
+
+**Group.** `by` names 1 to 6 columns, `orderBy` up to 6, and `summaries` 1 to 8 named values. The member rows of a group are the rows whose `by` and `orderBy` columns are all non-NULL, and that agree on `by`. Every other row is in no group and is not judged (the dependency rule of §1.3: a NULL key is not covered). A summary is `{function: count | sum | min | max, column?, filter?, rows?: all | before}`, with the words of `invariants[].aggregate`:
+
+- `count` counts the member rows of the group for which `filter` is TRUE (all of them without `filter`); `sum`, `min` and `max` aggregate `column` over those rows, and are NULL when there is none (SQL's null rules).
+- `rows: all` (the default) reads the whole group, the row itself included. `rows: before` reads the rows that sort earlier in `orderBy`, ascending, and the row itself is excluded. It needs `orderBy`.
+- A summary has the type of its function: `count` a number of scale 0, `sum` its column's number type, `min` and `max` their column's type. `check` reads the summaries by name as extra columns of the row, so FLUID SQL/1 itself is unchanged. `when` and every `filter` read the row's columns only. A summary name is a letter and then at most 62 letters, digits or underscores (63 characters, what PostgreSQL keeps), never the name of a column of the expose, and unique (names are compared as Unicode NFC, without case).
+
+**Ties.** Rows that tie on every `orderBy` column come in either order, so each of them may or may not count as `before` the other, and the engines may differ. A verdict that depends on it needs enough `orderBy` columns to make the order total (the overlap rule above lists `booked_to` after `booked_from`). `fluid validate` says so in a note whenever a summary reads `rows: before`. A running maximum, as in the example, sees every earlier range, not only the previous one, so a long booking that covers several later ones fails each of them; ranges that only touch (the end of one equal to the start of the next) satisfy `>=`.
+
+**What is refused** by `fluid validate`, each with a pointer: a `check` that is missing or outside FLUID SQL/1; `check`, `when` or `group` on another type; `selector` or `window` on a condition; a `threshold` outside 0 to 1 or with more than 15 significant digits in the violating percent; `!=`; a `group` without `by`; a column of `by`, `orderBy` or a summary, or a name in a text, that is not a column of the expose; a column that is not a plain scalar (no FLUID SQL/1 type, a name that is not a plain identifier, a floating-point `by` column); a string `orderBy` column (its order depends on the engine's collation) and a floating-point `orderBy` column, `min` or `max` (engines put NaN first or last); `rows: before` without `orderBy`; `sum` over a non-number; a path through a relationship inside a group rule; a summary name that clashes; more of anything than the caps; an `id` that is not a letter followed by letters, digits and underscores (at most 128 characters), or that another rule uses.
+
+**Where it runs.** `fluid test` judges a condition on local DuckDB, BigQuery and Databricks, as it does an invariant; each check row has `rule_type` `condition`, the label `Condition rule '<id>' on '<expose>'` and the counts, for example `998 of 1000 covered row(s) satisfy it`. Snowflake (on hold), AWS and `--engine soda` list the rule as not executed at its own severity. The typed dq engine never reads it, so a rule is never reported twice. The dbt bridge writes one `fluid_rule` test (severity `critical` and `error` fail, `warn` and `info` warn), and so does a Databricks dbt job; the ODCS exporter writes a `sql` rule with the band (`warn` as `warning`), whose query reports, for a table with no covered row, a number that meets the band, so a reader that only compares the value with the bound holds the rule as `fluid test` does; the SodaCL exporter lists it as not mapped; a Lakeflow pipeline refuses it by name. The masking and distortion check (`fluid mask`, a landing with a distortion plan) measures conditions with the invariants, through the same compiled rules, and refuses records that break one that held on the source. FLUX does not read the `dq` block: a condition that a simulation should honour is declared as an invariant.
+
+**The SQL.** A group rule reads one derived table, the member rows with their summaries as window values (`COUNT`, `SUM`, `MIN` or `MAX`, with the filter written as `CASE WHEN f THEN x END` inside the aggregate, over `PARTITION BY` the `by` columns and, for `before`, `ORDER BY` the `orderBy` columns with `ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`), and the counts query reads that table as `t`. Every column name is a declared plain identifier quoted by the dialect, and every filter is printed from its syntax tree. The derived table lists the declared columns the rule reads and its summaries, never `*`, so a physical column the contract does not declare cannot take a summary's name or reach the rule. Strings group and compare by the engine's own collation (PostgreSQL's `min` and `max` use `COLLATE "C"`). Nothing else in the contract reaches the SQL.
+
 ---
 
 ## Consumer impact matrix (v1 of this RFC)
@@ -597,6 +652,7 @@ A column with two sources is a validation error that names both. A format is not
 | `derive` and `expr` | ✓ | as for `check`, plus the target exists, types match, its scale fits, it is not a float, no cycle, one source | generated test: `NOT (c IS NOT DISTINCT FROM v)` | property `transformLogic` and `transformSourceObjects`, plus a `sql` rule | informational | sets the column |
 | `derive` and `aggregate` | ✓ | `from` and `via` point here, `function` and `column` agree | generated test over a grouped join | schema-level `sql` rule | informational | sets the parent's column from its children |
 | `dependency` | ✓ | columns exist and are disjoint, `bothWays` takes one a side | generated test: g3 count per direction | schema-level `sql` rule | informational | one value per key; a bijection for `bothWays` |
+| dq `condition` (§1.7) | ✓ | as for `check`, plus the share, the group and its summaries | generated test: the same `fluid_rule` test, severity `critical` and `error` fail | schema-level `sql` rule with the band of violating percent | informational | does not read `dq` |
 | shares | ✓ | one operator, values that fit the unit | the threshold, in rows or percent | operator and `unit`, copied | informational | generates within the band and checks against it |
 | `identifierFormat` | ✓ | mask grammar, string column, no overlap, foreign-key format | regex test through an adapter-dispatched macro | `logicalTypeOptions.pattern`, plus an `invalidValues` rule with `arguments.pattern` | informational | unique values by keyed permutation; prefix weights stay in FLUX |
 | `placeholders` | ✓ | string column, values and prefixes not empty | generated test, only when bounded | one `sql` rule that counts placeholder rows, values and prefixes together, when bounded; a `text` rule otherwise, since an ODCS `library` or `sql` rule needs an operator | informational | generates at FLUX's rates, lists them in the evidence pack, and refuses them under strictness |
@@ -636,6 +692,7 @@ Errors (any one fails `fluid validate`):
 14. Placeholders on a column that is not a string, or an empty value or prefix.
 15. A `sharedColumns` entry that names a key column, or a column missing on either end, or columns of different types.
 16. A `sharedAttribute` group with no owner, two candidates, two paths, one expose twice, or mixed types.
+17. A dq rule of `type: condition` (§1.7) with a `check`, `when` or summary `filter` outside FLUID SQL/1 or naming something that is not a column, a share outside 0 to 1 or `!=`, a `group` whose columns, order, summaries or caps do not fit, or an `id` another rule uses. They are reported under the code `ERR_CONTRACT_DQ_CONDITION`. A note says that rows tied on every `orderBy` column come in either order when a summary reads `rows: before`.
 
 Notes, reported and never failing:
 
@@ -665,7 +722,7 @@ Notes, reported and never failing:
 ## Out of scope (deliberately)
 
 - **FLUX-only syntax:** windows, aggregates inside expressions, the previous version of an entity and paths over several links.
-- **FLUID SQL/2 candidates:** string functions, regular expressions, `CAST`, timestamps, `ABS`, `LEAST` and `GREATEST`, a parameter for the as-of date, `avg` summaries (they need a rounding rule) and summaries compared with anything but equality.
+- **FLUID SQL/2 candidates:** string functions, regular expressions, `CAST`, timestamp literals and the other functions over timestamps (`DATE_TRUNC`, the date of a timestamp with a time zone), `ABS`, `LEAST` and `GREATEST`, a parameter for the as-of date, `avg` summaries (they need a rounding rule) and summaries compared with anything but equality.
 - **Cross-contract** relationships and shared attributes.
 - **Point-in-time joins** through a relationship whose target declares a validity window.
 - **Generation choices:** distributions, prefix weights, violation draws and the target inside a band. These live in FLUX documents.

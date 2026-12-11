@@ -630,7 +630,8 @@ def _emit_schedule(
     env: Optional[str] = None,
     dag_contract_path: Optional[str] = None,
     warn_no_env: bool = False,
-    task_runner: Optional[Any] = None,
+    task_flags: Optional[Any] = None,
+    task_plan: Optional[Any] = None,
 ) -> List[Path]:
     """DAG/flow emission via ``generate schedule`` into ``<out>/schedule/<product-id>[__<env>]/``.
 
@@ -642,8 +643,11 @@ def _emit_schedule(
     contract (:func:`_load_schedule_contract`), when the caller has it.
     ``warn_no_env`` asks for a warning when ``fluid apply`` DAGs are rendered
     with no ``--env`` although the input may have been meant for one.
-    ``task_runner`` makes each ``fluid apply`` task a container or a pod
-    (``--task-kind``); a schedule that is not made of those DAGs refuses it.
+    ``task_flags`` are the raw ``--task-*`` flags and ``task_plan`` the plan made from them and
+    the contract's ``taskRunner`` blocks (:func:`generate_schedule.task_plan_or_exit`), which makes
+    each ``fluid apply`` task a container or a pod; without a plan ``generate schedule`` makes
+    it, from the same flags. A schedule that is not made of those DAGs refuses a plan with a
+    runner.
     """
     from fluid_build.cli import generate_schedule
     from fluid_build.schedulers.airflow import fluid_apply
@@ -659,9 +663,9 @@ def _emit_schedule(
         raise FanoutError(f"cannot scope schedule artifacts: {exc}", key="schedule") from exc
 
     apply_dags = fluid_apply.uses_fluid_apply_dags(contract, engine=_orchestration_engine(contract))
-    if task_runner is not None and not apply_dags:
+    if task_plan is not None and task_plan.active and not apply_dags:
         raise FanoutError(
-            f"--task-kind {task_runner.kind} sets how the Airflow fluid apply DAGs run their "
+            f"{task_plan.describe()} sets how the Airflow fluid apply DAGs run their "
             "builds, and this contract's schedule is not made of them (it names another "
             "scheduler or declares orchestration.tasks): drop the --task-* flags",
             key="schedule",
@@ -699,12 +703,18 @@ def _emit_schedule(
     # env, ``<product>__<env>`` with one.
     scope_dir = out_dir / fluid_apply.schedule_scope_for(product_id, env or None)
     scope_dir.mkdir(parents=True, exist_ok=True)
+    raw_flags = {
+        k: v
+        for k, v in (vars(task_flags) if task_flags is not None else {}).items()
+        if k.startswith("task_") and k not in ("task_runner", "task_plan")
+    }
     args = argparse.Namespace(
         contract=str(contract_path),
         env=overlay_env,
         dag_env=env,
         dag_contract_path=dag_contract_path,
-        task_runner=task_runner,
+        **raw_flags,
+        task_plan=task_plan,
         scheduler=None,
         output=str(scope_dir),
         overwrite=True,
@@ -1205,8 +1215,10 @@ class _Inputs:
     contract_path: Optional[str]
     #: ``--allow-scaffold-on-change-request``: custom-scaffold runs on a change-request build.
     allow_scaffold_on_change_request: bool = False
-    #: The ``--task-*`` flags as a ``TaskRunner``: the schedule DAGs' tasks run in an image.
-    task_runner: Optional[Any] = None
+    #: The raw ``--task-*`` flags, and the plan made from them and the contract's blocks: the
+    #: schedule DAGs' tasks that run in an image.
+    task_flags: Optional[Any] = None
+    task_plan: Optional[Any] = None
 
 
 def _clear_outputs(out_dir: Path) -> None:
@@ -1239,7 +1251,8 @@ def _emit_key(key: str, subdir: Path, run: _Inputs, logger: logging.Logger) -> L
             overlay_env=run.overlay_env,
             env=run.env,
             dag_contract_path=run.dag_contract_path,
-            task_runner=run.task_runner,
+            task_flags=run.task_flags,
+            task_plan=run.task_plan,
             # A bundle does not say whether stage 1 used an overlay.
             warn_no_env=_is_tgz_input(run.source) or _declares_overlays(run.source),
         )
@@ -1267,6 +1280,47 @@ def project_relative_path(path: Path) -> Optional[str]:
         return None
 
 
+def _plan_task_runners(
+    flags: Optional[Any],
+    contract: Optional[Dict[str, Any]],
+    *,
+    engine: str,
+    env: Optional[str],
+    emits_schedule: bool,
+) -> Optional[Any]:
+    """The plan of the ``--task-*`` flags and the contract's ``taskRunner`` blocks, made by the
+    one planner ``generate schedule`` uses (:func:`generate_schedule.task_plan_or_exit`).
+
+    Every emit set is planned: a flag that no runner of a scheduled build uses exits 2 (event
+    ``generate_artifacts_invalid_task_runner``) when the emit set has no schedule, when the
+    engine is ``none``, when nothing is scheduled, as it does for ``generate schedule``.
+    A kind flag with no schedule to run it is a :class:`FanoutError` (exit 1), as before.
+    """
+    from fluid_build.cli import generate_schedule
+    from fluid_build.cli._common import CLIError
+    from fluid_build.schedulers.airflow import _container
+
+    args = flags if flags is not None else argparse.Namespace()
+    try:
+        return generate_schedule.task_plan_or_exit(
+            args,
+            contract,
+            "generate_artifacts_invalid_task_runner",
+            engine=engine,
+            env=env,
+            emits_schedule=emits_schedule,
+        )
+    except CLIError as exc:
+        no_place = (
+            _container.TASK_KIND_NOT_SUPPORTED,
+            _container.TASK_KIND_NOTHING_TO_SCHEDULE,
+            _container.TASK_FLAGS_WITHOUT_SCHEDULE,
+        )
+        if exc.event in no_place and getattr(args, "task_kind", None):
+            raise FanoutError(str(exc.context.get("error", exc.event)), key="schedule") from exc
+        raise
+
+
 def run_fanout(
     bundle_or_contract: Path,
     out_dir: Path,
@@ -1278,7 +1332,7 @@ def run_fanout(
     contract_path: Optional[str] = None,
     source_path: Optional[Path] = None,
     allow_scaffold_on_change_request: bool = False,
-    task_runner: Optional[Any] = None,
+    task_flags: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Top-level orchestrator called from the ``generate-artifacts`` CLI.
 
@@ -1353,12 +1407,6 @@ def run_fanout(
         reference_only = _contract_is_reference_only(resolved_contract)
         emits = parse_emit_set(emit_raw, reference_only=reference_only, logger=logger)
 
-        if task_runner is not None and "schedule" not in emits:
-            raise FanoutError(
-                f"--task-kind {task_runner.kind} shapes the schedule DAGs, and --emit does not "
-                "include schedule: add schedule to --emit, or drop the --task-* flags",
-                key="schedule",
-            )
         schedule_contract: Optional[Dict[str, Any]] = None
         schedule_skip: Optional[str] = None
         if "schedule" in emits:
@@ -1368,15 +1416,18 @@ def run_fanout(
                 # Raises the FanoutError every other emitter would; with
                 # `--emit schedule` alone, skipping would report success.
                 _load_contract(resolved_contract)
+        # The plan comes before anything under out_dir changes, whatever the emit set holds: a
+        # flag no runner uses, or a taskRunner block that cannot be honoured, exits 2 with the
+        # earlier outputs in place.
+        task_plan = _plan_task_runners(
+            task_flags,
+            schedule_contract,
+            engine=_orchestration_engine(schedule_contract) if schedule_contract else "",
+            env=env,
+            emits_schedule="schedule" in emits,
+        )
         if "schedule" in emits and schedule_skip is not None:
             logger.info(schedule_skip, extra={"hint": _SCHEDULE_SKIP_HINTS[schedule_skip]})
-            if task_runner is not None:
-                raise FanoutError(
-                    f"--task-kind {task_runner.kind} shapes the schedule DAGs, and none is "
-                    f"written for this contract ({_SCHEDULE_SKIP_HINTS[schedule_skip]}): drop "
-                    "the --task-* flags",
-                    key="schedule",
-                )
             emits = [k for k in emits if k != "schedule"]
 
         from fluid_build.forge.core import custom_scaffold_artifacts
@@ -1400,7 +1451,8 @@ def run_fanout(
             source_path=source_path,
             contract_path=contract_path,
             allow_scaffold_on_change_request=allow_scaffold_on_change_request,
-            task_runner=task_runner,
+            task_flags=task_flags,
+            task_plan=task_plan,
         )
         written: List[Path] = []
         for key in emits:

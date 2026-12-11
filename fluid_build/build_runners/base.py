@@ -1547,6 +1547,86 @@ def _report_build(
     report.record_build(build_id=build_id, status="succeeded" if result == 0 else "failed", run=run)
 
 
+def _plan_landed_publish(
+    contract: Dict[str, Any],
+    as_written: Dict[str, Any],
+    build: Dict[str, Any],
+    contract_dir: Path,
+) -> Tuple[Any, bool]:
+    """``(publish, ok)`` for a build whose runner lands the file of a local Iceberg expose.
+
+    ``publish`` is ``None`` for any other build. Planned, and its catalogue asked, before
+    the build runs: a refusal prints the typed error and ``ok`` is False, and nothing was
+    written (:class:`~._runner_iceberg_publish.LandedPublish`).
+    """
+    from fluid_build._errors import FluidUserError
+    from fluid_build.util.binding_paths import asks_local_provider_for_iceberg
+
+    # Stdlib-only: a contract with no local Iceberg expose never loads the local provider.
+    if not any(
+        isinstance(e, dict) and asks_local_provider_for_iceberg(e.get("binding"))
+        for e in as_written.get("exposes") or []
+    ):
+        return None, True
+
+    from ._runner_iceberg_publish import LandedPublish
+
+    position = next((i for i, b in enumerate(contract.get("builds") or []) if b is build), -1)
+    try:
+        return LandedPublish.plan(as_written, position, contract_dir), True
+    except FluidUserError as exc:
+        _print_typed_error(exc)
+        LOG.error("landed_publish_refused build_id=%s code=%s", build.get("id"), exc.code)
+        return None, False
+
+
+def _plan_landed_publishes(
+    contract: Dict[str, Any],
+    as_written: Dict[str, Any],
+    builds: List[Dict[str, Any]],
+    contract_dir: Path,
+) -> Tuple[Dict[int, Any], bool]:
+    """``(publishes, ok)``: the publish of each build of ``builds`` whose runner lands the
+    file of a local Iceberg expose, by ``id(build)``.
+
+    Planned before any build runs: a refusal (the first one is printed) or a catalogue that
+    cannot be reached stops the whole run with nothing written, and ``ok`` is False.
+    """
+    publishes: Dict[int, Any] = {}
+    for build in builds:
+        publish, ok = _plan_landed_publish(contract, as_written, build, contract_dir)
+        if not ok:
+            return {}, False
+        if publish is not None:
+            publishes[id(build)] = publish
+    return publishes, True
+
+
+def _publish_landed(publish: Any, build_id: str, result: int) -> int:
+    """``result``, or 1 when the file the build landed could not be published.
+
+    The build's own failure stands: a failed build publishes nothing.
+    """
+    if publish is None or result != 0:
+        return result
+    from fluid_build._errors import FluidUserError
+
+    try:
+        publish.publish()
+    except FluidUserError as exc:
+        _print_typed_error(exc)
+        LOG.error("landed_publish_refused build_id=%s code=%s", build_id, exc.code)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - the failed publish is recorded; the build fails
+        cprint(
+            f"   ❌ Publishing the file landed by build '{build_id}' failed: {_printed(exc)}",
+            markup=False,
+        )
+        LOG.error("landed_publish_failed build_id=%s error=%s", build_id, type(exc).__name__)
+        return 1
+    return 0
+
+
 def run_builds_from_args(
     args: argparse.Namespace,
     logger: logging.Logger,
@@ -1655,10 +1735,10 @@ def run_builds_from_args(
         # ``source_contract_path`` follows it to the contract the bundle's
         # MANIFEST records, so a bundle-planned build lands its data where a
         # contract-planned one does (it used to anchor at ``runtime/``).
-        from fluid_build._contract_loader import resolve_source_contract
+        from fluid_build._contract_loader import applied_release, resolve_source_contract
 
         source_path_str = (plan_data.get("contract_metadata") or {}).get("source_path")
-        if source_path_str:
+        if source_path_str or applied_release() is not None:
             source_path, why = resolve_source_contract(contract_path, plan_data=plan_data)
             if source_path is not None:
                 LOG.info(f"Anchoring builds at source contract dir: {source_path.parent}")
@@ -1791,6 +1871,18 @@ def run_builds_from_args(
         cprint("Mode: DRY RUN")
     cprint(f"{'=' * 80}")
 
+    # A runner that lands the file of a local Iceberg expose: its publish is planned and its
+    # catalogue asked now, before any build runs, so a refusal leaves nothing written.
+    landed_publishes: Dict[int, Any] = {}
+    if not args.dry_run:
+        landed_publishes, planned = _plan_landed_publishes(
+            contract, contract_as_written, builds, contract_path.parent
+        )
+        if not planned:
+            if report is not None:
+                report.build_failed("landed_publish_refused")
+            return 1
+
     total_executed = 0
     total_failed = 0
     total_skipped = 0
@@ -1833,6 +1925,10 @@ def run_builds_from_args(
             total_external += 1
             continue
 
+        landed = landed_publishes.get(id(build))
+        if landed is not None:
+            landed.arm()
+
         if is_acquisition_build(build):
             sample_rows = getattr(args, "sample_rows", None)
             # A plan's contract had its ``{{ env.* }}`` templates resolved
@@ -1847,6 +1943,7 @@ def run_builds_from_args(
                 sample_rows=sample_rows,
                 as_written=contract_as_written,
             )
+            result = _publish_landed(landed, build_id, result)
             _report_build(report, contract_path.parent, product_id, build_id, result, runs_before)
             if result == 0:
                 total_executed += 1
@@ -1961,6 +2058,7 @@ def run_builds_from_args(
                 force_run=force_run,
             )
 
+        result = _publish_landed(landed, build_id, result)
         _report_build(report, contract_path.parent, product_id, build_id, result, runs_before)
         if result == 0:
             total_executed += 1

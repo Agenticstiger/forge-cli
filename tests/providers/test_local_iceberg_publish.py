@@ -1056,8 +1056,10 @@ def test_an_expose_that_declares_masking_is_not_published(
         "An expose with a masking policy is refused by the Iceberg publish. "
         f"This expose declares policy.privacy.masking on {named}."
     )
-    assert (
-        fix == "Write the masking into the build's SQL and declare the columns as they then land."
+    assert fix == (
+        "Write the masking into the build's SQL and declare the columns as they then land. "
+        "A build that is not a SQL build lands its file as it is: remove "
+        "policy.privacy.masking from the expose there."
     )
 
 

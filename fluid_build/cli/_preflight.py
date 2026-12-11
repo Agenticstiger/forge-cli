@@ -494,10 +494,12 @@ def _text(value: Any) -> str:
 
 
 def _clouds(contract: Mapping[str, Any]) -> List[str]:
-    from fluid_build.iac.provider_match import detect_cloud_declarations
+    from fluid_build.iac.provider_match import detect_clouds
 
     try:
-        return sorted({cloud for cloud, _where in detect_cloud_declarations(contract)})
+        # What automatic resolution chooses from: a companion cloud (Kafka topics) that did not
+        # opt in is no declaration, as for ``fluid apply``.
+        return sorted(set(detect_clouds(contract)))
     except Exception:  # noqa: BLE001 - an unreadable contract declares nothing
         return []
 

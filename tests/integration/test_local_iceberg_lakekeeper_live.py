@@ -42,6 +42,7 @@ Optional environment:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -363,13 +364,13 @@ def _fluid(project: Path, env: Mapping[str, str], *argv: str) -> Tuple[int, str]
     return done.returncode, " ".join(f"{done.stdout}\n{done.stderr}".split())
 
 
-def _load_metadata(live: _LocalStack, warehouse: str) -> Dict[str, Any]:
+def _load_metadata(live: _LocalStack, warehouse: str, table: str = "visits") -> Dict[str, Any]:
     url = (
         f"{live.stack.catalog_url}/catalog/v1/{live.prefixes[warehouse]}"
-        f"/namespaces/{_NAMESPACE}/tables/visits"
+        f"/namespaces/{_NAMESPACE}/tables/{table}"
     )
     status, body = _http("GET", url)
-    assert status == 200, f"loadTable {warehouse} -> {status}: {body}"
+    assert status == 200, f"loadTable {warehouse} {table} -> {status}: {body}"
     return _parse(body)["metadata"]
 
 
@@ -377,9 +378,15 @@ def _snapshots(metadata: Mapping[str, Any]) -> List[Mapping[str, Any]]:
     return sorted(metadata.get("snapshots") or [], key=lambda s: s["sequence-number"])
 
 
-def _read_back(live: _LocalStack, warehouse: str) -> Tuple[Tuple[Any, ...], Tuple[Any, ...]]:
+def _read_back(
+    live: _LocalStack,
+    warehouse: str,
+    table: str = "visits",
+    aggregates: str = _AGGREGATES,
+    select: str = _SQL,
+) -> Tuple[Tuple[Any, ...], Tuple[Any, ...]]:
     """``(published, direct)``: the aggregates of the table as DuckDB's Iceberg
-    reader sees it, and of the build's SQL run directly in DuckDB."""
+    reader sees it, and of the rows the build is meant to land (``select``)."""
     duckdb = pytest.importorskip("duckdb")
     connection = duckdb.connect()
     try:
@@ -398,9 +405,9 @@ def _read_back(live: _LocalStack, warehouse: str) -> Tuple[Tuple[Any, ...], Tupl
             "ACCESS_DELEGATION_MODE 'none')"
         )
         published = connection.execute(
-            f"SELECT {_AGGREGATES} FROM published.{_NAMESPACE}.visits"
+            f"SELECT {aggregates} FROM published.{_NAMESPACE}.{table}"
         ).fetchone()
-        direct = connection.execute(f"SELECT {_AGGREGATES} FROM ({_SQL})").fetchone()
+        direct = connection.execute(f"SELECT {aggregates} FROM ({select})").fetchone()
     finally:
         connection.close()
     return published, direct
@@ -463,3 +470,235 @@ def test_apply_publishes_into_lakekeeper(
             s["snapshot-id"] for s in snapshots
         ]
         assert after["current-snapshot-id"] == metadata["current-snapshot-id"]
+
+
+# ---------------------------------------------------------------------------
+# A build whose runner lands the file: an acquisition build, a dbt build
+# ---------------------------------------------------------------------------
+
+_BEDS = 120
+_BEDS_COLUMNS = [
+    {"name": "bed_id", "type": "bigint", "required": True},
+    {"name": "bed_name", "type": "string"},
+    {"name": "area_m2", "type": "double"},
+    {"name": "planted_on", "type": "date"},
+]
+_BEDS_AGGREGATES = "count(*), count(DISTINCT bed_name), sum(bed_id), sum(area_m2), min(planted_on), max(planted_on)"
+_BEDS_SELECT = (
+    "SELECT i::BIGINT AS bed_id, 'bed_' || CAST(i % 17 AS VARCHAR) AS bed_name, "
+    "CAST((i % 9) * 1.5 AS DOUBLE) AS area_m2, "
+    f"CAST(DATE '2026-04-01' + CAST(i % 28 AS INTEGER) AS DATE) AS planted_on "
+    f"FROM range(1, {_BEDS + 1}) AS t(i)"
+)
+
+
+def _beds_csv() -> str:
+    rows = (
+        f"{i},bed_{i % 17},{(i % 9) * 1.5},2026-04-{1 + i % 28:02d}" for i in range(1, _BEDS + 1)
+    )
+    return "bed_id,bed_name,area_m2,planted_on\n" + "\n".join(rows) + "\n"
+
+
+def _beds_contract(
+    catalog_url: str, warehouse: str, build: Dict[str, Any], table: str = "beds"
+) -> Dict[str, Any]:
+    """The contract of the SQL-build tests, with ``build`` landing the ``beds`` expose."""
+    contract = _contract(catalog_url, warehouse)
+    contract.update(id=f"example.garden_beds_{warehouse}_v1", name="Garden beds", builds=[build])
+    expose = contract["exposes"][0]
+    expose["exposeId"] = "beds"
+    expose["binding"]["location"].update(table=table, path="{{ env.FLUID_DATA_DIR }}/beds.parquet")
+    expose["contract"]["schema"] = [dict(column) for column in _BEDS_COLUMNS]
+    return contract
+
+
+def _acquisition_build(source: Path) -> Dict[str, Any]:
+    return {
+        "id": "ingest_beds",
+        "pattern": "acquisition",
+        "engine": "duckdb",
+        "outputs": ["beds"],
+        "properties": {
+            "source": {
+                "kind": "filesystem",
+                "mode": "full_refresh",
+                "connection": {"uri": str(source)},
+                "reader": {"format": "csv"},
+                "streams": ["beds"],
+            },
+            "sink": {"format": "parquet"},
+        },
+    }
+
+
+def _dbt_build() -> Dict[str, Any]:
+    return {
+        "id": "model_beds",
+        "pattern": "hybrid-reference",
+        "engine": "dbt-duckdb",
+        "repository": "./dbt",
+        "outputs": ["beds"],
+        "properties": {"model": "beds"},
+        "execution": {"runtime": {"platform": "local"}},
+    }
+
+
+def _write_dbt_project(project: Path) -> None:
+    dbt = project / "dbt"
+    (dbt / "models").mkdir(parents=True)
+    (dbt / "dbt_project.yml").write_text(
+        "name: garden\nversion: '1.0'\nprofile: garden\nconfig-version: 2\n", encoding="utf-8"
+    )
+    (dbt / "models" / "beds.sql").write_text(
+        "{{ config(materialized='external', "
+        "location=env_var('FLUID_DATA_DIR') ~ '/beds.parquet', format='parquet') }}\n"
+        f"{_BEDS_SELECT}\n",
+        encoding="utf-8",
+    )
+
+
+def _drop_publish_records(project: Path) -> int:
+    """Delete every run record of an Iceberg publish under the project; how many went."""
+    gone = 0
+    for record in (project / ".fluid" / "runs").glob("*/*/runs/*.json"):
+        if "iceberg_publish_expose" in record.read_text(encoding="utf-8"):
+            record.unlink()
+            gone += 1
+    return gone
+
+
+@pytest.mark.parametrize("kind", ["acquisition", "dbt"])
+def test_a_build_that_lands_the_file_publishes_it_into_lakekeeper(
+    kind: str,
+    publish_stack: _LocalStack,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+):
+    """The runner of a DuckDB acquisition build and of a dbt build lands the Parquet file and
+    nothing else; the publish is the same one a SQL build gets: a snapshot per apply, the run
+    identity on the table, and a ``verify --strict`` that fails without the publish's record."""
+    pytest.importorskip("pyiceberg")
+    if (
+        kind == "dbt"
+        and shutil.which("dbt") is None
+        and not (Path(sys.prefix) / "bin" / "dbt").exists()
+    ):
+        pytest.skip("no dbt on this machine")
+    live = publish_stack
+    warehouse = "vended" if kind == "acquisition" else "plain"
+    project, home = tmp_path / "project", tmp_path / "home"
+    (project / "data").mkdir(parents=True)
+    home.mkdir()
+    env = _cli_environment(home, storage_keys=warehouse == "plain")
+    env.update(FLUID_DATA_DIR=str(project / "data"), DBT_SEND_ANONYMOUS_USAGE_STATS="false")
+    env["PATH"] = f"{Path(sys.prefix) / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    if kind == "acquisition":
+        source = project / "beds.csv"
+        source.write_text(_beds_csv(), encoding="utf-8")
+        build = _acquisition_build(source)
+    else:
+        _write_dbt_project(project)
+        build = _dbt_build()
+    contract = _beds_contract(live.stack.catalog_url, warehouse, build)
+    path = project / "c.yaml"
+    path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+    apply = ("apply", "c.yaml", "--mode", "amend-and-build", "--env", "dev", "--yes")
+
+    with live.stack.logs_on_failure(request.node.name):
+        code, output = _fluid(project, env, "validate", "c.yaml")
+        assert code == 0, output
+
+        for run in ("first", "second"):
+            code, output = _fluid(project, env, *apply)
+            assert code == 0, f"{run} apply: {output}"
+            assert f"Published Iceberg table {_NAMESPACE}.beds" in output, f"{run} apply: {output}"
+
+        published, direct = _read_back(live, warehouse, "beds", _BEDS_AGGREGATES, _BEDS_SELECT)
+        assert published == direct
+        assert published[0] == _BEDS
+
+        metadata = _load_metadata(live, warehouse, "beds")
+        snapshots = _snapshots(metadata)
+        assert [s["summary"]["operation"] for s in snapshots] == ["append", "overwrite"]
+        assert metadata["current-snapshot-id"] == snapshots[-1]["snapshot-id"]
+        properties = metadata.get("properties") or {}
+        assert properties.get("fluid.product") == contract["id"], properties
+        assert properties.get("fluid.build") == build["id"], properties
+
+        code, output = _fluid(project, env, "verify", "c.yaml", "--strict")
+        assert code == 0, output
+
+        # No record of a publish, no pass: the landed file alone says nothing about the table.
+        assert _drop_publish_records(project) >= 1
+        code, output = _fluid(project, env, "verify", "c.yaml", "--strict")
+        assert code != 0, output
+        assert f"no publish of {_NAMESPACE}.beds is recorded" in output, output
+
+
+def test_ship_publishes_what_an_acquisition_build_landed(
+    publish_stack: _LocalStack, tmp_path: Path, request: pytest.FixtureRequest
+):
+    """The command that went green with no table: ``fluid ship`` with an acquisition build in
+    ``--apply-mode amend-and-build``. Its apply stage publishes the file and its verify stage
+    holds the table to that publish."""
+    pytest.importorskip("pyiceberg")
+    live, warehouse, table = publish_stack, "plain", "beds_ship"
+    project, home = tmp_path / "project", tmp_path / "home"
+    (project / "data").mkdir(parents=True)
+    home.mkdir()
+    env = _cli_environment(home, storage_keys=True)
+    env.update(FLUID_DATA_DIR=str(project / "data"))
+    source = project / "beds.csv"
+    source.write_text(_beds_csv(), encoding="utf-8")
+    contract = _beds_contract(
+        live.stack.catalog_url, warehouse, _acquisition_build(source), table=table
+    )
+    (project / "c.yaml").write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+
+    with live.stack.logs_on_failure(request.node.name):
+        code, output = _fluid(
+            project, env, "ship", "c.yaml", "--yes", "--apply-mode", "amend-and-build"
+        )
+        assert code == 0, output
+        assert f"Published Iceberg table {_NAMESPACE}.{table}" in output, output
+
+        published, direct = _read_back(live, warehouse, table, _BEDS_AGGREGATES, _BEDS_SELECT)
+        assert published == direct and published[0] == _BEDS
+        snapshots = _snapshots(_load_metadata(live, warehouse, table))
+        assert [s["summary"]["operation"] for s in snapshots] == ["append"]
+
+
+def test_a_data_dir_outside_the_project_needs_the_operators_say_so(
+    publish_stack: _LocalStack, tmp_path: Path, request: pytest.FixtureRequest
+):
+    """A shared data folder beside the project, named through ``{{ env.FLUID_DATA_DIR }}``: the
+    landing path is refused until the operator lists the folder, then the table is published."""
+    pytest.importorskip("pyiceberg")
+    live, warehouse, table = publish_stack, "plain", "beds_shared"
+    project, home = tmp_path / "project", tmp_path / "home"
+    shared = tmp_path / "shared" / "data"
+    project.mkdir()
+    shared.mkdir(parents=True)
+    home.mkdir()
+    env = _cli_environment(home, storage_keys=True)
+    env.update(FLUID_DATA_DIR=str(shared))
+    source = project / "beds.csv"
+    source.write_text(_beds_csv(), encoding="utf-8")
+    contract = _beds_contract(
+        live.stack.catalog_url, warehouse, _acquisition_build(source), table=table
+    )
+    (project / "c.yaml").write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+    apply = ("apply", "c.yaml", "--mode", "amend-and-build", "--env", "dev", "--yes")
+
+    with live.stack.logs_on_failure(request.node.name):
+        code, output = _fluid(project, env, *apply)
+        assert code != 0, output
+        assert "FLUID_DUCKDB_ALLOWED_DIRS" in output, output
+        assert "Published Iceberg table" not in output, output
+
+        env.update(FLUID_DUCKDB_ALLOWED_DIRS=str(shared))
+        code, output = _fluid(project, env, *apply)
+        assert code == 0, output
+        assert f"Published Iceberg table {_NAMESPACE}.{table}" in output, output
+        published, direct = _read_back(live, warehouse, table, _BEDS_AGGREGATES, _BEDS_SELECT)
+        assert published == direct and published[0] == _BEDS

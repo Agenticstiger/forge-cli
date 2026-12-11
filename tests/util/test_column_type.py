@@ -11,6 +11,7 @@ import time
 import pytest
 
 from fluid_build.util.column_type import (
+    param_number,
     read_enum_list,
     read_type_enum_levels,
     split_param_list,
@@ -245,3 +246,21 @@ def test_a_hostile_enum_type_reads_in_linear_time():
     ):
         read_type_enum_levels(text)
     assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "digits, significant_digits, number",
+    [
+        ("65535", 4, 10_000),
+        ("65535", 12, 65_535),
+        ("0000255", 12, 255),
+        ("999999999999", 12, 999_999_999_999),
+        ("9" * 13, 12, 10**12),
+        ("9" * 100_000, 12, 10**12),
+        ("", 12, 0),
+    ],
+)
+def test_param_number_reads_as_many_digits_as_it_is_given_room_for(
+    digits: str, significant_digits: int, number: int
+):
+    assert param_number(digits, significant_digits) == number

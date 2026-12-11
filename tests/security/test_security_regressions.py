@@ -288,6 +288,14 @@ class TestSingerTapPathTraversal:
 
 
 class TestPiiTokenization:
+    @pytest.fixture(autouse=True)
+    def _no_project_dotenv_record(self, monkeypatch):
+        """The hook refuses a key a project ``.env`` set; what the loader recorded in an earlier
+        test of the same process is not this test's business."""
+        from fluid_build.credentials import dotenv_store
+
+        monkeypatch.setattr(dotenv_store, "_IGNORED_FROM_PROJECT", {})
+
     def test_token_width_is_128_bits(self, monkeypatch):
         monkeypatch.setenv("FLUID_PII_TOKENIZATION_KEY", "k1")
         hook = TokenizePiiHook()

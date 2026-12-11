@@ -1252,7 +1252,7 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$",
     ): "the text is stripped; the seconds come from the captured numbers",
     (
-        "fluid_build/iac/providers/databricks_retention.py",
+        "fluid_build/util/iso_duration.py",
         "iso_duration_seconds",
         r"^P(?!$)(?:(\d{1,12})Y)?(?:(\d{1,12})M)?(?:(\d{1,12})W)?(?:(\d{1,12})D)?"
         r"(?:T(?=\d)(?:(\d{1,12})H)?(?:(\d{1,12})M)?(?:(\d{1,12})S)?)?$",

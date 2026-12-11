@@ -426,12 +426,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             if requested_provider and requested_provider != _PROVIDER_AUTO and not retired
             else []
         )
-        if known_providers and getattr(args, "generate_sub", None) == "iac":
-            # `generate iac --provider` names an IaC cloud, not only a provider
-            # (confluent has an IaC plugin and no provider): accept both sets.
-            from fluid_build.iac.registry import IAC_PLUGINS
+        if known_providers and (
+            getattr(args, "generate_sub", None) == "iac"
+            or getattr(args, "cmd", None) in _IAC_PROVIDER_COMMANDS
+        ):
+            # `--provider` names an IaC cloud, not only a provider, for the commands that
+            # run the OpenTofu engine (kafka and confluent have an IaC plugin and no
+            # provider): accept both sets.
+            from fluid_build.iac.registry import known_iac_platforms
 
-            known_providers = sorted({*known_providers, *IAC_PLUGINS})
+            known_providers = sorted({*known_providers, *known_iac_platforms()})
         _validate_global_args(args, cli.logger, known_providers=known_providers)
         if retired:
             return 2
@@ -821,6 +825,10 @@ def _setup_enhanced_logging(
 #: below must not reject it — that default lands on the SAME ``args.provider``
 #: the global flag populates.
 _PROVIDER_AUTO = "auto"
+
+#: Commands whose ``--provider`` may name an IaC cloud that has a plugin and no provider
+#: (``kafka``, ``confluent``): they resolve it through ``generate_iac._resolve_provider``.
+_IAC_PROVIDER_COMMANDS = frozenset({"apply", "plan", "diff", "verify"})
 
 
 def _known_provider_names() -> List[str]:

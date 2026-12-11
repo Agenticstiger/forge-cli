@@ -67,6 +67,9 @@ PROVIDER_ALIASES = {
     # detects as no cloud at all and ``fluid apply`` falls back to the native
     # path, which has no Databricks apply.
     "databricks": "databricks",
+    # A Kafka-API broker (Apache Kafka, Redpanda, Strimzi, MSK without Glue): the ``kafka``
+    # plugin creates its topics. A companion cloud, see COMPANION_CLOUDS.
+    "kafka": "kafka",
     # ``local`` (and its DuckDB engine) is a recognised target but has no
     # OpenTofu plugin — it runs in-process. Detected so we can emit an
     # actionable error rather than the misleading "no supported cloud".
@@ -87,6 +90,15 @@ AWS_REGION_RE = re.compile(r"^[a-z]{2}-[a-z]+-\d+$")
 #: ``_without_build_only``). Drop a cloud from here once its plugin emits build
 #: resources.
 BUILD_ONLY_CLOUDS = frozenset({"databricks"})
+
+
+#: Clouds that provision a plane beside another cloud's, never instead of it: the ``kafka``
+#: plugin creates a contract's topics, whatever cloud its tables are on. Automatic
+#: resolution (:func:`detect_clouds`) drops one when another cloud is declared, so a
+#: contract that applies through the aws, gcp or snowflake plugin today (an MSK product with
+#: its tables on aws) applies the same way with the same module. ``--provider kafka`` still
+#: names it: :func:`detect_cloud_declarations` keeps it, and that pass has its own state.
+COMPANION_CLOUDS = frozenset({"kafka"})
 
 
 class ProviderBindingMismatch(Exception):
@@ -204,7 +216,8 @@ def detect_cloud_declarations(contract: Mapping[str, Any]) -> List[Tuple[str, st
     ``binding.location.region``) only when no platform/provider token was
     found, so a region never overrides an explicit binding.
 
-    Returns ``(cloud, source_path)`` pairs, order-preserving and de-duplicated
+    Companion clouds (:data:`COMPANION_CLOUDS`) are included: this is what ``--provider`` is
+    checked against. Returns ``(cloud, source_path)`` pairs, order-preserving and de-duplicated
     on the cloud — the first declaration of a cloud is the one reported, since
     that is the one an operator reading the error will find first. The
     source path is dotted contract notation (``exposes[0].binding.platform``)
@@ -236,19 +249,48 @@ def detect_cloud_declarations(contract: Mapping[str, Any]) -> List[Tuple[str, st
     for token, source in _build_declarations(contract):
         _add(token, source)
 
-    # Region fallback — only consulted when nothing stronger was declared.
-    if not found:
+    # Region fallback: only consulted when nothing stronger was declared. A companion cloud
+    # that did not opt in (a Kafka topic with no ``binding.properties.topic`` block, as an MSK
+    # product names one) is not a declaration of a cloud, so the region still decides, as before.
+    named = [
+        c for c, _source in found if c not in COMPANION_CLOUDS or _companion_opted_in(contract, c)
+    ]
+    if not named:
         for region in candidate_regions(contract):
             if AWS_REGION_RE.match(region.strip().lower()):
                 found.append(("aws", f"region {region}"))
                 break
 
-    return _without_build_only(found)
+    # A companion is not "another cloud" for a build-only one: the Databricks build that runs
+    # beside Kafka topics is still the contract's cloud.
+    companions = [item for item in found if item[0] in COMPANION_CLOUDS]
+    core = _without_build_only([item for item in found if item[0] not in COMPANION_CLOUDS])
+    return [item for item in found if item in core or item in companions]
+
+
+def _companion_opted_in(contract: Mapping[str, Any], cloud: str) -> bool:
+    if cloud == "kafka":
+        from .kafka_topics import declares_topic_block
+
+        return declares_topic_block(contract)
+    return True
 
 
 def detect_clouds(contract: Mapping[str, Any]) -> List[str]:
-    """Canonical cloud names declared by the contract, order-preserving."""
-    return [cloud for cloud, _source in detect_cloud_declarations(contract)]
+    """The canonical clouds an automatic choice looks at, order-preserving.
+
+    Every declared cloud (:func:`detect_cloud_declarations`) less a
+    :data:`COMPANION_CLOUDS` one. A companion that is the only cloud stays only when the contract
+    opted in (for ``kafka``: a ``binding.properties.topic`` block).
+    """
+    declared = detect_cloud_declarations(contract)
+    kept = [(cloud, source) for cloud, source in declared if cloud not in COMPANION_CLOUDS]
+    if kept:
+        return [cloud for cloud, _source in kept]
+    # Only a companion is declared. It is chosen without a flag only for a contract that opted
+    # in: an existing product that names Kafka topics to describe them, and whose Flink job or
+    # connector creates them, keeps the apply it has (and ``--provider kafka`` still names it).
+    return [cloud for cloud, _source in declared if _companion_opted_in(contract, cloud)]
 
 
 def check_provider_matches_contract(contract: Mapping[str, Any], requested: str) -> None:
@@ -263,6 +305,11 @@ def check_provider_matches_contract(contract: Mapping[str, Any], requested: str)
     if not requested or requested == "auto":
         return
     declarations = detect_cloud_declarations(contract)
+    if requested not in COMPANION_CLOUDS:
+        # A companion's topics say nothing about where the rest of the contract applies, so
+        # they never contradict another provider (``--provider local`` on a kafka-only
+        # contract was, and stays, the way to apply it with no kafka pass).
+        declarations = [d for d in declarations if d[0] not in COMPANION_CLOUDS]
     if not declarations:
         return
     if any(cloud == requested for cloud, _ in declarations):

@@ -365,6 +365,14 @@ def is_bundle_path(path: str) -> bool:
     return lowered.endswith(".tgz") or lowered.endswith(".tar.gz")
 
 
+def is_release_dir(path: str) -> bool:
+    """True when ``path`` is a directory that holds a ``release.json``: a sealed release
+    (``fluid ship --release-dir``), which ``fluid apply`` applies from."""
+    import os
+
+    return os.path.isdir(path) and os.path.lexists(os.path.join(path, "release.json"))
+
+
 #: The ``plan.json`` field that binds the dbt projects a bundle packs. Not masked
 #: out of ``planDigest``.
 DBT_PROJECTS_FIELD = "dbtProjects"

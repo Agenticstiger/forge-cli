@@ -141,6 +141,22 @@ def _stage_output_names(build: Mapping[str, Any]) -> Optional[List[str]]:
     return names
 
 
+def build_names_expose(build: Mapping[str, Any], expose_id: Any) -> bool:
+    """True when the build says it writes ``expose_id``: its ``outputs`` name it, or, for a
+    ``pattern: multi-stage`` build with no ``outputs``, one of its stages' ``outputs`` does
+    (the two places :func:`build_output_exposes` reads)."""
+    outputs = build.get("outputs")
+    if isinstance(outputs, list) and outputs:
+        return expose_id in outputs
+    return expose_id in (_stage_output_names(build) or [])
+
+
+def build_declares_no_outputs(build: Mapping[str, Any]) -> bool:
+    """True when the build says nothing about what it writes: no ``outputs`` list, and no stage
+    of a ``pattern: multi-stage`` build lists any. Such a build may write any expose."""
+    return not isinstance(build.get("outputs"), list) and not _stage_output_names(build)
+
+
 def build_output_exposes(
     contract: Mapping[str, Any], build: Mapping[str, Any]
 ) -> List[Dict[str, Any]]:
@@ -164,7 +180,9 @@ def build_output_exposes(
     * ``outputs`` unset or empty otherwise: a contract with one expose (or
       none) keeps that one; a contract with several refuses
       (``build_outputs_undeclared``), because which build writes which expose
-      is then a guess.
+      is then a guess. An expose that declares an outside producer
+      (:func:`declares_external_producer`) is not counted: its records come from
+      elsewhere, so the build cannot be writing it.
     """
     exposes = [e for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
     build_id = str(build.get("id") or "?")
@@ -206,6 +224,9 @@ def build_output_exposes(
             if isinstance(expose_id, str):
                 by_stage_name.setdefault(expose_id, expose)  # type: ignore[arg-type]
         return [by_stage_name[n] for n in dict.fromkeys(stage_outputs) if n in by_stage_name]
+    # An expose that declares an outside producer is not one this build writes: it is left out
+    # of the guess, so a build that names no outputs still writes the exposes beside it.
+    exposes = [e for e in exposes if not declares_external_producer(e)]
     if len(exposes) > 1:
         raise BuildOutputsError(
             code="build_outputs_undeclared",
@@ -291,9 +312,52 @@ def builds_writing_expose(expose_id: Any, builds: Any) -> List[Mapping[str, Any]
     ] or [b for b in dict_builds if not isinstance(b.get("outputs"), list)]
 
 
-def is_written_outside_forge(expose_id: Any, builds: Any) -> bool:
-    """True when a build that runs outside forge-cli writes the expose, or may
-    (:func:`builds_writing_expose`): forge-cli lands nothing under its name."""
+#: The ``exposes[].kind`` values that may say their records come from outside forge-cli
+#: (``exposes[].producer``): a stream of records, not a table forge-cli could land.
+PRODUCER_MARKER_KINDS = frozenset({"topic", "stream"})
+
+
+def get_expose_producer(expose: Any) -> Optional[Mapping[str, Any]]:
+    """The expose's ``producer`` marker (schema 0.7.7), or ``None`` when it has none.
+
+    ``producer: {kind: external}`` says that something outside forge-cli (a source system, a
+    change-data-capture connector, a simulator) writes the records. It says who writes, not who
+    creates the topic. Anything but a mapping with ``kind: external`` is no marker; the schema
+    reports it.
+    """
+    producer = expose.get("producer") if isinstance(expose, Mapping) else None
+    if isinstance(producer, Mapping) and producer.get("kind") == "external":
+        return producer
+    return None
+
+
+def declares_external_producer(expose: Any) -> bool:
+    """True when the expose carries ``producer: {kind: external}`` on a kind that may
+    (:data:`PRODUCER_MARKER_KINDS`). Validate refuses the marker on any other kind; this
+    answers no for it as well, so a table is never hidden by one that slipped past."""
+    return (
+        isinstance(expose, Mapping)
+        and get_expose_kind(expose) in PRODUCER_MARKER_KINDS
+        and get_expose_producer(expose) is not None
+    )
+
+
+def written_outside_forge(contract: Mapping[str, Any], expose_id: Any) -> bool:
+    """True when something outside forge-cli writes the expose, so forge-cli lands nothing
+    under its name: the expose says so (``producer: {kind: external}``, :func:`get_expose_producer`),
+    or a build that runs outside forge-cli writes it, or may (:func:`builds_writing_expose`).
+
+    The marker is read for ``kind: topic`` and ``kind: stream`` only
+    (:func:`declares_external_producer`). Takes the contract, not its builds, because the marker
+    lives on the expose. The build half is :func:`builds_writing_expose`'s rule: ``outputs``
+    says what a build writes.
+    """
+    builds = [b for b in get_builds(contract) if isinstance(b, Mapping)]
+    for expose in contract.get("exposes") or []:
+        if not isinstance(expose, Mapping) or get_expose_id(expose) != expose_id:
+            continue
+        if declares_external_producer(expose):
+            return True
     return any(is_externally_run_build(b) for b in builds_writing_expose(expose_id, builds))
 
 
@@ -339,6 +403,14 @@ def is_continuous_build(build: Mapping[str, Any]) -> bool:
     return trigger_type_of(build) == "continuous"
 
 
+def runtime_platform(build: Mapping[str, Any]) -> str:
+    """The build's ``execution.runtime.platform``, lower-cased; ``""`` when it names none."""
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
+    return platform.strip().lower() if isinstance(platform, str) else ""
+
+
 def is_databricks_job_build(build: Mapping[str, Any]) -> bool:
     """True when a dbt build runs in a Databricks workspace as a job: its engine is
     ``dbt`` or ``dbt-<adapter>`` and ``execution.runtime.platform`` is ``databricks``.
@@ -350,10 +422,7 @@ def is_databricks_job_build(build: Mapping[str, Any]) -> bool:
     name = engine.strip().lower()
     if name != "dbt" and not name.startswith("dbt-"):
         return False
-    execution = build.get("execution")
-    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
-    platform = runtime.get("platform") if isinstance(runtime, Mapping) else None
-    return isinstance(platform, str) and platform.strip().lower() == "databricks"
+    return runtime_platform(build) == "databricks"
 
 
 def is_duckdb_acquisition_build(build: Mapping[str, Any]) -> bool:

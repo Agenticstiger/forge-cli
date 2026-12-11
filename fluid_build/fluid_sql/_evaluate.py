@@ -186,6 +186,11 @@ class _Evaluator:
             return Fraction(years_between(start, end))
         if isinstance(node, n.DateAdd):
             return self.date_add(node)
+        if isinstance(node, n.DateOf):
+            moment = self.value(node.arg)
+            # The checker admits a timestamp without a zone only, so the value is naive and
+            # its date is the stored wall-clock date: no zone is read, none can shift it.
+            return None if moment is None else moment.date()
         raise TypeError(f"not a FLUID SQL/1 node: {node!r}")  # pragma: no cover
 
     def date_add(self, node: n.DateAdd) -> Optional[datetime.date]:

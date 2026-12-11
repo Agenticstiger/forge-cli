@@ -28,6 +28,7 @@ from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.column_type import read_enum_list, split_type_params
+from fluid_build.util.dq_rule_kind import is_condition
 
 # Re-exported (``as`` names them for the type checker): the engine's own callers, the exporters
 # and the profiler import these from here.
@@ -878,6 +879,11 @@ def execute_quality_checks(
         description = rule.get("description", "")
         threshold = rule.get("threshold")
         operator = rule.get("operator", ">=")
+
+        if is_condition(rule):
+            # Judged with the declared rules about valid data (``quality_invariants``), which
+            # report it under its own id: reported here too it would read twice, or as unknown.
+            continue
 
         if rule_type == "expression":
             from .quality_expressions import check_expression

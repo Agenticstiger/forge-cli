@@ -1,8 +1,8 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``contract.invariants[]``, and the other rules about valid data ``compile_rules`` writes,
-judged by ``fluid test``.
+"""``contract.invariants[]``, the dq rules of ``type: condition``, and the other rules about
+valid data ``compile_rules`` writes, judged by ``fluid test``.
 
 :func:`~fluid_build.data_rules._judge.judge_rules` counts each rule's covered and violating
 rows on a connection the caller holds and says whether the count meets the rule's band. This
@@ -19,6 +19,7 @@ is a single aggregate over the exposes it reads, so the caps a provider puts on 
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Callable, List, Mapping, Optional, Sequence
 
 from fluid_build import fluid_sql as fs
@@ -69,10 +70,43 @@ def declared_rules(contract: Mapping[str, Any]) -> List[Rule]:
     return compile_rules(contract, dialect=LISTING_DIALECT)
 
 
+#: What a condition's band of violating percent says as a satisfied share: the band operator
+#: read for the share of covered rows that satisfy the check (``100 - value``).
+_SHARE_WORDS = {
+    "mustBeLessOrEqualTo": "at least",
+    "mustBeLessThan": "above",
+    "mustBeGreaterOrEqualTo": "at most",
+    "mustBeGreaterThan": "below",
+    "mustBe": "exactly",
+}
+
+
+def is_condition(rule: Rule) -> bool:
+    """Whether ``rule`` is a dq rule of ``type: condition`` (reported under that type)."""
+    return rule.kind == "condition"
+
+
+def rule_type_of(rule: Rule) -> str:
+    """The ``rule_type`` of a rule's check row: ``condition``, else ``invariant``."""
+    return "condition" if is_condition(rule) else "invariant"
+
+
+def _share_text(rule: Rule) -> str:
+    """A condition's expected share of satisfying rows, from its band (exact decimals)."""
+    band = rule.band
+    word = _SHARE_WORDS.get(band.operator) if band is not None else None
+    if band is None or word is None or isinstance(band.value, (list, tuple)):
+        return "no band declared"
+    share = format((Decimal(100) - Decimal(repr(band.value))).normalize(), "f")
+    return f"the share of covered rows that satisfy it must be {word} {share}%"
+
+
 def _band_text(rule: Rule) -> str:
     band = rule.band
     if band is None:
         return "no band declared"
+    if is_condition(rule):
+        return _share_text(rule)
     unit = "% of the covered rows" if band.unit == "percent" else " row(s)"
     if isinstance(band.value, (list, tuple)) and len(band.value) == 2:
         value = f"{band.value[0]} and {band.value[1]}"
@@ -82,7 +116,8 @@ def _band_text(rule: Rule) -> str:
 
 
 def _label(rule: Rule) -> str:
-    return f"Invariant '{rule.id}' on '{rule.expose}'"
+    kind = "Condition rule" if is_condition(rule) else "Invariant"
+    return f"{kind} '{rule.id}' on '{rule.expose}'"
 
 
 def _not_executed(
@@ -90,7 +125,7 @@ def _not_executed(
 ) -> QualityCheckResult:
     return QualityCheckResult(
         rule_id=key,
-        rule_type="invariant",
+        rule_type=rule_type_of(rule),
         selector=rule.column or "",
         passed=False,
         severity=severity or rule.severity,
@@ -104,13 +139,42 @@ def _informational(rule: Rule, key: str) -> QualityCheckResult:
     """A rule declared with no band: nothing is judged, and it is never counted as passed."""
     return QualityCheckResult(
         rule_id=key,
-        rule_type="invariant",
+        rule_type=rule_type_of(rule),
         selector=rule.column or "",
         passed=False,
         severity="info",
         message=f"{_label(rule)} is declared with no band, so nothing is judged.",
         expected=_band_text(rule),
         actual="informational",
+    )
+
+
+def _condition_result(
+    rule: Rule, key: str, covered: int, violating: int, holds: bool
+) -> QualityCheckResult:
+    """A condition's check row: the covered and satisfied counts, and, for a rule that holds
+    because no row was covered, that it holds vacuously."""
+    label = _label(rule)
+    if covered == 0:
+        text = "holds vacuously: no row was covered"
+        message, actual = f"{label} {text}", f"0 of 0 covered row(s) satisfy it; {text}"
+    else:
+        satisfied = covered - violating
+        actual = f"{satisfied} of {covered} covered row(s) satisfy it"
+        message = (
+            f"{label} holds: {actual}, within its band"
+            if holds
+            else (f"{label}: {actual}, outside its band")
+        )
+    return QualityCheckResult(
+        rule_id=key,
+        rule_type="condition",
+        selector=rule.column or "",
+        passed=holds,
+        severity=rule.severity,
+        message=message,
+        expected=_band_text(rule),
+        actual=actual,
     )
 
 
@@ -150,6 +214,9 @@ def results_from_verdicts(
         if code is None:
             covered, violating = verdict["covered"], verdict["violating"]
             holds = bool(verdict["holds"])
+            if is_condition(rule):
+                results.append(_condition_result(rule, key, covered, violating, holds))
+                continue
             results.append(
                 QualityCheckResult(
                     rule_id=key,
@@ -174,7 +241,7 @@ def results_from_verdicts(
             results.append(
                 QualityCheckResult(
                     rule_id=key,
-                    rule_type="invariant",
+                    rule_type=rule_type_of(rule),
                     selector=rule.column or "",
                     passed=False,
                     severity=rule.severity,

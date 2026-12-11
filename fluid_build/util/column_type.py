@@ -108,13 +108,16 @@ def split_param_list(params: str) -> List[str]:
     return parts
 
 
-def param_number(digits: str) -> int:
+def param_number(digits: str, significant_digits: int = 4) -> int:
     """A type parameter's digits (a precision, a scale) as a number. One of more than
     four significant digits is past every warehouse's limit (BigQuery's BIGNUMERIC goes
     to 76) and reads as 10000, never through ``int()``, which refuses a string of more
-    than 4300 digits."""
+    than 4300 digits. A string's length passes more digits (Glue's VARCHAR goes to 65535);
+    past those it reads as ``10 ** significant_digits``."""
     significant = digits.lstrip("0")
-    return int(significant or "0") if len(significant) <= 4 else 10_000
+    if len(significant) <= significant_digits:
+        return int(significant or "0")
+    return 10**significant_digits
 
 
 def _skip_spaces(text: str, i: int) -> int:

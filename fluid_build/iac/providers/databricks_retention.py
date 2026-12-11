@@ -53,6 +53,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from ...util.binding_paths import ENV_PLACEHOLDER_RE
 from ...util.contract import builds_writing_expose, is_duckdb_acquisition_build
+from ...util.iso_duration import iso_duration_seconds
 from ..base import UnsupportedBindingError
 from ..source import current_contract_source
 
@@ -76,36 +77,8 @@ def _refusal(kind: str, message: str, *remediation: str) -> UnsupportedBindingEr
 
 # ── Durations ───────────────────────────────────────────────────────────────
 
-#: The schema's ``isoDuration`` pattern (``fluid-schema-0.7.7.json``), as groups. The ``T``
-#: needs a time part after it (``PT``, ``P1DT`` are not durations), digits are bounded,
-#: and a fraction, a sign or a lower-case letter is not accepted.
-_ISO_RE = re.compile(
-    r"^P(?!$)(?:(\d{1,12})Y)?(?:(\d{1,12})M)?(?:(\d{1,12})W)?(?:(\d{1,12})D)?"
-    r"(?:T(?=\d)(?:(\d{1,12})H)?(?:(\d{1,12})M)?(?:(\d{1,12})S)?)?$"
-)
-
-#: A year and a month are not fixed lengths. The *shortest* is taken, so a contract's
-#: retention is never read as longer than it is, and the check that it covers the
-#: history never passes one that does not: P1Y = 365 days (not 366), P1M = 28 days (not 30).
-_YEAR_DAYS = 365
-_MONTH_DAYS = 28
-
-
-def iso_duration_seconds(text: Any) -> int:
-    """An ISO 8601 duration in seconds, years and months at their shortest.
-
-    Raises ``ValueError`` for anything the schema's ``isoDuration`` does not allow.
-    """
-    if not isinstance(text, str) or not (match := _ISO_RE.match(text.strip())):
-        raise ValueError(f"{text!r} is not an ISO 8601 duration")
-    years, months, weeks, days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
-    return (
-        (years * _YEAR_DAYS + months * _MONTH_DAYS + weeks * 7 + days) * DAY
-        + hours * 3600
-        + minutes * 60
-        + seconds
-    )
-
+# ``iso_duration_seconds`` lives in ``util/iso_duration.py``: the kafka topic emitter reads a
+# retention period too, and an emitter may not import the dbt engine this module reaches.
 
 _INTERVAL_PART = re.compile(
     r"(\d{1,12})\s*(week|day|hour|minute|second|millisecond|microsecond)s?\b", re.IGNORECASE
