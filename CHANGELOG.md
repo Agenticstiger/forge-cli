@@ -315,6 +315,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
   data it cannot fail. A key with a complete, repeated combination still fails as before, and a
   query that returns no row at all still fails.
+- The Kafka topic name rules (the name grammar, one expose per topic, no two names that differ only
+  in punctuation) now apply only to an expose that declares `binding.properties.topic`, the one
+  `fluid apply --provider kafka` creates a topic for. An expose with no block validates whatever it
+  is called, as before the block existed, so a contract that names one topic twice or writes it as
+  a template keeps passing.
 
 ## [0.48.0] — 2026-12-11
 

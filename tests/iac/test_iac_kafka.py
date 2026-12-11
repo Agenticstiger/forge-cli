@@ -242,6 +242,40 @@ class TestRefusals:
         assert error.kind == "kafka-topic-block-missing"
         assert "partition" in str(error) and error.remediation
 
+    def test_a_topic_with_no_block_is_refused_for_the_block_and_not_for_its_name(self) -> None:
+        """The name rules guard what forge creates, and it creates nothing for such a topic: the
+        refusal is the one thing it lacks, whatever the topic is called."""
+        found = get_iac_plugin("kafka").emit_refusals(
+            _contract(_topic("{{ env.TOPIC_ENV }}.events"), _topic("a b", expose_id="other_stream"))
+        )
+
+        assert [e.kind for e in found] == ["kafka-topic-block-missing"] * 2
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            '${file("/etc/passwd")}',
+            "%{ for x in [1] }a%{ endfor }",
+            "{{ env.TOPIC_ENV }}.events",
+            "a b",
+        ],
+    )
+    def test_a_topic_with_no_block_never_reaches_the_module_whatever_it_is_called(
+        self, name: str
+    ) -> None:
+        """The name rules guard the module against a template in a topic name, and they run for an
+        expose that declares the block. One that does not never gets that far through this
+        plugin: every way to its module (``emit``, ``emit_offline``) refuses it first. (A subject
+        the confluent plugin names from a topic was never checked by these rules, and the module
+        escapes template syntax in every name.)"""
+        plugin = get_iac_plugin("kafka")
+        contract = _contract(_topic(name))
+
+        assert self._refused(contract).kind == "kafka-topic-block-missing"
+        with pytest.raises(UnsupportedBindingError) as offline:
+            plugin.emit_offline(contract)
+        assert offline.value.kind == "kafka-topic-block-missing"
+
     def test_labels_do_not_stand_in_for_the_block(self) -> None:
         topic = _topic()
         topic["labels"] = {"partitions": "3", "retention": "P7D"}
