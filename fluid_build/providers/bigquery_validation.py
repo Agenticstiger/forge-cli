@@ -123,6 +123,9 @@ class BigQueryValidationProvider(ValidationProvider):
     # The default precision and scale of a column that states none (the "Data types" page:
     # NUMERIC has 38 digits and a scale of 9, BIGNUMERIC 76 digits and a scale of 38).
     implicit_decimals = {"NUMERIC": (38, 9), "BIGNUMERIC": (76, 38)}
+    # ``get_resource_schema`` writes ``NUMERIC(12,2)`` and ``STRING(10)``; the type table lumps
+    # NUMERIC with FLOAT64 by name, as it did before the read carried the arguments.
+    states_arguments_in_type_text = True
 
     # Type mapping from BigQuery types to standard types
     TYPE_MAPPINGS = {
@@ -308,16 +311,6 @@ class BigQueryValidationProvider(ValidationProvider):
             issues=issues,
             schema=actual_schema,
         )
-
-    def normalize_reported_type(self, provider_type: str) -> str:
-        """Normalize a type the table reports, ``NUMERIC(12,2)`` or ``STRING(10)``, by its name.
-
-        ``get_resource_schema`` writes a column's precision, scale and length into the
-        type text for the comparison of declared arguments. The name alone is what this
-        provider's type table lumps (NUMERIC with FLOAT64), as it did before the read
-        carried them.
-        """
-        return self.normalize_type(provider_type.split("(", 1)[0].strip())
 
     def normalize_type(self, provider_type: str) -> str:
         """

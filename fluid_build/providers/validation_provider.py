@@ -95,12 +95,12 @@ class ValidationResult:
         return any(issue.severity == "warning" for issue in self.issues)
 
 
-class ValidationProvider(ABC):
-    """
-    Abstract base class for all validation providers.
+class TypeComparison:
+    """How a type a contract declares is compared with the type an engine reports.
 
-    Each cloud platform (GCP, Snowflake, AWS, Azure, etc.) should implement
-    this interface to enable contract validation for their specific platform.
+    A mixin of :class:`ValidationProvider`: a provider changes the comparison through the
+    class attributes and the hooks below, and :meth:`compare_schemas` asks it, column by
+    column. Provider-specific names stay in the provider's own :meth:`normalize_type`.
     """
 
     #: Whether this provider's schema read states a column's precision and scale when the
@@ -120,103 +120,25 @@ class ValidationProvider(ABC):
     #: is no note.
     implicit_decimals: Dict[str, Tuple[int, int]] = {}
 
-    def __init__(self, config: Dict[str, Any]):
-        """
-        Initialize the provider with configuration.
+    #: Whether the provider's schema read writes a column's arguments into its type text
+    #: (BigQuery's ``NUMERIC(12,2)``). The comparison by name then reads that text's bare name,
+    #: as it did before the read carried them.
+    states_arguments_in_type_text: bool = False
 
-        Args:
-            config: Provider-specific configuration (project_id, account, etc.)
-        """
-        self.config = config
-
-    @property
-    @abstractmethod
-    def provider_name(self) -> str:
-        """Return the name of this provider (e.g., 'gcp', 'snowflake')"""
-        pass
-
-    @abstractmethod
-    def validate_connection(self) -> bool:
-        """
-        Test connection to the provider.
-
-        Returns:
-            True if connection is successful, False otherwise
-        """
-        pass
-
-    @abstractmethod
-    def get_resource_schema(self, resource_spec: Dict[str, Any]) -> Optional[ResourceSchema]:
-        """
-        Retrieve the actual schema of a resource from the provider.
-
-        Args:
-            resource_spec: Resource specification from the contract
-
-        Returns:
-            ResourceSchema if resource exists, None if not found
-
-        Raises:
-            Exception: If there's an error accessing the provider
-        """
-        pass
-
-    @abstractmethod
-    def validate_resource(
-        self, contract_spec: Dict[str, Any], actual_schema: Optional[ResourceSchema]
-    ) -> ValidationResult:
-        """
-        Validate a resource against its contract specification.
-
-        Args:
-            contract_spec: Expected resource specification from contract
-            actual_schema: Actual schema retrieved from provider (or None if not found)
-
-        Returns:
-            ValidationResult containing all validation issues
-        """
-        pass
-
-    def normalize_type(self, provider_type: str) -> str:
-        """
-        Normalize provider-specific type to standard type.
-
-        Args:
-            provider_type: Provider-specific type name
-
-        Returns:
-            Normalized type name
-        """
-        # Common type aliases - override for provider-specific mappings
-        type_upper = provider_type.upper()
-
-        # Handle common aliases
-        aliases = {
-            "VARCHAR": "STRING",
-            "TEXT": "STRING",
-            "INT": "INTEGER",
-            "BIGINT": "INTEGER",
-            "SMALLINT": "INTEGER",
-            "BOOL": "BOOLEAN",
-            "DOUBLE": "FLOAT",
-        }
-
-        return aliases.get(type_upper, type_upper)
+    #: The types an engine reads a decimal as from a file that stores no types (DuckDB reads a
+    #: CSV or JSON decimal as DOUBLE, or BIGINT for whole numbers), by the provider's type name.
+    decimal_stand_ins: Tuple[str, ...] = ()
 
     def normalize_reported_type(self, provider_type: str) -> str:
-        """:meth:`normalize_type` for a type the engine reports.
-
-        A provider whose schema read writes a column's arguments into the type text
-        (BigQuery's ``NUMERIC(12,2)``) names the family of that text here, so a pair the
-        provider's type table lumps together still agrees.
-        """
+        """:meth:`normalize_type` for a type the engine reports."""
+        if self.states_arguments_in_type_text:
+            provider_type = provider_type.split("(", 1)[0].strip()
         return self.normalize_type(provider_type)
 
     def stands_in_for_decimal(self, provider_type: str) -> bool:
-        """Whether the type the engine read from a file that stores no types (a CSV, a JSON
-        file) is a number a declared decimal can be read as. ``False`` unless the provider
-        reads such files."""
-        return False
+        """Whether the type the engine read from a file that stores no types is a number a
+        declared decimal can be read as."""
+        return self.normalize_type(provider_type) in self.decimal_stand_ins
 
     def compare_field_types(
         self,
@@ -347,6 +269,98 @@ class ValidationProvider(ABC):
             actual=actual.type,
             suggestion=suggestion,
         )
+
+
+class ValidationProvider(TypeComparison, ABC):
+    """
+    Abstract base class for all validation providers.
+
+    Each cloud platform (GCP, Snowflake, AWS, Azure, etc.) should implement
+    this interface to enable contract validation for their specific platform.
+    """
+
+    def __init__(self, config: Dict[str, Any]):
+        """
+        Initialize the provider with configuration.
+
+        Args:
+            config: Provider-specific configuration (project_id, account, etc.)
+        """
+        self.config = config
+
+    @property
+    @abstractmethod
+    def provider_name(self) -> str:
+        """Return the name of this provider (e.g., 'gcp', 'snowflake')"""
+        pass
+
+    @abstractmethod
+    def validate_connection(self) -> bool:
+        """
+        Test connection to the provider.
+
+        Returns:
+            True if connection is successful, False otherwise
+        """
+        pass
+
+    @abstractmethod
+    def get_resource_schema(self, resource_spec: Dict[str, Any]) -> Optional[ResourceSchema]:
+        """
+        Retrieve the actual schema of a resource from the provider.
+
+        Args:
+            resource_spec: Resource specification from the contract
+
+        Returns:
+            ResourceSchema if resource exists, None if not found
+
+        Raises:
+            Exception: If there's an error accessing the provider
+        """
+        pass
+
+    @abstractmethod
+    def validate_resource(
+        self, contract_spec: Dict[str, Any], actual_schema: Optional[ResourceSchema]
+    ) -> ValidationResult:
+        """
+        Validate a resource against its contract specification.
+
+        Args:
+            contract_spec: Expected resource specification from contract
+            actual_schema: Actual schema retrieved from provider (or None if not found)
+
+        Returns:
+            ValidationResult containing all validation issues
+        """
+        pass
+
+    def normalize_type(self, provider_type: str) -> str:
+        """
+        Normalize provider-specific type to standard type.
+
+        Args:
+            provider_type: Provider-specific type name
+
+        Returns:
+            Normalized type name
+        """
+        # Common type aliases - override for provider-specific mappings
+        type_upper = provider_type.upper()
+
+        # Handle common aliases
+        aliases = {
+            "VARCHAR": "STRING",
+            "TEXT": "STRING",
+            "INT": "INTEGER",
+            "BIGINT": "INTEGER",
+            "SMALLINT": "INTEGER",
+            "BOOL": "BOOLEAN",
+            "DOUBLE": "FLOAT",
+        }
+
+        return aliases.get(type_upper, type_upper)
 
     def compare_schemas(
         self,

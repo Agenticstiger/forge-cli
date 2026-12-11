@@ -105,6 +105,8 @@ _INFERRED_FORMATS = {
 class LocalValidationProvider(ValidationProvider):
     """Validation provider for local files using DuckDB."""
 
+    decimal_stand_ins = ("DOUBLE", "BIGINT")
+
     TYPE_MAPPINGS: Dict[str, List[str]] = {
         "VARCHAR": ["VARCHAR", "STRING", "TEXT", "CHAR", "JSON", "JSONB"],
         "BIGINT": [
@@ -376,21 +378,13 @@ class LocalValidationProvider(ValidationProvider):
                 return standard
         return upper
 
-    def stands_in_for_decimal(self, provider_type: str) -> bool:
-        """DuckDB reads a decimal from a CSV or JSON file as DOUBLE, or BIGINT for whole numbers."""
-        return self.normalize_type(provider_type) in ("DOUBLE", "BIGINT")
-
     def _inferred_format(self, contract_spec: Dict[str, Any]) -> Optional[str]:
-        """``csv``, ``tsv`` or ``json`` when the expose's file stores no column types, else ``None``.
-
-        The file's own suffix decides, as :meth:`get_resource_schema` picks its reader by it,
-        so a schema served from the cache is judged the same way.
-        """
+        """``csv``, ``tsv`` or ``json`` when the expose's file stores no column types, by its
+        suffix as :meth:`get_resource_schema` picks its reader (a cached schema is judged the
+        same way); ``None`` for a typed file or a path this run cannot resolve."""
         try:
             path = self._resolve_path(contract_spec)
         except EnvTemplateError:
-            # A schema served from the cache is judged without reading the file, and the path
-            # may name a variable this run does not set: no kind is known, so types are typed.
             return None
         return _INFERRED_FORMATS.get(Path(path).suffix.lower()) if path else None
 
