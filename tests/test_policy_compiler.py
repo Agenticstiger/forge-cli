@@ -362,19 +362,17 @@ def _granted(bindings):
 
 class TestGrantScope:
     """A grant compiles onto the exposes its ``resources`` name, read by
-    ``providers/_access_grants.py`` as ``policy/lakekeeper.py`` reads them.
+    ``providers._access_grants.read_grant_scope``.
 
     Every grant used to compile onto every expose, so a grant scoped to one
     table reached ``bindings.json``, and so ``policy-apply``, on all of them.
     """
 
-    def test_a_scoped_grant_binds_only_the_expose_it_names(self):
-        bindings, warnings = compile_policy(_two_tables(_grant(resources=[_SCOPED_TO_A])))
-        assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
-        assert warnings == []
-
-    def test_a_scope_written_as_a_string_is_one_resource(self):
-        bindings, warnings = compile_policy(_two_tables(_grant(resources=_SCOPED_TO_A)))
+    @pytest.mark.parametrize(
+        "resources", [[_SCOPED_TO_A], _SCOPED_TO_A], ids=["list", "string-is-one-resource"]
+    )
+    def test_a_scoped_grant_binds_only_the_expose_it_names(self, resources):
+        bindings, warnings = compile_policy(_two_tables(_grant(resources=resources)))
         assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
         assert warnings == []
 
@@ -421,7 +419,7 @@ class TestGrantScope:
         assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
         assert [w for w in warnings if "group:unclear@example.com" in w]
 
-    def test_a_scope_naming_no_expose_of_the_contract_binds_nothing_and_says_so(self):
+    def test_an_exposeid_no_expose_has_binds_nothing_there_and_says_so(self):
         grant = _grant(resources=["$.exposes[?(@.exposeId=='c')]", _SCOPED_TO_A])
         bindings, warnings = compile_policy(_two_tables(grant))
         assert _granted(bindings) == [("group:x@example.com", "db.s.a")]

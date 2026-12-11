@@ -1,12 +1,9 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 from ._common import iter_exposes
-
-if TYPE_CHECKING:
-    from ..providers._access_grants import GrantScope
 
 SAFE_BQ_PERMS = {
     "readData": ["roles/bigquery.dataViewer"],
@@ -60,7 +57,7 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
     lives: Glue grants only for a Glue-cataloged table (see
     :func:`_compile_catalog_managed_iceberg` for every other catalog).
     Each grant compiles onto the exposes its ``resources`` name, and only
-    those (:func:`_grant_scope`).
+    those (:func:`_covered_exposes`).
 
     Returns:
         (bindings, warnings) where bindings is a list of IAM binding dicts
@@ -79,7 +76,6 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
         return lakekeeper_bindings, warnings + lakekeeper_warnings
 
     exposes = iter_exposes(contract)
-    expose_ids = {str(exp.get("exposeId")) for exp in exposes}
     for g in grants:
         principal = g.get("principal")
         if not principal:
@@ -87,13 +83,8 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
             continue
 
         permissions = g.get("permissions", ["read"])
-        scope = _grant_scope(g, principal, expose_ids, warnings)
-        if scope is None:
-            continue
 
-        for exp in exposes:
-            if not scope.covers(exp.get("exposeId")):
-                continue
+        for exp in _covered_exposes(g, principal, exposes, warnings):
             binding = exp.get("binding", {})
             platform = binding.get("platform", "")
             fmt = binding.get("format", "")
@@ -128,21 +119,24 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
     return bindings + lakekeeper_bindings, warnings + lakekeeper_warnings
 
 
-def _grant_scope(
-    grant: Mapping[str, Any], principal: Any, expose_ids: Set[str], warnings: List[str]
-) -> Optional["GrantScope"]:
-    """The exposes a grant's ``resources`` name, or ``None`` when it may be placed on none.
+def _covered_exposes(
+    grant: Mapping[str, Any],
+    principal: Any,
+    exposes: List[Dict[str, Any]],
+    warnings: List[str],
+) -> List[Dict[str, Any]]:
+    """The exposes a grant's ``resources`` name: the only ones it compiles onto.
 
     Read by :func:`~fluid_build.providers._access_grants.read_grant_scope`, in the
     shapes the Databricks emitter and ``policy/lakekeeper.py`` place: no ``resources``,
     ``$.exposes`` or ``$.exposes[*]`` is every expose, and
     ``$.exposes[?(@.exposeId=='<id>')]`` is that expose. Every grant used to compile
-    onto every expose, so a grant scoped to one table was bound on all of them, and
-    ``policy-apply`` applied it there.
+    onto every expose, so ``bindings.json`` listed a grant scoped to one table on all
+    of them.
 
-    A scope with any other resource could cover any expose, so the grant compiles to
-    nothing, with a warning that names the resource. An ``exposeId`` that no expose
-    has is a warning too: the grant would compile to nothing there, silently.
+    A scope with any other resource could cover any expose, so the grant covers none,
+    with a warning that names the resource. An ``exposeId`` that no expose has is a
+    warning too: the grant would compile to nothing there, silently.
     """
     # Imported where used, as the routing helpers below import theirs, so this module
     # stays cheap to import.
@@ -156,15 +150,15 @@ def _grant_scope(
             "no binding was compiled for it. Scope the grant to exposes by id, or drop "
             "resources to grant it on every expose."
         )
-        return None
-    unknown = sorted(scope.expose_ids - expose_ids)
+        return []
+    unknown = sorted(scope.expose_ids - {str(exp.get("exposeId")) for exp in exposes})
     if unknown:
         warnings.append(
             f"Grant to {principal} is scoped to exposeId {', '.join(repr(i) for i in unknown)}, "
             "which no expose of this contract has, so no binding was compiled there. "
             "Correct the exposeId in resources, or remove that resource."
         )
-    return scope
+    return [exp for exp in exposes if scope.covers(exp.get("exposeId"))]
 
 
 def _compile_lakekeeper(contract) -> Tuple[List[Dict[str, Any]], List[str]]:
