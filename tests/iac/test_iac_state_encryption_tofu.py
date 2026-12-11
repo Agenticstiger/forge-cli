@@ -36,7 +36,7 @@ from fluid_build.cli._apply_opentofu_engine import (
     _tofu_env,
     emit_module,
 )
-from fluid_build.iac import runner
+from fluid_build.iac import data_dir, runner
 from fluid_build.iac.credentials import TOFU_WRAPPER_ENV_NAMES
 from fluid_build.iac.encryption import MIN_TOFU_VERSION, parse_state_encryption
 
@@ -145,6 +145,8 @@ def test_the_canary_passphrase_reaches_no_file_plan_or_state(tmp_path: Path, can
     assert shown_plan is not None and pulled.ok
 
     assert _hits(workdir, canary) == []
+    # tofu's own data directory is outside the workdir now (``iac/data_dir.py``).
+    assert _hits(data_dir.data_dir_for(workdir, env), canary) == []
     assert canary not in json.dumps(shown_plan)
     assert canary not in pulled.stdout
     # Not vacuous: the state and the plan were written, and both are encrypted.
@@ -226,6 +228,7 @@ def test_fluid_diff_reads_encrypted_state_only_with_its_key(tmp_path: Path, cana
     keyed = _plan_and_classify(_BuiltinOnlyPlugin(), _CONTRACT, _target(workdir, SPEC), _LOG)
     assert keyed.status != state_drift.ERROR, keyed.detail
     assert _hits(workdir, canary) == []
+    assert _hits(data_dir.data_dir_for(workdir, os.environ), canary) == []
 
 
 #: What tofu says when it cannot decode a key provider block (measured on 1.13.1

@@ -55,19 +55,20 @@ _OFF = ("off", "0", "false", "no")
 
 def default_directory(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """``$XDG_CACHE_HOME/fluid/jax``, else ``~/.cache/fluid/jax``; ``None`` without a home."""
-    env = os.environ if environ is None else environ
-    base = env.get("XDG_CACHE_HOME")
-    if not base or not os.path.isabs(base):
-        home = os.path.expanduser("~")
-        if not home or home == "~" or not os.path.isabs(home):
-            return None
-        base = os.path.join(home, ".cache")
-    return os.path.join(base, "fluid", "jax")
+    from fluid_build.paths import xdg_cache_home
+
+    root = xdg_cache_home(environ)
+    return None if root is None else os.path.join(str(root), "fluid", "jax")
+
+
+def _can_check_privacy() -> bool:
+    """Whether this platform has the user ids and modes the private-directory checks read."""
+    return os.name == "posix"
 
 
 def _refusal(path: str) -> Optional[str]:
     """Why ``path`` cannot hold a trusted cache, or ``None`` after creating and checking it."""
-    if os.name != "posix":
+    if not _can_check_privacy():
         return "this platform cannot check that a directory is private to the user"
     if os.getuid() == 0:  # before any directory is made: sudo must not leave root-owned ones
         return "a run as root would trust a directory under a user's home"

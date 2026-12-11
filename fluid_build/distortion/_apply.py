@@ -1588,11 +1588,16 @@ _FLOAT_WIDTH = {
 }
 
 
+#: The most mantissa bits of ``FLOAT(p)`` that the engine stores as a 32-bit float.
+_FLOAT_SINGLE_PRECISION = 24
+
+
 def _declared_type(fc: Any, member: Member) -> Optional[Tuple[str, Optional[int], Optional[str]]]:
     """The declared type of a column as ``(type class, scale, float width)``: what decides how
     a scaled value rounds, so DECIMAL(10, 2) and DECIMAL(12,2) are one type, DECIMAL(12,4) is
-    another, and FLOAT and DOUBLE are two (the width is ``None`` for a type that is no float)."""
-    from fluid_build.util.column_type import split_type_params
+    another, and FLOAT and DOUBLE are two. ``FLOAT(p)`` is 32 bits up to p = 24 and 64 above, so
+    FLOAT(53) and DOUBLE are one type (the width is ``None`` for a type that is no float)."""
+    from fluid_build.util.column_type import param_number, split_type_params
 
     expose = fc.exposes.get(member.expose)
     entry = expose.columns.get(member.column) if expose is not None else None
@@ -1602,8 +1607,13 @@ def _declared_type(fc: Any, member: Member) -> Optional[Tuple[str, Optional[int]
         return None
     width = None
     if parsed.is_float:
-        base, _ = split_type_params(" ".join(declared.strip().lower().split()))
+        base, params = split_type_params(" ".join(declared.strip().lower().split()))
         width = _FLOAT_WIDTH.get(base, base)
+        if base == "float" and params is not None and params.strip().isdecimal():
+            # FLOAT(p) is 32 bits up to p = 24 and 64 above, as the SQL standard and DuckDB read it.
+            width = (
+                "float64" if param_number(params.strip()) > _FLOAT_SINGLE_PRECISION else "float32"
+            )
     return parsed.type.kind, parsed.type.scale, width
 
 

@@ -46,7 +46,7 @@ def _normalize(uri: str) -> str:
     p = urlparse(uri)
     if p.scheme == "file":
         return p.path
-    # s3:// gs:// https:// pass through to DuckDB which loads httpfs / aws
+    # s3:// gs:// https:// pass through to DuckDB, which reads them with httpfs
     return uri
 
 
@@ -111,6 +111,10 @@ def _columns_for(path: str, fmt: str) -> List[DiscoveredColumn]:
     # The one location being discovered. A URL needs its filesystem extension
     # loaded before the sandbox locks (autoloading is off from then on).
     remote = is_remote_location(path)
+    if remote:
+        from fluid_build.providers._object_store_policy import refuse_s3_glob
+
+        refuse_s3_glob(path)
     extensions: List[str] = []
     if remote:
         extensions = ["azure"] if path.lower().startswith(("azure://", "az://")) else ["httpfs"]

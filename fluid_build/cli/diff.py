@@ -21,7 +21,7 @@ from .._errors import FluidUserError
 from ..observability.secret_redactor import redact_secret_text
 from ..observability.tracing import traced_span as _traced_span
 from ..observability.tracing import traced_stage as _traced_stage
-from ..util.masked_values import mask_stored
+from ..util.masked_values import mask_emitted
 from ._common import (
     CLIError,
     build_provider,
@@ -324,7 +324,7 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
             has_drift = any(result["has_drift"] for result in results)
             write_json(
                 args.out,
-                mask_stored(
+                mask_emitted(
                     {
                         "contract": args.contract,
                         "drift_source": flavour.source,
@@ -471,7 +471,7 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
             drift_report["streaming"] = managed_half["block"]
             drift_report["summary"]["has_drift"] = has_drift or bool(managed_half["has_drift"])
         # Write report. It stays on disk and names the contract's resources.
-        write_json(args.out, mask_stored(drift_report))
+        write_json(args.out, mask_emitted(drift_report))
 
         if live_report is not None:
             return _finish_live(live_report, args, logger, state_report)
@@ -921,6 +921,13 @@ def _extract_resource_ids(actions: List[Dict[str, Any]]) -> Set[str]:
         op = action.get("op", "unknown")
         resource_type = action.get("resource_type", action.get("type", ""))
         resource_id = action.get("resource_id", action.get("id", action.get("name", "")))
+        # A copy of an input table has its own action id; it is still the expose in the report.
+        payload = action.get("payload")
+        resource_id = (
+            action.get("expose_id")
+            or (payload.get("expose_id") if isinstance(payload, dict) else None)
+            or resource_id
+        )
 
         if resource_id:
             resources.add(f"{resource_type}:{resource_id}")
@@ -1095,7 +1102,7 @@ def _safe_report(report: ChangelogReport) -> ChangelogReport:
             dataclasses.replace(
                 change,
                 **{
-                    field: _jsonable(redact_value(getattr(change, field)))
+                    field: _jsonable(redact_value(getattr(change, field), short_values=False))
                     for field in ("path", "description", "before", "after")
                 },
             )
@@ -1113,7 +1120,8 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, Mapping):
         # A key is contract text too: a free-form ``labels`` key can hold a credential.
         return {
-            _jsonable(redact_secret_text(str(key))): _jsonable(item) for key, item in value.items()
+            _jsonable(redact_secret_text(str(key), short_values=False)): _jsonable(item)
+            for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]

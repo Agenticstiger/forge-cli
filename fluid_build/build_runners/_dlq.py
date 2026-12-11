@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 # ``from fluid_build.build_runners._dlq import DLQOverflowError`` imports
 # (e.g., in meltano/runner.py) keep working unchanged.
 from fluid_build._errors import DLQOverflowError  # noqa: E402,F401
+from fluid_build.util.location_scheme import has_scheme
 
 from ._acquisition_common import utc_now_iso
 
@@ -65,7 +66,7 @@ class DLQWriter:
         self.config = config
         self.run_id = run_id
         loc = config.location
-        if loc is None or loc.startswith(("s3://", "gs://", "azure://")):
+        if loc is None or has_scheme(loc, "s3", "gs", "azure"):
             # Cloud sinks are deferred — fall back to local file under .fluid/dlq.
             base = default_root / "dlq"
         else:

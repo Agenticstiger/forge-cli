@@ -1517,3 +1517,79 @@ def test_a_name_that_only_starts_like_a_refused_function_is_not_refused():
 
     assert not names_refused_postgres_function("WITH lo_x(a) AS (SELECT 1) SELECT a FROM lo_x")
     assert names_refused_postgres_function("SELECT lo_get(16384)")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT value FROM duckdb_settings() WHERE name = 'http_proxy'",
+        'SELECT * FROM "duckdb_settings"()',
+        "SELECT * FROM (SHOW http_proxy)",
+        "SELECT 1 FROM (SELECT 1) AS a WHERE EXISTS (SHOW threads)",
+    ],
+)
+def test_query_sql_refuses_what_reads_the_settings_of_the_connection(sql):
+    with pytest.raises(QueryValidationError, match="settings of the connection"):
+        compile_free_form_sql(
+            sql=sql, table_reference="public.customers", limit=10, dialect="duckdb"
+        )
+
+
+def test_the_driver_guard_refuses_what_reads_the_settings_of_the_connection():
+    from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
+
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers("SELECT value FROM duckdb_settings()")
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers("SELECT setting FROM pg_settings")
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers("SELECT * FROM (SHOW http_proxy)")
+
+
+def _expose_with_a_column_named_show():
+    return make_expose(
+        columns=[
+            {"name": "customer_id", "type": "STRING"},
+            {"name": "show", "type": "STRING"},
+            {"name": "secret_note", "type": "STRING"},
+        ],
+        column_restrictions=[
+            {"principal": "*", "columns": ["secret_note"], "access": "deny"},
+        ],
+        semantics={
+            "name": "customer_profiles",
+            "measures": [
+                {"name": "customer_count", "agg": "count_distinct", "expr": "customer_id"}
+            ],
+            "dimensions": [{"name": "customer", "type": "categorical", "expr": "customer_id"}],
+            "metrics": [{"name": "customers", "type": "simple", "measure": "customer_count"}],
+        },
+    )
+
+
+def _governed_sql(dialect):
+    return compile_semantic_query(
+        expose=_expose_with_a_column_named_show(),
+        metric="customers",
+        dimensions=["customer"],
+        limit=5,
+        table_reference="customer_profiles",
+        dialect=dialect,
+        restricted_columns=("secret_note",),
+    ).sql
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "bigquery", "snowflake", "athena"])
+def test_a_governed_query_over_a_column_named_show_passes_the_driver_guard(dialect):
+    from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
+
+    sql = _governed_sql(dialect)
+    assert "show" in sql
+    guard_against_injection_markers(sql, dialect=dialect)
+
+
+def test_the_duckdb_driver_guard_refuses_the_word_in_a_projection_and_a_show_query():
+    from fluid_build.output_ports.mcp.drivers.base import guard_against_injection_markers
+
+    with pytest.raises(ValueError, match="settings of the connection"):
+        guard_against_injection_markers(_governed_sql("duckdb"), dialect="duckdb")

@@ -36,6 +36,14 @@ from .base import PASSTHROUGH_KEY, ExportCtx, ImportCtx, metadata_passthrough
 
 FLUID_EXTRAS_PROPERTY = "fluidExtras"
 
+#: The key inside the extras value that names the ODCS ``version`` the exporter wrote because the
+#: contract stated none. The import drops a root version that equals it.
+DEFAULTED_VERSION_KEY = "defaultedVersion"
+#: The ``version`` the metadata mapper writes when there is nothing to write (ODCS requires one).
+FALLBACK_ODCS_VERSION = "1.0.0"
+#: Where ``_restore`` hands it to ``normalize.to_document`` on the intermediate document.
+IMPORT_DEFAULTED_VERSION_KEY = "_defaulted_version"
+
 # Root keys the ODCS document reproduces on its own. ``fluidVersion`` and
 # ``kind`` are absent: ODCS has no field for either (its own ``kind`` is always
 # "DataContract"), so both only survive by riding along.
@@ -126,6 +134,11 @@ def to_odcs(ctx: ExportCtx) -> None:
         # reproduces is omitted, anything it does not is preserved.
         baseline = _reimport({k: v for k, v in ctx.odcs.items() if k != "customProperties"}, ctx)
         extras = _collect(ctx.fluid, baseline)
+        fallback = _written_fallback_version(ctx)
+        if fallback:
+            # ODCS requires a version and the contract stated none: say the one written is
+            # not the contract's own, so the import does not give the contract a root version.
+            extras[DEFAULTED_VERSION_KEY] = fallback
     if extras:
         version = ctx.options.get("odcs_version") or DEFAULT_VERSION
         others.append(
@@ -144,6 +157,29 @@ def to_odcs(ctx: ExportCtx) -> None:
         ctx.odcs["customProperties"] = others
     else:
         ctx.odcs.pop("customProperties", None)
+
+
+def _written_fallback_version(ctx: ExportCtx) -> str:
+    """The ODCS ``version`` the exporter wrote for a contract that states none, else ``""``."""
+    from fluid_build.util.contract import get_contract_version
+
+    from .normalize import root_declares
+
+    if get_contract_version(ctx.fluid):
+        return ""
+    # Only a document whose schema has a root ``version`` can gain one on import.
+    # (A version this build does not bundle has no schema to ask, and none is looked up.)
+    from fluid_build.schema_manager import FluidSchemaManager
+
+    declared = ctx.fluid.get("fluidVersion")
+    if declared not in FluidSchemaManager.BUNDLED_VERSIONS or not root_declares(
+        declared, "version"
+    ):
+        return ""
+    # The marker names the fallback value. A port that states the same "1.0.0" is
+    # indistinguishable here, and harmless: the import keeps the port's own version.
+    written = ctx.odcs.get("version")
+    return written if written == FALLBACK_ODCS_VERSION else ""
 
 
 def _reimport(odcs: Mapping[str, Any], ctx: ExportCtx) -> Mapping[str, Any]:
@@ -269,6 +305,10 @@ def to_fluid(ctx: ImportCtx) -> None:
 
 
 def _restore(ctx: ImportCtx, extras: Mapping[str, Any]) -> None:
+    defaulted = extras.get(DEFAULTED_VERSION_KEY)
+    if isinstance(defaulted, str) and defaulted:
+        # Private to the import: ``to_document`` reads it and it never reaches the document.
+        ctx.fluid[IMPORT_DEFAULTED_VERSION_KEY] = defaulted
     root = extras.get("root")
     if isinstance(root, Mapping):
         for key, value in root.items():

@@ -18,6 +18,7 @@ Provides severity-based drift assessment with clear remediation guidance.
 import argparse
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -33,7 +34,7 @@ from fluid_build.providers.snowflake.util.typefamily import (
     normalize_snowflake_field_name,
     normalize_snowflake_type,
 )
-from fluid_build.util.masked_values import mask_stored
+from fluid_build.util.masked_values import mask_emitted
 
 from ._common import CLIError, load_contract_with_overlay
 
@@ -146,7 +147,17 @@ Use Cases:
   - Production monitoring: Detect configuration drift  
   - Contract compliance: Validate schema enforcement
   - Pre-deployment checks: Verify before apply
+
         """,
+        epilog="""Object stores:
+  An s3:// location is opened with YOUR credentials, and the contract names the bucket:
+  verify prints the row count, column names and masked-column shapes of that object.
+  Set FLUID_OBJECT_STORE_ALLOWLIST (for example s3://garden-lake,s3://orchard) in the
+  environment to refuse any other bucket before a request is made. Unset, the
+  contract chooses the bucket. The same setting covers the DuckDB landing and the
+  embedded-SQL build of fluid apply; Spark, dbt, Kafka Connect, the local Iceberg
+  publish, the Athena verify route and OpenTofu cloud applies do not read it.
+""",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
@@ -186,8 +197,12 @@ Use Cases:
             "built yet) and no build's post-apply probe read a run record. A run "
             "that verified anything only reports its skips. --warn-only "
             "downgrades the nothing-verified failure. Also fails when a scale, shift or "
-            "permute rule cannot be checked from the data; --warn-only downgrades that "
-            "too, and VERIFY_STRICT=false does in a generated pipeline."
+            "permute rule cannot be checked from the data, unless the run record of the "
+            "landing says the rule was applied to this very file. The record counts only if "
+            "this machine's own apply wrote it (a record from another machine or an older "
+            "release is not used) and it holds the file's SHA-256 and size (a replaced file "
+            "or a copy fails); --warn-only downgrades that too, and VERIFY_STRICT=false does "
+            "in a generated pipeline."
         ),
     )
 
@@ -200,8 +215,9 @@ Use Cases:
             "--strict downgrades. Use for a CI gate that must not let a "
             "required→nullable change through. Like --strict, also fails a run "
             "that verified nothing, and a run with a scale, shift or permute rule "
-            "that cannot be checked from the data (--warn-only, or VERIFY_STRICT=false "
-            "in a generated pipeline, downgrades both)."
+            "that cannot be checked from the data and has no matching run record of the "
+            "landing (--warn-only, or VERIFY_STRICT=false in a generated pipeline, "
+            "downgrades both)."
         ),
     )
     p.add_argument(
@@ -1039,16 +1055,28 @@ def _connect_object(uri: str, region: Any) -> Any:
     The extensions and the credential secret (the ambient AWS chain, and an
     ``AWS_ENDPOINT_URL[_S3]`` override for an S3-compatible store) come from
     :func:`fluid_build.build_runners.duckdb.runner.attach_object_store`, the helper the
-    landing uses, scoped to the object's bucket.
+    landing uses, scoped to the prefix the object sits in.
     """
     from fluid_build.build_runners.duckdb.runner import attach_object_store
     from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+    from fluid_build.providers._object_store_policy import check_object_store_location
+    from fluid_build.util.location_scheme import lower_scheme
 
+    # DuckDB matches the scheme in lower case only: ``S3://`` is a file pattern to it.
+    uri = lower_scheme(uri)
+    # The contract names the bucket and the operator's credentials open it: refuse one the
+    # operator's allow list does not hold before a connection, an extension or a secret exists.
+    check_object_store_location(uri)
+    allow = DuckDBAllowlist.none().with_locations(uri)
+    # The credential covers the object's own prefix, not the whole bucket: what the sandbox
+    # grants is the directory the object (or the glob) sits in. A DuckDB secret's SCOPE is a path
+    # prefix (duckdb.org, configuration/secrets_manager).
     bucket = uri.split("://", 1)[1].split("/", 1)[0]
+    scope = allow.remote_prefixes[0].rstrip("/") if allow.remote_prefixes else f"s3://{bucket}"
     return secure_duckdb_connect(
-        allow=DuckDBAllowlist.none().with_locations(uri),
+        allow=allow,
         before_lock=lambda con: attach_object_store(
-            con, uri, region=str(region) if region else None, scope=f"s3://{bucket}"
+            con, uri, region=str(region) if region else None, scope=scope
         ),
     )
 
@@ -1142,6 +1170,7 @@ def _verify_local_file(
     expose_config: Dict[str, Any],
     format_type: str,
     anchor_dir: Optional[Path] = None,
+    product_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Verify a local CSV or Parquet output file using DuckDB.
 
@@ -1165,25 +1194,9 @@ def _verify_local_file(
     contract. That is what lets ``--strict`` fail on the one-column
     placeholder an ``amend`` apply lands, which it used to downgrade.
     """
-    from fluid_build.util.binding_paths import (
-        asks_local_provider_for_iceberg,
-        local_provider_landing,
-        resolve_binding_path,
-    )
-
-    # Resolve the file path from binding.location.path or location.path.
     binding = expose_config.get("binding") or {}
     loc = binding.get("location") or expose_config.get("location") or {}
-    file_path_str = loc.get("path") or expose_config.get("path") or ""
-    # A local Iceberg expose: what can be read here is the Parquet file its publish sent.
-    iceberg = asks_local_provider_for_iceberg(binding)
-    if iceberg and not file_path_str:
-        from fluid_build.providers.local.iceberg_publish import landing_file
-
-        file_path_str = landing_file(expose_config)
-    file_path_str = resolve_binding_path(file_path_str, anchor_dir)
-    if iceberg and file_path_str:
-        file_path_str = local_provider_landing(file_path_str, binding.get("format"))[0]
+    file_path_str, iceberg = _declared_output_path(expose_config, anchor_dir)
 
     if not file_path_str:
         return {
@@ -1240,6 +1253,14 @@ def _verify_local_file(
     dimensions: Dict[str, Any] = {
         "schema_structure": _local_structure_dimension(expose_config, actual_columns)
     }
+    if not remote:
+        masking = _masking_with_run_record(
+            masking,
+            product_id,
+            str(expose_config.get("exposeId") or expose_name),
+            file_path,
+            anchor_dir,
+        )
     if masking is not None:
         dimensions["masking"] = masking
 
@@ -1269,6 +1290,88 @@ def _verify_local_file(
         "dimensions": dimensions,
         "severity": _local_file_severity(dimensions["schema_structure"], masking),
     }
+
+
+def _declared_output_path(
+    expose_config: Dict[str, Any], anchor_dir: Optional[Path]
+) -> Tuple[Any, bool]:
+    """``(path, is_local_iceberg)``: the file a local expose's binding names, anchored at the
+    contract's directory; for a local Iceberg expose, the Parquet file its publish sent."""
+    from fluid_build.util.binding_paths import (
+        asks_local_provider_for_iceberg,
+        local_provider_landing,
+        resolve_binding_path,
+    )
+
+    binding = expose_config.get("binding") or {}
+    loc = binding.get("location") or expose_config.get("location") or {}
+    path = loc.get("path") or expose_config.get("path") or ""
+    iceberg = asks_local_provider_for_iceberg(binding)
+    if iceberg and not path:
+        from fluid_build.providers.local.iceberg_publish import landing_file
+
+        path = landing_file(expose_config)
+    path = resolve_binding_path(path, anchor_dir)
+    if iceberg and path:
+        path = local_provider_landing(path, binding.get("format"))[0]
+    return path, bool(iceberg)
+
+
+def _masking_with_run_record(
+    masking: Optional[Dict[str, Any]],
+    product_id: Optional[str],
+    expose_id: str,
+    file_path: Path,
+    anchor_dir: Optional[Path],
+) -> Optional[Dict[str, Any]]:
+    """The masking dimension of a local file with each scale, shift or permute that the run record
+    of the landing vouches for marked as applied: they leave nothing to see in the data, so the
+    record counts when it holds this file's digest (``_verify_masking.apply_run_record``)."""
+    if masking is None:
+        return None
+    from fluid_build.cli._verify_masking import LandedFile, apply_run_record
+
+    workdir = anchor_dir if anchor_dir is not None else Path.cwd()
+    untrusted: List[Tuple[str, bool]] = []
+    applied = apply_run_record(
+        masking, LandedFile(product_id, expose_id, file_path, workdir), untrusted
+    )
+    if untrusted:
+        _note_untrusted_run_record(untrusted)
+    return applied
+
+
+#: Whether this run has said that a run record was found and not used (once per run).
+_UNTRUSTED_RECORD_NOTED = False
+
+
+def _note_untrusted_run_record(found: List[Tuple[str, bool]]) -> None:
+    """Say once per verify run that a run record was found and is not used as evidence.
+
+    ``found`` is ``(file name, carries a check)`` of each such record. One that carries no check
+    (an older release's, or one written where no key could be kept) is said to carry none; one
+    whose check does not hold is said to be one this machine did not write. Only a file name is
+    named, and only when it is a plain one: it comes from a folder the operator may not have
+    made, so no path, no digest and nothing else of the record.
+    """
+    global _UNTRUSTED_RECORD_NOTED
+    if _UNTRUSTED_RECORD_NOTED:
+        return
+    _UNTRUSTED_RECORD_NOTED = True
+    checked = [name for name, has_check in found if has_check]
+    name = (checked or [n for n, _ in found])[0]
+    shown = f" ({name})" if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name) else ""
+    if checked:
+        warning(
+            f"A run record{shown} was found that this machine did not write; it is not used as "
+            "evidence that a masking rule was applied."
+        )
+    else:
+        warning(
+            f"A run record{shown} was found that carries no check from this machine; it is not "
+            "used as evidence that a masking rule was applied. Apply again on this machine to "
+            "write one."
+        )
 
 
 def _declaration_roots(anchor_dir: Optional[Path]) -> List[Any]:
@@ -1513,6 +1616,7 @@ def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[s
         f"{expose_name}.{entry.get('column')} ({entry.get('strategy')})"
         for entry in masking.get("columns") or []
         if isinstance(entry, dict)
+        and not entry.get("evidence")
         and (
             entry.get("status") == "info"
             or (entry.get("strategy") == "permute" and entry.get("status") == "pass")
@@ -2024,6 +2128,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     # A contract with managed Flink builds beside other work is verified in two halves; the
     # managed half's result is kept here and the run ends with the worse of the two.
     managed_half: Dict[str, Any] = {}
+    global _UNTRUSTED_RECORD_NOTED
+    _UNTRUSTED_RECORD_NOTED = False
     rc = _run(args, logger, managed_half)
     return max(rc, int(managed_half.get("rc", 0)))
 
@@ -2464,6 +2570,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 expose_config=expose_config,
                 format_type=format_type,
                 anchor_dir=anchor_dir,
+                product_id=str(contract.get("id") or "") or None,
             )
         else:
             # NOT an ``error``: nothing failed, forge simply ships no verifier
@@ -2868,7 +2975,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
         output_path = Path(args.out)
         with open(output_path, "w", encoding="utf-8") as f:
             # The report quotes the contract's paths and ids: written as a stored record is.
-            json.dump(mask_stored(report), f, indent=2)
+            json.dump(mask_emitted(report), f, indent=2)
 
         cprint(f"\n📄 Report saved: {output_path}")
 

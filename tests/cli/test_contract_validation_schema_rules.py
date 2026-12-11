@@ -276,7 +276,9 @@ def test_provider_exception_becomes_issue_not_crash(tmp_path):
 
     v = make_validator(Boom(live=live(("a", "string"), ("b", "int"))), tmp_path)
     v._validate_single_expose(expose([{"id": "c1", "type": "completeness", "selector": "a"}]), 0)
-    assert any("warehouse down" in i.message for i in v.report.issues)
+    messages = " ".join(i.message for i in v.report.issues)
+    assert "RuntimeError" in messages
+    assert "warehouse down" not in messages  # the engine's own text is never printed
 
 
 @pytest.mark.parametrize("value", ["Schema", " schema "])

@@ -85,6 +85,7 @@ from ..providers._iceberg_catalog import (
     is_glue_cataloged,
     is_iceberg_format,
 )
+from . import data_dir
 from .naming import safe_ident
 from .provider_match import is_cloud
 
@@ -458,8 +459,8 @@ def detect_catalog_moves(
 
 def _state_rm_commands(addresses: Sequence[str], *, workdir: Optional[str]) -> Tuple[str, ...]:
     """Copy-pasteable ``tofu state rm`` commands, as ``transition.state_rm_commands``."""
-    chdir = f" -chdir={shlex.quote(workdir)}" if workdir else ""
-    return tuple(f"tofu{chdir} state rm {shlex.quote(a)}" for a in addresses)
+    tofu = data_dir.hand_command(workdir) if workdir else "tofu"
+    return tuple(f"{tofu} state rm {shlex.quote(a)}" for a in addresses)
 
 
 def guard_catalog_moves(

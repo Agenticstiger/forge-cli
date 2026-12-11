@@ -72,6 +72,11 @@ def render(text: str, columns: Dict[str, str], dialect: str, site: str = fs.VALU
     )
 
 
+def cast_tail(dialect: str, scale: int) -> str:
+    """What follows the operand in an exact cast to ``scale``, e.g. ``AS DECIMAL(38, 2))``."""
+    return fs.exact_number_cast(dialect, "@", scale).split("@", 1)[1]
+
+
 def parses(sql: str, dialect: str) -> None:
     # sqlglot's parser recurses once per nesting level (several frames each), and the vectors
     # nest 64 deep: give it room instead of reading its RecursionError as our bug.
@@ -433,7 +438,6 @@ def test_string_literal_with_a_quote_and_a_backslash_per_dialect() -> None:
 
 def test_exact_number_type_per_dialect() -> None:
     assert fs.exact_number_type("snowflake", 4) == "NUMBER(38, 4)"
-    assert fs.exact_number_type("bigquery", 4) == "BIGNUMERIC(38, 4)"
     assert fs.exact_number_type("postgres", 4) == "NUMERIC(38, 4)"
     for dialect in ("duckdb", "databricks", "athena"):
         assert fs.exact_number_type(dialect, 4) == "DECIMAL(38, 4)"
@@ -445,11 +449,112 @@ def test_exact_number_type_per_dialect() -> None:
     assert fs.exact_number_type("duckdb", -1) == "DECIMAL(38, 0)"
 
 
+def test_bigquery_exact_type_takes_no_parameter() -> None:
+    # BigQuery refuses a parameterized type in a CAST, so the scale is not written there.
+    for scale in (0, 2, 4, 38):
+        assert fs.exact_number_type("bigquery", scale) == "BIGNUMERIC"
+    assert fs.exact_number_type("bigquery", None) == "FLOAT64"
+    assert fs.exact_number_type("snowflake", 2) == "NUMBER(38, 2)"
+    assert fs.exact_number_type("postgres", 0) == "NUMERIC(38, 0)"
+    assert fs.exact_number_type("duckdb", 38) == "DECIMAL(38, 38)"
+
+
+def test_exact_number_cast_per_dialect() -> None:
+    """Every engine but BigQuery rounds a double to the scale in a CAST; a bare BIGNUMERIC cast
+    keeps the binary expansion (0.29 is 0.28999999999999998...), so BigQuery rounds first. Its
+    ROUND rounds half away from zero, an engine property like its other functions, and DuckDB's
+    cast to DECIMAL rounds half away from zero too, so the two agree on an exact tie; a double
+    just off a tie, such as 2.675, casts to 2.68 on DuckDB and rounds to 2.67 here."""
+    assert fs.exact_number_cast("bigquery", "x", 2) == "ROUND(CAST(x AS BIGNUMERIC), 2)"
+    assert fs.exact_number_cast("bigquery", "x", 0) == "ROUND(CAST(x AS BIGNUMERIC), 0)"
+    assert fs.exact_number_cast("bigquery", "x", 99) == "ROUND(CAST(x AS BIGNUMERIC), 38)"
+    assert fs.exact_number_cast("bigquery", "x", None) == "CAST(x AS FLOAT64)"
+    assert fs.exact_number_cast("duckdb", "x", 2) == "CAST(x AS DECIMAL(38, 2))"
+    assert fs.exact_number_cast("snowflake", "x", 2) == "CAST(x AS NUMBER(38, 2))"
+    assert fs.exact_number_cast("postgres", "x", 2) == "CAST(x AS NUMERIC(38, 2))"
+    assert fs.exact_number_cast("databricks", "x", 2) == "CAST(x AS DECIMAL(38, 2))"
+    assert fs.exact_number_cast("athena", "x", 2) == "CAST(x AS DECIMAL(38, 2))"
+    for dialect in ("duckdb", "snowflake", "postgres", "databricks", "athena"):
+        assert (
+            fs.exact_number_cast(dialect, "x", 4)
+            == f"CAST(x AS {fs.exact_number_type(dialect, 4)})"
+        )
+        assert fs.exact_number_cast(dialect, "x", None) == (
+            f"CAST(x AS {fs.exact_number_type(dialect, None)})"
+        )
+
+
+_FLOAT_COLUMNS = {"f": "double", "x": "decimal(12,4)", "y": "decimal(12,2)"}
+
+#: The renderings of the other five engines, as they were before BigQuery's cast was rounded.
+_OTHER_ENGINES_PINS = {
+    ("ROUND(f, 2) = 0.33", fs.PREDICATE): {
+        "duckdb": 'COALESCE((CAST(ROUND("t"."f", 2) AS DECIMAL(38, 2)) = CAST(0.33 AS DECIMAL(38, 2))), FALSE)',
+        "snowflake": 'COALESCE((CAST(ROUND("t"."f", 2) AS NUMBER(38, 2)) = CAST(0.33 AS NUMBER(38, 2))), FALSE)',
+        "databricks": "COALESCE((CAST(ROUND(`t`.`f`, 2) AS DECIMAL(38, 2)) = CAST(0.33 AS DECIMAL(38, 2))), FALSE)",
+        "postgres": 'COALESCE((CAST(ROUND(CAST("t"."f" AS NUMERIC), 2) AS NUMERIC(38, 2)) = CAST(0.33 AS NUMERIC(38, 2))), FALSE)',
+        "athena": 'COALESCE((CAST(ROUND("t"."f", 2) AS DECIMAL(38, 2)) = CAST(0.33 AS DECIMAL(38, 2))), FALSE)',
+    },
+    ("ROUND(f, 2) < 0.29", fs.PREDICATE): {
+        "duckdb": 'COALESCE((CAST(ROUND("t"."f", 2) AS DECIMAL(38, 2)) < CAST(0.29 AS DECIMAL(38, 2))), FALSE)',
+        "snowflake": 'COALESCE((CAST(ROUND("t"."f", 2) AS NUMBER(38, 2)) < CAST(0.29 AS NUMBER(38, 2))), FALSE)',
+        "databricks": "COALESCE((CAST(ROUND(`t`.`f`, 2) AS DECIMAL(38, 2)) < CAST(0.29 AS DECIMAL(38, 2))), FALSE)",
+        "postgres": 'COALESCE((CAST(ROUND(CAST("t"."f" AS NUMERIC), 2) AS NUMERIC(38, 2)) < CAST(0.29 AS NUMERIC(38, 2))), FALSE)',
+        "athena": 'COALESCE((CAST(ROUND("t"."f", 2) AS DECIMAL(38, 2)) < CAST(0.29 AS DECIMAL(38, 2))), FALSE)',
+    },
+    ("x / y > 1", fs.PREDICATE): {
+        "duckdb": 'COALESCE((CAST((CAST("t"."x" AS DECIMAL(38, 4)) / NULLIF("t"."y", 0)) AS DOUBLE) > CAST(1 AS DOUBLE)), FALSE)',
+        "snowflake": 'COALESCE((CAST((CAST("t"."x" AS NUMBER(38, 4)) / NULLIF("t"."y", 0)) AS DOUBLE) > CAST(1 AS DOUBLE)), FALSE)',
+        "databricks": "COALESCE((CAST((CAST(`t`.`x` AS DECIMAL(38, 4)) / NULLIF(`t`.`y`, 0)) AS DOUBLE) > CAST(1 AS DOUBLE)), FALSE)",
+        "postgres": 'COALESCE((CAST((CAST("t"."x" AS NUMERIC(38, 4)) / NULLIF("t"."y", 0)) AS NUMERIC) > CAST(1 AS NUMERIC)), FALSE)',
+        "athena": 'COALESCE((CAST((CAST("t"."x" AS DECIMAL(38, 18)) / NULLIF("t"."y", 0)) AS DOUBLE) > CAST(1 AS DOUBLE)), FALSE)',
+    },
+    ("COALESCE(y, x)", fs.VALUE): {
+        "duckdb": 'COALESCE(CAST("t"."y" AS DECIMAL(38, 4)), CAST("t"."x" AS DECIMAL(38, 4)))',
+        "snowflake": 'COALESCE(CAST("t"."y" AS NUMBER(38, 4)), CAST("t"."x" AS NUMBER(38, 4)))',
+        "databricks": "COALESCE(CAST(`t`.`y` AS DECIMAL(38, 4)), CAST(`t`.`x` AS DECIMAL(38, 4)))",
+        "postgres": 'COALESCE(CAST("t"."y" AS NUMERIC(38, 4)), CAST("t"."x" AS NUMERIC(38, 4)))',
+        "athena": 'COALESCE(CAST("t"."y" AS DECIMAL(38, 4)), CAST("t"."x" AS DECIMAL(38, 4)))',
+    },
+}
+
+
+@pytest.mark.parametrize(("text", "site"), list(_OTHER_ENGINES_PINS))
+def test_every_other_engine_casts_as_before(text: str, site: str) -> None:
+    for dialect, want in _OTHER_ENGINES_PINS[(text, site)].items():
+        assert render(text, _FLOAT_COLUMNS, dialect, site) == want, dialect
+
+
+def test_bigquery_rounds_a_scaled_cast_to_its_scale() -> None:
+    import re
+
+    bare = re.compile(r"AS BIGNUMERIC\)(?!, \d+\))")
+    cases = [
+        ("ROUND(f, 2) = 0.33", fs.PREDICATE, "ROUND(CAST(ROUND(`t`.`f`, 2) AS BIGNUMERIC), 2)"),
+        ("ROUND(f, 2) < 0.29", fs.PREDICATE, "ROUND(CAST(ROUND(`t`.`f`, 2) AS BIGNUMERIC), 2)"),
+        ("ROUND(f, 2) < 0.29", fs.PREDICATE, "ROUND(CAST(BIGNUMERIC '0.29' AS BIGNUMERIC), 2)"),
+        ("x / y > 1", fs.PREDICATE, "ROUND(CAST(`t`.`x` AS BIGNUMERIC), 4) / NULLIF("),
+        ("COALESCE(y, x)", fs.VALUE, "ROUND(CAST(`t`.`y` AS BIGNUMERIC), 4)"),
+        ("y = 0.5", fs.PREDICATE, "ROUND(CAST(`t`.`y` AS BIGNUMERIC), 2)"),
+    ]
+    for text, site, want in cases:
+        sql = render(text, _FLOAT_COLUMNS, "bigquery", site)
+        assert want in sql, (text, sql)
+        assert not bare.search(sql), (text, sql)
+        parses(sql, "bigquery")
+
+
+def test_bigquery_keeps_a_double_comparison_in_the_double() -> None:
+    # An unbounded operand has no scale to round to: the comparison is in FLOAT64 as before.
+    sql = render("f < 0.29", _FLOAT_COLUMNS, "bigquery", fs.PREDICATE)
+    assert sql == "COALESCE((CAST(`t`.`f` AS FLOAT64) < CAST(BIGNUMERIC '0.29' AS FLOAT64)), FALSE)"
+
+
 def test_division_and_comparison_use_the_exact_type_per_dialect() -> None:
     cols = {"x": "decimal(12,4)", "y": "decimal(12,2)", "f": "double"}
     names = {
         "snowflake": "NUMBER(38, 4)",
-        "bigquery": "BIGNUMERIC(38, 4)",
+        "bigquery": "BIGNUMERIC",
         "postgres": "NUMERIC(38, 4)",
         "duckdb": "DECIMAL(38, 4)",
         "databricks": "DECIMAL(38, 4)",
@@ -457,6 +562,10 @@ def test_division_and_comparison_use_the_exact_type_per_dialect() -> None:
     }
     for dialect, name in names.items():
         assert "CAST(" in render("x / y", cols, dialect)
+        if dialect == "bigquery":  # rounded to the scale first: see the cast tests below
+            assert " AS BIGNUMERIC), 4) / NULLIF(" in render("x / y", cols, dialect)
+            assert "AS BIGNUMERIC), 4)" in render("x = y", cols, dialect, fs.PREDICATE)
+            continue
         assert f" AS {name}) / NULLIF(" in render("x / y", cols, dialect)
         compared = name if dialect != "athena" else "DECIMAL(38, 4)"
         assert f"AS {compared})" in render("x = y", cols, dialect, fs.PREDICATE)
@@ -753,7 +862,7 @@ def test_the_effective_scale_never_passes_the_static_one_and_is_unbounded_togeth
 @pytest.mark.parametrize("dialect", fs.DIALECTS)
 def test_a_round_to_many_places_casts_at_the_scale_its_argument_holds(dialect: str) -> None:
     cols = {"net": "decimal(12,2)", "qty": "integer"}
-    held, whole = fs.exact_number_type(dialect, 2), fs.exact_number_type(dialect, 38)
+    held, whole = cast_tail(dialect, 2), cast_tail(dialect, 38)
     for text, site in [
         ("ROUND(net, 38) = net", fs.PREDICATE),
         ("ROUND(net, 38) <> net", fs.PREDICATE),
@@ -765,7 +874,7 @@ def test_a_round_to_many_places_casts_at_the_scale_its_argument_holds(dialect: s
         ("CASE WHEN qty > 1 THEN ROUND(net, 38) ELSE net END", fs.VALUE),
     ]:
         sql = render(text, cols, dialect, site)
-        assert f"AS {held})" in sql, (text, sql)
+        assert held in sql, (text, sql)
         assert whole not in sql, (text, sql)
         parses(sql, dialect)
 
@@ -773,11 +882,11 @@ def test_a_round_to_many_places_casts_at_the_scale_its_argument_holds(dialect: s
 @pytest.mark.parametrize("dialect", fs.DIALECTS)
 def test_a_scale_that_is_really_wide_still_casts_at_it(dialect: str) -> None:
     cols = {"wide": "decimal(38,30)", "net": "decimal(12,2)"}
-    full = fs.exact_number_type(dialect, 30)
+    full = cast_tail(dialect, 30)
     for text, site in [("wide = net", fs.PREDICATE), ("COALESCE(net, wide)", fs.VALUE)]:
         sql = render(text, cols, dialect, site)
-        assert f"AS {full})" in sql, (text, sql)
-        assert fs.exact_number_type(dialect, 2) not in sql, (text, sql)
+        assert full in sql, (text, sql)
+        assert cast_tail(dialect, 2) not in sql, (text, sql)
 
 
 def test_the_dividend_of_a_quotient_casts_at_up_to_18_places_of_its_static_scale() -> None:

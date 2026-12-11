@@ -29,6 +29,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
+from fluid_build.util.location_scheme import lower_scheme
+
 PathLike = Union[str, Path]
 
 #: ``{{ env.NAME }}`` in a contract string. The build runners resolve these
@@ -85,6 +87,9 @@ def resolve_binding_path(path: Any, anchor_dir: Optional[PathLike]) -> Any:
     if not path or not isinstance(path, str):
         return path
     path = resolve_env_placeholders_in_path(path)
+    if is_remote_uri(path):
+        # One spelling of the scheme for every reader (``S3://`` is ``s3://``).
+        path = lower_scheme(path)
     if anchor_dir is None or is_remote_uri(path) or Path(path).is_absolute():
         return path
     return str(Path(anchor_dir) / path)

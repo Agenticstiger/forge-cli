@@ -2171,10 +2171,17 @@ def _selected(
     except selection.SelectionUnavailable:
         raise
     except Exception as error:  # OpenDP's own messages are not ours to vouch for
+        method = plan.clique_method
+        advice = "report it with your forge-cli and OpenDP versions"
+        if method == "aim":
+            advice = (
+                "run again with --clique-method mst, which runs on the same budget (it scores "
+                "lower than aim on the NIST CRC benchmark), or " + advice
+            )
         raise ReleaseRefused(
             "profile_release_selection_failed",
-            f"choosing the cliques failed ({type(error).__name__})",
-            {"next": "report it with your forge-cli and OpenDP versions"},
+            f"choosing the cliques with {method} failed ({type(error).__name__})",
+            {"next": advice},
         ) from None
     return tuple(tuple(clique) for clique in chosen)
 

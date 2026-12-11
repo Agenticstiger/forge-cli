@@ -19,7 +19,19 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import yaml
 
@@ -212,10 +224,22 @@ def _preview_field_hint(error: Any, path: List[Any]) -> Optional[str]:
         if what is None:
             return None
         hints.append(f"'{key}' ({what})")
+    return _preview_text(hints)
+
+
+def _preview_text(hints: List[str]) -> str:
+    """The one sentence that names 0.7.7 preview fields and says to declare 0.7.7."""
     return (
         f"{' and '.join(hints)} {'is a field' if len(hints) == 1 else 'are fields'} of the "
         "0.7.7 preview schema: set the contract's fluidVersion to 0.7.7 to use it"
     )
+
+
+def consumer_preview_text(keys: Sequence[str]) -> str:
+    """The text ``fluid validate`` prints for ``consumers[]`` fields of the 0.7.7 schema (such as
+    ``audience`` and ``clearance``) on a contract that declares an older version, so a command
+    that reads those fields refuses with the same words."""
+    return _preview_text([f"'{key}' ({_PREVIEW_FIELDS[('consumers', key)][1]})" for key in keys])
 
 
 def _invariant_form_message(error: Any, path: List[Any]) -> Optional[str]:

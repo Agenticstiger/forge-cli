@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 # ── Roots ────────────────────────────────────────────────────────────
 
@@ -56,6 +56,25 @@ def user_home() -> Path:
     if override:
         return Path(override).expanduser().resolve()
     return Path("~/.fluid").expanduser().resolve()
+
+
+def xdg_cache_home(environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """The user's cache root: an absolute ``$XDG_CACHE_HOME``, else ``~/.cache``.
+
+    ``None`` when there is no absolute one (no usable home directory). ``environ`` defaults to
+    this process's environment. Makes nothing. The roots forge keeps caches under (``fluid/jax``,
+    ``fluid/tofu-data``) come from here, so none of them re-reads the variable on its own. On
+    Windows ``~`` is the profile folder (``%USERPROFILE%``), so the root is
+    ``%USERPROFILE%\\.cache`` unless ``XDG_CACHE_HOME`` names one.
+    """
+    env = os.environ if environ is None else environ
+    base = env.get("XDG_CACHE_HOME")
+    if base and os.path.isabs(base):
+        return Path(base)
+    home = os.path.expanduser("~")
+    if not home or home == "~" or not os.path.isabs(home):
+        return None
+    return Path(home) / ".cache"
 
 
 # ── Workspace-local paths (under .fluid/) ────────────────────────────
@@ -137,6 +156,7 @@ def user_store_dir(*, root: Optional[Path] = None) -> Path:
 __all__ = [
     "workspace_root",
     "user_home",
+    "xdg_cache_home",
     "workspace_dotfluid",
     "rollback_state_file",
     "runs_dir",

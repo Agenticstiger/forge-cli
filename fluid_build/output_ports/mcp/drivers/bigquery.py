@@ -123,7 +123,7 @@ class BigQueryDriver(EngineDriver):
             ) from exc
         client = self._get_client(bigquery)
         rendered = sql.replace(":p_", "@p_")
-        guard_against_injection_markers(rendered)
+        guard_against_injection_markers(rendered, dialect="bigquery")
         query_parameters = [
             bigquery.ScalarQueryParameter(f"p_{index}", _bq_param_type(value), value)
             for index, value in enumerate(params)

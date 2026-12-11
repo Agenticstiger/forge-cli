@@ -367,6 +367,10 @@ class ContractValidator:
         # Step 3: Validate exposed data products
         self._validate_exposes()
 
+        # Step 3b: the contract's rules about valid data (``contract.invariants[]`` and the
+        # column rules written beside them), judged across the exposes they read.
+        self._validate_invariants()
+
         # Step 4: Validate consumed data products (references)
         self._validate_consumes()
 
@@ -573,7 +577,7 @@ class ContractValidator:
                     "binding",
                     "duckdb package is required for local validation",
                     "binding.platform",
-                    suggestion="Install it with: pip install 'duckdb>=1.5,<2'",
+                    suggestion="Install it with: pip install 'duckdb>=1.5,<3'",
                 )
                 return
             base_dir = str(self.contract_path.parent) if self.contract_path else "."
@@ -765,8 +769,12 @@ class ContractValidator:
         if isinstance(dq_rules, list):
             schema_rules = [r for r in dq_rules if _rule_kind(r) == "schema"]
             dq_rules = [r for r in dq_rules if _rule_kind(r) != "schema"]
-        if dq_rules and self.validation_provider and self.check_data:
-            self._run_expose_quality_checks(expose, dq_rules, path_prefix)
+        # ``contract.quality[]`` expressions run through the same provider call as the dq rules
+        # (rules of ``type: expression``), so counts, ``checks[]`` and junit stay one path.
+        expression_rules = self._expression_rules(expose, expose_id, path_prefix)
+        dq_rules = list(dq_rules) if isinstance(dq_rules, list) else []
+        if (dq_rules or expression_rules) and self.validation_provider and self.check_data:
+            self._run_expose_quality_checks(expose, dq_rules + expression_rules, path_prefix)
 
         # Validate against actual resource (if provider available)
         if self.check_data and self.provider_name:
@@ -776,6 +784,164 @@ class ContractValidator:
                 self._decide_schema_rules(
                     expose_id, schema_rules, self.report.issues[first:], compared, path_prefix
                 )
+
+    #: Why ``contract.quality[]`` expressions are not run on a platform whose own provider
+    #: does not run them (the others report each rule themselves).
+    _EXPRESSIONS_HELD = {
+        "snowflake": (
+            "Snowflake is on hold, so no quality[] expression or invariant is run there",
+            "Run this contract on local DuckDB, BigQuery or Databricks until Snowflake "
+            "checks are enabled",
+        ),
+    }
+
+    def _expression_rules(
+        self, expose: Dict[str, Any], expose_id: str, path_prefix: str
+    ) -> List[Dict[str, Any]]:
+        """``exposes[].contract.quality[]`` as rules for the provider, or ``[]`` when the
+        expose has none or this run cannot hand them to a provider: those are recorded as not
+        executed, at each rule's severity, so a declared rule never reads green unrun."""
+        if not self.check_data:
+            return []
+        from fluid_build.providers.quality_expressions import quality_rules_of
+
+        rules = quality_rules_of(expose)
+        if not rules:
+            return []
+        held = self._EXPRESSIONS_HELD.get(self.provider_name or "")
+        if held is None and self.validation_provider is not None:
+            return rules
+        reason, fix = held or (
+            f"there is no live check for the {self.provider_name or 'unknown'} platform",
+            "Run this contract where `fluid test` can reach the data",
+        )
+        for rule in rules:
+            self._record_not_executed(
+                expose_id,
+                rule,
+                f"Rule '{rule['id']}' was not executed: {reason}. {fix}.",
+                path_prefix,
+            )
+        return []
+
+    def _validate_invariants(self) -> None:
+        """Judge every rule about valid data the contract declares, or list each one as not
+        executed at its own severity when this run cannot judge it."""
+        if not self.check_data or not isinstance(self.contract, dict):
+            return
+        from fluid_build.providers import quality_invariants as qi
+
+        try:
+            rules = qi.declared_rules(self.contract)
+        except Exception as exc:  # noqa: BLE001 - reported by class
+            self.report.add_issue(
+                "error",
+                "quality",
+                f"The contract's invariants could not be read ({type(exc).__name__})",
+                "exposes[].contract.invariants",
+                suggestion="Run fluid validate on the contract",
+            )
+            return
+        if not rules:
+            return
+        held = self._EXPRESSIONS_HELD.get(self.provider_name or "")
+        results = None
+        if held is None and self.validation_provider is None:
+            held = (
+                f"there is no live check for the {self.provider_name or 'unknown'} platform",
+                "Run this contract where `fluid test` can reach the data",
+            )
+        if held is None:
+            try:
+                results = self.validation_provider.run_invariants(self.contract)
+            except Exception as exc:  # noqa: BLE001 - reported by class, never by the engine's text
+                LOG.warning("Invariant check failed (%s)", type(exc).__name__)
+                held = (
+                    f"the {self.provider_name} check failed ({type(exc).__name__}); the "
+                    "engine's own error text is not shown because it can quote data values",
+                    "Check provider credentials and the bound tables",
+                )
+            else:
+                if results is None:
+                    held = (
+                        f"fluid test does not judge them on {self.provider_name} yet",
+                        "Run this contract on local DuckDB, BigQuery or Databricks, or check "
+                        "the rule where it can run",
+                    )
+        if results is None:
+            results = qi.not_executed_results(self.contract, *(held or ("", "")))
+        from fluid_build.data_rules._judge import rule_keys
+
+        by_key = dict(zip(rule_keys(rules), rules, strict=True))
+        # A provider that answers for fewer rules than the contract declares must not make the
+        # rest vanish: each one it left out is listed as not executed.
+        answered = {r.rule_id for r in results}
+        if any(key not in answered for key in by_key):
+            results = list(results) + [
+                r
+                for r in qi.not_executed_results(
+                    self.contract,
+                    "the provider returned no result for it",
+                    "Run fluid test again, or report this",
+                )
+                if r.rule_id not in answered
+            ]
+        for result in results:
+            rule = by_key.get(result.rule_id)
+            expose_id = rule.expose if rule is not None else None
+            name = f"{expose_id}.{result.rule_id}" if expose_id else str(result.rule_id)
+            if not result.passed:
+                self.report.add_issue(
+                    result.severity,
+                    "quality",
+                    result.message,
+                    f"contract.invariants.{result.rule_id}",
+                    expected=result.expected,
+                    actual=result.actual,
+                )
+            self.report.record_check(
+                CheckOutcome(
+                    name=name,
+                    category="quality",
+                    passed=bool(result.passed),
+                    severity=result.severity,
+                    message=result.message,
+                    expected=result.expected,
+                    actual=result.actual,
+                    rule_id=str(result.rule_id),
+                    rule_type="invariant",
+                    expose_id=expose_id,
+                )
+            )
+
+    def _record_not_executed(
+        self, expose_id: str, rule: Dict[str, Any], message: str, path_prefix: str
+    ) -> None:
+        """One failed, not-executed check for ``rule`` at its own severity."""
+        severity = rule.get("severity", "error")
+        expected = "a condition over this expose's columns that every row satisfies"
+        self.report.add_issue(
+            severity,
+            "quality",
+            message,
+            f"{path_prefix}.contract.quality.{rule['id']}",
+            expected=expected,
+            actual="not executed",
+        )
+        self.report.record_check(
+            CheckOutcome(
+                name=f"{expose_id}.{rule['id']}",
+                category="quality",
+                passed=False,
+                severity=severity,
+                message=message,
+                expected=expected,
+                actual="not executed",
+                rule_id=str(rule["id"]),
+                rule_type="expression",
+                expose_id=expose_id,
+            )
+        )
 
     def _validate_binding(self, binding: Dict[str, Any], path: str, expose_id: str) -> None:
         """Validate binding configuration."""
@@ -851,15 +1017,26 @@ class ContractValidator:
             else:
                 results = None
                 issues = self.validation_provider.run_quality_checks(expose, rules)
-        except Exception as exc:
-            LOG.warning("Quality check execution failed for %s: %s", expose_id, exc)
+        except Exception as exc:  # noqa: BLE001 - reported by class, never by the engine's text
+            # A warehouse's error text can quote a data value, so only its class is kept.
+            LOG.warning("Quality check execution failed for %s (%s)", expose_id, type(exc).__name__)
             self.report.add_issue(
                 "error",
                 "quality",
-                f"Quality check execution failed: {exc}",
+                f"Quality check execution failed ({type(exc).__name__}); the engine's own error "
+                "text is not shown because it can quote data values",
                 f"{path_prefix}.dq",
                 suggestion="Check provider credentials, the bound table, and the DQ rule syntax",
             )
+            for rule in rules:
+                if isinstance(rule, dict) and rule.get("type") == "expression":
+                    self._record_not_executed(
+                        expose_id,
+                        rule,
+                        f"Rule '{rule['id']}' was not executed: the quality check for this "
+                        f"expose failed ({type(exc).__name__}).",
+                        path_prefix,
+                    )
             return
 
         for issue in issues:
@@ -880,7 +1057,7 @@ class ContractValidator:
                 documentation_url=issue.documentation_url,
             )
 
-        self._record_quality_outcomes(expose_id, rules, issues, results)
+        self._record_quality_outcomes(expose_id, rules, issues, results, path_prefix)
 
     def _decide_schema_rules(
         self,
@@ -956,6 +1133,7 @@ class ContractValidator:
         rules: List[Dict[str, Any]],
         issues: List[Any],
         results: Optional[List[Any]] = None,
+        path_prefix: str = "",
     ) -> None:
         """Record one :class:`CheckOutcome` per DQ rule that actually ran.
 
@@ -975,16 +1153,25 @@ class ContractValidator:
             return
 
         if results is not None:
-            self._record_result_outcomes(expose_id, rules, results)
+            self._record_result_outcomes(expose_id, rules, results, path_prefix)
             return
 
         by_rule: Dict[str, Any] = {}
         for issue in issues:
-            rule_id = (getattr(issue, "path", "") or "").rsplit(".", 1)[-1]
-            if rule_id in declared:
+            path = getattr(issue, "path", "") or ""
+            rule_id = path.rsplit(".", 1)[-1]
+            # An issue belongs to a rule only through ``...dq.rules.<id>`` or
+            # ``...quality.<id>``: a generic path such as ``contract.dq.rules`` must not be read
+            # as the rule named ``rules``.
+            owned = any(
+                f".{kind}.{rule_id}" in path or path.startswith(f"{kind}.{rule_id}")
+                for kind in ("dq.rules", "quality")
+            ) and not path.endswith(("contract.dq.rules", "dq.rules", "binding.location"))
+            if rule_id in declared and owned:
                 by_rule[rule_id] = issue
             else:
                 # Un-attributable issue → the batch did not run per-rule.
+                self._record_unread_expressions(expose_id, rules, path_prefix)
                 return
 
         for rule in rules:
@@ -1001,7 +1188,9 @@ class ContractValidator:
                     passed=True,
                     severity=rule.get("severity", "error"),
                     message=(
-                        f"{rule.get('type', 'rule')} check passed for "
+                        f"Rule '{rule_id}' holds on every row"
+                        if _rule_kind(rule) == "expression"
+                        else f"{rule.get('type', 'rule')} check passed for "
                         f"'{rule.get('selector', '')}'"
                     ),
                     rule_id=str(rule_id),
@@ -1023,8 +1212,27 @@ class ContractValidator:
                 )
             self.report.record_check(outcome)
 
+    def _record_unread_expressions(
+        self, expose_id: str, rules: List[Dict[str, Any]], path_prefix: str
+    ) -> None:
+        """A rule of ``contract.quality[]`` the batch could not read the data for is still listed,
+        as not executed at its own severity."""
+        for rule in rules:
+            if isinstance(rule, dict) and rule.get("type") == "expression":
+                self._record_not_executed(
+                    expose_id,
+                    rule,
+                    f"Rule '{rule['id']}' was not executed: the check could not read "
+                    "this expose's data (see the issue above). Fix that first.",
+                    path_prefix,
+                )
+
     def _record_result_outcomes(
-        self, expose_id: str, rules: List[Dict[str, Any]], results: List[Any]
+        self,
+        expose_id: str,
+        rules: List[Dict[str, Any]],
+        results: List[Any],
+        path_prefix: str = "",
     ) -> None:
         """One :class:`CheckOutcome` per rule from the provider's full results, so a
         passing rule carries what was measured too."""
@@ -1039,6 +1247,15 @@ class ContractValidator:
                 continue
             queue = queues.get(rule["id"])
             if not queue:
+                # A provider that answered for fewer rules than it was given: this one is
+                # listed as not executed, never left out.
+                self._record_not_executed(
+                    expose_id,
+                    rule,
+                    f"Rule '{rule['id']}' was not executed: the provider returned no result "
+                    "for it.",
+                    path_prefix,
+                )
                 continue
             result = queue.pop(0)
             self.report.record_check(
@@ -1560,6 +1777,15 @@ class ContractValidator:
                 rules = dq.get("rules", []) if isinstance(dq, dict) else []
             if isinstance(rules, list):
                 total += len(rules)
+            from fluid_build.providers.quality_expressions import quality_rules_of
+
+            total += len(quality_rules_of(expose))
+        from fluid_build.providers.quality_invariants import declared_rules
+
+        try:
+            total += len(declared_rules(self.contract or {}))
+        except Exception:  # noqa: BLE001 - counted as none; _validate_invariants reports it
+            pass
         return total
 
     def _validate_metadata(self) -> None:

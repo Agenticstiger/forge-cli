@@ -27,7 +27,9 @@ and against a value 1.
 Each table is read whole. The exact match runs over every row. The distance checks run on
 a sample of each table: the rows with the smallest hash of their position and
 :data:`SAMPLE_SEED`, at most :data:`SAMPLE_ROWS` rows from each table on its own. The sample
-sizes are never stated. The same rows come on every run over the same input in the same order
+sizes are not stated, though the width of the nearest-record interval and the stated excess
+together give a rough estimate of the ratio of the two samples when either table holds fewer
+than :data:`SAMPLE_ROWS` rows. The same rows come on every run over the same input in the same order
 with the same DuckDB version (the hash is DuckDB's).
 
 A holdout that is the training table is refused. The training sample is split in two halves by
@@ -417,15 +419,20 @@ class Workspace:
             f"{a}.k{index} IS NOT DISTINCT FROM {b}.k{index}" for index in range(len(self.columns))
         )
 
-    def exact_match_share(self) -> Fraction:
-        """The share of synthetic rows that equal a training row on every column."""
+    def exact_match_counts(self) -> Tuple[int, int]:
+        """The synthetic rows that equal a training row on every column, and all synthetic rows."""
         row = one_row(
             self._con.execute(
                 "SELECT count(*) FROM synthetic s "
                 f"WHERE EXISTS (SELECT 1 FROM training t WHERE {self._same('t', 's')})"
             )
         )
-        return Fraction(int(row[0]), self._rows["synthetic"])
+        return int(row[0]), self._rows["synthetic"]
+
+    def exact_match_share(self) -> Fraction:
+        """The share of synthetic rows that equal a training row on every column."""
+        hits, rows = self.exact_match_counts()
+        return Fraction(hits, rows)
 
     def require_holdout_large_enough(self) -> None:
         """Refuse a holdout of fewer than a quarter as many rows as the training records: the
@@ -533,6 +540,15 @@ class Workspace:
         row gets, not one half: a table of categories ties often, and a tie credited at one
         half would move the figure by the samples' sizes alone and let them be read back.
         """
+        nearer, tied, rows = self.nearest_record_counts()
+        return (nearer + tied * self._baseline()) / rows
+
+    def nearest_record_counts(self) -> Tuple[int, int, int]:
+        """The sampled synthetic rows nearer the training sample, those equally near both, and all.
+
+        The counts feed :meth:`nearest_record_share` and the interval of the excess; none of
+        them is ever stated.
+        """
         if not self.has_holdout:
             raise AuditRefused("privacy_audit_no_holdout", "no holdout records were read")
         synth = self._sample("synthetic")
@@ -549,11 +565,20 @@ class Workspace:
             FROM t JOIN h USING (rid)
             """))
         nearer, tied, rows = (int(each) for each in row)
-        return (nearer + tied * self._baseline()) / rows
+        return nearer, tied, rows
 
     def closer_to_training_excess(self) -> Fraction:
         """The nearest-record share above what independent rows give, scaled so copies are 1."""
         return training_excess(self.nearest_record_share(), self._baseline())
+
+    def closer_to_training_figure(self) -> Tuple[Fraction, Tuple[float, float]]:
+        """The excess and its bootstrap interval from one pass over the samples."""
+        from fluid_build.profiler.audit import intervals
+
+        nearer, tied, rows = self.nearest_record_counts()
+        baseline = self._baseline()
+        excess = training_excess((nearer + tied * baseline) / rows, baseline)
+        return excess, intervals.bootstrap_excess(nearer, tied, rows, baseline)
 
     def sampled_frames(self) -> Dict[str, Dict[str, List[Any]]]:
         """The sampled tables as column name to values, for the membership check: a number

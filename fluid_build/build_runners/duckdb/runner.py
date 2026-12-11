@@ -16,7 +16,7 @@ Reader dispatch by ``source.kind``:
   - ``http``        -> ``read_csv_auto('https://...')``
 
 Loads required extensions on demand (``httpfs``, ``postgres``, ``mysql``,
-``sqlite``, ``aws``, ``azure``).
+``sqlite``, ``azure``).
 
 The runner satisfies the ``api.runner.Runner`` Protocol and registers the
 top-level ``execute_duckdb_build`` function used by ``build_runners.base``
@@ -62,6 +62,7 @@ from fluid_build.providers._duckdb_sandbox import (
     secure_duckdb_connect,
     workspace_grant,
 )
+from fluid_build.providers._object_store_policy import check_object_store_location
 from fluid_build.providers._sql_safety import (
     build_libpq_dsn,
     build_mysql_dsn,
@@ -70,6 +71,7 @@ from fluid_build.providers._sql_safety import (
     validate_ident,
 )
 from fluid_build.secrets.errors import SecretPolicyError, SecretRefError
+from fluid_build.util.location_scheme import lower_scheme, url_scheme
 
 from .._acquisition_common import (
     begin_acquisition_run,
@@ -81,6 +83,7 @@ from .._acquisition_common import (
     write_run_record,
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
+from .._landed_files import landed_files
 
 if TYPE_CHECKING:
     from .._masking import LandingMasker
@@ -119,6 +122,12 @@ def _build_create_secret(scheme: str, cfg: Dict[str, Any]) -> Optional[str]:
     }[scheme]
 
     parts: List[str] = []
+    endpoint = cfg.get("endpoint")
+    if scheme == "s3" and isinstance(endpoint, str) and endpoint.strip():
+        from fluid_build.providers._object_store_policy import _hostname
+
+        if cfg.get("url_style") is None and not _is_aws_host(_hostname(endpoint.strip())):
+            parts.append("URL_STYLE 'path'")  # a custom endpoint is addressed by path
     for key, value in cfg.items():
         validate_ident(key)
         if key not in allowed:
@@ -127,6 +136,9 @@ def _build_create_secret(scheme: str, cfg: Dict[str, Any]) -> Optional[str]:
             continue
         if key in _S3_BOOL_KEYS or isinstance(value, bool):
             parts.append(f"{key.upper()} {'true' if value else 'false'}")
+        elif key == "url_style":
+            # DuckDB reads the style case-sensitively; the check above reads it any case.
+            parts.append(f"URL_STYLE {quote_ansi_string_literal(str(value).lower())}")
         else:
             parts.append(f"{key.upper()} {quote_ansi_string_literal(str(value))}")
     if not parts:
@@ -138,18 +150,163 @@ def _build_create_secret(scheme: str, cfg: Dict[str, Any]) -> Optional[str]:
     )
 
 
+#: An S3 endpoint as DuckDB takes it: a host name or address, with an optional port. DuckDB
+#: pastes the text into ``http://<endpoint>/<bucket>/<key>`` unchecked (a scheme is not stripped),
+#: and its HTTP client then reads userinfo, percent-encoding and a path out of it, so only these
+#: characters are accepted.
+_S3_ENDPOINT = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9._-]*)(?::[0-9]{1,5})?/?")
+
+#: An AWS region name (``eu-north-1``, ``us-gov-west-1``). DuckDB builds ``s3.<region>.amazonaws.com``
+#: from it when no endpoint is set, so anything beyond these characters can move the host.
+_S3_REGION = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+#: An Azure storage account name. DuckDB builds ``<account>.blob.core.windows.net`` from it.
+_AZURE_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
+
+
+def refuse_unsafe_s3_region(region: Any) -> None:
+    """Refuse a region that is not a plain region name, before it reaches a secret."""
+    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
+
+    if region is None or region == "":
+        return  # none given: the secret names no region
+    if isinstance(region, str) and _S3_REGION.fullmatch(region):
+        return
+    raise ObjectStoreNotAllowedError(
+        what="an S3 region is not a plain region name",
+        why=(
+            "DuckDB builds the S3 host from the region, so a / @ . or % in it could point the "
+            "signed requests at another host."
+        ),
+        fix="Write the region as letters, digits and hyphens, such as eu-north-1.",
+        doc=doc_url(),
+    )
+
+
+def _is_aws_host(host: str) -> bool:
+    return host.lower().rstrip(".").endswith((".amazonaws.com", ".amazonaws.com.cn"))
+
+
+def _unsafe_endpoint_error(what: str, why: str, fix: str) -> Exception:
+    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
+
+    return ObjectStoreNotAllowedError(what=what, why=why, fix=fix, doc=doc_url())
+
+
+def _unplain_endpoint() -> Exception:
+    return _unsafe_endpoint_error(
+        "the connection.s3.endpoint is not a plain host name or address",
+        "DuckDB sends the signed requests to the text as written, and its HTTP client reads "
+        "a scheme, userinfo, percent-encoding and a path out of it.",
+        "Write the endpoint as text, host or host:port, such as minio:9000.",
+    )
+
+
+def _checked_s3_endpoint_host(endpoint: Any) -> Optional[str]:
+    """The host of a ``connection.s3.endpoint``, after the checks; ``None`` when none is set.
+
+    Raises when the endpoint is not text, is not a plain ``host[:port]``, or is a link-local or
+    cloud-metadata host (:func:`_refuse_metadata_host`, the rule that guards
+    ``AWS_ENDPOINT_URL[_S3]``). An unspecified address (0.0.0.0) is let through as before: it
+    reaches loopback, which stays allowed.
+    """
+    if endpoint is None or (isinstance(endpoint, str) and not endpoint.strip()):
+        return None
+    import ipaddress
+
+    from fluid_build.providers._object_store_policy import _hostname, _refuse_metadata_host
+
+    # Not ``str(endpoint)``: YAML reads ``endpoint: 2852039166`` as an integer, which DuckDB then
+    # reads as the address 169.254.169.254.
+    text = endpoint.strip() if isinstance(endpoint, str) else None
+    bare_v6 = False
+    if text is not None:
+        with contextlib.suppress(ValueError):
+            bare_v6 = isinstance(ipaddress.ip_address(text), ipaddress.IPv6Address)
+    if text is None or (not bare_v6 and _S3_ENDPOINT.fullmatch(text) is None):
+        raise _unplain_endpoint()
+    if text.startswith("["):
+        # A bracketed literal must be a canonical IPv6 address. ``_hostname`` cannot read a
+        # leading-zero one (``[::ffff:0169.254.169.254]``) and answers "", which the check below
+        # takes for no host, while DuckDB's resolver reads the octet as decimal.
+        inner = text[1 : text.find("]")] if "]" in text else ""
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            raise _unplain_endpoint() from None
+        host = inner
+    else:
+        # ``169.254.169.254.`` is the same host to an HTTP client; the resolver check wants no dot.
+        host = (text if bare_v6 else _hostname(text)).rstrip(".")
+    if not host:
+        raise _unplain_endpoint()  # no host read out of it: never a pass
+    with contextlib.suppress(ValueError):
+        if ipaddress.ip_address(host.strip("[]")).is_unspecified:
+            return host
+    _refuse_metadata_host(host, "the connection.s3.endpoint names the host")
+    return host
+
+
+def _refuse_unsafe_s3_block(cfg: Dict[str, Any]) -> None:
+    """Refuse a ``connection.s3`` block whose endpoint, region or addressing could aim a request
+    at another host.
+
+    The endpoint is the contract author's, and every ``s3://bucket/key`` read on the connection is
+    a GET to ``<endpoint>/<bucket>/<key>``, so it is held to the rule that holds the environment's
+    endpoint (:func:`_checked_s3_endpoint_host`). Loopback, private and
+    named hosts (MinIO, LocalStack, a compose service) stay allowed. With virtual-host addressing
+    the host is ``<bucket>.<endpoint>``, so a bucket named ``169.254.169.254`` under a wildcard-DNS
+    endpoint would reach metadata past the host check: a custom endpoint must use path style
+    (:func:`_build_create_secret` sets it when none is given). The region is held to a region name
+    (:func:`refuse_unsafe_s3_region`). Runs before the best-effort block of
+    :func:`_apply_object_store_secret`, so a refusal is never swallowed.
+    """
+    refuse_unsafe_s3_region(cfg.get("region"))
+    host = _checked_s3_endpoint_host(cfg.get("endpoint"))
+    style = cfg.get("url_style")
+    if style is not None and not (isinstance(style, str) and style.lower() in ("path", "vhost")):
+        raise _unsafe_endpoint_error(
+            "the connection.s3.url_style is not path or vhost",
+            "DuckDB takes only those two addressing styles.",
+            "Write url_style: path.",
+        )
+    if host is not None and not _is_aws_host(host) and str(style or "path").lower() != "path":
+        raise _unsafe_endpoint_error(
+            "the connection.s3.url_style is vhost on an endpoint that is not AWS's own",
+            "With virtual-host addressing DuckDB connects to <bucket>.<endpoint>, a host this "
+            "check does not see, and the bucket name is the contract's.",
+            "Write url_style: path (the default for a custom endpoint).",
+        )
+
+
+def _refuse_unsafe_azure_block(cfg: Dict[str, Any]) -> None:
+    """Refuse an Azure ``account_name`` that is not a storage account name: DuckDB builds the host from it."""
+    name = cfg.get("account_name")
+    if name is not None and not (isinstance(name, str) and _AZURE_ACCOUNT.fullmatch(name)):
+        raise _unsafe_endpoint_error(
+            "the connection.azure.account_name is not a storage account name",
+            "DuckDB builds the Azure host from the account name.",
+            "Write the account name as 3 to 24 lower-case letters and digits.",
+        )
+
+
 def _apply_object_store_secret(con: Any, ctx: RunContext) -> None:
     """Issue ``CREATE SECRET`` if the contract carries object-store credentials.
 
     Looks for ``connection.s3`` / ``connection.gcs`` / ``connection.azure``
     blocks. Best-effort: a missing/incompatible duckdb build logs a warning
-    and continues so the run can still proceed via env-var fallback.
+    and continues so the run can still proceed via env-var fallback. The one
+    exception is a metadata host as the S3 endpoint, which is refused.
     """
     raw = dict(ctx.source.connection.raw or {})
     for scheme in ("s3", "gcs", "azure"):
         cfg = raw.get(scheme)
         if not isinstance(cfg, dict):
             continue
+        if scheme == "s3":
+            _refuse_unsafe_s3_block(cfg)
+        elif scheme == "azure":
+            _refuse_unsafe_azure_block(cfg)
         try:
             stmt = _build_create_secret(scheme, cfg)
             if stmt is None:
@@ -174,7 +331,7 @@ _URI_SCHEME_TO_SECRET_TYPE = {
 
 
 def _apply_destination_secret(con: Any, ctx: RunContext, dest_uri: str) -> None:
-    """Authenticate the WRITE using the ambient credential chain.
+    """Authenticate the WRITE with the credentials forge resolves from the ambient AWS chain.
 
     Only reached when the destination is an object store and the contract
     carried no explicit ``connection.<scheme>`` block for it. The chain is the
@@ -182,14 +339,14 @@ def _apply_destination_secret(con: Any, ctx: RunContext, dest_uri: str) -> None:
     authenticates the data write as the same identity that provisioned the
     target rather than introducing a second notion of who we are.
 
-    Best effort, and deliberately so: an older duckdb without
-    ``PROVIDER credential_chain`` logs and continues, leaving the previous
-    env-var fallback in play.
+    Best effort, and deliberately so: a secret that cannot be made logs and
+    continues, leaving the previous env-var fallback in play.
     """
+    check_object_store_location(dest_uri)  # the operator's allow list, before any credential
     scheme = dest_uri.split("://", 1)[0].lower()
     duckdb_type = _URI_SCHEME_TO_SECRET_TYPE.get(scheme)
     # Only S3. DuckDB's `gcs` secret is its S3-compatible one, so
-    # PROVIDER credential_chain there resolves the AWS chain and presents it to
+    # an AWS key there is presented to
     # Google: accepted without complaint, then 403 with a misleading message.
     # GCS wants HMAC key_id/secret and Azure wants its own, neither of which
     # this path has, so they keep the previous env-var behaviour rather than
@@ -204,8 +361,47 @@ def _apply_destination_secret(con: Any, ctx: RunContext, dest_uri: str) -> None:
     raw = dict(ctx.source.connection.raw or {})
     if isinstance(raw.get(duckdb_type), dict):
         return
-    create_s3_credential_chain_secret(con, region=_destination_region(ctx))
+    create_s3_secret(con, region=_destination_region(ctx))
 
+
+def _bucket_of(location: Any) -> Optional[str]:
+    text = lower_scheme(location) if isinstance(location, str) else ""
+    if not text.startswith("s3://"):
+        return None
+    return text[len("s3://") :].split("/", 1)[0] or None
+
+
+def _apply_source_secrets(con: Any, ctx: RunContext, dest_uri: Optional[str]) -> None:
+    """Sign the reads of an ``s3://`` source with the credentials forge resolves.
+
+    The reads of a source that names an S3 object and carries no ``connection.s3`` block used to
+    be signed by the credential chain the DuckDB ``aws`` extension set up on load. That extension
+    is never loaded now, so each source bucket gets a secret scoped to it. Not when the build
+    writes to S3: the destination's secret then covers every ``s3://`` URL and carries the
+    binding's region, and a scoped secret of its own would take the source's reads away from it
+    with another region. The source is what the allow list checked: its URI, or its streams when
+    there is no URI.
+    """
+    if _bucket_of(dest_uri) is not None:
+        return
+    raw = dict(ctx.source.connection.raw or {})
+    if isinstance(raw.get("s3"), dict):
+        return
+    uri = ctx.source.connection.uri
+    locations = [uri] if uri else list(ctx.source.streams or [])
+    buckets: List[str] = []
+    for location in locations:
+        bucket = _bucket_of(location)
+        if bucket and bucket not in buckets:
+            buckets.append(bucket)
+    for n, bucket in enumerate(buckets):
+        # The trailing slash: a scope is a string prefix on DuckDB 1.5, and ``s3://garden`` would
+        # also answer for ``s3://garden-evil``.
+        create_s3_secret(con, scope=f"s3://{bucket}/", name=f"__fluid_src_{n}")
+
+
+#: Where an S3 secret sends its requests when no override is in force.
+_AWS_S3_ENDPOINT = "s3.amazonaws.com"
 
 #: The AWS SDKs' endpoint-override variables, the service-specific one first
 #: (AWS SDKs and Tools reference guide, "Service-specific endpoints").
@@ -217,8 +413,8 @@ def _s3_endpoint_override() -> List[str]:
 
     boto3 and the OpenTofu ``hashicorp/aws`` provider both honour these
     variables, and they are how an S3-compatible store (MinIO, moto) stands in
-    for S3. DuckDB's ``credential_chain`` provider does not read them (measured
-    on duckdb 1.5.5: the secret keeps ``endpoint=s3.amazonaws.com``), so with
+    for S3. DuckDB's own credential chain did not read them (measured
+    on duckdb 1.5.5: the secret kept ``endpoint=s3.amazonaws.com``), so with
     the variable set ``fluid apply`` provisioned the bucket in the emulator
     while the rows went to AWS. ODCS names the same knob ``endpointUrl`` on an
     ``s3`` server for the same reason.
@@ -262,21 +458,30 @@ class ObjectStoreEndpointError(FluidUserError):
     code: str = "ObjectStoreEndpointError"
 
 
-def create_s3_credential_chain_secret(
+@dataclass
+class UnreadableLocationError(FluidUserError):
+    """A ``location.path`` names a URL scheme this runner neither reads nor writes."""
+
+    code: str = "UnreadableLocationError"
+
+
+def create_s3_secret(
     con: Any,
     *,
     region: Optional[str] = None,
     scope: Optional[str] = None,
     name: str = "__fluid_dest",
 ) -> bool:
-    """Authenticate DuckDB's S3 access with the ambient AWS credential chain.
+    """Authenticate DuckDB's S3 access with the credentials forge resolves.
 
     The one place this runner, and every other DuckDB caller that reads or
     writes the S3 objects it lands (the embedded-SQL build path), creates the
-    ``PROVIDER credential_chain`` secret. ``region`` is the binding's
-    ``location.region``; ``scope`` limits the secret to one ``s3://bucket`` so
-    a build reading two buckets in two regions signs each with its own region.
-    Returns whether the secret was created; a failure is logged and swallowed,
+    ``TYPE s3`` secret. forge reads the AWS chain itself
+    (:func:`fluid_build.providers._s3_credentials.resolve_s3_credentials`) and writes the keys
+    into the secret, so the connection loads ``httpfs`` and never the ``aws`` extension.
+    ``region`` is the binding's ``location.region``, else the ambient one; ``scope`` limits the
+    secret to one ``s3://bucket`` so a build reading two buckets in two regions signs each with
+    its own region. Returns whether the secret was created; a failure is logged and swallowed,
     as it always was, leaving the env-var fallback in play.
 
     Except with an endpoint override (``AWS_ENDPOINT_URL[_S3]``): the secret is
@@ -285,46 +490,68 @@ def create_s3_credential_chain_secret(
     credentials the environment holds. That raises
     :class:`ObjectStoreEndpointError` instead.
     """
+    from fluid_build.providers._s3_credentials import resolve_s3_credentials
+
+    refuse_unsafe_s3_region(region)  # outside the best-effort block below: never swallowed
     endpoint = _s3_endpoint_override()
-    parts = ["TYPE s3", "PROVIDER credential_chain"]
-    if region:
+    resolved = resolve_s3_credentials()
+    parts = ["TYPE s3"]
+    if resolved.signed:
+        parts.append(f"KEY_ID {quote_ansi_string_literal(str(resolved.key_id))}")
+        parts.append(f"SECRET {quote_ansi_string_literal(str(resolved.secret))}")
+        if resolved.session_token:
+            parts.append(f"SESSION_TOKEN {quote_ansi_string_literal(resolved.session_token)}")
+    # The binding's region first. An ambient region is the operator's, not the contract's, and
+    # is left out when it is not a region name.
+    ambient = resolved.region if resolved.region and _S3_REGION.fullmatch(resolved.region) else None
+    chosen = region or ambient
+    if chosen:
         # quote_ansi_string_literal, not an f-string: `region` is contract input
         # and this is SQL. Interpolating it raw let a schema-valid contract run
         # stacked statements here — ATTACH, COPY out, LOAD an extension — and it
         # runs before any data moves. The neighbouring CREATE SECRET path was
         # already hardened against exactly this.
-        parts.append(f"REGION {quote_ansi_string_literal(str(region))}")
-    parts.extend(endpoint)
+        parts.append(f"REGION {quote_ansi_string_literal(str(chosen))}")
+    # The endpoint is always named: left out, DuckDB takes it from the DUCKDB_S3_ENDPOINT and
+    # DUCKDB_S3_USE_SSL variables httpfs reads when it loads, and the keys would go wherever
+    # they point. Only AWS_ENDPOINT_URL[_S3] (the operator's, as the SDKs read it) moves it.
+    parts.extend(
+        endpoint or [f"ENDPOINT {quote_ansi_string_literal(_AWS_S3_ENDPOINT)}", "USE_SSL true"]
+    )
     if scope:
         parts.append(f"SCOPE {quote_ansi_string_literal(str(scope))}")
+    failure = None
     try:
         con.execute(f"CREATE OR REPLACE SECRET {validate_ident(name)} (" + ", ".join(parts) + ")")
     except Exception as exc:  # noqa: BLE001
         # Never log `exc` itself: DuckDB echoes the failing statement, which
-        # is a CREATE SECRET. And log the literal scheme rather than any
+        # is a CREATE SECRET holding the keys. And log the literal scheme rather than any
         # `secret*` identifier: CodeQL's py/clear-text-logging-sensitive-data
         # treats one as sensitive BY NAME, so logging it is a high-severity
         # finding even when its value is the string "s3". The source-side
         # handler above logs `scheme` for exactly this reason.
-        LOG.warning("DuckDB destination CREATE SECRET (%s) failed: %s", "s3", type(exc).__name__)
-        if endpoint:
-            # Only the exception class, for the same reason as the log line.
-            raise ObjectStoreEndpointError(
-                what=("AWS_ENDPOINT_URL is set, but DuckDB's S3 access could not be pointed at it"),
-                why=(
-                    f"CREATE SECRET failed ({type(exc).__name__}), and that secret is what "
-                    "carries the endpoint: without it every read and write would go to AWS "
-                    "itself instead of the store the endpoint names."
-                ),
-                fix=(
-                    "Make the DuckDB httpfs and aws extensions loadable here (install them "
-                    "while online, or set a local extension_directory), or unset "
-                    "AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 to use AWS."
-                ),
-                doc=doc_url(),
-            ) from None
-        return False
-    return True
+        failure = type(exc).__name__
+        LOG.warning("DuckDB destination CREATE SECRET (%s) failed: %s", "s3", failure)
+    if failure is None:
+        return True
+    if endpoint:
+        # Raised outside the handler: raised inside it, the DuckDB error (whose text can echo the
+        # statement and its keys) would stay reachable as ``__context__``.
+        raise ObjectStoreEndpointError(
+            what=("AWS_ENDPOINT_URL is set, but DuckDB's S3 access could not be pointed at it"),
+            why=(
+                f"CREATE SECRET failed ({failure}), and that secret is what "
+                "carries the endpoint: without it every read and write would go to AWS "
+                "itself instead of the store the endpoint names."
+            ),
+            fix=(
+                "Make the DuckDB httpfs extension loadable here (install it "
+                "while online, or set a local extension_directory), or unset "
+                "AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 to use AWS."
+            ),
+            doc=doc_url(),
+        )
+    return False
 
 
 def attach_object_store(
@@ -339,9 +566,11 @@ def attach_object_store(
 
     The extensions are the ones this runner loads for the same URI
     (:func:`_required_extensions`); the credentials are
-    :func:`create_s3_credential_chain_secret`, and only for ``s3://``, for the
+    :func:`create_s3_secret`, and only for ``s3://``, for the
     reason :func:`_apply_destination_secret` gives for GCS and Azure.
     """
+    # The operator's allow list, before an extension is loaded or a credential is made.
+    check_object_store_location(uri)
     for ext in _required_extensions("filesystem", uri):
         try:
             con.execute(f"INSTALL {ext}")
@@ -349,7 +578,7 @@ def attach_object_store(
         except Exception as exc:  # noqa: BLE001
             LOG.warning("DuckDB extension load failed (%s): %s", ext, type(exc).__name__)
     if uri.lower().startswith("s3://"):
-        create_s3_credential_chain_secret(con, region=region, scope=scope, name=name)
+        create_s3_secret(con, region=region, scope=scope, name=name)
 
 
 # ── Reader dispatch ──────────────────────────────────────────────────────
@@ -1272,17 +1501,58 @@ def _landed_relation(out_path: str, reader: str, partition_by: Sequence[str]) ->
     return f"{reader}({quote_ansi_string_literal(files)}, hive_partitioning = true)"
 
 
+def _list_files(ctx: RunContext, con: Any, pattern: str) -> List[str]:
+    """The files a forge-built ``pattern`` names, listed where the connection can list them.
+
+    An ``s3://`` pattern is listed on a connection of its own (``providers/_s3_listing``): the
+    connection that runs the stream reads ``*`` literally on DuckDB 1.5.x. A local pattern is
+    listed on ``con``, as it always was.
+    """
+    if lower_scheme(pattern).startswith("s3://"):
+        from fluid_build.providers._s3_listing import list_s3_pattern
+
+        prefix = pattern.split("*", 1)[0]
+
+        def authenticate(listing: Any) -> None:
+            _apply_object_store_secret(listing, ctx)
+            _apply_destination_secret(listing, ctx, prefix)
+
+        return list_s3_pattern(pattern, region=_destination_region(ctx), authenticate=authenticate)
+    rows = con.execute(f"SELECT file FROM glob({quote_ansi_string_literal(pattern)})").fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _landed_relation_of(
+    ctx: RunContext, con: Any, out_path: str, reader: str, partition_by: Sequence[str]
+) -> str:
+    """:func:`_landed_relation`, with an S3 table's partition files named one by one.
+
+    The connection that reads them takes ``*`` literally on DuckDB 1.5.x, so the files are
+    listed first (:func:`_list_files`). With none listed the glob stays, and the read fails as
+    it does for any pattern that matches nothing.
+    """
+    if partition_by and lower_scheme(out_path).startswith("s3://"):
+        ext = _READER_EXT.get(reader, "parquet")
+        files = _list_files(ctx, con, _partition_glob(out_path, partition_by, ext))
+        if files:
+            from fluid_build.providers._s3_listing import refuse_unreadable_names
+
+            refuse_unreadable_names(files)
+            names = ", ".join(quote_ansi_string_literal(name) for name in files)
+            return f"{reader}([{names}], hive_partitioning = true)"
+    return _landed_relation(out_path, reader, partition_by)
+
+
 def _foreign_partition_files(
-    con: Any, out_path: str, partitioned: PartitionedWrite, fmt: str
+    con: Any, ctx: RunContext, out_path: str, partitioned: PartitionedWrite, fmt: str
 ) -> List[str]:
     """Partition files a full refresh would not overwrite: written under another name (an
     ``incremental_append`` run, another writer, another ``location.table``). Their rows
     would be read beside the new ones, so the stream is refused while any is there."""
     ext = "csv" if fmt == "csv" else "parquet"
-    pattern = quote_ansi_string_literal(_partition_glob(out_path, partitioned.keys, ext))
     own = f"/{partitioned.file_stem}_0.{ext}"
-    rows = con.execute(f"SELECT file FROM glob({pattern})").fetchall()
-    return sorted(str(row[0]) for row in rows if not str(row[0]).endswith(own))
+    files = _list_files(ctx, con, _partition_glob(out_path, partitioned.keys, ext))
+    return sorted(name for name in files if not name.endswith(own))
 
 
 # ── Extension loading ────────────────────────────────────────────────────
@@ -1296,7 +1566,7 @@ _EXT_BY_KIND = {
     "mysql": ["mysql"],
     "mariadb": ["mysql"],
     "sqlite": ["sqlite"],
-    "filesystem": [],  # may add httpfs/aws if URI scheme requires it
+    "filesystem": [],  # may add httpfs (or azure) if the URI scheme requires it
     "http": ["httpfs"],
 }
 
@@ -1308,9 +1578,10 @@ def _dedupe(items: List[str]) -> List[str]:
 
 def _required_extensions(kind: str, uri: Optional[str]) -> List[str]:
     base = list(_EXT_BY_KIND.get(kind, []))
+    uri = lower_scheme(uri)
     if uri:
         if uri.startswith("s3://"):
-            base.extend(["httpfs", "aws"])
+            base.append("httpfs")
         elif uri.startswith(("gs://", "gcs://")):
             base.append("httpfs")
         elif uri.startswith("azure://"):
@@ -1512,6 +1783,13 @@ class DuckdbRunner:
         return ["data"]
 
     def _load_extensions(self, con: Any, ctx: RunContext) -> None:
+        # The source is as much the contract's choice as the destination, and the credential the
+        # secret below creates signs any s3:// URL: the operator's allow list covers both.
+        check_object_store_location(ctx.source.connection.uri)
+        if not ctx.source.connection.uri:
+            # ``_select_for_stream`` reads ``uri or stream``: a stream can name the object.
+            for stream in ctx.source.streams or []:
+                check_object_store_location(stream)
         dest_uri = _binding_destination_uri(ctx)
         exts = _required_extensions(ctx.source.kind, ctx.source.connection.uri)
         if dest_uri:
@@ -1530,6 +1808,7 @@ class DuckdbRunner:
         _apply_object_store_secret(con, ctx)
         if dest_uri:
             _apply_destination_secret(con, ctx, dest_uri)
+        _apply_source_secrets(con, ctx, dest_uri)
         self._attach_external_databases(con, ctx)
 
     def _attach_external_databases(self, con: Any, ctx: RunContext) -> None:
@@ -1744,15 +2023,17 @@ def _run_post_land_hooks(
                 continue
             stream_name = stream_result.name
             out_path = _resolve_destination_path(ctx, stream_name, fmt, out_dir)
-            relation = _landed_relation(str(out_path), reader, _partition_columns(ctx))
             try:
+                relation = _landed_relation_of(
+                    ctx, con, str(out_path), reader, _partition_columns(ctx)
+                )
                 rows = con.execute(f"SELECT * FROM {relation} LIMIT 1000").fetchall()
                 cols = [d[0] for d in con.description]
             except Exception as exc:  # noqa: BLE001
-                LOG.debug(
-                    "post_land_hook_read_failed stream=%s err=%s",
-                    stream_name,
-                    exc,
+                # A stream whose landed rows cannot be read is not scanned: say so where an
+                # operator sees it, by the error's class only (its text can echo the SQL).
+                LOG.warning(
+                    "post_land_hook_read_failed stream=%s err=%s", stream_name, type(exc).__name__
                 )
                 continue
             if not rows:
@@ -2288,9 +2569,9 @@ def _persist_cursor_after_run(
         # landed: the cursor must pass them.
         new_value = landed_max
     else:
-        relation = _landed_relation(out_path, reader, _partition_columns(ctx))
         con = _connect_for_destination(ctx)
         try:
+            relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
             row = first_row(con.execute(f"SELECT MAX({cursor_field_safe}) FROM {relation}"))
         finally:
             con.close()
@@ -2853,6 +3134,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
     if masker is not None and masked_output_written:
+        if masker.has_distortion:
+            # A distortion leaves no shape in the data, so ``fluid verify`` needs to know which
+            # file this record describes (``_landed_files``). Taken last: after the late-arrival
+            # split and every read-back, so it is the file a reader finds.
+            facets["landed"]["files"] = landed_files(destinations, ctx.workdir)
         # Which columns were treated and how; variable names only, no secret. Written whenever
         # masked output was written (masked files or masked DLQ rows), also for a run that then
         # failed: a load failure or onError fail leaves that output on disk. A landing refused
@@ -2873,11 +3159,46 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     )
 
 
+_KEY_HOME_HINT = (
+    "`fluid verify` does not use a record without this machine's check as evidence for a "
+    "masking rule; set FLUID_USER_HOME to a folder this account can write (default ~/.fluid) "
+    "and apply again."
+)
+
+
+def _signed_if_it_lists_landed_files(record: Dict[str, Any]) -> Dict[str, Any]:
+    """``record`` with this machine's check when it lists the files the run landed.
+
+    ``fluid verify`` takes a masking rule that the data cannot show (scale, shift, permute) as
+    applied only from such a record (``facets.landed.files``), and only if this machine wrote it
+    (``fluid_build.util.record_trust``). The check is made over the record as the store will
+    keep it, so it is redacted here first (the store redacts again, which changes nothing). A
+    record that lists no files is not read that way and stays as it was.
+    """
+    facets = record.get("facets")
+    landed = facets.get("landed") if isinstance(facets, dict) else None
+    if not isinstance(landed, dict) or not landed.get("files"):
+        return record
+    from fluid_build.observability.secret_redactor import redact_value
+    from fluid_build.util import record_trust
+
+    try:
+        signed = record_trust.sign(redact_value(record))
+    except record_trust.RecordTrustError as exc:
+        LOG.warning("%s; this record is written without it. %s", exc, _KEY_HOME_HINT)
+        return record
+    if record_trust.FIELD not in signed:
+        LOG.warning(
+            "No key could be kept, so this record is written without it. %s", _KEY_HOME_HINT
+        )
+    return signed
+
+
 _REMOTE_URI_SCHEMES = ("s3://", "gs://", "gcs://", "azure://", "abfs://", "http://", "https://")
 
 
 def _is_remote_uri(p: str) -> bool:
-    return p.startswith(_REMOTE_URI_SCHEMES)
+    return lower_scheme(p).startswith(_REMOTE_URI_SCHEMES)
 
 
 def _resolve_destination_path(
@@ -2917,7 +3238,21 @@ def _binding_landing(
 ) -> str:
     """Where ``location.path`` lands the stream: a URI or a local path, and for a
     partitioned table the directory DuckDB writes the Hive layout under."""
-    path = loc["path"]
+    # One spelling of the scheme: ``S3://b/k`` lands as ``s3://b/k`` does, never as a folder.
+    path = lower_scheme(loc["path"])
+    scheme = url_scheme(path)
+    if scheme is not None and not _is_remote_uri(path):
+        # ``Path("ftp://h/x")`` is a folder named ``ftp:``: the run would report success.
+        raise UnreadableLocationError(
+            what=f"location.path {path!r} names the scheme {scheme}://, which a build cannot write",
+            why=(
+                "Only s3://, gs://, gcs://, azure://, abfs://, http:// and https:// locations are "
+                "objects; anything else with a scheme would land in a folder named after it on "
+                "this machine."
+            ),
+            fix="Name an object-store location (s3://bucket/key) or a path on this machine.",
+            doc=doc_url(),
+        )
     partitioned = bool(_partition_columns(ctx))
     uri = path if _is_remote_uri(path) else _object_store_uri(binding, loc, path)
     if uri is not None:
@@ -3392,7 +3727,7 @@ def _checked_partitioned_write(
     partitioned = _partitioned_write(ctx, stream, keys)
     if partitioned is None or partitioned.append:
         return partitioned
-    foreign = _foreign_partition_files(con, out_path, partitioned, fmt)
+    foreign = _foreign_partition_files(con, ctx, out_path, partitioned, fmt)
     if foreign:
         raise RuntimeError(
             f"partitioned table: a full refresh would leave {len(foreign)} file(s) another "
@@ -3411,11 +3746,10 @@ def _refuse_null_partitions(
     if not keys:
         return
     ext = "csv" if fmt == "csv" else "parquet"
-    pattern = quote_ansi_string_literal(_partition_glob(out_path, partitioned.keys, ext))
-    rows = con.execute(f"SELECT file FROM glob({pattern})").fetchall()
+    files = _list_files(ctx, con, _partition_glob(out_path, partitioned.keys, ext))
     for key in keys:
         marker = f"/{key}=__HIVE_DEFAULT_PARTITION__/"
-        hit = next((str(r[0]) for r in rows if marker in str(r[0])), None)
+        hit = next((name for name in files if marker in name), None)
         if hit is not None:
             raise RuntimeError(
                 f"partitioned table: rows with a null {key}, which the contract declares "
@@ -3560,7 +3894,12 @@ def execute_duckdb_build(
         ],
         "facets": result.facets,
     }
-    write_run_record(state_store=store, ctx=ctx, result=result, record_dict=duckdb_record)
+    write_run_record(
+        state_store=store,
+        ctx=ctx,
+        result=result,
+        record_dict=_signed_if_it_lists_landed_files(duckdb_record),
+    )
     # Terminal OpenLineage event (COMPLETE / FAIL / ABORT). duckdb cannot
     # use ``write_run_record_and_finalize`` because it has to persist the
     # record BEFORE raising ``PartialFailureError``, so it emits the same

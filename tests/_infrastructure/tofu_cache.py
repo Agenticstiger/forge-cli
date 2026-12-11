@@ -122,3 +122,25 @@ def tofu_plugin_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Opti
     """
     with provider_cache(tmp_path_factory) as cache:
         yield cache
+
+
+#: Where a run's OpenTofu data directories go (``fluid_build/iac/data_dir.py`` keeps one per
+#: workdir under ``$XDG_CACHE_HOME/fluid/tofu-data``), beside the run's provider cache.
+DATA_HOME_NAME = "tofu-xdg-cache"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def tofu_data_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """Point ``XDG_CACHE_HOME`` at the run's own directory, so a test that runs ``tofu`` through
+    forge leaves its data directory in the pytest basetemp and never in the user's cache.
+
+    Autouse and session-scoped, for the same reason as :func:`tofu_plugin_cache`. A test that
+    wants another cache root sets the variable itself (``monkeypatch.setenv``).
+    """
+    basetemp = tmp_path_factory.getbasetemp()
+    shared = basetemp.parent if os.environ.get("PYTEST_XDIST_WORKER") else basetemp
+    home = shared / DATA_HOME_NAME
+    home.mkdir(parents=True, exist_ok=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_CACHE_HOME", str(home))
+        yield home

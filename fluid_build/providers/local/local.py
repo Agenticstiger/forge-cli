@@ -12,7 +12,7 @@
 # - Clear logs for the fallback decision and model lookup.
 #
 # Requirements:
-#   pip install 'duckdb>=1.5,<2' pandas pyarrow  (pyarrow optional, improves parquet)
+#   pip install 'duckdb>=1.5,<3' pandas pyarrow  (pyarrow optional, improves parquet)
 #
 from __future__ import annotations
 
@@ -29,9 +29,10 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from fluid_build._console import cprint
+from fluid_build._errors import user_error_text
 from fluid_build.observability.secret_redactor import redact_secret_text, redact_value
 from fluid_build.providers._duckdb_compat import (
     NO_ROWS_TO_WRITE,
@@ -55,6 +56,7 @@ from fluid_build.providers._duckdb_sandbox import (
 )
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, validate_ident
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderMetadata
+from fluid_build.util.location_scheme import lower_scheme, url_scheme
 
 from . import iceberg_publish, masking_check
 from .util.logging import (
@@ -176,7 +178,7 @@ def _has_glob(path: Path) -> bool:
 
 
 def _is_s3_uri(path: str) -> bool:
-    return path[:5].lower() == "s3://"
+    return url_scheme(path) == "s3"
 
 
 def _declared_location(spec: Any) -> Optional[str]:
@@ -216,8 +218,15 @@ def _s3_bucket_regions(specs: Iterable[Any]) -> Dict[str, Optional[str]]:
     buckets: Dict[str, Optional[str]] = {}
     for spec in specs:
         raw = spec.get("path") if isinstance(spec, dict) else spec
+        if isinstance(spec, dict) and spec.get("files"):
+            # A listed input: the objects were named one by one (``providers/_s3_listing``),
+            # so the glob they came from is not read.
+            raw = spec["files"][0]
         if not isinstance(raw, str) or not _is_s3_uri(raw):
             continue
+        from fluid_build.providers._object_store_policy import refuse_s3_glob
+
+        refuse_s3_glob(raw)
         bucket = raw.split("://", 1)[1].split("/", 1)[0]
         region = spec.get("region") if isinstance(spec, dict) else None
         if bucket and not buckets.get(bucket):
@@ -253,7 +262,7 @@ class _Duck:
                 import duckdb  # type: ignore
             except Exception as e:
                 raise RuntimeError(
-                    "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<2'"
+                    "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<3'"
                 ) from e
             cls._duck = duckdb
         return cls._duck
@@ -535,7 +544,7 @@ class LocalProvider(BaseProvider):
             return actions
 
         except Exception as e:
-            self._log_error("local_plan_error", {"error": redact_secret_text(str(e))})
+            self._log_error("local_plan_error", {"error": redact_secret_text(user_error_text(e))})
             raise
 
     def apply(
@@ -688,7 +697,7 @@ class LocalProvider(BaseProvider):
                     # (``CAST('{{ env.X }}' AS INTEGER)`` echoes X's value), and the
                     # result is printed by the build runner and appended to
                     # ``runtime/out/local_apply_log.jsonl``: both get it redacted.
-                    error_text = redact_secret_text(str(e))
+                    error_text = redact_secret_text(user_error_text(e))
                     self._log_error(
                         "local_apply_action_error",
                         {"i": idx, "error": error_text, "action": redact_value(action)},
@@ -1241,7 +1250,7 @@ class LocalProvider(BaseProvider):
                 target, source, identity=identity, create_only=bool(action.get("create_only"))
             )
         except Exception as exc:
-            record(error=redact_secret_text(str(exc)))
+            record(error=redact_secret_text(user_error_text(exc)))
             raise
         record(result=result)
         rows = f"{result.rows} row" + ("" if result.rows == 1 else "s")
@@ -1324,7 +1333,7 @@ class LocalProvider(BaseProvider):
                 "local_load_data_error",
                 {
                     "i": idx,
-                    "error": redact_secret_text(str(e)),
+                    "error": redact_secret_text(user_error_text(e)),
                     "path": str(path),
                     "table": table_name,
                 },
@@ -1396,7 +1405,7 @@ class LocalProvider(BaseProvider):
                 "local_sql_error",
                 {
                     "i": idx,
-                    "error": redact_secret_text(str(e)),
+                    "error": redact_secret_text(user_error_text(e)),
                     "sql_preview": redacted_sql[:500],
                     "duration_ms": duration_ms(start_time),
                 },
@@ -1484,7 +1493,7 @@ class LocalProvider(BaseProvider):
 
     def _register_mapping_input(self, con: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         """Register one ``{path, table?, format?, options?, quoted?}`` input spec."""
-        raw = str(item.get("path", ""))
+        raw = lower_scheme(str(item.get("path", "")))
         # An ``s3://`` URI stays a string: ``Path`` folds ``s3://`` into
         # ``s3:/``, which DuckDB cannot read. Only S3, whose access
         # ``_attach_object_stores`` sets up: any other scheme (``http://``,
@@ -1494,8 +1503,15 @@ class LocalProvider(BaseProvider):
         table = str(item.get("table") or _guess_table_name_from_path(Path(raw)))
         fmt = str(item.get("format") or _ext(Path(raw)) or "csv").lower()
         options = item.get("options") or {}
+        listed = item.get("files")
         self._register_one(
-            con, table, path, fmt, options, quote_identifier=bool(item.get("quoted"))
+            con,
+            table,
+            path,
+            fmt,
+            options,
+            quote_identifier=bool(item.get("quoted")),
+            files=[str(name) for name in listed] if listed else None,
         )
         entry: Dict[str, Any] = {
             "table": table,
@@ -1518,6 +1534,7 @@ class LocalProvider(BaseProvider):
         options: Optional[Dict[str, Any]],
         *,
         quote_identifier: bool = False,
+        files: Optional[Sequence[str]] = None,
     ) -> None:
         # Existence is checked for a local file only. An object-store URI is
         # checked by DuckDB when the view is created, which fails on a glob
@@ -1530,7 +1547,9 @@ class LocalProvider(BaseProvider):
         # otherwise ``fluid apply`` and the emitted script drift, which is the
         # split that left six shipped examples generating SQL that will not run.
         con.execute(
-            build_register_view_sql(table, path, fmt, options, quote_identifier=quote_identifier)
+            build_register_view_sql(
+                table, path, fmt, options, quote_identifier=quote_identifier, files=files
+            )
         )
 
     def _attach_object_stores(self, con: Any, specs: Iterable[Any]) -> None:
@@ -1538,7 +1557,7 @@ class LocalProvider(BaseProvider):
 
         Reuses the duckdb acquisition runner's own helper, so a build reads an
         upstream's objects, and lands its own, with the same extensions and the
-        same ambient-credential-chain secret that runner writes them with. One
+        same S3 secret (keys resolved from the ambient AWS chain) that runner writes them with. One
         secret per bucket, scoped to it, carrying that spec's ``region``.
         """
         buckets = _s3_bucket_regions(specs)
@@ -1589,6 +1608,7 @@ class LocalProvider(BaseProvider):
         raw = out_spec.get("path") if isinstance(out_spec, dict) else out_spec
         if not isinstance(raw, str) or not _is_s3_uri(raw):
             return None
+        raw = lower_scheme(raw)
         fmt = str((out_spec.get("format") if isinstance(out_spec, dict) else "") or "parquet")
         return raw, fmt.lower()
 
@@ -1690,7 +1710,11 @@ class LocalProvider(BaseProvider):
             raise FileNotFoundError(f"copy src not found: {src}")
         masked = self._masked_expose_for(dst)
         if masked is not None:
-            self._copy_checked(src, dst, fmt, masked, None)
+            con = self._connect(outputs=[dst])
+            try:
+                self._write_checked(con, src, dst, fmt, masked)
+            finally:
+                con.close()
         else:
             dst.write_bytes(src.read_bytes())
         self._log_info("local_copy_done", {"i": idx, "dst": str(dst)})
@@ -1856,7 +1880,7 @@ class LocalProvider(BaseProvider):
         is found, and an action whose rules differ from the contract's is refused (returned
         as a :class:`LocalMasking` with a ``problem``).
         """
-        found = by_id.get(str(flat.get("resource_id")))
+        found = by_id.get(str(flat.get("expose_id") or flat.get("resource_id")))
         if found is None:
             key = self._real(dst)
             found = by_path.get(key) if key is not None else None
@@ -1881,7 +1905,9 @@ class LocalProvider(BaseProvider):
             return found
         if carried:
             return {
-                "exposeId": str(flat.get("resource_id") or Path(str(dst)).stem),
+                "exposeId": str(
+                    flat.get("expose_id") or flat.get("resource_id") or Path(str(dst)).stem
+                ),
                 "binding": {"platform": "local"},
                 "policy": {"privacy": {"masking": copy.deepcopy(declared)}},
             }
@@ -1913,54 +1939,40 @@ class LocalProvider(BaseProvider):
     def _write_checked(
         self,
         con: Any,
-        rel: Any,
+        source: Any,
         dst: Path,
         fmt: str,
         expose: Dict[str, Any],
         *,
         source_table: Optional[str] = None,
     ) -> List[str]:
-        """Write ``rel`` to ``dst``'s ``tmp_`` sibling, check the masked columns of that file,
+        """Write ``source`` to ``dst``'s ``tmp_`` sibling, check the masked columns of that file,
         and hold it to be put in place with the run's other masked files
         (:meth:`_commit_masked`).
 
+        ``source`` is a relation, written in ``fmt``, or a ``Path`` to a file, copied as it is.
         The sibling is the one path the sandbox grants beside the output (``copy_tmp_path``),
         so the connection reads back what it wrote and nothing more is opened. On a refusal
         the sibling is deleted and ``dst`` is as it was. The previews of the table the rows
         came from are taken from the checked file when it is put in place. Returns their paths.
         """
         tmp = Path(copy_tmp_path(dst))
+        kind = "parquet" if fmt == "parquet" else "csv"
         _mkdir(dst.parent)
         try:
             # A sibling left by an earlier run would make DuckDB write a second one, which
             # the sandbox does not grant.
             tmp.unlink(missing_ok=True)
             inherited = self._take_staged(dst)
-            self._write_relation(rel, tmp, fmt)
-            masking_check.refuse_unshaped(con, tmp, fmt, expose)
-            return self._stage(tmp, dst, fmt, source_table, inherited)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    def _copy_checked(
-        self, src: Path, dst: Path, fmt: str, expose: Dict[str, Any], source_table: Optional[str]
-    ) -> None:
-        """Copy the file ``src`` to ``dst`` as :meth:`_write_checked` writes one."""
-        tmp = Path(copy_tmp_path(dst))
-        con = self._connect(outputs=[dst])
-        try:
-            tmp.unlink(missing_ok=True)
-            inherited = self._take_staged(dst)
-            tmp.write_bytes(src.read_bytes())
-            kind = "parquet" if fmt == "parquet" else "csv"
+            if isinstance(source, Path):
+                tmp.write_bytes(source.read_bytes())
+            else:
+                self._write_relation(source, tmp, fmt)
             masking_check.refuse_unshaped(con, tmp, kind, expose)
-            self._stage(tmp, dst, kind, source_table, inherited)
+            return self._stage(tmp, dst, kind, source_table, inherited)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-        finally:
-            con.close()
 
     def _take_staged(self, dst: Path) -> List[Path]:
         """A second write to ``dst`` in one run replaces the first, as two plain writes would:

@@ -172,7 +172,7 @@ class PostgresDriver(EngineDriver):
         # literal ``%`` (a LIKE pattern or a modulo in a contract expression or a row
         # filter) is doubled before the bind markers are written in.
         rendered = _PARAM_REWRITE.sub(r"%(p_\1)s", sql.replace("%", "%%") if bound else sql)
-        guard_against_injection_markers(rendered)
+        guard_against_injection_markers(rendered, dialect="postgres")
         # Each request is a read-only transaction of its own, rolled back at the end. The
         # connection is shared by every caller and runs in autocommit, where neither its
         # read-only flag nor a SET LOCAL lasts past one statement. Inside the transaction

@@ -31,7 +31,7 @@ from fluid_build.build_runners.duckdb.runner import (  # noqa: E402
 
 from . import _duckdb_moto  # noqa: E402
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_ambient_aws_identity")]
 
 PRODUCT = "sales.orders"
 BUILD = "land"
@@ -303,7 +303,11 @@ def test_an_unpartitioned_aws_table_still_lands_one_file(tmp_path):
 
 @pytest.fixture
 def moto_s3(monkeypatch):
-    yield from _duckdb_moto.moto_s3(monkeypatch, "orders-partition-lake")
+    for endpoint, s3 in _duckdb_moto.moto_s3(monkeypatch, "orders-partition-lake"):
+        yield endpoint, s3
+        _empty_bucket(
+            s3, "orders-partition-lake"
+        )  # moto's state is the process's, not the server's
 
 
 @pytest.mark.emulated
@@ -330,6 +334,97 @@ def test_the_hive_layout_lands_on_s3(tmp_path, moto_s3):
     ]
     assert _run(tmp_path, contract)[0] == 0  # a second run overwrites, on S3 too
     assert len(s3.list_objects_v2(Bucket="orders-partition-lake")["Contents"]) == 3
+
+
+def _empty_bucket(s3, bucket):
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        for obj in page.get("Contents", []):
+            s3.delete_object(Bucket=bucket, Key=obj["Key"])
+
+
+def _s3_contract(tmp_path, endpoint, *, mode="full_refresh", required=None, **kw):
+    location = {
+        "bucket": "orders-partition-lake",
+        "path": "silver/orders/",
+        "database": "sales",
+        "table": "orders",
+        "region": "us-east-1",
+        "partitionBy": ["order_date", "region"],
+    }
+    contract = _contract(
+        tmp_path,
+        location=location,
+        mode=mode,
+        connection_extra={"s3": _duckdb_moto.duckdb_secret(endpoint)},
+        **kw,
+    )
+    for column in contract["exposes"][0]["contract"]["schema"]:
+        if column["name"] == required:
+            column["required"] = True
+    return contract
+
+
+@pytest.mark.emulated
+def test_a_full_refresh_on_s3_is_refused_where_another_run_left_partition_files(tmp_path, moto_s3):
+    """The listing that finds them is forge's own, not the contract connection's."""
+    endpoint, s3 = moto_s3
+    contract = _s3_contract(tmp_path, endpoint)
+    assert _run(tmp_path, contract)[0] == 0
+    key = "silver/orders/order_date=2024-01-05/region=eu/0b1c2d3e-uuid.parquet"
+    s3.copy_object(
+        Bucket="orders-partition-lake",
+        Key=key,
+        CopySource={
+            "Bucket": "orders-partition-lake",
+            "Key": "silver/orders/order_date=2024-01-05/region=eu/orders_0.parquet",
+        },
+    )
+    rc, record = _run(tmp_path, contract)
+    assert rc != 0
+    assert "a full refresh would leave 1 file(s) another run wrote" in json.dumps(record)
+    assert key in json.dumps(record)
+
+
+@pytest.mark.emulated
+def test_a_null_value_of_a_required_key_fails_the_stream_on_s3(tmp_path, moto_s3):
+    endpoint, _ = moto_s3
+    contract = _s3_contract(tmp_path, endpoint, required="region")
+    _source(tmp_path, rows=[("o1", "2024-01-05", "", "10")])
+    rc, record = _run(tmp_path, contract)
+    assert rc != 0
+    assert "rows with a null region, which the contract declares required" in json.dumps(record)
+
+
+@pytest.mark.emulated
+def test_the_null_partition_check_lists_the_s3_layout_it_checks(tmp_path, moto_s3, monkeypatch):
+    """An append run's null row is under the same marker: the check reads the bucket, so it
+    cannot pass on a listing that matched nothing."""
+    from types import SimpleNamespace
+
+    from fluid_build.build_runners.duckdb import runner
+
+    endpoint, s3 = moto_s3
+    monkeypatch.setattr(runner, "_required_null_keys", lambda ctx, partitioned: ("region",))
+    monkeypatch.setattr(runner, "_destination_region", lambda ctx: None)
+    secret = runner._build_create_secret("s3", _duckdb_moto.duckdb_secret(endpoint))
+    monkeypatch.setattr(runner, "_apply_object_store_secret", lambda con, ctx: con.execute(secret))
+    monkeypatch.setattr(runner, "_apply_destination_secret", lambda con, ctx, uri: None)
+    partitioned = PartitionedWrite(keys=("order_date", "region"), file_stem="orders", append=True)
+    out = "s3://orders-partition-lake/silver/orders"
+    ctx = SimpleNamespace()
+    s3.put_object(
+        Bucket="orders-partition-lake",
+        Key="silver/orders/order_date=2024-01-05/region=eu/a.parquet",
+        Body=b"x",
+    )
+    runner._refuse_null_partitions(None, ctx, out, partitioned, "parquet")  # nothing null yet
+    s3.put_object(
+        Bucket="orders-partition-lake",
+        Key="silver/orders/order_date=2024-01-05/region=__HIVE_DEFAULT_PARTITION__/b.parquet",
+        Body=b"x",
+    )
+    with pytest.raises(RuntimeError, match="rows with a null region"):
+        runner._refuse_null_partitions(None, ctx, out, partitioned, "parquet")
 
 
 # ── Shapes found by the review ──────────────────────────────────────────

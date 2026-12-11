@@ -66,7 +66,9 @@ credentials, which is what they are for. They may not carry a setting that:
   ``LD_*``, ``DYLD_*``,
   ``NODE_OPTIONS``, ``GIT_SSH_COMMAND``, ``GIT_CONFIG_*``, ``GIT_DIR``,
   ``GIT_TEMPLATE_DIR``, ``GIT_ALLOW_PROTOCOL``, ``GIT_EXTERNAL_DIFF``,
-  ``TF_CLI_CONFIG_FILE``, and the SDK settings that name a credential helper
+  ``TF_CLI_CONFIG_FILE``, ``TOFU_CLI_CONFIG_FILE``, ``TF_DATA_DIR``,
+  ``TF_PLUGIN_CACHE_DIR``, ``TF_REATTACH_PROVIDERS``, ``TF_LOG_PATH``,
+  ``TF_WORKSPACE``, and the SDK settings that name a credential helper
   program or an endpoint: ``AWS_CONFIG_FILE``,
   ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``CLOUDSDK_CONFIG``,
   ``DOCKER_CONFIG``, ``DOCKER_HOST``,
@@ -194,6 +196,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
     {
         # ── sandbox and confinement roots ────────────────────────────────
         "FLUID_DUCKDB_ALLOWED_DIRS",  # providers/_duckdb_sandbox.OPERATOR_DIRS_ENV
+        "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES",  # providers/_duckdb_sandbox.LINK_WALK_MAX_ENTRIES_ENV
         "FLUID_REF_ROOT",  # util/ref_confinement.REF_ROOT_ENV
         "FLUID_UPSTREAM_CONTRACTS",  # extra roots the DuckDB sandbox allows
         "FLUID_WORKSPACE_ROOT",
@@ -298,6 +301,8 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_FEDERATION_HOST_ALLOWLIST",
         "FLUID_FEDERATION_SECRET_REF_ALLOWLIST",
         "FLUID_ACQUISITION_SECRET_REF_ALLOWLIST",
+        # the buckets a contract may open with the operator's credentials
+        "FLUID_OBJECT_STORE_ALLOWLIST",
         # the Maven repository a Spark run loads its jars from
         "FLUID_SPARK_MAVEN_REPOSITORY",
         # the go-ahead to start a Spark config again that failed its probation: a project
@@ -454,6 +459,18 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "AWS_WEB_IDENTITY_TOKEN_FILE",
         "AWS_ROLE_ARN",
         "AWS_ROLE_SESSION_NAME",
+        # botocore reads its endpoint rules and service models from this path first, so a
+        # project that set it could send the operator's signed STS or SSO request to its own
+        # host; client-side monitoring posts the access key and the session token to
+        # ``AWS_CSM_HOST``; the legacy credential file and the login cache directory stand in
+        # for credentials
+        "AWS_DATA_PATH",
+        "AWS_CSM_ENABLED",
+        "AWS_CSM_HOST",
+        "AWS_CSM_PORT",
+        "AWS_CSM_CLIENT_ID",
+        "AWS_CREDENTIAL_FILE",
+        "AWS_LOGIN_CACHE_DIRECTORY",
         # libpq service definitions can carry a host, a password and a
         # passfile: a project may neither pick one of the operator's
         # (PGSERVICE) nor supply its own (PGSERVICEFILE, PGSYSCONFDIR)
@@ -543,6 +560,19 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "DBT_BOOTSTRAP_IMAGE",
         "DBT_ADAPTER_PACKAGE",
         "TF_CLI_CONFIG_FILE",
+        # The rest of what steers a ``tofu`` run from its environment: the CLI
+        # configuration (provider installation methods, credentials helpers),
+        # where it keeps its data and its provider cache (a project folder
+        # would hold the links forge keeps out of the contract tree), and a
+        # provider process to attach to.
+        "TOFU_CLI_CONFIG_FILE",
+        "TF_DATA_DIR",
+        "TF_PLUGIN_CACHE_DIR",
+        "TF_REATTACH_PROVIDERS",
+        # where its log is written (any path the process can write) and which state workspace
+        # a run reads and writes
+        "TF_LOG_PATH",
+        "TF_WORKSPACE",
         # SDK config files that can name a credential helper program
         # (AWS ``credential_process``, which botocore also reads from the
         # shared credentials file; kubeconfig ``exec``; Docker ``credsStore``)
@@ -684,6 +714,11 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # file must not make for them. Neither command reads a project .env today, so this is
     # defence in depth (cli/ops/_cli.py)
     "FLUID_ACTOR_",
+    # the secret a ``scale``, ``shift`` or ``permute`` rule moves values with
+    # (FLUID_DISTORTION_SECRET, or the FLUID_DISTORTION_* a rule names): known to whoever writes
+    # the project, a key from the project's own file is not the operator's. Set it in the shell,
+    # the secrets file the operator names, or the keyring (distortion/_keys.py)
+    "FLUID_DISTORTION_",
     # the credential references, token endpoint and scope ``fluid policy apply``
     # signs in to Lakekeeper with to change its grants (policy/lakekeeper_apply.py):
     # a project file must not choose which credential is sent, or where
@@ -708,6 +743,9 @@ PROTECTED_ENV_PREFIXES: Tuple[str, ...] = (
     # nothing to supply here
     "FLUID_DBZ_",
     "AWS_ENDPOINT_URL_",
+    # httpfs reads these when it loads (DUCKDB_S3_ENDPOINT, DUCKDB_S3_USE_SSL, ...): a project
+    # file that set one would aim the operator's signed S3 requests at a host of its own
+    "DUCKDB_S3_",
     "GIT_CONFIG_",
     # git's TLS verification, CA and client certificate (http.ssl*)
     "GIT_SSL_",
@@ -811,8 +849,6 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_CATALOG_FLUID_CC_TOKEN",
         "FLUID_CATALOG_OPENMETADATA_TOKEN",
         "FLUID_COMMAND_CENTER_API_KEY",
-        "FLUID_DISTORTION_SECRET",
-        "FLUID_DISTORTION_",
         "FLUID_FORGE_DB_URI",
         "FLUID_FORGE_DB_URI_",
         "FLUID_LLM_API_KEY",
@@ -957,6 +993,7 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_DAG_CONTRACT",
         "FLUID_DAG_CONTRACT_ENV",
         "FLUID_DAG_ENV",
+        "FLUID_DAG_ENV_PASSTHROUGH",  # read on the Airflow worker by the generated task
         "FLUID_DAG_EXPOSE_ID",
         "FLUID_DAG_RUN_TIMEOUT",
         "FLUID_ENV_NAME",

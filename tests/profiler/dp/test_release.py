@@ -698,6 +698,23 @@ def test_a_selection_that_fails_names_the_class_and_no_message(monkeypatch):
     assert "RuntimeError" in str(info.value) and "4242" not in str(info.value)
 
 
+def test_a_failed_aim_selection_names_the_method_and_points_to_mst():
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("a secret value 4242")
+
+    backend = FakeBackend()
+    for method in ("aim", "mst"):
+        plan = dataclasses.replace(run.keyed_plan(), clique_method=method)
+        encoded = release.encode_rows(plan, columns(_orders()), backend)
+        with pytest.raises(ReleaseRefused) as info:
+            release.draw(plan, encoded, SEED, backend, cliques=None, select=boom)
+        text = str(info.value)
+        assert f"with {method} failed (RuntimeError)" in text and "4242" not in text
+        next_step = info.value.context["next"]
+        assert ("--clique-method mst" in next_step) == (method == "aim")
+        assert ("same budget" in next_step) == (method == "aim")
+
+
 def test_missing_packages_refuse_before_a_record_is_read(monkeypatch):
     import importlib.util
 

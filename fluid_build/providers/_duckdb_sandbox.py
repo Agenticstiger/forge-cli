@@ -19,6 +19,9 @@ DuckDB docs give ("Securing DuckDB", introduced in 1.2):
    false``, then load what the call site needs: its extensions, and anything
    its ``before_lock`` callback sets up (an ``ATTACH`` of a declared source
    database, an object-store secret);
+   With httpfs loaded, the S3 key settings DuckDB fills from the ``AWS_*`` variables are emptied
+   before the lock (``SET GLOBAL``): the engine's own credentials are secrets, and a query can
+   read a setting back;
 3. ``autoinstall_known_extensions = false`` / ``autoload_known_extensions =
    false``, so a query cannot pull an extension in afterwards;
 4. ``temp_directory`` (a directory this helper creates and owns, see below),
@@ -45,9 +48,23 @@ What the sandbox can and cannot promise (and why the floor is DuckDB 1.5.0):
   refused on 1.5.0; see ``tests/providers/test_duckdb_sandbox.py``).
   :data:`MIN_DUCKDB_VERSION` is therefore 1.5.0, and a connection refuses to
   open on anything older.
-* DuckDB 2.x is not supported yet: pyproject.toml takes ``duckdb>=1.5.0,<2``, and a
-  connection refuses to open on 2.x (:data:`UNSUPPORTED_FROM_DUCKDB_VERSION`). A path
-  a contract declares is confined here as it is opened too (:func:`_confine_as_opened`).
+* DuckDB 1.5 and 2.x are supported (``duckdb>=1.5.0,<3``). A path a contract declares is
+  confined here as it is opened too (:func:`_confine_as_opened`).
+* A folder the connection may use is checked for links before the connection opens
+  (:func:`_refuse_outward_links`). Each folder granted whole is listed without following
+  links (and the directory of each single file granted, when the contract's SQL is about to
+  run, in :func:`confine_connection_sql`); the connection is refused when a link inside leads to a directory outside every
+  allowed folder, leads to a directory higher up than the link itself (a link must lead at
+  least as many names down as it sits below its folder), or leads to nothing it can name.
+  The folders above each allowed folder are listed too, and a link among their entries that
+  leads outside to a place holding a path like the allowed folder's own is refused. A link
+  to a file is not refused, and a link outside the folders the check lists is not
+  followed. A folder that can be entered but not listed is
+  refused. The listing reads directory entries only, never a file, and stops at
+  :data:`LINK_WALK_MAX_ENTRIES_ENV` entries (:data:`LINK_WALK_DEFAULT_MAX_ENTRIES` by
+  default). Contract SQL cannot create a
+  link; one another process creates after the check is not looked for. A clean check
+  stands for :data:`LINK_CHECK_MEMO_SECONDS` for the same allowed folders and files.
 * A remote read needs the host's CA bundle, and from DuckDB 2.0 that read goes
   through the sandbox. duckdb/duckdb-httpfs#474 moved it inside DuckDB's file
   system (``CURLOPT_CAINFO_BLOB``, an in-memory store for httplib) where curl
@@ -193,9 +210,12 @@ import logging
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
+import time
+import unicodedata
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -204,6 +224,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -215,10 +236,22 @@ from typing import (
     Union,
 )
 
-from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._errors import FluidUserError, doc_url, user_error_text
+from fluid_build.util.location_scheme import lower_scheme
 
-from ._duckdb_compat import storage_compat_config
-from ._sql_safety import quote_ansi_string_literal, validate_ident
+from ._duckdb_compat import first_row, storage_compat_config
+from ._sql_safety import (
+    DUCKDB_LOG_RELATIONS,
+    DUCKDB_REFUSED_FUNCTIONS,
+    DUCKDB_SETTING_READERS,
+    DUCKDB_SETTING_RELATIONS,
+    INERT_MARK,
+    names_duckdb_setting_reader,
+    names_refused_duckdb_function,
+    quote_ansi_string_literal,
+    show_opens_a_query,
+    validate_ident,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -230,19 +263,33 @@ PathLike = Union[str, "os.PathLike[str]"]
 #: Oldest DuckDB whose ``allowed_directories`` resolves ``./..`` and symlinks.
 MIN_DUCKDB_VERSION: Tuple[int, int, int] = (1, 5, 0)
 
-#: The first DuckDB major that is not supported yet.
-UNSUPPORTED_FROM_DUCKDB_VERSION: Tuple[int, int, int] = (2, 0, 0)
+#: The first DuckDB major that is not supported yet: forge-cli has not been run on it.
+UNSUPPORTED_FROM_DUCKDB_VERSION: Tuple[int, int, int] = (3, 0, 0)
 
 #: The install spec for the supported range, as every install hint names it.
-SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<2"
+SUPPORTED_DUCKDB_SPEC = "duckdb>=1.5,<3"
 
 #: Operator-only widening: directories (``os.pathsep``-separated) where a
 #: contract may also declare inputs and outputs. An environment variable, not a
 #: contract field, so the author of the contract cannot set it.
 OPERATOR_DIRS_ENV = "FLUID_DUCKDB_ALLOWED_DIRS"
 
+#: Operator-only: the most directory entries one connection's check for links may read
+#: (:func:`_refuse_outward_links`). An environment variable, not a contract field.
+LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
+
+#: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: a few seconds of listing.
+LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
+
+#: How long a clean check for links stands for the next connection on the same allowed
+#: folders and files, in seconds. A run opens several connections on one set (``fluid apply``
+#: opens seven), and a long-lived process must not trust a folder for long.
+LINK_CHECK_MEMO_SECONDS = 15.0
+
 _GLOB_CHARS = frozenset("*?[")
-_REMOTE_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$")
+_REMOTE_RE = re.compile(
+    r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<host>[^/?#]+)(?P<path>/[^?#]*)?$", re.IGNORECASE
+)
 _REMOTE_SCHEMES = frozenset(
     {"s3", "s3a", "s3n", "gs", "gcs", "r2", "azure", "az", "abfss", "http", "https", "hf"}
 )
@@ -339,7 +386,8 @@ class DuckDBAllowlist:
                 continue
             raw = os.fspath(location)
             if is_remote_location(raw):
-                prefix, globbed = _static_prefix(raw)
+                # One spelling of the scheme, as the writers hand it on (``lower_scheme``).
+                prefix, globbed = _static_prefix(lower_scheme(raw))
                 match = _REMOTE_RE.match(prefix)
                 if match and not (match.group("path") or "").strip("/"):
                     # a bare bucket or host: the whole of it
@@ -540,6 +588,43 @@ def _confine_as_opened(written: str, roots: Tuple[str, ...], declared: str) -> N
         # A wildcard in the directory the declaration is made from, not in the declaration.
         raise _dot_dot_refusal(declared)
     _confine(prefix, roots, declared)
+    _refuse_dot_dot_after_link(written, declared)
+
+
+def _refuse_dot_dot_after_link(written: str, declared: str) -> None:
+    """Raise when ``written`` goes up with ``..`` from a link.
+
+    Read name by name, the way the text is written: a ``..`` that follows a name that is a
+    link (or a junction) is refused, on every DuckDB version. The refusal names the path as
+    declared.
+    """
+    here = ""
+    for part in Path(written).parts:
+        if part == "..":
+            if os.path.islink(here) or _is_junction_path(here):
+                raise _sandbox_error(
+                    what=f"The contract declares {declared!r}, which goes up with '..' from a link",
+                    why="A contract path may not go up from a link.",
+                    fix="Declare the place the link leads to, without '..' after it.",
+                )
+            here = os.path.dirname(here)
+        elif here == "":
+            here = part
+        else:
+            here = os.path.join(here, part)
+
+
+def _is_junction_path(path: str) -> bool:
+    """Whether ``path`` is a Windows junction."""
+    reads = getattr(os.path, "isjunction", None)
+    if reads is not None:
+        return bool(reads(path))
+    if not _ON_WINDOWS:
+        return False
+    try:  # before Python 3.12: the reparse tag of the path itself
+        return _reparse_tag_is_link(os.lstat(path).st_reparse_tag)  # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        return False
 
 
 def _is_within(real: str, root: str) -> bool:
@@ -853,6 +938,38 @@ def _sql_path_candidate(literal: str) -> str:
     return path
 
 
+def _refuse_object_store_url_parameters(sql: str, *, globs: bool = True) -> None:
+    """Refuse an object-store URL in ``sql`` that carries a query string or a fragment.
+
+    DuckDB reads ``?s3_endpoint=...`` on such a URL as a setting of that one request, so the
+    endpoint, the region and the addressing style belong in the binding or in the secret, never
+    in a URL the SQL spells. Applies whether or not an operator allow list is set.
+    """
+    if not sql:
+        return
+    from ._object_store_policy import (
+        ObjectStoreNotAllowedError,
+        is_object_store_url,
+        refuse_s3_glob,
+        shown_location,
+    )
+
+    for literal in _sql_literals(sql):
+        if globs:
+            refuse_s3_glob(literal)
+        if ("?" in literal or "#" in literal) and is_object_store_url(literal):
+            raise ObjectStoreNotAllowedError(
+                what=f"the SQL names the object-store URL {shown_location(literal)!r} with a query",
+                why="A ? or # on an object-store URL is refused in SQL.",
+                fix=(
+                    "Name the object as scheme://bucket/key. Put the endpoint, region or "
+                    "addressing style in the binding, in the credential secret or in "
+                    "AWS_ENDPOINT_URL[_S3] and AWS_REGION, not in the URL."
+                ),
+                doc=doc_url(),
+            )
+
+
 def confine_sql_paths(
     sql: str, allow: "DuckDBAllowlist", *, base: Optional[PathLike] = None
 ) -> None:
@@ -869,6 +986,9 @@ def confine_sql_paths(
     whether or not the link's target exists. The strings read are the single-quoted
     (``E'...'`` included), dollar-quoted and double-quoted literals of ``sql``.
     """
+    # A glob in an S3 URL is only a problem when the SQL may read a remote prefix: with none
+    # granted, DuckDB refuses any object-store read, and a pattern in a string stays text.
+    _refuse_object_store_url_parameters(sql, globs=bool(allow.remote_prefixes))
     if not allow.dirs or not sql:
         return
     cwd = os.fspath(base) if base is not None else os.getcwd()
@@ -981,8 +1101,363 @@ _CONNECTION_ALLOWLISTS: "weakref.WeakKeyDictionary[Any, DuckDBAllowlist]" = (
 )
 
 
+#: The kinds of statement a build's SQL may hold, as the connection's own parser names them
+#: (``StatementType``): queries and the statements that change tables in memory. Read from the
+#: SQL shipped with forge (templates, examples, fixtures, test contracts). Everything else is
+#: refused, so a kind added to DuckDB later is refused until it is listed here: ``COPY`` (both
+#: directions), ``EXPORT``, ``ATTACH``, ``PRAGMA``, ``SET``, ``CALL``, ``LOAD``, ``PREPARE``,
+#: ``EXECUTE``, ``EXPLAIN`` (``EXPLAIN ANALYZE`` runs its statement) and the rest. ``MULTI`` is
+#: how a ``PIVOT`` without an ``IN`` list reads on DuckDB 2.
+_ALLOWED_STATEMENT_KINDS = frozenset(
+    {"SELECT", "CREATE", "INSERT", "UPDATE", "DELETE", "DROP", "MULTI"}
+)
+
+#: What the refusal says about a kind that writes a file or database of its own.
+_FILE_WRITING_KINDS = {
+    "COPY": "a COPY statement",
+    "EXPORT": "an EXPORT DATABASE statement",
+    "COPY_DATABASE": "a COPY FROM DATABASE statement",
+    "ATTACH": "an ATTACH statement",
+}
+
+
+def _statement_refusal(kind: str) -> DuckDBSandboxError:
+    writes = _FILE_WRITING_KINDS.get(kind)
+    what = (
+        f"The SQL holds {writes}, which writes a file or database of its own"
+        if writes
+        else f"The SQL holds a statement of kind {kind}, which a build's SQL may not hold"
+    )
+    return _sandbox_error(
+        what=what,
+        why="A build writes only the files the provider writes and checks.",
+        fix=(
+            "Keep to SELECT, CREATE, INSERT, UPDATE, DELETE and DROP. Read files with "
+            "read_csv or read_parquet in a SELECT, or INSERT INTO t SELECT * FROM "
+            "read_csv(...), and declare an extra output as another expose."
+        ),
+    )
+
+
+#: The words a statement of kind ``MULTI`` (DuckDB 2: a ``PIVOT`` without an ``IN`` list, in
+#: any statement) may begin with. ``COPY (... PIVOT ...) TO`` and ``EXPLAIN ANALYZE ...`` are
+#: ``MULTI`` too, so the kind alone does not say what it does.
+_MULTI_FIRST_WORDS = frozenset(
+    {"SELECT", "WITH", "FROM", "VALUES", "PIVOT", "UNPIVOT", "CREATE", "INSERT", "UPDATE"}
+    | {"DELETE", "DROP", "("}
+)
+
+
+def _raw_tokens(sql: str) -> List[Tuple[str, str]]:
+    """``(kind, text)`` for each token of ``sql``, comments left out, as DuckDB's own tokenizer
+    reads it (``kind``: identifier, keyword, string_const, numeric_const, operator).
+
+    The tokenizer reports UTF-8 byte offsets, so the text is cut from the encoded bytes: a
+    character outside ASCII before a token (in a comment, a string, an alias) does not move it.
+    Raises ``duckdb.Error`` when the text cannot be tokenized.
+    """
+    import duckdb
+
+    found = duckdb.tokenize(sql)
+    data = sql.encode("utf-8")
+    out: List[Tuple[str, str]] = []
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        if name == "comment":
+            continue
+        end = found[index + 1][0] if index + 1 < len(found) else len(data)
+        text = data[offset:end].decode("utf-8", errors="replace").strip()
+        out.append((name, text))
+    return out
+
+
+def _words(sql: str) -> List[Tuple[str, str]]:
+    """``(kind, text)`` for each token of ``sql``, comments left out, as DuckDB's own
+    tokenizer reads it (``kind``: identifier, keyword, string, number, operator).
+
+    Raises ``duckdb.Error`` when the text cannot be tokenized.
+    """
+    return [_word(name, text) for name, text in _raw_tokens(sql)]
+
+
+def _word(kind: str, text: str) -> Tuple[str, str]:
+    """One token as ``(kind, text)``: a name without its quotes, an operator by its first
+    character."""
+    if kind in ("identifier", "keyword"):
+        quoted = re.match(r'"((?:[^"]|"")*)"', text) or re.match(r"`((?:[^`]|``)*)`", text)
+        if quoted:
+            return "identifier", quoted.group(1).replace('""', '"').replace("``", "`")
+        word = re.match(r"[\w$]*", text)
+        return kind, word.group(0) if word else ""
+    return ("operator", text[:1]) if kind == "operator" else (kind, text)
+
+
+#: A word after which a name is the name of something being made or filled, not a call:
+#: ``CREATE TABLE query (id INT)``, ``INSERT INTO query (id) ...``, ``WITH query (a) AS ...``.
+_NAMES_A_THING = frozenset({"table", "into", "view", "macro", "with", "exists", "recursive"})
+
+
+def _calls_a_refused_function(sql: str) -> bool:
+    """Whether ``sql`` names one of the refused functions (called) or log relations.
+
+    Read from DuckDB's own tokens, so a comment between the name and ``(`` hides nothing, and a
+    name inside a string or a comment is not a call. Falls back to the text pattern of
+    :func:`names_refused_duckdb_function` when the text cannot be tokenized.
+    """
+    try:
+        raw = _raw_tokens(sql)
+        words = [_word(name, text) for name, text in raw]
+        shows = _names_show(raw)
+    except Exception:  # noqa: BLE001 - the run raises DuckDB's own error for text it cannot read
+        return names_refused_duckdb_function(sql) or names_duckdb_setting_reader(sql)
+    if shows:
+        return True
+    for index, (kind, text) in enumerate(words):
+        if kind not in ("identifier", "keyword"):
+            continue
+        name = text.lower()
+        if name in DUCKDB_LOG_RELATIONS or name in DUCKDB_SETTING_RELATIONS:
+            return True
+        if (name in DUCKDB_REFUSED_FUNCTIONS or name in DUCKDB_SETTING_READERS) and _is_called(
+            words, index
+        ):
+            return True
+    return False
+
+
+def _names_show(raw: List[Tuple[str, str]]) -> bool:
+    """Whether the tokens ``raw`` of a statement hold a ``SHOW`` query, read from DuckDB's own tokens
+    (:func:`~fluid_build.providers._sql_safety.show_opens_a_query` holds the rule). A string and a
+    quoted name are left as a mark (:data:`INERT_MARK`), a comment is not a token, and an operator
+    is read by its first character, as DuckDB 1.5 puts a comment after it in its token."""
+    tokens: List[Tuple[bool, str]] = []
+    for kind, text in raw:
+        if kind == "operator":
+            tokens.append((False, text[:1]))
+        elif kind == "string_const" or text[:1] in ('"', "`"):
+            tokens.append((False, INERT_MARK))
+        else:
+            tokens.append((kind in ("keyword", "identifier"), text))
+    return show_opens_a_query(tokens)
+
+
+def _is_called(words: List[Tuple[str, str]], index: int) -> bool:
+    """Whether the name at ``index`` is followed by ``(`` and is not the name of a thing being
+    made or filled (:data:`_NAMES_A_THING`)."""
+    following = words[index + 1] if index + 1 < len(words) else ("", "")
+    before = words[index - 1][1].lower() if index else ""
+    return following == ("operator", "(") and before not in _NAMES_A_THING
+
+
+def _multi_may_run(query: str) -> bool:
+    """Whether a statement of kind ``MULTI`` begins with a word a build's SQL may begin with."""
+    try:
+        words = _words(query)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(words) and words[0][1].upper() in _MULTI_FIRST_WORDS
+
+
+def _names_a_secret(query: str, *, anywhere: bool = False) -> bool:
+    """Whether the statement ``query`` is ``CREATE [OR REPLACE] [TEMP[ORARY]|PERSISTENT] SECRET``
+    or ``DROP [TEMP[ORARY]|PERSISTENT] SECRET``, read from DuckDB's own tokens (so case and
+    comments do not matter, and ``CREATE TABLE secret`` is not one).
+
+    With ``anywhere`` the text may hold several statements, and any one of them counts.
+    """
+    try:
+        words = [text.lower() for kind, text in _words(query) if kind in ("identifier", "keyword")]
+    except Exception:  # noqa: BLE001 - text that cannot be tokenized is refused by the caller
+        return True
+    starts = [i for i, word in enumerate(words) if word in ("create", "drop")] if anywhere else [0]
+    for start in starts:
+        if start >= len(words) or words[start] not in ("create", "drop"):
+            continue
+        for word in words[start + 1 :]:
+            if word in ("or", "replace", "temp", "temporary", "persistent"):
+                continue
+            if word == "secret":
+                return True
+            break
+    return False
+
+
+def _statement_text(statement: Any) -> Optional[str]:
+    """The text of ``statement``, or ``None`` when this DuckDB cannot give it.
+
+    DuckDB 1.5.0 raises for the statements a ``PIVOT`` is rewritten into, where 1.5.6 and 2.x
+    return the text (or an empty one).
+    """
+    try:
+        return statement.query
+    except (IndexError, ValueError, RuntimeError):
+        return None
+
+
+def _refuse_file_writing_statements(con: Any, sql: str) -> None:
+    """Raise for ``sql`` that holds a statement kind a build's SQL may not hold.
+
+    Every statement is read before any runs, by the connection's own parser, and its kind
+    must be one of :data:`_ALLOWED_STATEMENT_KINDS`: ``COPY`` is refused in both directions,
+    ``ATTACH`` outright, so no file is written or opened by a statement of its own. A call to a
+    function that runs text as SQL, switches on logging or lists the connection's secrets is
+    refused too (the names of
+    :data:`fluid_build.providers._sql_safety.DUCKDB_REFUSED_FUNCTIONS`). SQL that does not
+    parse is left to the run, which refuses it before any statement runs.
+    """
+    try:
+        statements = con.extract_statements(sql)
+    except Exception:  # noqa: BLE001 - the run raises DuckDB's own parser error for it
+        return
+    texts: List[str] = []
+    unread = False
+    # The part of the parser that is idle without such a character reads every text as it is.
+    space_like = any(_is_space_like(ch) for ch in sql)
+    for statement in statements:
+        try:
+            kind = statement.type.name
+        except ValueError:  # a kind this DuckDB has that its Python enum lacks
+            kind = "UNKNOWN"
+        text = _statement_text(statement)
+        if kind == "TRANSACTION" and not (text or "").strip():
+            continue  # DuckDB 1.5 brackets what a PIVOT is rewritten to; the text has none
+        if kind not in _ALLOWED_STATEMENT_KINDS:
+            raise _statement_refusal(kind)
+        readable = text is not None and bool(text.strip())
+        if readable:
+            texts.append(text or "")
+        else:
+            unread = True
+        if kind in ("CREATE", "DROP", "MULTI") and (
+            _names_a_secret(text or "")
+            if readable
+            else _names_a_secret(sql, anywhere=True)  # no text to read: look at all of the input
+        ):
+            raise _sandbox_error(
+                what="The SQL creates or drops a secret",
+                why="The engine sets up the credentials a run needs; a build's SQL does not.",
+                fix=(
+                    "Remove the CREATE SECRET or DROP SECRET statement. The credentials and "
+                    "the endpoint of an object store come from the environment's AWS "
+                    "settings (the credential chain and AWS_ENDPOINT_URL_S3), set by the "
+                    "operator."
+                ),
+            )
+        if kind == "MULTI" and not _multi_may_run(text or ""):
+            raise _statement_refusal("MULTI")
+    if unread:
+        # A statement this DuckDB gives no text for (what a PIVOT without an IN list is rewritten
+        # to, on 1.5.x): the raw input is all there is to read, and a white-space-like character
+        # outside a string, a quoted name and a comment would join a word to the name after it.
+        # One inside them changes no token, so the raw read stays sound.
+        if _space_like_outside_inert_text(sql):
+            raise _sandbox_error(
+                what="The SQL holds a Unicode space or format character outside a string",
+                why=(
+                    "DuckDB reads it as white space but keeps it in the next token, and the text "
+                    "of this statement is not available to read by."
+                ),
+                fix=(
+                    "Replace the character with an ordinary space, or remove it; inside a "
+                    "string, a quoted name or a comment it is fine."
+                ),
+            )
+        texts.append(sql)
+    elif space_like:
+        # Every statement has its text: each must read back as itself. (When one has none, the
+        # texts of the others are SQL that DuckDB generated for a rewrite on 1.5.x, not the
+        # input, and not a fixed point; the engine parses the whole input once there, and the
+        # raw input is read.)
+        for text in texts:
+            _refuse_unstable_text(con, text)
+    # What the parser read of each statement: a Unicode space or an invisible format character
+    # outside a string or a quoted name is already a plain space there, so a name it joined to
+    # the word before reads as the name it is.
+    if any(_calls_a_refused_function(text) for text in texts):
+        raise _sandbox_error(
+            what=(
+                "The SQL calls a function that runs text as SQL, changes logging, lists secrets "
+                "or reads settings"
+            ),
+            why="A build's SQL runs as it is written: no statement is put together at run time.",
+            fix=(
+                "Write the query out as a SELECT, without query(), enable_logging(), "
+                "duckdb_secrets(), current_setting() and the like."
+            ),
+        )
+
+
+def _refuse_unstable_text(con: Any, text: str) -> None:
+    """Refuse a statement whose text the parser reads differently the second time.
+
+    DuckDB 2.x runs a statement by parsing its text again, and a relation reads it again later;
+    the part of the parser that turns a Unicode space or a format character into a plain space
+    starts fresh each time, with its own idea of where a string or a comment ends. A text that
+    reads back as itself reads back as itself every time, so what the checks read is what runs. A
+    text that does not (a quote inside a block comment, an E string with an escaped quote, then
+    an invisible character in the next statement) could run as a different statement from the
+    one that was checked.
+    """
+    try:
+        again = con.extract_statements(text)
+    except Exception:  # noqa: BLE001 - a text DuckDB cannot read again is not one to trust
+        again = []
+    back = _statement_text(again[0]) if len(again) == 1 else None
+    if back is None or back.strip() != text.strip():
+        raise _sandbox_error(
+            what=(
+                "The SQL holds a Unicode space or format character that DuckDB reads "
+                "differently the second time"
+            ),
+            why=(
+                "The text of a statement changes when DuckDB reads it again, so the names it "
+                "calls cannot be checked."
+            ),
+            fix="Remove the character, or write it inside a quoted string.",
+        )
+
+
+def _space_like_outside_inert_text(sql: str) -> bool:
+    """Whether ``sql`` holds a character of :func:`_is_space_like` outside every string constant,
+    quoted name and comment, as DuckDB's own tokens say (a token's text runs from its offset to
+    the next token's). Text that does not tokenize counts as holding one if it holds any."""
+    import duckdb
+
+    if not any(_is_space_like(ch) for ch in sql):
+        return False
+    try:
+        found = duckdb.tokenize(sql)
+    except Exception:  # noqa: BLE001 - text that cannot be read is judged as a whole
+        return True
+    data = sql.encode("utf-8")
+    for index, (offset, kind) in enumerate(found):
+        name = getattr(kind, "name", str(kind))
+        end = found[index + 1][0] if index + 1 < len(found) else len(data)
+        text = data[offset:end].decode("utf-8", errors="replace")
+        if name in ("comment", "string_const") or text.lstrip()[:1] in ('"', "`"):
+            continue
+        # DuckDB 1.5 has no comment tokens: a comment is part of the span of the token before it.
+        # No operator or word contains a comment mark (the tokenizer ends it there), so what
+        # follows the first one in a span is comment text and white space.
+        cut = re.search(r"--|/\*", text)
+        if cut:
+            text = text[: cut.start()]
+        if any(_is_space_like(ch) for ch in text):
+            return True
+    return False
+
+
+def _is_space_like(ch: str) -> bool:
+    """A non-ASCII character that may be read as white space by DuckDB's tokenizer or that is
+    invisible: a Unicode space separator, or a format character (zero-width space, word joiner,
+    byte order mark and the other invisible ones). A superset of what DuckDB strips, so the
+    refusals that use it fail closed."""
+    return ord(ch) >= 128 and unicodedata.category(ch) in ("Zs", "Cf")
+
+
 def confine_connection_sql(con: Any, sql: str) -> None:
-    """:func:`confine_sql_paths` for ``sql`` about to run on ``con``, a connection from here.
+    """:func:`confine_sql_paths`, the check of the folders for links and the check of the
+    statements, for ``sql`` about to run on ``con``, a connection from here.
 
     The one call every place that runs contract SQL makes first. A connection this module did
     not open (a test double, say) has no allowlist to check against and is let through.
@@ -992,7 +1467,11 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     except TypeError:
         return
     if allow is not None:
+        # The directory of a single granted file is looked at now, not when the connection
+        # opened: only the contract's SQL names paths of its own.
+        _refuse_outward_links(allow, files=True)
         confine_sql_paths(sql, allow)
+        _refuse_file_writing_statements(con, sql)
 
 
 def copy_tmp_path(path: PathLike) -> str:
@@ -1315,6 +1794,7 @@ def _local(value: PathLike) -> str:
 
 
 def _remote(prefix: str) -> str:
+    prefix = lower_scheme(prefix)
     match = _REMOTE_RE.match(prefix)
     if not match or match.group("scheme").lower() not in _REMOTE_SCHEMES:
         raise _sandbox_error(
@@ -1348,7 +1828,7 @@ def duckdb_version(module: Any) -> Tuple[int, int, int]:
 
 
 def _require_supported(module: Any) -> Tuple[int, int, int]:
-    """``module``'s version, once it is one the sandbox supports (1.5 up to, not including, 2.0)."""
+    """``module``'s version, once it is one the sandbox supports (1.5.0 or later)."""
     version = duckdb_version(module)
     if version < MIN_DUCKDB_VERSION:
         want = ".".join(str(n) for n in MIN_DUCKDB_VERSION)
@@ -1364,8 +1844,8 @@ def _require_supported(module: Any) -> Tuple[int, int, int]:
         )
     if version >= UNSUPPORTED_FROM_DUCKDB_VERSION:
         raise _sandbox_error(
-            what=f"DuckDB 2.x is not supported yet: install {SUPPORTED_DUCKDB_SPEC}",
-            why="This release of forge-cli works with DuckDB 1.5 and later 1.x releases.",
+            what=f"DuckDB 3.x or later is not supported yet: install {SUPPORTED_DUCKDB_SPEC}",
+            why="This release of forge-cli works with DuckDB 1.5 and 2.x.",
             fix=f"pip install '{SUPPORTED_DUCKDB_SPEC}'",
         )
     return version
@@ -1711,6 +2191,519 @@ def _refuse_ungranted_dirs(con: Any, allow: DuckDBAllowlist, spill: str) -> None
         )
 
 
+def _link_walk_limit() -> int:
+    """The entry budget of one check for links: :data:`LINK_WALK_MAX_ENTRIES_ENV` or the default."""
+    raw = os.environ.get(LINK_WALK_MAX_ENTRIES_ENV, "").strip()
+    if not raw:
+        return LINK_WALK_DEFAULT_MAX_ENTRIES
+    if raw.isdecimal() and int(raw) > 0:
+        return int(raw)
+    raise _sandbox_error(
+        what=f"{LINK_WALK_MAX_ENTRIES_ENV} is {raw!r}, which is not a whole number above zero",
+        why="The limit bounds how many directory entries one connection reads to check for links.",
+        fix=f"Set {LINK_WALK_MAX_ENTRIES_ENV} to a whole number above zero, or unset it.",
+    )
+
+
+class _WalkPlan(NamedTuple):
+    """What one check for links covers.
+
+    ``roots`` are the folders walked whole (the outermost of the granted ones). ``folders`` are
+    every folder the connection may use, a broad one included: where a link may lead.
+    ``shallow`` maps a broad folder that holds granted files to those files' names: only its
+    direct entries are looked at.
+    """
+
+    roots: Tuple[str, ...]
+    folders: Tuple[str, ...]
+    shallow: Tuple[Tuple[str, Tuple[str, ...]], ...]
+
+
+def _link_walk_plan(allow: "DuckDBAllowlist", *, files: bool) -> _WalkPlan:
+    """Which folders a check for links covers for ``allow``.
+
+    A folder ``allow`` grants whole is walked. With ``files`` (the SQL about to run is the
+    contract's), so is the directory of each single file ``allow`` grants. A broad folder (one
+    :func:`broad_root_reason` names: the file-system root, a home directory or one that holds
+    it, a system temp folder or one that holds it, another account's home) is never walked: a
+    contract's own files do not sit directly in one, and an operator who grants one chose it.
+    For a broad folder that holds a granted file, its direct entries are looked at. All are
+    ``realpath``-ed, which is how the sandbox reads a grant. A folder inside another is walked
+    as part of it, and a grant that is not a directory is not walked.
+    """
+    folders: List[str] = []
+    walked: List[str] = []
+    shallow: Dict[str, List[str]] = {}
+    candidates = [(d, None) for d in allow.dirs]
+    candidates += [(d, None) for d in _remote_prefix_folders(allow)]
+    if files:
+        candidates += [(os.path.dirname(p), os.path.basename(p)) for p in allow.paths]
+    for directory, name in candidates:
+        found = _granted_folder(directory)
+        if found is None:
+            continue
+        real, broad = found
+        if real not in folders:
+            folders.append(real)
+        if broad and name is not None:
+            shallow.setdefault(real, []).append(name)
+        elif not broad and real not in walked:
+            walked.append(real)
+    return _WalkPlan(
+        _outermost(walked),
+        tuple(folders),
+        tuple((d, tuple(names)) for d, names in sorted(shallow.items())),
+    )
+
+
+def _remote_prefix_folders(allow: "DuckDBAllowlist") -> Tuple[str, ...]:
+    """The local folder each remote prefix of ``allow`` is also read as, from the working
+    directory (``s3://bucket/`` as ``<cwd>/s3:/bucket``), which the connection may use too."""
+    try:
+        here = os.path.realpath(os.getcwd())
+    except OSError:  # a working directory that is gone
+        return ()
+    twins = (os.path.normpath(os.path.join(here, p)) for p in allow.remote_prefixes)
+    # One that leads through a link is refused on its own, with its own message
+    # (:func:`_refuse_escaping_remote_prefixes`).
+    return tuple(t for t in twins if _fold(os.path.realpath(t)) == _fold(t))
+
+
+def _granted_folder(directory: str) -> Optional[Tuple[str, bool]]:
+    """``(realpath, is_broad)`` of the folder ``directory``, or ``None`` when it is none."""
+    try:
+        real = os.path.realpath(directory)
+        if not os.path.isdir(real):
+            return None
+        return real, broad_root_reason(real) is not None
+    except (OSError, ValueError):  # a name the file system cannot hold: no folder to walk
+        return None
+
+
+def _outermost(folders: List[str]) -> Tuple[str, ...]:
+    """``folders`` without the ones inside another of them."""
+    roots: List[str] = []
+    for folder in sorted(folders, key=lambda f: len(_fold(f))):
+        if not any(_is_within(_fold(folder), _fold(root)) for root in roots):
+            roots.append(folder)
+    return tuple(roots)
+
+
+_LINK_PROBLEMS = {
+    "outside": (
+        "leads outside the folders this connection may use",
+        "A link inside a folder the contract's SQL may use must lead to a place inside the "
+        "folders it may use.",
+    ),
+    "climbs": (
+        "leads to a folder higher up than the link itself",
+        "A link must lead to a folder at least as far down in the allowed folders as the link "
+        "sits below its own folder.",
+    ),
+    "dangling": (
+        "leads to no file",
+        "A link that leads to no file cannot be checked.",
+    ),
+    "above": (
+        "leads outside the folders this connection may use, to a place that holds a path like "
+        "the allowed folder's own",
+        "A link in a folder above an allowed folder must not lead to such a place.",
+    ),
+    "unlistable": (
+        "is a folder this process can enter but cannot list",
+        "The links inside a folder that cannot be listed cannot be checked.",
+    ),
+}
+
+
+#: What to do about a link a build tool makes, by the name of a folder on its path or of the
+#: link itself: ``(test on the parts of the path, advice)``.
+_TOOL_LINK_HINTS: Tuple[Tuple[Callable[[Tuple[str, ...]], bool], str], ...] = (
+    (
+        # forge's own OpenTofu workdir (``.fluid/iac/<provider>/<contract>``): a release before
+        # ``iac/data_dir.py`` left its ``.terraform`` there; forge now keeps that data elsewhere.
+        lambda parts: ".terraform" in parts
+        and (".fluid", "iac") in zip(parts, parts[1:], strict=False),
+        "This .terraform folder is one an older forge left under .fluid/iac, with links to a "
+        "shared plugin cache (TF_PLUGIN_CACHE_DIR). forge now keeps OpenTofu's data outside the "
+        "project: run fluid plan or fluid apply once more, which removes the folder, or delete "
+        "it yourself.",
+    ),
+    (
+        lambda parts: ".terraform" in parts,
+        "A .terraform folder holds links when OpenTofu or Terraform installs providers from a "
+        "shared plugin cache or an unpacked local mirror (TF_PLUGIN_CACHE_DIR, plugin_cache_dir "
+        "or filesystem_mirror in the CLI configuration, -plugin-dir): set TF_DATA_DIR to a "
+        "folder outside the project, then delete the folder and run init again.",
+    ),
+    (
+        lambda parts: "node_modules" in parts,
+        "For a package manager's links, keep node_modules outside the contract's folder "
+        "(for pnpm, install with --node-linker=hoisted).",
+    ),
+    (
+        lambda parts: "dbt_packages" in parts,
+        "Keep a dbt local package inside the project and at least as many folders down as "
+        "dbt_packages/<name> (for example local: packages/<name>), or copy it in.",
+    ),
+    (
+        lambda parts: any(p.startswith("bazel-") for p in parts),
+        "Build Bazel with --symlink_prefix=/ (or that line in .bazelrc) so it makes no links.",
+    ),
+    (
+        lambda parts: parts[-1:] == ("result",) or parts[-1].startswith("result-"),
+        "Build with Nix using --no-link, or -o with a path outside the project.",
+    ),
+)
+
+
+def _tool_link_hint(link: str, folder: str) -> str:
+    """One sentence of advice when ``link`` sits on a path a build tool makes links on."""
+    parts = Path(os.path.relpath(link, folder) if os.path.isabs(link) else link).parts
+    if not parts:
+        return ""
+    for test, advice in _TOOL_LINK_HINTS:
+        if test(parts):
+            return " " + advice
+    return ""
+
+
+def _link_refusal(kind: str, folder: str, link: str, limit: int = 0) -> DuckDBSandboxError:
+    """The refusal for one link or folder (``kind``: a key of ``_LINK_PROBLEMS``, or entries)."""
+    _log.warning("duckdb_sandbox_link_refused: kind=%s folder=%s link=%s", kind, folder, link)
+    if kind == "entries":
+        return _sandbox_error(
+            what=(
+                f"The folders this connection may use hold more than {limit} entries (it stopped "
+                f"in {folder!r}), too many to check for links before a connection opens"
+            ),
+            why="Every folder a connection may use is checked for links that lead out of it.",
+            fix=(
+                "Run the contract from a smaller folder, or, as the operator, raise "
+                f"{LINK_WALK_MAX_ENTRIES_ENV} (now {limit})."
+            ),
+        )
+    problem, why = _LINK_PROBLEMS[kind]
+    if kind == "unlistable":
+        fix = f"Make {link!r} listable (read permission), or remove it."
+        holder = "holds the directory"
+    else:
+        fix = (
+            f"Remove the link {link!r}, or replace it with a copy of what it leads to, or move "
+            "the contract to a folder that holds what it needs." + _tool_link_hint(link, folder)
+        )
+        holder = "sits below the link" if kind == "above" else "holds the link"
+    return _sandbox_error(
+        what=f"The folder {folder!r} {holder} {link!r}, which {problem}",
+        why=why,
+        fix=fix,
+    )
+
+
+def _depth_in(path: str, folders: Tuple[str, ...]) -> int:
+    """How many names ``path`` lies below the folder among ``folders`` that holds it most
+    deeply (0 for the folder itself), or -1 when none holds it."""
+    here = _fold(path)
+    best = -1
+    for folder in folders:
+        root = _fold(folder)
+        if here == root:
+            best = max(best, 0)
+        elif here.startswith(_with_sep(root)):
+            best = max(best, len(here[len(_with_sep(root)) :].split(os.sep)))
+    return best
+
+
+def _link_kind(path: str, depth: int, folders: Tuple[str, ...]) -> Optional[str]:
+    """What is wrong with the link at ``path``, ``depth`` names below its folder; else ``None``.
+
+    The rule follows the links rule of ``tarfile``'s ``data`` filter (PEP 706) and the
+    resolve-inside-a-root idea of Go's ``os.Root``: a link is judged by where it resolves,
+    never by its text. A link to a file is fine: nothing lies below it. A
+    link to a directory must lead inside a folder, at least ``depth`` names down. A link
+    that leads to nothing yet is held to the same rule for the place it names, because a
+    directory can be made there; one that leads to nothing it can name (a loop, a name too
+    long) is refused. A link whose target this process may not enter is fine: nothing can go
+    through it.
+    """
+    try:
+        is_dir = stat.S_ISDIR(os.stat(path).st_mode)
+        target = os.path.realpath(path)
+    except (FileNotFoundError, NotADirectoryError):
+        is_dir = True  # the place it names may become a directory
+        target = os.path.realpath(path)
+    except PermissionError:
+        return None
+    except (OSError, ValueError):
+        return "dangling"
+    if not is_dir:
+        return None
+    best = _depth_in(target, folders)
+    if best < 0:
+        return "outside"
+    return None if best >= depth else "climbs"
+
+
+class _WalkBudget:
+    """The directory entries one connection's check may still read."""
+
+    __slots__ = ("limit", "left", "listed")
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.left = limit
+        # Each directory is listed once per check, whoever asks: folders above several roots.
+        self.listed: Dict[str, Optional[List["os.DirEntry[str]"]]] = {}
+
+
+#: ``IO_REPARSE_TAG_MOUNT_POINT`` (a junction) and ``IO_REPARSE_TAG_SYMLINK``. Other reparse
+#: points (OneDrive placeholders, deduplicated files) are files and folders like any other.
+_LINK_REPARSE_TAGS = frozenset({0xA0000003, 0xA000000C})
+
+_ON_WINDOWS = os.name == "nt"
+
+
+def _reparse_tag_is_link(tag: int) -> bool:
+    return tag in _LINK_REPARSE_TAGS
+
+
+def _is_junction(entry: "os.DirEntry[str]") -> bool:
+    """Whether ``entry`` is a Windows junction, which ``is_symlink`` does not report."""
+    reads = getattr(entry, "is_junction", None)  # Python 3.12 and later
+    if reads is not None:
+        return bool(reads())
+    if not _ON_WINDOWS:
+        return False
+    try:
+        return _reparse_tag_is_link(entry.stat(follow_symlinks=False).st_reparse_tag)  # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        return False
+
+
+def _is_link(entry: "os.DirEntry[str]") -> bool:
+    return entry.is_symlink() or _is_junction(entry)
+
+
+def _entries(
+    directory: str, folder: str, budget: _WalkBudget, *, strict: bool = True
+) -> List["os.DirEntry[str]"]:
+    """The entries of ``directory`` (inside ``folder``), each counted against ``budget``.
+
+    A directory this process cannot enter is skipped: its SQL cannot enter it either. One it
+    can enter but not list is refused when ``strict`` (its links cannot be looked at and a
+    name inside it can still be reached), else skipped.
+    """
+    if directory in budget.listed:
+        return budget.listed[directory] or []
+    found: List["os.DirEntry[str]"] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                budget.left -= 1
+                if budget.left < 0:
+                    raise _link_refusal("entries", directory, "", budget.limit)
+                found.append(entry)
+    except OSError:
+        budget.listed[directory] = None
+        if strict and os.access(directory, os.X_OK):
+            raise _link_refusal("unlistable", folder, os.path.relpath(directory, folder)) from None
+        return []
+    budget.listed[directory] = found
+    return found
+
+
+def _is_plain_dir(entry: "os.DirEntry[str]") -> bool:
+    """Whether ``entry`` is a directory that is not a link; one that cannot be told is not."""
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _walk_folder(folder: str, folders: Tuple[str, ...], budget: _WalkBudget) -> None:
+    """Refuse the first link under ``folder`` that :func:`_link_kind` objects to."""
+    pending = [(folder, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        for entry in _entries(directory, folder, budget):
+            if _is_link(entry):
+                kind = _link_kind(entry.path, depth + 1, folders)
+                if kind is not None:
+                    raise _link_refusal(kind, folder, os.path.relpath(entry.path, folder))
+            elif _is_plain_dir(entry):
+                pending.append((entry.path, depth + 1))
+
+
+def _folders_above(folder: str) -> List[str]:
+    """The folders above ``folder``, nearest first, up to the filesystem root."""
+    above: List[str] = []
+    here = folder
+    while True:
+        parent = os.path.dirname(here)
+        if parent == here:
+            return above
+        above.append(parent)
+        here = parent
+
+
+def _is_one_of(path: str, folders: Tuple[str, ...], own: Tuple[str, ...] = ()) -> bool:
+    """Whether ``path`` is one of ``folders`` or ``own`` or inside a folder, by where it is on
+    disk.
+
+    Compared by the file system's own identity as well as by name, because one place can have
+    two names (a firmlink on macOS, a bind mount).
+    """
+    if _depth_in(os.path.realpath(path), folders) >= 0:
+        return True
+    try:
+        return any(os.path.samefile(path, place) for place in (*folders, *own))
+    except OSError:
+        return False
+
+
+def _reaches_a_like_path(
+    target: str,
+    level: int,
+    folder: str,
+    folders: Tuple[str, ...],
+    leaves: Tuple[str, ...] = ("",),
+) -> bool:
+    """Whether a link ``level`` folders above ``folder``, leading to ``target``, can bring a
+    path back to a place outside ``folders``.
+
+    Going up from ``target`` and down again by the relative path from the folder at
+    ``level`` (and each one above it) to ``folder`` (and then one of ``leaves``) names a place
+    that may exist; one that exists outside ``folders`` is what such a link would reach.
+    """
+    above = _folders_above(folder)
+    ups = os.path.dirname(target)
+    for index in range(level - 1, len(above)):
+        relative = os.path.relpath(folder, above[index])
+        for leaf in leaves:
+            candidate = os.path.join(ups, relative, leaf)
+            own = (os.path.join(folder, leaf),)
+            if os.path.lexists(candidate) and not _is_one_of(candidate, folders, own):
+                return True
+        parent = os.path.dirname(ups)
+        if parent == ups:
+            break
+        ups = parent
+    return False
+
+
+def _link_target_dir(entry: "os.DirEntry[str]") -> Optional[str]:
+    """Where the link ``entry`` leads, when that is a directory this process can enter."""
+    if not _is_link(entry):
+        return None
+    try:
+        if not stat.S_ISDIR(os.stat(entry.path).st_mode):
+            return None
+    except (OSError, ValueError):
+        return None  # leads to no place a path can pass through
+    return os.path.realpath(entry.path)
+
+
+def _walk_above(
+    folder: str,
+    folders: Tuple[str, ...],
+    budget: _WalkBudget,
+    leaves: Tuple[str, ...] = ("",),
+) -> None:
+    """Refuse a link, among the entries of the folders above ``folder``, that leads outside
+    ``folders`` to a place holding a path like ``folder``'s own.
+
+    Only the entries of those folders are listed, not what lies below them: a link in a
+    sibling folder is not looked for. A folder above that cannot be listed is skipped: its
+    owner is not the contract's author. ``leaves`` are the names of the granted files that
+    sit directly in ``folder`` when it is a broad one.
+    """
+    above = _folders_above(folder)
+    for level, ancestor in enumerate(above, start=1):
+        for entry in _entries(ancestor, ancestor, budget, strict=False):
+            target = _link_target_dir(entry)
+            if target is not None and _reaches_a_like_path(target, level, folder, folders, leaves):
+                raise _link_refusal("above", folder, entry.path)
+
+
+def _walk_broad(
+    folder: str, names: Tuple[str, ...], folders: Tuple[str, ...], budget: _WalkBudget
+) -> None:
+    """For a broad ``folder`` that holds the granted files ``names``: refuse a link among its
+    direct entries that leads outside ``folders`` to a place holding a file of the same name."""
+    for entry in _entries(folder, folder, budget, strict=False):
+        target = _link_target_dir(entry)
+        if target is None:
+            continue
+        for name in names:
+            candidate = os.path.join(os.path.dirname(target), name)
+            own = (os.path.join(folder, name),)
+            if os.path.lexists(candidate) and not _is_one_of(candidate, folders, own):
+                raise _link_refusal("above", folder, os.path.relpath(entry.path, folder))
+
+
+#: When each allowed set last passed :func:`_refuse_outward_links` (a refusal is never kept),
+#: so the connections one run opens on that set check it once. Keyed twice: by the grants as
+#: given (cheap to look up), and by the folders they cover (so grants that differ only in the
+#: files they name inside a walked folder share one check).
+_CLEAN_CHECKS: Dict[Tuple[Any, ...], float] = {}
+_CLEAN_CHECKS_MAX = 64
+
+
+def _remember_clean(*keys: Tuple[Any, ...]) -> None:
+    now = time.monotonic()
+    if len(_CLEAN_CHECKS) + len(keys) > _CLEAN_CHECKS_MAX:
+        _CLEAN_CHECKS.clear()
+    for key in keys:
+        _CLEAN_CHECKS[key] = now
+
+
+def _is_clean(key: Tuple[Any, ...]) -> bool:
+    checked = _CLEAN_CHECKS.get(key)
+    return checked is not None and time.monotonic() - checked < LINK_CHECK_MEMO_SECONDS
+
+
+def _refuse_outward_links(allow: "DuckDBAllowlist", *, files: bool = False) -> None:
+    """Refuse a connection whose folders hold a link that leads out of them, or to nothing.
+
+    Walks each folder ``allow`` grants whole, never following a link and never opening a
+    file: one listing per directory, and a ``realpath`` for each link found. The folders above
+    each one are listed too (their own entries only), for the links that lead somewhere
+    holding a path like the folder's own. With ``files``, the directory of each single file
+    ``allow`` grants is covered the same way: the check made when the contract's own SQL is
+    about to run, because only that SQL names paths of its own. Contract SQL cannot create a
+    link, so a folder that is clean now stays clean for this connection; a link that another
+    process creates afterwards is not looked for.
+
+    Raises :class:`DuckDBSandboxError` naming the first link, as it sits below its folder
+    (never where it leads), or the folder when it holds more entries than
+    :data:`LINK_WALK_MAX_ENTRIES_ENV` allows.
+    """
+    limit = _link_walk_limit()
+    raw_key = (
+        "grants",
+        allow.dirs,
+        allow.paths if files else (),
+        _remote_prefix_folders(allow),
+        files,
+        limit,
+    )
+    if _is_clean(raw_key):
+        return
+    plan = _link_walk_plan(allow, files=files)
+    key = ("folders", plan, limit)
+    if _is_clean(key):
+        _remember_clean(raw_key)
+        return
+    budget = _WalkBudget(limit)
+    for root in plan.roots:
+        _walk_folder(root, plan.folders, budget)
+        _walk_above(root, plan.folders, budget)
+    for folder, names in plan.shallow:
+        _walk_broad(folder, names, plan.folders, budget)
+        _walk_above(folder, plan.folders, budget, names)
+    _remember_clean(raw_key, key)
+
+
 def secure_duckdb_connect(
     database: PathLike = ":memory:",
     *,
@@ -1719,8 +2712,14 @@ def secure_duckdb_connect(
     read_only: bool = False,
     config: Optional[Mapping[str, Any]] = None,
     before_lock: Optional[Callable[[Any], None]] = None,
+    s3_listing: bool = False,
 ) -> "duckdb.DuckDBPyConnection":
     """Open DuckDB with file and network access confined to ``allow``.
+
+    ``s3_listing`` is for the one connection that lists objects forge names itself
+    (``providers/_s3_listing.py``) and runs no contract text: on DuckDB 1.5.x it leaves
+    ``s3_url_compatibility_mode`` at DuckDB's default (off), so ``glob()`` expands ``*``. A
+    connection that runs contract SQL never sets it.
 
     ``allow`` is required: each caller states what it legitimately reads and
     writes. A file-backed ``database`` needs no grant: it is opened before the
@@ -1749,6 +2748,8 @@ def secure_duckdb_connect(
 
     version = _require_supported(duckdb)
     _refuse_caller_spill_dir(config)
+    # Before DuckDB is touched, and outside the open lock: one check per connection.
+    _refuse_outward_links(allow)
     target = os.fspath(database)
     # A database file this creates stays readable by the oldest supported
     # DuckDB (see _duckdb_compat); a caller's own setting wins.
@@ -1775,6 +2776,7 @@ def secure_duckdb_connect(
                 extensions=extensions,
                 before_lock=before_lock,
                 spill_cleanup=spill_cleanup,
+                s3_listing=s3_listing,
             )
         except BaseException:
             con.close()
@@ -1789,6 +2791,184 @@ def secure_duckdb_connect(
     return con
 
 
+def _turn_off_s3_url_parameters(con: Any, duckdb: Any, *, s3_listing: bool = False) -> None:
+    """Make DuckDB read an S3 URL as a name, never as a name plus per-request settings.
+
+    DuckDB 2.x has a setting that switches the ``?s3_endpoint=...`` form off; 1.5.x has none,
+    and its ``s3_url_compatibility_mode`` reads ``?``, ``#``, ``*``, ``[..]`` and ``{a,b}`` as
+    part of the key. Set before the lock, so no SQL can set it back, and globally, so a cursor of
+    the connection reads the same; called only once httpfs is loaded.
+    """
+    if duckdb_version(duckdb) >= (2, 0, 0):
+        con.execute("SET GLOBAL s3_enable_deprecated_url_parameters = false")
+    elif not s3_listing:
+        con.execute("SET GLOBAL s3_url_compatibility_mode = true")
+
+
+#: The settings httpfs fills from the ``AWS_*`` variables when it loads. A query reads them back in
+#: plain text (``current_setting``, ``duckdb_settings()``, a view stored in a database file), and a
+#: read of ``gs://`` or ``r2://`` signs with the same three.
+_ENVIRONMENT_CREDENTIAL_SETTINGS = ("s3_access_key_id", "s3_secret_access_key", "s3_session_token")
+
+
+def _has_secret_of_type(con: Any, kind: str) -> bool:
+    return bool(
+        first_row(
+            con.execute(
+                "SELECT 1 FROM duckdb_secrets() WHERE type = " + quote_ansi_string_literal(kind)
+            )
+        )
+    )
+
+
+def _has_secret_for_scope(con: Any, scope: str) -> bool:
+    return bool(
+        first_row(
+            con.execute(
+                "SELECT 1 FROM duckdb_secrets() WHERE list_contains(scope, "
+                + quote_ansi_string_literal(scope)
+                + ")"
+            )
+        )
+    )
+
+
+#: The name the secrets made from the environment start with. It sorts after the names forge's own
+#: secrets take (DuckDB 1.5.x lets the lower name win when two secrets of one type answer for a
+#: scope), so a secret forge made for a bucket is the one a read finds first there. DuckDB 2.0 does
+#: not break such a tie by name; it does fill the key settings from the environment, and no tie
+#: arises there because an environment secret is only made for a scope with no secret of its own.
+ENVIRONMENT_SECRET_PREFIX = "zz_fluid_environment_"  # pragma: allowlist secret
+
+#: The settings DuckDB fills from the proxy variables, with a proxy address that can carry a
+#: user name and password.
+_PROXY_CREDENTIAL_SETTINGS = ("http_proxy_username", "http_proxy_password")
+
+
+def _setting_text(con: Any, duckdb: Any, name: str) -> str:
+    try:
+        row = first_row(con.execute(f"SELECT current_setting('{name}')"))
+    except duckdb.Error:
+        return ""
+    return str(row[0]) if row and row[0] else ""
+
+
+def _hold_proxy_in_a_secret(con: Any, duckdb: Any, loaded: FrozenSet[str]) -> None:
+    """Move the proxy DuckDB took from the environment out of the settings into an ``http`` secret.
+
+    The address can hold a user name and a password, and a setting is readable where a secret is
+    not. A proxied read keeps its proxy through the secret. A connection that made an ``http``
+    secret of its own keeps that one, and the settings are emptied all the same.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    # ``azure_http_proxy`` only where azure is loaded: naming one of an extension's settings
+    # otherwise makes DuckDB load it.
+    names = ("http_proxy", *(("azure_http_proxy",) if "azure" in loaded else ()))
+    address = next((v for v in (_setting_text(con, duckdb, n) for n in names) if v), "")
+    user = _setting_text(con, duckdb, "http_proxy_username")
+    password = _setting_text(con, duckdb, "http_proxy_password")
+    if (address or user or password) and not _has_secret_of_type(con, "http"):
+        try:
+            parts = urlsplit(address if "//" in address else "//" + address)
+            host = parts.hostname or ""
+            if address and host:
+                shown = f"{host}:{parts.port}" if parts.port else host
+                if ":" in host:  # an IPv6 literal
+                    shown = f"[{host}]:{parts.port}" if parts.port else f"[{host}]"
+                fields = [f"HTTP_PROXY {quote_ansi_string_literal(shown)}"]
+                if parts.username or user:
+                    fields.append(
+                        "HTTP_PROXY_USERNAME "
+                        + quote_ansi_string_literal(unquote(parts.username or user))
+                    )
+                if parts.password or password:
+                    fields.append(
+                        "HTTP_PROXY_PASSWORD "
+                        + quote_ansi_string_literal(unquote(parts.password or password))
+                    )
+                con.execute(
+                    f"CREATE TEMPORARY SECRET {ENVIRONMENT_SECRET_PREFIX}http (TYPE http, "
+                    f"{', '.join(fields)})"
+                )
+        except (duckdb.Error, ValueError):
+            # A proxy that cannot be held is dropped, not left readable; the address is not logged.
+            _log.warning(
+                "duckdb_proxy_not_held: the proxy address in the environment could not be read, "
+                "so reads on this connection go out without the settings' copy of it"
+            )
+    for name in (*names, *_PROXY_CREDENTIAL_SETTINGS):
+        with contextlib.suppress(duckdb.Error):
+            con.execute(f"SET GLOBAL {name} = ''")
+
+
+def _clear_environment_credentials(
+    con: Any, duckdb: Any, loaded: FrozenSet[str] = frozenset({"httpfs"})
+) -> None:
+    """Move the credentials httpfs read from the environment out of the settings.
+
+    A query can read a setting back, a secret it cannot (``duckdb_secrets`` and ``which_secret``
+    are refused, and the secrets are redacted). So a connection whose reads would have used these
+    settings, because it made no secret of its own, gets them as a temporary secret (``s3``, and
+    ``gcs`` for ``gs://``, and ``s3`` scoped to ``r2://``) and the settings are emptied; a
+    connection with a secret of its own just has them emptied, and its read finds that secret
+    first. The proxy settings are held the same way (:func:`_hold_proxy_in_a_secret`). Set before
+    the lock, so no SQL can set them back, and globally, so a cursor reads the same. A setting
+    this DuckDB does not have is left alone, and a secret that cannot be made leaves the settings
+    empty.
+    """
+    values = {
+        name: _setting_text(con, duckdb, name) if "httpfs" in loaded else ""
+        for name in _ENVIRONMENT_CREDENTIAL_SETTINGS
+    }
+    key, secret, token = (values[name] for name in _ENVIRONMENT_CREDENTIAL_SETTINGS)
+    if key and secret:
+        parts = (
+            f"KEY_ID {quote_ansi_string_literal(key)}, SECRET {quote_ansi_string_literal(secret)}"
+        )
+        more = f", SESSION_TOKEN {quote_ansi_string_literal(token)}" if token else ""
+        # ``(type, scope the secret answers for, scope clause, extra fields)``: an environment secret
+        # is made unless one of the connection's own answers for that scope without a bucket
+        # (a secret scoped to one bucket leaves ``s3a://`` and the rest of the scheme without one).
+        for kind, covers, scope, extra in (
+            ("s3", "s3://", "", more),
+            ("gcs", "gs://", "", ""),
+            ("s3", "r2://", "r2://", more),
+        ):
+            if _has_secret_for_scope(con, covers):
+                continue
+            name = ENVIRONMENT_SECRET_PREFIX + (scope[:-3] if scope else kind)
+            scoped = f", SCOPE {quote_ansi_string_literal(scope)}" if scope else ""
+            with contextlib.suppress(duckdb.Error):
+                con.execute(f"CREATE TEMPORARY SECRET {name} (TYPE {kind}, {parts}{extra}{scoped})")
+    for name in _ENVIRONMENT_CREDENTIAL_SETTINGS if "httpfs" in loaded else ():
+        with contextlib.suppress(duckdb.Error):
+            con.execute(f"SET GLOBAL {name} = ''")
+    _hold_proxy_in_a_secret(con, duckdb, loaded)
+
+
+def _aws_extension_refused() -> DuckDBSandboxError:
+    return _sandbox_error(
+        what="the DuckDB aws extension is loaded on a connection that runs contract SQL",
+        why=(
+            "The extension adds a table function that fills the S3 key settings from the AWS "
+            "chain, and a statement could then read them back. forge resolves S3 credentials "
+            "itself and holds them in a secret (providers/_s3_credentials.py), which needs "
+            "httpfs alone."
+        ),
+        fix="Load httpfs only, and make the credentials with create_s3_secret.",
+    )
+
+
+def _refuse_the_aws_extension(con: Any) -> None:
+    """Refuse a connection that has the ``aws`` extension loaded once its set-up has run."""
+    rows = con.execute(
+        "SELECT 1 FROM duckdb_extensions() WHERE loaded AND extension_name = 'aws'"
+    ).fetchall()
+    if rows:
+        raise _aws_extension_refused()
+
+
 def _confine_connection(
     con: Any,
     duckdb: Any,
@@ -1798,6 +2978,7 @@ def _confine_connection(
     extensions: Iterable[str],
     before_lock: Optional[Callable[[Any], None]],
     spill_cleanup: List["weakref.finalize"],
+    s3_listing: bool = False,
 ) -> None:
     """Apply the sandbox to an open connection, in the order the module docstring gives.
 
@@ -1817,6 +2998,8 @@ def _confine_connection(
     con.execute("SET allow_community_extensions = false")
     for ext in extensions:
         name = validate_ident(str(ext))
+        if name.lower() == "aws":
+            raise _aws_extension_refused()
         try:
             con.execute(f"LOAD {name}")
         except duckdb.Error:
@@ -1824,6 +3007,19 @@ def _confine_connection(
             con.execute(f"LOAD {name}")
     if before_lock is not None:
         before_lock(con)
+    _refuse_the_aws_extension(con)
+    # Only with httpfs in: naming one of its settings otherwise makes DuckDB autoload (and, when
+    # it is not installed, install) the extension on a connection that never reads a URL.
+    loaded = frozenset(
+        str(row[0])
+        for row in con.execute(
+            "SELECT extension_name FROM duckdb_extensions() "
+            "WHERE loaded AND extension_name IN ('httpfs', 'azure')"
+        ).fetchall()
+    )
+    if "httpfs" in loaded:
+        _turn_off_s3_url_parameters(con, duckdb, s3_listing=s3_listing)
+    _clear_environment_credentials(con, duckdb, loaded)
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")
     # Before the allowlist, because DuckDB folds its temp directory into
@@ -1942,7 +3138,7 @@ def sandbox_refusal_message(
     allow: DuckDBAllowlist, refused: BaseException, error: Optional[BaseException] = None
 ) -> str:
     """``error`` (else ``refused``) as text, ending with :func:`sandbox_refusal_hint` when it has one."""
-    text = str(error if error is not None else refused)
+    text = user_error_text(error if error is not None else refused)
     hint = sandbox_refusal_hint(allow, refused)
     return f"{text} {hint}" if hint else text
 
@@ -1991,6 +3187,9 @@ def sandbox_refusal_hint(allow: DuckDBAllowlist, refusal: Optional[BaseException
 __all__ = [
     "BROAD_ROOT_REASONS",
     "CA_DIR_PREFIX",
+    "LINK_CHECK_MEMO_SECONDS",
+    "LINK_WALK_DEFAULT_MAX_ENTRIES",
+    "LINK_WALK_MAX_ENTRIES_ENV",
     "MIN_DUCKDB_VERSION",
     "SUPPORTED_DUCKDB_SPEC",
     "UNSUPPORTED_FROM_DUCKDB_VERSION",

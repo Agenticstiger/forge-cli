@@ -413,6 +413,7 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         "config, run records and dbt schema files of the verify and Command Center paths",
         *_site("cli/_command_center.py", "_load_from_config"),
         *_site("cli/_verify_athena.py", "_run_records"),
+        *_site("cli/_verify_masking.py", "_read_record"),
         *_site("cli/_verify_reconcile.py", "load_dbt_schema_models"),
     ),
     **_register(

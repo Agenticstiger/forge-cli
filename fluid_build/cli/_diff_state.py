@@ -17,7 +17,7 @@ classifies the result with :mod:`fluid_build.iac.drift`. The user runs
 What the pass leaves as it found it: the apply's ``main.tf.json`` is put
 back, the saved plan is deleted (it holds every attribute value, secrets
 included), and nothing is imported or written to state. ``tofu init``
-refreshes ``.terraform/`` exactly as the apply's own init does.
+refreshes the OpenTofu data directory (``iac/data_dir.py``) exactly as the apply's own init does.
 
 When no state is reachable (no apply has run from here, a local contract,
 no ``tofu`` on PATH) the pass reports ``not_checked`` with the reason and
@@ -68,16 +68,18 @@ def _not_checked(detail: str, state: Optional[str] = None) -> StateDriftReport:
     return StateDriftReport(status=state_drift.NOT_CHECKED, state=state, detail=detail)
 
 
-def _error(detail: str, state: Optional[str] = None) -> StateDriftReport:
-    return StateDriftReport(status=state_drift.ERROR, state=state, detail=_safe(detail))
+def _error(
+    detail: str, state: Optional[str] = None, *, limit: int = _MAX_DETAIL_CHARS
+) -> StateDriftReport:
+    return StateDriftReport(status=state_drift.ERROR, state=state, detail=_safe(detail, limit))
 
 
-def _safe(text: str) -> str:
+def _safe(text: str, limit: int = _MAX_DETAIL_CHARS) -> str:
     from fluid_build.observability.secret_redactor import redact_secret_text
 
     text = redact_secret_text(" ".join(str(text or "").split()), extra_secrets=_cloud_secrets())
-    if len(text) > _MAX_DETAIL_CHARS:
-        text = "..." + text[-(_MAX_DETAIL_CHARS - 3) :]
+    if len(text) > limit:
+        text = "..." + text[-(limit - 3) :]
     return text
 
 
@@ -97,7 +99,7 @@ def _cloud_secrets() -> List[str]:
 
 def _cli_error_text(exc: CLIError) -> str:
     context = getattr(exc, "context", None) or {}
-    return str(context.get("error") or context.get("detail") or exc.event)
+    return str(context.get("error") or context.get("detail") or context.get("message") or exc.event)
 
 
 def _local_state_present(workdir: Path) -> bool:
@@ -222,6 +224,9 @@ def _check(contract: Mapping[str, Any], args: Any, logger: logging.Logger) -> St
     try:
         target = resolve_state_target(args, resolved, provider)
     except CLIError as exc:
+        if exc.event == "apply_state_in_start_folder":
+            # A move command with two long paths: the whole of it, not its tail.
+            return _error(_cli_error_text(exc), limit=2000)
         what = (
             "the state encryption setting"
             if str(exc.event).startswith("opentofu_state_encryption")
@@ -298,7 +303,7 @@ def _plan_and_classify(
             str(workdir),
             backend=target.backend is not None,
             env=env,
-            reconfigure=recorded_legacy_backend(target),
+            reconfigure=recorded_legacy_backend(target, env),
         )
         if not init.ok:
             return _error(

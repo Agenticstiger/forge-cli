@@ -26,6 +26,8 @@ import pytest
 from fluid_build.build_runners.duckdb.runner import _resolve_destination_path
 from fluid_build.providers.aws.util.warehouse import get_iceberg_warehouse
 
+pytestmark = pytest.mark.usefixtures("no_ambient_aws_identity")
+
 
 class _Connection:
     def __init__(self):
@@ -262,7 +264,7 @@ def test_region_is_quoted_not_interpolated(tmp_path):
     )
     assert len(con.statements) == 1
     assert "REGION 'eu-west-1'" in con.statements[0]
-    assert "PROVIDER credential_chain" in con.statements[0]
+    assert "TYPE s3" in con.statements[0] and "PROVIDER" not in con.statements[0]
 
 
 def test_a_region_carrying_sql_cannot_break_out_of_the_literal(tmp_path):
@@ -273,10 +275,14 @@ def test_a_region_carrying_sql_cannot_break_out_of_the_literal(tmp_path):
     from fluid_build.build_runners.duckdb.runner import _apply_destination_secret
 
     evil = "eu-west-1'); ATTACH ':memory:' AS pwned; CREATE TABLE pwned.x(a INT); --"
+    from fluid_build.providers._object_store_policy import ObjectStoreNotAllowedError
+
     con = duckdb.connect()
-    _apply_destination_secret(
-        con, _ctx_with_region(evil, tmp_path), "s3://acme-lake/bronze/x.parquet"
-    )
+    # The region is refused before any statement is built: it is not a region name.
+    with pytest.raises(ObjectStoreNotAllowedError, match="not a plain region name"):
+        _apply_destination_secret(
+            con, _ctx_with_region(evil, tmp_path), "s3://acme-lake/bronze/x.parquet"
+        )
     names = {r[0] for r in con.execute("select database_name from duckdb_databases()").fetchall()}
     assert "pwned" not in names, "stacked statements executed from contract input"
 

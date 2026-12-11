@@ -224,7 +224,8 @@ class TestResolve:
         assert notes == [
             f"foreign key (site_id) to {SITES}: no table tagged fluid_product_id = "
             f"'{SITES}' is visible to this identity. Apply {SITES} first, then run fluid "
-            "apply here again."
+            "apply here again. A three-part label (<product id>.<expose id>.<column>) is not "
+            "read for Unity Catalog keys: write <product id>.<column>."
         ]
 
     def test_a_parent_without_that_primary_key_is_said(self):

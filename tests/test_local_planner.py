@@ -5,7 +5,10 @@
 
 import logging
 
+import pytest
+
 from fluid_build.providers.local.planner import (
+    LocalPlanError,
     _determine_source_table,
     _extract_input_tables,
     _extract_sql,
@@ -147,14 +150,15 @@ class TestTopologicalSort:
         result = _topological_sort(actions, deps, self._logger())
         assert len(result) == 2
 
-    def test_cycle_handled_gracefully(self):
+    def test_a_cycle_is_refused_by_name(self):
         actions = [
             {"resource_id": "a", "op": "x"},
             {"resource_id": "b", "op": "x"},
         ]
         deps = {"a": {"b"}, "b": {"a"}}
-        result = _topological_sort(actions, deps, self._logger())
-        assert len(result) == 2  # Both included despite cycle
+        with pytest.raises(LocalPlanError) as caught:
+            _topological_sort(actions, deps, self._logger())
+        assert caught.value.extras["actions"] == ["a", "b"]
 
     def test_empty(self):
         result = _topological_sort([], {}, self._logger())

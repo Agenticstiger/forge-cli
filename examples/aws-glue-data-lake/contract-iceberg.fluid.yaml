@@ -122,4 +122,4 @@ exposes:
           severity: warning
         - rule: valid_currency
           expression: "LENGTH(currency) = 3"
-          severity: error
+          severity: warning

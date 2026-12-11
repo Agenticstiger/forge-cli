@@ -58,6 +58,22 @@ All PRs to `main` must pass these checks before merge:
 
 PRs also require at least **1 approving review** from a [CODEOWNER](https://github.com/Agenticstiger/forge-cli/blob/main/.github/CODEOWNERS).
 
+#### Merge queue
+
+A merge queue tests each queued pull request once, against the queue's tip, instead of asking every
+other pull request to update its branch and run CI again after each merge. The workflows behind the
+required checks are ready for it: `ci.yml` and `codeql.yml` run on `merge_group` events
+(`checks_requested`), the secret scan and the dependency review take their base from the merge
+group, and `tests/test_ci_merge_group.py` keeps both true. The queue itself is a repository setting
+the owner switches on, so it can be switched on and off without a code change.
+
+The required checks of `main` are the jobs of `ci.yml` (Lint & Format, Type check, the Test matrix,
+Import hygiene, License Headers, Build Smoke Test, the DuckDB end-to-end job, Security Scan,
+Dependency Review and the private-profile release job) and CodeQL and Semgrep OSS. Before the queue is
+switched on, check on a throwaway branch that CodeQL and Semgrep OSS also report on a merge group
+ref: those two do not come from a job in `ci.yml`. `actionlint` and Docs Reminder in the table
+above are not among the required checks and do not run on a merge group.
+
 ### Cloud-touching changes (Snowflake / BigQuery / AWS)
 
 Cloud-provider integration tests do **not** run on community PRs — running them would let any contributor incur cloud cost on the project's accounts. Instead:

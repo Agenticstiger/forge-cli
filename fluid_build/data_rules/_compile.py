@@ -1060,8 +1060,8 @@ class _RowQuery:
         mine = self.column(None, target)
         if summary_type.kind == NUMBER:
             scale = max(summary_type.scale or 0, own.type.type.scale or 0)
-            cast = fs.exact_number_type(dialect, scale)
-            mine, result = f"CAST({mine} AS {cast})", f"CAST({result} AS {cast})"
+            mine = fs.exact_number_cast(dialect, mine, scale)
+            result = fs.exact_number_cast(dialect, result, scale)
         return f"(NOT ({mine} IS NOT DISTINCT FROM {result}))"
 
     def literal(self, value: Any, sql_type: fs.SqlType) -> str:

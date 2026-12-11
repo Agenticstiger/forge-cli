@@ -759,13 +759,15 @@ def without_rules(schema: Any) -> Any:
     A rule the job does not enforce changes nothing the job does, so adding, editing or
     removing one must not roll the deployment. Everything else is kept as written: an empty
     ``quality`` or ``validationRules`` is no rule, and a build that wrote one before rules
-    could compile keeps the bytes it had (so going between an empty list and none rolls it).
+    could compile keeps the bytes it had (so going between an empty list and none rolls it). Only
+    a column and the types nested in it (:data:`_NESTED`) are read, the places rules are declared:
+    a ``quality`` key anywhere else, a label for one, is part of the column as written.
     """
     if isinstance(schema, list):
         return [without_rules(item) for item in schema]
     if isinstance(schema, Mapping):
         return {
-            key: without_rules(value)
+            key: without_rules(value) if key in _NESTED else value
             for key, value in schema.items()
             if not (key in ("quality", "validationRules") and value)
         }

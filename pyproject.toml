@@ -86,12 +86,14 @@ dependencies = [
   # forge/core/validators.py and the from_ddl parser. (providers/_sql_safety.py
   # does not use it.)
   # Borrowed-not-built per /borrow-before-build: https://github.com/tobymao/sqlglot
-  # 30.1 is the oldest release the row-filter suites pass on; the sqlglot-floor CI job
-  # runs them at it. 26.16 and older record no identifier positions, which the gateway
-  # needs to qualify a predicate's columns, so they refuse every row filter; 26.17 to
-  # 30.0 refuse some valid query_sql reads on an expose with row filters (a DuckDB
+  # 30.23 is the oldest release the suites pass on; the sqlglot-floor CI job runs them at it.
+  # 30.23 is the first release that defines TokenType.NATIONAL_RAW_STRING, which the profiler's
+  # consumer-query check names: 30.22 and older raise AttributeError there. Before that, 30.1 was
+  # the oldest the row-filter suites pass on: 26.16 and older record no identifier positions,
+  # which the gateway needs to qualify a predicate's columns, so they refuse every row filter;
+  # 26.17 to 30.0 refuse some valid query_sql reads on an expose with row filters (a DuckDB
   # EXISTS (FROM ...) subquery, for one).
-  "sqlglot>=30.1",
+  "sqlglot>=30.23",
   # Bitol-vendor-listed Python library for ODCS v3.1.0. Provides typed
   # Pydantic v2 models + ``from_file()`` / ``to_yaml()`` for lossless
   # ODCS YAML I/O. Maintained by the ``datacontract`` org (same folks
@@ -179,8 +181,7 @@ local = [
   # (fluid_build/providers/_duckdb_sandbox.py). allowed_directories arrived in
   # 1.2; up to 1.4.3 '<dir>/./../' escaped it, and through 1.4.x a symlink in
   # an allowed directory did. 1.5.0 resolves both; the helper refuses older.
-  # DuckDB 2.x is not supported yet.
-  "duckdb>=1.5.0,<2",
+  "duckdb>=1.5.0,<3",
   "pandas>=2.2",
   # DuckDB 1.5 hands back a timezone-aware value (now(), a TIMESTAMPTZ column)
   # through pytz, and pandas 3 no longer installs it.
@@ -190,6 +191,11 @@ local = [
   # (duckdb/duckdb#17052), and the duckdb wheel lists numpy only under its
   # own `all` extra. The floor is the one pandas 2.2 already sets on 3.10.
   "numpy>=1.22.4",
+  # An S3 read signs with credentials forge resolves itself (providers/_s3_credentials.py):
+  # botocore's chain gives a profile, SSO, credential_process and instance credentials, which
+  # DuckDB's aws extension used to give and no connection that runs contract SQL loads now.
+  # Imported inside the resolver only, so the CLI's cold path never loads it.
+  "botocore>=1.40.61",
 ]
 
 # GCP provider (install only when needed)
@@ -461,8 +467,7 @@ lineage = [
 # answers with numpy, which highspy also needs; the floor is the one the other extras hold.
 # Both are imported only when an audit runs, so they stay off the CLI's cold path.
 profile = [
-  # DuckDB 2.x is not supported yet.
-  "duckdb>=1.5.0,<2",
+  "duckdb>=1.5.0,<3",
   "flux-stats[yaml]>=0.16,<1",
   "highspy>=1.13",
   "numpy>=1.22.4",

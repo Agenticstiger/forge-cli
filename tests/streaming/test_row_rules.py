@@ -646,6 +646,27 @@ def test_an_empty_rule_list_stays_in_the_schema_a_digest_covers_and_a_rule_does_
     ]
 
 
+def test_a_label_that_shares_a_rule_key_stays_in_the_schema_a_digest_covers():
+    """Only the places a rule is declared are stripped: a column label ``quality: gold`` is data."""
+    from fluid_build.streaming.rules import without_rules
+
+    schema = [
+        {
+            "name": "a",
+            "labels": {"quality": "gold", "validationRules": "none"},
+            "quality": [{"id": "r"}],
+            "fields": [{"name": "b", "quality": [{"id": "s"}], "tags": {"quality": "gold"}}],
+        }
+    ]
+    assert without_rules(schema) == [
+        {
+            "name": "a",
+            "labels": {"quality": "gold", "validationRules": "none"},
+            "fields": [{"name": "b", "tags": {"quality": "gold"}}],
+        }
+    ]
+
+
 def test_a_column_with_placeholders_has_its_value_rules_refused(contract):
     """A placeholder is exempt from the column's checks; the job reads none of it."""
     col = column(contract, "event_id")

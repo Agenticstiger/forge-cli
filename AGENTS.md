@@ -162,7 +162,7 @@ forge-cli/
 | Provider plugins (planning) | `fluid_build/providers/{local,gcp,aws,snowflake,odps,odcs}/` — `plan()` emits abstract actions |
 | **IaC emitter (apply)** | `fluid_build/iac/` — modular OpenTofu plugin registry. `cli/_apply_opentofu_engine.py` compiles the contract to `main.tf.json` and shells `tofu` for cloud providers. `cli/generate_iac.py` is `fluid generate iac` for review-only emit. One plugin per cloud at `iac/providers/{aws,gcp,snowflake}.py` (dbt-adapter pattern). |
 | Path-B schedulers | `fluid_build/providers/aws/plan/schedule.py` (EventBridge/MWAA/Lambda/Step-Functions via stage 6 `SchedulePlanner`) |
-| Airflow DAGs | `fluid_build/schedulers/airflow/` is the one renderer. `render_dag()` (`__init__.py`, operators in `_operators.py`) renders a contract's `orchestration` section for gcp/aws/snowflake; `fluid_apply.py` renders each build as one `fluid apply --mode amend-and-build --build-id` task, a forge Spark build included (its build phase starts the run and waits; a stream that is not `availableNow` gets no DAG). Builds that `builds[].dependencies` link share one DAG (`scheduled_dags()`: the graph and the schedule; `render_build_task()`: the one function that writes a build's node), on the one trigger they declare: a cron, `trigger.datasets` (`dataset`), or both (`schedule_and_dataset`). Every task declares its build's exposes as Airflow asset `outlets`: each expose's logical asset `x-fluid://<productId>/<exposeId>`, `/<env>` last for the DAGs of a `--env`, the env of `dag_id_for` (`_assets.logical_asset_uri`, whatever its binding; a `{productId, exposeId}` dataset of any product resolves to it, so a producer and its consumers are generated with the same `--env`) and, where the binding names one, its storage asset, named as Airflow's providers name the storage (`_assets.py`); the table pool reads the storage outlets only, and the check for DAGs that start each other reads both (`BuildTask.declared_outlets`). `.github/workflows/airflow-dag-load.yml` loads the generated DAGs in Airflow 2.6, 2.11 and 3.x. A Spark stream that declares `execution.retries` gets a keepalive DAG whose task runs `fluid apply --mode reconcile --build-id <stream>` every 5 minutes (`KEEPALIVE_APPLY_ARGS`). `fluid generate schedule`, `fluid export --engine airflow` and `fluid generate-airflow` (a deprecated alias of the first) all come through it. Task variables go through `codegen_utils.unique_task_identifiers`. |
+| Airflow DAGs | `fluid_build/schedulers/airflow/` is the one renderer. `render_dag()` (`__init__.py`, operators in `_operators.py`) renders a contract's `orchestration` section for gcp/aws/snowflake; `fluid_apply.py` renders each build as one `fluid apply --mode amend-and-build --build-id` task, a forge Spark build included (its build phase starts the run and waits; a stream that is not `availableNow` gets no DAG). Builds that `builds[].dependencies` link share one DAG (`scheduled_dags()`: the graph and the schedule; `render_build_task()`: the one function that writes a build's node), on the one trigger they declare: a cron, `trigger.datasets` (`dataset`), or both (`schedule_and_dataset`). Every task declares its build's exposes as Airflow asset `outlets`: each expose's logical asset `x-fluid://<productId>/<exposeId>`, `/<env>` last for the DAGs of a `--env`, the env of `dag_id_for` (`_assets.logical_asset_uri`, whatever its binding; a `{productId, exposeId}` dataset of any product resolves to it, so a producer and its consumers are generated with the same `--env`) and, where the binding names one, its storage asset, named as Airflow's providers name the storage (`_assets.py`); the table pool reads the storage outlets only, and the check for DAGs that start each other reads both (`BuildTask.declared_outlets`). `.github/workflows/airflow-dag-load.yml` loads the generated DAGs in Airflow 2.6, 2.11 and 3.x. `--task-kind container|kubernetes` (flags of `fluid generate schedule` and `fluid generate artifacts`, read by `_container.py`; never a contract field) makes each task a DockerOperator or KubernetesPodOperator that runs the same `fluid apply` in an image named by digest: names only, values read at run time or from a Secret, `render_build_task(runner=...)` the one switch. A Spark stream that declares `execution.retries` gets a keepalive DAG whose task runs `fluid apply --mode reconcile --build-id <stream>` every 5 minutes (`KEEPALIVE_APPLY_ARGS`). `fluid generate schedule`, `fluid export --engine airflow` and `fluid generate-airflow` (a deprecated alias of the first) all come through it. Task variables go through `codegen_utils.unique_task_identifiers`. |
 | Contract schemas | `fluid_build/schemas/*.json` (0.7.2 is latest; `SchemaManager.latest_bundled_version()` is the dynamic lookup) |
 | Policy engine | `fluid_build/policy/` (compiler, agent_policy, sovereignty, guardrails) |
 | Plan-binding helpers | `fluid_build/forge/core/plan_digest.py`: `inject_digests`, `verify_plan_binding`, `PlanBindingError`; `build_runners/dbt/project_files.py`: `collect_plan_projects`, `collect_bundle_projects` |
@@ -933,6 +933,61 @@ files to learn:
   `test_state_env_owner_moto.py`, `test_state_shared_key_guard.py`,
   `test_state_shared_key_per_env_moto.py`, `test_iac_databricks_env_state_fake_e2e.py` (the state and
   Databricks lanes of `iac-tests.yml`). A host that builds its own explicit key keeps it: forge never alters one.
+
+## `fluid test` runs every declared rule (2026-12-09)
+
+- **`quality[]` is contract SQL behind a guard.** `providers/quality_expressions.py`: the expression is
+  parsed with `_row_filters.parse_predicate` in the engine's dialect, refused unless it is one
+  condition over declared columns with allowlisted pure scalar functions (per-dialect class lists, no
+  aggregate, window, subquery, comment, qualified name or UDF), and what runs is `tree.sql(dialect)`,
+  never the raw text. It counts `(<expr>) IS NOT TRUE`, so NULL fails. The caps are constants
+  (`DUCKDB_MEMORY_LIMIT`, `DUCKDB_TIMEOUT_SECONDS`, `MAX_BYTES_BILLED`, `STATEMENT_TIMEOUT_SECONDS`),
+  never environment variables: a setting beside the contract must not lift the guard's cost cap.
+  They apply to expression and invariant queries only; dq queries run as before.
+- **Unrunnable means failed at its severity, never passed.** Snowflake (held), AWS, `--engine soda`
+  and any platform with no live check report each rule by id as `actual: "not executed"`
+  (`contract_validation._expression_rules` and `_validate_invariants` are the shared layer; a new
+  provider answers `run_invariants` or is listed not executed).
+- **An engine's text never reaches output.** `execute_quality_checks` wraps `execute_fn` so an engine
+  error is `_EngineError`; the message (`quality_engine.engine_failure`) is the rule, the engine and the
+  class. `RuleNotRunnable` is forge's own text and may be shown. Any other exception names its class
+  alone, because the rows it read can be in its text.
+- **Invariants.** `providers/quality_invariants.py` reads `judge_rules` back as checks.
+  `judge_rules(..., table_of=, skip_on_error=)`: `table_of` maps an expose to a table the caller already
+  quoted, and an unlisted expose is skipped (`no-table`); `skip_on_error` makes one failing query a
+  skipped entry holding the error's class, never its text.
+- **References.** `util/column_reference.py` splits the label at the last dot; the head is read against
+  the workspace's products (`interpretations`), and two readings are refused. The local resolver
+  (`build_runners/_reference_files.choose_expose`) filters candidates by `unreadable_reason`, which looks
+  at the binding only (no stat, no env). `fluid validate` runs the same `choose_expose` after
+  `open_workspace`, so the two cannot disagree. Unity Catalog foreign keys (`databricks_keys`) read the
+  two-part form only.
+- Pins: `tests/providers/test_quality_expressions*.py`, `tests/providers/test_quality_engine_errors.py`,
+  `tests/cli/test_fluid_test_declared_rules*.py`, `tests/cli/test_fluid_test_invariants.py`,
+  `tests/data_rules/test_judge_table_of.py`, `tests/util/test_column_reference.py`,
+  `tests/providers/test_local_reference_expose_forms.py`, `tests/cli/test_validate_reference_check.py`.
+  Real BigQuery and Databricks runs belong to a release's live validation; CI rows are fake-backed.
+
+## Object-store allow list, project folder, scheme reading (2026-12-10)
+
+- `FLUID_OBJECT_STORE_ALLOWLIST` (`providers/_object_store_policy.py`) is the operator's list of
+  `scheme://bucket` entries a contract may open with the operator's credentials. It is checked at
+  the one place object stores are attached (`build_runners/duckdb/runner.py::attach_object_store`,
+  `_apply_destination_secret` and the source in `_load_extensions` for the acquisition landing), so
+  the DuckDB landing, the embedded-SQL build and `fluid verify` share it. Spark, dbt, Kafka Connect,
+  the local Iceberg publish, the Athena verify route and OpenTofu cloud applies do not read it yet. Unset means the contract chooses the bucket. Never add a second object-store attach
+  that skips `check_object_store_location`. Contract SQL goes through
+  `_duckdb_sandbox.py::_refuse_object_store_url_parameters`, which refuses a `?` or `#` on an
+  object-store URL always, list or no list.
+- URL schemes in a location are read by `util/location_scheme.py` (`url_scheme`, `lower_scheme`),
+  never by `startswith("s3://")`. A writer hands on one spelling (lower case).
+- `fluid apply` runs in the contract's folder when it is not under the working directory
+  (`cli/apply.py::_project_directory`, the rule is `util/project_location.py`, shared with
+  `fluid ship`). Paths the operator typed are made absolute first.
+- The local planner keys an expose named like an input table `<id>__expose` (the id stays in
+  `payload.expose_id`); a cycle left after the sort raises `plan_dependency_cycle`.
+- `ci.yml` and `codeql.yml` carry `merge_group`; `tests/test_ci_merge_group.py` keeps every
+  pull-request-only expression in step.
 
 ## Links
 

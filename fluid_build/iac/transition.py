@@ -96,6 +96,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Set, Tuple
 
+from . import data_dir
 from .packaging import LEGACY, ContainerDecision, PackagingError, resolve_packaging
 
 __all__ = [
@@ -421,9 +422,9 @@ def state_rm_commands(
     under ``<id>/<env>/`` for a run that names an environment, which is not where an
     operator's shell is).
     """
-    chdir = f" -chdir={shlex.quote(workdir)}" if workdir else ""
+    tofu = data_dir.hand_command(workdir) if workdir else "tofu"
     return tuple(
-        f"tofu{chdir} state rm {shlex.quote(t.address)}" for t in transitions if not t.is_adoption
+        f"{tofu} state rm {shlex.quote(t.address)}" for t in transitions if not t.is_adoption
     )
 
 

@@ -16,6 +16,7 @@ import logging
 import sys
 from typing import Any, Dict, List, Optional
 
+from fluid_build.providers.quality_engine import QualityCheckResult, quality_results_to_issues
 from fluid_build.providers.validation_provider import (
     FieldSchema,
     ResourceSchema,
@@ -323,48 +324,42 @@ class AWSValidationProvider(ValidationProvider):
                 )
         return fields
 
+    def run_quality_results(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> List[QualityCheckResult]:
+        """Every rule's result. Athena runs no rule (it needs asynchronous query execution),
+        so each one, ``dq.rules[]`` entries and ``quality[]`` expressions alike, is listed
+        by id as not executed, at its own severity: one info line for the lot let a rule
+        nobody ran read as nothing at all."""
+        results: List[QualityCheckResult] = []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            rule_id = str(rule.get("id") or "unnamed")
+            results.append(
+                QualityCheckResult(
+                    rule_id=rule_id,
+                    rule_type=str(rule.get("type") or "").lower(),
+                    selector=str(rule.get("selector") or ""),
+                    passed=False,
+                    severity=str(rule.get("severity") or "warning"),
+                    message=(
+                        f"Rule '{rule_id}' was not executed: fluid test runs no quality rule "
+                        "on AWS (Athena) yet. Run the contract on local DuckDB, BigQuery or "
+                        "Databricks, or check the rule in Athena yourself."
+                    ),
+                    expected="the rule to run",
+                    actual="not executed",
+                )
+            )
+        return results
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
         rules: List[Dict[str, Any]],
     ) -> List[ValidationIssue]:
-        """Execute DQ rules against Athena via SQL."""
-        fqn = self._extract_fqn(resource_spec)
-        if not fqn:
-            return [
-                ValidationIssue(
-                    severity="warning",
-                    category="quality",
-                    message="Cannot run quality checks: unable to resolve table reference",
-                    path="contract.dq.rules",
-                )
-            ]
-        # Athena requires unquoted identifiers (Presto SQL)
-        "{}.{}".format(*fqn)
-        try:
-            import boto3 as _boto3
-
-            session_kwargs = {"region_name": self.region}
-            if self.profile:
-                session_kwargs["profile_name"] = self.profile
-            session = _boto3.Session(**session_kwargs)
-            session.client("athena")
-            # Use Athena to execute quality checks
-            # For now, return info that Athena DQ requires async execution
-            return [
-                ValidationIssue(
-                    severity="info",
-                    category="quality",
-                    message="Athena quality checks require async query execution (not yet implemented)",
-                    path="contract.dq.rules",
-                )
-            ]
-        except Exception as e:
-            return [
-                ValidationIssue(
-                    severity="warning",
-                    category="quality",
-                    message=f"Failed to run quality checks: {e}",
-                    path="contract.dq.rules",
-                )
-            ]
+        """The failed results of :meth:`run_quality_results` as issues: every rule."""
+        return quality_results_to_issues(self.run_quality_results(resource_spec, rules))
