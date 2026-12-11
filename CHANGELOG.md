@@ -352,6 +352,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletes nothing, goes through as before. `fluid plan --tofu` says the apply will need the flag,
   and the refusal names each topic and what it loses. Other settings that can delete records in
   narrower cases, such as a lowered `min.compaction.lag.ms`, are not read.
+- A saved Kafka plan is bound to the brokers it was made for. `fluid apply` of it now refuses
+  another set of `KAFKA_BOOTSTRAP_SERVERS`, or none it can read, as it does another account, project
+  or host for the other clouds. The plan carries its brokers in its provider block while the
+  credentials of the apply (`KAFKA_SASL_*`) are the operator's own, and nothing compared the two. A
+  plan saved by an earlier version records no brokers: it applies as before, with a warning that
+  they are not bound, so plan again to bind it.
 
 ## [0.48.0] — 2026-12-11
 
