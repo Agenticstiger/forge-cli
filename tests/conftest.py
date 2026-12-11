@@ -245,6 +245,11 @@ def no_ambient_aws_identity(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("AWS_CONFIG_FILE", str(nowhere / "config"))
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(nowhere / "credentials"))
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    # The token directories the resolver's lookup memory stamps: not the machine's own.
+    monkeypatch.setattr(
+        "fluid_build.providers._s3_credentials._WATCHED_DIRECTORIES",
+        (str(nowhere / "sso-cache"), str(nowhere / "cli-cache")),
+    )
 
 
 @pytest.fixture(autouse=True)

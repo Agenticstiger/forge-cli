@@ -376,20 +376,23 @@ def _apply_source_secrets(con: Any, ctx: RunContext, dest_uri: Optional[str]) ->
 
     The reads of a source that names an S3 object and carries no ``connection.s3`` block used to
     be signed by the credential chain the DuckDB ``aws`` extension set up on load. That extension
-    is never loaded now, so each source bucket gets a secret scoped to it (the destination's
-    secret covers every ``s3://`` URL, with the binding's region, and keeps the bucket it writes).
-    The source is what the allow list checked: its URI, or its streams when there is no URI.
+    is never loaded now, so each source bucket gets a secret scoped to it. Not when the build
+    writes to S3: the destination's secret then covers every ``s3://`` URL and carries the
+    binding's region, and a scoped secret of its own would take the source's reads away from it
+    with another region. The source is what the allow list checked: its URI, or its streams when
+    there is no URI.
     """
+    if _bucket_of(dest_uri) is not None:
+        return
     raw = dict(ctx.source.connection.raw or {})
     if isinstance(raw.get("s3"), dict):
         return
     uri = ctx.source.connection.uri
     locations = [uri] if uri else list(ctx.source.streams or [])
-    written = _bucket_of(dest_uri)
     buckets: List[str] = []
     for location in locations:
         bucket = _bucket_of(location)
-        if bucket and bucket != written and bucket not in buckets:
+        if bucket and bucket not in buckets:
             buckets.append(bucket)
     for n, bucket in enumerate(buckets):
         # The trailing slash: a scope is a string prefix on DuckDB 1.5, and ``s3://garden`` would

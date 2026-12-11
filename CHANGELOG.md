@@ -404,7 +404,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AWS_ENDPOINT_URL[_S3]` says otherwise, so `DUCKDB_S3_ENDPOINT` and `DUCKDB_S3_USE_SSL` no
   longer move it, and a project `.env` cannot set any `DUCKDB_S3_*` name. A source that names an
   `s3://` object and carries no `connection.s3` block is signed with the same secret, scoped to
-  its bucket (the destination's secret covers the bucket the build writes). `AWS_PROFILE` names the profile; with only
+  its bucket, unless the build writes to S3: the destination's secret, with the binding's region,
+  then signs the source's reads as before. `AWS_PROFILE` names the profile; with only
   `AWS_DEFAULT_PROFILE` set (DuckDB's own chain ignored it) that one names it, so such a host now
   signs as that profile.
 

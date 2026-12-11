@@ -196,6 +196,10 @@ _NOTHING_FOUND_FOR_S = 30.0
 _nothing_found: Dict[Tuple[Tuple[str, str], ...], Tuple[float, Optional[str]]] = {}
 
 
+#: Where the AWS CLI and botocore keep the tokens an ``aws sso login`` or an assumed role writes.
+_WATCHED_DIRECTORIES: Tuple[str, ...] = ("~/.aws/sso/cache", "~/.aws/cli/cache")
+
+
 def _file_stamp(path: str) -> str:
     """A file's mtime and size; a directory's entries' (an in-place rewrite leaves its own alone)."""
     try:
@@ -217,9 +221,10 @@ def _environment_key() -> Tuple[Tuple[str, str], ...]:
     files = (
         os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or "~/.aws/credentials",
         os.environ.get("AWS_CONFIG_FILE") or "~/.aws/config",
-        "~/.aws/sso/cache",
+        *_WATCHED_DIRECTORIES,
+        os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE") or "",
     )
-    stamps = tuple((f"file:{path}", _file_stamp(path)) for path in files)
+    stamps = tuple((f"file:{path}", _file_stamp(path)) for path in files if path)
     return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("AWS_"))) + stamps
 
 

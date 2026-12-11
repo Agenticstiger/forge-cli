@@ -231,6 +231,24 @@ def test_aws_profile_wins_over_a_stale_default_profile(clean_aws, tmp_path) -> N
     assert resolve_s3_credentials().key_id == "DEVKEY"
 
 
+def test_the_lookup_key_changes_when_an_sso_token_file_is_rewritten(clean_aws, tmp_path) -> None:
+    import os
+    import time
+
+    from fluid_build.providers import _s3_credentials
+
+    directory = tmp_path / "sso-cache"
+    directory.mkdir()
+    token = directory / "token.json"
+    token.write_text('{"a": 1}')
+    clean_aws.setattr(_s3_credentials, "_WATCHED_DIRECTORIES", (str(directory),))
+    before = _s3_credentials._environment_key()
+    time.sleep(0.01)
+    token.write_text('{"a": 22}')
+    os.utime(token, ns=(time.time_ns(), time.time_ns()))
+    assert _s3_credentials._environment_key() != before
+
+
 def test_a_token_file_rewritten_in_place_is_seen_at_the_next_lookup(clean_aws, tmp_path) -> None:
     from fluid_build.providers._s3_credentials import _file_stamp
 
@@ -572,15 +590,60 @@ def test_a_source_uri_wins_over_the_streams_the_allow_list_never_checked(clean_a
     assert len(con.statements) == 1 and "SCOPE 's3://garden-a/'" in con.statements[0]
 
 
-def test_the_bucket_the_destination_writes_keeps_the_destinations_secret(clean_aws):
+def test_an_s3_destination_keeps_its_secret_for_the_source_reads_too(clean_aws):
+    """The destination's secret covers every s3:// URL with the binding's region: a source secret
+    of its own (scoped, so it wins) would sign the source's reads with another region."""
     from fluid_build.build_runners.duckdb.runner import _apply_source_secrets
 
     con = _Recorder()
     ctx = _RunStub("s3://garden-a/x.csv")
     _apply_source_secrets(con, ctx, "s3://garden-a/out/o.csv")  # type: ignore[arg-type]
+    _apply_source_secrets(con, ctx, "S3://garden-out/o.csv")  # type: ignore[arg-type]
     assert con.statements == []
-    _apply_source_secrets(con, ctx, "s3://garden-out/o.csv")  # type: ignore[arg-type]
-    assert len(con.statements) == 1
+
+
+def test_a_local_destination_leaves_the_source_secret_with_the_ambient_region(clean_aws):
+    from fluid_build.build_runners.duckdb.runner import _apply_source_secrets
+
+    clean_aws.setenv("AWS_REGION", "eu-west-3")
+    con = _Recorder()
+    _apply_source_secrets(con, _RunStub("s3://garden-a/x.csv"), "out/o.csv")  # type: ignore[arg-type]
+    [sql] = con.statements
+    assert "REGION 'eu-west-3'" in sql and "SCOPE 's3://garden-a/'" in sql
+
+
+@pytest.mark.emulated
+def test_in_an_s3_to_s3_build_the_secret_that_signs_the_source_names_the_bindings_region(
+    moto_s3, monkeypatch
+):
+    """Which secret answers for the source's URL, on the real engine: the destination's."""
+    from fluid_build.build_runners.duckdb.runner import DuckdbRunner
+    from fluid_build.providers._duckdb_sandbox import DuckDBAllowlist, secure_duckdb_connect
+
+    endpoint, _ = moto_s3
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", _ENV_KEY)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", _duckdb_moto.DUMMY_KEY)
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", f"http://{endpoint}")
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    ctx = _RunStub(f"s3://{BUCKET}/in/x.csv", path=f"s3://{BUCKET}-out/o/x.csv")
+    ctx.contract["exposes"][0]["binding"]["location"]["region"] = "eu-north-1"
+    held: List[str] = []
+
+    def prepare(con: Any) -> None:
+        DuckdbRunner()._load_extensions(con, ctx)  # type: ignore[arg-type]
+        rows = con.execute(
+            "SELECT w.name, s.secret_string FROM "
+            f"which_secret('s3://{BUCKET}/in/x.csv', 's3') w JOIN duckdb_secrets() s "
+            "ON s.name = w.name"
+        ).fetchall()
+        held.extend(f"{r[0]} {r[1]}" for r in rows)
+
+    con = secure_duckdb_connect(
+        allow=DuckDBAllowlist.none().with_locations(f"s3://{BUCKET}/in/x.csv"),
+        before_lock=prepare,
+    )
+    con.close()
+    assert held and "__fluid_dest" in held[0] and "region=eu-north-1" in held[0]
 
 
 def test_no_source_secret_when_the_contract_set_one_or_the_source_is_not_s3(clean_aws):
