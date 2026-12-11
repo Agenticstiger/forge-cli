@@ -332,6 +332,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run in a container is process 1, so the unpacked bundle (up to 256 MiB) stayed on the shared
   volume for good. A partial folder in which nothing was written for a day is removed whatever its
   process id says; the 15 minutes for one whose process is gone from that machine stay.
+- `fluid test` judges a local file in UTC, whatever the machine's zone is. A `DATE(x)` rule over a
+  parquet column that carries a zone (UTC-adjusted, as Spark, pandas and Arrow write it) under a
+  declared `timestamp` passed in UTC and failed in Pacific/Auckland, because the date of the instant
+  was taken in the machine's zone; and a freshness rule over a timestamp without a zone measured its
+  age against the machine's offset (a negative age in Los Angeles). The connection now sets its
+  zone to UTC, so `DATE(x)`, `CURRENT_DATE`, the hour, `date_trunc`, `strftime` and a cast of a
+  timestamp with a zone are taken in UTC, and a timestamp without a zone is read as UTC. Data
+  written in the machine's own local time with no zone now ages by that zone's offset: write it
+  with its zone. A rule such as `order_date <= CURRENT_DATE` can read differently for the hours of
+  a day in which the machine's date is not the UTC date. On a machine in UTC nothing changes.
 
 ## [0.48.0] — 2026-12-11
 
