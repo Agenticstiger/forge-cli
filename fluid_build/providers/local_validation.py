@@ -187,6 +187,7 @@ class LocalValidationProvider(ValidationProvider):
         option makes DuckDB load its ICU extension while it connects, which it cannot do
         without a network or a writable home folder. A zone the caller names itself is kept.
         """
+        self._get_duckdb()  # a base install has none: say what to install, not a bare ImportError
         return secure_duckdb_connect(
             database,
             allow=allow,
