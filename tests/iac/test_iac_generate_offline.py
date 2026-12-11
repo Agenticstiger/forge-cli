@@ -202,6 +202,7 @@ class TestApplyStillResolvesTheAccount:
     (``cli/_apply_opentofu_engine.py``); only ``generate iac`` passes ``offline``."""
 
     def test_the_apply_call_asks_sts_for_a_missing_account(self, clients):
+        pytest.importorskip("boto3")  # the account lookup builds a boto3 client
         # The ``clients`` guard makes the lookup fail, so no account resolves:
         # refused by name, before any resource name is derived from ``None``.
         with pytest.raises(AwsAccountUnresolvedError, match="AWS_ACCOUNT_ID"):

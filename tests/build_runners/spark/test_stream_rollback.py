@@ -15,7 +15,9 @@ import logging
 
 import pytest
 
-pytest.importorskip("botocore")
+# These build real boto3 clients under botocore's Stubber: botocore alone (the `local` extra
+# carries it) is not enough, and CI's Python 3.10 leg has no boto3.
+pytest.importorskip("boto3")
 
 from fluid_build.build_runners.spark import _adapters as ad
 from fluid_build.build_runners.spark import _reconcile as rc
