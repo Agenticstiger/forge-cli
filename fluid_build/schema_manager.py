@@ -1655,8 +1655,8 @@ class FluidSchemaManager:
     ) -> None:
         """A read grant over a Kafka topic: nothing enforces it.
 
-        ``accessPolicy.grants[]`` applies to every expose, and no provider grants anything on
-        a Kafka topic (``fluid policy-compile`` reports ``Unsupported platform/format:
+        A grant reaches every expose unless its ``resources`` scope it to others, and no
+        provider grants anything on a Kafka topic (``fluid policy-compile`` reports ``Unsupported platform/format:
         kafka/kafka_topic`` and writes no binding), so the grant reads as declared while the
         broker decides who may read. A warning, so ``--strict`` fails: a grant that protects
         nothing must not pass as one. The topic's access stays with the broker's own ACLs.

@@ -298,6 +298,32 @@ class TestReadGrantOverATopic:
         }
         assert any("Kafka topic" in w for w in _validate(contract).warnings)
 
+    def test_a_grant_over_every_expose_still_warns(self) -> None:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ["$.exposes[*]"],
+                }
+            ]
+        }
+        assert any("Kafka topic" in w for w in _validate(contract).warnings)
+
+    def test_a_topic_scope_in_double_quotes_still_warns(self) -> None:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ['$.exposes[?( @.exposeId == "readings_stream" )]'],
+                }
+            ]
+        }
+        assert any("Kafka topic" in w for w in _validate(contract).warnings)
+
     def test_a_write_only_grant_does_not(self) -> None:
         assert not _validate(self._with_grant(["write"])).warnings
 

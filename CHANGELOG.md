@@ -315,6 +315,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
   data it cannot fail. A key with a complete, repeated combination still fails as before, and a
   query that returns no row at all still fails.
+- `fluid validate` warns `contract_topic_grant_not_enforced` only for a read grant that
+  reaches a Kafka topic expose: a grant with no `resources`, one whose `resources` name that
+  expose or every expose, or one whose `resources` forge cannot read. A grant scoped by
+  `resources` to another expose, such as the contract's table, no longer fails `--strict`.
 
 ## [0.48.0] — 2026-12-11
 
