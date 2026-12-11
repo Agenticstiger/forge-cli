@@ -128,8 +128,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sources/sql/` or `sources/openapi/` is refused), into `.fluid/release/<manifest digest>/` of
   the working folder, and checked against its MANIFEST. `.fluid`, `.fluid/release` and a reused
   folder must be the user's own, must not be links and must not be writable by their group or by
-  others, and a stop signal removes the partial folder (exit 143), as the next run removes those
-  of runs that no longer exist and have not been written to for 15 minutes. The run reads the verified copies of `plan.json` and `bundle.tgz`
+  others, and a stop signal removes the partial folder (exit 143). The next run removes a partial
+  folder left by a run that was killed: when its process does not run on that machine and nothing
+  was written there for 15 minutes, or whatever its process id says once nothing was written there
+  for a day, since an id means nothing across containers (every run in one is process 1). The
+  run reads the verified copies of `plan.json` and `bundle.tgz`
   kept there, read again against the verified bytes just before, the plan binding and the
   bundle's environment are checked before anything is unpacked, the dbt project check runs in the
   working folder before it is renamed, and `runtime/`, `.fluid/` and what the
@@ -310,7 +313,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count on Windows, so each file in it looked like a link, and the count is now read from the file.
   A link, or a file where a folder belongs, is still refused. A leftover partial folder is no
   longer judged by asking whether its process runs with `os.kill`, which ends a process on
-  Windows, so there it is left for the user to remove.
+  Windows, so there it goes once nothing was written to it for a day.
 - A `uniqueness` rule passes as "not measured" when no row has a value for every column of its
   key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
   data it cannot fail. A key with a complete, repeated combination still fails as before, and a
@@ -324,6 +327,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a fresh workspace make `.fluid` or `.fluid/release` at the same moment, as parallel tasks of
   one scheduled run on a new volume do. The one that makes the folder second uses the folder the
   other made, after the checks any folder gets: not a link, the user's own, not writable by others.
+- A partial folder that a killed `fluid apply RELEASE_DIR` left behind in a container is now
+  removed. The next run kept every folder named for its own process id or for process 1, and every
+  run in a container is process 1, so the unpacked bundle (up to 256 MiB) stayed on the shared
+  volume for good. A partial folder in which nothing was written for a day is removed whatever its
+  process id says; the 15 minutes for one whose process is gone from that machine stay.
 
 ## [0.48.0] — 2026-12-11
 

@@ -26,11 +26,14 @@ accounts out of the workspace is left to its access list, as in
 :mod:`fluid_build.util.record_trust`.
 
 Any failure, an interrupt or a stop signal (SIGTERM, exit 143) included, removes the partial
-folder, and a run removes the partial folders of runs that no longer exist: no live process on
-this machine, and nothing written there for :data:`STALE_AFTER_SECONDS` (a process id means
-nothing to a run in another container that shares the workspace). A caller's check of the
-unpacked projects runs before the folder is settled, so a refusal leaves no folder at all. A
-partial folder removed under a run is a refusal that says to run again. Standard library only.
+folder, and a run removes the partial folders of runs that no longer exist. A folder in which
+nothing was written for :data:`STALE_AFTER_SECONDS` (15 minutes) goes when the process that made
+it does not run on this machine; one in which nothing was written for
+:data:`ABANDONED_AFTER_SECONDS` (a day) goes whatever its process id says, because that id means
+nothing to a run in another container that shares the workspace: every run in a container is
+process 1, and no process is looked for on Windows. A caller's check of the unpacked projects
+runs before the folder is settled, so a refusal leaves no folder at all. A partial folder
+removed under a run is a refusal that says to run again. Standard library only.
 """
 
 from __future__ import annotations
@@ -59,9 +62,13 @@ _DBT_OUTPUT_DIRS = ("target", "logs")
 _DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
 #: The working folder of a run that has not finished: ``<hex>.partial-<pid>-<8 hex>``.
 _PARTIAL = re.compile(r"[0-9a-f]{64}\.partial-([0-9]{1,10})-[0-9a-f]{8}")
-#: A partial folder is left alone until nothing in it was written for this long, whether or not
-#: its process id answers: the id may belong to another process namespace.
+#: A partial folder whose process does not run on this machine is left alone until nothing in
+#: it was written for this long: the id may belong to another process namespace.
 STALE_AFTER_SECONDS = 15 * 60
+#: Any partial folder is removed once nothing in it was written for this long, whatever its
+#: process id says: a run holds its working folder for seconds, and the id of a run in a
+#: container (always 1), in another namespace or on Windows tells nothing here.
+ABANDONED_AFTER_SECONDS = 24 * 60 * 60
 
 
 class FolderRefused(ArchiveRefused):
@@ -263,7 +270,9 @@ def _alive(pid: int) -> bool:
 
     On Windows no process is probed: ``os.kill`` there ends the process for any signal but a
     console event, so one that exists would be killed by the question. A process on Windows
-    counts as running, and a partial folder a run left behind waits for the user to remove it."""
+    counts as running, so a partial folder a run left behind there goes by
+    :data:`ABANDONED_AFTER_SECONDS` alone. So does one named for process 1 or for this
+    process, which are alive here whoever made the folder."""
     if pid <= 0 or pid == os.getpid() or os.name == "nt":
         return True
     try:
@@ -295,22 +304,24 @@ def _newest_write(folder: str, info: os.stat_result) -> float:
 
 def _remove_stale_partials(root: Path) -> None:
     """Remove the ``<digest>.partial-<pid>-<hex>`` folders of runs that are gone (killed with
-    no chance to clean up). Only a real folder the user owns, whose process does not exist on
-    this machine and in which nothing was written for :data:`STALE_AFTER_SECONDS`, and only by
-    that exact name; anything it cannot remove stays."""
+    no chance to clean up). Only a real folder the user owns, only by that exact name, and only
+    one in which nothing was written for :data:`STALE_AFTER_SECONDS` when its process does not
+    exist on this machine, or for :data:`ABANDONED_AFTER_SECONDS` whatever its process id says;
+    anything it cannot remove stays."""
     try:
         entries = list(os.scandir(root))
     except OSError:
         return
     for entry in entries:
         found = _PARTIAL.fullmatch(entry.name)
-        if found is None or _alive(int(found.group(1))):
+        if found is None:
             continue
         try:
             info = entry.stat(follow_symlinks=False)
             if not (stat.S_ISDIR(info.st_mode) and _owned(info)):
                 continue
-            if time.time() - _newest_write(entry.path, info) <= STALE_AFTER_SECONDS:
+            limit = ABANDONED_AFTER_SECONDS if _alive(int(found.group(1))) else STALE_AFTER_SECONDS
+            if time.time() - _newest_write(entry.path, info) <= limit:
                 continue
             shutil.rmtree(entry.path)
         except OSError:
