@@ -35,7 +35,7 @@ def test_a_key_the_project_file_set_and_forge_ignored_is_refused_with_the_fix() 
     with pytest.raises(ValueError) as raised:
         tokenize_pii._resolve_default_key()
     message = str(raised.value)
-    assert "project.env" in message and "shell, CI or the keyring" in message
+    assert "project.env" in message and "shell, CI or the secrets file" in message
 
 
 def test_the_operators_own_key_is_used_whatever_the_project_file_says(

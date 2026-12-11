@@ -17,11 +17,13 @@ import io
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import textwrap
 import time
+import types
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -689,3 +691,159 @@ def test_a_check_that_refuses_leaves_a_folder_that_was_already_there_alone(one: 
         one.place(check=check)
     assert _left_behind(one.release) == [first.folder.name]
     assert sorted(p.name for p in first.folder.rglob("*")) == before
+
+
+# ---------------------------------------------------------------------------
+# Windows: a folder is checked by its kind, not by mode bits
+# ---------------------------------------------------------------------------
+
+
+def _windows_shaped(real: os.stat_result, *, entry: bool = False) -> os.stat_result:
+    """What Python reports on Windows: no permission bits (a folder reads 0o777, a file 0o666,
+    whatever its access list says) and no owner. The status a directory entry carries also has
+    no inode, device or link count (zero); ``os.lstat`` of the file has them."""
+    kind = stat.S_IFMT(real.st_mode)
+    mode = kind | (0o777 if stat.S_ISDIR(real.st_mode) else 0o666)
+    ino, dev, nlink = (0, 0, 0) if entry else (real.st_ino, real.st_dev, real.st_nlink)
+    return os.stat_result((mode, ino, dev, nlink, 0, 0, real.st_size, 0, 0, 0))
+
+
+class _WindowsEntry:
+    def __init__(self, entry: "os.DirEntry[str]") -> None:
+        self.name, self.path, self._entry = entry.name, entry.path, entry
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        return _windows_shaped(self._entry.stat(follow_symlinks=follow_symlinks), entry=True)
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._entry, attr)
+
+
+class _WindowsScan:
+    def __init__(self, folder: Any) -> None:
+        self._scan = os.scandir(folder)
+
+    def __iter__(self) -> Any:
+        return (_WindowsEntry(entry) for entry in self._scan)
+
+    def __enter__(self) -> "_WindowsScan":
+        self._scan.__enter__()
+        return self
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self._scan.__exit__(*exc)
+
+
+class _WindowsOs(types.ModuleType):
+    """``os`` as the release code sees it on Windows: ``name == "nt"``, no ``geteuid``, stat
+    results without permission bits; the rest is real."""
+
+    def __getattr__(self, attr: str) -> Any:
+        if attr == "geteuid":
+            raise AttributeError(attr)  # nothing owns a file there to ask about
+        return getattr(os, attr)
+
+
+def _windows_os() -> types.ModuleType:
+    fake = _WindowsOs("os")
+    fake.name = "nt"  # type: ignore[attr-defined]
+    fake.lstat = lambda path, *a, **k: _windows_shaped(os.lstat(path, *a, **k))  # type: ignore[attr-defined]
+    fake.scandir = _WindowsScan  # type: ignore[attr-defined]
+    return fake
+
+
+def test_a_folder_is_checked_by_kind_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python reports 0o777 for an ordinary folder there, so the group and other write bits
+    mean nothing: reading them refused every release folder."""
+    folder = tmp_path / "release"
+    folder.mkdir()
+    monkeypatch.setattr(tree, "os", _windows_os())
+
+    tree._require_own_folder(folder, "the folder")
+
+
+def test_a_link_and_a_file_are_still_refused_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    file = tmp_path / "file"
+    file.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(tree, "os", _windows_os())
+
+    with pytest.raises(tree.FolderRefused, match="is a link"):
+        tree._require_own_folder(link, "the folder")
+    with pytest.raises(tree.FolderRefused, match="is a file, not a folder"):
+        tree._require_own_folder(file, "the folder")
+
+
+def test_a_release_folder_is_reused_on_windows(one: Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second apply of a release finds its folder and uses it. A Windows directory entry has
+    no link count, so a plain file read through one must not look like a link or a second name."""
+    first = one.place()
+    monkeypatch.setattr(tree, "os", _windows_os())
+
+    second = one.place()
+
+    assert second.folder == first.folder
+
+
+def test_no_process_is_probed_with_a_signal_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``os.kill`` with any signal but a console event ends the process there: asking whether a
+    process exists must never do that, so a process on Windows always counts as running."""
+    fake = _windows_os()
+
+    def kill(*_args: Any) -> None:
+        raise AssertionError("os.kill was called")
+
+    fake.kill = kill  # type: ignore[attr-defined]
+    monkeypatch.setattr(tree, "os", fake)
+
+    assert tree._alive(os.getpid() + 1) is True
+
+
+def test_dbts_own_folder_is_checked_for_a_second_name_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain file in ``target`` is fine, and one that dbt would write through to another name
+    is not, though a Windows directory entry carries no link count."""
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "run.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tree, "os", _windows_os())
+    assert tree._output_problem(tmp_path, "target") is None
+
+    os.link(tmp_path / "target" / "run.json", tmp_path / "target" / "again.json")
+
+    assert "is a link" in str(tree._output_problem(tmp_path, "target"))
+
+
+def test_a_file_with_a_second_name_is_still_found_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (folder / "one.txt").write_text("x", encoding="utf-8")
+    os.link(folder / "one.txt", folder / "two.txt")
+    (folder / "plain.txt").write_text("y", encoding="utf-8")
+    monkeypatch.setattr(tree, "os", _windows_os())
+
+    files, _folders, odd, _foreign, _loose = tree._tree(folder, set())
+
+    assert sorted(odd) == ["one.txt", "two.txt"] and sorted(files) == ["plain.txt"]
+
+
+def test_a_reused_folder_is_compared_by_kind_on_windows(
+    one: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing in a folder reads as writable by others there, so a reused folder is not
+    refused for it: the folders and files are found as they are."""
+    first = one.place()
+    monkeypatch.setattr(tree, "os", _windows_os())
+
+    files, folders, odd, foreign, loose = tree._tree(first.folder, set())
+
+    assert files and folders and odd == [] and foreign == [] and loose == []

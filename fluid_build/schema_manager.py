@@ -1319,6 +1319,7 @@ class FluidSchemaManager:
             valid = self._validate_producer(contract, result) and valid
             valid = self._validate_kafka_topics(contract, result) and valid
             valid = self._validate_task_runner_placement(contract, result) and valid
+            valid = self._validate_pre_land_hooks(contract, result) and valid
             self._warn_unexecuted_dq_rules(contract, result)
             self._warn_unenforced_topic_grants(contract, result)
         except Exception as e:
@@ -1327,6 +1328,29 @@ class FluidSchemaManager:
             )
             return False
         return valid
+
+    def _validate_pre_land_hooks(self, contract: Dict[str, Any], result: ValidationResult) -> bool:
+        """A build whose runner runs no pre-land hook names none in ``properties.preLand``.
+
+        Only the DuckDB runner starts them: on any other engine the names were ignored, and the
+        build landed its rows without the scan the contract asks for. Read apart from the
+        schema's verdict, like the checks around it.
+        """
+        from fluid_build.util.pre_land_hooks import pre_land_problem
+
+        builds = contract.get("builds")
+        if not isinstance(builds, list):
+            return True
+        before = len(result.errors)
+        for i, build in enumerate(builds):
+            message = pre_land_problem(build, i)
+            if message is not None:
+                result.add_error(
+                    message,
+                    event="contract_pre_land_hooks_unsupported",
+                    pointer=json_pointer(["builds", i, "properties", "preLand"]),
+                )
+        return len(result.errors) == before
 
     def _validate_task_runner_placement(
         self, contract: Dict[str, Any], result: ValidationResult

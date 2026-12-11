@@ -593,9 +593,11 @@ def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
         return (
             "An expose with a masking policy is refused by the Iceberg publish. "
             f"This expose declares policy.privacy.masking on {named}.",
-            "Write the masking into the build's SQL and declare the columns as they then land. "
-            "A build that is not a SQL build lands its file as it is: remove "
-            "policy.privacy.masking from the expose there.",
+            "Keep policy.privacy.masking on the expose: a build that masks at landing reads it, "
+            "and without it the rows are published as they are. The Iceberg publish of a masked "
+            "expose is supported only for a SQL build that writes the masking into its SQL, so "
+            "declare the columns as they then land. A build that is not a SQL build cannot "
+            "publish this expose.",
         )
     return None
 

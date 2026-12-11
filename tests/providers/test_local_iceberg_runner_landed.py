@@ -594,6 +594,7 @@ def test_the_masking_refusal_advises_what_a_build_that_is_not_sql_can_do() -> No
     }
     (error,) = validate_iceberg_bindings(contract)[0]
     assert "policy.privacy.masking" in error and "not a SQL build" in error
+    assert "Keep policy.privacy.masking" in error and "remove" not in error.lower()
 
 
 # ── where the publish may read ──────────────────────────────────────────────

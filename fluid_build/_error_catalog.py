@@ -1692,6 +1692,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_pre_land_hooks_unsupported": (
+        [
+            "Run the build on the duckdb engine, the only one that runs pre-land hooks today, "
+            + "or remove properties.preLand from it once you have decided that no hook should run",
+        ],
+        "validate",
+    ),
     "contract_dq_rule_not_executed": (
         [
             "Fix what the message names so the rule runs: list each key column once and only "
@@ -2070,6 +2077,13 @@ _EXAMPLES: Dict[str, str] = {
     "contract_task_runner_misplaced": (
         "builds:\n- id: ingest\n  execution:\n    orchestration:\n      engine: airflow\n"
         "      airflow:\n        dagId: ingest_dag\n        taskRunner:\n          kind: bash\n"
+    ),
+    "contract_pre_land_hooks_unsupported": (
+        "# builds[]\n- id: ingest_orders\n  pattern: acquisition\n  engine: duckdb\n"
+        "  properties:\n    source:\n      kind: filesystem\n      mode: full_refresh\n"
+        "      connection:\n        uri: data/orders.csv\n      reader:\n        format: csv\n"
+        "    sink:\n      format: parquet\n    preLand:\n    - dlp_scan\n"
+        "  outputs:\n  - orders_raw\n"
     ),
     "contract_dq_rule_not_executed": (
         "# exposes[].contract.dq\nrules:\n- id: loan_key_unique\n  type: uniqueness\n"

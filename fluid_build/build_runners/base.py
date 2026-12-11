@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fluid_build._console import cprint, success
+from fluid_build._console import cprint, cprint_literal, success
 from fluid_build._console import error as console_error
 from fluid_build._contract_loader import CLIError, load_contract_with_overlay
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
@@ -737,6 +737,16 @@ def _execute_acquisition_build(
         )
         return 1
 
+    # A hook the contract names must run: only the DuckDB runner starts any, so a build on another
+    # engine that names one is refused here too, for a contract that did not pass the contract
+    # checks (a plan that was written before they existed), and before its runner is loaded.
+    from fluid_build.util.pre_land_hooks import pre_land_problem
+
+    problem = pre_land_problem(build)
+    if problem is not None:
+        cprint_literal(f"   ❌ {problem}")  # names the contract wrote: no markup, controls spelled
+        return 1
+
     # Resolve ``{{ env.X }}`` placeholders across the ENTIRE build + contract
     # before the runner sees them. Some runners do their own per-slice
     # resolution (e.g. dlt source_dict at runner.py:480) — those calls are
@@ -802,14 +812,22 @@ def _execute_acquisition_build(
     from fluid_build.secrets.policy import destinations_as_written
 
     written = (unresolved_build, unresolved_contract) if as_written is None else as_written
-    with scope, destinations_as_written(written):
-        return runner_fn(
-            build,
-            contract,
-            contract_dir,
-            dry_run=dry_run,
-            sample_rows=sample_rows,
-        )
+    from .hooks.start import PreLandHookError
+
+    try:
+        with scope, destinations_as_written(written):
+            return runner_fn(
+                build,
+                contract,
+                contract_dir,
+                dry_run=dry_run,
+                sample_rows=sample_rows,
+            )
+    except PreLandHookError as exc:
+        # A refusal before the build runs, as an environment template that cannot render is:
+        # say why and fail this build, so the other builds, the summary and the report stay.
+        _print_typed_error(exc)
+        return 1
 
 
 def _execute_embedded_sql_build_snowflake(
