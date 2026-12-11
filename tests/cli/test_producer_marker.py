@@ -268,6 +268,67 @@ class TestReadGrantOverATopic:
         contract["accessPolicy"] = {"grants": [{"principal": "group:a@example.com"}]}
         assert not _validate(contract).warnings
 
+    @staticmethod
+    def _scoped(resources: Any) -> Dict[str, Any]:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": resources,
+                }
+            ]
+        }
+        return contract
+
+    def test_a_grant_scoped_to_another_expose_does_not_warn(self) -> None:
+        # Issue #1280: the grant names the table only, so nothing reads over the topic.
+        result = _validate(self._scoped(["$.exposes[?(@.exposeId=='readings')]"]))
+        assert result.is_valid, result.errors
+        assert not result.warnings
+
+    @pytest.mark.parametrize(
+        "resources",
+        [
+            ["$.exposes[?(@.exposeId=='readings_stream')]"],
+            ['$.exposes[?(@.exposeId == "readings_stream")]'],
+            ["$.exposes[*]"],
+            ["$.exposes"],
+            ["$.exposes[?(@.exposeId=='readings')]", "$.exposes[?(@.exposeId=='readings_stream')]"],
+            [],
+        ],
+    )
+    def test_a_grant_whose_scope_covers_the_topic_warns(self, resources: List[str]) -> None:
+        result = _validate(self._scoped(resources))
+        warning = next(w for w in result.warnings if "Kafka topic" in w)
+        assert "exposes[0]" in warning
+        assert "remove the grant from this contract" not in warning
+        assert result.issue_meta[warning][0] == "contract_topic_grant_not_enforced"
+
+    def test_a_grant_whose_scope_cannot_be_read_warns_by_name(self) -> None:
+        result = _validate(self._scoped(["$.datasets[0]"]))
+        warning = next(w for w in result.warnings if "Kafka topic" in w)
+        assert "'$.datasets[0]'" in warning
+        assert result.issue_meta[warning][0] == "contract_topic_grant_not_enforced"
+
+    def test_only_the_covered_topic_warns(self) -> None:
+        contract = _contract(
+            [_topic(producer=EXTERNAL), _topic("other_stream", producer=EXTERNAL), _table()],
+            [_sql_build(["readings"])],
+        )
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:a@example.com",
+                    "resources": ["$.exposes[?(@.exposeId=='other_stream')]"],
+                }
+            ]
+        }
+        warnings = [w for w in _validate(contract).warnings if "Kafka topic" in w]
+        assert len(warnings) == 1
+        assert warnings[0].startswith("exposes[1]")
+
 
 class TestApplyChoosesAProvider:
     def test_a_marked_topic_is_passed_over(self) -> None:

@@ -179,10 +179,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preview; a version longer than that, which no tool produces, is now refused where it was accepted.
 - `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
   nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
-  read as declared while the broker decided. A warning fails `fluid validate --strict` and so
-  `fluid ship`. **Upgrade note:** a contract with a read grant and a Kafka expose now fails
-  `--strict` until the grant is removed from the contract and the topic's access is managed in the
-  broker. The `fluid policy-compile` warning for such an expose names the expose and the broker.
+  read as declared while the broker decided. A grant covers the exposes its `resources` name
+  (every expose when it names none), as the IaC emitters read it, so a grant scoped to a table
+  does not warn about a topic beside it (#1280); a grant whose `resources` name no expose may
+  cover the topic and is warned about by name. A warning fails `fluid validate --strict` and so
+  `fluid ship`. **Upgrade note:** a contract with a read grant that covers a Kafka expose now
+  fails `--strict` until the grant is scoped to the exposes forge-cli can apply it to, or removed,
+  and the topic's access is managed in the broker. The `fluid policy-compile` warning for such an
+  expose names the expose and the broker.
 - A build that declares no `outputs` no longer counts an expose that declares an outside producer
   among the exposes it might write, so such a build beside a table and a marked topic plans the
   table.
