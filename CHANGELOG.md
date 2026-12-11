@@ -217,8 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project. Upgrade: set them in the shell or CI environment, or in the secrets file named by
   `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too. This includes the key of the
   `tokenize_pii` preLand hook (`FLUID_PII_TOKENIZATION_KEY`): kept only in a project `.env`, it is
-  no longer loaded, the hook falls back to a random key for the run (its warning now says so), and
-  its tokens stop matching earlier runs until the key is exported.
+  no longer loaded, and a build that names that hook then fails before anything lands, with the
+  cause named, until the key is exported.
 - An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
   text, which says what the strategy needs and not which condition failed, so a contract cannot
   learn from the message whether an unrelated variable is set.
@@ -282,6 +282,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now passes where it exited 1, and prints the info notes above. A BigQuery NUMERIC column with no
   precision, against a declared `decimal(p,s)`, is a warning, so `--strict` fails on it until the
   column or the contract states the same precision.
+- A build whose `properties.preLand` names a hook that cannot start now fails before anything lands,
+  and the error names the hook and the reason. Before, the hook was skipped with a debug line and
+  the build landed with exit 0 and no PII scan. A `FLUID_PII_TOKENIZATION_KEY` that only a project
+  `.env` holds, or that is not valid UTF-8 text, was how a hook failed to start, and it took
+  `dlp_scan` down with it: the tokenize hook now reads its key when it starts, once, and a hook no
+  longer depends on another hook's key.
+- A build on an engine that runs no pre-land hook may no longer name one. Only an acquisition
+  build on the `duckdb` engine starts the hooks of `properties.preLand`; on every other build the
+  names were ignored, so a contract that asked for `dlp_scan` there landed its rows with no scan
+  and said nothing. `fluid validate`, `fluid plan` and `fluid apply` now refuse such a build, naming the
+  build, the hooks and the runner. Breaking for a contract that names `preLand` on one of those
+  builds: run the build on the `duckdb` engine, or remove `preLand` once no hook should run.
+- A pre-land hook that fails over the landed sample of a stream, or a stream that cannot be read
+  back for it, is now a warning with the class of the error, naming the hook when one raised. The
+  run record carries `facets.pii_scan_failures` (per stream, the hook or null and the class of the
+  error; `*` when the whole scan failed), so a run whose scan did not run no longer looks like a
+  run that found nothing. The run still succeeds: the rows are landed, and the scan is a check
+  after landing.
+- The refusal of an Iceberg publish for an expose with a masking policy no longer tells anyone to
+  remove the policy. A build that masks at landing reads `policy.privacy.masking`, so taking it off
+  publishes the rows as they are. The advice now says to keep the policy, and that the Iceberg
+  publish of a masked expose is supported only for a SQL build that writes the masking into its SQL.
+- On Windows, `fluid apply RELEASE_DIR` checks a release folder by its kind and not by mode bits.
+  Python reports 0o777 for an ordinary folder there, so every release folder was refused as writable
+  by others. A reused folder was refused for a second reason: a directory entry carries no link
+  count on Windows, so each file in it looked like a link, and the count is now read from the file.
+  A link, or a file where a folder belongs, is still refused. A leftover partial folder is no
+  longer judged by asking whether its process runs with `os.kill`, which ends a process on
+  Windows, so there it is left for the user to remove.
 
 ## [0.48.0] — 2026-12-11
 
