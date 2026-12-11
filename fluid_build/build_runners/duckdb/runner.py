@@ -3810,49 +3810,18 @@ def execute_duckdb_build(
 
     props = get_acquisition_build_props(build)
 
-    # Build the per-build HookChain from ``properties.preLand`` —
-    # contracts declare pre-landing hooks that run on each batch
-    # before rows hit the destination. Currently supported hook ids:
-    # ``dlp_scan`` (PII classification) and ``tokenize_pii`` (mask
-    # / replace tagged columns). Unknown hook ids are silently
-    # skipped with a debug log so contracts that reference future
-    # hooks don't break.
+    # Build the per-build HookChain from ``properties.preLand``: contracts declare pre-landing
+    # hooks that run on each batch before rows hit the destination. The supported ids are
+    # ``dlp_scan`` (PII classification) and ``tokenize_pii`` (mask / replace tagged columns).
+    # An id nobody knows is skipped with a debug log, so a contract that names a later
+    # release's hook still runs. A hook that is named and cannot start fails the build here,
+    # before the run context is built and before anything lands (``PreLandHookError``).
     pre_land = props.get("preLand") or []
-    hooks = []
-    for hook_id in pre_land:
-        hook_id = str(hook_id).strip().lower()
-        if hook_id == "dlp_scan":
-            try:
-                from fluid_build.build_runners.hooks.dlp_scan import DlpScanHook
+    hooks: List[Any] = []
+    if pre_land:
+        from fluid_build.build_runners.hooks.start import start_pre_land_hooks
 
-                hooks.append(DlpScanHook())
-            except Exception as exc:  # noqa: BLE001
-                # Defensive: never log raw exception text from runner code
-                # paths that could be entered with DSN/secret carriers in
-                # scope. Class name is enough for debug-level diagnostics.
-                LOG.debug("dlp_scan_hook_init_failed: %s", type(exc).__name__)
-        elif hook_id in ("tokenize_pii", "tokenize"):
-            try:
-                from fluid_build.build_runners.hooks.tokenize_pii import (
-                    TokenizePiiHook,
-                )
-
-                hooks.append(TokenizePiiHook())
-            except Exception as exc:  # noqa: BLE001
-                LOG.debug("tokenize_pii_hook_init_failed: %s", type(exc).__name__)
-        elif hook_id == "quality_gate":
-            # quality_gate is handled via the per-row gate evaluation
-            # inside ``_execute`` (see ``_build_quality_predicates``);
-            # no HookChain entry needed.
-            continue
-        else:
-            # Don't interpolate `hook_id` — CodeQL's taint analysis traces
-            # any contract-derived value as potentially-sensitive (the
-            # contract dict also carries connection.{s3,gcs,azure} secrets).
-            # The hook id is contract-validated upstream; dropping the
-            # interpolation keeps the debug trail useful without the
-            # taint-flow false positive.
-            LOG.debug("unknown_preLand_hook (skipped — see contract.preLand)")
+        hooks = start_pre_land_hooks(pre_land, build_id=build.get("id"))
 
     ctx = build_acquisition_run_context(
         build,

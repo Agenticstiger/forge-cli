@@ -777,9 +777,9 @@ def hash_value(value: str, *, salt: bytes) -> str:
 def tokenize_value(value: str, *, key: bytes) -> str:
     """``tokenize``: the ``tokenize_pii`` hook's HMAC-SHA256 token.
 
-    The hook's ``_hmac_token``, repeated rather than imported: importing
-    ``build_runners.hooks`` builds its ``REGISTRY``, whose ``TokenizePiiHook()``
-    warns about an ephemeral key on every build that merely masks a column.
+    The hook's ``_hmac_token``, repeated rather than imported: a build that merely masks a
+    column has no use for the hook package, and the hook resolves its key (and warns about an
+    ephemeral one) when it starts, which a masking rule never does.
     ``tests/build_runners/test_masking.py`` pins the two to the same token.
     """
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:TOKEN_HEX_LEN]

@@ -27,15 +27,19 @@ import hmac
 import logging
 import os
 import secrets
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from fluid_build.api.hooks import HookResult
+from fluid_build.api.hooks import HookResult, HookStartError
 
 LOG = logging.getLogger("fluid.acquire.hooks.tokenize_pii")
 
 _TOKEN_HEX_LEN = 32  # 128 bits of entropy
 _TOKEN_KEY_ENV = "FLUID_PII_TOKENIZATION_KEY"
+#: One thread resolves a hook's key: two that first use a hook together must not each draw a
+#: random one, or the same value would get two tokens.
+_KEY_LOCK = threading.Lock()
 
 
 def _hmac_token(value: Any, *, key: bytes) -> str:
@@ -52,8 +56,8 @@ def _resolve_default_key() -> bytes:
     + an **ephemeral, cryptographically-random** key
     (``secrets.token_bytes(32)``). The key lives only for the lifetime of
     this ``_resolve_default_key()`` call, so tokens are deterministic
-    within a single hook instance (the key is captured once in
-    ``__post_init__``) but **unlinkable across runs** — there is no
+    within a single hook instance (the key is captured once, by
+    :meth:`TokenizePiiHook.start`) but **unlinkable across runs**: there is no
     stable secret to derive a rainbow table against.
 
     This deliberately replaces the previous PID-derived fallback
@@ -70,16 +74,24 @@ def _resolve_default_key() -> bytes:
     """
     raw = os.environ.get(_TOKEN_KEY_ENV)
     if raw:
-        return raw.encode("utf-8")
+        try:
+            return raw.encode("utf-8")
+        except UnicodeEncodeError:
+            pass  # refused below, outside this block: the error holds the key, and a chain keeps it
+        # The variable holds a key: nothing of its value goes into the message or its chain.
+        raise HookStartError(
+            f"tokenize_pii: {_TOKEN_KEY_ENV} is not valid UTF-8 text. "
+            "Set it to text, for example a hex or base64 string."
+        )
     from fluid_build.credentials.dotenv_store import ignored_from_project
 
     ignored = ignored_from_project(_TOKEN_KEY_ENV)
     if ignored:
         # The project expects stable tokens and set the key where forge does not read it: a
         # random key would change every token on every run without a word of the cause.
-        raise ValueError(
+        raise HookStartError(
             f"tokenize_pii: {_TOKEN_KEY_ENV} is set in {ignored}, and a project .env cannot set it. "
-            "Set it in the shell, CI or the keyring, or tokens would differ on every run."
+            "Set it in the shell, CI or the secrets file, or tokens would differ on every run."
         )
     # Ephemeral, cryptographically-random per-resolution fallback. A fresh
     # call gets a fresh 256-bit key, so tokens cannot be linked across runs
@@ -104,11 +116,24 @@ class TokenizePiiHook:
     def __post_init__(self) -> None:
         if self.sensitive_labels is None:
             self.sensitive_labels = ["email", "phone", "ssn", "credit_card", "ip"]
-        if self.tokenize is None:
-            key = self.hmac_key if self.hmac_key is not None else _resolve_default_key()
-            self.tokenize = lambda v, _k=key: _hmac_token(v, key=_k)
+
+    def start(self) -> None:
+        """Resolve the HMAC key, once; a later call does nothing.
+
+        Building the hook reads nothing: a build calls this when it starts the hook, so a key
+        that cannot be used refuses the build before it lands anything, and :meth:`apply`
+        calls it for a caller that does not. A key that cannot be used raises
+        :class:`~fluid_build.api.hooks.HookStartError`.
+        """
+        if self.tokenize is not None:
+            return
+        with _KEY_LOCK:
+            if self.tokenize is None:
+                key = self.hmac_key if self.hmac_key is not None else _resolve_default_key()
+                self.tokenize = lambda v, _k=key: _hmac_token(v, key=_k)
 
     def apply(self, records: List[Dict[str, Any]], ctx: Dict[str, Any]) -> HookResult:
+        self.start()
         # ctx.get("classifications") is the running map from prior hooks.
         classifications: Dict[str, List[str]] = ctx.get("classifications", {})
         sensitive_cols = {
@@ -118,7 +143,8 @@ class TokenizePiiHook:
         }
         if not sensitive_cols:
             return HookResult(records=records)
-        assert self.tokenize is not None  # noqa: S101 — set in __post_init__
+        # start() has set the tokenizer
+        assert self.tokenize is not None  # noqa: S101
         new_records: List[Dict[str, Any]] = []
         for r in records:
             nr = dict(r)

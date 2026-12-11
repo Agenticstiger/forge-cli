@@ -802,14 +802,22 @@ def _execute_acquisition_build(
     from fluid_build.secrets.policy import destinations_as_written
 
     written = (unresolved_build, unresolved_contract) if as_written is None else as_written
-    with scope, destinations_as_written(written):
-        return runner_fn(
-            build,
-            contract,
-            contract_dir,
-            dry_run=dry_run,
-            sample_rows=sample_rows,
-        )
+    from .hooks.start import PreLandHookError
+
+    try:
+        with scope, destinations_as_written(written):
+            return runner_fn(
+                build,
+                contract,
+                contract_dir,
+                dry_run=dry_run,
+                sample_rows=sample_rows,
+            )
+    except PreLandHookError as exc:
+        # A refusal before the build runs, as an environment template that cannot render is:
+        # say why and fail this build, so the other builds, the summary and the report stay.
+        _print_typed_error(exc)
+        return 1
 
 
 def _execute_embedded_sql_build_snowflake(
