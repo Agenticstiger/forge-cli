@@ -342,6 +342,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written in the machine's own local time with no zone now ages by that zone's offset: write it
   with its zone. A rule such as `order_date <= CURRENT_DATE` can read differently for the hours of
   a day in which the machine's date is not the UTC date. On a machine in UTC nothing changes.
+- `fluid apply --provider kafka` holds a Kafka topic change that deletes records until
+  `--allow-data-loss`: a `retention.ms`, `retention.bytes` or `delete.retention.ms` that is lowered,
+  removed, or set where the topic had none (the broker's own default applied then, which the plan
+  cannot read; a first `retention.ms` or `retention.bytes` of `-1`, no limit, is not held), and a
+  `cleanup.policy` that gains `compact` or `delete`, or is set or removed. OpenTofu plans these as a
+  plain in-place update, so the gate that counts destroyed resources never saw them and the broker
+  deleted the records on an apply without the flag. A retention that is raised, and any setting that
+  deletes nothing, goes through as before. `fluid plan --tofu` says the apply will need the flag,
+  and the refusal names each topic and what it loses. Other settings that can delete records in
+  narrower cases, such as a lowered `min.compaction.lag.ms`, are not read.
 
 ## [0.48.0] — 2026-12-11
 

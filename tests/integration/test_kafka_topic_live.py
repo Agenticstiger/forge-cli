@@ -77,7 +77,12 @@ _COLUMNS: List[Dict[str, Any]] = [
 
 
 def _contract(
-    run: str, *, partitions: int = 3, extra: List[Dict[str, Any]] = (), audit: bool = True
+    run: str,
+    *,
+    partitions: int = 3,
+    extra: List[Dict[str, Any]] = (),
+    audit: bool = True,
+    retention: str = "P7D",
 ) -> Dict[str, Any]:
     exposes: List[Dict[str, Any]] = [
         {
@@ -98,7 +103,7 @@ def _contract(
                     "registry": {"kind": "confluent", "url": ENDPOINT, "compatibility": "BACKWARD"},
                 },
             },
-            "lifecycle": {"retention": "P7D", "expire": True},
+            "lifecycle": {"retention": retention, "expire": True},
             "contract": {"schema": [*_COLUMNS, *extra]},
         }
     ]
@@ -237,6 +242,24 @@ def test_forge_creates_evolves_and_removes_kafka_topics(
         assert workspace.fluid("apply", nullable, "--yes") == 0
         assert _versions(subject) == [1, 2]
         assert "PartitionCount: 6" in _describe(alarms)
+
+        # A retention lowered deletes records on the broker: refused without the flag, applied
+        # with it, and raising it again needs none. Through the real provider's plan.
+        shorter = workspace.write(
+            "shorter.yaml",
+            _contract(
+                run,
+                partitions=6,
+                retention="P1D",
+                extra=[{"name": "severity", "type": "string", "required": False}],
+            ),
+        )
+        assert workspace.fluid("apply", shorter, "--yes") == 1
+        assert "retention.ms=604800000" in _describe(alarms)
+        assert workspace.fluid("apply", shorter, "--yes", "--allow-data-loss") == 0
+        assert "retention.ms=86400000" in _describe(alarms)
+        assert workspace.fluid("apply", nullable, "--yes") == 0
+        assert "retention.ms=604800000" in _describe(alarms)
 
         # A setting changed outside forge is drift, in fluid diff and its exit code.
         _broker(

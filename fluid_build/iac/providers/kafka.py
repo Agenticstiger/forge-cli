@@ -31,9 +31,11 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from ...policy._common import mapping_at
 from ...schema_registry.reference import RegistryShapeError, produced_subjects
 from ..base import UnsupportedBindingError
 from ..importer import ImportBlock
@@ -338,6 +340,162 @@ def _environment_refusals(
     ]
 
 
+#: The limits that delete records when they are lowered. For these two a negative value is no
+#: limit at all.
+_LIMIT_KEYS = ("retention.ms", "retention.bytes", "delete.retention.ms")
+_UNLIMITED_WHEN_NEGATIVE = frozenset({"retention.ms", "retention.bytes"})
+#: What the broker does once the limit is lowered.
+_LOWERED_EFFECT = {
+    "retention.ms": "the broker deletes the records older than the new limit",
+    "retention.bytes": "the broker deletes the oldest records beyond the new size",
+    "delete.retention.ms": "the broker drops the delete markers of a compacted topic sooner",
+}
+#: What it may do once a limit is set where the topic had none.
+_SET_EFFECT = {
+    "retention.ms": "records older than that may be deleted",
+    "retention.bytes": "the oldest records beyond that size may be deleted",
+    "delete.retention.ms": "the delete markers of a compacted topic may be dropped sooner",
+}
+_POLICY_EFFECT = {
+    "compact": "the broker keeps only the latest record of each key",
+    "delete": "the broker deletes the records older than retention.ms",
+}
+_POLICY_MAY = {
+    "compact": "the broker may keep only the latest record of each key",
+    "delete": "the broker may delete the records older than retention.ms",
+}
+_WHOLE_NUMBER = re.compile(r"-?[0-9]+")
+
+
+def _limit(key: str, raw: Any) -> float:
+    """``raw`` as a number to compare (infinity for no limit); ``ValueError`` if it is no whole number."""
+    text = str(raw).strip()
+    if not _WHOLE_NUMBER.fullmatch(text):
+        raise ValueError(text)
+    number = int(text)
+    return float("inf") if number < 0 and key in _UNLIMITED_WHEN_NEGATIVE else float(number)
+
+
+def _retention_cut(key: str, before: Optional[str], after: Optional[str]) -> Optional[str]:
+    """Why ``key`` going from ``before`` to ``after`` deletes records, or ``None``.
+
+    The state holds only what the topic itself sets. Where it names no value the broker's own
+    default applies, and a plan cannot read that: a broker may keep records for longer, or for
+    ever, than Kafka's own 7 days. So a limit removed is gated whatever it was, and so is one set
+    where there was none, unless it is no limit at all. A limit lowered is a cut; one raised, or
+    left as it was, is not.
+    """
+    if before is None and after is None:
+        return None
+    try:
+        old = None if before is None else _limit(key, before)
+        new = None if after is None else _limit(key, after)
+    except ValueError:
+        return f"{key} is not a whole number, so a cut cannot be ruled out"
+    if new is None:
+        return (
+            f"{key} {before} is removed, so the broker's own default applies, which may delete "
+            "records the old limit kept"
+        )
+    if old is None:
+        if new == float("inf"):
+            return None
+        return (
+            f"{key} is set to {after} where the broker's own default applied, which this plan "
+            f"cannot read, so {_SET_EFFECT[key]}"
+        )
+    if new >= old:
+        return None
+    return f"{key} is lowered from {before} to {after}, so {_LOWERED_EFFECT[key]}"
+
+
+def _policy_set(raw: Any) -> frozenset:
+    """The cleanup policies a value names."""
+    return frozenset(part.strip().lower() for part in str(raw).split(",") if part.strip())
+
+
+def _policy_cut(before: Optional[str], after: Optional[str]) -> Optional[str]:
+    """Why a cleanup policy that gains ``compact`` or ``delete`` deletes records, or ``None``.
+
+    Compaction drops all but the latest record of each key, and time based deletion drops what
+    is older than the retention: a topic that gains either begins to delete what it kept. Where
+    the state holds no policy the broker's own default applies, which a plan cannot read, so a
+    policy set there, or removed, is gated whatever it is.
+    """
+    if before is None and after is None:
+        return None
+    if after is None:
+        return (
+            f"cleanup.policy {before} is removed, so the broker's own default applies, which "
+            "may compact or delete records the old policy kept"
+        )
+    if before is None:
+        effects = " and ".join(
+            _POLICY_MAY[p] for p in sorted(_policy_set(after)) if p in _POLICY_MAY
+        )
+        if not effects:
+            return None
+        return (
+            f"cleanup.policy is set to {after} where the broker's own default applied, which "
+            f"this plan cannot read, so {effects}"
+        )
+    gained = sorted(_policy_set(after) - _policy_set(before))
+    effects = " and ".join(_POLICY_EFFECT[p] for p in gained if p in _POLICY_EFFECT)
+    if not effects:
+        return None
+    return f"cleanup.policy gains {' and '.join(gained)} ({before} -> {after}), so {effects}"
+
+
+def _topic_cuts(before: Mapping[str, Any], after: Mapping[str, Any], unknown: Any) -> List[str]:
+    if unknown is True:
+        return [
+            "the planned config is not known yet, so a cut of retention or a compaction cannot "
+            "be ruled out"
+        ]
+    pending = unknown if isinstance(unknown, Mapping) else {}
+    reasons: List[str] = []
+    for key in (*_LIMIT_KEYS, "cleanup.policy"):
+        if pending.get(key):
+            reasons.append(f"{key} is not known yet, so a cut cannot be ruled out")
+            continue
+        old, new = before.get(key), after.get(key)
+        if key == "cleanup.policy":
+            reason = _policy_cut(old, new)
+        else:
+            reason = _retention_cut(key, old, new)
+        if reason:
+            reasons.append(reason)
+    return reasons
+
+
+def topic_data_changes(plan: Mapping[str, Any]) -> List[str]:
+    """One line per ``kafka_topic`` the saved plan (``tofu show -json``) updates in place so that
+    the broker deletes records: a retention lowered, removed or set where the topic had none, or a
+    cleanup policy that gains ``compact`` or ``delete`` or is set or removed. OpenTofu plans them
+    as a plain ``~`` update, which the destroy count never sees. Created, replaced and destroyed
+    topics are counted elsewhere, and a setting that deletes nothing (``segment.ms``,
+    ``min.insync.replicas``, partitions) gives no line. A config the plan cannot show yet counts,
+    fail closed."""
+    lines: List[str] = []
+    for change in plan.get("resource_changes") or []:
+        if not isinstance(change, Mapping) or change.get("type") != "kafka_topic":
+            continue
+        detail = change.get("change") or {}
+        if list(detail.get("actions") or []) != ["update"]:
+            continue
+        before = detail.get("before") or {}
+        after = detail.get("after") or {}
+        name = str(after.get("name") or before.get("name") or change.get("address") or "?")
+        reasons = _topic_cuts(
+            mapping_at(before, "config"),
+            mapping_at(after, "config"),
+            (detail.get("after_unknown") or {}).get("config"),
+        )
+        if reasons:
+            lines.append(f"Kafka topic {name}: " + "; ".join(reasons))
+    return lines
+
+
 class KafkaIacPlugin:
     """``IacProviderPlugin`` for the topics of a Kafka-API broker."""
 
@@ -368,6 +526,12 @@ class KafkaIacPlugin:
     #: ``fluid plan`` compares each schema this plugin registers with the version the apply's
     #: state holds, under the subject's mode (``cli/_plan_schema_compat.py``).
     checks_schema_compatibility = True
+
+    def plan_data_changes(self, plan: Mapping[str, Any]) -> List[str]:
+        """The topics the saved plan changes in place so that the broker deletes records, one
+        line each (see :func:`topic_data_changes`); the engine holds the apply for each until
+        ``--allow-data-loss``."""
+        return topic_data_changes(plan)
 
     def required_providers_for(self, contract: Mapping[str, Any]) -> Dict[str, Dict[str, str]]:
         """``kafka``, and ``confluent`` only when this plugin registers a subject."""
