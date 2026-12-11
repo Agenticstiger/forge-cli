@@ -52,6 +52,7 @@ from fluid_build.fluid_sql import _nodes as n
 from fluid_build.fluid_sql._types import DATE, NUMBER, ORDERABLE, STRING, TIMESTAMP, TIMESTAMPTZ
 from fluid_build.forge_datamodel.semantics_builder import nfc
 from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.dq_rule_kind import is_condition
 
 from . import _condition as cond
 from . import _masks
@@ -371,7 +372,7 @@ class _Compiler:
         check (RFC-data-rules.md 1.7). The typed dq engine does not read these entries."""
         rules = as_list(as_dict(expose.contract.get("dq")).get("rules"))
         for j, rule in enumerate(rules):
-            if not cond.is_condition(rule):
+            if not is_condition(rule):
                 continue
             rule_id = rule.get("id") if isinstance(rule.get("id"), str) else f"dq_rules_{j}"
             severity = rule.get("severity") if isinstance(rule.get("severity"), str) else "error"

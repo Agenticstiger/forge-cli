@@ -55,6 +55,7 @@ from fluid_build.fluid_sql import _nodes as n
 from fluid_build.fluid_sql._types import NUMBER, ORDERABLE, STRING, decimal_hint
 from fluid_build.forge_datamodel.semantics_builder import nfc
 from fluid_build.providers._sql_safety import validate_ident
+from fluid_build.util.dq_rule_kind import is_condition
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
 from . import _condition as cond
@@ -300,7 +301,7 @@ class _Lint:
             for position, rule in enumerate(as_list(as_dict(contract.get("dq")).get("rules"))):
                 if isinstance(as_dict(rule).get("id"), str):
                     label = f"{expose.label}.contract.dq.rules[{rule['id']}]"
-                    if cond.is_condition(rule):
+                    if is_condition(rule):
                         # A condition is judged and keyed like an invariant: its clash is its own.
                         at = ("exposes", expose.index, "contract", "dq", "rules", position, "id")
                         groups[rule["id"]].append((label, at, True))
@@ -357,7 +358,7 @@ class _Lint:
         self.event = "contract_dq_condition"
         try:
             for j, rule in enumerate(rules):
-                if cond.is_condition(rule):
+                if is_condition(rule):
                     self.condition(expose, j, rule)
         finally:
             self.event = "contract_data_rules"

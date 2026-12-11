@@ -25,7 +25,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from fluid_build import fluid_sql as fs
 from fluid_build.fluid_sql._types import NUMBER
-from fluid_build.util.dq_rule_kind import CONDITION, is_condition  # noqa: F401  (re-exported)
+from fluid_build.util.dq_rule_kind import CONDITION
 
 #: The ``type`` of a dq rule that carries a condition.
 TYPE = CONDITION
