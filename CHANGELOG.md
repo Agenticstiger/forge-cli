@@ -365,6 +365,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the `-1` the module kept sending (it hides that difference only when the count is above 1).
   The module now leaves the count alone once the topic exists. A count the contract states is
   managed as before.
+- `fluid test` and `fluid contract-validation` of a local file no longer read the schema of another
+  project's file, or an old schema of their own. The schema cache (`~/.fluid/cache`, one hour,
+  shared by every project on a machine) keyed a local file by the path as written in the contract,
+  so two projects that bind the same relative file name within the hour read each other's cached
+  columns, and `fluid test` reported a missing field or passed against columns the file does not
+  have. A file that was rewritten kept its old schema for the hour as well. A local file is now
+  keyed by the file it resolves to, with its size, inode and times, and a binding that no single
+  file answers (a pattern, a folder, a file that is not there) is read each time. An entry that has
+  expired is removed when the next one is written, as a file that is rewritten makes a new key each
+  time. Warehouse, cloud and streaming keys are unchanged.
 
 ## [0.48.0] — 2026-12-11
 
