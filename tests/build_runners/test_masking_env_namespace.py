@@ -146,7 +146,12 @@ def test_a_project_dotenv_cannot_set_a_masking_salt_or_key(name, tmp_path, monke
     assert name not in DOTENV_LOADABLE and "FLUID_PII_" not in DOTENV_LOADABLE
     monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("FLUID_SECRETS_FILE", raising=False)
-    dotenv_store._WARNED_PROTECTED_KEYS.clear()
+    # What the loader records is process wide: give this test its own, restored when it ends, so
+    # a later test never reads the name this one had a project file set.
+    monkeypatch.setattr(dotenv_store, "_WARNED_PROTECTED_KEYS", set())
+    monkeypatch.setattr(dotenv_store, "_IGNORED_FROM_PROJECT", {})
+    monkeypatch.setattr(dotenv_store, "_PROJECT_EXPORTS", {})
+    monkeypatch.setattr(dotenv_store, "_PROJECT_VALUES", {})
     (tmp_path / ".env").write_text(f"{name}={SALT}\n", encoding="utf-8")
     (tmp_path / ".env").chmod(0o600)
 
