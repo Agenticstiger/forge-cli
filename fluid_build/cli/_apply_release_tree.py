@@ -19,7 +19,11 @@
 The folders are the user's own or they are refused: ``.fluid``, ``.fluid/release`` and a reused
 ``<digest>`` folder must not be links, must belong to the user running the command and must not
 be writable by their group or by others, and nothing inside a reused folder, dbt's own output
-folders included, may be a link, a device or a pipe.
+folders included, may be a link, a device or a pipe. The owner and mode checks are POSIX only:
+Python reports no owner and no real mode bits on Windows, so there a folder is checked by its
+kind alone (a link, or a file where a folder belongs, is refused) and keeping other local
+accounts out of the workspace is left to its access list, as in
+:mod:`fluid_build.util.record_trust`.
 
 Any failure, an interrupt or a stop signal (SIGTERM, exit 143) included, removes the partial
 folder, and a run removes the partial folders of runs that no longer exist: no live process on
@@ -194,6 +198,10 @@ def _require_own_folder(path: Path, what: str) -> None:
         )
     if not stat.S_ISDIR(info.st_mode):
         raise FolderRefused(f"{what} {path} is a file, not a folder")
+    if os.name == "nt":
+        # Python reports 0o777 for an ordinary folder there: the mode bits say nothing about who
+        # can write, so only the kind is checked (as util/record_trust.py does)
+        return
     if not _owned(info):
         raise FolderRefused(
             f"{what} {path} is not owned by the user running this, so what is in it is not "
@@ -241,8 +249,12 @@ def _stop_cleans_up() -> Iterator[None]:
 
 
 def _alive(pid: int) -> bool:
-    """Whether a process with this id exists (a process of another user counts as alive)."""
-    if pid <= 0 or pid == os.getpid():
+    """Whether a process with this id exists (a process of another user counts as alive).
+
+    On Windows no process is probed: ``os.kill`` there ends the process for any signal but a
+    console event, so one that exists would be killed by the question. A process on Windows
+    counts as running, and a partial folder a run left behind waits for the user to remove it."""
+    if pid <= 0 or pid == os.getpid() or os.name == "nt":
         return True
     try:
         os.kill(pid, 0)
@@ -476,6 +488,15 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(arc.read_file(path, limit=arc.MAX_FILE_BYTES)).hexdigest()
 
 
+def _entry_info(entry: "os.DirEntry[str]") -> os.stat_result:
+    """``entry``'s own status, a link not followed. A Windows directory entry leaves the link
+    count (and the inode and device) at zero, so a regular file's is read from the file."""
+    info = entry.stat(follow_symlinks=False)
+    if os.name == "nt" and stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+        return os.lstat(entry.path)
+    return info
+
+
 def _tree(
     root: Path, skip: Set[str]
 ) -> Tuple[Dict[str, Path], Set[str], List[str], List[str], List[str]]:
@@ -488,25 +509,28 @@ def _tree(
     odd: List[str] = []
     foreign: List[str] = []
     loose: List[str] = []
+    modes_tell = (
+        os.name != "nt"
+    )  # on Windows a folder reads 0o777 and a file 0o666: no bits to read
     stack = [(root, "")]
     while stack:
         folder, prefix = stack.pop()
         with os.scandir(folder) as entries:
             for entry in entries:
                 rel = f"{prefix}{entry.name}"
-                info = entry.stat(follow_symlinks=False)
+                info = _entry_info(entry)
                 mode = info.st_mode
                 if not _owned(info):
                     foreign.append(rel)
                 if stat.S_ISDIR(mode):
                     folders.add(rel)
                     if rel not in skip:
-                        if mode & 0o022:
+                        if modes_tell and mode & 0o022:
                             loose.append(rel)
                         stack.append((Path(entry.path), rel + "/"))
                 elif stat.S_ISREG(mode) and info.st_nlink == 1:
                     files[rel] = Path(entry.path)
-                    if mode & 0o022:
+                    if modes_tell and mode & 0o022:
                         loose.append(rel)
                 else:  # a device, a pipe, a link, or a file that has another name elsewhere
                     odd.append(rel)
@@ -525,7 +549,7 @@ def _output_problem(root: Path, rel: str) -> Optional[str]:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     shown = f"{name}/{entry.name}"
-                    info = entry.stat(follow_symlinks=False)
+                    info = _entry_info(entry)
                     if stat.S_ISDIR(info.st_mode):
                         stack.append((Path(entry.path), shown))
                     elif not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
