@@ -255,6 +255,75 @@ class TestReadGrantOverATopic:
         assert "exposes[0]" in warning
         assert result.issue_meta[warning][0] == "contract_topic_grant_not_enforced"
 
+    def test_a_grant_scoped_to_another_expose_does_not(self) -> None:
+        # Issue #1280: a read grant scoped to the table must not fail a contract that
+        # also exposes a Kafka topic.
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ["$.exposes[?(@.exposeId=='readings')]"],
+                }
+            ]
+        }
+        assert not _validate(contract).warnings
+
+    def test_a_grant_scoped_to_the_topic_still_warns(self) -> None:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ["$.exposes[?(@.exposeId=='readings_stream')]"],
+                }
+            ]
+        }
+        result = _validate(contract)
+        warning = next(w for w in result.warnings if "Kafka topic" in w)
+        assert "analysts" in warning
+
+    def test_an_unreadable_scope_still_warns(self) -> None:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ["reads.stream.*"],
+                }
+            ]
+        }
+        assert any("Kafka topic" in w for w in _validate(contract).warnings)
+
+    def test_a_grant_over_every_expose_still_warns(self) -> None:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ["$.exposes[*]"],
+                }
+            ]
+        }
+        assert any("Kafka topic" in w for w in _validate(contract).warnings)
+
+    def test_a_topic_scope_in_double_quotes_still_warns(self) -> None:
+        contract = _contract([_topic(producer=EXTERNAL), _table()], [_sql_build(["readings"])])
+        contract["accessPolicy"] = {
+            "grants": [
+                {
+                    "principal": "group:analysts@example.com",
+                    "permissions": ["read"],
+                    "resources": ['$.exposes[?( @.exposeId == "readings_stream" )]'],
+                }
+            ]
+        }
+        assert any("Kafka topic" in w for w in _validate(contract).warnings)
+
     def test_a_write_only_grant_does_not(self) -> None:
         assert not _validate(self._with_grant(["write"])).warnings
 

@@ -1590,13 +1590,19 @@ class FluidSchemaManager:
         return not errors
 
     @staticmethod
-    def _read_grantees(contract: Dict[str, Any]) -> List[Any]:
+    def _read_grantees(contract: Dict[str, Any], expose_id: Any = None) -> List[Any]:
         """The principals of ``accessPolicy.grants[]`` that may read (a grant naming no
-        permissions grants them all)."""
+        permissions grants them all).
+
+        With ``expose_id``, a grant whose ``resources`` scope it to another expose is left
+        out: ``resources`` is how a contract keeps a grant for one expose.
+        """
         policy = contract.get("accessPolicy")
         grants = policy.get("grants") if isinstance(policy, dict) else None
         if not isinstance(grants, list):
             return []
+        if expose_id is not None:
+            grants = [g for g in grants if SchemaManager._grant_reads_expose(g, expose_id)]
         return [
             g.get("principal")
             for g in grants
@@ -1607,6 +1613,31 @@ class FluidSchemaManager:
                 or {"read", "select", "query"} & set(map(str, g["permissions"]))
             )
         ]
+
+    @staticmethod
+    def _grant_reads_expose(grant: Any, expose_id: Any) -> bool:
+        """Whether a grant applies to one expose by its ``resources``.
+
+        No ``resources`` covers every expose. A scope that names exposes covers only those.
+        A scope forge cannot read (not one of the JSONPath shapes ``parse_grant_scope``
+        evaluates) still counts: its reach is unknown, and this warning must not pass an
+        unknown grant as applied.
+        """
+        if not isinstance(grant, dict):
+            return False
+        resources = grant.get("resources")
+        if resources is None:
+            return True
+        # By module, not ``from ... import``: ``_access_grants`` is a provider leaf, and a
+        # top-level edge from this module would put it in front of the engine build.
+        parse_grant_scope = importlib.import_module(
+            "fluid_build.providers._access_grants"
+        ).parse_grant_scope
+        try:
+            scope = parse_grant_scope(tuple(str(r) for r in resources))
+        except TypeError:
+            return True
+        return bool(scope.unevaluable) or scope.covers(expose_id)
 
     @staticmethod
     def _is_kafka_topic_expose(expose: Any) -> bool:
@@ -1624,18 +1655,21 @@ class FluidSchemaManager:
     ) -> None:
         """A read grant over a Kafka topic: nothing enforces it.
 
-        ``accessPolicy.grants[]`` applies to every expose, and no provider grants anything on
-        a Kafka topic (``fluid policy-compile`` reports ``Unsupported platform/format:
+        A grant reaches every expose unless its ``resources`` scope it to others, and no
+        provider grants anything on a Kafka topic (``fluid policy-compile`` reports ``Unsupported platform/format:
         kafka/kafka_topic`` and writes no binding), so the grant reads as declared while the
         broker decides who may read. A warning, so ``--strict`` fails: a grant that protects
         nothing must not pass as one. The topic's access stays with the broker's own ACLs.
         """
         exposes = contract.get("exposes")
-        readers = self._read_grantees(contract)
-        if not readers or not isinstance(exposes, list):
+        if not self._read_grantees(contract) or not isinstance(exposes, list):
             return
         for i, expose in enumerate(exposes):
             if not self._is_kafka_topic_expose(expose):
+                continue
+            # Only the grants that reach this expose.
+            readers = self._read_grantees(contract, expose.get("exposeId"))
+            if not readers:
                 continue
             result.add_warning(
                 f"exposes[{i}]: accessPolicy grants read access ({readers[0]!r}"
