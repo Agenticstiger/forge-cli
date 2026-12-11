@@ -196,8 +196,11 @@ jobs:
     # runner time before anyone notices is how the 3.13/3.14 deadlock
     # stayed costly. 35, not 25: the $ref fragment scenario suite
     # (tests/fragments, ~1,900 tests) added about 7 minutes, and the 3.10
-    # leg then ran 24 of its 25.
-    timeout-minutes: 35
+    # leg then ran 24 of its 25. 50, not 35: the suite is now about 70,000
+    # tests, a leg takes 24 to 34 minutes depending on the runner it lands
+    # on, and three legs of one run were cancelled at 35 with the tests
+    # still passing; 50 still bounds a hang to under an hour.
+    timeout-minutes: 50
     env:
       # Cap glibc malloc arenas. On Linux glibc creates up to one ~64MB
       # virtual arena PER THREAD; a thread-heavy run balloons VIRTUAL
