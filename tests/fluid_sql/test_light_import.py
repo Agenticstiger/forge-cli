@@ -23,6 +23,7 @@ ALLOWED = (
     "fluid_build.providers._sql_safety",
     "fluid_build.util",
     "fluid_build.util.column_type",
+    "fluid_build.util.dq_rule_kind",
     "fluid_build.util.ref_confinement",
     "fluid_build.forge_datamodel",
     "fluid_build.forge_datamodel.semantics_builder",
