@@ -234,14 +234,14 @@ def test_a_release_applied_without_an_environment_is_refused(work: Path, rel: Pa
 def test_a_release_sealed_by_another_forge_version_is_a_warning_naming_both(
     work: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    import fluid_build
+    from fluid_build import __version__ as running_version
 
     path = tmp_path / "old"
     seal(path, _contract(SQL_BUILD), forge_version="0.1.0")
     with caplog.at_level(logging.WARNING):
         release_input.prepare(_args(path), LOG)
     warned = [r.getMessage() for r in caplog.records if "0.1.0" in r.getMessage()]
-    assert warned and fluid_build.__version__ in warned[0]
+    assert warned and running_version in warned[0]
 
 
 def test_a_bundle_built_for_another_environment_than_the_release_is_refused(

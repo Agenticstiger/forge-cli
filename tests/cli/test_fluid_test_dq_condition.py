@@ -438,7 +438,7 @@ def test_bigquery_judges_the_conditions_through_the_bound_tables(
 ) -> None:
     from fluid_build.providers import bigquery_validation as module
 
-    stub = types.SimpleNamespace(QueryJobConfig=lambda **kw: types.SimpleNamespace(**kw))
+    stub = types.SimpleNamespace(QueryJobConfig=types.SimpleNamespace)
     monkeypatch.setattr(module, "bigquery", stub, raising=False)
     provider = BigQueryValidationProvider({"project_id": "study-demo-001"})
     client = _BigQueryClient()

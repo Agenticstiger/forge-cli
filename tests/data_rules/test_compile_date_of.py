@@ -61,12 +61,14 @@ def test_a_row_whose_date_is_a_day_off_violates_the_date_of_its_timestamp() -> N
     db = _db(
         [
             "CREATE TABLE readings (reading_ts TIMESTAMP, reading_date DATE)",
-            "INSERT INTO readings VALUES "
-            "('2026-03-01 23:59:59.999999','2026-03-01'),"  # holds
-            "('2026-03-01 00:00:00','2026-03-01'),"  # holds
-            "('2026-03-01 23:00:00','2026-03-02'),"  # a day late
-            "('2026-03-02 00:00:00','2026-03-01'),"  # a day early
-            "(NULL,'2026-03-01')",  # a NULL timestamp makes the comparison FALSE (RFC 2.5)
+            (
+                "INSERT INTO readings VALUES "
+                "('2026-03-01 23:59:59.999999','2026-03-01'),"  # holds
+                "('2026-03-01 00:00:00','2026-03-01'),"  # holds
+                "('2026-03-01 23:00:00','2026-03-02'),"  # a day late
+                "('2026-03-02 00:00:00','2026-03-01'),"  # a day early
+                "(NULL,'2026-03-01')"  # a NULL timestamp makes the comparison FALSE (RFC 2.5)
+            ),
         ]
     )
     (rule,) = compile_rules(_readings())
