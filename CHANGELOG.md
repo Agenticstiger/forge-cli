@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] — 2026-12-12
+
 ### Added
 
 - `exposes[].producer: {kind: external, system?, description?}` (schema 0.7.7) says that the
@@ -15,30 +17,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and leaves the stream to its producer, where it used to stop the whole product with
   `apply_platform_unsupported` unless a Flink build claimed the topic. The marker says who writes
   the records, not who creates the topic. `fluid verify` still reports the stream as skipped and
-  `fluid diff` as not checked, never as passing. It needs no build, and a build that declares no
+  `fluid diff` as not checked, never as passing, except that a Kafka topic with a registry block has its
+  subject read and compared (below). It needs no build, and a build that declares no
   `outputs` does not block it (`fluid validate` adds a note); `fluid validate` refuses the marker
   on any other kind and next to a build that names the expose in `outputs`. The ODCS export
-  carries it in `fluidExtras`. Until the simulator and Command Center take the schema, they refuse
-  a contract that uses the field. `apply_platform_unsupported` now names `producer` as the first
+  carries it in `fluidExtras`. Until the tools that read the schema, the simulator included, take it,
+  they refuse a contract that uses the field. `apply_platform_unsupported` now names `producer` as the first
   fix.
 - `fluid apply --provider kafka` creates the topics of a contract on a Kafka-API broker (OpenTofu, the
   `Mongey/kafka` provider, Apache Kafka proven; Redpanda and Karapace are not claimed). A topic
   expose (`platform: kafka`, `format: kafka_topic`) declares its settings in
   `binding.properties.topic` (schema 0.7.7): `partitions` (required, no default), `replicationFactor`,
   `cleanupPolicy`, `key` columns and a string `config` map; `lifecycle.retention` becomes `retention.ms`
-  only with `lifecycle.expire: true`. A topic whose `binding.properties.registry` is `kind: confluent`
+  only with `lifecycle.expire: true`. A topic that names no `replicationFactor`, or `-1`, takes the
+  broker's default when it is created, and its count is left alone afterwards; a count the contract
+  states is managed. A topic whose `binding.properties.registry` is `kind: confluent`
   gets its value subject registered too, with `schemaEvolution.compatibility` as the mode when the
   registry block names none (`backward_compatible` is `BACKWARD_TRANSITIVE`, `forward_compatible`
   `FORWARD_TRANSITIVE`, `full_compatible` `FULL_TRANSITIVE`, `breaking` `NONE`); `platform: confluent`
   and Glue keep their own defaults. The brokers come from the operator's `KAFKA_BOOTSTRAP_SERVERS`,
   never from the contract, and a contract's `location.host` must be one of them; credentials
   (`KAFKA_SASL_*`, `KAFKA_ENABLE_TLS`, the certificates) are read by the provider and never written
-  into the module. A topic removed from the contract goes through the `--allow-data-loss` gate.
+  into the module. A saved plan is bound to the brokers it was made for: `fluid apply` of it
+  refuses another set of `KAFKA_BOOTSTRAP_SERVERS`, or none it can read, as it does another
+  account, project or host for the other clouds. A topic removed from the contract goes through the
+  `--allow-data-loss` gate, and so does a change that makes the broker delete records: a
+  `retention.ms`, `retention.bytes` or `delete.retention.ms` that is lowered, removed, or set where
+  the topic had none (the broker's own default applied then, which the plan cannot read; a first
+  `retention.ms` or `retention.bytes` of `-1`, no limit, is not held), and a `cleanup.policy` that
+  gains `compact` or `delete`, or is set or removed. `fluid plan --tofu` says the apply will need
+  the flag, and the refusal names each topic and what it loses. Other settings that can delete
+  records in narrower cases, such as a lowered `min.compaction.lag.ms`, are not read.
   `kafka` is a companion cloud: automatic resolution leaves it out beside any other cloud, so no
   contract that applies today changes, and a contract with no `binding.properties.topic` block is not
   routed to it. A run that leaves the topics of a contract that has the block says so and names the
-  command. `fluid validate` checks the block offline and notes labels (`partitions`, `retention`, ...)
-  that nothing reads.
+  command. `fluid validate` checks the block offline, with the topic's name (its grammar, one expose
+  per topic, no two names that differ only in punctuation), and notes labels (`partitions`,
+  `retention`, ...) that nothing reads. An expose with no block validates whatever it is called.
 - FLUID SQL/1 reads `DATE(x)`, the calendar date of a timestamp without a time zone (`timestamp`,
   `timestamp_ntz`, `datetime`): `check: "reading_date = DATE(reading_ts)"` states that a date
   column follows its timestamp, and `derive: reading_date` with `expr: "DATE(reading_ts)"` lets a
@@ -61,10 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     as `type-mismatch`, not `syntax`, because `DATE(` is a call.
   - `fluid profile` with a distorted column: a shifted timestamp keeps its date column's
     distortion statement, because a shift moves whole days.
-  - Upgrade note: the simulator reads `DATE(x)` from the simulator release that takes vectors
-    1.4.0, and the simulator releases after this one re-vendor them. Until then a contract that uses
-    it validates here and is refused by the simulator. `RFC-data-rules.md` sections 2.1, 2.3 and
-    2.6 to 2.9 are amended.
+  - `RFC-data-rules.md` sections 2.1, 2.3 and 2.6 to 2.9 are amended.
 - `fluid plan` checks a Kafka topic's value schema against the version the apply's state holds, under the
   subject's mode, before anything is registered: BACKWARD refuses a required column added or a type the
   new schema cannot read, FORWARD a required column removed, FULL both, and `NONE` allows anything. The
@@ -72,9 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and it fails with `plan_schema_registry_failed` naming the column. A transitive mode is checked
   against the previous version only: the registry judges the older ones when the schema is
   registered. Without OpenTofu or a state, `fluid plan` goes on, and the registry still decides at
-  apply. JSON Schema subjects follow forge's reader rules, which are looser than the registry's for an
-  object that is open to other properties (a property added under BACKWARD, removed under FORWARD):
-  plan passes the change with a warning, and the registry decides when it registers the schema.
+  apply. Beside tables on another cloud, the check needs `--provider kafka`. JSON Schema subjects
+  follow forge's reader rules, which are looser than the registry's for an object that is open to
+  other properties (a property added under BACKWARD, removed under FORWARD): plan passes the change
+  with a warning, and the registry decides when it registers the schema.
 - `fluid verify` and `fluid diff` read a Kafka topic's value subject from its Confluent registry (read
   only, the client the consumed-subject check uses; no Kafka client is a dependency) and compare its
   columns, types and nullability with `contract.schema`. A topic with no registry block is reported
@@ -82,9 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an unreachable registry as an error. An expose marked `producer: {kind: external}` that is not a
   Kafka topic is not checked. The
   registry credential (`SCHEMA_REGISTRY_API_KEY`, `SCHEMA_REGISTRY_API_SECRET`) goes only to the
-  registry named in `SCHEMA_REGISTRY_REST_ENDPOINT`. The broker is not dialled: `fluid diff` and
-  `fluid verify --state-drift` compare the topic's settings with the apply's refreshed state, so a
-  setting changed by hand shows as drift.
+  registry named in `SCHEMA_REGISTRY_REST_ENDPOINT`, over https, and only where the operator grants
+  `SCHEMA_REGISTRY_API_SECRET@host` in `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST`; a registry on a public
+  host is read only where the operator lists the host in `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST`,
+  and a registry that is not read is reported as not checked. The broker is not dialled: `fluid diff`
+  and `fluid verify --state-drift` compare the topic's settings with the apply's refreshed state (with
+  `--provider kafka` beside tables on another cloud), so a setting changed by hand shows as drift.
 - A build can name where its scheduled `fluid apply` runs: `builds[].execution.orchestration.airflow.taskRunner`
   takes a `kind` (`bash`, the default, `container` or `kubernetes`) and an `image` pinned by digest, and an
   overlay can set a different digest per environment. `fluid generate schedule` and `fluid generate artifacts
@@ -92,20 +108,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--task-kind` or `--task-image` flag beats the contract field by field and `--task-kind bash` turns it off;
   the namespace, Secret, service account, user and variable names stay `--task-*` flags, and a pod named by the
   contract still needs `--task-namespace`. A contract that declares a `taskRunner` and is generated for another
-  scheduler is refused with `generate_schedule_task_kind_not_supported`, never ignored. Upgrade note: an image
-  that a contract or overlay names must match an entry of the operator's `FLUID_SCHEDULE_IMAGE_ALLOWLIST`
-  (comma separated `host[:port]/path` entries, matched by whole path components, nothing allowed when it is
-  unset or malformed), or the run exits 2 with `generate_schedule_task_image_not_allowed`; an image given with
-  `--task-image` is the operator's own and needs no entry. The list matches the registry path, not the
-  digest: whoever can push to a listed path can have a contract run that image. An entry without a registry
-  host, such as `acme/tool`, names `docker.io/acme/tool` as Docker reads it; a private registry needs a dot, a
-  port or the name `localhost`. A project `.env` cannot set the variable. A `--task-*` flag that no scheduled build uses, a block on a build with no task and two
-  runners in one DAG file are refused with exit 2 before either command writes or clears anything.
+  scheduler is refused with `generate_schedule_task_kind_not_supported`, never ignored. An image that a
+  contract or overlay names must match the operator's `FLUID_SCHEDULE_IMAGE_ALLOWLIST`; an image given
+  with `--task-image` is the operator's own. A `--task-*` flag that no scheduled build uses, a block on a
+  build with no task and two runners in one DAG file are refused before either command writes or clears
+  anything: `fluid generate schedule` exits 2, and `fluid generate artifacts` exits 1 for a flag that has
+  no schedule to shape.
 - A scheduled build can apply from a sealed release instead of a checkout: `taskRunner.release` (or
   `--task-release DIR`, which beats it) names the absolute path of the release inside the image, for the kinds
-  `container` and `kubernetes`. The apply task then runs `fluid apply <release> --env E --mode amend-and-build
-  --build-id B --yes`, and one verify task, `fluid runs verify-release <release>`, runs before it; how the
-  release gets into the image is the operator's. The release task runs `fluid apply RELEASE_DIR` (shipped in
+  `container` and `kubernetes`. The apply task then runs `fluid apply <release> --mode amend-and-build
+  --build-id B --yes --ensure-opentofu`, with `--env E` when the DAGs are made for an environment,
+  and one verify task, `fluid runs verify-release <release>`, runs before it; how the
+  release gets into the image is the operator's. Seal the release with `fluid ship --apply-mode
+  amend-and-build`: a release sealed for another mode is refused when the task runs, with
+  `apply_plan_mode_mismatch`. The release task runs `fluid apply RELEASE_DIR` (shipped in
   the same release) with `--ensure-opentofu`: for a sealed or offline run, bake OpenTofu into the image;
   otherwise the task downloads the pinned, checksum-verified version at run time. Every build of a DAG that
   applies a release must run in the same runner with the same release, and a bash build beside one is refused.
@@ -131,9 +147,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   others, and a stop signal removes the partial folder (exit 143). The next run removes a partial
   folder left by a run that was killed: when its process does not run on that machine and nothing
   was written there for 15 minutes, or whatever its process id says once nothing was written there
-  for a day, since an id means nothing across containers (every run in one is process 1). The
-  run reads the verified copies of `plan.json` and `bundle.tgz`
-  kept there, read again against the verified bytes just before, the plan binding and the
+  for a day, since an id means nothing across containers (every run in one is process 1). On
+  Windows, where there are no owners or mode bits to read, a folder is checked by its kind and a
+  link is refused, and no process is looked for, so only the day rule removes a partial folder. Two
+  first runs that make `.fluid` or `.fluid/release` at the same moment, as the parallel tasks of one
+  scheduled run on a new volume do, share the folder the first one made, after the checks any
+  folder gets. The run reads the verified copies of `plan.json` and `bundle.tgz` kept there, read
+  again against the verified bytes just before, the plan binding and the
   bundle's environment are checked before anything is unpacked, the dbt project check runs in the
   working folder before it is renamed, and `runtime/`, `.fluid/` and what the
   builds write stay in the working folder, which a container must mount. A folder that is already
@@ -178,24 +198,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A semantic version in a 0.7.7 contract is at most 256 characters (`$defs/semver` gets
-  `maxLength: 256`, the bound the npm semver package uses). **Upgrade note:** this narrows the 0.7.7
-  preview; a version longer than that, which no tool produces, is now refused where it was accepted.
+  `maxLength: 256`, the bound the npm semver package uses).
 - `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
   nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
   read as declared while the broker decided. A grant covers the exposes its `resources` name
   (every expose when it names none), as the IaC emitters read it, so a grant scoped to a table
-  does not warn about a topic beside it (#1280); a grant whose `resources` name no expose may
+  does not warn about a topic beside it; a grant whose `resources` name no expose may
   cover the topic and is warned about by name. A warning fails `fluid validate --strict` and so
-  `fluid ship`. **Upgrade note:** a contract with a read grant that covers a Kafka expose now
-  fails `--strict` until the grant is scoped to the exposes forge-cli can apply it to, or removed,
-  and the topic's access is managed in the broker. The `fluid policy-compile` warning for such an
-  expose names the expose and the broker.
+  `fluid ship`. The `fluid policy-compile` warning for such an expose names the expose and the broker.
 - A build that declares no `outputs` no longer counts an expose that declares an outside producer
   among the exposes it might write, so such a build beside a table and a marked topic plans the
   table.
 - `util.contract.is_written_outside_forge(expose_id, builds)` is replaced by
   `written_outside_forge(contract, expose_id)`, which also reads the marker.
-- A refusal of SQL outside FLUID SQL/1 now ends "SQL outside FLUID SQL/1 can go in
+- A refusal of syntax or of a function outside FLUID SQL/1 now ends "SQL outside FLUID SQL/1 can go in
   contract.quality[]; the simulator reads FLUID SQL/1 only", and the lint note for a
   `contract.quality[]` rule that is already FLUID SQL/1 says which consumers would also read it as an
   invariant: the simulator, the ODCS export and the generated dbt tests.
@@ -206,26 +222,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FLUID_DISTORTION_` in 0.47.0 for the same reason). The 0.7.7 schema, `fluid validate` and the
   build now accept `^FLUID_PII_[A-Z0-9_]{1,118}$` and refuse any other name at the field, without
   repeating it. The defaults (`FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`,
-  `FLUID_PII_ENCRYPTION_SECRET_KEY`) and any `FLUID_PII_*` name still work. Upgrade: if a contract names another variable, rename it in the contract and in the
-  environment that runs the build (`FLUID_PII_MEMBERS_SALT` for `MEMBERS_SALT`). The name is not
-  part of the derivation (only the secret's bytes), so the output stays the same. The contract
-  digest changes, so a saved `plan.json` must be made again with `fluid plan`. Contracts on 0.7.6
+  `FLUID_PII_ENCRYPTION_SECRET_KEY`) and any `FLUID_PII_*` name still work. The name is not part of the
+  derivation (only the secret's bytes), so the output stays the same, and the contract digest changes.
+  Contracts on 0.7.6
   and earlier are held to the same name rule by the build, `fluid validate`, `fluid verify`'s
-  masking check, a local `fluid plan` and `fluid apply`, and `fluid mask`; their schemas are as
-  published. A contract's `{{ env.NAME }}` no longer renders a `FLUID_PII_*` or
-  `FLUID_DISTORTION_*` variable into a file, the apply state or a catalog (the placeholder stays
-  as written, with the existing warning). The run record names the variable, so it changes with a
-  rename; the landed values do not.
+  masking check and `fluid mask`, and, for an expose that a local build writes, a local `fluid plan`
+  and `fluid apply`; their schemas are as published. A contract's `{{ env.NAME }}` no longer renders
+  a `FLUID_PII_*` or `FLUID_DISTORTION_*` variable into a file, the apply state or a catalog (the
+  placeholder stays as written, with the existing warning). The run record names the variable, so it
+  changes with a rename; the landed values do not.
 - **Breaking: a project `.env` can no longer set a masking salt or key.** The `FLUID_PII_` prefix
   is protected like `FLUID_ACTOR_`: `fluid apply`, `fluid verify` and `fluid publish` skip
   `FLUID_PII_HASH_SECRET`, `FLUID_PII_TOKENIZATION_KEY`, `FLUID_PII_ENCRYPTION_SECRET_KEY` and any
   `FLUID_PII_*` found in a project `.env`, with the existing one-time warning that names the file
   and says to export the variable. A key from the project's own file is known to whoever writes the
-  project. Upgrade: set them in the shell or CI environment, or in the secrets file named by
-  `FLUID_SECRETS_FILE`; the values are unchanged, so the output is too. This includes the key of the
-  `tokenize_pii` preLand hook (`FLUID_PII_TOKENIZATION_KEY`): kept only in a project `.env`, it is
-  no longer loaded, and a build that names that hook then fails before anything lands, with the
-  cause named, until the key is exported.
+  project.
 - An unset, an empty, a too short and (for `encrypt`) a malformed salt or key now give one refusal
   text, which says what the strategy needs and not which condition failed, so a contract cannot
   learn from the message whether an unrelated variable is set.
@@ -236,8 +247,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenTofu template in any mapping key as it does in a value: a key such as `${file(...)}` was
   evaluated by `tofu` on the apply host. The topic block's limits (`partitions` of at least 1,
   `replicationFactor`, `cleanupPolicy`, `key`) are held in code as well as in the 0.7.7 schema, a
-  Kafka retention reads a month or a year at its longest, and `KAFKA_SASL_MECHANISM` cannot be set
-  from a project `.env`.
+  Kafka retention reads a month or a year at its longest, and a project `.env` cannot set
+  `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ENABLE_TLS`, `KAFKA_SASL_MECHANISM`, `KAFKA_SKIP_VERIFY`,
+  `KAFKA_CA_CERT` or `KAFKA_CLIENT_CERT`, so a project file cannot point the operator's broker
+  credentials at another broker, turn TLS off or swap the authority that vouches for the brokers.
 - `--provider kafka` and `--provider confluent` are accepted by `fluid apply`, `fluid plan`, `fluid diff`
   and `fluid verify`. The flag was checked against the provider registry only, so the second pass
   that creates a contract's topics (`fluid apply --provider kafka`) was refused as an unknown
@@ -264,9 +277,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace or a folder `FLUID_DUCKDB_ALLOWED_DIRS` lists, links followed, checked before the build
   runs and again before the file is read. `fluid verify` fails an expose with no recorded publish
   and names `--mode amend-and-build`.
-  **Upgrade note:** such a binding must name a `binding.location.path` ending in `.parquet` or `.pq`,
-  the file the build writes. A dlt, Airbyte or Meltano build lands no single file, so a local Iceberg
-  expose it writes is now refused where it used to pass unpublished.
 - `fluid test` compares a declared column type that carries arguments with what each side states,
   not by name. A declared `decimal(12,2)` used to fail against anything but the identical text: a CSV
   column that DuckDB reads as DOUBLE, a BigQuery NUMERIC column, the Snowflake NUMBER of a table
@@ -282,93 +292,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enforced. A different precision or scale, a shorter string column and a type of another family
   (text, a date, or a float in a typed file such as parquet) are still errors. BigQuery now reads each
   column's precision, scale and maximum length; Snowflake's query reports none, so it says nothing
-  about them. The "Non-standard column type" warning reads a type's name and not its arguments, so
-  `decimal(12,2)` and `varchar(255)` no longer fail `fluid test --strict`. The Schema fields row of
-  the text report names the columns that carry a type note, instead of counting them as extra columns.
-  **Upgrade note:** a contract that declares a decimal over a CSV or JSON file, or a string length,
-  now passes where it exited 1, and prints the info notes above. A BigQuery NUMERIC column with no
-  precision, against a declared `decimal(p,s)`, is a warning, so `--strict` fails on it until the
-  column or the contract states the same precision.
+  about them, and Databricks keeps comparing the type names. The "Non-standard column type" warning
+  reads a type's name and not its arguments, so `decimal(12,2)` and `varchar(255)` no longer fail
+  `fluid test --strict`. The Schema fields row of the text report names the columns that carry a type
+  note, instead of counting them as extra columns.
 - A build whose `properties.preLand` names a hook that cannot start now fails before anything lands,
   and the error names the hook and the reason. Before, the hook was skipped with a debug line and
-  the build landed with exit 0 and no PII scan. A `FLUID_PII_TOKENIZATION_KEY` that only a project
-  `.env` holds, or that is not valid UTF-8 text, was how a hook failed to start, and it took
-  `dlp_scan` down with it: the tokenize hook now reads its key when it starts, once, and a hook no
-  longer depends on another hook's key.
+  the build landed with exit 0 and no PII scan. A `FLUID_PII_TOKENIZATION_KEY` that is not valid
+  UTF-8 text was one way a hook failed to start, and it took `dlp_scan` down with it: the tokenize
+  hook now reads its key when it starts, once, and a hook no longer depends on another hook's key.
 - A build on an engine that runs no pre-land hook may no longer name one. Only an acquisition
   build on the `duckdb` engine starts the hooks of `properties.preLand`; on every other build the
   names were ignored, so a contract that asked for `dlp_scan` there landed its rows with no scan
   and said nothing. `fluid validate`, `fluid plan` and `fluid apply` now refuse such a build, naming the
   build, the hooks and the runner. Breaking for a contract that names `preLand` on one of those
-  builds: run the build on the `duckdb` engine, or remove `preLand` once no hook should run.
+  builds.
 - A pre-land hook that fails over the landed sample of a stream, or a stream that cannot be read
   back for it, is now a warning with the class of the error, naming the hook when one raised. The
   run record carries `facets.pii_scan_failures` (per stream, the hook or null and the class of the
   error; `*` when the whole scan failed), so a run whose scan did not run no longer looks like a
   run that found nothing. The run still succeeds: the rows are landed, and the scan is a check
   after landing.
-- The refusal of an Iceberg publish for an expose with a masking policy no longer tells anyone to
-  remove the policy. A build that masks at landing reads `policy.privacy.masking`, so taking it off
-  publishes the rows as they are. The advice now says to keep the policy, and that the Iceberg
-  publish of a masked expose is supported only for a SQL build that writes the masking into its SQL.
-- On Windows, `fluid apply RELEASE_DIR` checks a release folder by its kind and not by mode bits.
-  Python reports 0o777 for an ordinary folder there, so every release folder was refused as writable
-  by others. A reused folder was refused for a second reason: a directory entry carries no link
-  count on Windows, so each file in it looked like a link, and the count is now read from the file.
-  A link, or a file where a folder belongs, is still refused. A leftover partial folder is no
-  longer judged by asking whether its process runs with `os.kill`, which ends a process on
-  Windows, so there it goes once nothing was written to it for a day.
 - A `uniqueness` rule passes as "not measured" when no row has a value for every column of its
   key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
   data it cannot fail. A key with a complete, repeated combination still fails as before, and a
   query that returns no row at all still fails.
-- The Kafka topic name rules (the name grammar, one expose per topic, no two names that differ only
-  in punctuation) now apply only to an expose that declares `binding.properties.topic`, the one
-  `fluid apply --provider kafka` creates a topic for. An expose with no block validates whatever it
-  is called, as before the block existed, so a contract that names one topic twice or writes it as
-  a template keeps passing.
-- `fluid apply RELEASE_DIR` no longer stops with an unexpected error (exit 2) when two first applies
-  in a fresh workspace make `.fluid` or `.fluid/release` at the same moment, as parallel tasks of
-  one scheduled run on a new volume do. The one that makes the folder second uses the folder the
-  other made, after the checks any folder gets: not a link, the user's own, not writable by others.
-- A partial folder that a killed `fluid apply RELEASE_DIR` left behind in a container is now
-  removed. The next run kept every folder named for its own process id or for process 1, and every
-  run in a container is process 1, so the unpacked bundle (up to 256 MiB) stayed on the shared
-  volume for good. A partial folder in which nothing was written for a day is removed whatever its
-  process id says; the 15 minutes for one whose process is gone from that machine stay.
-- `fluid test` judges a local file in UTC, whatever the machine's zone is. A `DATE(x)` rule over a
-  parquet column that carries a zone (UTC-adjusted, as Spark, pandas and Arrow write it) under a
-  declared `timestamp` passed in UTC and failed in Pacific/Auckland, because the date of the instant
-  was taken in the machine's zone; and a freshness rule over a timestamp without a zone measured its
-  age against the machine's offset (a negative age in Los Angeles). The connection now sets its
-  zone to UTC, so `DATE(x)`, `CURRENT_DATE`, the hour, `date_trunc`, `strftime` and a cast of a
-  timestamp with a zone are taken in UTC, and a timestamp without a zone is read as UTC. Data
-  written in the machine's own local time with no zone now ages by that zone's offset: write it
-  with its zone. A rule such as `order_date <= CURRENT_DATE` can read differently for the hours of
-  a day in which the machine's date is not the UTC date. On a machine in UTC nothing changes.
-- `fluid apply --provider kafka` holds a Kafka topic change that deletes records until
-  `--allow-data-loss`: a `retention.ms`, `retention.bytes` or `delete.retention.ms` that is lowered,
-  removed, or set where the topic had none (the broker's own default applied then, which the plan
-  cannot read; a first `retention.ms` or `retention.bytes` of `-1`, no limit, is not held), and a
-  `cleanup.policy` that gains `compact` or `delete`, or is set or removed. OpenTofu plans these as a
-  plain in-place update, so the gate that counts destroyed resources never saw them and the broker
-  deleted the records on an apply without the flag. A retention that is raised, and any setting that
-  deletes nothing, goes through as before. `fluid plan --tofu` says the apply will need the flag,
-  and the refusal names each topic and what it loses. Other settings that can delete records in
-  narrower cases, such as a lowered `min.compaction.lag.ms`, are not read.
-- A saved Kafka plan is bound to the brokers it was made for. `fluid apply` of it now refuses
-  another set of `KAFKA_BOOTSTRAP_SERVERS`, or none it can read, as it does another account, project
-  or host for the other clouds. The plan carries its brokers in its provider block while the
-  credentials of the apply (`KAFKA_SASL_*`) are the operator's own, and nothing compared the two. A
-  plan saved by an earlier version records no brokers: it applies as before, with a warning that
-  they are not bound, so plan again to bind it.
-- A Kafka topic that names no `replicationFactor`, or `-1`, on a broker whose default replication
-  factor is 1 (a single node or a test cluster) no longer shows a change on every later plan, and
-  `fluid apply` no longer fails on it with "dropping too many replicas". The broker's default
-  applies when the topic is created, and the provider reads the real count back, which differed
-  from the `-1` the module kept sending (it hides that difference only when the count is above 1).
-  The module now leaves the count alone once the topic exists. A count the contract states is
-  managed as before.
+- `fluid test` and `fluid contract-validation` judge a local file in UTC, whatever the machine's
+  zone is. A freshness rule over a timestamp without a zone measured its age against the machine's
+  offset (a negative age in Los Angeles), and the date of a parquet column that carries a zone
+  (UTC-adjusted, as Spark, pandas and Arrow write it) was taken in the machine's zone, so one rule
+  over it could pass on one machine and fail on another. The connection both commands use now sets
+  its zone to UTC, so the quality rules and the invariants they run take `DATE(x)`, `CURRENT_DATE`,
+  the hour, `date_trunc`, `strftime` and a cast of a timestamp with a zone in UTC, and read a
+  timestamp without a zone as UTC.
 - `fluid test` and `fluid contract-validation` of a local file no longer read the schema of another
   project's file, or an old schema of their own. The schema cache (`~/.fluid/cache`, one hour,
   shared by every project on a machine) keyed a local file by the path as written in the contract,
@@ -379,6 +335,154 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file answers (a pattern, a folder, a file that is not there) is read each time. An entry that has
   expired is removed when the next one is written, as a file that is rewritten makes a new key each
   time. Warehouse, cloud and streaming keys are unchanged.
+
+### Upgrade notes
+
+- **A contract that names a masking salt or key outside the `FLUID_PII_` namespace is now refused.**
+  Rename the variable in the contract and in the environment that runs the build
+  (`FLUID_PII_MEMBERS_SALT` for `MEMBERS_SALT`); the output stays the same. The contract digest
+  changes, so make a saved `plan.json` again with `fluid plan`.
+- **A masking salt or key kept only in a project `.env` is no longer loaded.** Set it in the shell
+  or CI environment, or in the secrets file named by `FLUID_SECRETS_FILE`; the values are unchanged,
+  so the output is too. The key of the `tokenize_pii` preLand hook (`FLUID_PII_TOKENIZATION_KEY`) is
+  one of them: a build that names the hook and finds the key only in a project `.env` fails before
+  it runs, with exit 1, and the message `the pre-land hook 'tokenize_pii' cannot start, so the build
+  did not run` names the cause. The contract's other builds still run, and a dry run refuses the
+  same way. In the DuckDB runner the hook only checks a sample after landing, so the refusal is
+  about the missing stable key, not about changed data.
+- **A build on an acquisition engine other than `duckdb` that names `properties.preLand` is now
+  refused.** `fluid validate`, `fluid plan` and `fluid apply` refuse it, and the error names the
+  build, the hooks and the runner (the event in `fluid validate --format json` is
+  `contract_pre_land_hooks_unsupported`). Only the `duckdb` engine starts pre-land hooks; on the
+  other engines the names were ignored, so a contract that asked for `dlp_scan` there landed its
+  rows with no scan and said nothing. Run the build on the `duckdb` engine, or remove `preLand` from
+  it once no hook should run.
+- **A semantic version longer than 256 characters in a 0.7.7 contract is now refused.** It narrows
+  the 0.7.7 preview; no tool produces such a version.
+- **A contract with a read grant that covers a Kafka topic now fails `fluid validate --strict`, and
+  so `fluid ship`.** A grant covers the exposes its `resources` name, or every expose when it names
+  none. A grant whose `resources` name no expose, such as `$.datasets[0]`, may cover the topic, so
+  it fails too. Scope the grant to the exposes forge-cli can apply it to, naming each by id
+  (`$.exposes[?(@.exposeId=='<id>')]`), or remove it, and manage the topic's access in the broker.
+- **A project `.env` cannot set the Kafka provider's broker variables.** `KAFKA_BOOTSTRAP_SERVERS`,
+  `KAFKA_ENABLE_TLS`, `KAFKA_SASL_MECHANISM`, `KAFKA_SKIP_VERIFY`, `KAFKA_CA_CERT` and
+  `KAFKA_CLIENT_CERT` set there are ignored with a warning that names the file. Set them in the
+  shell or CI environment.
+- **An image that a contract or overlay names for a scheduled task must match an entry of
+  `FLUID_SCHEDULE_IMAGE_ALLOWLIST`.** The variable is the operator's: comma separated
+  `host[:port]/path` entries, matched by whole path components. Nothing is allowed when it is unset
+  or malformed, and the run exits 2 with `generate_schedule_task_image_not_allowed`. An image given
+  with `--task-image` is the operator's own and needs no entry. The list matches the registry path,
+  not the digest: whoever can push to a listed path can have a contract run that image. An entry
+  without a registry host, such as `acme/tool`, names `docker.io/acme/tool` as Docker reads it; a
+  private registry needs a dot, a port or the name `localhost`. A project `.env` cannot set the
+  variable.
+- **A local Iceberg expose that a DuckDB acquisition, dbt or script build writes must name a
+  `binding.location.path` ending in `.parquet` or `.pq`.** That is the file the build writes. A
+  DuckDB acquisition build must also write Parquet and read one stream. A dlt, Airbyte or Meltano
+  build lands no single file, so a local Iceberg expose it writes is now refused where it used to
+  pass unpublished.
+- **A contract that declares a decimal over a CSV or JSON file, or a string length, now passes
+  `fluid test` where it exited 1.** It reports the info notes described under Fixed: the JSON report
+  carries their text and the text report names the columns that have one. A BigQuery NUMERIC column
+  with no precision, against a declared `decimal(p,s)`, is a warning, so `--strict` fails on it
+  until the column or the contract states the same precision. Under `--strict`, a type outside the
+  standard list, such as `char(10)` or `number(12,2)`, still draws the non-standard type warning.
+- **A `uniqueness` rule over an empty table, or over a key that no row completes, now passes as "not
+  measured" where it used to fail with 0.00 %.** A check that relied on that failure to catch
+  missing data needs a `completeness` rule on the key's columns or, to count the rows of an empty
+  table, an `anomaly_detection` rule with `selector: "*"`.
+- **`fluid test` and `fluid contract-validation` over a local file now judge time in UTC, whatever
+  the machine's zone is.** A timestamp without a zone is read as UTC, so data written in the
+  machine's own local time with no zone now ages by that zone's offset: write it with its zone.
+  `CURRENT_DATE`, the hour, `date_trunc`, `strftime` and the date of a timestamp with a zone are
+  taken in UTC too, so a quality rule or an invariant such as `order_date <= CURRENT_DATE` can read
+  differently for the hours of a day in which the machine's date is not the UTC date. Nothing
+  changes on a machine in UTC.
+- **A contract that uses `DATE(x)` validates here and is refused by the simulator until a simulator
+  release takes the 1.4.0 conformance vectors.** The simulator releases after this one re-vendor
+  them.
+
+### Known issues
+
+- **`fluid verify --strict` passes a `scale`, `shift` or `permute` rule only where a run record that
+  this machine wrote vouches for the file.** A DuckDB run that landed a local file with
+  `full_refresh` records its SHA-256 and size and signs the record with this machine's key. The gate
+  counts the rule as applied when that record names the expose, lists the rule's column with its
+  strategy and holds the file's current digest. A missing record, one that another machine or an
+  earlier release wrote or that was edited or copied in, a file changed after landing, an unmasked
+  copy, an append run's record, and a table that is not a local file (an object store, BigQuery,
+  Athena) still fail `--strict` and `--fail-on-warning`, in `fluid ship` stage 9 and in a generated
+  pipeline too. The record names a rule's strategy and column, not its parameters or its secret, so
+  a file landed under other settings of the same rule is not told apart. For the cases that fail,
+  `--warn-only` on a direct call or `VERIFY_STRICT=false` in a pipeline get past the gate; each also
+  relaxes drift and freshness.
+- **A withheld history of a foreign key still tells that a row is null or outside the published
+  keys.** A key a history follows reads a value that is none of the referenced table's keys as a
+  NULL, and a key that holds a NULL has both members of its history withheld whole, so a withheld
+  status there shows that at least one row was null or outside the keys: one bit, which the
+  profile's per-key counts no longer give. A later release removes it.
+- **An owner alert in the workspace trash is dropped from the state only where forge can read it.**
+  Without `databricks-sdk`, or when the read fails, `fluid apply` and `fluid plan --tofu` leave the
+  alert in the state with a note, and `fluid apply` then fails as in 0.44.0 (`failed to delete
+  alert_v2`: `Alert <id> is already trashed`, or `failed to update alert_v2`). Install
+  `databricks-sdk` and run again, or delete the alert permanently with `DELETE
+  /api/2.0/alerts/<id>?purge=true` (the id is in the error), then run `fluid apply`, which recreates
+  it. A saved plan made before the alert was trashed meets the trashed alert at apply and says to
+  run the apply again.
+- **A private release counts a foreign key per key only where a history follows it.** The per-key
+  counts of a key into a table published whole belong to the profile without `--privacy-unit`; a
+  plain per-key count in a private release needs a change to which public tables it writes.
+- **The complements of a grouped statistic follow the complement rule, not an interval audit of the
+  whole table.** A reader who holds a declared range and the published bins can still narrow the sum
+  of the groups withheld together. The tests audit each of their worlds with the profile's
+  integer-program audit.
+- **On a case-insensitive disk, two environment names that differ only in case share one local
+  OpenTofu state.** `--env Dev` and `--env dev` name one folder under `.fluid/iac/` on macOS and
+  Windows, so their local state is one; S3 and GCS state keys keep them apart. Give environments
+  names that differ in more than case.
+- **`fluxsim init` of flux-sim-engine 0.16.0 refuses a 0.7.7 contract with fields its bundled schema
+  does not have.** A consumer that states `audience` or `clearance`, a `scale`, `shift` or `permute`
+  masking rule, `contributorKey` or `sensitiveSums` fails its 0.7.7 schema with `FLX-3105`, so a
+  profile cannot go to the engine together with such a contract. The engine reads a profile of every
+  tier and does not read its `confidentiality` block. What this release adds to 0.7.7 (the
+  `exposes[].producer` marker, `type: condition` rules, `binding.properties.topic`, `taskRunner` and
+  `DATE(x)`) is not in that schema either.
+- **The object-store allow list is not read by every route.** `FLUID_OBJECT_STORE_ALLOWLIST` is read
+  by the DuckDB landing (source and destination), the embedded-SQL build and `fluid verify`. Spark,
+  dbt, Kafka Connect, the local Iceberg publish, the Athena verify route and OpenTofu cloud applies
+  do not read it yet.
+- **`fluid ship` cannot take a `--task-*` flag for the schedule it writes.** Stage 3 runs `generate
+  artifacts` and passes none of the `--task-*` flags (`--task-kind`, `--task-image`, `--task-env`),
+  so a schedule it emits uses the task that the contract's `taskRunner` blocks name, and the default
+  `bash` task for a build with none. To set a container or pod task by flag, run `fluid generate
+  schedule` with those flags as a separate step.
+- **A pod task has no working-directory setting.** The pod starts in the image's own `WORKDIR`, so
+  that folder must be the project folder (`--task-project-dir`, default `/workspace`). A Docker task
+  sets its working directory itself.
+- **A managed Flink session job that ended on its own is started again without restored state.**
+  When the job of an unchanged plan has failed, finished or been cancelled, `fluid apply` submits it
+  as a new job with no savepoint, unless a run record that this machine wrote still names an upgrade
+  savepoint. It warns first only where this machine holds no run record of the build that it wrote,
+  or where the newest one is older than the latest it signed. Look at why the job ended before you
+  apply again.
+- **A grant that covers a managed Flink output is refused, and so is a `policy`.** No grant API of
+  an Iceberg REST catalog is called from here, so the refusal names the principal and the expose;
+  scope the grant to the batch exposes, or grant through a catalog that has one with `fluid policy
+  apply`. A `policy` (privacy, masking, row filters, column restrictions, classification) is still
+  refused by key.
+- **On Windows, the folder that holds the key for run records is not checked for who can reach it.**
+  On Linux and macOS forge refuses a key folder or key file that is a link, belongs to another
+  account or can be reached by group or others. On Windows only the link and file-kind checks apply,
+  so keep the `trust` folder under `~/.fluid` (or under `FLUID_USER_HOME`) closed to other local
+  accounts.
+- **On Windows, the folders that `fluid apply RELEASE_DIR` unpacks into are checked by kind and link,
+  not by who owns them or can write to them.** On Linux and macOS forge refuses a `.fluid`,
+  `.fluid/release` or reused folder that belongs to another account or that group or others can
+  write to. On Windows only the kind checks apply (a link, or a file where a folder belongs, is
+  refused), so keep the working folder closed to other local accounts through its access list. A
+  partial folder that a stopped run leaves behind is removed by a later run there only once nothing
+  was written to it for a day.
 
 ## [0.48.0] — 2026-12-11
 
