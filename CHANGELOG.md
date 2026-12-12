@@ -247,6 +247,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `fluid validate` no longer reads a key template in a description as a placeholder. In
+  `EDG-<site_id>-<yyyymmdd>` the slots are joined to literal text, so they describe the column's
+  values, not a gap left to fill in; `--strict` used to fail such contracts with
+  `contract_placeholder_value`. A stand-in on its own, `<your-team>` or `<domain>.<name>`, is
+  still reported.
+
 - A local Iceberg expose that a DuckDB acquisition build, a dbt build or a script build lands is
   published into its REST catalogue table by `fluid apply --mode amend-and-build`, as the expose of a
   SQL build is. Before, only a SQL build's file reached the catalogue: these builds landed the

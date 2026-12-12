@@ -389,6 +389,35 @@ def test_operators_types_markup_and_lower_case_words_are_not_placeholders(run) -
     assert code == 0, doc.get("issues")
 
 
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Surrogate key of the site and run row, built as EDG-<site_id>-<yyyymmdd> from the run.",
+        "Key of the asset-month row, CAP-<route_id or edge_facility_id>-<yyyymm>.",
+        "Identifier of one limit row, <country>-<GP|OC>-v<year>.",
+        "GHG Protocol scope: S1, S2 or S3_C<n>.",
+    ],
+)
+def test_a_key_template_is_not_a_placeholder(description: str) -> None:
+    """A slot joined to literal text is a template the column's values follow, not a gap."""
+    from fluid_build.cli._authoring_lint import lint_contract
+
+    contract = _contract(description=description)
+
+    assert not [f for f in lint_contract(contract) if f.event == "contract_placeholder_value"]
+
+
+@pytest.mark.parametrize(
+    "description", ["Write <domain>.<name> here.", "Owned by <your-team>, (<team>)."]
+)
+def test_a_stand_in_beside_punctuation_is_still_a_placeholder(description: str) -> None:
+    from fluid_build.cli._authoring_lint import lint_contract
+
+    contract = _contract(description=description)
+
+    assert [f for f in lint_contract(contract) if f.event == "contract_placeholder_value"]
+
+
 def test_a_metavariable_in_a_code_span_is_not_a_placeholder() -> None:
     """From the demo env: a description that shows a command, `fluid <verb> --env x`."""
     from fluid_build.cli._authoring_lint import lint_contract
