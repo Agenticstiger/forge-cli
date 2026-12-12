@@ -321,8 +321,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it once no hook should run.
 - **A semantic version longer than 256 characters in a 0.7.7 contract is now refused.** It narrows
   the 0.7.7 preview; no tool produces such a version.
-- **A contract that grants read access over a Kafka topic now fails `fluid validate --strict`, and
-  so `fluid ship`.** Remove the grant from the contract and manage the topic's access in the broker.
+- **A contract with a read grant that covers a Kafka topic now fails `fluid validate --strict`, and
+  so `fluid ship`.** A grant covers the exposes its `resources` name, or every expose when it names
+  none. A grant whose `resources` name no expose, such as `$.datasets[0]`, may cover the topic, so
+  it fails too. Scope the grant to the exposes forge-cli can apply it to, naming each by id
+  (`$.exposes[?(@.exposeId=='<id>')]`), or remove it, and manage the topic's access in the broker.
 - **An image that a contract or overlay names for a scheduled task must match an entry of
   `FLUID_SCHEDULE_IMAGE_ALLOWLIST`.** The variable is the operator's: comma separated
   `host[:port]/path` entries, matched by whole path components. Nothing is allowed when it is unset
