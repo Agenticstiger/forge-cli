@@ -31,6 +31,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a marker (`.git`, `.fluid`, `pyproject.toml`, ...), not a scan that stopped at the depth
   cap. A damaged cache, one another forge version wrote, or one another account could have written
   is ignored, and any error with the cache costs only the cache; deleting the folder clears it.
+- `fluid policy compile` compiles each `accessPolicy` grant onto the exposes its `resources` name,
+  and only those. Every grant used to compile onto every expose, so a grant scoped to one table
+  was written into `bindings.json` for every expose of the product, with no warning. No
+  `resources`, `$.exposes` or `$.exposes[*]` is every expose, and
+  `$.exposes[?(@.exposeId=='<id>')]` is that expose. A grant with any other resource could cover
+  any expose, so it now compiles to nothing, with a warning that names the resource; that includes
+  `$.exposes[?(@.kind=='table')]`, the schema's own example. A grant scoped to an `exposeId` that
+  no expose has gets a warning too. The warning that nothing applies a grant on a Kafka topic now
+  appears only for a topic the grant covers.
+- A grant whose `resources` is not a list of strings no longer reads as every expose. A blank
+  string, an empty mapping, `false` or `0` used to read as every expose in the Databricks emitter,
+  the Lakekeeper compiler and the MCP gateway's rule for which principals read every row, so a
+  contract the schema refuses could grant a table on every expose or let a principal skip a row
+  filter. Such a scope now names no expose: the Databricks emitter refuses the grant, the Lakekeeper
+  compiler grants nothing, and the gateway applies the row filters. Any other number, which used to
+  raise in the Databricks emitter and the Lakekeeper compiler, now reads the same way.
+  Those three readers, `fluid policy compile` and `fluid validate` now read `resources` one way, in
+  which a scope written as one string is that one resource: the Databricks emitter used to refuse
+  it, the Lakekeeper compiler compiled no Lakekeeper grant for the contract, and the gateway read it
+  as covering nothing. A Managed Flink build still refuses any `resources` that is not a list of
+  strings.
 
 ### Upgrade notes
 
@@ -40,6 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With a `warn` or `info` severity the native engine reports the rule as not executed without
   stopping the run; `fluid test --engine soda` exits 1 for it whatever its severity, as it does for
   any rule it cannot map, and so does `dbt test` on the sentinel.
+- **`fluid policy compile` lists a grant scoped by `resources` only on the exposes it names.** A
+  grant scoped by any other JSONPath compiles to nothing: name each expose by id, or drop
+  `resources` to grant it on every expose.
+- **A grant whose `resources` is one string now reaches the exposes it names in the gateway, in
+  Lakekeeper and on Databricks.** `fluid validate` already refuses a `resources` that is not a list
+  of strings, so a contract that validates is unaffected; write `resources` as a list.
 
 ## [0.49.0] — 2026-12-12
 
