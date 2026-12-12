@@ -183,7 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `maxLength: 256`, the bound the npm semver package uses).
 - `fluid validate` warns when `accessPolicy` grants read access over a Kafka topic, because
   nothing applies a grant on a topic (`fluid policy-compile` has no Kafka binding), so the grant
-  read as declared while the broker decided. A warning fails `fluid validate --strict` and so
+  read as declared while the broker decided. A grant covers the exposes its `resources` name
+  (every expose when it names none), as the IaC emitters read it, so a grant scoped to a table
+  does not warn about a topic beside it; a grant whose `resources` name no expose may
+  cover the topic and is warned about by name. A warning fails `fluid validate --strict` and so
   `fluid ship`. The `fluid policy-compile` warning for such an expose names the expose and the broker.
 - A build that declares no `outputs` no longer counts an expose that declares an outside producer
   among the exposes it might write, so such a build beside a table and a marked topic plans the
