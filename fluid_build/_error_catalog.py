@@ -1680,8 +1680,9 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     ),
     "contract_topic_grant_not_enforced": (
         [
-            "Manage who may read the topic in the broker's own ACLs, and remove the read "
-            + "grant from accessPolicy until forge-cli can apply one to a Kafka topic",
+            "Manage who may read the topic in the broker's own ACLs, and scope the read "
+            + "grant's resources to the exposes forge-cli can apply it to "
+            + "($.exposes[?(@.exposeId=='<id>')]), or remove it",
         ],
         "validate",
     ),
