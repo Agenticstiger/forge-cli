@@ -82,7 +82,7 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 from ...providers._access_grants import READ_VERBS, logical_key
 from .. import column_types
-from ..access import normalize_access_grants
+from ..access import grants_covering, normalize_access_grants
 from ..base import UnsupportedBindingError
 from ..column_access import authz_readers, column_masks, column_readers, restrictions_for
 from ..governance_labels import governance_labels
@@ -637,7 +637,7 @@ def expose_readers(
     binding: Mapping[str, Any],
     *,
     where: str,
-    exposure: Optional[Mapping[str, Any]] = None,
+    exposure: Mapping[str, Any],
     readers_where: str = "policy.authz.readers",
     any_grant: bool = False,
 ) -> FrozenSet[str]:
@@ -647,16 +647,17 @@ def expose_readers(
     the expose's own ``policy.authz.readers`` (which it does not: their table access
     is managed elsewhere). Both are readers a restriction narrows; leaving the second
     out gave a restricted column no reader at all, so a deny for one group locked it
-    for everyone. With ``any_grant``, every member with a grant of any verb.
+    for everyone. With ``any_grant``, every member with a grant of any verb. A grant
+    counts for the expose its ``resources`` cover and for no other.
     """
     members: set[str] = set()
-    for grant in gcp_grants(normalize_access_grants(contract), binding, where=where):
+    covering = grants_covering(normalize_access_grants(contract), exposure)
+    for grant in gcp_grants(covering, binding, where=where):
         if any_grant or READ_VERBS & set(grant.permissions):
             members.add(f"{grant.principal_type}:{grant.principal}")
-    if exposure is not None:
-        mapping = principal_map(binding)
-        for reader in authz_readers(exposure):
-            members.update(resolve_principal(reader, mapping, platform=GCP, where=readers_where))
+    mapping = principal_map(binding)
+    for reader in authz_readers(exposure):
+        members.update(resolve_principal(reader, mapping, platform=GCP, where=readers_where))
     return frozenset(members)
 
 
@@ -693,14 +694,16 @@ def tag_groups(
         raise UnsupportedBindingError(
             "column-restriction-no-readers",
             f"{where} restricts columns, but the expose has no reader on this gcp binding: "
-            "no accessPolicy grant with read, select or query and no policy.authz.readers. "
+            "no accessPolicy grant that covers it with read, select or query and no "
+            "policy.authz.readers. "
             "A policy tag is readable only by the readers it names, so the restricted "
             "columns would be unreadable by everyone, not only by the principals the "
             "restrictions name.",
             (
-                "Add the expose's readers: accessPolicy grants with read (forge-cli grants "
-                "them on the dataset), or policy.authz.readers for readers whose table "
-                "access is managed elsewhere.",
+                "Add the expose's readers: accessPolicy grants with read that cover it "
+                "(forge-cli grants them on the dataset, or on the table when a grant names "
+                "only some of the dataset's exposes), or policy.authz.readers for readers "
+                "whose table access is managed elsewhere.",
                 "Or remove the restriction.",
             ),
         )
@@ -869,7 +872,8 @@ def validate_bigquery_governance(
     retention_for(exposure, index, is_view=is_view)
     layout_for(exposure, index, is_view=is_view)
     encryption_for(binding, dataset_location(loc), where=f"{where}.binding")
-    gcp_grants(normalize_access_grants(contract), binding, where=f"{where} accessPolicy")
+    covering = grants_covering(normalize_access_grants(contract), exposure)
+    gcp_grants(covering, binding, where=f"{where} accessPolicy")
     if is_view and restrictions_for(exposure, index):
         raise UnsupportedBindingError(
             "column-restriction-view",

@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, List, Mapping, Tuple
 
 from ..providers._iceberg_catalog import binding_catalog_kind, is_glue_cataloged
-from .access import normalize_access_grants
+from .access import grants_covering, normalize_access_grants
 from .base import UnsupportedBindingError
 from .principals import gcp_grants, principal_map
 from .provider_match import is_cloud
@@ -133,6 +133,25 @@ def _aws_refusal(
     return ""
 
 
+def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
+    """What the GCP emitter refuses about where a grant may be placed, in one pass: a scope
+    it cannot read, and a bucket or a table resource that a grant names only some of the
+    exposes of."""
+    from .providers import gcp as _gcp
+
+    errors: List[str] = []
+    for refuse in (
+        _gcp.refuse_unmapped_grant_scopes,
+        _gcp.refuse_shared_bucket_grants,
+        _gcp.refuse_shared_table_grants,
+    ):
+        try:
+            refuse(contract, validating=True)
+        except UnsupportedBindingError as exc:
+            errors.append(_message(exc))
+    return errors
+
+
 def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)`` for the contract's cloud bindings.
 
@@ -167,6 +186,8 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
         _gov.refuse_mixed_dataset_encryption(contract)
     except UnsupportedBindingError as exc:
         errors.append(_message(exc))
+    errors.extend(_grant_placement_errors(contract))
+    warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))
     errors.extend(_unemitted_op_errors(contract))
     for index, exposure in enumerate(contract.get("exposes") or []):
@@ -198,7 +219,8 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
             elif target is not None:
                 _gov.refuse_unsupported_target(exposure, index, target)
                 if target in (_gcp.GCS_BUCKET, _gcp.ICEBERG_STORAGE):
-                    gcp_grants(grants, binding, where=f"exposes[{index}] accessPolicy")
+                    covering = grants_covering(grants, exposure)
+                    gcp_grants(covering, binding, where=f"exposes[{index}] accessPolicy")
         except UnsupportedBindingError as exc:
             errors.append(_message(exc))
     if grants and unenforced:
