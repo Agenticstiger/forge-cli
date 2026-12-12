@@ -32,6 +32,10 @@ block, in each provider's own order of precedence:
   derives from ``SNOWFLAKE_ACCOUNT`` (``iac/providers/snowflake.py``).
 - ``databricks``: ``host`` from ``DATABRICKS_HOST``, lower-cased, without a
   trailing ``/``.
+- ``kafka``: ``brokers``, the bootstrap servers of the module's ``provider.kafka``
+  block (the operator's ``KAFKA_BOOTSTRAP_SERVERS`` when the module has none),
+  lower-cased, sorted and joined by commas. A saved plan carries the brokers it was
+  made for, and the credentials of the apply (``KAFKA_SASL_*``) are the operator's own.
 
 Nothing here imports a cloud SDK at module scope: boto3 is imported when a run
 asks, and its absence is a reason, not an error.
@@ -39,6 +43,7 @@ asks, and its absence is a reason, not an error.
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 #: The ``provider`` key each plugin's block sits under in ``main.tf.json``.
@@ -219,11 +224,53 @@ def _databricks(block: Mapping[str, Any], env: Mapping[str, str]) -> Tuple[Ident
     return {"host": host.lower().rstrip("/")}, {}
 
 
+def _kafka(block: Mapping[str, Any], env: Mapping[str, str]) -> Tuple[Identity, Reasons]:
+    # Function-local: reading this table must not load the Kafka plugin.
+    from .providers.kafka import split_broker
+
+    raw = block.get("bootstrap_servers")
+    named = raw.split(",") if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    if any(not isinstance(entry, str) for entry in named):
+        return {}, {"brokers": "a bootstrap server entry is not host:port"}
+    entries = [entry.strip() for entry in named if entry.strip()]
+    if not entries:
+        entries = [
+            part.strip()
+            for part in str(env.get("KAFKA_BOOTSTRAP_SERVERS") or "").split(",")
+            if part.strip()
+        ]
+    if not entries:
+        return {}, {
+            "brokers": "no bootstrap servers in the provider block and no KAFKA_BOOTSTRAP_SERVERS"
+        }
+    if not all(_is_broker(entry, split_broker) for entry in entries):
+        # An entry with userinfo, a path or a space is not a broker: it is never recorded, and
+        # nothing here names it, as it may hold a credential.
+        return {}, {"brokers": "a bootstrap server entry is not host:port"}
+    return {"brokers": ",".join(sorted({entry.lower() for entry in entries}))}, {}
+
+
+def _is_broker(entry: str, split_broker: Callable[[str], Any]) -> bool:
+    """``host``, ``host:port`` or ``[v6]:port``; a host with more colons is an IPv6 literal."""
+    parsed = split_broker(entry)
+    if parsed is None:
+        return False
+    host = parsed[0]
+    if ":" not in host:
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 _READERS: Dict[str, Callable[[Mapping[str, Any], Mapping[str, str]], Tuple[Identity, Reasons]]] = {
     "aws": _aws,
     "gcp": _gcp,
     "snowflake": _snowflake,
     "databricks": _databricks,
+    "kafka": _kafka,
 }
 
 

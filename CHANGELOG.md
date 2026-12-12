@@ -128,8 +128,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sources/sql/` or `sources/openapi/` is refused), into `.fluid/release/<manifest digest>/` of
   the working folder, and checked against its MANIFEST. `.fluid`, `.fluid/release` and a reused
   folder must be the user's own, must not be links and must not be writable by their group or by
-  others, and a stop signal removes the partial folder (exit 143), as the next run removes those
-  of runs that no longer exist and have not been written to for 15 minutes. The run reads the verified copies of `plan.json` and `bundle.tgz`
+  others, and a stop signal removes the partial folder (exit 143). The next run removes a partial
+  folder left by a run that was killed: when its process does not run on that machine and nothing
+  was written there for 15 minutes, or whatever its process id says once nothing was written there
+  for a day, since an id means nothing across containers (every run in one is process 1). The
+  run reads the verified copies of `plan.json` and `bundle.tgz`
   kept there, read again against the verified bytes just before, the plan binding and the
   bundle's environment are checked before anything is unpacked, the dbt project check runs in the
   working folder before it is renamed, and `runtime/`, `.fluid/` and what the
@@ -314,11 +317,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count on Windows, so each file in it looked like a link, and the count is now read from the file.
   A link, or a file where a folder belongs, is still refused. A leftover partial folder is no
   longer judged by asking whether its process runs with `os.kill`, which ends a process on
-  Windows, so there it is left for the user to remove.
+  Windows, so there it goes once nothing was written to it for a day.
 - A `uniqueness` rule passes as "not measured" when no row has a value for every column of its
   key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
   data it cannot fail. A key with a complete, repeated combination still fails as before, and a
   query that returns no row at all still fails.
+- The Kafka topic name rules (the name grammar, one expose per topic, no two names that differ only
+  in punctuation) now apply only to an expose that declares `binding.properties.topic`, the one
+  `fluid apply --provider kafka` creates a topic for. An expose with no block validates whatever it
+  is called, as before the block existed, so a contract that names one topic twice or writes it as
+  a template keeps passing.
+- `fluid apply RELEASE_DIR` no longer stops with an unexpected error (exit 2) when two first applies
+  in a fresh workspace make `.fluid` or `.fluid/release` at the same moment, as parallel tasks of
+  one scheduled run on a new volume do. The one that makes the folder second uses the folder the
+  other made, after the checks any folder gets: not a link, the user's own, not writable by others.
+- A partial folder that a killed `fluid apply RELEASE_DIR` left behind in a container is now
+  removed. The next run kept every folder named for its own process id or for process 1, and every
+  run in a container is process 1, so the unpacked bundle (up to 256 MiB) stayed on the shared
+  volume for good. A partial folder in which nothing was written for a day is removed whatever its
+  process id says; the 15 minutes for one whose process is gone from that machine stay.
+- `fluid test` judges a local file in UTC, whatever the machine's zone is. A `DATE(x)` rule over a
+  parquet column that carries a zone (UTC-adjusted, as Spark, pandas and Arrow write it) under a
+  declared `timestamp` passed in UTC and failed in Pacific/Auckland, because the date of the instant
+  was taken in the machine's zone; and a freshness rule over a timestamp without a zone measured its
+  age against the machine's offset (a negative age in Los Angeles). The connection now sets its
+  zone to UTC, so `DATE(x)`, `CURRENT_DATE`, the hour, `date_trunc`, `strftime` and a cast of a
+  timestamp with a zone are taken in UTC, and a timestamp without a zone is read as UTC. Data
+  written in the machine's own local time with no zone now ages by that zone's offset: write it
+  with its zone. A rule such as `order_date <= CURRENT_DATE` can read differently for the hours of
+  a day in which the machine's date is not the UTC date. On a machine in UTC nothing changes.
+- `fluid apply --provider kafka` holds a Kafka topic change that deletes records until
+  `--allow-data-loss`: a `retention.ms`, `retention.bytes` or `delete.retention.ms` that is lowered,
+  removed, or set where the topic had none (the broker's own default applied then, which the plan
+  cannot read; a first `retention.ms` or `retention.bytes` of `-1`, no limit, is not held), and a
+  `cleanup.policy` that gains `compact` or `delete`, or is set or removed. OpenTofu plans these as a
+  plain in-place update, so the gate that counts destroyed resources never saw them and the broker
+  deleted the records on an apply without the flag. A retention that is raised, and any setting that
+  deletes nothing, goes through as before. `fluid plan --tofu` says the apply will need the flag,
+  and the refusal names each topic and what it loses. Other settings that can delete records in
+  narrower cases, such as a lowered `min.compaction.lag.ms`, are not read.
+- A saved Kafka plan is bound to the brokers it was made for. `fluid apply` of it now refuses
+  another set of `KAFKA_BOOTSTRAP_SERVERS`, or none it can read, as it does another account, project
+  or host for the other clouds. The plan carries its brokers in its provider block while the
+  credentials of the apply (`KAFKA_SASL_*`) are the operator's own, and nothing compared the two. A
+  plan saved by an earlier version records no brokers: it applies as before, with a warning that
+  they are not bound, so plan again to bind it.
+- A Kafka topic that names no `replicationFactor`, or `-1`, on a broker whose default replication
+  factor is 1 (a single node or a test cluster) no longer shows a change on every later plan, and
+  `fluid apply` no longer fails on it with "dropping too many replicas". The broker's default
+  applies when the topic is created, and the provider reads the real count back, which differed
+  from the `-1` the module kept sending (it hides that difference only when the count is above 1).
+  The module now leaves the count alone once the topic exists. A count the contract states is
+  managed as before.
+- `fluid test` and `fluid contract-validation` of a local file no longer read the schema of another
+  project's file, or an old schema of their own. The schema cache (`~/.fluid/cache`, one hour,
+  shared by every project on a machine) keyed a local file by the path as written in the contract,
+  so two projects that bind the same relative file name within the hour read each other's cached
+  columns, and `fluid test` reported a missing field or passed against columns the file does not
+  have. A file that was rewritten kept its old schema for the hour as well. A local file is now
+  keyed by the file it resolves to, with its size, inode and times, and a binding that no single
+  file answers (a pattern, a folder, a file that is not there) is read each time. An entry that has
+  expired is removed when the next one is written, as a file that is rewritten makes a new key each
+  time. Warehouse, cloud and streaming keys are unchanged.
 
 ## [0.48.0] — 2026-12-11
 

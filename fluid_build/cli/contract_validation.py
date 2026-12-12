@@ -22,6 +22,8 @@ import argparse
 import importlib.metadata
 import json
 import logging
+import os
+import stat
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1545,7 +1547,7 @@ class ContractValidator:
             cache = None if self.provider_name == "databricks" else self.cache
             actual_schema = None
             cache_key = self._resource_cache_key(expose, expose_id)
-            if cache:
+            if cache and cache_key:
                 actual_schema = cache.get_schema(cache_key, self.provider_name)
                 if actual_schema:
                     LOG.info("Using cached schema for %s", cache_key)
@@ -1553,7 +1555,7 @@ class ContractValidator:
             # Fetch from provider
             if actual_schema is None:
                 actual_schema = self.validation_provider.get_resource_schema(expose)
-                if cache and actual_schema:
+                if cache and cache_key and actual_schema:
                     cache.set_schema(cache_key, self.provider_name, actual_schema)
 
             # Validate
@@ -1618,8 +1620,38 @@ class ContractValidator:
             )
             return False
 
-    def _resource_cache_key(self, expose: Dict[str, Any], expose_id: str) -> str:
-        """Cache identity for an expose's bound resource.
+    def _local_file_identity(self, expose: Dict[str, Any]) -> Optional[str]:
+        """The file a local binding reads: its resolved path, size, inode and times.
+
+        The modification time alone is not enough: ``cp -p``, ``rsync -t`` and ``tar`` restore
+        it, and a coarse file system keeps one for a second or two. A file that is replaced has
+        another inode, and one that is written in place has another change time, which no
+        ``utime`` sets.
+
+        ``None`` when no single file answers (a pattern, a folder, a file that is not there, a
+        path the contract cannot resolve): nothing then says when what is read has changed, so it
+        is read each time, and the provider reports what it cannot read.
+        """
+        resolve = getattr(self.validation_provider, "_resolve_path", None)
+        if not callable(resolve):
+            return None
+        try:
+            resolved = resolve(expose)
+            if not isinstance(resolved, (str, os.PathLike)) or not resolved:
+                return None
+            path = Path(resolved)
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            return (
+                f"{path.resolve()}|{info.st_size}|{info.st_mtime_ns}|{info.st_ino}"
+                f"|{info.st_ctime_ns}"
+            )
+        except Exception:  # noqa: BLE001 - the key is never the reason a validation fails
+            return None
+
+    def _resource_cache_key(self, expose: Dict[str, Any], expose_id: str) -> Optional[str]:
+        """Cache identity for an expose's bound resource, ``None`` when it is not cacheable.
 
         The key must identify the *resource*, not the contract's label
         for it. Keying on ``provider:exposeId`` meant two contracts that
@@ -1627,6 +1659,12 @@ class ContractValidator:
         contract pointing at a table that does not exist was validated
         against another table's cached schema and reported "Resource
         exists / All fields match" with exit 0.
+
+        A local file is named by a path relative to its contract, which is no
+        identity across projects: two contracts that bind ``data.parquet``
+        shared an entry, and a file that was rewritten kept its schema for
+        the hour. It is keyed by the file it resolves to, its size, inode and
+        times, and one that no single file answers is not cached.
 
         Falls back to the expose id only when the binding carries no
         addressable location at all (there is nothing better to key on,
@@ -1650,12 +1688,22 @@ class ContractValidator:
             "project": getattr(self.validation_provider, "project_id", None),
         }
 
+        local_file = None
+        if self.provider_name == "local":
+            local_file = self._local_file_identity(expose)
+            if local_file is None:
+                return None
+
         # Ordered from broadest scope to narrowest so the joined key
         # reads like a fully-qualified name for every provider shape
         # (warehouse: database/schema/table, BigQuery: project/dataset/
         # table, object store: bucket/path, streaming: topic/stream).
         parts = [
-            location.get(k) or props.get(k) or defaults.get(k)
+            (
+                local_file
+                if k == "path" and local_file
+                else location.get(k) or props.get(k) or defaults.get(k)
+            )
             for k in (
                 "account",
                 "project",

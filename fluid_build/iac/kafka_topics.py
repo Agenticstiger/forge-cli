@@ -215,20 +215,23 @@ def _key_findings(spec: TopicSpec, errors: List[str], where: str) -> None:
 def topic_findings(contract: Mapping[str, Any]) -> Tuple[List[str], List[str], List[str]]:
     """``(errors, warnings, notes)`` for the topics of ``contract``, offline.
 
-    A contract that carries no ``binding.properties.topic`` block gets notes only, so an
-    existing product keeps validating: what a missing block means is for the plugin, when a
-    run asks it to create the topic.
+    A topic expose that carries no ``binding.properties.topic`` block gets notes only, whatever
+    it is called, so an existing product keeps validating: it names the topic to describe it,
+    forge creates nothing for it (what a missing block means is for the plugin, when a run asks
+    it to create the topic), and the rules that guard a topic forge creates, its name and its
+    one resource, have nothing to guard. Such an expose claims no name either, so it never
+    collides with one that declares the block.
     """
     errors: List[str] = []
     notes: List[str] = []
     seen: Dict[str, str] = {}
     folded: Dict[str, str] = {}
     for spec in topic_specs(contract):
-        where = f"{spec.where}.binding"
-        _name_findings(spec, errors, seen, folded, where)
         if spec.block is None:
             _label_notes(spec, notes)
             continue
+        where = f"{spec.where}.binding"
+        _name_findings(spec, errors, seen, folded, where)
         _block_findings(spec, errors, where)
         _config_findings(spec, errors, where)
         _key_findings(spec, errors, where)
@@ -251,7 +254,7 @@ def _typed_home(key: str) -> str:
 def _name_findings(
     spec: TopicSpec, errors: List[str], seen: Dict[str, str], folded: Dict[str, str], where: str
 ) -> None:
-    """The topic name's grammar, and one resource per topic."""
+    """The topic name's grammar, and one resource per topic, of an expose that declares the block."""
     if not spec.name or spec.name in (".", "..") or not _NAME.fullmatch(spec.name):
         errors.append(
             f"{where}.location.topic: {spec.name!r} is not a Kafka topic name. A name is 1 to "

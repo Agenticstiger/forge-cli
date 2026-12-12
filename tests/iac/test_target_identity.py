@@ -9,6 +9,8 @@ No cloud SDK or network: boto3 and google-auth are stand-ins put into
 
 from __future__ import annotations
 
+import json
+import logging
 import sys
 import types
 from typing import Any, Dict
@@ -239,7 +241,153 @@ class TestOtherProviders:
     def test_an_unknown_provider_binds_nothing(self):
         assert ti.target_identity("local", {}, {"AWS_REGION": "x"}) == ({}, {})
         assert not ti.has_reader("confluent") and not ti.has_reader("local")
-        assert all(ti.has_reader(p) for p in ("aws", "gcp", "snowflake", "databricks"))
+        assert all(ti.has_reader(p) for p in ("aws", "gcp", "snowflake", "databricks", "kafka"))
+
+
+class TestKafka:
+    """A saved Kafka plan carries the brokers it was made for in its provider block, and the
+    credentials of the apply are the operator's own (``KAFKA_SASL_*``): without a reader,
+    nothing stopped an apply that names other brokers from sending them to the old ones."""
+
+    def test_the_brokers_the_module_names_in_a_fixed_order(self):
+        module = _module(
+            "kafka", bootstrap_servers=["Kafka-2.example.net:9093", "kafka-1.example.net:9093"]
+        )
+
+        identity, unread = ti.target_identity("kafka", module, {})
+
+        assert identity == {"brokers": "kafka-1.example.net:9093,kafka-2.example.net:9093"}
+        assert unread == {}
+
+    def test_the_operators_variable_stands_in_when_the_module_names_none(self):
+        identity, _ = ti.target_identity(
+            "kafka", {}, {"KAFKA_BOOTSTRAP_SERVERS": "b.example.net:9092, a.example.net:9092"}
+        )
+
+        assert identity == {"brokers": "a.example.net:9092,b.example.net:9092"}
+
+    def test_the_module_comes_before_the_variable(self):
+        module = _module("kafka", bootstrap_servers=["a.example.net:9092"])
+
+        identity, _ = ti.target_identity(
+            "kafka", module, {"KAFKA_BOOTSTRAP_SERVERS": "b.example.net:9092"}
+        )
+
+        assert identity == {"brokers": "a.example.net:9092"}
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "alice:hunter2" + "@" + "broker.example.net:9092",  # pragma: allowlist secret
+            "broker.example.net:9092/path",
+            "broker example.net:9092",
+            "broker.example.net:99999",
+            "alice:hunter2:9092",  # pragma: allowlist secret
+        ],
+        ids=["userinfo", "path", "space", "port", "colons that are no address"],
+    )
+    def test_an_entry_that_is_not_host_and_port_is_never_recorded_or_named(self, entry):
+        """It may hold a credential: the reader reports the brokers as unreadable and keeps
+        the entry out of the identity and out of the reason."""
+        by_module = ti.target_identity("kafka", _module("kafka", bootstrap_servers=[entry]), {})
+        by_variable = ti.target_identity(
+            "kafka", {}, {"KAFKA_BOOTSTRAP_SERVERS": f"a:9092,{entry}"}
+        )
+
+        for identity, unread in (by_module, by_variable):
+            assert identity == {}
+            assert unread == {"brokers": "a bootstrap server entry is not host:port"}
+            assert "hunter2" not in repr((identity, unread))
+
+    @pytest.mark.parametrize("entry", ["::1", "[::1]:9092", "localhost", "Kafka-1.example.net"])
+    def test_a_host_an_address_or_a_bracketed_address_is_a_broker(self, entry):
+        identity, unread = ti.target_identity(
+            "kafka", _module("kafka", bootstrap_servers=[entry]), {}
+        )
+
+        assert identity == {"brokers": entry.lower()} and unread == {}
+
+    def test_a_list_entry_that_is_not_text_is_never_taken_for_a_broker(self):
+        module = _module("kafka", bootstrap_servers=["a:9092", None, 7])
+
+        assert ti.target_identity("kafka", module, {}) == (
+            {},
+            {"brokers": "a bootstrap server entry is not host:port"},
+        )
+
+    def test_what_cannot_be_read_says_why(self):
+        identity, unread = ti.target_identity("kafka", {}, {})
+
+        assert identity == {}
+        assert set(unread) == {"brokers"} and "KAFKA_BOOTSTRAP_SERVERS" in unread["brokers"]
+
+    def test_other_brokers_are_a_change_and_the_same_in_another_order_are_not(self):
+        assert ti.compare({"brokers": "a:9092"}, {"brokers": "b:9092"}) == (["brokers"], [])
+        first = ti.target_identity("kafka", _module("kafka", bootstrap_servers=["b:1", "a:1"]), {})
+        again = ti.target_identity("kafka", _module("kafka", bootstrap_servers=["a:1", "B:1"]), {})
+        assert ti.compare(first[0], again[0]) == ([], [])
+
+    def test_describe_names_the_brokers(self):
+        assert ti.describe("kafka", {"brokers": "a:9092,b:9092"}) == "kafka brokers a:9092,b:9092"
+
+
+class TestAKafkaPlanIsBoundToItsBrokers:
+    """Through the engine: the saved plan records the brokers, and the apply refuses others."""
+
+    @staticmethod
+    def _engine(monkeypatch, tmp_path, brokers):
+        eng = types.SimpleNamespace(
+            provider="kafka",
+            module=json.dumps({"provider": {"kafka": {"bootstrap_servers": brokers}}}),
+            env={},
+            target=types.SimpleNamespace(backend=None),
+            workdir=str(tmp_path),
+        )
+        monkeypatch.setattr(engine.runner, "tofu_version", lambda: (1, 13, 1))
+        monkeypatch.setattr(engine, "_locked_providers", lambda workdir: {})
+        return eng
+
+    def test_the_target_record_holds_the_brokers(self, monkeypatch, tmp_path):
+        eng = self._engine(monkeypatch, tmp_path, ["kafka-1.example.net:9093"])
+
+        assert engine._target_record(eng)["identity"] == {"brokers": "kafka-1.example.net:9093"}
+
+    def test_an_apply_that_names_other_brokers_is_refused_before_anything_runs(
+        self, monkeypatch, tmp_path
+    ):
+        planned = self._engine(monkeypatch, tmp_path, ["kafka-1.example.net:9093"])
+        record = {"target": engine._target_record(planned)}
+        applying = self._engine(monkeypatch, tmp_path, ["other.example.net:9093"])
+
+        with pytest.raises(engine.CLIError) as refused:
+            engine._refuse_another_target(
+                applying, types.SimpleNamespace(), logging.getLogger("t"), record
+            )
+
+        assert refused.value.event == "apply_plan_digest_tofu_plan_target_mismatch"
+        text = str(refused.value.context["error"])
+        assert "kafka brokers kafka-1.example.net:9093" in text and "other.example.net:9093" in text
+
+    def test_an_apply_that_names_the_same_brokers_goes_on(self, monkeypatch, tmp_path):
+        planned = self._engine(monkeypatch, tmp_path, ["b.example.net:9093", "a.example.net:9093"])
+        record = {"target": engine._target_record(planned)}
+        applying = self._engine(monkeypatch, tmp_path, ["a.example.net:9093", "b.example.net:9093"])
+
+        engine._refuse_another_target(
+            applying, types.SimpleNamespace(), logging.getLogger("t"), record
+        )
+
+    def test_an_apply_that_cannot_read_the_brokers_is_refused(self, monkeypatch, tmp_path):
+        planned = self._engine(monkeypatch, tmp_path, ["kafka-1.example.net:9093"])
+        record = {"target": engine._target_record(planned)}
+        applying = self._engine(monkeypatch, tmp_path, [])
+
+        with pytest.raises(engine.CLIError) as refused:
+            engine._refuse_another_target(
+                applying, types.SimpleNamespace(), logging.getLogger("t"), record
+            )
+
+        assert refused.value.event == "apply_plan_digest_tofu_plan_target_unverified"
 
 
 class TestCompareAndDescribe:
