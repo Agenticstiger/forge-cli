@@ -301,3 +301,164 @@ class TestSnowflakeBindingsInternal:
             bindings, "snowflake_table", {"database": "DB"}, "u@x.com", ["delete"]
         )
         assert bindings[0]["grants"] == SAFE_SNOWFLAKE_PERMS["manage"]
+
+
+_SCOPED_TO_A = "$.exposes[?(@.exposeId=='a')]"
+
+
+def _table_expose(expose_id):
+    return {
+        "exposeId": expose_id,
+        "binding": {
+            "platform": "snowflake",
+            "format": "snowflake_table",
+            "location": {"database": "db", "schema": "s", "table": expose_id},
+        },
+    }
+
+
+def _topic_expose(expose_id):
+    return {
+        "exposeId": expose_id,
+        "binding": {"platform": "kafka", "format": "kafka_topic", "location": {"topic": "orders"}},
+    }
+
+
+def _lakekeeper_expose(expose_id):
+    """A Lakekeeper table on AWS: its bucket gets an S3 grant from the IAM compiler and
+    its table a Lakekeeper grant from ``policy/lakekeeper.py``."""
+    return {
+        "exposeId": expose_id,
+        "binding": {
+            "platform": "aws",
+            "format": "iceberg",
+            "location": {
+                "catalog": "lakekeeper",
+                "uri": "https://lakekeeper.example.com/catalog",
+                "warehouse": "wh",
+                "database": "curated",
+                "table": expose_id,
+                "bucket": f"bkt-{expose_id}",
+            },
+        },
+    }
+
+
+def _grant(principal="group:x@example.com", **extra):
+    return {"principal": principal, "permissions": ["read"], **extra}
+
+
+def _two_tables(*grants, exposes=None):
+    """Exposes ``a`` (table ``db.s.a``) and ``b`` (``db.s.b``), unless ``exposes`` is given."""
+    return {
+        "accessPolicy": {"grants": list(grants)},
+        "exposes": exposes or [_table_expose("a"), _table_expose("b")],
+    }
+
+
+def _granted(bindings):
+    return [(b["principal"], b["resource_id"]) for b in bindings]
+
+
+class TestGrantScope:
+    """A grant compiles onto the exposes its ``resources`` name, read by
+    ``providers/_access_grants.py`` as ``policy/lakekeeper.py`` reads them.
+
+    Every grant used to compile onto every expose, so a grant scoped to one
+    table reached ``bindings.json``, and so ``policy-apply``, on all of them.
+    """
+
+    def test_a_scoped_grant_binds_only_the_expose_it_names(self):
+        bindings, warnings = compile_policy(_two_tables(_grant(resources=[_SCOPED_TO_A])))
+        assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
+        assert warnings == []
+
+    def test_a_scope_written_as_a_string_is_one_resource(self):
+        bindings, warnings = compile_policy(_two_tables(_grant(resources=_SCOPED_TO_A)))
+        assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
+        assert warnings == []
+
+    @pytest.mark.parametrize(
+        "every",
+        [None, [], ["$.exposes[*]"], ["$.exposes"], "$.exposes[*]", [_SCOPED_TO_A, "$.exposes"]],
+        ids=["no-resources", "empty", "star", "bare", "string", "one-and-every"],
+    )
+    def test_a_grant_for_every_expose_binds_each_one_beside_a_scoped_grant(self, every):
+        wide = _grant("group:wide@example.com", **({} if every is None else {"resources": every}))
+        narrow = _grant("group:narrow@example.com", resources=["$.exposes[?(@.exposeId=='b')]"])
+        bindings, warnings = compile_policy(_two_tables(wide, narrow))
+        assert _granted(bindings) == [
+            ("group:wide@example.com", "db.s.a"),
+            ("group:wide@example.com", "db.s.b"),
+            ("group:narrow@example.com", "db.s.b"),
+        ]
+        assert warnings == []
+
+    @pytest.mark.parametrize(
+        "resources, named",
+        [
+            # The schema's own example of a resources entry: no emitter can evaluate it.
+            (["$.exposes[?(@.kind=='table')]"], ["$.exposes[?(@.kind=='table')]"]),
+            (["$.exposes[0]"], ["$.exposes[0]"]),
+            ([""], [""]),
+            ([_SCOPED_TO_A, "$.exposes[0]"], ["$.exposes[0]"]),
+            ({"exposeId": "a"}, ["{'exposeId': 'a'}"]),
+            ([_SCOPED_TO_A, 5], [repr([_SCOPED_TO_A, 5])]),
+            (5, ["5"]),
+        ],
+        ids=["kind-filter", "index", "blank", "mixed", "mapping", "non-string-item", "number"],
+    )
+    def test_an_unevaluable_scope_binds_nothing_and_names_the_resource(self, resources, named):
+        bindings, warnings = compile_policy(_two_tables(_grant(resources=resources)))
+        assert bindings == []
+        (warning,) = [w for w in warnings if "group:x@example.com" in w]
+        assert str(named) in warning
+        assert "no binding was compiled" in warning
+
+    def test_an_unevaluable_scope_leaves_the_other_grants_bound(self):
+        unclear = _grant("group:unclear@example.com", resources=["$.exposes[0]"])
+        bindings, warnings = compile_policy(_two_tables(unclear, _grant(resources=[_SCOPED_TO_A])))
+        assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
+        assert [w for w in warnings if "group:unclear@example.com" in w]
+
+    def test_a_scope_naming_no_expose_of_the_contract_binds_nothing_and_says_so(self):
+        grant = _grant(resources=["$.exposes[?(@.exposeId=='c')]", _SCOPED_TO_A])
+        bindings, warnings = compile_policy(_two_tables(grant))
+        assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
+        (warning,) = warnings
+        assert "group:x@example.com" in warning and "'c'" in warning
+
+    def test_a_grant_scoped_away_from_a_kafka_topic_says_nothing_about_it(self):
+        exposes = [_table_expose("a"), _topic_expose("t")]
+        bindings, warnings = compile_policy(
+            _two_tables(_grant(resources=[_SCOPED_TO_A]), exposes=exposes)
+        )
+        assert _granted(bindings) == [("group:x@example.com", "db.s.a")]
+        assert warnings == []
+
+    def test_a_grant_covering_a_kafka_topic_still_reports_it_unenforced(self):
+        exposes = [_table_expose("a"), _topic_expose("t")]
+        grant = _grant(resources=["$.exposes[?(@.exposeId=='t')]"])
+        bindings, warnings = compile_policy(_two_tables(grant, exposes=exposes))
+        assert bindings == []
+        assert [w for w in warnings if "kafka/kafka_topic" in w and "'t'" in w]
+
+    def test_a_lakekeeper_table_follows_the_scope_in_both_compilers(self):
+        """The S3 grant on the table's bucket (this compiler) and the Lakekeeper grant
+        on the table (``policy/lakekeeper.py``) reach the same exposes."""
+        exposes = [_lakekeeper_expose("a"), _lakekeeper_expose("b")]
+        grant = _grant(resources=["$.exposes[?(@.exposeId=='b')]"])
+        bindings, _ = compile_policy(_two_tables(grant, exposes=exposes))
+        assert sorted((b["provider"], b["resource_id"]) for b in bindings) == [
+            ("aws", "bkt-b"),
+            ("lakekeeper", "wh/curated.b"),
+        ]
+
+    def test_an_unevaluable_scope_grants_a_lakekeeper_table_in_neither_compiler(self):
+        exposes = [_lakekeeper_expose("a")]
+        grant = _grant(resources=["$.exposes[0]"])
+        bindings, warnings = compile_policy(_two_tables(grant, exposes=exposes))
+        assert bindings == []
+        named = [w for w in warnings if "$.exposes[0]" in w]
+        assert len(named) == 2  # this compiler's, and Lakekeeper's own
+        assert sum(w.startswith("Lakekeeper:") for w in named) == 1

@@ -46,3 +46,19 @@ def test_the_leaf_imports_only_the_standard_library():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_read_grant_scope_reads_resources_as_a_contract_holds_them():
+    """Before the schema vets it: absent is every expose, a string is one resource, and
+    anything but a list of strings stays one unevaluable resource, never every expose
+    and never a string read character by character."""
+    one = "$.exposes[?(@.exposeId=='orders')]"
+    assert leaf.read_grant_scope(None) == leaf.GrantScope()
+    assert leaf.read_grant_scope([]) == leaf.GrantScope()
+    assert leaf.read_grant_scope([one]) == leaf.parse_grant_scope([one])
+    assert leaf.read_grant_scope(one) == leaf.parse_grant_scope([one])
+    assert leaf.read_grant_scope("") == leaf.parse_grant_scope([""])
+    for raw in ({"exposeId": "orders"}, [one, 5], 5, True, (one,)):
+        scope = leaf.read_grant_scope(raw)
+        assert scope.unevaluable == (repr(raw),)
+        assert not scope.covers("orders")
