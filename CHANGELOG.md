@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that fails instead of a row-count or bound test. On an expose that Databricks data quality
   monitoring watches, `fluid validate` leaves the rule to the monitor, which judges the table
   against its own history. A rule without a window reads as before.
+- `fluid validate` no longer parses every contract in the workspace on each call. The composition
+  rule reads each `*.fluid.yaml` for its `id` and productType, so validating each of N contracts in
+  one workspace parsed N files N times: 85 seconds a call at 2,000 contracts. The scan now keeps
+  what it parsed in `~/.fluid/cache/composition-index` (one owner-only file per workspace, moved by
+  `FLUID_USER_HOME`), keyed by the SHA-256 of each file's bytes, and a later call parses only the
+  files whose bytes changed. A contract whose `id` or `metadata` comes from a `$ref` is parsed on
+  every call, since its fragments are not in its digest. Only a workspace keeps a cache: a folder
+  with a marker (`.git`, `.fluid`, `pyproject.toml`, ...), not a scan that stopped at the depth
+  cap. A damaged cache, one another forge version wrote, or one another account could have written
+  is ignored, and any error with the cache costs only the cache; deleting the folder clears it.
 
 ### Upgrade notes
 

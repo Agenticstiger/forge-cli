@@ -21,7 +21,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 LOG = logging.getLogger("fluid.forge.product_types")
@@ -545,15 +545,43 @@ def _build_product_type_index(
     stop the walk: it is counted in ``unreadable`` and logged at DEBUG
     (:func:`_note_unreadable`). Whether a consumer needs to hear of it is for
     :func:`validate_composition_for_contract`, which knows what it consumes.
+
+    What the scan parses is kept between calls (:mod:`fluid_build.forge._composition_cache`),
+    so a later call parses only the files whose bytes changed; the walk and its order are the same.
     """
+    from fluid_build.forge._composition_cache import ScanCache
+    from fluid_build.loader import noting_composed
+
     index = _ProductTypeIndex()
+    cache = ScanCache.for_roots(roots, _is_workspace_boundary)
+    with noting_composed() as composed:
+        for candidate, resolved in _scan_candidates(roots):
+            if self_path is not None and resolved == self_path:
+                cache.carry(candidate)
+                continue
+            try:
+                fields = cache.fields(candidate, _index_fields, composed)
+            except Exception as exc:  # noqa: BLE001 - one broken contract must not stop the walk
+                index.unreadable += 1
+                _note_unreadable(candidate, exc)
+                continue
+            entry = _product_type_entry(fields)
+            if entry is not None:
+                # First-writer-wins keeps the result deterministic.
+                index.setdefault(*entry)
+    cache.save()
+    return index
+
+
+def _scan_candidates(roots: List[Path]) -> Iterator[Tuple[Path, Path]]:
+    """``(file, its resolved path)`` for each ``*.fluid.yaml`` under ``roots``, in walk order:
+    each root walked once and each file yielded once, however the roots overlap."""
     seen_files: set[Path] = set()
     seen_roots: set[Path] = set()
-
     for root in roots:
         try:
             resolved_root = root.resolve()
-        except OSError:  # pragma: no cover — defensive
+        except OSError:  # pragma: no cover - defensive
             resolved_root = root
         if resolved_root in seen_roots:
             continue
@@ -563,32 +591,33 @@ def _build_product_type_index(
         for candidate in _iter_fluid_yaml(root):
             try:
                 resolved = candidate.resolve()
-            except OSError:  # pragma: no cover — defensive
+            except OSError:  # pragma: no cover - defensive
                 resolved = candidate
             if resolved in seen_files:
                 continue
             seen_files.add(resolved)
-            if self_path is not None and resolved == self_path:
-                continue
-            try:
-                entry = _index_entry(candidate)
-            except Exception as exc:  # noqa: BLE001 - one broken contract must not stop the walk
-                index.unreadable += 1
-                _note_unreadable(candidate, exc)
-                continue
-            if entry is not None:
-                pid, code = entry
-                # First-writer-wins keeps the result deterministic.
-                index.setdefault(pid, code)
-    return index
+            yield candidate, resolved
 
 
-def _index_entry(candidate: Path) -> Optional[Tuple[str, Optional[str]]]:
-    """``(product id, productType code)`` of the contract at ``candidate``.
+def _product_type_entry(
+    fields: Optional[Tuple[str, Optional[str]]],
+) -> Optional[Tuple[str, Optional[str]]]:
+    """``(product id, productType code)`` from :func:`_index_fields`' ``(id, as written)``."""
+    if fields is None:
+        return None
+    pid, written = fields
+    pt = get_product_type(written) if written else None
+    return pid, pt.code if pt else None
+
+
+def _index_fields(candidate: Path) -> Optional[Tuple[str, Optional[str]]]:
+    """``(product id, productType as written)`` of the contract at ``candidate``: its
+    ``metadata.productType``, else its ``metadata.layer``, else ``None``.
 
     ``None`` when the contract names no ``id``; raises when it does not
-    compose. The code is ``None`` when it names neither a ``productType`` nor
-    a ``layer`` that maps to one.
+    compose. What the scan keeps between calls (:mod:`fluid_build.forge._composition_cache`):
+    it depends on the contract alone, and the mapping to a code is applied each time. A change
+    to what it returns for the same bytes must raise ``_composition_cache.FORMAT``.
 
     The contract is another product's, read for two values: its ref warnings
     (a ``$ref`` pointer without its ``/``, a target suffix a ``$ref`` does not
@@ -610,8 +639,7 @@ def _index_entry(candidate: Path) -> Optional[Tuple[str, Optional[str]]]:
     metadata = data.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
     raw = metadata.get("productType") or metadata.get("layer")
-    pt = get_product_type(str(raw)) if raw else None
-    return str(pid), pt.code if pt else None
+    return str(pid), str(raw) if raw else None
 
 
 def _note_unreadable(candidate: Path, exc: Exception) -> None:
@@ -793,7 +821,7 @@ def validate_composition_for_contract(
     if contract_path is not None:
         try:
             self_path = Path(contract_path).resolve()
-        except OSError:  # pragma: no cover — defensive
+        except OSError:  # pragma: no cover - defensive
             self_path = None
 
     # One scan, one index — reused for every ``consumes[]`` entry below.
