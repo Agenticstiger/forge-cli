@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An `anomaly_detection` rule that names a `window` is reported as not executed. A window judges
+  a load against earlier loads (a volume check: the row count against its 30-day average), and
+  forge keeps no record of earlier loads, so nothing applied it: `fluid test` ran the rule over
+  `*` as `COUNT(*) > 0`, or against a fixed `threshold`, and over a column as a bound, so it passed
+  on any non-empty table and said "Anomaly detection OK". It is now `passed: false` with `actual:
+  not executed`, at the rule's severity. `fluid validate` says the window is not applied (a warning
+  for an `error` or `critical` rule, so `--strict` and `fluid ship` stop, a note for `warn` and
+  `info`), `fluid test --engine soda` lists the rule as unmapped instead of rendering
+  `row_count > 0`, and the dbt tests forge writes carry a `fluid_anomaly_detection_window` test
+  that fails instead of a row-count or bound test. On an expose that Databricks data quality
+  monitoring watches, `fluid validate` leaves the rule to the monitor, which judges the table
+  against its own history. A rule without a window reads as before.
+
+### Upgrade notes
+
+- **An `error` or `critical` `anomaly_detection` rule that names a `window` now fails `fluid test`
+  and `fluid validate --strict`, and so `fluid ship`.** It used to pass without being checked.
+  Remove `window` to check the row count, or the column, against `threshold` and `operator` alone.
+  With a `warn` or `info` severity the native engine reports the rule as not executed without
+  stopping the run; `fluid test --engine soda` exits 1 for it whatever its severity, as it does for
+  any rule it cannot map, and so does `dbt test` on the sentinel.
+
 ## [0.49.0] — 2026-12-12
 
 ### Added

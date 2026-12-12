@@ -44,7 +44,7 @@ How each rule type reads:
   data quality monitoring learns an anomaly's bounds from the table's history
   (``iac/providers/databricks_quality.py``), which a check of the table as it stands cannot do.
   ``fluid test`` reads the same rule as a row count (``*``) or a bound on one column, and as not
-  executed over a column list.
+  executed over a column list or when it names a window.
 
 ``threshold`` is the share of rows that pass, from 0 to 1: the non-null share for
 completeness and the distinct share of non-null values for uniqueness, as ``fluid test``
@@ -343,7 +343,8 @@ class _Rule:
                     "has no check of the table as it stands here: an anomaly or a drift is "
                     "judged against the table's history",
                     "Check it with fluid test against the deployed table (it reads an "
-                    "anomaly_detection threshold as a row count), or remove it from this expose.",
+                    "anomaly_detection threshold as a row count, and runs no rule that names a "
+                    "window), or remove it from this expose.",
                     needs_history=True,
                 )
             else:

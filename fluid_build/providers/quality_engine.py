@@ -704,6 +704,67 @@ def _parse_duration_seconds(value: str) -> Optional[int]:
 parse_duration_seconds = _parse_duration_seconds
 
 
+def _judged(selector: Any) -> str:
+    """What an anomaly rule over ``selector`` judges: the row count over ``*`` (or no selector,
+    as the Soda export and the dbt mapping read one), else values."""
+    text = selector.strip() if isinstance(selector, str) else ""
+    return "row count" if text in ("*", "") else "values"
+
+
+def window_not_applied(rule_type: Any, selector: Any, window: Any) -> Optional[Tuple[str, str]]:
+    """``(problem, fix)`` for an ``anomaly_detection`` rule that names a ``window``, else ``None``.
+
+    A window judges this load against the loads within it (a volume check: the row count against
+    its 30-day average), and forge keeps no record of earlier loads, so no engine applies one. The
+    rule used to run as if it named none (``COUNT(*) > 0`` over ``*``, a bound over a column),
+    which read green on any non-empty table. ``fluid test`` reports it as not executed, at its
+    severity, ``fluid validate`` says so (:func:`rule_not_executed`), the Soda export lists it as
+    unmapped, and the dbt tests forge writes carry a sentinel that fails. An empty or blank window
+    is no window. Elementary's volume_anomalies ("not enough data to calculate anomaly") and Soda's
+    anomaly detection (``NOT EVALUATED``) do not pass a check they have no history for either.
+    """
+    if str(rule_type or "").lower() != "anomaly_detection" or window is None:
+        return None
+    if isinstance(window, str) and not window.strip():
+        return None
+    if _judged(selector) == "row count":
+        fix = (
+            "Remove window to check the row count against threshold and operator alone "
+            "(above 0 without a threshold)"
+        )
+    else:
+        fix = "Remove window, and state threshold and operator, to check each value as a bound"
+    return (
+        f"names a window ({window!r}), but forge keeps no record of earlier loads to judge "
+        f"this load's {_judged(selector)} against",
+        fix,
+    )
+
+
+def _window_not_executed(
+    rule_id: str, rule_type: str, selector: str, severity: str, window: Any
+) -> Optional[QualityCheckResult]:
+    """The not-executed result of a rule that names a window (:func:`window_not_applied`), else
+    ``None``."""
+    unapplied = window_not_applied(rule_type, selector, window)
+    if unapplied is None:
+        return None
+    problem, fix = unapplied
+    return QualityCheckResult(
+        rule_id=rule_id,
+        rule_type=rule_type,
+        selector=selector,
+        passed=False,
+        severity=severity,
+        message=(
+            f"Rule '{rule_id}' ({rule_type} over {selector!r}) {problem}, so nothing was "
+            f"checked. {fix}."
+        ),
+        expected=f"the {_judged(selector)} against the loads within {window}",
+        actual="not executed",
+    )
+
+
 def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str]]:
     """``(reason, fix)`` when the native engine reports ``rule`` as not executed whatever the
     data holds, else ``None``.
@@ -711,8 +772,9 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
     Only structural cases, read from the rule and the expose's ``contract.schema``: a uniqueness
     key that cannot be one (an empty or repeated column, a name that is not a plain identifier,
     a column the schema does not declare), a column list on a rule that takes one column
-    (freshness), and a bound that cannot be one (:func:`bound_rule_columns`: an anomaly_detection
-    column list, an accuracy or anomaly rule over a column declared with a non-numeric type).
+    (freshness), a bound that cannot be one (:func:`bound_rule_columns`: an anomaly_detection
+    column list, an accuracy or anomaly rule over a column declared with a non-numeric type), and
+    an anomaly_detection rule that names a window (:func:`window_not_applied`).
     What depends on the environment (a reference's file, an upstream, the values a column
     holds) is not judged here, and neither is a rule that declares too little to check (no
     selector, a valid_values column with no allowed values): ``fluid test`` fails those.
@@ -723,6 +785,10 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
     if not selector or not isinstance(selector, str):
         return None
     rule_type = str(rule.get("type") or "").lower()
+    # The window as the engine reads it (``execute_quality_checks``).
+    unapplied = window_not_applied(rule_type, selector, rule.get("window", rule.get("freshness")))
+    if unapplied is not None:
+        return unapplied
     names = rule_columns(selector)
     if rule_type == "uniqueness" and is_column_list(selector):
         try:
@@ -1021,6 +1087,12 @@ def _execute_single_rule(
     resolve_reference: Optional[ReferenceResolver] = None,
     schema_columns: Any = None,
 ) -> QualityCheckResult:
+
+    # First, so a rule with a window and a bound that cannot be one reads as ``fluid validate``
+    # reads it (:func:`rule_not_executed`).
+    unapplied = _window_not_executed(rule_id, rule_type, selector, severity, window)
+    if unapplied is not None:
+        return unapplied
 
     columns = rule_columns(selector)
     key: Tuple[str, ...] = ()
@@ -1938,7 +2010,10 @@ def _check_anomaly_detection(
     execute_fn,
     dialect: str = "ansi",
 ) -> QualityCheckResult:
-    """Anomaly detection via row-count check (selector '*') or MIN/MAX check for a column."""
+    """Anomaly detection via row-count check (selector '*') or MIN/MAX check for a column.
+
+    A rule that names a ``window`` never gets here: :func:`_execute_single_rule` reports it as not
+    executed (:func:`window_not_applied`)."""
     if selector == "*" or selector == "":
         sql = f"SELECT COUNT(*) AS row_count FROM {table_ref}"
         rows = execute_fn(sql)

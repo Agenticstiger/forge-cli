@@ -961,6 +961,38 @@ class SchemaCache:
         return list(self._cache_index.keys())
 
 
+def _not_executed_reason(
+    engine: Any, expose: Any, rule: Any, columns: Any
+) -> Optional[Tuple[str, str]]:
+    """``engine.rule_not_executed`` for ``rule`` of ``expose``, except that a window is no reason
+    on an expose Databricks data quality monitoring watches (:func:`_monitored_window`): the
+    monitor judges the table against its own history. Any other reason still stands."""
+    found = engine.rule_not_executed(rule, columns)
+    if found is not None and _monitored_window(engine, expose, rule):
+        without = {k: v for k, v in rule.items() if k not in ("window", "freshness")}
+        found = engine.rule_not_executed(without, columns)
+    return found
+
+
+def _monitored_window(engine: Any, expose: Any, rule: Any) -> bool:
+    """``rule`` is an ``anomaly_detection`` rule that names a window, on an expose Databricks data
+    quality monitoring watches (``iac/providers/databricks_quality.py``, the reading the Databricks
+    dbt job uses): the monitor judges the table against its own history, so the rule is not
+    unchecked there. Any error reads as not watched, so the finding stays."""
+    if not isinstance(rule, dict) or not isinstance(expose, dict):
+        return False
+    window = rule.get("window", rule.get("freshness"))
+    if engine.window_not_applied(rule.get("type"), rule.get("selector"), window) is None:
+        return False
+    try:
+        match = importlib.import_module("fluid_build.iac.provider_match")
+        quality = importlib.import_module("fluid_build.iac.providers.databricks_quality")
+        binding = expose.get("binding") or {}
+        return bool(match.is_cloud(binding, "databricks") and quality.monitoring_request(expose))
+    except Exception:  # noqa: BLE001 - not known to be watched: the finding stays
+        return False
+
+
 class FluidSchemaManager:
     """
     Enhanced FLUID Schema Manager with dynamic fetching, caching, and validation.
@@ -1706,7 +1738,7 @@ class FluidSchemaManager:
         # By name, not ``from ... import``: ``_error_catalog`` (a tier-0 leaf) reaches this module,
         # and the engine's own deferred build_runners edge would put one behind that leaf.
         engine = importlib.import_module("fluid_build.providers.quality_engine")
-        expose_columns, rule_not_executed = engine.expose_columns, engine.rule_not_executed
+        expose_columns = engine.expose_columns
 
         for i, expose in enumerate(exposes):
             spec = expose.get("contract") if isinstance(expose, dict) else None
@@ -1716,7 +1748,7 @@ class FluidSchemaManager:
                 continue
             columns = expose_columns(expose)
             for j, rule in enumerate(rules):
-                found = rule_not_executed(rule, columns)
+                found = _not_executed_reason(engine, expose, rule, columns)
                 if found is None:
                     continue
                 reason, fix = found

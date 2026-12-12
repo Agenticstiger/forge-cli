@@ -811,6 +811,13 @@ def partition_rules(
             continue
         selector = rule.get("selector")
         selector = selector.strip() if isinstance(selector, str) else ""
+        from ...providers.quality_engine import window_not_applied
+
+        if window_not_applied(rule_type(rule), selector, rule.get("window", rule.get("freshness"))):
+            # A window judges a load against earlier loads, which no dbt test here does: a
+            # sentinel that fails, never the row-count or bound test that passed on any table.
+            on_model(rule, sentinel_test("anomaly_detection_window"))
+            continue
         column = "" if selector == TABLE_SELECTOR else selector
 
         key = composite_key(rule, schema_cols)

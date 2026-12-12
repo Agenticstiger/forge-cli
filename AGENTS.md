@@ -868,7 +868,10 @@ onprem = "my_pkg.iac:OnPremIacPlugin"
   (`declared_type_kind`; at run time, one whose MIN or MAX is not an int, float or Decimal) read
   "not executed" as a whole (`passed=False`, `actual="not executed"`, at the rule's severity)
   instead of failing a comparison that never made sense; an unknown or undeclared type is left to
-  the data. SodaCL leaves such a rule unmapped (`--engine soda` exits 1), the dbt tests split an
+  the data. An `anomaly_detection` rule that names a `window` reads "not executed" on every surface
+  (`quality_engine.window_not_applied`, checked first): forge keeps no record of earlier loads to
+  judge it against. Validate leaves it alone on an expose Databricks data quality monitoring
+  watches, which judges the table against its own history. SodaCL leaves such a rule unmapped (`--engine soda` exits 1), the dbt tests split an
   accuracy list per column and write a model-level sentinel per refused rule,
   `fluid_<kind>_<rule id>` (`_named_after`: two sentinels of one name make dbt refuse the project),
   and `dq_checks` refuses it (an `anomaly_detection` rule stays refused as needing history, so a

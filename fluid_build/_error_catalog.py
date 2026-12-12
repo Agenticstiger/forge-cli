@@ -1706,6 +1706,9 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             + "columns the expose declares, write one rule per column for a freshness rule, "
             + "give an accuracy rule numeric columns only, and use '*' or one numeric column "
             + "for an anomaly_detection rule (a column list is never read as a sequence)",
+            "An anomaly_detection rule that names a window judges a load against earlier loads, "
+            + "and forge keeps no record of them: remove window to check the row count or the "
+            + "column against threshold and operator alone",
             "A rule on a warn or info severity is reported as a note and does not fail "
             + "--strict; an error or critical rule is a warning and does",
         ],
