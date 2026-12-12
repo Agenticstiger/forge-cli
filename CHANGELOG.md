@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.49.0] — 2026-12-11
+## [0.49.0] — 2026-12-12
 
 ### Added
 
@@ -29,19 +29,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expose (`platform: kafka`, `format: kafka_topic`) declares its settings in
   `binding.properties.topic` (schema 0.7.7): `partitions` (required, no default), `replicationFactor`,
   `cleanupPolicy`, `key` columns and a string `config` map; `lifecycle.retention` becomes `retention.ms`
-  only with `lifecycle.expire: true`. A topic whose `binding.properties.registry` is `kind: confluent`
+  only with `lifecycle.expire: true`. A topic that names no `replicationFactor`, or `-1`, takes the
+  broker's default when it is created, and its count is left alone afterwards; a count the contract
+  states is managed. A topic whose `binding.properties.registry` is `kind: confluent`
   gets its value subject registered too, with `schemaEvolution.compatibility` as the mode when the
   registry block names none (`backward_compatible` is `BACKWARD_TRANSITIVE`, `forward_compatible`
   `FORWARD_TRANSITIVE`, `full_compatible` `FULL_TRANSITIVE`, `breaking` `NONE`); `platform: confluent`
   and Glue keep their own defaults. The brokers come from the operator's `KAFKA_BOOTSTRAP_SERVERS`,
   never from the contract, and a contract's `location.host` must be one of them; credentials
   (`KAFKA_SASL_*`, `KAFKA_ENABLE_TLS`, the certificates) are read by the provider and never written
-  into the module. A topic removed from the contract goes through the `--allow-data-loss` gate.
+  into the module. A saved plan is bound to the brokers it was made for: `fluid apply` of it
+  refuses another set of `KAFKA_BOOTSTRAP_SERVERS`, or none it can read, as it does another
+  account, project or host for the other clouds. A topic removed from the contract goes through the
+  `--allow-data-loss` gate, and so does a change that makes the broker delete records: a
+  `retention.ms`, `retention.bytes` or `delete.retention.ms` that is lowered, removed, or set where
+  the topic had none (the broker's own default applied then, which the plan cannot read; a first
+  `retention.ms` or `retention.bytes` of `-1`, no limit, is not held), and a `cleanup.policy` that
+  gains `compact` or `delete`, or is set or removed. `fluid plan --tofu` says the apply will need
+  the flag, and the refusal names each topic and what it loses. Other settings that can delete
+  records in narrower cases, such as a lowered `min.compaction.lag.ms`, are not read.
   `kafka` is a companion cloud: automatic resolution leaves it out beside any other cloud, so no
   contract that applies today changes, and a contract with no `binding.properties.topic` block is not
   routed to it. A run that leaves the topics of a contract that has the block says so and names the
-  command. `fluid validate` checks the block offline and notes labels (`partitions`, `retention`, ...)
-  that nothing reads.
+  command. `fluid validate` checks the block offline, with the topic's name (its grammar, one expose
+  per topic, no two names that differ only in punctuation), and notes labels (`partitions`,
+  `retention`, ...) that nothing reads. An expose with no block validates whatever it is called.
 - FLUID SQL/1 reads `DATE(x)`, the calendar date of a timestamp without a time zone (`timestamp`,
   `timestamp_ntz`, `datetime`): `check: "reading_date = DATE(reading_ts)"` states that a date
   column follows its timestamp, and `derive: reading_date` with `expr: "DATE(reading_ts)"` lets a
@@ -107,7 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `container` and `kubernetes`. The apply task then runs `fluid apply <release> --mode amend-and-build
   --build-id B --yes --ensure-opentofu`, with `--env E` when the DAGs are made for an environment,
   and one verify task, `fluid runs verify-release <release>`, runs before it; how the
-  release gets into the image is the operator's. The release task runs `fluid apply RELEASE_DIR` (shipped in
+  release gets into the image is the operator's. Seal the release with `fluid ship --apply-mode
+  amend-and-build`: a release sealed for another mode is refused when the task runs, with
+  `apply_plan_mode_mismatch`. The release task runs `fluid apply RELEASE_DIR` (shipped in
   the same release) with `--ensure-opentofu`: for a sealed or offline run, bake OpenTofu into the image;
   otherwise the task downloads the pinned, checksum-verified version at run time. Every build of a DAG that
   applies a release must run in the same runner with the same release, and a bash build beside one is refused.
@@ -130,12 +144,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sources/sql/` or `sources/openapi/` is refused), into `.fluid/release/<manifest digest>/` of
   the working folder, and checked against its MANIFEST. `.fluid`, `.fluid/release` and a reused
   folder must be the user's own, must not be links and must not be writable by their group or by
-  others, and a stop signal removes the partial folder (exit 143), as the next run removes those
-  of runs that no longer exist and have not been written to for 15 minutes. On Windows, where there
-  are no owners or mode bits to read, a folder is checked by its kind and a link is refused, and the
-  next run does not remove the partial folder of an earlier one. The run reads the verified copies
-  of `plan.json` and `bundle.tgz` kept there, read again against the verified bytes just before,
-  the plan binding and the
+  others, and a stop signal removes the partial folder (exit 143). The next run removes a partial
+  folder left by a run that was killed: when its process does not run on that machine and nothing
+  was written there for 15 minutes, or whatever its process id says once nothing was written there
+  for a day, since an id means nothing across containers (every run in one is process 1). On
+  Windows, where there are no owners or mode bits to read, a folder is checked by its kind and a
+  link is refused, and no process is looked for, so only the day rule removes a partial folder. Two
+  first runs that make `.fluid` or `.fluid/release` at the same moment, as the parallel tasks of one
+  scheduled run on a new volume do, share the folder the first one made, after the checks any
+  folder gets. The run reads the verified copies of `plan.json` and `bundle.tgz` kept there, read
+  again against the verified bytes just before, the plan binding and the
   bundle's environment are checked before anything is unpacked, the dbt project check runs in the
   working folder before it is renamed, and `runtime/`, `.fluid/` and what the
   builds write stay in the working folder, which a container must mount. A folder that is already
@@ -229,8 +247,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenTofu template in any mapping key as it does in a value: a key such as `${file(...)}` was
   evaluated by `tofu` on the apply host. The topic block's limits (`partitions` of at least 1,
   `replicationFactor`, `cleanupPolicy`, `key`) are held in code as well as in the 0.7.7 schema, a
-  Kafka retention reads a month or a year at its longest, and `KAFKA_SASL_MECHANISM` cannot be set
-  from a project `.env`.
+  Kafka retention reads a month or a year at its longest, and a project `.env` cannot set
+  `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_ENABLE_TLS`, `KAFKA_SASL_MECHANISM`, `KAFKA_SKIP_VERIFY`,
+  `KAFKA_CA_CERT` or `KAFKA_CLIENT_CERT`, so a project file cannot point the operator's broker
+  credentials at another broker, turn TLS off or swap the authority that vouches for the brokers.
 - `--provider kafka` and `--provider confluent` are accepted by `fluid apply`, `fluid plan`, `fluid diff`
   and `fluid verify`. The flag was checked against the provider registry only, so the second pass
   that creates a contract's topics (`fluid apply --provider kafka`) was refused as an unknown
@@ -297,6 +317,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key, or the table has no row: no key can repeat there, so the rule no longer reports 0.00 % for
   data it cannot fail. A key with a complete, repeated combination still fails as before, and a
   query that returns no row at all still fails.
+- `fluid test` and `fluid contract-validation` judge a local file in UTC, whatever the machine's
+  zone is. A freshness rule over a timestamp without a zone measured its age against the machine's
+  offset (a negative age in Los Angeles), and the date of a parquet column that carries a zone
+  (UTC-adjusted, as Spark, pandas and Arrow write it) was taken in the machine's zone, so one rule
+  over it could pass on one machine and fail on another. The connection both commands use now sets
+  its zone to UTC, so the quality rules and the invariants they run take `DATE(x)`, `CURRENT_DATE`,
+  the hour, `date_trunc`, `strftime` and a cast of a timestamp with a zone in UTC, and read a
+  timestamp without a zone as UTC.
+- `fluid test` and `fluid contract-validation` of a local file no longer read the schema of another
+  project's file, or an old schema of their own. The schema cache (`~/.fluid/cache`, one hour,
+  shared by every project on a machine) keyed a local file by the path as written in the contract,
+  so two projects that bind the same relative file name within the hour read each other's cached
+  columns, and `fluid test` reported a missing field or passed against columns the file does not
+  have. A file that was rewritten kept its old schema for the hour as well. A local file is now
+  keyed by the file it resolves to, with its size, inode and times, and a binding that no single
+  file answers (a pattern, a folder, a file that is not there) is read each time. An entry that has
+  expired is removed when the next one is written, as a file that is rewritten makes a new key each
+  time. Warehouse, cloud and streaming keys are unchanged.
 
 ### Upgrade notes
 
@@ -326,6 +364,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none. A grant whose `resources` name no expose, such as `$.datasets[0]`, may cover the topic, so
   it fails too. Scope the grant to the exposes forge-cli can apply it to, naming each by id
   (`$.exposes[?(@.exposeId=='<id>')]`), or remove it, and manage the topic's access in the broker.
+- **A project `.env` cannot set the Kafka provider's broker variables.** `KAFKA_BOOTSTRAP_SERVERS`,
+  `KAFKA_ENABLE_TLS`, `KAFKA_SASL_MECHANISM`, `KAFKA_SKIP_VERIFY`, `KAFKA_CA_CERT` and
+  `KAFKA_CLIENT_CERT` set there are ignored with a warning that names the file. Set them in the
+  shell or CI environment.
 - **An image that a contract or overlay names for a scheduled task must match an entry of
   `FLUID_SCHEDULE_IMAGE_ALLOWLIST`.** The variable is the operator's: comma separated
   `host[:port]/path` entries, matched by whole path components. Nothing is allowed when it is unset
@@ -341,15 +383,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build lands no single file, so a local Iceberg expose it writes is now refused where it used to
   pass unpublished.
 - **A contract that declares a decimal over a CSV or JSON file, or a string length, now passes
-  `fluid test` where it exited 1.** It prints the info notes described under Fixed. A BigQuery
-  NUMERIC column with no precision, against a declared `decimal(p,s)`, is a warning, so `--strict`
-  fails on it until the column or the contract states the same precision. Under `--strict`, a type
-  outside the standard list, such as `char(10)` or `number(12,2)`, still draws the non-standard type
-  warning.
+  `fluid test` where it exited 1.** It reports the info notes described under Fixed: the JSON report
+  carries their text and the text report names the columns that have one. A BigQuery NUMERIC column
+  with no precision, against a declared `decimal(p,s)`, is a warning, so `--strict` fails on it
+  until the column or the contract states the same precision. Under `--strict`, a type outside the
+  standard list, such as `char(10)` or `number(12,2)`, still draws the non-standard type warning.
 - **A `uniqueness` rule over an empty table, or over a key that no row completes, now passes as "not
   measured" where it used to fail with 0.00 %.** A check that relied on that failure to catch
   missing data needs a `completeness` rule on the key's columns or, to count the rows of an empty
   table, an `anomaly_detection` rule with `selector: "*"`.
+- **`fluid test` and `fluid contract-validation` over a local file now judge time in UTC, whatever
+  the machine's zone is.** A timestamp without a zone is read as UTC, so data written in the
+  machine's own local time with no zone now ages by that zone's offset: write it with its zone.
+  `CURRENT_DATE`, the hour, `date_trunc`, `strftime` and the date of a timestamp with a zone are
+  taken in UTC too, so a quality rule or an invariant such as `order_date <= CURRENT_DATE` can read
+  differently for the hours of a day in which the machine's date is not the UTC date. Nothing
+  changes on a machine in UTC.
 - **A contract that uses `DATE(x)` validates here and is refused by the simulator until a simulator
   release takes the 1.4.0 conformance vectors.** The simulator releases after this one re-vendor
   them.
@@ -432,8 +481,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.fluid/release` or reused folder that belongs to another account or that group or others can
   write to. On Windows only the kind checks apply (a link, or a file where a folder belongs, is
   refused), so keep the working folder closed to other local accounts through its access list. A
-  partial folder that a stopped run leaves behind is not removed by the next run there; delete it by
-  hand.
+  partial folder that a stopped run leaves behind is removed by a later run there only once nothing
+  was written to it for a day.
 
 ## [0.48.0] — 2026-12-11
 

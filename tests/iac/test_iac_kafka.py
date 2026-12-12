@@ -191,6 +191,7 @@ class TestTheIssueContract:
                 "partitions": 3,
                 "replication_factor": -1,
                 "config": {"cleanup.policy": "delete", "retention.ms": "604800000"},
+                "lifecycle": {"ignore_changes": ["replication_factor"]},
             }
         }
         subjects = document["resource"]["confluent_schema"]
@@ -231,6 +232,50 @@ class TestTheIssueContract:
         assert "KAFKA_BOOTSTRAP_SERVERS" not in plugin.credential_env_vars
 
 
+class TestTheBrokersOwnReplicationFactor:
+    """A topic that names no replicationFactor, or -1, is created with the broker's default.
+
+    The provider then reads the real count back and hides the difference from -1 only above 1,
+    so on a broker whose default is 1 a module that kept saying -1 differed from the state on
+    every plan, and applying that difference failed with "dropping too many replicas". The
+    module leaves the count alone once the topic exists. A count the contract states is managed
+    as before."""
+
+    @staticmethod
+    def _body(block: Dict[str, Any]) -> Dict[str, Any]:
+        (body,) = _module(_contract(_topic(block=block)))["resource"]["kafka_topic"].values()
+        return body
+
+    @pytest.mark.parametrize(
+        "block",
+        [{"partitions": 3}, {"partitions": 3, "replicationFactor": -1}],
+        ids=["omitted", "minus-one"],
+    )
+    def test_a_topic_that_names_no_count_leaves_it_to_the_broker(
+        self, block: Dict[str, Any]
+    ) -> None:
+        body = self._body(block)
+
+        assert body["replication_factor"] == -1
+        assert body["lifecycle"] == {"ignore_changes": ["replication_factor"]}
+
+    @pytest.mark.parametrize("factor", [1, 3])
+    def test_a_count_the_contract_states_stays_managed(self, factor: int) -> None:
+        body = self._body({"partitions": 3, "replicationFactor": factor})
+
+        assert body["replication_factor"] == factor
+        assert "lifecycle" not in body
+
+    def test_the_other_settings_of_such_a_topic_stay_managed(self) -> None:
+        body = self._body(
+            {"partitions": 6, "cleanupPolicy": "compact", "config": {"min.insync.replicas": "2"}}
+        )
+
+        assert body["partitions"] == 6
+        assert body["config"] == {"cleanup.policy": "compact", "min.insync.replicas": "2"}
+        assert set(body["lifecycle"]["ignore_changes"]) == {"replication_factor"}
+
+
 class TestRefusals:
     def _refused(self, contract: Dict[str, Any]) -> UnsupportedBindingError:
         with pytest.raises(UnsupportedBindingError) as exc:
@@ -241,6 +286,40 @@ class TestRefusals:
         error = self._refused(_contract(_topic()))
         assert error.kind == "kafka-topic-block-missing"
         assert "partition" in str(error) and error.remediation
+
+    def test_a_topic_with_no_block_is_refused_for_the_block_and_not_for_its_name(self) -> None:
+        """The name rules guard what forge creates, and it creates nothing for such a topic: the
+        refusal is the one thing it lacks, whatever the topic is called."""
+        found = get_iac_plugin("kafka").emit_refusals(
+            _contract(_topic("{{ env.TOPIC_ENV }}.events"), _topic("a b", expose_id="other_stream"))
+        )
+
+        assert [e.kind for e in found] == ["kafka-topic-block-missing"] * 2
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            '${file("/etc/passwd")}',
+            "%{ for x in [1] }a%{ endfor }",
+            "{{ env.TOPIC_ENV }}.events",
+            "a b",
+        ],
+    )
+    def test_a_topic_with_no_block_never_reaches_the_module_whatever_it_is_called(
+        self, name: str
+    ) -> None:
+        """The name rules guard the module against a template in a topic name, and they run for an
+        expose that declares the block. One that does not never gets that far through this
+        plugin: every way to its module (``emit``, ``emit_offline``) refuses it first. (A subject
+        the confluent plugin names from a topic was never checked by these rules, and the module
+        escapes template syntax in every name.)"""
+        plugin = get_iac_plugin("kafka")
+        contract = _contract(_topic(name))
+
+        assert self._refused(contract).kind == "kafka-topic-block-missing"
+        with pytest.raises(UnsupportedBindingError) as offline:
+            plugin.emit_offline(contract)
+        assert offline.value.kind == "kafka-topic-block-missing"
 
     def test_labels_do_not_stand_in_for_the_block(self) -> None:
         topic = _topic()

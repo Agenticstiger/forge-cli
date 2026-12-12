@@ -179,9 +179,34 @@ class LocalValidationProvider(ValidationProvider):
         Every connection this provider opens goes through here: the quality
         rules it runs are contract input, so each reaches the one file it
         checks and nothing else.
+
+        The session zone is UTC, set before the sandbox locks the configuration: DuckDB
+        takes it from the machine, and the date of a ``TIMESTAMPTZ``, ``CURRENT_DATE`` and
+        the age of a zone-less timestamp go through it, so a rule's verdict would depend on
+        where it ran. It is set once connected and not as a start-up option, because that
+        option makes DuckDB load its ICU extension while it connects, which it cannot do
+        without a network or a writable home folder. A zone the caller names itself is kept.
         """
-        self._get_duckdb()
-        return secure_duckdb_connect(database, allow=allow, read_only=read_only, config=config)
+        self._get_duckdb()  # a base install has none: say what to install, not a bare ImportError
+        return secure_duckdb_connect(
+            database,
+            allow=allow,
+            read_only=read_only,
+            config=config,
+            before_lock=None if "TimeZone" in (config or {}) else self._pin_zone,
+        )
+
+    def _pin_zone(self, con: Any) -> None:
+        """Set the zone of ``con`` and of its cursors to UTC (``GLOBAL``, as a cursor is a
+        connection of its own). A DuckDB without a ``TimeZone`` setting has no zone to
+        depend on: it goes on."""
+        duckdb = self._get_duckdb()
+        try:
+            con.execute("SET GLOBAL TimeZone = 'UTC'")
+        except duckdb.Error as exc:
+            if "TimeZone" not in str(exc):
+                raise
+            LOG.debug("local_validation.no_time_zone_setting err=%s", type(exc).__name__)
 
     @property
     def provider_name(self) -> str:

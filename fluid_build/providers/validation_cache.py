@@ -151,6 +151,22 @@ class ValidationCache:
 
         # Write to cache
         cache_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self._remove_expired()
+
+    def _remove_expired(self) -> None:
+        """Remove the entries older than the TTL.
+
+        An entry is otherwise removed only when its own key is read again, and a key that never
+        comes back stays for ever: a local file's key holds its modification time, so each
+        rewrite of the file made one.
+        """
+        now = time.time()
+        for entry in self.cache_dir.glob("*.json"):
+            try:
+                if now - entry.stat().st_mtime > self.ttl:
+                    entry.unlink()
+            except OSError:
+                continue  # another run removed it first
 
     def invalidate(self, resource_fqn: str, provider: str):
         """

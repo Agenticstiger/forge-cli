@@ -165,3 +165,63 @@ class TestSchemaWrittenByAnEarlierTypeText:
         )
         cache.set_schema("p.d.t", "gcp", schema)
         assert [f.type for f in cache.get_schema("p.d.t", "gcp").fields] == ["NUMERIC(12,2)"]
+
+
+class TestExpiredEntriesAreSwept:
+    """An entry is removed when the same key is read after its TTL. A key that is never read
+    again (a local file is keyed by its modification time, so a rewrite makes a new key) would
+    stay for ever: writing an entry removes the ones that expired."""
+
+    @staticmethod
+    def _schema(name):
+        return ResourceSchema(
+            resource_type=ResourceType.TABLE,
+            fully_qualified_name=name,
+            fields=[FieldSchema("id", "INTEGER", "REQUIRED")],
+        )
+
+    @staticmethod
+    def _age(path, seconds):
+        import os
+
+        then = time.time() - seconds
+        os.utime(path, (then, then))
+
+    def test_a_write_removes_the_entries_that_expired(self, tmp_path):
+        cache = ValidationCache(cache_dir=tmp_path, ttl=60)
+        cache.set_schema("local:old", "local", self._schema("old"))
+        (old,) = list(tmp_path.glob("*.json"))
+        self._age(old, 120)
+
+        cache.set_schema("local:new", "local", self._schema("new"))
+
+        assert not old.exists()
+        assert len(list(tmp_path.glob("*.json"))) == 1
+        assert cache.get_schema("local:new", "local") is not None
+
+    def test_a_write_keeps_the_entries_that_are_still_fresh(self, tmp_path):
+        cache = ValidationCache(cache_dir=tmp_path, ttl=60)
+        cache.set_schema("local:a", "local", self._schema("a"))
+        (first,) = list(tmp_path.glob("*.json"))
+        self._age(first, 30)
+
+        cache.set_schema("local:b", "local", self._schema("b"))
+
+        assert first.exists() and len(list(tmp_path.glob("*.json"))) == 2
+
+    def test_an_entry_that_vanishes_while_it_is_swept_is_no_error(self, tmp_path, monkeypatch):
+        cache = ValidationCache(cache_dir=tmp_path, ttl=60)
+        cache.set_schema("local:old", "local", self._schema("old"))
+        (old,) = list(tmp_path.glob("*.json"))
+        self._age(old, 120)
+        real_unlink = type(old).unlink
+
+        def racing_unlink(self, *args, **kwargs):
+            real_unlink(self, *args, **kwargs)  # another run removed it first
+            raise FileNotFoundError(str(self))
+
+        monkeypatch.setattr(type(old), "unlink", racing_unlink)
+
+        cache.set_schema("local:new", "local", self._schema("new"))
+
+        assert cache.get_schema("local:new", "local") is not None
