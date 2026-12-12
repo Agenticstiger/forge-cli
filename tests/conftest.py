@@ -401,6 +401,22 @@ def _hermetic_schema_cache(monkeypatch, _empty_fluid_home):
     monkeypatch.setattr(schema_manager, "default_cache_dir", lambda: folder)
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_composition_cache(monkeypatch, _empty_fluid_home):
+    """No test reads or writes the developer's ``~/.fluid/cache/composition-index``.
+
+    The composition rule keeps what its workspace scan parsed there, one file per workspace. A
+    test's workspace would leave a file in the real home on every run, and a file one test kept
+    would serve the next. The folder is a per-test one (made only when a scan keeps a cache).
+    """
+    import uuid
+
+    from fluid_build.forge import _composition_cache
+
+    folder = _empty_fluid_home / uuid.uuid4().hex / "composition-index"
+    monkeypatch.setattr(_composition_cache, "default_cache_dir", lambda: folder)
+
+
 # What interactive setup writes straight into ``os.environ``: ``set_session_env``
 # exports the provider key it found (``PROVIDER_ENV_VARS``), and a saved Ollama
 # choice sets ``OLLAMA_HOST``. Monkeypatch cannot undo a direct assignment.
