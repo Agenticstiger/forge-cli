@@ -1663,8 +1663,8 @@ class ContractValidator:
         A local file is named by a path relative to its contract, which is no
         identity across projects: two contracts that bind ``data.parquet``
         shared an entry, and a file that was rewritten kept its schema for
-        the hour. It is keyed by the file it resolves to, with its size and
-        modification time, and one that no single file answers is not cached.
+        the hour. It is keyed by the file it resolves to, its size, inode and
+        times, and one that no single file answers is not cached.
 
         Falls back to the expose id only when the binding carries no
         addressable location at all (there is nothing better to key on,

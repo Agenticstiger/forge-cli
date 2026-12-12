@@ -7,14 +7,15 @@ The schema cache (``~/.fluid/cache``, an hour, shared by every project on a mach
 local file by the path as written in the contract. Two projects that bind the same relative file
 name within the hour read each other's cached columns, so ``fluid test`` reported a missing field,
 or passed against columns the file does not have; a file that was rewritten kept its old schema
-for the hour. A local file is keyed by the file it resolves to, with its size and modification
-time, and a binding that no single file answers is read each time.
+for the hour. A local file is keyed by the file it resolves to, with its size, inode and times,
+and a binding that no single file answers is read each time.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
@@ -202,6 +203,26 @@ def test_a_replaced_file_of_the_same_size_and_time_is_another_file(tmp_path: Pat
     os.utime(other, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     os.replace(other, target)
 
+    assert target.stat().st_size == stamp.st_size
+    assert target.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert _key(tmp_path) != before
+
+
+def test_a_file_written_in_place_with_its_time_restored_is_another_key(tmp_path: Path) -> None:
+    """The same file, the same size and the restored modification time: only the change time,
+    which no ``utime`` sets, says the bytes were written again."""
+    target = _write_data(tmp_path, ["room_id", "booked_on"])
+    other = _write_data(tmp_path, ["site_id", "booked_at"], name="other.parquet")
+    stamp = target.stat()
+    assert other.stat().st_size == stamp.st_size, "the two files must differ only in their columns"
+    before = _key(tmp_path)
+
+    time.sleep(0.05)  # a file system may keep one change time for a few milliseconds
+    with open(target, "r+b") as handle:
+        handle.write(other.read_bytes())
+    os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    assert target.stat().st_ino == stamp.st_ino
     assert target.stat().st_size == stamp.st_size
     assert target.stat().st_mtime_ns == stamp.st_mtime_ns
     assert _key(tmp_path) != before
