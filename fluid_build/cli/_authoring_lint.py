@@ -356,10 +356,28 @@ def _placeholder(value: str, parts: Path) -> Optional[str]:
     if _key(parts) in _CODE_KEYS:
         return None
     # In a `code span` a <...> is a command's metavariable (`fluid <verb> --env x`), not a gap.
-    for match in _ANGLE.finditer(_CODE_SPAN.sub(" ", value)):
-        if match.group(1).strip().lower() not in _HTML_TAGS:
-            return match.group(0)
+    text = _CODE_SPAN.sub(" ", value)
+    for match in _ANGLE.finditer(text):
+        if match.group(1).strip().lower() in _HTML_TAGS or _in_key_template(text, match):
+            continue
+        return match.group(0)
     return None
+
+
+def _in_key_template(text: str, match: "re.Match[str]") -> bool:
+    """Whether the ``<...>`` at *match* is a slot of a key template such as ``EDG-<site_id>-<yyyymmdd>``.
+
+    A template joins its slots to literal text with no space between them: the word around
+    the match, with every ``<...>`` taken out, still holds a letter or a digit (``EDG--``).
+    A stand-in has none: ``<your-team>``, ``<domain>.<name>`` and ``<team>,`` leave only
+    punctuation.
+    """
+    start, end = match.start(), match.end()
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    while end < len(text) and not text[end].isspace():
+        end += 1
+    return any(ch.isalnum() for ch in _ANGLE.sub("", text[start:end]))
 
 
 def _placeholder_values(contract: Mapping[str, Any]) -> Iterator[LintFinding]:
