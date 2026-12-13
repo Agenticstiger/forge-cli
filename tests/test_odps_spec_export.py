@@ -544,24 +544,122 @@ def test_a_schedule_alone_gives_no_uptime_dimension() -> None:
 _URL_WITH_PASSWORD = "postgres://user:pass@host:5432/db"  # pragma: allowlist secret
 
 
+_SECRET = "S3CR3T"  # pragma: allowlist secret
+
+_LEAKING_URLS = [
+    f"postgres://admin:{_SECRET}@db.internal:5432/sales",
+    f"https://u:{_SECRET}@h/p",
+    f"https://h/p?pwd={_SECRET}",
+    f"https://h/p?pass={_SECRET}",
+    f"https://h/p?auth={_SECRET}",
+    f"https://h/p?access={_SECRET}",
+    f"https://h/p?code={_SECRET}",
+    f"https://h/p?jwt={_SECRET}",
+    f"https://h/p;jsessionid={_SECRET}",
+    f"https://h/p#{_SECRET}",
+    f"postgres://u:pa#{_SECRET}@h/db",
+    f"postgres://u:pa?{_SECRET}@h/db",
+    f"https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig={_SECRET}",
+    f"https://b.s3.amazonaws.com/k?X-Amz-Signature={_SECRET}",
+    f"postgres://u:pa/{_SECRET}@h/db",
+]
+
+
+@pytest.mark.parametrize("url", _LEAKING_URLS)
+def test_no_secret_reaches_the_document(url: str) -> None:
+    """The secret is nowhere in the document: not accessURL, not ``_legacy``,
+    not ``x-fluid``, whether the location is a string or a dict."""
+    contract = _fixture_contract()
+    contract["builds"] = [{"id": "b", "properties": {"source": url}}]
+    contract["consumes"] = [{"id": "up", "ref": url}]
+    contract["exposes"] = [
+        {
+            "exposeId": "as_string",
+            "kind": "table",
+            "binding": {"platform": "rest", "location": url},
+        },
+        {
+            "exposeId": "as_dict",
+            "kind": "table",
+            "binding": {
+                "platform": "rest",
+                "location": {"url": url, "dsn": url, "password": _SECRET, "api_key": _SECRET},
+            },
+        },
+    ]
+    document = _export(contract)["artifacts"]
+    assert _SECRET not in json.dumps(document)
+    for item in document["product"]["dataAccess"].values():
+        assert "@" not in item.get("accessURL", "")
+
+
 @pytest.mark.parametrize(
     ("location", "expected"),
     [
-        (_URL_WITH_PASSWORD, "postgres://host:5432/db"),
+        (f"postgres://user:{_SECRET}@host:5432/db", "postgres://host:5432/db"),
         ("s3://bucket/path", "s3://bucket/path"),
-        ("https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=abc%2Fdef", None),
-        ("https://b.s3.amazonaws.com/k?X-Amz-Signature=0123456789abcdef", None),
-        ("https://api.example.com/v1?token=abc123456789", None),
-        ("https://api.example.com/v1", "https://api.example.com/v1"),
+        ("gs://b/p", "gs://b/p"),
+        ("bigquery://p.d.t", "bigquery://p.d.t"),
+        ("https://host:8443/v1/x?page=2#top", "https://host:8443/v1/x"),
+        ("file:///tmp/x.parquet", None),
+        ("data/x.parquet", None),
+        ("urn:isbn:1", None),
+        ("https:///path", None),
     ],
 )
-def test_access_url_carries_no_credentials(location: str, expected: Any) -> None:
+def test_access_url_is_scheme_host_port_and_path(location: str, expected: Any) -> None:
     contract = _fixture_contract()
     contract["exposes"] = [
         {"exposeId": "e", "kind": "table", "binding": {"platform": "rest", "location": location}}
     ]
     item = _export(contract)["artifacts"]["product"]["dataAccess"]["default"]
     assert item.get("accessURL") == expected
+
+
+def test_a_location_dict_keeps_urls_without_secrets_and_drops_secret_keys() -> None:
+    contract = _fixture_contract()
+    contract["exposes"] = [
+        {
+            "exposeId": "e",
+            "kind": "table",
+            "binding": {
+                "platform": "aws",
+                "location": {
+                    "bucket": "b",
+                    "path": "p/",
+                    "endpoint": f"https://u:{_SECRET}@h:9000/x?y=1",
+                    "password": _SECRET,
+                },
+            },
+        }
+    ]
+    location = _export(contract)["artifacts"]["product"]["_legacy"]["outputPorts"][0]["location"]
+    assert location == {"bucket": "b", "path": "p/", "endpoint": "https://h:9000/x"}
+
+
+def test_an_expose_description_object_still_validates_and_the_cli_exits_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract = _fixture_contract()
+    contract["exposes"][0]["description"] = {
+        "purpose": "Churn scores.",
+        "usage": "Join on customer_id.",
+        "limitations": "Daily.",
+    }
+    rendered = _export(contract)
+    assert rendered["validation"] == {"valid": True, "errors": []}
+    access = rendered["artifacts"]["product"]["dataAccess"]["default"]
+    assert access["description"] == {"en": "Churn scores."}
+    rc, _ = _run_cli(tmp_path, contract)
+    assert rc == 0
+    assert "✓ Wrote" in capsys.readouterr().out.replace("\n", "")
+
+
+def test_an_expose_description_object_passes_the_sdk(official_sdk: Any) -> None:
+    contract = _fixture_contract()
+    contract["exposes"][0]["description"] = {"purpose": "Churn scores."}
+    doc = _export(contract)["artifacts"]
+    assert official_sdk.OpenDataProduct.from_dict(doc).validate() is True
 
 
 @pytest.mark.parametrize(

@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -231,18 +232,77 @@ _FILE_FORMATS = frozenset(
 )
 
 
-# A query parameter whose name holds one of these carries a credential.
-_SECRET_QUERY_WORDS = (
-    "sig",
-    "signature",
-    "token",
-    "secret",
-    "password",
-    "credential",
-    "apikey",
-    "api_key",
-    "key",
+_URL_START = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*)://(.*)", re.DOTALL)
+_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
+_SECRET_KEY = re.compile(
+    r"password|passwd|pwd|secret|token|credential|auth|(?:^|[_\-.])key(?:$|[_\-.])|apikey|accesskey",
+    re.IGNORECASE,
 )
+
+
+def safe_url(text: str) -> Optional[str]:
+    """``text`` as scheme, host, port and path only, or ``None``.
+
+    An allowlist: userinfo, query, ``;params`` and fragment are dropped, so a
+    password, signature or token cannot ride along. The authority starts after
+    the LAST ``@``; if what precedes that ``@`` holds a ``/`` the URL is
+    ambiguous (a password with an unescaped ``/``) and fails closed. ``None``
+    for no ``scheme://`` (a relative path, ``urn:``, ``mailto:``), for ``file:``,
+    an empty host, and anything that is not a URI.
+    """
+    match = _URL_START.fullmatch(text.strip())
+    if not match:
+        return None
+    scheme, rest = match.group(1).lower(), match.group(2)
+    if scheme == "file" or len(scheme) < 2:
+        return None
+    if "@" in rest:
+        before, _, rest = rest.rpartition("@")
+        if "/" in before:
+            return None
+    for mark in "?#;":
+        rest = rest.split(mark, 1)[0]
+    authority, slash, path = rest.partition("/")
+    if not re.sub(r":\d*$", "", authority):
+        return None
+    result = f"{scheme}://{authority}{slash}{path}"
+    return result if is_uri(result) else None
+
+
+_DROP = object()
+
+
+def _scrub_text(text: str) -> Any:
+    """A string that is a URL, as :func:`safe_url` (or ``_DROP``); a URL inside
+    longer text is replaced by its safe form, or removed."""
+    if "://" not in text:
+        return text
+    if _URL_START.fullmatch(text.strip()):
+        return safe_url(text) or _DROP
+    return _URL_IN_TEXT.sub(lambda m: safe_url(m.group(0)) or "", text)
+
+
+def scrub_urls(value: Any, *, drop_secret_keys: bool = False) -> Any:
+    """``value`` with every URL-valued string reduced by :func:`safe_url`.
+
+    A URL that fails it is removed from its dict or list. With
+    ``drop_secret_keys``, dict keys named like a secret are removed as well.
+    """
+    if isinstance(value, str):
+        return _scrub_text(value)
+    if isinstance(value, Mapping):
+        out: Dict[Any, Any] = {}
+        for key, item in value.items():
+            if drop_secret_keys and isinstance(key, str) and _SECRET_KEY.search(key):
+                continue
+            cleaned = scrub_urls(item, drop_secret_keys=drop_secret_keys)
+            if cleaned is not _DROP:
+                out[key] = cleaned
+        return out
+    if isinstance(value, (list, tuple)):
+        items = [scrub_urls(i, drop_secret_keys=drop_secret_keys) for i in value]
+        return [i for i in items if i is not _DROP]
+    return value
 
 
 def _present(value: Any) -> bool:
@@ -702,6 +762,11 @@ class OdpsProvider(BaseProvider):
         if isinstance(contract.get("description"), Mapping):
             opds_artifact["product"]["x-fluid"]["description"] = dict(contract["description"])
 
+        # A URL in the raw FLUID parts of the document (``_legacy``, ``x-fluid``)
+        # is written as scheme, host, port and path only, as ``accessURL`` is.
+        for part in ("_legacy", "x-fluid"):
+            opds_artifact["product"][part] = scrub_urls(opds_artifact["product"][part])
+
         # Remove None values for cleaner output
         return {k: v for k, v in opds_artifact.items() if v is not None}
 
@@ -762,7 +827,7 @@ class OdpsProvider(BaseProvider):
                 "description": expose.get("description", ""),
                 "type": expose_kind,
                 "format": binding.get("format") if binding else None,
-                "location": location if location else {},
+                "location": scrub_urls(location, drop_secret_keys=True) if location else {},
                 "schema": self._extract_schema_info(schema),
             }
 
@@ -1149,7 +1214,9 @@ class OdpsProvider(BaseProvider):
 
             item: Dict[str, Any] = {
                 "name": {"en": expose_id or "data_access"},
-                "description": {"en": expose.get("description") or "Data access endpoint"},
+                "description": {
+                    "en": _description_text(expose.get("description")) or "Data access endpoint"
+                },
                 "outputPortType": self._output_port_type(binding, location),
                 "format": _map_lf_format(binding.get("format") or expose.get("format")),
                 "accessURL": self._access_url(binding, location),
@@ -1198,9 +1265,10 @@ class OdpsProvider(BaseProvider):
     def _access_url(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
         """The location as a URI, or ``None``.
 
-        Only a location that is an absolute URI (``s3://``, ``gs://``,
-        ``bigquery://``, ``https://`` ...) is written. A relative or local path
-        is not a URI (RFC 3986), and the schema says ``format: uri``.
+        Only a location that is an absolute ``scheme://`` URI (``s3://``,
+        ``gs://``, ``bigquery://``, ``https://`` ...) is written, and only as
+        scheme, host, port and path (:func:`safe_url`). A relative or local
+        path, or ``file:``, is not an access URL.
         """
         platform = str(binding.get("platform") or "").lower()
         candidates: List[str] = []
@@ -1229,37 +1297,10 @@ class OdpsProvider(BaseProvider):
                     )
 
         for candidate in candidates:
-            # A one-letter scheme is a Windows drive (``C:/data``), not a URI.
-            if is_uri(candidate) and candidate.index(":") > 1:
-                safe = self._without_credentials(candidate)
-                if safe:
-                    return safe
+            safe = safe_url(candidate)
+            if safe:
+                return safe
         return None
-
-    @staticmethod
-    def _without_credentials(url: str) -> Optional[str]:
-        """``url`` without ``user:pass@``, or ``None`` when it carries a secret.
-
-        The document goes to catalogs. The userinfo is dropped; if the repo's
-        secret redactor would still change the URL, or a query parameter is a
-        signature or token (the redactor does not know ``X-Amz-Signature``),
-        no URL is written.
-        """
-        from urllib.parse import parse_qsl, urlsplit, urlunsplit
-
-        from fluid_build.observability.secret_redactor import redact_secret_text
-
-        parts = urlsplit(url)
-        if "@" in parts.netloc:
-            parts = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1])
-            url = urlunsplit(parts)
-        if redact_secret_text(url) != url:
-            return None
-        for name, _ in parse_qsl(parts.query, keep_blank_values=True):
-            lowered = name.lower()
-            if any(word in lowered for word in _SECRET_QUERY_WORDS):
-                return None
-        return url
 
     def _extract_data_holder_info(
         self, owner: Mapping[str, Any], lang: str = "en"

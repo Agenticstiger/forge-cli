@@ -24,14 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer labelled JSON. A quality rule maps to a dimension through the table the ODCS export
   uses (`valid_values` is `conformity`), and a rule type with no dimension is left out. Empty
   strings are no longer written in `dataHolder`, and the block is left out without a legal name.
-  When the document does not conform, the file is still written, the command prints one line on
-  stderr that names the first error, and it exits 1. The log event is now "ODPS v4.1 validation
+  When the document does not conform, `fluid generate standard --format odps-v4.1` (and its alias
+  `opds`) still writes the file, prints one line on stderr that names the first error, and exits 1;
+  `fluid export-opds` and `fluid odps export` write the same document and still exit 0. The log event is now "ODPS v4.1 validation
   failed". The `--help` and `--list` text and the deprecation message describe Bitol's Open Data
   Product Standard v1.0.0 and the Open Data Product Specification v4.1 (Linux Foundation) by their
   own names, without ranking one over the other.
   The export no longer invents a 99.9% availability for a contract that declares none: `SLA` is
-  written only from what the contract declares and left out otherwise. An `accessURL` loses the
-  `user:pass@` part of a URL, and is left out when the URL carries a signature or token.
+  written only from what the contract declares and left out otherwise. A URL
+  anywhere in the document (`accessURL`, `_legacy`, `x-fluid`) is written as scheme, host, port and
+  path only, so a password, signature or token in the userinfo, query, `;params` or fragment is
+  not exported; a `file:` location is not an `accessURL`, and a secret-named key is dropped from a
+  port's `location`. A description object on an expose no longer fails validation.
 - An `anomaly_detection` rule that names a `window` is reported as not executed. A window judges
   a load against earlier loads (a volume check: the row count against its 30-day average), and
   forge keeps no record of earlier loads, so nothing applied it: `fluid test` ran the rule over
