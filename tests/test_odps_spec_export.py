@@ -124,14 +124,38 @@ def test_example_conforms_to_the_vendored_schema_with_format_checking(path: Path
     assert again["valid"] is True, again["errors"]
 
 
-@pytest.mark.parametrize("path", EXAMPLES, ids=_example_id)
-def test_example_passes_the_official_sdk_validator(path: Path) -> None:
-    sdk = pytest.importorskip("open_data_products")
-    from open_data_products.odps import OpenDataProduct
+@pytest.fixture(scope="module")
+def official_sdk() -> Any:
+    """``open_data_products.odps``, imported without what the import does to YAML.
 
-    assert sdk is not None
+    ``open_data_products.odpc.catalog`` strips the date resolver from
+    ``NoDatesSafeLoader.yaml_implicit_resolvers``, a dict that class shares with
+    PyYAML's ``Resolver``. Importing the SDK therefore stops every later
+    ``yaml.safe_load`` in the process from reading a date as a date, which
+    failed 36 unrelated tests. The resolvers are put back after the import.
+    """
+    import yaml.resolver
+
+    resolvers = yaml.resolver.Resolver.yaml_implicit_resolvers
+    saved = {first: list(entries) for first, entries in resolvers.items()}
+    try:
+        return pytest.importorskip("open_data_products.odps")
+    finally:
+        resolvers.clear()
+        resolvers.update(saved)
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=_example_id)
+def test_example_passes_the_official_sdk_validator(path: Path, official_sdk: Any) -> None:
     doc = _export(_load(path))["artifacts"]
-    assert OpenDataProduct.from_dict(doc).validate() is True
+    assert official_sdk.OpenDataProduct.from_dict(doc).validate() is True
+
+
+def test_importing_the_sdk_leaves_yaml_reading_dates(official_sdk: Any) -> None:
+    import datetime
+
+    assert official_sdk is not None
+    assert yaml.safe_load("d: 2020-01-01") == {"d": datetime.date(2020, 1, 1)}
 
 
 def test_the_format_checker_refuses_a_path_as_accessurl() -> None:
