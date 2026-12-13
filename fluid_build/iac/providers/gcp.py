@@ -688,14 +688,55 @@ def _cel_string(value: Any) -> str:
     characters are dropped rather than escaped since no legitimate GCS object
     prefix contains them.
     """
-    text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return _without_controls(str(value).replace("\\", "\\\\").replace('"', '\\"'))
+
+
+def _without_controls(text: str) -> str:
+    """``text`` without its control characters, which no object prefix holds."""
     return "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+
+
+def _has_control_characters(path: Any) -> bool:
+    """Whether ``path`` holds a character :func:`_without_controls` drops, so the condition
+    would be written for a path other than the one the contract names."""
+    text = str(path or "")
+    return _without_controls(text) != text
 
 
 def _path_prefix(path: Any) -> str:
     """The object prefix a binding's ``path`` is: the text :func:`_object_prefix_condition`
-    limits a shared pool's bucket member to (empty when there is no usable path)."""
-    return str(path or "").strip().lstrip("/")
+    limits a shared pool's bucket member to (empty when there is no usable path). The
+    condition holds the path without its control characters, so a path of nothing else is
+    empty here, as it is a path with no prefix to scope to."""
+    return _without_controls(str(path or "")).strip().lstrip("/")
+
+
+def _path_region(path: str) -> Tuple[Tuple[str, str], ...]:
+    """The objects a :func:`_path_prefix` value stands for, which are also the ones
+    :func:`_object_prefix_condition` holds for: ``("prefix", p)`` is every object whose name
+    starts with ``p`` and ``("exact", p)`` is the one object ``p``. A path that ends with ``/``
+    is a folder, any other path is the object of that name and the folder ``<path>/``."""
+    if path.endswith("/"):
+        return (("prefix", path),)
+    return (("exact", path), ("prefix", path + "/"))
+
+
+def _paths_overlap(first: str, second: str) -> bool:
+    """Whether some object is in the :func:`_path_region` of both paths. The condition of one
+    path then holds for objects of the other, whichever of the two a grant names."""
+    for kind_a, a in _path_region(first):
+        for kind_b, b in _path_region(second):
+            if kind_a == "exact" and kind_b == "exact":
+                hit = a == b
+            elif kind_a == "exact":
+                hit = a.startswith(b)
+            elif kind_b == "exact":
+                hit = b.startswith(a)
+            else:
+                hit = a.startswith(b) or b.startswith(a)
+            if hit:
+                return True
+    return False
 
 
 def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]:
@@ -704,8 +745,12 @@ def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]
     A shared bucket's IAM is bucket-scoped, so a tenant grant would otherwise
     reach every other tenant's objects. GCP's documented narrowing idiom is a
     condition on ``resource.name.startsWith`` against the object's full
-    resource path. Returns ``None`` when the binding declares no ``path`` —
-    there is then no prefix to scope to and the grant stays bucket-wide
+    resource path. The condition stops at a path boundary: a path that ends
+    with ``/`` is a folder and keeps the plain ``startsWith``; any other path
+    holds for the object of that name and for what is below ``path/``, so
+    ``t1`` matches ``t1`` and ``t1/x`` and not ``t10/x`` or ``t1.csv``.
+    Returns ``None`` when the binding declares no ``path``: there is then
+    no prefix to scope to and the grant stays bucket-wide
     (surfaced by the validator, RFC file 9).
 
     Requires uniform bucket-level access on the pool bucket (IAM conditions
@@ -716,10 +761,17 @@ def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]
     if not prefix:
         return None
     resource = f"projects/_/buckets/{_cel_string(bucket)}/objects/{_cel_string(prefix)}"
+    if prefix.endswith("/"):
+        expression = f'resource.name.startsWith("{resource}")'
+    else:
+        expression = f'resource.name == "{resource}" || resource.name.startsWith("{resource}/")'
+    # The title is part of a condition's identity, so a member with this condition is never
+    # the binding an earlier member of the same role and principal wrote: replacing one
+    # member by the other cannot remove the binding the new one stands for.
     return {
-        "title": "fluid-object-prefix",
+        "title": "fluid-pool-path",
         "description": f"Limit access to objects under {prefix}",
-        "expression": f'resource.name.startsWith("{resource}")',
+        "expression": expression,
     }
 
 
@@ -979,24 +1031,24 @@ def _pool_prefix_problem(
     named: Sequence[Tuple[str, str]],
     reached: Sequence[Tuple[str, str]],
 ) -> str:
-    """Why a scoped grant cannot name some exposes of a shared pool bucket and not others: a
-    path it names is a text prefix of the path of an expose it does not name. ``named`` and
-    ``reached`` are the ``(exposeId, path)`` of each."""
+    """Why a scoped grant cannot name some exposes of a shared pool bucket and not others: the
+    condition of its member there also holds for the objects of an expose it does not name.
+    ``named`` and ``reached`` are the ``(exposeId, path)`` of each."""
 
     def label(expose: Tuple[str, str]) -> str:
         return f"{_expose_label(expose[0])} (path {expose[1]!r})"
 
     return (
         f"accessPolicy grant to {grant_key(grant)!r} names {', '.join(map(label, named))}, and "
-        f"in the shared bucket {bucket!r} a path it names is a text prefix of "
+        f"in the shared bucket {bucket!r} its path condition also matches "
         f"{', '.join(map(label, reached))}, which it does not name."
     )
 
 
 def _pool_prefix_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
-    """One sentence per scoped grant that names an expose of a shared pool bucket whose path is
-    a text prefix of the path of an expose it does not name: ``t1`` is a prefix of ``t10``, of
-    ``t1/sub`` and of another ``t1``."""
+    """One sentence per scoped grant that names an expose of a shared pool bucket whose path
+    condition also holds for objects of an expose it does not name (:func:`_paths_overlap`): ``t1``
+    overlaps another ``t1``, ``t1/`` and ``t1/sub``, and does not overlap ``t10`` or ``t1.csv``."""
     try:
         packaging = resolve_packaging(contract)
     except PackagingError:
@@ -1016,10 +1068,39 @@ def _pool_prefix_problems(contract: Mapping[str, Any], validating: bool) -> List
             missed = uncovered_exposes(grant.scope, [i for i, _ in exposes])
             named = [(i, p) for i, p in exposes if i not in missed and p]
             reached = [
-                (i, p) for i, p in exposes if i in missed and any(p.startswith(n) for _, n in named)
+                (i, p)
+                for i, p in exposes
+                if i in missed and any(_paths_overlap(n, p) for _, n in named)
             ]
             if reached:
                 problems.append(_pool_prefix_problem(grant, bucket, named, reached))
+    return problems
+
+
+def _pool_control_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
+    """One sentence per shared pool expose that a storage grant covers and whose path holds a
+    control character. A path left empty by them is :func:`_emit_gcs`'s own refusal."""
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []  # ``emit`` raises it before this runs, and ``fluid validate`` reports it
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    grants = normalize_access_grants(contract)
+    problems: List[str] = []
+    for exposure, binding, target in _bucket_exposes(contract, validating):
+        container = _container_of(binding, target, cid)
+        if container is None or not _placement(packaging, exposure).bucket_referenced:
+            continue
+        path = (binding.get("location") or {}).get("path")
+        if (
+            _has_control_characters(path)
+            and _path_prefix(path)
+            and role_grants(grants_covering(grants, exposure), _GCS_PERMISSION_ROLES)
+        ):
+            problems.append(
+                f"{_expose_label(expose_id_of(exposure))} has the path {str(path)!r} in the "
+                f"shared bucket {container[1]!r}, and it holds a control character."
+            )
     return problems
 
 
@@ -1036,10 +1117,11 @@ def refuse_shared_bucket_grants(contract: Mapping[str, Any], *, validating: bool
     A Cloud Storage member is made on the bucket, so one for a single expose reads the
     objects of every other expose in it. (BigQuery has a narrower resource, the table
     member, :func:`_split_dataset_grants`.) In a shared pool the member carries an object
-    prefix condition, the path of an expose the grant names (``_object_prefix_condition``). A
-    path is a text prefix, so a scoped grant is refused there when a path it names is a
-    prefix of the path of an expose it does not name: ``t1`` is a prefix of ``t10`` and
-    ``t1/sub``, and of another ``t1``.
+    prefix condition, the path of an expose the grant names (``_object_prefix_condition``),
+    which stops at a path boundary. A scoped grant is refused there when that condition also
+    holds for objects of an expose it does not name (``_paths_overlap``), whichever of two
+    overlapping paths the grant names: ``t1`` overlaps ``t1/``, ``t1/sub`` and another ``t1``,
+    and does not overlap ``t10`` or ``t1.csv``.
     """
     _refuse_grants(
         "gcp-grant-scope-shared-bucket",
@@ -1053,15 +1135,21 @@ def refuse_shared_bucket_grants(contract: Mapping[str, Any], *, validating: bool
         ),
     )
     _refuse_grants(
+        "gcp-pool-path-control-character",
+        _pool_control_problems(contract, validating),
+        "A path in a shared pool names objects by their exact name, and a control character "
+        "cannot be written into the condition of its grant.",
+        ("Remove the control character from the path.",),
+    )
+    _refuse_grants(
         "gcp-grant-scope-shared-bucket",
         _pool_prefix_problems(contract, validating),
-        "A shared pool's grant is limited by the text of the paths it names, so it applies to "
-        "every expose whose path begins with one of them.",
+        "A shared pool's grant is limited to the paths it names and the objects below them, so it "
+        "applies to every expose whose path is one of them, lies below one, or has one below it.",
         (
-            "Name every expose whose path begins with a path the grant names, in the grant's "
-            "resources, or drop resources to grant it on every expose.",
-            "Or give the exposes paths where neither begins with the other (a folder path can "
-            "end with '/').",
+            "Name every expose whose path is, lies below, or has below it a path the grant names, "
+            "in the grant's resources, or drop resources to grant it on every expose.",
+            "Or give the exposes paths that do not overlap (a folder path can end with '/').",
         ),
     )
 
@@ -2049,7 +2137,7 @@ def _emit_data_policy(
         ] = iam
 
 
-def _iam_key(stem: str, member: str, *, role: str) -> str:
+def _iam_key(stem: str, member: str, *, role: str, scope: str = "") -> str:
     """A resource name for one role and member that no other member can share.
 
     ``safe_ident`` folds every character it cannot keep into ``_``, so
@@ -2057,9 +2145,11 @@ def _iam_key(stem: str, member: str, *, role: str) -> str:
     name and the last written silently replaced the other two grants. The readable
     stem is kept and a hash of the exact role and member made unique, the pattern
     Terraform modules use for ``for_each`` keys over IAM lists (an md5 of
-    member/resource/role; sha256 here).
+    member/resource/role; sha256 here). A ``scope`` (an IAM condition's expression) is part of
+    the hash, so two members of one role that differ only in their condition are two resources.
     """
-    digest = hashlib.sha256(f"{role}\n{member}".encode("utf-8")).hexdigest()[:10]
+    payload = f"{role}\n{member}" + (f"\n{scope}" if scope else "")
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:10]
     return f"{safe_ident(f'{stem}_{member}')}_{digest}"
 
 
@@ -2678,14 +2768,20 @@ def _emit_gcs(
         )
     for role, grant in bucket_grants:
         member = _gcs_member(grant)
-        name = safe_ident(f"{cid}_{bucket}_{role}_{member}")
         member_body: Dict[str, Any] = {
             "bucket": bkt_ref,
             "role": role,
             "member": member,
         }
         if condition:
+            # A pool holds one member per path, so the key carries the condition: two exposes
+            # of one principal and role would otherwise write one resource, the last prefix.
+            name = _iam_key(
+                f"{cid}_{bucket}_{role}", member, role=role, scope=condition["expression"]
+            )
             member_body["condition"] = condition
+        else:
+            name = safe_ident(f"{cid}_{bucket}_{role}_{member}")
         resources.setdefault("google_storage_bucket_iam_member", {})[name] = member_body
 
 

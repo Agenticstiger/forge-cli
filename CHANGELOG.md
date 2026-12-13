@@ -83,12 +83,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table members on those tables (an Iceberg expose counts as sharing every dataset of the
   contract, since its table is built into one of them). A Cloud Storage member reaches every
   object of its bucket, so a grant that names only some of the exposes sharing a bucket is refused
-  (`gcp-grant-scope-shared-bucket`). In a shared pool a grant is limited by the text of the paths
-  it names, so a scoped grant is refused the same way when a path it names is a text prefix of the
-  path of an expose it does not name, as `t1` is of `t10`. A scoped grant that would be written as
-  a member of a BigQuery table that several exposes share is refused too: table names that fold to
-  one table, such as `loans-x` and `loans_x`, or one table that the grant does not name every
-  expose of (`gcp-grant-scope-shared-table`). A resource the emitter cannot read, such as
+  (`gcp-grant-scope-shared-bucket`). In a shared pool the member carries an IAM condition that
+  stops at a path boundary. For a path that does not end with `/` it holds for the object of that
+  name and for the objects below `<path>/`, so `t1` matches `t1` and `t1/x` and not `t10/x` or
+  `t1.csv`; for a path that ends with `/` it holds for every object that starts with it. Each path
+  of a pool has its own member, so two exposes of one principal and role keep both. A path left
+  empty after its control characters are dropped counts as no path, and a pool path that holds a
+  control character is refused when a grant covers it (`gcp-pool-path-control-character`). A
+  scoped grant is refused the same way when its path overlaps the path of an expose it does not
+  name, whichever of the two the grant names: `t1` overlaps another `t1`, `t1/` and `t1/sub`, and
+  `t1` beside `t10` or `t1.csv` is not refused. A scoped grant that would be written as a
+  member of a BigQuery table that several exposes share is refused too: table names that fold to one table, such as `loans-x` and
+  `loans_x`, or one table that the grant does not name every expose of
+  (`gcp-grant-scope-shared-table`). A resource the emitter cannot read, such as
   `$.exposes[?(@.kind=='table')]`, the schema's own example, and an `exposeId` that no expose has
   are also refused (`gcp-grant-scope-unmapped`). `fluid validate` reports each of them. A row
   access policy and a column restriction count only the grants that cover their expose, and a
@@ -116,12 +123,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while it runs.
 - **On a contract with a BigQuery, bucket or Iceberg expose on GCP, a grant whose `resources` the
   emitter cannot read, that names an `exposeId` the contract does not have, that names only some
-  of the exposes sharing a bucket, that names a path in a shared pool that is a text prefix of the
-  path of an expose it does not name, or that would be written on a table that several exposes
-  share, stops `fluid validate`, `fluid plan` and `fluid apply`.** Name each expose by id
+  of the exposes sharing a bucket, that names a path in a shared pool that overlaps the path of
+  an expose it does not name, that holds a control character in a shared pool path, or that would
+  be written on a table that several exposes share, stops `fluid validate`, `fluid plan` and `fluid apply`.** Name each expose by id
   (`$.exposes[?(@.exposeId=='<id>')]`), name every expose that shares the bucket or the table, give
-  the exposes in a pool paths where neither begins with the other, give each expose its own table,
+  the exposes in a pool paths that do not overlap, give each expose its own table,
   or drop `resources`.
+- **The IAM members of a shared pool bucket are replaced by the next `fluid apply`.** Each now
+  carries a condition that stops at a path boundary, with its own title, and a key that includes
+  its path, so the plan lists the old member as a destroy and the new one as a create. The two
+  are separate bindings, so removing the old member leaves the new one in place. The data-loss
+  gate does not count a member's removal, and a principal's access can lapse briefly while the
+  apply runs. Run `fluid plan` first.
 - **A grant that names a BigQuery view and not every expose of its dataset is written on the view
   alone.** BigQuery also checks the grantee's access to the tables the view reads, so
   `fluid validate` warns, and the grant should name those tables too.
