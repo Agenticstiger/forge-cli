@@ -534,10 +534,14 @@ def test_a_schedule_alone_gives_no_uptime_dimension() -> None:
     ]
 
 
+# A made-up URL with a password in it, for the test that strips credentials.
+_URL_WITH_PASSWORD = "postgres://user:pass@host:5432/db"  # pragma: allowlist secret
+
+
 @pytest.mark.parametrize(
     ("location", "expected"),
     [
-        ("postgres://user:pass@host:5432/db", "postgres://host:5432/db"),
+        (_URL_WITH_PASSWORD, "postgres://host:5432/db"),
         ("s3://bucket/path", "s3://bucket/path"),
         ("https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=abc%2Fdef", None),
         ("https://b.s3.amazonaws.com/k?X-Amz-Signature=0123456789abcdef", None),

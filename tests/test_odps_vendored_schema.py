@@ -24,8 +24,10 @@ import fluid_build
 pytestmark = pytest.mark.unit
 
 _SCHEMA = Path(fluid_build.__file__).parent / "providers" / "opds" / "opds-schema-v4.1.0.json"
-_UPSTREAM_SHA256 = "7f6a1cb0ad1e22fb24d8cdab94d0aa11113206f76981e016d907ab0bdd00a66e"
-_UPSTREAM_COMMIT = "79ac90cff7d982fafe2090603e95042828f0d205"
+_UPSTREAM_SHA256 = (
+    "7f6a1cb0ad1e22fb24d8cdab94d0aa11113206f76981e016d907ab0bdd00a66e"  # pragma: allowlist secret
+)
+_UPSTREAM_COMMIT = "79ac90cff7d982fafe2090603e95042828f0d205"  # pragma: allowlist secret
 
 
 def test_vendored_schema_is_the_upstream_file() -> None:
