@@ -3717,12 +3717,12 @@ def _reconcile_with_state(
             "opentofu_dataset_access_unreconciled",
             {
                 "error": "state holds dataset(s) an older forge-cli applied with an "
-                "authoritative access list, and every entry of it is a grant the contract "
-                "no longer makes, so it cannot be narrowed in place: "
+                "authoritative access list that holds no owner entry once the grants the "
+                "contract no longer makes are revoked, so it cannot be narrowed in place: "
                 + "; ".join(f"{r['dataset']}: {', '.join(r['revoked'])}" for r in blocked),
                 "remediation": [
-                    "Revoke those entries on the dataset (bq update or the console), or "
-                    "keep one of them in accessPolicy for this apply, then re-run."
+                    "Give the dataset an owner entry (bq update or the console), or keep one "
+                    "of those grantees in accessPolicy for this apply, then re-run."
                 ],
             },
         )
@@ -3730,10 +3730,18 @@ def _reconcile_with_state(
     if not announce:
         return reports
     for report in reports:
+        kept = report.get("kept") or []
         cprint(
             f"\n  dataset {report['dataset']}: its access list was written by an older "
-            "forge-cli; this apply revokes the entries no grant of the contract covers: "
+            "forge-cli; this apply revokes the entries no grant of the contract gives on "
+            "the whole dataset: "
             + ", ".join(report["revoked"])
+            + (
+                f"; it keeps {', '.join(kept)}, because a dataset needs an owner "
+                "(remove it by hand if it should go)"
+                if kept
+                else ""
+            )
         )
     warn(logger, "gcp_dataset_access_reconciled", datasets=reports)
     return reports
