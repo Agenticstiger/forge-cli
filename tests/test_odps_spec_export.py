@@ -552,3 +552,31 @@ def test_access_url_carries_no_credentials(location: str, expected: Any) -> None
     ]
     item = _export(contract)["artifacts"]["product"]["dataAccess"]["default"]
     assert item.get("accessURL") == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["generate", "--help"],
+        ["generate", "standard", "--help"],
+        ["generate", "artifacts", "--help"],
+        ["export-opds", "--help"],
+        ["--help"],
+    ],
+    ids=lambda argv: " ".join(argv),
+)
+def test_command_help_ranks_neither_odps_standard(argv: List[str]) -> None:
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "fluid_build.cli", *argv],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=REPO_ROOT,
+    )
+    text = " ".join((result.stdout + result.stderr).split()).lower()
+    assert "usage" in text, text[:300]
+    for word in (*_RANKING_WORDS, "lf/odpi"):
+        assert word not in text, (argv, word)

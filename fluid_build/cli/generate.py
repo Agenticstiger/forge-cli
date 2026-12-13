@@ -8,8 +8,9 @@ Subcommands:
     fluid generate schedule               Generate schedule artifacts (Airflow, Dagster, Prefect)
     fluid generate ci                     Generate CI/CD pipelines (GitHub Actions, GitLab CI)
     fluid generate standard               Export to data product standards
-                                          (Bitol ODPS v1.0.0 = default; ODCS; LF/ODPI v4.1
-                                          opt-in via ``--format odps-v4.1``)
+                                          (Bitol ODPS v1.0.0 via ``--format odps-bitol``; ODCS;
+                                          Open Data Product Specification v4.1 via
+                                          ``--format odps-v4.1``)
 """
 
 from __future__ import annotations
@@ -38,15 +39,15 @@ def register(subparsers: argparse._SubParsersAction):
           schedule               Generate schedule/orchestration artifacts (Airflow, Dagster, Prefect)
           ci                     Generate CI/CD pipelines (GitHub Actions, GitLab CI)
           standard               Export to data product standards
-                                 (Bitol ODPS v1.0.0 = default ``--format odps``;
-                                 ODCS; LF/ODPI v4.1 opt-in ``--format odps-v4.1``)
+                                 (Bitol ODPS v1.0.0 ``--format odps-bitol``; ODCS;
+                                 Open Data Product Specification v4.1 ``--format odps-v4.1``)
           iac                    Compile a contract to an OpenTofu .tf.json module
           vector                 Compile a contract to a pgvector embeddings target
                                  (DDL + RAG manifest for the ai-embeddable columns)
           flink                  Compile preview managed Flink SQL and operator resources
           pyspark-schema         Generate a PySpark StructType module for each output port
           artifacts              Stage-3 fanout: bundle → ODCS, Bitol ODPS,
-                                 LF/ODPI ODPS v4.1, schedule, policies
+                                 Open Data Product Specification v4.1, schedule, policies
 
         When called without a subcommand, shows available subcommands.
         """,
@@ -61,10 +62,10 @@ Examples:
   # Generate CI/CD pipeline
   fluid generate ci --system github
 
-  # Export to Bitol ODPS (the center-stage, default export)
-  fluid generate standard contract.fluid.yaml --format odps
+  # Export Bitol's Open Data Product Standard v1.0.0
+  fluid generate standard contract.fluid.yaml --format odps-bitol
 
-  # Export to LF/ODPI ODPS v4.1 (opt-in)
+  # Export the Open Data Product Specification v4.1 (Linux Foundation)
   fluid generate standard contract.fluid.yaml --format odps-v4.1
 
   # List available engines/schedulers/formats
@@ -173,8 +174,8 @@ def run(args: Any, logger: logging.Logger) -> int:
         cprint("  schedule               Generate schedule artifacts (Airflow, Dagster, Prefect)")
         cprint("  ci                     Generate CI/CD pipelines (GitHub Actions, GitLab CI)")
         cprint(
-            "  standard               Export to standards (Bitol ODPS v1.0.0 = default; "
-            "ODCS; LF/ODPI v4.1 opt-in via --format odps-v4.1)"
+            "  standard               Export to standards (Bitol ODPS v1.0.0 via --format odps-bitol; "
+            "ODCS; Open Data Product Specification v4.1 via --format odps-v4.1)"
         )
         cprint("  iac                    Compile a contract to an OpenTofu .tf.json module")
         cprint("  vector                 Compile a contract to a pgvector embeddings target")
@@ -184,10 +185,8 @@ def run(args: Any, logger: logging.Logger) -> int:
         cprint("  fluid generate transformation")
         cprint("  fluid generate schedule")
         cprint("  fluid generate ci --system github")
-        cprint("  fluid generate standard contract.fluid.yaml --format odps          # Bitol ODPS")
-        cprint(
-            "  fluid generate standard contract.fluid.yaml --format odps-v4.1     # LF/ODPI v4.1"
-        )
+        cprint("  fluid generate standard contract.fluid.yaml --format odps-bitol   # Bitol ODPS")
+        cprint("  fluid generate standard contract.fluid.yaml --format odps-v4.1     # ODPS v4.1")
         return 0
 
     cprint(f"Unknown subcommand: {sub}")

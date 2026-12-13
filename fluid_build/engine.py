@@ -1429,7 +1429,7 @@ async def generate_artifacts(
 
     Stage-3 of the 11-stage pipeline. Reads a Phase-2 bundle (.tgz) or
     a raw resolved contract (.yaml) and emits ODCS per-port, ODPS-Bitol,
-    ODPS v4.1 (LF/ODPI), schedule DAGs, and compiled policy bindings into
+    Open Data Product Specification v4.1, schedule DAGs, and compiled policy bindings into
     the output directory with a unified ``MANIFEST.json``. (``opds`` is
     accepted as a deprecated letter-swap alias of ``odps``.)
     """
