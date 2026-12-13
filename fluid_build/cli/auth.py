@@ -24,8 +24,6 @@ from fluid_build._console import literal_error_text
 from fluid_build.cli._common import CLIError
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.observability.secret_redactor import (
-    SENSITIVE_FLAG_SUFFIXES,
-    SENSITIVE_FLAGS,
     sanitize_argv,
 )
 
@@ -36,9 +34,6 @@ from fluid_build.observability.secret_redactor import (
 # values like ``--password hunter2`` or a ``--key-file`` pointing at a
 # filesystem path aren't caught by generic pattern matching — they need
 # flag-aware stripping.
-_REDACTED = "***REDACTED***"
-_SENSITIVE_FLAG_SUFFIXES = SENSITIVE_FLAG_SUFFIXES
-_SENSITIVE_FLAGS = SENSITIVE_FLAGS
 _sanitize_argv = sanitize_argv
 
 
