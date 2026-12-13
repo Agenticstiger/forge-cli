@@ -171,7 +171,7 @@ def test_narrowing_a_grant_plans_the_removal_of_what_it_no_longer_names(tmp_path
     ]
     assert list(_addresses(plan, TABLE_MEMBERS).values()) == [["create"]]
     assert _data_loss_blocked(plan["summary"], allow_data_loss=False)  # what the gate saw before
-    summary, (data_changes, revoked) = _data_bearing(tmp_path, tofu_env)
+    _, (data_changes, revoked) = _data_bearing(tmp_path, tofu_env)
     assert len(revoked) == 2
     assert data_changes["remove"] == 0
     assert not _data_loss_blocked(data_changes, allow_data_loss=False)
