@@ -93,3 +93,47 @@ def test_the_key_name_predicate_knows_an_azure_key(key: str) -> None:
     from fluid_build.observability.secret_redactor import is_sensitive_key_name
 
     assert is_sensitive_key_name(key)
+
+
+#: A value that starts with the placeholder is still a value: the whole token is masked.
+#: Each row is the same shape with a plain value, to find the layers that mask the shape at all;
+#: the AWS layer masks no ``password=`` and the GCP and local layers no ``password: x``, which
+#: these rows do not change.
+GLUED = {
+    "a masked-looking prefix": (f"password={MASK}{VALUE}", f"password={VALUE}"),
+    "a masked-looking prefix after a colon": (
+        f"password: {MASK}{VALUE}",
+        f"password: {VALUE}",
+    ),
+    "a quoted masked-looking prefix": (f'password="{MASK}{VALUE}"', f'password="{VALUE}"'),
+    "an env assignment": (f"PGPASSWORD={MASK}tail-{VALUE}", f"PGPASSWORD={VALUE}"),
+}
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+@pytest.mark.parametrize("name", GLUED)
+def test_a_value_that_starts_with_the_placeholder_is_masked_to_the_end(
+    layer: str, name: str
+) -> None:
+    glued, plain = GLUED[name]
+    if VALUE in LAYERS[layer](plain):
+        pytest.skip(f"the {layer} layer does not mask this shape at all")
+    assert VALUE not in LAYERS[layer](glued)
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+def test_a_known_value_followed_by_more_characters_is_masked_through_its_token(
+    layer: str,
+) -> None:
+    from fluid_build.observability import secret_redactor
+
+    known = "hunter2"
+    try:
+        secret_redactor.register_secret(known, credential_key=True)
+        if known in LAYERS[layer](f"password={known} next=1"):
+            pytest.skip(f"the {layer} layer holds no known values")
+        out = LAYERS[layer](f"password={known}extra-{VALUE} next=1")
+    finally:
+        secret_redactor.forget_known_secrets()
+    assert VALUE not in out and "extra" not in out
+    assert out.endswith("next=1")

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A value after a password or secret key is now masked to the end of its token in every log and
+  console layer, including when it starts with a known secret value; before, the text after a
+  known value could stay visible.
 - `fluid generate standard --format odps-v4.1` wrote documents that did not conform to the Open
   Data Product Specification v4.1, and still printed "Wrote 1 ODPS v4.1 doc". The vendored schema
   was a copy from before the specification's 2026-10-22 change, which turned `dataAccess`,
