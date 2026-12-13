@@ -484,7 +484,10 @@ def _is_secret_flag(arg: Any) -> bool:
     name is a secret key name (``--client_secret``, ``--pwd``, ``/p:x``)."""
     if not (isinstance(arg, str) and len(arg) > 1 and arg[0] in "-/"):
         return False
-    from fluid_build.cli.auth import _SENSITIVE_FLAG_SUFFIXES, _SENSITIVE_FLAGS
+    from fluid_build.observability.secret_redactor import (
+        SENSITIVE_FLAG_SUFFIXES as _SENSITIVE_FLAG_SUFFIXES,
+    )
+    from fluid_build.observability.secret_redactor import SENSITIVE_FLAGS as _SENSITIVE_FLAGS
 
     bare = arg.lstrip("-/").split("=")[0].split(":")[0]
     if not bare or (arg[0] == "/" and "/" in bare):

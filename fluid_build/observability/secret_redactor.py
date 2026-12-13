@@ -1285,6 +1285,88 @@ def is_sensitive_key_name(name: str) -> bool:
     )
 
 
+# Command-line flags that carry a credential, and the cleaning of a command line (
+# SECURITY_REVIEW S-011): ``fluid auth`` logs argv through it and the ODPS export reads
+# the same rules, so they live here with no environment reads and no CLI imports.
+SENSITIVE_FLAG_SUFFIXES = (
+    "-secret",
+    "-key",
+    "-token",
+    "-password",
+    "-passphrase",
+    "-credential",
+    "-credentials",
+    "-pat",
+    "-connection-string",
+    "-conn-string",
+    "-dsn",
+    "-cert",
+    "-bearer",
+    "-token-file",
+    "-key-file",
+    "-key-path",
+)
+SENSITIVE_FLAGS = frozenset(
+    {
+        "--password",
+        "--pass",
+        "--token",
+        "--api-key",
+        "--key-file",
+        "--key",
+        "--secret",
+        "--passphrase",
+        "--credentials",
+        "-p",
+    }
+)
+
+
+def sanitize_argv(command: list[str]) -> list[str]:
+    """Return a copy of ``command`` with credential-bearing argv values
+    replaced by ``***REDACTED***``.
+
+    Handles two shapes:
+    - ``["--password", "hunter2"]`` → the next element is redacted.
+    - ``["--password=hunter2"]`` → the RHS of ``=`` is redacted.
+
+    Sensitive flags are the exact entries in ``SENSITIVE_FLAGS`` plus
+    anything ending in ``-secret``, ``-key``, ``-token``, ``-password``,
+    ``-passphrase`` (catches provider-specific variants like
+    ``--client-secret`` or ``--service-account-key``).
+    """
+    out: list[str] = []
+    redact_next = False
+    for arg in command:
+        if redact_next:
+            # Always redact the token after a sensitive flag. We do NOT
+            # skip tokens that look like flags: a secret value can
+            # legitimately start with '-', and a redaction function must
+            # fail safe (over-redact) rather than risk leaking a secret.
+            # The only cost is cosmetic — a valueless mode flag (e.g.
+            # databricks ``--token``) followed by another flag will see
+            # that next flag redacted in DEBUG logs. Harmless; never a
+            # missed secret.
+            out.append(_REDACTED)
+            redact_next = False
+            continue
+        if "=" in arg and arg.startswith("--"):
+            flag, _, _ = arg.partition("=")
+            if flag in SENSITIVE_FLAGS or any(
+                flag.endswith(suffix) for suffix in SENSITIVE_FLAG_SUFFIXES
+            ):
+                out.append(f"{flag}={_REDACTED}")
+                continue
+        if arg in SENSITIVE_FLAGS or any(
+            arg.endswith(suffix) for suffix in SENSITIVE_FLAG_SUFFIXES
+        ):
+            out.append(arg)
+            redact_next = True
+            continue
+        out.append(arg)
+    return out
+
+
 def redact_value(value: Any, *, short_values: bool = True) -> Any:
     """Recursively redact secret-like values in logging payloads.
 
