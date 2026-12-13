@@ -1068,8 +1068,11 @@ def test_a_dropped_string_is_logged_with_its_path_and_not_its_value(
 
     with caplog.at_level(logging.WARNING):
         sanitize({"details": {"note": f"Password: {_SECRET} in Vault"}})
+        sanitize({"x-fluid": {"labels": {f"postgres://u:{_SECRET}@h/db": "x"}}})
     messages = " ".join(r.getMessage() for r in caplog.records)
-    assert "details.note" in messages and _SECRET not in messages
+    assert "in details" in messages and "in x-fluid" in messages
+    # Only the section is named: never the value, and never a key, which can be the secret.
+    assert _SECRET not in messages and "note" not in messages and "postgres" not in messages
 
 
 def test_a_large_string_is_scrubbed_quickly() -> None:

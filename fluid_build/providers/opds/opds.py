@@ -541,9 +541,27 @@ def _text_is_a_secret(text: str) -> bool:
     )
 
 
+#: The sections of an ODPS v4.1 document a warning may name. A path is built from
+#: the contract's own keys, and a key that is left out can be the secret itself, so a
+#: warning names only one of these literals and never the path.
+_LOG_SECTIONS = {
+    "details": "details",
+    "dataAccess": "dataAccess",
+    "dataHolder": "dataHolder",
+    "dataQuality": "dataQuality",
+    "SLA": "SLA",
+    "_legacy": "_legacy",
+    "x-fluid": "x-fluid",
+}
+
+
 def _left_out(path: str, what: str) -> Any:
-    """Say that a value was left out (never what it was) and return ``_DROP``."""
-    log.warning("ODPS v4.1 export left out %s at %s", what, path or "the document")
+    """Say that a value was left out, naming only its document section (never the
+    value, and never a key, which can be the secret itself), and return ``_DROP``."""
+    first = path.split(".", 1)[0].split("[", 1)[0]
+    log.warning(
+        "ODPS v4.1 export left out %s in %s", what, _LOG_SECTIONS.get(first, "the document")
+    )
     return _DROP
 
 

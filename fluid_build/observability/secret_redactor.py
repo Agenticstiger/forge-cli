@@ -1343,7 +1343,7 @@ def sanitize_argv(command: list[str]) -> list[str]:
             # skip tokens that look like flags: a secret value can
             # legitimately start with '-', and a redaction function must
             # fail safe (over-redact) rather than risk leaking a secret.
-            # The only cost is cosmetic — a valueless mode flag (e.g.
+            # The only cost is cosmetic: a valueless mode flag (e.g.
             # databricks ``--token``) followed by another flag will see
             # that next flag redacted in DEBUG logs. Harmless; never a
             # missed secret.
