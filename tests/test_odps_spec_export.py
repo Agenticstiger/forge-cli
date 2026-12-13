@@ -915,6 +915,45 @@ def test_a_reference_key_stays_only_for_a_reference(node: Dict[str, Any], kept: 
     assert (sanitize(node) == node) is kept
 
 
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        (f"vault://kv/x?foo={_SECRET}", False),
+        (f"vault://kv/x#{_SECRET}a=b", False),
+        (f"https://h/p?sig={_SECRET}", False),
+        (f"vault://h/p;jsessionid={_SECRET}", False),
+        (f"vault://u:{_SECRET}@h/p", False),
+        ("vault://kv/x#a=b", False),
+        ("vault://kv/x#a/b", False),
+        ("vault://kv/x#a&b", False),
+        ("vault://kv/path#field", True),
+        ("file:///run/secrets/db", True),
+        # A bare field name is a selector, so a secret written as one is kept as one.
+        ("vault://kv/x#" + _SECRET, True),
+    ],
+)
+def test_a_uri_is_a_reference_only_when_it_carries_no_credential(value: str, kept: bool) -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {"secretRef": value}
+    assert (sanitize(node) == node) is kept
+
+
+def test_a_dict_key_that_is_a_url_with_a_password_is_dropped() -> None:
+    from fluid_build.providers.opds.opds import sanitize
+
+    node = {"labels": {f"postgres://u:{_SECRET}@h/db": "x", "team": "y"}}
+    assert sanitize(node) == {"labels": {"team": "y"}}
+
+
+def test_an_expose_id_that_would_change_is_named_by_position() -> None:
+    contract = _fixture_contract()
+    contract["exposes"][1]["exposeId"] = f"https://h/p;x={_SECRET}"
+    document = _export(contract)["artifacts"]
+    assert list(document["product"]["dataAccess"]) == ["default", "port2"]
+    assert _SECRET not in json.dumps(document)
+
+
 def test_a_name_value_pair_and_an_argv_secret_are_dropped() -> None:
     from fluid_build.providers.opds.opds import sanitize
 

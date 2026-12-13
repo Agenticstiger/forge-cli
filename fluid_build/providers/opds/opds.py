@@ -277,6 +277,8 @@ _ENV_PLACEHOLDER = re.compile(
 _ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 _K8S_NAME = re.compile(r"[a-z0-9][-a-z0-9.]*[a-z0-9]")
 _URI_REFERENCE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s@]*")
+_FIELD_SELECTOR = re.compile(r"[A-Za-z0-9_.\-]+")
+_FILE_REFERENCE = re.compile(r"file://[^\s?#;@]*")
 
 
 def _key_words(name: str) -> List[str]:
@@ -308,6 +310,20 @@ def is_secret_reference_key(name: str) -> bool:
     return len(words) > 1 and words[-1] in _REFERENCE_WORDS and _words_name_a_secret(words[:-1])
 
 
+def _is_uri_reference(text: str) -> bool:
+    """Whether ``text`` is a ``scheme://`` pointer that carries no secret: a URI that
+    :func:`safe_url` would write unchanged (no userinfo, query or ``;params``), or a
+    ``file://`` path. A fragment stays only as a bare field name (``vault://kv/path#field``),
+    so a secret written as a field name (``#S3CR3T``) is kept as the selector it looks like;
+    a fragment with ``=``, ``&``, ``/``, ``?`` or ``@`` is not a reference."""
+    base, hash_mark, fragment = text.partition("#")
+    if hash_mark and not _FIELD_SELECTOR.fullmatch(fragment):
+        return False
+    if _FILE_REFERENCE.fullmatch(base):
+        return _redacted(base) == base
+    return safe_url(base) == base
+
+
 def _looks_like_reference(value: Any) -> bool:
     """Whether every value is a pointer to a secret, not a secret: an env
     placeholder, a ``scheme://`` reference without userinfo, an ARN, an environment
@@ -320,7 +336,7 @@ def _looks_like_reference(value: Any) -> bool:
     if _ENV_PLACEHOLDER.fullmatch(text) or _ENV_VAR_NAME.fullmatch(text):
         return True
     if _URI_REFERENCE.fullmatch(text):
-        return _redacted(text) == text
+        return _is_uri_reference(text)
     if re.fullmatch(r"arn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:\S+", text):
         return True
     return bool(_K8S_NAME.fullmatch(text)) and ("-" in text or "." in text)
@@ -462,6 +478,9 @@ def sanitize(value: Any) -> Any:
         out: Dict[Any, Any] = {}
         for key, item in value.items():
             if isinstance(key, str):
+                # A key is a string too: one the checks would change is left out.
+                if sanitize(key) != key:
+                    continue
                 if is_secret_key(key):
                     if not (isinstance(item, str) and _ENV_PLACEHOLDER.fullmatch(item)):
                         continue
@@ -1405,6 +1424,8 @@ class OdpsProvider(BaseProvider):
                 continue
             location = get_expose_location(expose)
             expose_id = _expose_key(expose)
+            if expose_id is not None and sanitize(expose_id) != expose_id:
+                expose_id = None  # an id the checks would change is named by position
 
             item: Dict[str, Any] = {
                 "name": {"en": expose_id or "data_access"},
@@ -1417,7 +1438,7 @@ class OdpsProvider(BaseProvider):
             }
             item = {k: v for k, v in item.items() if _present(v)}
 
-            key = "default" if not access else (expose_id or f"access-{index + 1}")
+            key = "default" if not access else (expose_id or f"port{index + 1}")
             unique, n = key, 2
             while unique in access:
                 unique, n = f"{key}-{n}", n + 1
