@@ -151,6 +151,7 @@ SENSITIVE_PATTERNS = [
         r"passwd|signing[_-]?key|hmac[_-]?key|distortion[_-]?key|"
         # the keys of an Azure connection string (mirrors the global layer)
         r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
+        r"pgpassword|mysql_pwd|"
         # an Iceberg REST catalog's OAuth2 ``credential`` (``<client id>:<secret>``), as a
         # local Spark run's configuration sets it (build_runners/spark/_local.py)
         r"credentials?"

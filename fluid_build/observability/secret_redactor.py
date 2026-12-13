@@ -64,7 +64,9 @@ _CREDENTIAL_KEY_WORDS = (
     # the secret a keyed distortion (scale, shift, permute) draws its parameters from
     r"distortion[_-]?key|"
     # the keys of an Azure connection string
-    r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)"
+    r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
+    # the variables the database clients read a password from
+    r"pgpassword|mysql_pwd"
 )
 
 _REDACTED = "***REDACTED***"
@@ -111,6 +113,7 @@ _SENSITIVE_KEY_PARTS = (
     # part. Wholesale-masks the whole JAAS string (RFC-streaming-extension §6.8).
     "jaas",
     "jwt",
+    "mysql_pwd",
     "oauth_token",
     "passwd",
     "password",
@@ -1125,7 +1128,8 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
 # layer holds them in ``_CREDENTIAL_KEY_WORDS``, the Snowflake twin in its own alternation, and
 # every layer that runs :func:`_redact_distortion_key` masks them the same way.
 _DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(
-    r"distortion[_-]?key|account[_-]?key|shared[_-]?access[_-]?(?:key|signature)"
+    r"distortion[_-]?key|account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
+    r"pgpassword|mysql_pwd"
 )
 
 

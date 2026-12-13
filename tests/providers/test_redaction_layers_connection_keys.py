@@ -53,6 +53,8 @@ TEXTS = {
     "azure storage": f"DefaultEndpointsProtocol=https;AccountName=a;AccountKey={VALUE};Suffix=x",
     "service bus key": f"Endpoint=sb://x/;SharedAccessKeyName=n;SharedAccessKey={VALUE}",
     "service bus signature": f"SharedAccessSignature=sr=x&sig={VALUE}",
+    "postgres client variable": f"PGPASSWORD={VALUE} psql -h h",
+    "mysql client variable": f"export MYSQL_PWD={VALUE}; mysql",
     "telegram": "https://api.telegram.org/bot123456:" + "AbC-dEf" * 6 + "/getMe",
 }
 
