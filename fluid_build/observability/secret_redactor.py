@@ -71,6 +71,8 @@ _REDACTED = "***REDACTED***"
 # Substring-match list: a mapping/env key is sensitive when any entry is
 # a substring of the lower-cased key name. Keep alphabetically sorted.
 _SENSITIVE_KEY_PARTS = (
+    "account_key",
+    "accountkey",
     "api_key",
     "apikey",
     # Bare ``auth`` — a dict key literally named ``auth`` carries the
@@ -117,6 +119,10 @@ _SENSITIVE_KEY_PARTS = (
     "routing_key",
     "routingkey",
     "secret",
+    "shared_access_key",
+    "sharedaccesskey",
+    "shared_access_signature",
+    "sharedaccesssignature",
     "session_token",
     "signing_key",
     "signingkey",
@@ -1151,7 +1157,11 @@ def _redact_distortion_key(text: str, *, placeholder: str) -> str:
 
 
 def redact_secret_text(
-    text: str, *, extra_secrets: Iterable[str] = (), short_values: bool = True
+    text: str,
+    *,
+    extra_secrets: Iterable[str] = (),
+    short_values: bool = True,
+    known_values: bool = True,
 ) -> str:
     """Redact secret-like substrings in plain text.
 
@@ -1163,6 +1173,11 @@ def redact_secret_text(
     A secret next to or inside a terminal control sequence is masked too
     (:func:`redact_through_terminal_readings`).
 
+    ``known_values=False`` runs the patterns only: the credentials this process holds (the
+    environment's ``*_PASSWORD`` values, say) are not looked for. A document written for others,
+    which must not depend on the environment that wrote it, asks for this; the default is
+    unchanged for every other layer.
+
     ``short_values=False``: a registered value shorter than 6 characters is not masked by its
     literal (see :func:`redact_known_values`); the ``key=value`` patterns still apply. Pass it
     only for the printed or emitted surfaces that ask for it (see
@@ -1173,22 +1188,34 @@ def redact_secret_text(
     # Read once: each reading of the text needs every value.
     held = tuple(extra_secrets) if extra_secrets else ()
     if not _holds_terminal_sequence(text):
-        return _redact_secret_text(text, extra_secrets=held, short_values=short_values)
+        return _redact_secret_text(
+            text, extra_secrets=held, short_values=short_values, known_values=known_values
+        )
     return redact_through_terminal_readings(
         text,
-        lambda part: _redact_secret_text(part, extra_secrets=held, short_values=short_values),
+        lambda part: _redact_secret_text(
+            part, extra_secrets=held, short_values=short_values, known_values=known_values
+        ),
         _REDACTED,
     )
 
 
 def _redact_secret_text(
-    text: str, *, extra_secrets: tuple[str, ...], short_values: bool = True
+    text: str,
+    *,
+    extra_secrets: tuple[str, ...],
+    short_values: bool = True,
+    known_values: bool = True,
 ) -> str:
     """:func:`redact_secret_text` on one reading of the text."""
     # Layer 1 FIRST: remove the literals we hold before any pattern gets a
     # chance to chew a value into a truncated fragment.
-    redacted = _redact_known_values(
-        text, placeholder=_REDACTED, extra=extra_secrets, short_values=short_values
+    redacted = (
+        _redact_known_values(
+            text, placeholder=_REDACTED, extra=extra_secrets, short_values=short_values
+        )
+        if known_values
+        else text
     )
     redacted = _BEARER_RE.sub(r"\1" + _REDACTED, redacted)
     # PEM blocks first: a multiline key block can itself contain ``.``/``=``

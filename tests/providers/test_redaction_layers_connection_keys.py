@@ -17,7 +17,11 @@ from typing import Callable, Dict
 import pytest
 
 from fluid_build import _console
-from fluid_build.observability.secret_redactor import SecretRedactingFilter, redact_secret_text
+from fluid_build.observability.secret_redactor import (
+    SecretRedactingFilter,
+    redact_secret_text,
+    redact_value,
+)
 from fluid_build.providers.aws.util import logging as aws_layer
 from fluid_build.providers.gcp.util import logging as gcp_layer
 from fluid_build.providers.local.util import logging as local_layer
@@ -59,3 +63,31 @@ def test_every_layer_masks_the_shape(layer: str, name: str) -> None:
     out = LAYERS[layer](TEXTS[name]).replace("[REDACTED]", MASK)
     assert VALUE not in out and "AbC-dEf" not in out
     assert MASK in out
+
+
+DICT_LAYERS: Dict[str, Callable[[dict], dict]] = {
+    "global": redact_value,
+    "snowflake": snowflake_layer.redact_dict,
+    "local": local_layer.redact_dict,
+    "gcp": gcp_layer.redact_dict,
+    "aws": aws_layer.redact_dict,
+}
+
+
+@pytest.mark.parametrize("layer", DICT_LAYERS)
+@pytest.mark.parametrize(
+    "key", ["accountKey", "account_key", "SharedAccessKey", "sharedAccessSignature"]
+)
+def test_every_layer_masks_the_value_of_an_azure_key(layer: str, key: str) -> None:
+    out = DICT_LAYERS[layer]({key: VALUE, "name": "x"})
+    assert VALUE not in str(out)
+    assert out["name"] == "x"
+
+
+@pytest.mark.parametrize(
+    "key", ["accountKey", "account_key", "SharedAccessKey", "sharedAccessSignature"]
+)
+def test_the_key_name_predicate_knows_an_azure_key(key: str) -> None:
+    from fluid_build.observability.secret_redactor import is_sensitive_key_name
+
+    assert is_sensitive_key_name(key)

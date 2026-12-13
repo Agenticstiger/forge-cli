@@ -81,6 +81,8 @@ def redact_dict(data: Dict[str, Any]) -> Dict[str, Any]:
         "access_key",
         "secret_key",
         "private_key",
+        "sharedaccesssignature",
+        "shared_access_signature",
     }
 
     redacted = {}
