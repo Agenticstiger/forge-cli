@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `fluid generate standard --format odps-v4.1` wrote documents that did not conform to the Open
+  Data Product Specification v4.1, and still printed "Wrote 1 ODPS v4.1 doc". The vendored schema
+  was a copy from before the specification's 2026-10-22 change, which turned `dataAccess`,
+  `dataQuality.declarative` and `SLA.declarative` into objects keyed by name and `dataHolder` into
+  one entry per language; forge wrote arrays and a flat `dataHolder`. The schema is now the
+  upstream file, checked with format checking, and the documents use those shapes: `dataAccess`
+  is `default` for the first expose and the expose id for each further one. A description written
+  as `{purpose, usage, limitations}` is exported as its purpose (the whole object stays under
+  `x-fluid.description`) instead of an object in a string field. `accessURL` is written only for
+  a location that is a URI (`s3://`, `gs://`, `bigquery://`, `https://`), not a local path, and
+  `outputPortType` follows the location (file, SQL, API) where it was `API` for every file.
+  `format` is written only for the values the specification lists, so a Parquet file is no
+  longer labelled JSON. A quality rule maps to a dimension through the table the ODCS export
+  uses (`valid_values` is `conformity`), and a rule type with no dimension is left out. Empty
+  strings are no longer written in `dataHolder`, and the block is left out without a legal name.
+  When the document does not conform, the file is still written, the command prints one line on
+  stderr that names the first error, and it exits 1. The log event is now "ODPS v4.1 validation
+  failed". The `--help` and `--list` text and the deprecation message describe Bitol's Open Data
+  Product Standard v1.0.0 and the Open Data Product Specification v4.1 (Linux Foundation) by their
+  own names, without ranking one over the other.
 - An `anomaly_detection` rule that names a `window` is reported as not executed. A window judges
   a load against earlier loads (a volume check: the row count against its 30-day average), and
   forge keeps no record of earlier loads, so nothing applied it: `fluid test` ran the rule over
