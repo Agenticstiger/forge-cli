@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-13
+
 ### Fixed
 
 - `fluid generate standard --format odps-v4.1` wrote documents that did not conform to the Open
@@ -66,8 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not executed`, at the rule's severity. `fluid validate` says the window is not applied (a warning
   for an `error` or `critical` rule, so `--strict` and `fluid ship` stop, a note for `warn` and
   `info`), `fluid test --engine soda` lists the rule as unmapped instead of rendering
-  `row_count > 0`, and the dbt tests forge writes carry a `fluid_anomaly_detection_window` test
-  that fails instead of a row-count or bound test. On an expose that Databricks data quality
+  `row_count > 0`, and the dbt tests forge writes carry a
+  `fluid_anomaly_detection_window_<rule id>` test that fails instead of a row-count or bound test. On an expose that Databricks data quality
   monitoring watches, `fluid validate` leaves the rule to the monitor, which judges the table
   against its own history. A rule without a window reads as before.
 - `fluid validate` no longer parses every contract in the workspace on each call. The composition
@@ -80,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a marker (`.git`, `.fluid`, `pyproject.toml`, ...), not a scan that stopped at the depth
   cap. A damaged cache, one another forge version wrote, or one another account could have written
   is ignored, and any error with the cache costs only the cache; deleting the folder clears it.
+  The cache is used when the contract has a `metadata.productType` or `metadata.layer` and a
+  non-empty `consumes` list, since only then does the composition rule scan the workspace. The
+  folder keeps at most 256 cache files (one per workspace), the least recently used going first, and
+  a cache file larger than 16 MiB is ignored.
 - `fluid policy compile` compiles each `accessPolicy` grant onto the exposes its `resources` name,
   and only those. Every grant used to compile onto every expose, so a grant scoped to one table
   was written into `bindings.json` for every expose of the product, with no warning. No
@@ -184,7 +190,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apply runs. Run `fluid plan` first.
 - **A grant that names a BigQuery view and not every expose of its dataset is written on the view
   alone.** BigQuery also checks the grantee's access to the tables the view reads, so
-  `fluid validate` warns, and the grant should name those tables too.
+  `fluid validate` warns, which stops `--strict` and `fluid ship`, and the grant should name those
+  tables too.
 - **A column restriction whose only readers are grants scoped to other exposes is refused
   (`column-restriction-no-readers`), and a table's all-rows policy that loses its last grantee
   because of a scope is removed.** The data-loss gate counts that removal: read the plan before
@@ -197,6 +204,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A dataset adopted from outside forge-cli, whose access list holds no special group, is read
   as an old list.** Its user, group and domain entries that no grant of the contract names are
   revoked by the second apply, the owner entries aside. Add them to `accessPolicy` first.
+
+### Known issues
+
+- **A cache write that is killed leaves a temporary file that blocks the cache of a later run
+  with the same process id.** `fluid validate` then runs without the composition cache, as it did
+  before 0.50.0, until the file is removed from `~/.fluid/cache/composition-index`. It needs a
+  process killed during the few milliseconds of a write, and a home that outlives it, such as a
+  container that always runs as process 1 with a mounted `~/.fluid`.
+- **`fluid policy compile` exits 0 and writes an empty `bindings.json` when every grant's scope
+  is one it cannot read.** It warns on the console. `fluid validate --strict` flags an unreadable
+  scope only for a GCP expose or a Kafka topic.
+- **The GCP emitter writes every expose of a contract whose binding names a resolvable GCP format,
+  whatever its platform.** An Iceberg expose on AWS in a contract that also has GCP exposes is written
+  as a Cloud Storage bucket, and a scoped grant that names it is refused with a message about a
+  bucket.
+- **A GCP dataset adopted from outside forge-cli, or one whose project groups were removed by
+  hand, is read as an old access list.** See the upgrade note on the second apply.
 
 ## [0.49.0] — 2026-12-12
 
