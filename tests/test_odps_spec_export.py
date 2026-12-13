@@ -30,11 +30,15 @@ pytestmark = pytest.mark.unit
 
 LOG = logging.getLogger("test_odps_spec_export")
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = sorted(REPO_ROOT.glob("examples/**/*.fluid.yaml"))
+#: Every contract under ``examples/`` and ``fluid_build/templates/``: the corpus the v0.24.0
+#: compat gate (tests/fragments/test_compat_gate.py) compared this export on before #1297.
+EXAMPLES = sorted(REPO_ROOT.glob("examples/**/*.fluid.yaml")) + sorted(
+    REPO_ROOT.glob("fluid_build/templates/**/*.fluid.yaml")
+)
 
 
 def _example_id(path: Path) -> str:
-    return str(path.relative_to(REPO_ROOT / "examples"))
+    return str(path.relative_to(REPO_ROOT))
 
 
 def _export(contract: Dict[str, Any]) -> Dict[str, Any]:
@@ -112,7 +116,9 @@ def _fixture_contract() -> Dict[str, Any]:
 
 
 def test_the_examples_were_found() -> None:
-    assert len(EXAMPLES) == 33, [_example_id(p) for p in EXAMPLES]
+    found = [_example_id(p) for p in EXAMPLES]
+    assert sum(p.startswith("examples/") for p in found) == 33, found
+    assert sum(p.startswith("fluid_build/templates/") for p in found) == 13, found
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=_example_id)

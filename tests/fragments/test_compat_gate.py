@@ -18,7 +18,10 @@ ODCS export may differ by the one line the 0.7.6 promotion (#752) moved, and
 only as the default moved (see ``_ODCS_OUTPUTS``), and by its expose's version
 replacing the 1.0.0 default (see ``_expose_version_promoted``), and by the
 differences a merged PR made on purpose, each registered on its own (see
-``_REGISTERED_DIFFERENCES``).
+``_REGISTERED_DIFFERENCES``). The ODPS v4.1 export left the comparison with #1297,
+which moved it to the official schema's shapes, so v0.24.0's bytes are no longer its
+reference: ``tests/test_odps_spec_export.py`` checks it on the same corpus against the
+official schema and the ODPS SDK.
 
 The baseline-harness scenarios (M-02 to M-07, M-13) are not here: they are run
 by ``repro/baseline/run_baseline.sh`` outside pytest.
@@ -205,10 +208,6 @@ _COMMANDS: Dict[str, Tuple[Optional[str], List[str]]] = {
         "odps.yaml",
         ["generate", "standard", "{c}", "--format", "odps", "--out", "{o}/odps.yaml"],
     ),
-    "odps41": (
-        "odps-v4.1.json",
-        ["generate", "standard", "{c}", "--format", "odps-v4.1", "--out", "{o}/odps-v4.1.json"],
-    ),
     "validate": (None, ["validate", "{c}", "--offline", "--format", "json"]),
     "validate-text": (None, ["validate", "{c}", "--offline"]),
     "plan": ("plan.json", ["plan", "{c}", "--out", "{o}/plan.json"]),
@@ -229,7 +228,9 @@ _COMMANDS: Dict[str, Tuple[Optional[str], List[str]]] = {
         ["plan", "{c}", "--env", "prod", "--out", "{o}/plan-prod.json"],
     ),
 }
-_CORPUS_COMMANDS = ("bundle", "odcs", "odps", "odps41", "validate", "plan")
+# No ``odps41``: since #1297 the ODPS v4.1 export writes the official schema's shapes (see the
+# module docstring), and tests/test_odps_spec_export.py checks it on this corpus instead.
+_CORPUS_COMMANDS = ("bundle", "odcs", "odps", "validate", "plan")
 _CUSTOM_COMMANDS = ("bundle", "odcs", "validate", "validate-text")
 _OVERLAY_COMMANDS = (
     "bundle-prod",
@@ -1117,7 +1118,7 @@ _OUTPUT_OF = {name: spec[0] for name, spec in _COMMANDS.items()}
 def test_m01_a_contract_without_refs_exports_as_v0_24_0_did(
     differential: Differential, command: str
 ) -> None:
-    """bundle, ODCS, Bitol ODPS, ODPS v4.1, validate --format json and plan, byte for byte."""
+    """bundle, ODCS, Bitol ODPS, validate --format json and plan, byte for byte."""
     found: List[str] = []
     succeeded = 0
     for index, name in enumerate(differential.corpus):
