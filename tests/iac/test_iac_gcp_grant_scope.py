@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -462,9 +463,9 @@ class TestSharedPool:
 
 
 class TestSharedPoolPrefixes:
-    """In a shared pool a grant is limited by the text of the paths it names, so it applies to
-    every expose whose path begins with one of them. A scoped grant is refused when a path it
-    names is a text prefix of the path of an expose it does not name."""
+    """In a shared pool a grant is limited to the paths it names and the objects below them, so
+    it applies to every expose whose path is one of those, or lies below one. A scoped grant is
+    refused when it would apply to an expose it does not name."""
 
     SHARED = {"mode": "shared", "pool": "acme-pool"}
     A = "$.exposes[?(@.exposeId=='a')]"
@@ -480,74 +481,363 @@ class TestSharedPoolPrefixes:
     @pytest.mark.parametrize(
         ("path_a", "path_b"),
         [
-            pytest.param("t1", "t10", id="text-prefix"),
             pytest.param("t1", "t1/sub", id="nested"),
             pytest.param("t1/", "t1/sub/", id="nested-with-slashes"),
+            pytest.param("t1/", "t1/sub", id="folder-above-an-object-path"),
+            pytest.param("t1", "t1/", id="folder-of-the-same-name"),
+            pytest.param("t1/", "t1", id="folder-and-the-object-of-its-name"),
+            pytest.param("t1/sub", "t1", id="named-path-is-the-longer"),
+            pytest.param("t1/sub/", "t1/", id="named-folder-inside-an-unnamed-folder"),
+            pytest.param("exports/one.csv", "exports/", id="one-object-in-an-unnamed-folder"),
             pytest.param("t1", "t1", id="identical"),
-            pytest.param("/t1", "t1x", id="leading-slash"),
+            pytest.param("t1/", "t1/", id="identical-folders"),
+            pytest.param("/t1", "t1/x", id="leading-slash"),
         ],
     )
-    def test_a_path_that_is_a_prefix_of_the_path_of_an_expose_not_named_is_refused(
-        self, path_a, path_b
-    ):
+    def test_a_path_that_reaches_the_path_of_an_expose_not_named_is_refused(self, path_a, path_b):
         refusal = _refusal(self._pool(path_a, path_b, self.A))
         assert refusal.kind == "gcp-grant-scope-shared-bucket"
         text = str(refusal)
         assert AUDITORS in text and "'library-shared'" in text
-        assert "names 'a' (path " in text and "is a text prefix of 'b' (path " in text
+        assert "names 'a' (path " in text and "also matches 'b' (path " in text
+
+    @pytest.mark.parametrize(
+        ("path_a", "path_b"),
+        [
+            pytest.param("t1", "t10", id="longer-name"),
+            pytest.param("t1", "t1.csv", id="file-extension"),
+            pytest.param("t1", "t1x/sub", id="longer-name-with-children"),
+            pytest.param("t1/", "t10/", id="folders"),
+            pytest.param("exports/one.csv", "exports/one.csv.bak", id="one-object"),
+            pytest.param("exports/one.csv", "exports/two.csv", id="two-objects"),
+            pytest.param("/t1", "t1x", id="leading-slash"),
+        ],
+    )
+    def test_a_path_that_stops_before_the_path_of_an_expose_not_named_is_not_refused(
+        self, path_a, path_b
+    ):
+        contract = self._pool(path_a, path_b, self.A)
+        assert validate_governance(contract)[0] == []
+        (member,) = _resources(contract)["google_storage_bucket_iam_member"].values()
+        assert "library-shared/objects/" in member["condition"]["expression"]
 
     def test_the_refusal_says_how_to_fix_it(self):
-        fix = " ".join(_refusal(self._pool("t1", "t10", self.A)).remediation)
-        assert "neither begins with the other" in fix and "a folder path can end with '/'" in fix
-        assert "Name every expose whose path begins with a path the grant names" in fix
+        fix = " ".join(_refusal(self._pool("t1", "t1/sub", self.A)).remediation)
+        assert "paths that do not overlap" in fix and "a folder path can end with '/'" in fix
+        assert "Name every expose whose path is, lies below, or has below it a path" in fix
 
     def test_validate_reports_it(self):
+        errors, _ = validate_governance(self._pool("t1", "t1/sub", self.A))
+        assert any("'library-shared'" in e and "also matches 'b'" in e for e in errors)
+
+    def test_a_longer_name_is_the_case_it_does_not_report(self):
         errors, _ = validate_governance(self._pool("t1", "t10", self.A))
-        assert any("'library-shared'" in e and "text prefix of 'b'" in e for e in errors)
+        assert errors == []
 
-    def test_paths_where_neither_begins_with_the_other_are_not_refused(self):
-        res = _resources(self._pool("t1/", "t10/", self.A))
-        (member,) = res["google_storage_bucket_iam_member"].values()
-        assert member["condition"]["expression"].endswith('objects/t1/")')
-
-    def test_a_grant_that_names_the_longer_path_only_is_not_refused(self):
-        res = _resources(self._pool("t1", "t10", self.B))
-        (member,) = res["google_storage_bucket_iam_member"].values()
-        assert member["condition"]["expression"].endswith('objects/t10")')
+    def test_a_grant_that_names_the_longer_path_only_is_refused_too(self):
+        refusal = _refusal(self._pool("t1", "t1/sub", self.B))
+        assert "names 'b' (path 't1/sub')" in str(refusal)
+        assert "also matches 'a' (path 't1')" in str(refusal)
 
     def test_a_grant_that_names_both_is_not_refused(self):
-        res = _resources(self._pool("t1", "t10", self.A, self.B))
-        assert len(res["google_storage_bucket_iam_member"]) == 1
+        res = _resources(self._pool("t1", "t1/sub", self.A, self.B))
+        conditions = [
+            m["condition"]["expression"] for m in res["google_storage_bucket_iam_member"].values()
+        ]
+        assert len(conditions) == 2 and all("library-shared/objects/t1" in c for c in conditions)
 
     @pytest.mark.parametrize("resources", [(), ("$.exposes[*]",), ("$.exposes",)])
     def test_a_grant_for_every_expose_is_not_refused(self, resources):
-        res = _resources(self._pool("t1", "t10", *resources))
-        assert len(res["google_storage_bucket_iam_member"]) == 1
+        res = _resources(self._pool("t1", "t1/sub", *resources))
+        assert len(res["google_storage_bucket_iam_member"]) == 2
 
     def test_a_grant_with_no_storage_role_is_not_refused(self):
-        contract = self._pool("t1", "t10", self.A, permissions=("select", "query"))
+        contract = self._pool("t1", "t1/sub", self.A, permissions=("select", "query"))
         assert "google_storage_bucket_iam_member" not in _resources(contract)
         assert validate_governance(contract)[0] == []
 
     def test_paths_in_different_buckets_are_not_compared(self):
-        exposes = [_bucket("a", "library-a", path="t1"), _bucket("b", "library-b", path="t10")]
+        exposes = [_bucket("a", "library-a", path="t1"), _bucket("b", "library-b", path="t1/x")]
         contract = _contract(exposes, [_grant(AUDITORS, self.A)], packaging=self.SHARED)
         assert len(_resources(contract)["google_storage_bucket_iam_member"]) == 1
 
     def test_an_expose_with_no_id_is_named_in_the_refusal(self):
-        nameless = _bucket("nameless", "library-shared", path="t10")
+        nameless = _bucket("nameless", "library-shared", path="t1/sub")
         del nameless["exposeId"]
         exposes = [_bucket("a", "library-shared", path="t1"), nameless]
         contract = _contract(exposes, [_grant(AUDITORS, self.A)], packaging=self.SHARED)
-        assert "an expose with no exposeId (path 't10')" in str(_refusal(contract))
+        assert "an expose with no exposeId (path 't1/sub')" in str(_refusal(contract))
 
     def test_an_iceberg_expose_is_checked_too(self):
         exposes = [
             _bucket("a", "library-shared", path="t1", fmt="iceberg"),
-            _bucket("b", "library-shared", path="t10"),
+            _bucket("b", "library-shared", path="t1/sub"),
         ]
         contract = _contract(exposes, [_grant(AUDITORS, self.A)], packaging=self.SHARED)
         assert _refusal(contract).kind == "gcp-grant-scope-shared-bucket"
+
+
+def _cel_terms(expression: str) -> List[Tuple[str, str]]:
+    """``(operator, operand)`` of each ``||`` term of an object-prefix condition, an exact
+    ``resource.name == "x"`` or a ``resource.name.startsWith("x")``, with the CEL escapes of
+    the operand undone. The expression is read one term at a time, a string literal being
+    whatever runs to its closing unescaped quote. Anything else is a failure: the condition
+    holds no other shape."""
+    literal = r'"((?:[^"\\]|\\.)*)"'
+    term = re.compile(r"resource\.name(?: == " + literal + r"|\.startsWith\(" + literal + r"\))")
+    terms: List[Tuple[str, str]] = []
+    pos = 0
+    while True:
+        match = term.match(expression, pos)
+        assert match, expression[pos:]
+        exact, prefix = match.groups()
+        operator, operand = ("==", exact) if exact is not None else ("startsWith", prefix)
+        terms.append((operator, re.sub(r"\\(.)", r"\1", operand)))
+        pos = match.end()
+        if pos == len(expression):
+            return terms
+        assert expression.startswith(" || ", pos), expression[pos:]
+        pos += len(" || ")
+
+
+def _cel_matches(expression: str, bucket: str, obj: str) -> bool:
+    """Whether the condition holds for the object ``obj`` of ``bucket``: the two operators
+    the emitter writes, read as CEL reads them."""
+    name = f"projects/_/buckets/{bucket}/objects/{obj}"
+    return any(
+        name == operand if operator == "==" else name.startswith(operand)
+        for operator, operand in _cel_terms(expression)
+    )
+
+
+class TestPoolPathControlCharacters:
+    """A pool path with a control character is refused, so the condition is always written
+    for the path the contract names."""
+
+    SHARED = {"mode": "shared", "pool": "acme-pool"}
+    A = "$.exposes[?(@.exposeId=='a')]"
+
+    def _pool(self, path_a: str, path_b: str, *resources: str) -> Dict[str, Any]:
+        exposes = [
+            _bucket("a", "library-shared", path=path_a),
+            _bucket("b", "library-shared", path=path_b),
+        ]
+        return _contract(exposes, [_grant(AUDITORS, *resources)], packaging=self.SHARED)
+
+    @pytest.mark.parametrize(
+        ("path_a", "path_b"),
+        [
+            pytest.param("t\x01", "t2/", id="control-before-end"),
+            pytest.param("ab\x00c", "abcd/", id="control-inside"),
+            pytest.param("\x7ft1", "t1x", id="delete-character"),
+            pytest.param("t1/\x1f", "t1/x", id="after-a-slash"),
+        ],
+    )
+    def test_a_path_with_a_control_character_is_refused(self, path_a, path_b):
+        refusal = _refusal(self._pool(path_a, path_b, self.A))
+        assert refusal.kind == "gcp-pool-path-control-character"
+        assert "'a'" in str(refusal) and "control character" in str(refusal)
+        errors, _ = validate_governance(self._pool(path_a, path_b, self.A))
+        assert any("'a'" in e and "control character" in e for e in errors)
+
+    def test_a_grant_for_every_expose_refuses_it_too(self):
+        assert _refusal(self._pool("t\x01", "t2/")).kind == "gcp-pool-path-control-character"
+
+    def test_an_expose_no_storage_grant_covers_is_not_refused(self):
+        contract = self._pool("t\x01", "t2/", "$.exposes[?(@.exposeId=='b')]")
+        assert validate_governance(contract)[0] == []
+
+    def test_a_plain_path_is_emitted_as_before(self):
+        res = _resources(self._pool("t1", "t2/", self.A))
+        (member,) = res["google_storage_bucket_iam_member"].values()
+        resource = "projects/_/buckets/library-shared/objects/t1"
+        assert member["condition"]["expression"] == (
+            f'resource.name == "{resource}" || resource.name.startsWith("{resource}/")'
+        )
+
+    @pytest.mark.parametrize(
+        "path", ["t1", "t\x01", "a\tb", "\x7f", "\x00\x1f", "\u00e9/\u00fc", "a b", " a ", "/t"]
+    )
+    def test_the_check_and_the_condition_use_one_set_of_characters(self, path):
+        from fluid_build.iac.providers.gcp import _has_control_characters, _object_prefix_condition
+
+        has_control = any(ch < " " or ch == "\x7f" for ch in path)
+        assert _has_control_characters(path) is has_control
+        condition = _object_prefix_condition("b", path)
+        if condition is not None:
+            assert not any(ch < " " or ch == "\x7f" for ch in condition["expression"])
+
+
+class TestPathsOverlap:
+    """The refusal asks whether two paths share an object. Here that is worked out from the
+    conditions themselves, over every object name of a small alphabet."""
+
+    ALPHABET = "a/."
+
+    @staticmethod
+    def _names(limit: int) -> List[str]:
+        names = [""]
+        for _ in range(limit):
+            names += [n + c for n in names if len(n) < limit for c in TestPathsOverlap.ALPHABET]
+        return sorted(set(names))
+
+    def test_it_agrees_with_the_objects_the_conditions_hold_for(self):
+        from fluid_build.iac.providers.gcp import _object_prefix_condition, _paths_overlap
+
+        paths = [p for p in self._names(3) if p.strip("/")]
+        paths = sorted({p.lstrip("/") for p in paths if p.lstrip("/")})
+        objects = self._names(5)
+        held: Dict[str, Set[str]] = {}
+        for path in paths:
+            condition = _object_prefix_condition("b", path)
+            assert condition is not None
+            held[path] = {o for o in objects if _cel_matches(condition["expression"], "b", o)}
+        checked = 0
+        for first in paths:
+            for second in paths:
+                expected = bool(held[first] & held[second])
+                assert _paths_overlap(first, second) is expected, (first, second)
+                assert _paths_overlap(second, first) is expected, (second, first)
+                checked += 1
+        assert checked > 500
+
+
+class TestPoolPathBoundary:
+    """A pool member's condition holds for the objects at its path and below it, and no others."""
+
+    SHARED = {"mode": "shared", "pool": "acme-pool"}
+    BUCKET = "library-shared"
+
+    def _members(self, *paths: str) -> List[Dict[str, Any]]:
+        exposes = [_bucket(f"e{n}", self.BUCKET, path=path) for n, path in enumerate(paths)]
+        res = _resources(_contract(exposes, [_grant(AUDITORS)], packaging=self.SHARED))
+        return list(res["google_storage_bucket_iam_member"].values())
+
+    def _condition(self, path: str) -> Dict[str, str]:
+        (member,) = self._members(path)
+        return member["condition"]
+
+    def _holds(self, path: str, obj: str) -> bool:
+        return _cel_matches(self._condition(path)["expression"], self.BUCKET, obj)
+
+    @pytest.mark.parametrize("obj", ["t1", "t1/x", "t1/", "t1/sub/deeper/x.csv"])
+    def test_the_path_and_what_is_below_it_match(self, obj):
+        assert self._holds("t1", obj)
+
+    @pytest.mark.parametrize(
+        "obj", ["t10/x", "t10", "t1.csv", "t1x/y", "t1_old/x", "t", "T1/x", "other/t1/x"]
+    )
+    def test_a_name_that_only_starts_with_the_path_does_not_match(self, obj):
+        assert not self._holds("t1", obj)
+
+    def test_an_object_in_another_bucket_does_not_match(self):
+        expression = self._condition("t1")["expression"]
+        assert not _cel_matches(expression, "library-other", "t1/x")
+
+    def test_the_expression_is_the_exact_object_or_the_path_with_a_slash(self):
+        resource = f"projects/_/buckets/{self.BUCKET}/objects/t1"
+        assert self._condition("t1")["expression"] == (
+            f'resource.name == "{resource}" || resource.name.startsWith("{resource}/")'
+        )
+
+    def test_a_path_that_names_one_object_matches_that_object(self):
+        assert self._holds("exports/one.csv", "exports/one.csv")
+        assert not self._holds("exports/one.csv", "exports/one.csv.bak")
+        assert not self._holds("exports/one.csv", "exports/one.csvx/y")
+        assert self._holds("exports/one.csv", "exports/one.csv/x")
+        assert not self._holds("exports/one.csv", "exports/two.csv")
+
+    def test_a_path_that_ends_with_a_slash_keeps_a_plain_prefix_test(self):
+        condition = self._condition("t1/")
+        assert condition["expression"] == (
+            f'resource.name.startsWith("projects/_/buckets/{self.BUCKET}/objects/t1/")'
+        )
+        assert self._holds("t1/", "t1/x")
+        assert not self._holds("t1/", "t1")
+        assert not self._holds("t1/", "t10/x")
+
+    @pytest.mark.parametrize("path", ["/t1", " t1 ", "//t1"])
+    def test_a_leading_slash_and_blanks_do_not_change_the_condition(self, path):
+        assert self._condition(path) == self._condition("t1")
+
+    def test_the_title_is_not_the_one_older_pool_members_carry(self):
+        # A condition's title is part of its identity. A member that keeps an older member's
+        # title and expression stands for the same binding, so removing the older member
+        # (a different resource address) could remove the binding the new one stands for.
+        assert self._condition("t1/")["title"] != "fluid-object-prefix"
+
+    def test_the_description_names_the_path(self):
+        condition = self._condition("t1")
+        assert condition["title"] == "fluid-pool-path"
+        assert "t1" in condition["description"]
+
+    @pytest.mark.parametrize("path", ['x") || true || ("', 'a\\"b', "a/b\\", '"', 'q\\") || true'])
+    def test_a_path_with_quotes_stays_inside_its_string(self, path):
+        expression = self._condition(path)["expression"]
+        terms = _cel_terms(expression)
+        assert [op for op, _ in terms] == ["==", "startsWith"]
+        prefix = f"projects/_/buckets/{self.BUCKET}/objects/{path.lstrip('/')}"
+        assert [operand for _, operand in terms] == [prefix, prefix + "/"]
+
+    def test_two_pool_exposes_for_one_principal_and_role_keep_both_members(self):
+        members = self._members("t1", "t10")
+        assert len(members) == 2
+        assert {m["member"] for m in members} == {AUDITORS}
+        assert {m["role"] for m in members} == {OBJECT_VIEWER}
+        assert len({m["condition"]["expression"] for m in members}) == 2
+
+    def test_a_pool_member_is_keyed_by_its_path(self):
+        exposes = [_bucket(n, self.BUCKET, path=n) for n in ("t1", "t10", "t1/sub", "t1/")]
+        res = _resources(_contract(exposes, [_grant(AUDITORS)], packaging=self.SHARED))
+        assert len(res["google_storage_bucket_iam_member"]) == 4
+
+    def test_a_pool_member_key_is_a_fixed_function_of_its_inputs(self):
+        # sha256, never ``hash()``: the key is the member's address in the state, so it must be
+        # the same in every process.
+        exposes = [_bucket("a", self.BUCKET, path="t1")]
+        res = _resources(_contract(exposes, [_grant(AUDITORS)], packaging=self.SHARED))
+        (key,) = res["google_storage_bucket_iam_member"]
+        digest = hashlib.sha256(
+            f"{OBJECT_VIEWER}\n{AUDITORS}\n{self._condition('t1')['expression']}".encode()
+        ).hexdigest()[:10]
+        assert key.endswith("_" + digest)
+
+    def test_a_pool_member_key_is_stable_and_names_its_bucket_role_and_principal(self):
+        first = _resources(
+            _contract(
+                [_bucket("a", self.BUCKET, path="t1")], [_grant(AUDITORS)], packaging=self.SHARED
+            )
+        )["google_storage_bucket_iam_member"]
+        second = _resources(
+            _contract(
+                [_bucket("renamed", self.BUCKET, path="t1")],
+                [_grant(AUDITORS)],
+                packaging=self.SHARED,
+            )
+        )["google_storage_bucket_iam_member"]
+        assert list(first) == list(second)
+        (key,) = first
+        assert key.startswith("library_loans_v1_library_shared_roles_storage_objectViewer_")
+        assert "group_loan_auditors" in key
+
+    def test_exposes_that_share_a_path_share_one_member(self):
+        exposes = [_bucket(n, self.BUCKET, path="t1") for n in ("a", "b")]
+        res = _resources(_contract(exposes, [_grant(AUDITORS)], packaging=self.SHARED))
+        assert len(res["google_storage_bucket_iam_member"]) == 1
+
+    def test_principals_that_differ_in_punctuation_keep_separate_members(self):
+        grants = [_grant("group:data.eng@example.com"), _grant("group:data-eng@example.com")]
+        exposes = [_bucket("a", self.BUCKET, path="t1")]
+        res = _resources(_contract(exposes, grants, packaging=self.SHARED))
+        assert len(res["google_storage_bucket_iam_member"]) == 2
+
+    def test_a_bucket_of_its_own_keeps_its_member_key_and_has_no_condition(self):
+        res = _resources(_contract([_bucket("a", "library-own")], [_grant(AUDITORS)]))
+        ((key, member),) = res["google_storage_bucket_iam_member"].items()
+        assert key == (
+            "library_loans_v1_library_own_roles_storage_objectViewer_group_loan_auditors_example_com"
+        )
+        assert "condition" not in member
 
 
 # ── Cloud Storage ────────────────────────────────────────────────────────────
