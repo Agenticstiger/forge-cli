@@ -366,8 +366,12 @@ def safe_url(text: str) -> Optional[str]:
     pattern = _BIGQUERY_AUTHORITY if scheme == "bigquery" else _AUTHORITY
     if not pattern.fullmatch(authority):
         return None
+    # An encoded ``?`` or ``#`` in the path (``x%3Fpassword=``, ``x%23token``) is a
+    # query or fragment in disguise, so the URL fails closed.
+    if any(mark in unquote(path) for mark in "?#"):
+        return None
     result = f"{scheme}://{authority}{slash}{path}"
-    # The path is read as written and as decoded: ``x%3Fpassword=...`` is a query.
+    # The path is read as written and as decoded: a token the redactor knows fails.
     decoded = unquote(result)
     if not is_uri(result) or _redacted(result) != result or _redacted(decoded) != decoded:
         return None
@@ -376,10 +380,30 @@ def safe_url(text: str) -> Optional[str]:
 
 _DROP = object()
 
+#: ``scheme:userinfo@host`` written without ``//`` (``redis:password@host``,
+#: ``mailto:user:password@host``): a credential with no authority to cut it from. It
+#: never starts right after a ``/``, so the userinfo of a ``scheme://`` URL is left
+#: to :func:`safe_url`, which cuts it.
+_OPAQUE_USERINFO = re.compile(
+    r"(?<![A-Za-z0-9+.\-/])([A-Za-z][A-Za-z0-9+.\-]*):(?!//)([^\s@/]+)@\S"
+)
+
+
+def _holds_opaque_userinfo(text: str) -> bool:
+    """Whether ``text`` holds a ``scheme:userinfo@host`` credential. A plain
+    ``mailto:name@host`` address is not one; ``mailto:name:password@host`` is."""
+    for found in _OPAQUE_USERINFO.finditer(text):
+        if found.group(1).lower() != "mailto" or ":" in found.group(2):
+            return True
+    return False
+
 
 def _scrub_text(text: str) -> Any:
     """A string that is a URL, as :func:`safe_url` (or ``_DROP``); a URL inside
-    longer text is replaced by its safe form, or removed."""
+    longer text is replaced by its safe form, or removed. A string that holds a
+    ``scheme:userinfo@host`` credential is dropped whole."""
+    if _holds_opaque_userinfo(text):
+        return _DROP
     if "://" not in text:
         return text
     if _URL_START.fullmatch(text.strip()):

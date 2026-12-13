@@ -689,6 +689,37 @@ def test_secret_named_keys_leave_x_fluid_but_references_and_ordinary_keys_stay()
     assert props["author"] == "data-team"
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"redis:{_SECRET}@host",
+        f"mailto:user:{_SECRET}@host",
+        f"https://h/x%23{_SECRET}",
+        f"https://h/x%3F{_SECRET}",
+        f"see redis:{_SECRET}@host for the cache",
+    ],
+)
+def test_opaque_userinfo_and_encoded_markers_do_not_reach_the_document(value: str) -> None:
+    """A ``scheme:secret@host`` credential without ``//``, and an encoded ``?`` or
+    ``#`` in a path, leave neither free text nor the FLUID parts."""
+    contract = _fixture_contract()
+    contract["description"] = value
+    contract["customProps"] = {"note": value}
+    document = _export(contract)["artifacts"]
+    assert _SECRET not in json.dumps(document)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["mailto:support@example.com", "Contact: team@example.com", "https://h/docs/x%2Fy"],
+)
+def test_plain_addresses_and_encoded_slashes_stay(value: str) -> None:
+    contract = _fixture_contract()
+    contract["customProps"] = {"note": value}
+    document = _export(contract)["artifacts"]
+    assert document["product"]["x-fluid"]["customFields"]["customProps"]["note"] == value
+
+
 def test_an_expose_description_object_still_validates_and_the_cli_exits_0(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
