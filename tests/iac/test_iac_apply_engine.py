@@ -73,24 +73,52 @@ class TestReconcileWithState:
         monkeypatch.setattr(engine.runner, "tofu_state_resources", lambda *a, **k: [{"x": 1}])
         path = tmp_path / "main.tf.json"
         path.write_text("{}", encoding="utf-8")
-        reports = [{"dataset": "sales", "revoked": ["READER group:gone@x.com"], "blocked": False}]
+        reports = [
+            {"dataset": "sales", "revoked": ["READER group:gone@example.com"], "blocked": False}
+        ]
         got = engine._reconcile_with_state(
             self._Plugin(reports), path, str(tmp_path), {}, logging.getLogger("test")
         )
         assert got == reports
         assert json.loads(path.read_text(encoding="utf-8")) == {"patched": True}
 
+    def test_the_notice_names_the_whole_dataset_and_the_entry_the_list_keeps(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        monkeypatch.setattr(engine.runner, "tofu_state_resources", lambda *a, **k: [{"x": 1}])
+        path = tmp_path / "main.tf.json"
+        path.write_text("{}", encoding="utf-8")
+        reports = [
+            {
+                "dataset": "sales",
+                "revoked": ["READER group:gone@example.com"],
+                "blocked": False,
+                "kept": ["OWNER user:owner@example.com"],
+            }
+        ]
+        engine._reconcile_with_state(
+            self._Plugin(reports), path, str(tmp_path), {}, logging.getLogger("test")
+        )
+        text = " ".join(capsys.readouterr().out.split())
+        assert (
+            "no grant of the contract gives on the whole dataset: READER group:gone@example.com"
+            in text
+        )
+        assert "it keeps OWNER user:owner@example.com, because a dataset needs an owner" in text
+
     def test_a_list_that_cannot_be_narrowed_refuses_the_apply(self, monkeypatch, tmp_path):
         monkeypatch.setattr(engine.runner, "tofu_state_resources", lambda *a, **k: [{"x": 1}])
         path = tmp_path / "main.tf.json"
         path.write_text("{}", encoding="utf-8")
-        reports = [{"dataset": "sales", "revoked": ["READER group:gone@x.com"], "blocked": True}]
+        reports = [
+            {"dataset": "sales", "revoked": ["READER group:gone@example.com"], "blocked": True}
+        ]
         with pytest.raises(CLIError) as refused:
             engine._reconcile_with_state(
                 self._Plugin(reports), path, str(tmp_path), {}, logging.getLogger("test")
             )
         assert refused.value.event == "opentofu_dataset_access_unreconciled"
-        assert "group:gone@x.com" in refused.value.context["error"]
+        assert "group:gone@example.com" in refused.value.context["error"]
         assert path.read_text(encoding="utf-8") == "{}"
 
     def test_no_state_is_a_no_op(self, monkeypatch, tmp_path):

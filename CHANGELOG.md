@@ -123,6 +123,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   access policy and a column restriction count only the grants that cover their expose, and a
   principal that one expose's `binding.principals` does not map stops only the grants that cover
   that expose.
+- The second `fluid apply` of a contract with no grants no longer revokes the creating identity's
+  OWNER entry on a BigQuery dataset forge created. The apply read any dataset with no dataset IAM
+  member resource as one that forge-cli 0.16.6 or earlier wrote with an authoritative access list,
+  and revoked each user, group and domain entry on it that no grant named, which included the
+  entry BigQuery gives the creator. A dataset whose access list holds a special group (the project
+  owners, writers and readers that BigQuery puts on every dataset it creates) is now left alone,
+  since the old emitter never wrote one: it is a dataset created with BigQuery's default list, or
+  one adopted with entries granted by hand. That also keeps a dataset that holds table members
+  only, which is what a grant scoped to some exposes of a shared dataset writes, out of that
+  revocation on every apply. The revocation never removes an OWNER entry, since nothing in the
+  state says which one belongs to the identity that applies and BigQuery refuses a dataset access
+  list with no owner. It revokes the reader and writer entries that no grant of the contract makes
+  on the whole dataset, and the notice names the stale OWNER entries it kept so that you can remove
+  them by hand. So the apply no longer stops with `opentofu_dataset_access_unreconciled` when every
+  entry of an old list is a grant the contract no longer makes. Nothing is added to the list.
 
 ### Upgrade notes
 
@@ -170,6 +185,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`column-restriction-no-readers`), and a table's all-rows policy that loses its last grantee
   because of a scope is removed.** The data-loss gate counts that removal: read the plan before
   passing `--allow-data-loss`, which also allows a table replacement in the same plan.
+- **A dataset that forge-cli 0.16.6 or earlier wrote, and whose every grant is gone, no longer
+  stops the apply.** It used to refuse with `opentofu_dataset_access_unreconciled` and ask you to
+  revoke the entries by hand. The apply now revokes the reader and writer entries and keeps every
+  OWNER entry, since BigQuery needs an owner on the dataset. The notice names the owner entries it
+  kept: remove one by hand if it should go.
+- **A dataset adopted from outside forge-cli, whose access list holds no special group, is read
+  as an old list.** Its user, group and domain entries that no grant of the contract names are
+  revoked by the second apply, the owner entries aside. Add them to `accessPolicy` first.
 
 ## [0.49.0] — 2026-12-12
 

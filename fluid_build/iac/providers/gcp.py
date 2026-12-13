@@ -1758,6 +1758,23 @@ def _module_access_entry(entry: Mapping[str, Any]) -> Dict[str, Any]:
     return {k: escaped(v) for k, v in entry.items() if v not in (None, "", [], {})}
 
 
+def _is_owner_entry(entry: Mapping[str, Any]) -> bool:
+    """Whether an ``access`` entry gives the dataset's OWNER role (BigQuery's own name for it
+    or the IAM role)."""
+    role = str(entry.get("role") or "")
+    return _LEGACY_DATASET_ROLES.get(role, role) == "OWNER"
+
+
+def _access_label(entry: Mapping[str, Any]) -> str:
+    """``READER group:readers@example.com``: the role and the principal of a state ``access`` entry."""
+    principal = _access_principal(entry)
+    if principal is None:
+        return str(entry.get("role") or "")
+    role, field, identity = principal
+    prefix = {"user_by_email": "user", "group_by_email": "group", "domain": "domain"}
+    return f"{role} {prefix[field]}:{identity}"
+
+
 def reconcile_legacy_dataset_access(
     module: Dict[str, Any], state: Sequence[Mapping[str, Any]]
 ) -> List[Dict[str, Any]]:
@@ -1765,28 +1782,51 @@ def reconcile_legacy_dataset_access(
 
     forge-cli 0.16.6 and earlier wrote a dataset's grants as its ``access`` list, which is
     authoritative: the provider replaced the dataset's whole ACL with it. Grants are
-    ``google_bigquery_dataset_iam_member`` resources now, and the module no longer
-    sets ``access``, which the provider keeps as Computed: an entry the old list held
-    and no member resource covers (a principal removed in the same change, or a
-    logical principal ``binding.principals`` now maps to another identity) would stay
-    on the dataset, unmanaged, and no later plan would show it (measured with
-    provider 6.50.0; terraform-provider-google issue 8165: removing every ``access``
-    block plans nothing).
+    ``google_bigquery_dataset_iam_member`` resources now (or, for a grant that names some
+    of the exposes sharing a dataset, ``google_bigquery_table_iam_member`` ones), and the
+    module no longer sets ``access``, which the provider keeps as Computed: an entry the
+    old list held and no dataset member covers (a principal removed in the same change, a
+    logical principal ``binding.principals`` now maps to another identity, or a grant that
+    now names only some of the exposes) would stay on the dataset, unmanaged, and no later
+    plan would show it (measured with provider 6.50.0; terraform-provider-google issue
+    8165: removing every ``access`` block plans nothing).
 
-    For a dataset in ``state`` with a non-empty ``access`` and no member resource yet
-    (the module the old emitter applied), this sets the module's ``access`` for this
-    one apply to the state's entries less those stale ones, so the provider revokes
-    them; the member resources, which depend on the dataset, are created after it.
-    The next run finds the member resources in state and leaves ``access`` unset
-    again. Only entries of the old emitter's shape (a role and one user, group or
-    domain) can be stale; special groups, views and routines are kept as they are.
-    For that one apply the list is authoritative, as it was on every apply before:
-    it is what state recorded at the last apply, so an entry added by hand since
-    then is removed, as the old module removed it.
+    A dataset is one the old emitter applied when its state holds a non-empty ``access``
+    that is that list and nothing else, and no dataset member yet names it:
+    - A dataset this emitter creates reports BigQuery's default list, which holds the
+      project special groups. The old emitter never wrote one, so an entry list with any
+      special group is not the old list: that is a new dataset, or an adopted one whose
+      other entries were granted by hand. Its list is left alone, the applying identity's
+      OWNER entry included. This also covers a dataset that holds table members only (a
+      grant scoped to some exposes of a shared dataset).
+    - A dataset member means this emitter already applied the dataset. A table member does
+      not: 0.16.6 wrote table members too, beside the old list.
 
-    Returns one record per dataset patched, with the entries revoked. A dataset whose
-    every entry is stale cannot be reconciled this way (an empty ``access`` plans
-    nothing), and is returned with ``"blocked": True`` for the caller to refuse.
+    For such a dataset this sets the module's ``access`` for this one apply to the state's
+    entries less those stale ones, so the provider revokes them; the member resources,
+    which depend on the dataset, are created after it. The next run finds the member
+    resources in state and leaves ``access`` unset again. Only entries of the old emitter's
+    shape (a role and one user, group or domain) can be stale; special groups, views and
+    routines are kept as they are. For that one apply the list is authoritative, as it was
+    on every apply before: it is what state recorded at the last apply, so an entry added by
+    hand since then is removed, as the old module removed it.
+
+    An OWNER entry is never revoked, whatever the contract grants: state does not say which
+    entry is the identity that applies, BigQuery refuses a dataset access list with no owner,
+    and the old emitter's list always had one. Only the entries below owner (readers, writers)
+    that no dataset member covers are revoked, and the report names the stale OWNER entries
+    it left under ``kept`` so that the owner can remove them by hand. Nothing is ever added to
+    the list. A list that would have no OWNER entry, which BigQuery cannot hold, is returned
+    with ``"blocked": True`` for the caller to refuse.
+
+    The revocation is once only for a dataset that gets a dataset member. A dataset with
+    none (a contract with no grants, or only grants scoped to some exposes) keeps the list
+    the old emitter wrote, so an entry someone adds by hand to it is revoked by the next
+    apply too, as the old module revoked it on every apply. A dataset adopted from outside
+    forge-cli whose list holds no special group cannot be told from an old list by its
+    state and is read as one.
+
+    Returns one record per dataset patched, with the entries revoked.
     """
     resources = module.get("resource") or {}
     datasets = resources.get("google_bigquery_dataset") or {}
@@ -1796,7 +1836,7 @@ def reconcile_legacy_dataset_access(
         for r in state
         if r.get("type") == "google_bigquery_dataset" and r.get("mode", "managed") == "managed"
     }
-    # A dataset any member resource already names has been applied by this emitter.
+    # A dataset any dataset member already names has been applied by this emitter.
     migrated = {
         (r.get("values") or {}).get("dataset_id")
         for r in state
@@ -1810,6 +1850,8 @@ def reconcile_legacy_dataset_access(
         access = [e for e in values.get("access") or [] if isinstance(e, Mapping)]
         dataset_id = values.get("dataset_id")
         if not access or dataset_id in migrated:
+            continue
+        if any(entry.get("special_group") for entry in access):
             continue
         ref = tofu_ref(f"google_bigquery_dataset.{name}.dataset_id")
         desired: set[Tuple[str, str, str]] = set()
@@ -1828,16 +1870,22 @@ def reconcile_legacy_dataset_access(
                 stale.append(entry)
         if not stale:
             continue
-        kept = [_module_access_entry(e) for e in access if e not in stale]
-        prefix = {"user_by_email": "user", "group_by_email": "group", "domain": "domain"}
-        revoked = [
-            f"{p[0]} {prefix[p[1]]}:{p[2]}"
-            for p in (_access_principal(e) for e in stale)
-            if p is not None
-        ]
-        report = {"dataset": dataset_id or name, "revoked": revoked, "blocked": not kept}
-        if kept:
-            body["access"] = kept
+        # An OWNER entry is never revoked here: state does not say which one is the identity that
+        # applies, and BigQuery refuses a list with no owner. The notice names the ones kept.
+        spared = [e for e in stale if _is_owner_entry(e)]
+        doomed = [e for e in stale if e not in spared]
+        if not doomed:
+            continue
+        remaining = [e for e in access if e not in doomed]
+        report: Dict[str, Any] = {
+            "dataset": dataset_id or name,
+            "revoked": [_access_label(e) for e in doomed],
+            "blocked": not any(_is_owner_entry(e) for e in remaining),
+        }
+        if spared:
+            report["kept"] = [_access_label(e) for e in spared]
+        if not report["blocked"]:
+            body["access"] = [_module_access_entry(e) for e in remaining]
         reports.append(report)
     return reports
 
