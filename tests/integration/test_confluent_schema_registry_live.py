@@ -148,6 +148,10 @@ class _Stack:
             "HOME": os.environ.get("HOME", str(root)),
             "TF_IN_AUTOMATION": "1",
             "TF_PLUGIN_CACHE_DIR": str(plugin_cache),
+            # forge gives each `tofu` it runs a data directory of its own unless this is set, so
+            # the `tofu init` and `apply` below and forge's `tofu_plan` must name one directory:
+            # the providers `init` installs are looked for there.
+            "TF_DATA_DIR": str(root / "tf-data"),
             # In CI the `tofu` on PATH is setup-opentofu's wrapper, which runs
             # $TOFU_CLI_PATH/tofu-bin: pass what it needs, as forge's own tofu env does.
             **{name: os.environ[name] for name in TOFU_WRAPPER_ENV_NAMES if name in os.environ},
