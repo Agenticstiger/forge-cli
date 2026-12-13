@@ -815,7 +815,7 @@ _TOKEN_AKIA = "AKIA" + (_SECRET * 3)[:16]
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        (f"https://api.example.com?user=me@corp.com&api_key={_SECRET}", None),
+        (f"https://api.example.com?user=me@example.com&api_key={_SECRET}", None),
         (f"https://h#t=a@b/{_SECRET}", None),
         (f"https://h/v1/{_TOKEN_GHP}/x", None),
         (f"https://h/{_TOKEN_AKIA}/x", None),
@@ -964,7 +964,7 @@ def _planted_contract() -> Dict[str, Any]:
         {
             "value_proposition": url,
             "tags": [url],
-            "owner": {"team": "t", "name": url, "description": url, "email": "a@b.c"},
+            "owner": {"team": "t", "name": url, "description": url, "email": "a@example.com"},
             "sla": {
                 "availability": {"target": 99.9},
                 "alerting": {"webhook": f"{url}?token={_SECRET}", "routing_key": _SECRET},
@@ -992,7 +992,7 @@ def _planted_contract() -> Dict[str, Any]:
     ]
     locations: List[Any] = [
         url,
-        f"https://api.example.com?user=me@corp.com&api_key={_SECRET}",
+        f"https://api.example.com?user=me@example.com&api_key={_SECRET}",
         f"https://h/v1/{_TOKEN_GHP}/x",
         f"https://h/{_TOKEN_AKIA}/x",
         f"https://hooks.slack.com/services/T0/B0/{_SECRET * 3}",
