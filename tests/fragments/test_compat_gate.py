@@ -906,7 +906,29 @@ def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
     for details in product.get("details", {}).values():
         details.pop("description", None)
     product.get("x-fluid", {}).pop("description", None)
-    return json.dumps(doc, indent=2, sort_keys=True)
+    return json.dumps(_without_the_placeholder_value(doc), indent=2, sort_keys=True)
+
+
+def _holds_the_placeholder_value(node: Any) -> bool:
+    return isinstance(node, str) and _PLACEHOLDER_VALUE in node
+
+
+def _without_the_placeholder_value(node: Any) -> Any:
+    """``node`` without the entries whose value holds what both sides set every
+    ``{{ env.X }}`` to. The export now leaves out a string the secret redactor would
+    change, and the variables this gate sets include credential-named ones, which the
+    process then holds as secrets."""
+    if isinstance(node, dict):
+        return {
+            k: _without_the_placeholder_value(v)
+            for k, v in node.items()
+            if not _holds_the_placeholder_value(v)
+        }
+    if isinstance(node, list):
+        return [
+            _without_the_placeholder_value(v) for v in node if not _holds_the_placeholder_value(v)
+        ]
+    return node
 
 
 def _masked(side: Any, normalise: Any, directory: str, filename: str) -> Optional[str]:
@@ -1028,6 +1050,9 @@ def _job_list(base: Path, corpus: Sequence[Path], custom: Dict[str, Path]) -> Li
 _PLACEHOLDER = re.compile(r"\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
 
+_PLACEHOLDER_VALUE = "compat-value"
+
+
 def _placeholder_values(root: Path) -> Dict[str, str]:
     """A value for every ``{{ env.NAME }}`` the corpus names, for both sides alike.
 
@@ -1040,7 +1065,7 @@ def _placeholder_values(root: Path) -> Dict[str, str]:
     for path in sorted(root.rglob("*")):
         if path.is_file() and path.suffix in {".yaml", ".yml", ".json", ".sql", ".md"}:
             names.update(_PLACEHOLDER.findall(path.read_text(encoding="utf-8", errors="replace")))
-    return {name: "compat-value" for name in names}
+    return {name: _PLACEHOLDER_VALUE for name in names}
 
 
 def _run_side(
