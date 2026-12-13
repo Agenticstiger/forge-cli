@@ -923,6 +923,8 @@ def _mask_assignment(match: "re.Match[str]") -> str:
     ``quote`` is ``''`` for an unquoted value; re-emitting it keeps the
     surrounding structure (JSON / repr) intact.
     """
+    if match.group("value").startswith(_REDACTED):
+        return match.group(0)  # a value the layer before already masked: keep what follows
     quote = match.group("quote") or ""
     return f"{match.group('key')}{match.group('sep')}{quote}{_REDACTED}{quote}"
 
