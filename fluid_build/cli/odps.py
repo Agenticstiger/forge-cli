@@ -653,7 +653,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     odps = subparsers.add_parser(
         "odps",
         aliases=["opds"],  # ``opds`` is a deprecated letter-swapped alias
-        help="Bitol ODPS v1.0.0 or Open Data Product Specification v4.1 — export, import, validate",
+        help="Bitol ODPS v1.0.0 or Open Data Product Specification v4.1: export, import, validate",
         description=(
             "Work with the ODPS family of standards. Two specifications, dispatched via --spec:\n"
             "  bitol-1.0.0  Bitol Open Data Product Standard v1.0.0 (default, bidirectional).\n"

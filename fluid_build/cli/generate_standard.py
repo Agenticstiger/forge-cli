@@ -15,7 +15,7 @@ Supported formats:
                 the short name for ``odps-bitol``
     odps-bitol  Bitol's Open Data Product Standard v1.0.0, same output as ``odps``
     odcs        Open Data Contract Standard v3.1 (Bitol.io) — per-port
-    odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation) — JSON
+    odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation), JSON
     opds        Deprecated alias of ``odps-v4.1``
 
 Usage:
@@ -74,10 +74,10 @@ def register_subcommand(subparsers: argparse._SubParsersAction):
             "(Linux Foundation).\n\n"
             "Supported formats:\n"
             "  odps        Short name for odps-bitol (same output)\n"
-            "  odps-bitol  Bitol's Open Data Product Standard v1.0.0 — bare product YAML\n"
+            "  odps-bitol  Bitol's Open Data Product Standard v1.0.0, bare product YAML\n"
             "  odcs        Open Data Contract Standard v3.1 (Bitol.io), or v3.2 with\n"
             "              --odcs-version 3.2.0; per-port\n"
-            "  odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation) — JSON\n"
+            "  odps-v4.1   Open Data Product Specification v4.1 (Linux Foundation), JSON\n"
             "  opds        Deprecated alias of odps-v4.1 (same output)\n"
         ),
         epilog="""Examples:
