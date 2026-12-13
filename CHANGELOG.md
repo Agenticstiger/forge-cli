@@ -60,10 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table members on those tables (an Iceberg expose counts as sharing every dataset of the
   contract, since its table is built into one of them). A Cloud Storage member reaches every
   object of its bucket, so a grant that names only some of the exposes sharing a bucket is refused
-  (`gcp-grant-scope-shared-bucket`), and so is a scoped grant that would be written as a member of
-  a BigQuery table that several exposes share: table names that fold to one table, such as
-  `loans-x` and `loans_x`, or one table that the grant does not name every expose of
-  (`gcp-grant-scope-shared-table`). A resource the emitter cannot read, such as
+  (`gcp-grant-scope-shared-bucket`). In a shared pool a grant is limited by the text of the paths
+  it names, so a scoped grant is refused the same way when a path it names is a text prefix of the
+  path of an expose it does not name, as `t1` is of `t10`. A scoped grant that would be written as
+  a member of a BigQuery table that several exposes share is refused too: table names that fold to
+  one table, such as `loans-x` and `loans_x`, or one table that the grant does not name every
+  expose of (`gcp-grant-scope-shared-table`). A resource the emitter cannot read, such as
   `$.exposes[?(@.kind=='table')]`, the schema's own example, and an `exposeId` that no expose has
   are also refused (`gcp-grant-scope-unmapped`). `fluid validate` reports each of them. A row
   access policy and a column restriction count only the grants that cover their expose, and a
@@ -91,10 +93,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while it runs.
 - **On a contract with a BigQuery, bucket or Iceberg expose on GCP, a grant whose `resources` the
   emitter cannot read, that names an `exposeId` the contract does not have, that names only some
-  of the exposes sharing a bucket, or that would be written on a table that several exposes
+  of the exposes sharing a bucket, that names a path in a shared pool that is a text prefix of the
+  path of an expose it does not name, or that would be written on a table that several exposes
   share, stops `fluid validate`, `fluid plan` and `fluid apply`.** Name each expose by id
-  (`$.exposes[?(@.exposeId=='<id>')]`), name every expose that shares the bucket or the table,
-  give each expose its own table, or drop `resources`.
+  (`$.exposes[?(@.exposeId=='<id>')]`), name every expose that shares the bucket or the table, give
+  the exposes in a pool paths where neither begins with the other, give each expose its own table,
+  or drop `resources`.
 - **A grant that names a BigQuery view and not every expose of its dataset is written on the view
   alone.** BigQuery also checks the grantee's access to the tables the view reads, so
   `fluid validate` warns, and the grant should name those tables too.

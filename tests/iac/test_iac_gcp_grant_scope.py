@@ -461,6 +461,95 @@ class TestSharedPool:
         assert members[0]["condition"]["expression"].endswith('objects/scans/")')
 
 
+class TestSharedPoolPrefixes:
+    """In a shared pool a grant is limited by the text of the paths it names, so it applies to
+    every expose whose path begins with one of them. A scoped grant is refused when a path it
+    names is a text prefix of the path of an expose it does not name."""
+
+    SHARED = {"mode": "shared", "pool": "acme-pool"}
+    A = "$.exposes[?(@.exposeId=='a')]"
+    B = "$.exposes[?(@.exposeId=='b')]"
+
+    def _pool(self, path_a: str, path_b: str, *resources: str, **grant: Any) -> Dict[str, Any]:
+        exposes = [
+            _bucket("a", "library-shared", path=path_a),
+            _bucket("b", "library-shared", path=path_b),
+        ]
+        return _contract(exposes, [_grant(AUDITORS, *resources, **grant)], packaging=self.SHARED)
+
+    @pytest.mark.parametrize(
+        ("path_a", "path_b"),
+        [
+            pytest.param("t1", "t10", id="text-prefix"),
+            pytest.param("t1", "t1/sub", id="nested"),
+            pytest.param("t1/", "t1/sub/", id="nested-with-slashes"),
+            pytest.param("t1", "t1", id="identical"),
+            pytest.param("/t1", "t1x", id="leading-slash"),
+        ],
+    )
+    def test_a_path_that_is_a_prefix_of_the_path_of_an_expose_not_named_is_refused(
+        self, path_a, path_b
+    ):
+        refusal = _refusal(self._pool(path_a, path_b, self.A))
+        assert refusal.kind == "gcp-grant-scope-shared-bucket"
+        text = str(refusal)
+        assert AUDITORS in text and "'library-shared'" in text
+        assert "names 'a' (path " in text and "is a text prefix of 'b' (path " in text
+
+    def test_the_refusal_says_how_to_fix_it(self):
+        fix = " ".join(_refusal(self._pool("t1", "t10", self.A)).remediation)
+        assert "neither begins with the other" in fix and "a folder path can end with '/'" in fix
+        assert "Name every expose whose path begins with a path the grant names" in fix
+
+    def test_validate_reports_it(self):
+        errors, _ = validate_governance(self._pool("t1", "t10", self.A))
+        assert any("'library-shared'" in e and "text prefix of 'b'" in e for e in errors)
+
+    def test_paths_where_neither_begins_with_the_other_are_not_refused(self):
+        res = _resources(self._pool("t1/", "t10/", self.A))
+        (member,) = res["google_storage_bucket_iam_member"].values()
+        assert member["condition"]["expression"].endswith('objects/t1/")')
+
+    def test_a_grant_that_names_the_longer_path_only_is_not_refused(self):
+        res = _resources(self._pool("t1", "t10", self.B))
+        (member,) = res["google_storage_bucket_iam_member"].values()
+        assert member["condition"]["expression"].endswith('objects/t10")')
+
+    def test_a_grant_that_names_both_is_not_refused(self):
+        res = _resources(self._pool("t1", "t10", self.A, self.B))
+        assert len(res["google_storage_bucket_iam_member"]) == 1
+
+    @pytest.mark.parametrize("resources", [(), ("$.exposes[*]",), ("$.exposes",)])
+    def test_a_grant_for_every_expose_is_not_refused(self, resources):
+        res = _resources(self._pool("t1", "t10", *resources))
+        assert len(res["google_storage_bucket_iam_member"]) == 1
+
+    def test_a_grant_with_no_storage_role_is_not_refused(self):
+        contract = self._pool("t1", "t10", self.A, permissions=("select", "query"))
+        assert "google_storage_bucket_iam_member" not in _resources(contract)
+        assert validate_governance(contract)[0] == []
+
+    def test_paths_in_different_buckets_are_not_compared(self):
+        exposes = [_bucket("a", "library-a", path="t1"), _bucket("b", "library-b", path="t10")]
+        contract = _contract(exposes, [_grant(AUDITORS, self.A)], packaging=self.SHARED)
+        assert len(_resources(contract)["google_storage_bucket_iam_member"]) == 1
+
+    def test_an_expose_with_no_id_is_named_in_the_refusal(self):
+        nameless = _bucket("nameless", "library-shared", path="t10")
+        del nameless["exposeId"]
+        exposes = [_bucket("a", "library-shared", path="t1"), nameless]
+        contract = _contract(exposes, [_grant(AUDITORS, self.A)], packaging=self.SHARED)
+        assert "an expose with no exposeId (path 't10')" in str(_refusal(contract))
+
+    def test_an_iceberg_expose_is_checked_too(self):
+        exposes = [
+            _bucket("a", "library-shared", path="t1", fmt="iceberg"),
+            _bucket("b", "library-shared", path="t10"),
+        ]
+        contract = _contract(exposes, [_grant(AUDITORS, self.A)], packaging=self.SHARED)
+        assert _refusal(contract).kind == "gcp-grant-scope-shared-bucket"
+
+
 # ── Cloud Storage ────────────────────────────────────────────────────────────
 
 

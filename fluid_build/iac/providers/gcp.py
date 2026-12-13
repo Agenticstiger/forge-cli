@@ -692,6 +692,12 @@ def _cel_string(value: Any) -> str:
     return "".join(ch for ch in text if ch >= " " and ch != "\x7f")
 
 
+def _path_prefix(path: Any) -> str:
+    """The object prefix a binding's ``path`` is: the text :func:`_object_prefix_condition`
+    limits a shared pool's bucket member to (empty when there is no usable path)."""
+    return str(path or "").strip().lstrip("/")
+
+
 def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]:
     """An IAM condition narrowing a bucket-wide grant to one object prefix.
 
@@ -706,7 +712,7 @@ def _object_prefix_condition(bucket: str, path: Any) -> Optional[Dict[str, str]]
     are not evaluated for legacy ACLs) — a documented precondition of shared
     GCS pools.
     """
-    prefix = str(path or "").strip().lstrip("/")
+    prefix = _path_prefix(path)
     if not prefix:
         return None
     resource = f"projects/_/buckets/{_cel_string(bucket)}/objects/{_cel_string(prefix)}"
@@ -967,6 +973,56 @@ def _shared_bucket_problems(contract: Mapping[str, Any], validating: bool) -> Li
     return problems
 
 
+def _pool_prefix_problem(
+    grant: AccessGrant,
+    bucket: str,
+    named: Sequence[Tuple[str, str]],
+    reached: Sequence[Tuple[str, str]],
+) -> str:
+    """Why a scoped grant cannot name some exposes of a shared pool bucket and not others: a
+    path it names is a text prefix of the path of an expose it does not name. ``named`` and
+    ``reached`` are the ``(exposeId, path)`` of each."""
+
+    def label(expose: Tuple[str, str]) -> str:
+        return f"{_expose_label(expose[0])} (path {expose[1]!r})"
+
+    return (
+        f"accessPolicy grant to {grant_key(grant)!r} names {', '.join(map(label, named))}, and "
+        f"in the shared bucket {bucket!r} a path it names is a text prefix of "
+        f"{', '.join(map(label, reached))}, which it does not name."
+    )
+
+
+def _pool_prefix_problems(contract: Mapping[str, Any], validating: bool) -> List[str]:
+    """One sentence per scoped grant that names an expose of a shared pool bucket whose path is
+    a text prefix of the path of an expose it does not name: ``t1`` is a prefix of ``t10``, of
+    ``t1/sub`` and of another ``t1``."""
+    try:
+        packaging = resolve_packaging(contract)
+    except PackagingError:
+        return []  # ``emit`` raises it before this runs, and ``fluid validate`` reports it
+    cid = safe_ident(contract.get("id") or contract.get("name") or "product")
+    pools: Dict[_Container, List[Tuple[str, str]]] = {}
+    for exposure, binding, target in _bucket_exposes(contract, validating):
+        container = _container_of(binding, target, cid)
+        if container is not None and _placement(packaging, exposure).bucket_referenced:
+            path = _path_prefix((binding.get("location") or {}).get("path"))
+            pools.setdefault(container, []).append((expose_id_of(exposure), path))
+    problems: List[str] = []
+    for grant in normalize_access_grants(contract):
+        if grant.scope.all_exposes or not role_grants([grant], _GCS_PERMISSION_ROLES):
+            continue
+        for (_, bucket), exposes in pools.items():
+            missed = uncovered_exposes(grant.scope, [i for i, _ in exposes])
+            named = [(i, p) for i, p in exposes if i not in missed and p]
+            reached = [
+                (i, p) for i, p in exposes if i in missed and any(p.startswith(n) for _, n in named)
+            ]
+            if reached:
+                problems.append(_pool_prefix_problem(grant, bucket, named, reached))
+    return problems
+
+
 def _refuse_grants(kind: str, problems: Sequence[str], why: str, fix: Sequence[str]) -> None:
     """Refuse with one sentence per problem, then why a grant cannot be placed as it is
     and how to fix it."""
@@ -980,9 +1036,10 @@ def refuse_shared_bucket_grants(contract: Mapping[str, Any], *, validating: bool
     A Cloud Storage member is made on the bucket, so one for a single expose reads the
     objects of every other expose in it. (BigQuery has a narrower resource, the table
     member, :func:`_split_dataset_grants`.) In a shared pool the member carries an object
-    prefix condition, the path of an expose the grant names (``_object_prefix_condition``),
-    so those buckets are not checked here; as ever in a pool, a prefix also covers the
-    exposes whose paths lie under it.
+    prefix condition, the path of an expose the grant names (``_object_prefix_condition``). A
+    path is a text prefix, so a scoped grant is refused there when a path it names is a
+    prefix of the path of an expose it does not name: ``t1`` is a prefix of ``t10`` and
+    ``t1/sub``, and of another ``t1``.
     """
     _refuse_grants(
         "gcp-grant-scope-shared-bucket",
@@ -993,6 +1050,18 @@ def refuse_shared_bucket_grants(contract: Mapping[str, Any], *, validating: bool
             "Name every expose that shares the bucket in the grant's resources, or drop "
             "resources to grant it on every expose.",
             "Or give each expose its own bucket.",
+        ),
+    )
+    _refuse_grants(
+        "gcp-grant-scope-shared-bucket",
+        _pool_prefix_problems(contract, validating),
+        "A shared pool's grant is limited by the text of the paths it names, so it applies to "
+        "every expose whose path begins with one of them.",
+        (
+            "Name every expose whose path begins with a path the grant names, in the grant's "
+            "resources, or drop resources to grant it on every expose.",
+            "Or give the exposes paths where neither begins with the other (a folder path can "
+            "end with '/').",
         ),
     )
 
