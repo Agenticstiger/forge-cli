@@ -62,7 +62,9 @@ _CREDENTIAL_KEY_WORDS = (
     # as an assignment it would eat the text after ``MYSQL_PWD=<value>``)
     r"passwd|signing[_-]?key|hmac[_-]?key|"
     # the secret a keyed distortion (scale, shift, permute) draws its parameters from
-    r"distortion[_-]?key"
+    r"distortion[_-]?key|"
+    # the keys of an Azure connection string
+    r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)"
 )
 
 _REDACTED = "***REDACTED***"
@@ -185,6 +187,7 @@ _GITHUB_TOKEN_RE = re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-
 # Anthropic must run before OpenAI: ``sk-ant-...`` is a strict prefix of
 # the looser OpenAI ``sk-...`` shape, so the more specific pattern goes
 # first to keep the redacted span tight.
+_TELEGRAM_BOT_TOKEN_RE = re.compile(r"\bbot[0-9]{6,12}:[A-Za-z0-9_\-]{30,64}")
 _PROVIDER_KEY_RES = (
     re.compile(r"\bsk-ant-[A-Za-z0-9-]{30,}"),  # Anthropic
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),  # OpenAI (incl. sk-proj-/sk-svcacct-/sk-admin-)
@@ -219,6 +222,9 @@ _PROVIDER_KEY_RES = (
         r"(?i)\bhttps?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v\d{1,2})?/webhooks/"
         r"\d{5,25}/[A-Za-z0-9_\-]{20,128}"
     ),
+    # A Telegram bot token, which a Bot API URL (``api.telegram.org/bot<token>/sendMessage``)
+    # carries in its path.
+    _TELEGRAM_BOT_TOKEN_RE,
     # A signed URL's signature (``sig=``): it alone lets the holder post to a Teams Workflows
     # webhook (``*.logic.azure.com/workflows/...``, ``*.api.powerplatform.com/...``) or read an
     # Azure SAS URL. The URL around it is kept.
@@ -1107,7 +1113,13 @@ def _redact_url_userinfo(text: str, *, placeholder: str = _REDACTED) -> str:
 #: exactly as the global layer reads every credential key (:func:`_assignment_pattern`). The
 #: provider loggers (local, GCP, AWS) run it where the global layer has its full assignment
 #: pattern, so that a secret every layer knows by name is masked in each of them.
-_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(r"distortion[_-]?key")
+# Besides the distortion key, the keys of an Azure connection string (``AccountKey=``,
+# ``SharedAccessKey=``, ``SharedAccessSignature=``): the global
+# layer holds them in ``_CREDENTIAL_KEY_WORDS``, the Snowflake twin in its own alternation, and
+# every layer that runs :func:`_redact_distortion_key` masks them the same way.
+_DISTORTION_KEY_ASSIGNMENT_RE = _assignment_pattern(
+    r"distortion[_-]?key|account[_-]?key|shared[_-]?access[_-]?(?:key|signature)"
+)
 
 
 def _mask_distortion_assignment(match: "re.Match[str]", placeholder: str) -> str:
@@ -1127,9 +1139,12 @@ def _redact_distortion_key(text: str, *, placeholder: str) -> str:
     """``text`` with the value of every ``distortion_key`` / ``distortionKey`` assignment
     replaced by ``placeholder`` (the key name, its separator and the quotes around the value
     are kept, so a masked JSON member is still a JSON member)."""
-    return _DISTORTION_KEY_ASSIGNMENT_RE.sub(
+    text = _DISTORTION_KEY_ASSIGNMENT_RE.sub(
         lambda match: _mask_distortion_assignment(match, placeholder), text
     )
+    # a Telegram bot token, which the path of a Bot API URL holds: the provider layers run
+    # this one function for the shapes the global layer knows by name
+    return _TELEGRAM_BOT_TOKEN_RE.sub(placeholder, text)
 
 
 def redact_secret_text(

@@ -1,0 +1,61 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""One table over every redaction layer: an Azure connection string's keys and a Telegram
+bot token are masked in all of them.
+
+Same layers and the same placeholder reading as
+``test_redaction_layers_url_userinfo.py``. Each text is assembled at run time, so no source
+line holds a literal a secret scanner would take for a credential.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Callable, Dict
+
+import pytest
+
+from fluid_build import _console
+from fluid_build.observability.secret_redactor import SecretRedactingFilter, redact_secret_text
+from fluid_build.providers.aws.util import logging as aws_layer
+from fluid_build.providers.gcp.util import logging as gcp_layer
+from fluid_build.providers.local.util import logging as local_layer
+from fluid_build.providers.snowflake.util import logging as snowflake_layer
+
+pytestmark = [pytest.mark.unit]
+
+MASK = "***REDACTED***"
+VALUE = "Zm9v" + "YmFy" * 4 + "=="
+
+
+def _through_the_log_filter(text: str) -> str:
+    record = logging.LogRecord("fluid", logging.INFO, __file__, 1, text, None, None)
+    SecretRedactingFilter().filter(record)
+    return str(record.msg)
+
+
+LAYERS: Dict[str, Callable[[str], str]] = {
+    "console": _console._redact_str,
+    "global": redact_secret_text,
+    "log filter": _through_the_log_filter,
+    "snowflake": snowflake_layer.redact_string,
+    "local": local_layer.redact_string,
+    "gcp": gcp_layer.redact_string,
+    "aws": aws_layer.redact_string,
+}
+
+TEXTS = {
+    "azure storage": f"DefaultEndpointsProtocol=https;AccountName=a;AccountKey={VALUE};Suffix=x",
+    "service bus key": f"Endpoint=sb://x/;SharedAccessKeyName=n;SharedAccessKey={VALUE}",
+    "service bus signature": f"SharedAccessSignature=sr=x&sig={VALUE}",
+    "telegram": "https://api.telegram.org/bot123456:" + "AbC-dEf" * 6 + "/getMe",
+}
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+@pytest.mark.parametrize("name", TEXTS)
+def test_every_layer_masks_the_shape(layer: str, name: str) -> None:
+    out = LAYERS[layer](TEXTS[name]).replace("[REDACTED]", MASK)
+    assert VALUE not in out and "AbC-dEf" not in out
+    assert MASK in out

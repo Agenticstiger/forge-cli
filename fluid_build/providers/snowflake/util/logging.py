@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 from fluid_build.observability.secret_redactor import (
     _ORACLE_JDBC_RE,
     _URL_TOKEN_USERINFO_RE,
+    _redact_distortion_key,
     _redact_jose_tokens,
     _redact_known_values,
     _redact_url_userinfo,
@@ -148,6 +149,8 @@ SENSITIVE_PATTERNS = [
         # the short and run-together spellings of a password, and the keys that sign (mirrors
         # the global layer)
         r"passwd|signing[_-]?key|hmac[_-]?key|distortion[_-]?key|"
+        # the keys of an Azure connection string (mirrors the global layer)
+        r"account[_-]?key|shared[_-]?access[_-]?(?:key|signature)|"
         # an Iceberg REST catalog's OAuth2 ``credential`` (``<client id>:<secret>``), as a
         # local Spark run's configuration sets it (build_runners/spark/_local.py)
         r"credentials?"
@@ -353,6 +356,7 @@ def _redact_string(text: str) -> str:
     # function every layer calls, so a raw ``@`` or ``/`` in a password is read the same way
     # here and cannot drift (the "extend every layer" rule of AGENTS.md and CLAUDE.md).
     redacted = _redact_url_userinfo(redacted, placeholder="[REDACTED]")
+    redacted = _redact_distortion_key(redacted, placeholder="[REDACTED]")
 
     for pattern in SENSITIVE_PATTERNS:
         # Three substitution shapes, dispatched on the pattern's groups:
