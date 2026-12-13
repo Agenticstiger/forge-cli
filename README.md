@@ -321,8 +321,8 @@ Per-provider setup and credential handling are in the
 
 Contracts also export to open standards rather than staying in a private format. `fluid exporters`
 lists what the installed release emits: Bitol Open Data Contract Standard v3.1.0 (`--format odcs`),
-Bitol Open Data Product Standard v1.0.0 (`--format odps`, the default), and the LF/ODPI Open Data
-Product Specification v4.1 (`--format odps-v4.1`). Bitol ODPS is bidirectional — a single ODPS
+Bitol Open Data Product Standard v1.0.0 (`--format odps`, short for `--format odps-bitol`), and the Open Data
+Product Specification v4.1 (Linux Foundation) (`--format odps-v4.1`). Bitol ODPS is bidirectional — a single ODPS
 document, a directory bundle, or a lone ODCS file all converge on one validated FLUID contract. The
 [ODPS guide](https://agenticstiger.github.io/forge_docs/cli/odps.html) covers both directions.
 

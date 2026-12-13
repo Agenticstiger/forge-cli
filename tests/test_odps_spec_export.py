@@ -662,6 +662,64 @@ def test_an_expose_description_object_passes_the_sdk(official_sdk: Any) -> None:
     assert official_sdk.OpenDataProduct.from_dict(doc).validate() is True
 
 
+def test_an_owner_email_without_an_at_sign_is_left_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fluid_build.forge.core.artifact_validators import validate_opds
+
+    contract = _fixture_contract()
+    contract["metadata"]["owner"] = {"team": "learning-team", "email": "learning-team"}
+    rendered = _export(contract)
+    assert rendered["validation"] == {"valid": True, "errors": []}
+    holder = rendered["artifacts"]["product"]["dataHolder"]["en"]
+    assert holder == {"legalName": "learning-team"}
+    rc, out = _run_cli(tmp_path, contract)
+    assert rc == 0
+    assert "✓ Wrote" in capsys.readouterr().out.replace("\n", "")
+    issues = validate_opds(str(out), out.read_bytes())
+    assert [i for i in issues if i.severity == "error"] == []
+
+
+def test_a_date_that_fails_its_format_is_left_out() -> None:
+    contract = _fixture_contract()
+    contract["metadata"]["created_at"] = "last tuesday"
+    rendered = _export(contract)
+    assert rendered["validation"]["valid"] is True
+    assert "created" not in rendered["artifacts"]["product"]["details"]["en"]
+
+
+def test_uri_check_is_forges_whatever_jsonschema_has_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jsonschema
+
+    from fluid_build.providers.opds.validator import _format_checker, is_uri
+
+    urls = ["bigquery://example.com:proj", "https://example.com/a[1]", "data/x", "s3://b/k"]
+    expected = [is_uri(u) for u in urls]
+    assert expected == [True, True, False, True]
+    # Absent: a bare install has no uri checker of its own.
+    monkeypatch.delitem(jsonschema.FormatChecker.checkers, "uri", raising=False)
+    assert [_format_checker().conforms(u, "uri") for u in urls] == expected
+    # Present: a strict one that rejects everything must not win.
+    monkeypatch.setitem(jsonschema.FormatChecker.checkers, "uri", (lambda v: False, ()))
+    assert [_format_checker().conforms(u, "uri") for u in urls] == expected
+
+
+@pytest.mark.parametrize(
+    ("declared", "objective"), [(99.5, "99.5"), (99.0, 99), (100, 100), ("99.95%", "99.95")]
+)
+def test_a_declared_availability_objective_is_an_int_or_a_string(
+    declared: Any, objective: Any
+) -> None:
+    contract = _fixture_contract()
+    contract["metadata"]["sla"] = {"availability": {"target": declared}}
+    rendered = _export(contract)
+    assert rendered["validation"]["valid"] is True, rendered["validation"]
+    dims = rendered["artifacts"]["product"]["SLA"]["declarative"]["default"]["dimensions"]
+    assert dims == [{"dimension": "uptime", "objective": objective, "unit": "percent"}]
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -669,6 +727,9 @@ def test_an_expose_description_object_passes_the_sdk(official_sdk: Any) -> None:
         ["generate", "standard", "--help"],
         ["generate", "artifacts", "--help"],
         ["export-opds", "--help"],
+        ["odps"],
+        ["odps", "--help"],
+        ["odps", "export", "--help"],
         ["--help"],
     ],
     ids=lambda argv: " ".join(argv),

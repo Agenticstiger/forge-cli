@@ -23,9 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `format` is written only for the values the specification lists, so a Parquet file is no
   longer labelled JSON. A quality rule maps to a dimension through the table the ODCS export
   uses (`valid_values` is `conformity`), and a rule type with no dimension is left out. Empty
-  strings are no longer written in `dataHolder`, and the block is left out without a legal name.
+  strings are no longer written in `dataHolder`, and the block is left out without a legal name
+  (`legalName` is the owner's organization, else team, else name). A value taken from the contract
+  that fails its schema format (an owner email without `@`, a date, a URI) is left out of the
+  document instead of failing it.
   When the document does not conform, `fluid generate standard --format odps-v4.1` (and its alias
-  `opds`) still writes the file, prints one line on stderr that names the first error, and exits 1;
+  `opds`) still writes the file, logs a warning, prints one `✗` line on stderr that names the first
+  error, and exits 1;
   `fluid export-opds` and `fluid odps export` write the same document and still exit 0. The log event is now "ODPS v4.1 validation
   failed". The `--help` and `--list` text and the deprecation message describe Bitol's Open Data
   Product Standard v1.0.0 and the Open Data Product Specification v4.1 (Linux Foundation) by their
@@ -108,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **ODPS v4.1 documents that 0.49.0 wrote fail `fluid validate-artifacts` now: regenerate the
+  `opds/` artifacts.** They carried arrays where the official schema has objects
+  (`product.dataAccess … is not of type 'object'`). `fluid validate-artifacts` and
+  `fluid odps validate --spec odps-4.1` check against the official schema with format checks
+  (`uri`, `email`, `date`), so they are stricter than before.
 - **An `error` or `critical` `anomaly_detection` rule that names a `window` now fails `fluid test`
   and `fluid validate --strict`, and so `fluid ship`.** It used to pass without being checked.
   Remove `window` to check the row count, or the column, against `threshold` and `operator` alone.

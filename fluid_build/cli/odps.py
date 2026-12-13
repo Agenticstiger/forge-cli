@@ -276,7 +276,7 @@ def _export_odps_v4_1(
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(result, fh, indent=2, ensure_ascii=False)
                 fh.write("\n")
-            cprint(f"✓ Exported to ODPS v4.1 (LF/ODPI): {out_path}")
+            cprint(f"✓ Exported to Open Data Product Specification v4.1: {out_path}")
             cprint(f"  Specification: {ODPS_4_1_SPEC_URL}")
         return 0
     except Exception as e:
@@ -631,13 +631,13 @@ def _cmd_odps_help(args: argparse.Namespace, logger: logging.Logger) -> int:
         "Usage: fluid odps <subcommand> [options]\n\n"
         "Subcommands:\n"
         "  export    Export a FLUID contract to ODPS (Bitol v1.0.0 default; "
-        "--spec odps-4.1 for LF/ODPI)\n"
+        "--spec odps-4.1 for Open Data Product Specification v4.1)\n"
         "  import    Import an ODPS / ODCS file or directory → one FLUID contract\n"
         "  validate  Validate an ODPS file against the chosen spec\n"
-        "  info      Show spec information for Bitol ODPS or LF/ODPI ODPS v4.1\n\n"
+        "  info      Show spec information for Bitol ODPS or ODPS v4.1\n\n"
         "Two distinct standards share the ODPS acronym; pick via --spec:\n"
         "  --spec bitol-1.0.0  Bitol Open Data Product Standard v1.0.0 (DEFAULT)\n"
-        "  --spec odps-4.1     LF/ODPI Open Data Product Specification v4.1\n\n"
+        "  --spec odps-4.1     Open Data Product Specification v4.1 (Linux Foundation)\n\n"
         "Examples:\n"
         "  fluid odps info\n"
         "  fluid odps export contract.fluid.yaml --out-dir bundle/\n"
@@ -653,7 +653,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     odps = subparsers.add_parser(
         "odps",
         aliases=["opds"],  # ``opds`` is a deprecated letter-swapped alias
-        help="Bitol ODPS v1.0.0 (default) or ODPS v4.1 (LF/ODPI) — export, import, validate",
+        help="Bitol ODPS v1.0.0 or Open Data Product Specification v4.1 — export, import, validate",
         description=(
             "Work with the ODPS family of standards. Two specifications, dispatched via --spec:\n"
             "  bitol-1.0.0  Bitol Open Data Product Standard v1.0.0 (default, bidirectional).\n"
@@ -680,7 +680,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Export a FLUID contract to ODPS. --spec selects the target spec; default is "
             "bitol-1.0.0 (1 ODPS doc + N sibling ODCS contracts). --spec odps-4.1 emits a "
-            "single ODPS v4.1 (LF/ODPI) JSON document."
+            "single Open Data Product Specification v4.1 (Linux Foundation) JSON document."
         ),
     )
     export.add_argument("contract", help="Path to FLUID contract file (YAML/JSON)")

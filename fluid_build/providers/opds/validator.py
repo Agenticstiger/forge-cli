@@ -101,18 +101,24 @@ def _is_uri(instance: object) -> bool:
 
 
 def _format_checker() -> Any:
-    """``jsonschema.FormatChecker`` that also checks ``uri``.
+    """``jsonschema.FormatChecker`` whose ``uri`` is forge's own check.
 
     jsonschema checks ``uri`` only when ``rfc3987`` or ``rfc3986-validator`` is
-    installed, and without either it skips the format silently. forge does not
-    depend on them, so ``uri`` is checked here with the RFC 3986 grammar.
+    installed, and the two disagree on edge cases. The exporter decides what
+    to write with :func:`is_uri`, so the same check is registered here whatever
+    is installed: validation and export agree on every install.
     """
     import jsonschema
 
     checker = jsonschema.FormatChecker()
-    if "uri" not in checker.checkers:
-        checker.checks("uri")(_is_uri)
+    checker.checks("uri")(_is_uri)
     return checker
+
+
+def conforms(value: object, fmt: str) -> bool:
+    """True when ``value`` passes the schema ``format`` ``fmt`` (``email``,
+    ``uri``, ``date``), as the validator checks it."""
+    return _format_checker().conforms(value, fmt)
 
 
 def is_uri(value: object) -> bool:

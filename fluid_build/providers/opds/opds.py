@@ -60,7 +60,7 @@ from fluid_build.util.contract import (
 
 # Import optional validator module
 try:
-    from .validator import is_uri, validate_opds_structure
+    from .validator import conforms, is_uri, validate_opds_structure
 
     VALIDATOR_AVAILABLE = True
 except ImportError:
@@ -68,6 +68,9 @@ except ImportError:
 
     def is_uri(value: object) -> bool:  # type: ignore[misc]
         return isinstance(value, str) and "://" in value
+
+    def conforms(value: object, fmt: str) -> bool:  # type: ignore[misc]
+        return isinstance(value, str) and (fmt != "email" or "@" in value)
 
 
 def _now_iso() -> str:
@@ -303,6 +306,12 @@ def scrub_urls(value: Any, *, drop_secret_keys: bool = False) -> Any:
         items = [scrub_urls(i, drop_secret_keys=drop_secret_keys) for i in value]
         return [i for i in items if i is not _DROP]
     return value
+
+
+def _date_or_none(value: Any) -> Optional[str]:
+    """``value`` when it is a date the schema's ``format: date`` accepts, else
+    ``None``: a value taken from a contract that fails its format is left out."""
+    return value if isinstance(value, str) and conforms(value, "date") else None
 
 
 def _present(value: Any) -> bool:
@@ -704,8 +713,12 @@ class OdpsProvider(BaseProvider):
                         "type": self._map_fluid_kind_to_opds_type(
                             contract.get("kind", "DataProduct")
                         ),
-                        "created": _to_date(_safe_get(metadata, "created_at", default=_now_date())),
-                        "updated": _to_date(_safe_get(metadata, "updated_at", default=_now_date())),
+                        "created": _date_or_none(
+                            _to_date(_safe_get(metadata, "created_at", default=_now_date()))
+                        ),
+                        "updated": _date_or_none(
+                            _to_date(_safe_get(metadata, "updated_at", default=_now_date()))
+                        ),
                         "description": _description_text(contract.get("description", "")),
                         "valueProposition": metadata.get("value_proposition", ""),
                         "productVersion": self._extract_version_info(contract),
@@ -715,6 +728,12 @@ class OdpsProvider(BaseProvider):
                 },
             },
         }
+
+        # A date left out for failing its format is not written as null.
+        for details in opds_artifact["product"]["details"].values():
+            for field in ("created", "updated"):
+                if details.get(field) is None:
+                    details.pop(field, None)
 
         # Data access: an object keyed by profile name (``default`` first).
         data_access = self._extract_data_access_methods(contract.get("exposes", []))
@@ -1015,8 +1034,8 @@ class OdpsProvider(BaseProvider):
         availability = sla.get("availability")
         target = availability.get("target") if isinstance(availability, Mapping) else None
         if isinstance(target, (int, float)) and not isinstance(target, bool):
-            dimensions.append({"dimension": "uptime", "objective": target, "unit": "percent"})
-        elif isinstance(target, str) and target.strip():
+            target = str(target)
+        if isinstance(target, str) and target.strip():
             objective = target.strip().rstrip("%").strip()
             dimensions.append(
                 {
@@ -1328,6 +1347,9 @@ class OdpsProvider(BaseProvider):
             "email": text("email"),
             "description": text("description"),
         }
+        # A value that fails its schema format is left out, not written.
+        if holder["email"] and not conforms(holder["email"], "email"):
+            holder["email"] = None
         return {lang: {k: v for k, v in holder.items() if _present(v)}}
 
     def _extract_data_quality_info(self, contract: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
