@@ -362,7 +362,7 @@ class TestOdpsV41NeverEmitsGarbage:
         assert doc.get("version") == "4.1"
         assert "product" in doc
         # The string owner became the DataHolder legalName.
-        assert doc["product"]["dataHolder"]["legalName"] == "platform-team"
+        assert doc["product"]["dataHolder"]["en"]["legalName"] == "platform-team"
         # And the whole thing still validates against the vendored LF schema.
         result = validate_opds_structure(doc, version="4.1", use_full_schema=True)
         assert result.get("valid") is True, result.get("errors")
@@ -373,7 +373,7 @@ class TestOdpsV41NeverEmitsGarbage:
         provider = OdpsProvider()
         provider.validate_output = False
         artifact = provider._contract_to_opds(self._string_owner_contract())
-        assert artifact["product"]["dataHolder"]["legalName"] == "platform-team"
+        assert artifact["product"]["dataHolder"]["en"]["legalName"] == "platform-team"
         assert artifact["product"]["_legacy"]["dataProductOwner"]["name"] == "platform-team"
 
     def test_total_failure_raises_instead_of_writing_empty_array(self, tmp_path: Path) -> None:

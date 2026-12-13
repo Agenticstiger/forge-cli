@@ -43,6 +43,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from fluid_build.providers.base import ApplyResult, BaseProvider, ProviderError
+
+# The FLUID rule type -> ODPS data-quality dimension table lives with the ODCS
+# quality mapper: both standards name the same dimensions, so one table serves.
+from fluid_build.providers.odcs.mappers.quality import _DQ_LIBRARY_METRICS
 from fluid_build.util.contract import (
     consumes_to_canonical_ports,
     get_contract_version,
@@ -55,11 +59,14 @@ from fluid_build.util.contract import (
 
 # Import optional validator module
 try:
-    from .validator import validate_opds_structure
+    from .validator import is_uri, validate_opds_structure
 
     VALIDATOR_AVAILABLE = True
 except ImportError:
     VALIDATOR_AVAILABLE = False
+
+    def is_uri(value: object) -> bool:  # type: ignore[misc]
+        return isinstance(value, str) and "://" in value
 
 
 def _now_iso() -> str:
@@ -163,14 +170,10 @@ _LF_FORMAT_MAP = {
     "graphql": "GraphQL",
     "mcp": "MCP",
     "toon": "TOON",
-    # SQL / Parquet / Avro / ORC have no native LF equivalent; map to JSON
-    # as the closest interchange representation.
-    "sql": "JSON",
-    "parquet": "JSON",
-    "avro": "JSON",
-    "orc": "JSON",
 }
-_LF_DEFAULT_FORMAT = "JSON"
+# Parquet, Avro, ORC, Delta, Iceberg and SQL have no ODPS ``format`` value, so
+# the data access item leaves ``format`` out for them. Writing JSON for a
+# Parquet file would be false.
 
 
 def _map_lf_status(value: Optional[str]) -> str:
@@ -180,16 +183,93 @@ def _map_lf_status(value: Optional[str]) -> str:
     return _LF_STATUS_MAP.get(str(value).strip().lower(), _LF_DEFAULT_STATUS)
 
 
-def _map_lf_format(value: Optional[str]) -> str:
-    """Map a free-form FLUID/binding format to the LF v4.1 format enum."""
+def _map_lf_format(value: Optional[str]) -> Optional[str]:
+    """Map a FLUID/binding format to the ODPS v4.1 ``format`` enum, or ``None``
+    when the enum has no value for it."""
     if not value:
-        return _LF_DEFAULT_FORMAT
+        return None
     key = str(value).strip().lower()
     # Honour values already inside the enum (case-insensitive).
     for canonical in _LF_FORMAT_ENUM:
         if canonical.lower() == key:
             return canonical
-    return _LF_FORMAT_MAP.get(key, _LF_DEFAULT_FORMAT)
+    return _LF_FORMAT_MAP.get(key)
+
+
+# ODPS v4.1 data-quality dimensions (``$defs.DQDimension.dimension``).
+_ODPS_DQ_DIMENSIONS = (
+    "accuracy",
+    "completeness",
+    "conformity",
+    "consistency",
+    "coverage",
+    "timeliness",
+    "validity",
+    "uniqueness",
+)
+
+# ``outputPortType`` guidance from the location kind.
+_SQL_PLATFORMS = frozenset(
+    {
+        "bigquery",
+        "snowflake",
+        "databricks",
+        "redshift",
+        "duckdb",
+        "postgres",
+        "postgresql",
+        "pgvector",
+        "mysql",
+        "athena",
+        "glue",
+    }
+)
+_FILE_PLATFORMS = frozenset({"local", "gcs", "s3", "adls", "azure_blob", "sftp"})
+_API_PLATFORMS = frozenset({"rest", "http", "https", "api"})
+_FILE_FORMATS = frozenset(
+    {"csv", "tsv", "parquet", "avro", "orc", "json", "jsonl", "xml", "excel", "xlsx", "zip"}
+)
+
+
+def _present(value: Any) -> bool:
+    """False for the values that must not be written: None, "", [] and {}."""
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _expose_key(expose: Mapping[str, Any]) -> Optional[str]:
+    """The id an expose is named by: ``exposeId``, or ``id``."""
+    for name in ("exposeId", "id"):
+        value = expose.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _is_whole(text: str) -> bool:
+    """True when ``text`` reads as a whole number (``"100"``, ``"99.0"``)."""
+    try:
+        return float(text) == int(float(text))
+    except (ValueError, OverflowError):
+        return False
+
+
+def _description_text(description: Any) -> str:
+    """The ODPS ``description`` string for a FLUID ``description``.
+
+    A string stays as it is. Since FLUID 0.7.6 a description may be the object
+    ``{purpose, usage, limitations}``; the ODPS field is a string, so the object
+    becomes its ``purpose``. The official ODPS SDK (``open-data-products``,
+    ``contracts/product.py``) maps an ODCS description object the same way
+    (``_text(description) or _text(description_mapping.get("purpose"))``), and
+    FLUID's own schema says a plain-string description is the purpose.
+    """
+    if isinstance(description, str):
+        return description
+    if isinstance(description, Mapping):
+        purpose = description.get("purpose")
+        if isinstance(purpose, str):
+            return purpose
+    return ""
 
 
 def _env_legacy_opds(canonical_var: str, legacy_var: str, default: str) -> str:
@@ -432,6 +512,8 @@ class OdpsProvider(BaseProvider):
         # Process each contract
         opds_artifacts: List[Dict[str, Any]] = []
         processing_errors: List[Dict[str, Any]] = []
+        validation_errors: List[str] = []
+        validated = False
 
         for i, contract in enumerate(contracts):
             try:
@@ -439,14 +521,21 @@ class OdpsProvider(BaseProvider):
 
                 # Validate if enabled
                 if self.validate_output:
+                    validated = True
                     validation_result = self._validate_opds_artifact(opds_artifact)
                     if not validation_result["valid"]:
                         self.logger.warning(
-                            "OPDS validation failed",
+                            "ODPS v4.1 validation failed",
                             extra={
                                 "contract_id": contract.get("id", f"contract_{i}"),
                                 "errors": validation_result["errors"],
                             },
+                        )
+                        prefix = (
+                            f"{contract.get('id', f'contract_{i}')}: " if len(contracts) > 1 else ""
+                        )
+                        validation_errors.extend(
+                            f"{prefix}{message}" for message in validation_result["errors"] or []
                         )
 
                 opds_artifacts.append(opds_artifact)
@@ -480,7 +569,13 @@ class OdpsProvider(BaseProvider):
             )
 
         # Build final payload
-        payload = self._build_opds_payload(opds_artifacts, processing_errors)
+        payload = self._build_opds_payload(
+            opds_artifacts,
+            processing_errors,
+            validation=(
+                {"valid": not validation_errors, "errors": validation_errors} if validated else None
+            ),
+        )
 
         # Handle output
         if out and out != "-":
@@ -537,17 +632,20 @@ class OdpsProvider(BaseProvider):
                         ),
                         "created": _to_date(_safe_get(metadata, "created_at", default=_now_date())),
                         "updated": _to_date(_safe_get(metadata, "updated_at", default=_now_date())),
-                        "description": contract.get("description", ""),
+                        "description": _description_text(contract.get("description", "")),
                         "valueProposition": metadata.get("value_proposition", ""),
                         "productVersion": self._extract_version_info(contract),
                         "categories": metadata.get("categories", []),
                         "tags": metadata.get("tags", []),
                     }
                 },
-                # Data Access methods
-                "dataAccess": self._extract_data_access_methods(contract.get("exposes", [])),
             },
         }
+
+        # Data access: an object keyed by profile name (``default`` first).
+        data_access = self._extract_data_access_methods(contract.get("exposes", []))
+        if data_access:
+            opds_artifact["product"]["dataAccess"] = data_access
 
         # Add optional OPDS sections
         sla_info = self._extract_sla_info(contract)
@@ -561,7 +659,9 @@ class OdpsProvider(BaseProvider):
         # Add DataHolder information if available
         owner_info = metadata.get("owner", {})
         if owner_info:
-            opds_artifact["product"]["dataHolder"] = self._extract_data_holder_info(owner_info)
+            data_holder = self._extract_data_holder_info(owner_info, lang_code)
+            if data_holder:
+                opds_artifact["product"]["dataHolder"] = data_holder
 
         # Legacy flat fields and FLUID extensions live under product
         # to avoid root-level additionalProperties violation (OPDS v4.1
@@ -582,6 +682,11 @@ class OdpsProvider(BaseProvider):
 
         # Preserve FLUID-specific metadata under product namespace
         opds_artifact["product"]["x-fluid"] = self._extract_fluid_extensions(contract)
+        # The ODPS description is a string, so a FLUID description object
+        # ({purpose, usage, limitations}) is written as its purpose above; the
+        # whole object stays here so usage and limitations are not lost.
+        if isinstance(contract.get("description"), Mapping):
+            opds_artifact["product"]["x-fluid"]["description"] = dict(contract["description"])
 
         # Remove None values for cleaner output
         return {k: v for k, v in opds_artifact.items() if v is not None}
@@ -815,7 +920,38 @@ class OdpsProvider(BaseProvider):
         if "availability" not in sla:
             sla["availability"] = {"target": "99.9%", "measurementWindow": "monthly"}
 
+        # ODPS v4.1: ``declarative`` is an object of named SlaDefinition, each
+        # with a ``dimensions`` array.
+        dimensions = self._sla_dimensions(sla)
+        if dimensions:
+            sla["declarative"] = {"default": {"dimensions": dimensions}}
+
         return sla
+
+    @staticmethod
+    def _sla_dimensions(sla: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        """``SLADimension`` entries for the availability and the schedule."""
+        dimensions: List[Dict[str, Any]] = []
+        availability = sla.get("availability")
+        target = availability.get("target") if isinstance(availability, Mapping) else None
+        if isinstance(target, (int, float)) and not isinstance(target, bool):
+            dimensions.append({"dimension": "uptime", "objective": target, "unit": "percent"})
+        elif isinstance(target, str) and target.strip():
+            objective = target.strip().rstrip("%").strip()
+            dimensions.append(
+                {
+                    "dimension": "uptime",
+                    "objective": int(float(objective)) if _is_whole(objective) else objective,
+                    "unit": "percent",
+                }
+            )
+        freshness = sla.get("freshness")
+        max_age = freshness.get("maxAgeHours") if isinstance(freshness, Mapping) else None
+        if isinstance(max_age, int) and not isinstance(max_age, bool):
+            dimensions.append(
+                {"dimension": "updateFrequency", "objective": max_age, "unit": "hours"}
+            )
+        return dimensions
 
     def _extract_lineage_info(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
         """Extract data lineage information."""
@@ -976,84 +1112,150 @@ class OdpsProvider(BaseProvider):
 
     def _extract_data_access_methods(
         self, exposes: List[Mapping[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        """Extract data access methods from exposes for OPDS v4.1."""
-        access_methods = []
+    ) -> Dict[str, Dict[str, Any]]:
+        """Data access items from exposes, as ODPS v4.1 writes them: an object
+        keyed by profile name whose values are ``DataAccessItem``.
 
-        for expose in exposes:
+        The first expose is ``default`` (ODPS 4.2 requires that key, 4.1 takes
+        any); each further expose is keyed by its id, made unique. A key whose
+        value is empty is left out, and so is an ``accessURL`` that is not a
+        URI: a local path stays in ``_legacy``.
+        """
+        access: Dict[str, Dict[str, Any]] = {}
+
+        for index, expose in enumerate(exposes or []):
             if not isinstance(expose, dict):
                 continue
             binding = get_expose_binding(expose)
-            location = get_expose_location(expose)
-
             if not binding:
                 continue
+            location = get_expose_location(expose)
+            expose_id = _expose_key(expose)
 
-            platform = binding.get("platform", "").lower()
-
-            # Determine output port type based on platform/binding
-            output_type = "API"
-            data_format = "JSON"
-
-            if platform in ("bigquery", "snowflake", "redshift", "postgres"):
-                output_type = "SQL"
-                # LF v4.1 format enum has no `SQL` entry; SQL query results
-                # are conveyed as JSON-shaped tuples by every spec consumer
-                # that supports `outputPortType: SQL` (per the LF examples).
-                data_format = "JSON"
-            elif platform == "gcs":
-                output_type = "file"
-                data_format = _safe_get(expose, "format", "CSV")
-            elif platform in ("rest", "http"):
-                output_type = "API"
-                data_format = "JSON"
-
-            access_method = {
-                "name": {"en": get_expose_id(expose) or "data_access"},
-                "description": {"en": expose.get("description", "Data access endpoint")},
-                "outputPortType": output_type,
-                # Map binding/derived format to the LF v4.1 enum.
-                "format": _map_lf_format(data_format),
+            item: Dict[str, Any] = {
+                "name": {"en": expose_id or "data_access"},
+                "description": {"en": expose.get("description") or "Data access endpoint"},
+                "outputPortType": self._output_port_type(binding, location),
+                "format": _map_lf_format(binding.get("format") or expose.get("format")),
+                "accessURL": self._access_url(binding, location),
             }
+            item = {k: v for k, v in item.items() if _present(v)}
 
-            # Add location-based access URL if available
-            if location:
-                if isinstance(location, dict):
-                    # Construct access URL from location components
-                    if platform == "bigquery" and all(
-                        k in location for k in ["project", "dataset", "table"]
-                    ):
-                        access_method["accessURL"] = (
-                            f"bigquery://{location['project']}.{location['dataset']}.{location['table']}"
-                        )
-                    elif "url" in location:
-                        access_method["accessURL"] = location["url"]
-                    elif "path" in location:
-                        access_method["accessURL"] = location["path"]
-                elif isinstance(location, str):
-                    access_method["accessURL"] = location
+            key = "default" if not access else (expose_id or f"access-{index + 1}")
+            unique, n = key, 2
+            while unique in access:
+                unique, n = f"{key}-{n}", n + 1
+            access[unique] = item
 
-            access_methods.append(access_method)
+        return access
 
-        return (
-            access_methods
-            if access_methods
-            else [{"name": {"en": "default"}, "outputPortType": "API", "format": "JSON"}]
-        )
+    @staticmethod
+    def _location_fields(location: Any) -> Dict[str, Any]:
+        return dict(location) if isinstance(location, Mapping) else {}
 
-    def _extract_data_holder_info(self, owner: Mapping[str, Any]) -> Dict[str, Any]:
-        """Extract DataHolder information for OPDS v4.1."""
+    def _output_port_type(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
+        """``outputPortType`` from the kind of location: file, SQL or API.
+
+        ``None`` when the location says none of the three.
+        """
+        platform = str(binding.get("platform") or "").lower()
+        fmt = str(binding.get("format") or "").lower()
+        fields = self._location_fields(location)
+        text = location.strip().lower() if isinstance(location, str) else ""
+        text = text or str(fields.get("url") or "").lower()
+
+        has_file = bool(fields.get("bucket") or fields.get("path") or fields.get("prefix"))
+        if platform in _API_PLATFORMS or fmt in _API_PLATFORMS:
+            return "API"
+        if text.startswith(("http://", "https://")):
+            return "file" if fmt in _FILE_FORMATS else "API"
+        if platform in _SQL_PLATFORMS or fmt.endswith("_table"):
+            return "SQL"
+        if fields.get("table") and not has_file:
+            return "SQL"
+        if has_file or platform in _FILE_PLATFORMS or text:
+            return "file"
+        if any(fields.get(k) for k in ("stream", "topic", "queue", "endpoint")):
+            # A stream or topic is read through its service's API.
+            return "API"
+        return None
+
+    def _access_url(self, binding: Mapping[str, Any], location: Any) -> Optional[str]:
+        """The location as a URI, or ``None``.
+
+        Only a location that is an absolute URI (``s3://``, ``gs://``,
+        ``bigquery://``, ``https://`` ...) is written. A relative or local path
+        is not a URI (RFC 3986), and the schema says ``format: uri``.
+        """
+        platform = str(binding.get("platform") or "").lower()
+        candidates: List[str] = []
+        if isinstance(location, str):
+            candidates.append(location.strip())
+        else:
+            fields = self._location_fields(location)
+            for name in ("url", "path"):
+                if isinstance(fields.get(name), str):
+                    candidates.append(fields[name].strip())
+            bucket = fields.get("bucket")
+            if isinstance(bucket, str) and bucket:
+                scheme = {"aws": "s3", "s3": "s3", "gcp": "gs", "gcs": "gs"}.get(platform)
+                if scheme:
+                    path = str(fields.get("path") or fields.get("prefix") or "").lstrip("/")
+                    candidates.append(
+                        f"{scheme}://{bucket}/{path}" if path else f"{scheme}://{bucket}"
+                    )
+            if all(
+                isinstance(fields.get(k), str) and fields[k]
+                for k in ("project", "dataset", "table")
+            ):
+                if platform in ("bigquery", "gcp"):
+                    candidates.append(
+                        f"bigquery://{fields['project']}.{fields['dataset']}.{fields['table']}"
+                    )
+
+        for candidate in candidates:
+            # A one-letter scheme is a Windows drive (``C:/data``), not a URI.
+            if is_uri(candidate) and candidate.index(":") > 1:
+                return candidate
+        return None
+
+    def _extract_data_holder_info(
+        self, owner: Mapping[str, Any], lang: str = "en"
+    ) -> Dict[str, Dict[str, Any]]:
+        """DataHolder as ODPS v4.1 writes it: per language, ``legalName`` required.
+
+        Only non-empty fields are written, and the whole block is left out
+        (``{}``) when there is no legal name to give.
+        """
         owner = self._coerce_owner(owner)
-        return {
-            "legalName": owner.get("organization", owner.get("org", owner.get("team", ""))),
-            "contactName": owner.get("name", ""),
-            "email": owner.get("email", ""),
-            "description": owner.get("description", ""),
+
+        def text(*names: str) -> Optional[str]:
+            for name in names:
+                value = owner.get(name)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+            return None
+
+        legal_name = text("organization", "org", "team", "name")
+        if not legal_name:
+            return {}
+        holder = {
+            "legalName": legal_name,
+            "contactName": text("name"),
+            "email": text("email"),
+            "description": text("description"),
         }
+        return {lang: {k: v for k, v in holder.items() if _present(v)}}
 
     def _extract_data_quality_info(self, contract: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-        """Extract data quality information for OPDS v4.1."""
-        # Look for quality info in exposes
+        """Data quality for ODPS v4.1: ``declarative`` is an object of named
+        ``DQDefinition``, each with a ``dimensions`` array.
+
+        The dimension comes from the FLUID rule type through the table the ODCS
+        mapper uses (completeness, uniqueness, valid_values -> conformity); a
+        type that already is an ODPS dimension maps to itself. Any other type
+        has no ODPS dimension and is left out: none is invented.
+        """
         exposes = contract.get("exposes", [])
         if not exposes:
             return None
@@ -1063,7 +1265,6 @@ class OdpsProvider(BaseProvider):
         for expose in exposes:
             if not isinstance(expose, dict):
                 continue
-            # Check for quality rules in contract section
             contract_section = get_expose_contract(expose)
             if contract_section:
                 dq_rules = _safe_get(contract_section, "dq", "rules", default=[])
@@ -1071,24 +1272,45 @@ class OdpsProvider(BaseProvider):
                     dq_rules = _safe_get(contract_section, "quality", "rules", default=[])
 
                 for rule in dq_rules:
-                    dimension_type = rule.get("type", "validity").lower()
+                    if not isinstance(rule, Mapping):
+                        continue
+                    rule_type = str(rule.get("type", "validity")).lower()
+                    if rule_type in _DQ_LIBRARY_METRICS:
+                        dimension = _DQ_LIBRARY_METRICS[rule_type][1]
+                    elif rule_type in _ODPS_DQ_DIMENSIONS:
+                        dimension = rule_type
+                    else:
+                        self.logger.debug(
+                            "dq rule %r has type %r, which is not an ODPS v4.1 dimension; "
+                            "left out of dataQuality",
+                            rule.get("id"),
+                            rule_type,
+                        )
+                        continue
                     dq_dimensions.append(
                         {
-                            "dimension": dimension_type,
-                            "objective": (
-                                int(rule.get("threshold", 100) * 100)
-                                if isinstance(rule.get("threshold"), float)
-                                else 100
-                            ),
+                            "dimension": dimension,
+                            "objective": self._dq_objective(rule.get("threshold")),
                             "unit": "percentage",
-                            "description": rule.get("description", f"{dimension_type} check"),
+                            "description": rule.get("description") or f"{rule_type} check",
                         }
                     )
 
         if dq_dimensions:
-            return {"declarative": dq_dimensions}
+            return {"declarative": {"default": {"dimensions": dq_dimensions}}}
 
         return None
+
+    @staticmethod
+    def _dq_objective(threshold: Any) -> int:
+        """``objective`` is an integer percentage; a share from 0 to 1 is scaled."""
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            return 100
+        if 0 <= threshold <= 1:
+            return round(threshold * 100)
+        if 1 < threshold <= 100:
+            return round(threshold)
+        return 100
 
     # ---------------- Utility Methods ----------------
 
@@ -1166,9 +1388,17 @@ class OdpsProvider(BaseProvider):
         }
 
     def _build_opds_payload(
-        self, artifacts: List[Dict[str, Any]], errors: List[Dict[str, Any]]
+        self,
+        artifacts: List[Dict[str, Any]],
+        errors: List[Dict[str, Any]],
+        validation: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Build final OPDS payload with metadata."""
+        """Build final OPDS payload with metadata.
+
+        ``validation`` is ``{"valid": bool, "errors": [...]}`` from checking each
+        document against the vendored ODPS v4.1 schema; it is left out when
+        validation is turned off, so a caller can tell "not checked" from "valid".
+        """
         payload = {
             "opds_version": "1.0",
             # ``generator`` identifies the emitter on the wire. Canonical
@@ -1194,6 +1424,9 @@ class OdpsProvider(BaseProvider):
             payload["status"] = "partial_success"
         else:
             payload["status"] = "success"
+
+        if validation is not None:
+            payload["validation"] = validation
 
         # Add configuration metadata
         payload["export_config"] = {

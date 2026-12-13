@@ -17,6 +17,17 @@ three data-product standards stay unambiguous: ``OPDS`` (LF/ODPI Specification),
 The schema is VENDORED alongside this module (``opds-schema-v4.1.0.json``),
 copied verbatim from the upstream specification repository
 github.com/Open-Data-Product-Initiative/v4.1 (``source/schema/odps.json``).
+
+Provenance of the vendored file:
+
+* URL: https://github.com/Open-Data-Product-Initiative/v4.1/blob/79ac90cff7d982fafe2090603e95042828f0d205/source/schema/odps.json
+* Commit: ``79ac90cff7d982fafe2090603e95042828f0d205`` ("Align ODPS 4.1 schema
+  representations"), committed 2026-10-22
+* License: Apache-2.0 (as the upstream repository)
+* sha256: ``7f6a1cb0ad1e22fb24d8cdab94d0aa11113206f76981e016d907ab0bdd00a66e``,
+  pinned by ``tests/test_odps_vendored_schema.py``
+
+Documents are checked with format checking on (``uri``, ``email``, ``date``).
 Vendoring — rather than fetching the schema over the network at validation
 time — keeps validation deterministic, offline-capable, and pinned to a known
 schema version. This mirrors how the ODCS provider bundles
@@ -27,6 +38,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -77,6 +89,37 @@ def _load_bundled_schema(version: str) -> Optional[Dict[str, Any]]:
     return schema
 
 
+_URI_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9+.\-]*:"  # scheme
+    r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#\[\]]|%[0-9A-Fa-f]{2})*$"  # RFC 3986 characters
+)
+
+
+def _is_uri(instance: object) -> bool:
+    """RFC 3986 URI with a scheme: ``s3://b/k`` is one, ``data/x.parquet`` is not."""
+    return not isinstance(instance, str) or _URI_RE.match(instance) is not None
+
+
+def _format_checker() -> Any:
+    """``jsonschema.FormatChecker`` that also checks ``uri``.
+
+    jsonschema checks ``uri`` only when ``rfc3987`` or ``rfc3986-validator`` is
+    installed, and without either it skips the format silently. forge does not
+    depend on them, so ``uri`` is checked here with the RFC 3986 grammar.
+    """
+    import jsonschema
+
+    checker = jsonschema.FormatChecker()
+    if "uri" not in checker.checkers:
+        checker.checks("uri")(_is_uri)
+    return checker
+
+
+def is_uri(value: object) -> bool:
+    """True when ``value`` is a string the schema's ``format: uri`` accepts."""
+    return isinstance(value, str) and _URI_RE.match(value) is not None
+
+
 def validate_against_opds_schema(
     opds_data: Dict[str, Any], version: str = "4.1"
 ) -> Tuple[bool, Optional[List[str]], str]:
@@ -116,18 +159,11 @@ def validate_against_opds_schema(
         # The patternProperties language-code keys (^[a-z]{2}$) keep
         # jsonschema's own re.search; see schema_manager.schema_validator.
         validator = schema_validator(schema, default=jsonschema.Draft202012Validator)
+        # ``format`` is an annotation unless a checker is given, so a path in
+        # ``accessURL`` or ``email: ""`` passed. Rebuild the validator, same
+        # class and schema, with the format checker.
+        validator = type(validator)(schema, format_checker=_format_checker())
         errors = list(validator.iter_errors(opds_data))
-
-        # Filter a known upstream OPDS v4.1 schema false-positive: the
-        # official schema declares ``product.dataAccess`` as both an inline
-        # ``"type": "object"`` and a ``"$ref"`` to a ``"type": "array"``
-        # ``$def`` — mutually exclusive constraints. Our array
-        # representation is the correct one.
-        errors = [
-            e
-            for e in errors
-            if not (list(e.path) == ["product", "dataAccess"] and "is not of type" in e.message)
-        ]
 
         if errors:
             error_messages: List[str] = []
